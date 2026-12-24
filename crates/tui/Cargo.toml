@@ -14,7 +14,6 @@ buffa-types = "0.9"
 # stage-3 bridge: removed when tool results render from the protocol.
 bruh-web.workspace = true
 bruh-md.workspace = true
-bruh-agents.workspace = true
 bruh-speech.workspace = true
 # Only `live::split_activity`: the transcript reads the human's browser steps
 # out of a message they went with (view.rs).

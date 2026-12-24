@@ -15,7 +15,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use bruh_core::delivery;
 use bruh_core::provider::ProviderId;
 use bruh_proto::pb;
 use futures_util::future::BoxFuture;
@@ -49,7 +48,8 @@ pub trait Queue: Send + Sync {
     /// actions and pending input (running first, then queued), generations
     /// numbered by the connection.
     fn snapshot(&self) -> pb::InboxSnapshot;
-    fn delivery(&self) -> delivery::Snapshot;
+    /// The root's input delivery, as its host reports it.
+    fn delivery(&self) -> pb::Delivery;
     /// Refused when the message did not reach the queue (over a connection
     /// that is down, say): the caller still has the text.
     fn push_user(&self, text: String) -> Result<()>;
@@ -164,6 +164,76 @@ pub trait Sessions: Send + Sync {
     ) -> BoxFuture<'static, Result<pb::RenameConversationResponse>>;
 }
 
+/// A core delivery snapshot as its host would send it: this crate's tests,
+/// queueing on core's inbox.
+#[cfg(test)]
+pub(crate) fn delivery_fixture(snapshot: bruh_core::delivery::Snapshot) -> pb::Delivery {
+    use bruh_core::delivery::{State, WaitKind};
+    use pb::{delivery_input, delivery_wait};
+    pb::Delivery {
+        owner: snapshot.owner.clone(),
+        generation: snapshot.generation,
+        revision: snapshot.revision,
+        inputs: snapshot
+            .inputs
+            .iter()
+            .map(|input| pb::DeliveryInput {
+                id: input.id,
+                generation: input.generation,
+                origin: match input.origin {
+                    None => pb::message::Origin::ORIGIN_UNSPECIFIED,
+                    Some(bruh_core::item::MessageOrigin::Agent) => {
+                        pb::message::Origin::ORIGIN_AGENT
+                    }
+                    Some(bruh_core::item::MessageOrigin::Runtime) => {
+                        pb::message::Origin::ORIGIN_RUNTIME
+                    }
+                    Some(bruh_core::item::MessageOrigin::Compaction) => {
+                        pb::message::Origin::ORIGIN_COMPACTION
+                    }
+                }
+                .into(),
+                preview: input.preview.clone(),
+                operation_id: input.operation_id,
+                state: match input.state {
+                    State::Queued => delivery_input::State::STATE_QUEUED,
+                    State::Accepted => delivery_input::State::STATE_ACCEPTED,
+                    State::Submitted => delivery_input::State::STATE_SUBMITTED,
+                    State::Discarded => delivery_input::State::STATE_DISCARDED,
+                }
+                .into(),
+                record: input.record,
+                request: input.request,
+                reason: input.reason.clone(),
+                blocked_by_action: input.blocked_by_action,
+                status: snapshot.status(input),
+                ..Default::default()
+            })
+            .collect(),
+        waits: snapshot
+            .waits
+            .iter()
+            .map(|wait| pb::DeliveryWait {
+                id: wait.id,
+                kind: match wait.kind {
+                    WaitKind::Preparing => delivery_wait::Kind::KIND_PREPARING,
+                    WaitKind::Provider => delivery_wait::Kind::KIND_PROVIDER,
+                    WaitKind::Tool => delivery_wait::Kind::KIND_TOOL,
+                    WaitKind::Observer => delivery_wait::Kind::KIND_OBSERVER,
+                }
+                .into(),
+                name: wait.name.clone(),
+                call_id: wait.call_id.clone(),
+                operation_id: wait.operation_id,
+                request: wait.request,
+                label: wait.label(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
 /// The root's plugin commands: their names, what they report, and running one.
 pub trait CommandSource: Send + Sync {
     fn names(&self) -> Vec<String>;
@@ -253,23 +323,21 @@ pub struct AgentTranscript {
     pub items: Vec<pb::Entry>,
 }
 
-/// The session's other agents.
+/// The session's other agents, each as its host reports it.
 pub trait AgentTable: Send + Sync {
-    fn entries(&self) -> Vec<bruh_agents::Entry>;
-    fn entry(&self, name: &str) -> Option<bruh_agents::Entry> {
+    /// Every agent but the root. A running agent's elapsed times are as of now.
+    fn entries(&self) -> Vec<pb::AgentStatus>;
+    /// `name`'s status; the root's too, where the table knows it (the
+    /// computer it is attached to is its `execution`).
+    fn entry(&self, name: &str) -> Option<pb::AgentStatus> {
         self.entries().into_iter().find(|entry| entry.name == name)
     }
     /// Cached remote history. `None` keeps the local journal-backed view.
     fn transcript(&self, _name: &str) -> Option<AgentTranscript> {
         None
     }
-    /// The remote computer `name`, the root included, is attached to, as a
-    /// connection reports it.
-    fn computer(&self, _name: &str) -> Option<crate::computers::Attached> {
-        None
-    }
-    fn deleted(&self) -> Vec<bruh_agents::Spec>;
-    fn delivery(&self, name: &str) -> Option<delivery::Snapshot>;
+    fn deleted(&self) -> Vec<pb::DeletedAgent>;
+    fn delivery(&self, name: &str) -> Option<pb::Delivery>;
     /// Bumped on every change to the table.
     fn subscribe(&self) -> watch::Receiver<u64>;
     fn stop(&self, name: &str) -> Result<()>;
@@ -280,41 +348,6 @@ pub trait AgentTable: Send + Sync {
     fn human_input(&self);
     /// End every agent, gracefully within `grace`.
     fn shutdown(&self, grace: Duration) -> BoxFuture<'static, ()>;
-}
-
-#[cfg(test)]
-impl AgentTable for bruh_agents::Agents {
-    fn entries(&self) -> Vec<bruh_agents::Entry> {
-        bruh_agents::Agents::entries(self)
-    }
-    fn entry(&self, name: &str) -> Option<bruh_agents::Entry> {
-        bruh_agents::Agents::entry(self, name)
-    }
-    fn deleted(&self) -> Vec<bruh_agents::Spec> {
-        bruh_agents::Agents::deleted(self)
-    }
-    fn delivery(&self, name: &str) -> Option<delivery::Snapshot> {
-        bruh_agents::Agents::delivery(self, name)
-    }
-    fn subscribe(&self) -> watch::Receiver<u64> {
-        bruh_agents::Agents::subscribe(self)
-    }
-    fn stop(&self, name: &str) -> Result<()> {
-        bruh_agents::Agents::stop(self, None, name)
-    }
-    fn delete(&self, name: &str) -> Result<Vec<String>> {
-        bruh_agents::Agents::delete(self, None, name)
-    }
-    fn tell(&self, name: &str, text: &str) -> Result<()> {
-        bruh_agents::Agents::from_human(self, name, text)
-    }
-    fn human_input(&self) {
-        bruh_agents::Agents::human_input(self);
-    }
-    fn shutdown(&self, grace: Duration) -> BoxFuture<'static, ()> {
-        let agents = self.clone();
-        Box::pin(async move { agents.shutdown(grace).await })
-    }
 }
 
 /// One page of a script's calls past what its result itemized, from the call

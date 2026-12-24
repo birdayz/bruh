@@ -1,7 +1,7 @@
 //! Typed Protobuf ↔ core conversions for `bruh.web.v1` (RFC 0028).
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bruh_core::action::{
     Action, Desired, Directory, Outcome, PendingAction, Selection, Settings, Snapshot,
@@ -10,7 +10,7 @@ use bruh_core::compaction::Outcome as CompactionOutcome;
 use bruh_core::inbox::PendingInput;
 use bruh_core::item::{Cost, Image, Item, MessageOrigin};
 use bruh_core::plugin::{CommandTable, Commands, PluginStatusState};
-use bruh_core::provider::{EffortOptions, ProviderId};
+use bruh_core::provider::EffortOptions;
 use bruh_core::state::Phase;
 use bruh_core::stop::StopOutcome;
 use bruh_core::task::{Listing, State as TaskState, Tally};
@@ -858,123 +858,6 @@ pub fn live_step_to_proto(step: &bruh_agents::LiveStep) -> pb::AgentLiveStep {
     }
 }
 
-pub fn live_step_from_proto(step: &pb::AgentLiveStep) -> Option<bruh_agents::LiveStep> {
-    use pb::agent_live_step::Kind;
-    match step.kind.as_known()? {
-        Kind::KIND_UNSPECIFIED => None,
-        Kind::KIND_AWAITING_PROVIDER => Some(bruh_agents::LiveStep::AwaitingProvider),
-        Kind::KIND_RETRY => {
-            let retry = step.retry.as_option()?;
-            Some(bruh_agents::LiveStep::Retry {
-                attempt: retry.attempt,
-                max_retries: retry.max_retries,
-                delay: Duration::from_millis(retry.delay_ms),
-                error: retry.error.clone(),
-            })
-        }
-        Kind::KIND_REASONING => Some(bruh_agents::LiveStep::Reasoning {
-            bytes: step.stream_bytes as usize,
-        }),
-        Kind::KIND_RESPONDING => Some(bruh_agents::LiveStep::Responding {
-            bytes: step.stream_bytes as usize,
-        }),
-        Kind::KIND_RUNNING_TOOLS => Some(bruh_agents::LiveStep::RunningTools {
-            total: step.running_tools as usize,
-        }),
-        Kind::KIND_PROGRESS => {
-            let progress = step.progress.as_option()?;
-            Some(bruh_agents::LiveStep::Progress {
-                purpose: progress.purpose.clone(),
-                completed: progress.completed as usize,
-                total: progress.total as usize,
-            })
-        }
-        Kind::KIND_CHECKING_STOP => Some(bruh_agents::LiveStep::CheckingStop),
-    }
-}
-
-pub fn agent_entry_from_proto(status: &pb::AgentStatus) -> bruh_agents::Entry {
-    let now = Instant::now();
-    let state = match status.state.as_known() {
-        Some(pb::AgentState::AGENT_STATE_RUNNING) => bruh_agents::State::Running,
-        Some(pb::AgentState::AGENT_STATE_PAUSED) => {
-            bruh_agents::State::Paused(status.paused_reason.clone())
-        }
-        _ => bruh_agents::State::Idle,
-    };
-    let provider = status.provider.as_option().map_or_else(
-        || ProviderId::default_instance("anthropic"),
-        crate::provider_identity::from_proto,
-    );
-    let activity = status
-        .activity
-        .as_option()
-        .filter(|call| !call.tool.is_empty())
-        .map(|call| (call.tool.clone(), call.args.clone()));
-    let step = status
-        .live_step
-        .as_option()
-        .and_then(live_step_from_proto)
-        .or_else(|| {
-            (state == bruh_agents::State::Running).then(|| match status.phase.as_known() {
-                Some(pb::Phase::PHASE_RUNNING_TOOLS) => bruh_agents::LiveStep::RunningTools {
-                    total: usize::from(activity.is_some()),
-                },
-                Some(pb::Phase::PHASE_CHECKING_STOP) => bruh_agents::LiveStep::CheckingStop,
-                _ => bruh_agents::LiveStep::AwaitingProvider,
-            })
-        })
-        .map(|live| {
-            let since = status
-                .step_elapsed_ms
-                .map(|ms| now.checked_sub(Duration::from_millis(ms)).unwrap_or(now))
-                .unwrap_or(now);
-            (live, since)
-        });
-    let turn = status.turn_elapsed_ms.map(|ms| {
-        let elapsed = Duration::from_millis(ms);
-        (
-            now.checked_sub(elapsed).unwrap_or(now),
-            status.turn_calls.unwrap_or(0) as usize,
-        )
-    });
-    bruh_agents::Entry {
-        name: status.name.clone(),
-        parent: status.parent.clone(),
-        depth: status.depth as usize,
-        state,
-        provider,
-        model: status.model.clone(),
-        effort: (!status.effort.is_empty()).then(|| status.effort.clone()),
-        cwd: PathBuf::from(&status.cwd),
-        computer: status.computer.clone().filter(|s| !s.is_empty()),
-        tools: (!status.tools.is_empty()).then(|| status.tools.clone()),
-        activity,
-        step,
-        turn,
-        bg_tasks: status.bg_tasks.unwrap_or(0) as usize,
-        last_error: (!status.last_error.is_empty()).then(|| status.last_error.clone()),
-        last_reply: status.last_reply.clone().filter(|s| !s.is_empty()),
-        turns: status.turns.unwrap_or(0),
-        cost: cost_from_proto(status.cost.as_option()),
-        waiting: status.answering.clone(),
-        held: status
-            .held_task
-            .clone()
-            .filter(|task| !task.is_empty())
-            .map(|task| bruh_agents::Held {
-                task,
-                requests: status.held_requests.clone(),
-            }),
-        colour: status.colour.unwrap_or(0) as usize,
-        journal: status
-            .journal
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from),
-    }
-}
-
 pub fn deleted_agent_to_proto(spec: &bruh_agents::Spec) -> pb::DeletedAgent {
     pb::DeletedAgent {
         name: spec.name.clone(),
@@ -992,26 +875,6 @@ pub fn deleted_agent_to_proto(spec: &bruh_agents::Spec) -> pb::DeletedAgent {
             .unwrap_or_default(),
         created: spec.created,
         ..Default::default()
-    }
-}
-
-pub fn deleted_agent_from_proto(proto: &pb::DeletedAgent) -> bruh_agents::Spec {
-    bruh_agents::Spec {
-        name: proto.name.clone(),
-        parent: proto.parent.clone(),
-        provider: proto.provider.as_option().map_or_else(
-            || ProviderId::default_instance("anthropic"),
-            crate::provider_identity::from_proto,
-        ),
-        model: proto.model.clone(),
-        effort: (!proto.effort.is_empty()).then(|| proto.effort.clone()),
-        cwd: PathBuf::from(&proto.cwd),
-        computer: (!proto.computer.is_empty()).then(|| proto.computer.clone()),
-        tools: (!proto.tools.is_empty()).then(|| proto.tools.clone()),
-        plugin_tools: None,
-        journal: (!proto.journal.is_empty()).then(|| PathBuf::from(&proto.journal)),
-        deleted: true,
-        created: proto.created,
     }
 }
 

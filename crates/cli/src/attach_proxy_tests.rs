@@ -2,7 +2,8 @@
 
 use super::*;
 use async_trait::async_trait;
-use bruh_core::event::Event;
+use bruh_core::delivery;
+
 use bruh_core::plugin::{CommandOutput, PluginControl, PluginInput};
 use bruh_core::provider::quota as q;
 use bruh_core::provider::quota_test_support::report_scenarios;
@@ -11,7 +12,8 @@ use bruh_core::session::Meta;
 use bruh_core::session_store::{SessionInfo, SessionStore as _};
 use bruh_core::{Agent, Item, ToolCtx};
 use bruh_tui::link::{
-    ActionKind, CommandSource as _, Providers as _, Queue as _, Sessions as _, TaskView as _, action,
+    ActionKind, CommandSource as _, Providers as _, Queue as _, Sessions as _, TaskView as _,
+    action,
 };
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -87,7 +89,7 @@ impl Provider for Source {
     async fn stream(
         &self,
         request: bruh_core::provider::Request<'_>,
-        tx: &EventTx,
+        tx: &bruh_core::event::EventTx,
     ) -> Result<bruh_core::provider::Response> {
         self.streams.fetch_add(1, Ordering::SeqCst);
         self.mock.stream(request, tx).await
@@ -1846,20 +1848,20 @@ mod projections {
             Some(child_wire.clone()),
         );
         let initial_state = State::from_snapshot(&initial).unwrap();
-        assert_eq!(initial_state.delivery.as_ref(), Some(&root_expected));
+        assert_eq!(initial_state.delivery.as_ref(), Some(&root_wire));
         assert_eq!(
             initial_state.agent_deliveries.get("worker"),
-            Some(&child_expected)
+            Some(&child_wire)
         );
         let fixture = TypedWatch::new(initial);
         let mut attached = Attached::open(fixture.client.clone(), "projection").await;
         assert_eq!(
             bruh_tui::link::Queue::delivery(attached.link.as_ref()),
-            root_expected
+            root_wire
         );
         assert_eq!(
             bruh_tui::link::AgentTable::delivery(attached.link.as_ref(), "worker"),
-            Some(child_expected.clone())
+            Some(child_wire.clone())
         );
 
         submit_queued(&mut root_wire, &mut root_expected, 801);
@@ -1870,7 +1872,7 @@ mod projections {
         attached.next().await;
         assert_eq!(
             bruh_tui::link::Queue::delivery(attached.link.as_ref()),
-            root_expected
+            root_wire
         );
         let change = attached
             .change(|change| matches!(change, Change::Delivery(_)))
@@ -1878,7 +1880,7 @@ mod projections {
         assert!(matches!(change, Change::Delivery(value) if *value == root_wire));
         assert_eq!(
             bruh_tui::link::AgentTable::delivery(attached.link.as_ref(), "worker"),
-            Some(child_expected.clone()),
+            Some(child_wire.clone()),
             "root updates must not overwrite child diagnostics"
         );
         submit_queued(&mut child_wire, &mut child_expected, 802);
@@ -1886,15 +1888,16 @@ mod projections {
         child_wire.inputs[1].reason = Some("cancelled before provider submission".into());
         child_expected.inputs[1].state = delivery::State::Discarded;
         child_expected.inputs[1].reason = Some("cancelled before provider submission".into());
-        fixture.change("worker", Change::Delivery(Box::new(child_wire)));
+        assert_eq!(proto_conv::delivery_from_proto(&child_wire), child_expected);
+        fixture.change("worker", Change::Delivery(Box::new(child_wire.clone())));
         attached.next().await;
         assert_eq!(
             bruh_tui::link::AgentTable::delivery(attached.link.as_ref(), "worker"),
-            Some(child_expected)
+            Some(child_wire)
         );
         assert_eq!(
             bruh_tui::link::Queue::delivery(attached.link.as_ref()),
-            root_expected
+            root_wire
         );
 
         let (mut replacement_root, mut replacement_root_expected) =
@@ -1909,20 +1912,21 @@ mod projections {
             expected.inputs.drain(..3);
             wire.waits.clear();
             expected.waits.clear();
+            assert_eq!(proto_conv::delivery_from_proto(wire), *expected);
         }
         fixture.snapshot(snapshot(
             child,
-            Some(replacement_root),
-            Some(replacement_child),
+            Some(replacement_root.clone()),
+            Some(replacement_child.clone()),
         ));
         attached.next().await;
         assert_eq!(
             bruh_tui::link::Queue::delivery(attached.link.as_ref()),
-            replacement_root_expected
+            replacement_root
         );
         assert_eq!(
             bruh_tui::link::AgentTable::delivery(attached.link.as_ref(), "worker"),
-            Some(replacement_child_expected)
+            Some(replacement_child)
         );
         assert_eq!(
             bruh_tui::link::AgentTable::delivery(attached.link.as_ref(), "unknown"),
@@ -1974,35 +1978,39 @@ mod projections {
         }
     }
     fn assert_rich(
-        entry: &bruh_agents::Entry,
-        state: bruh_agents::State,
+        entry: &pb::AgentStatus,
+        state: pb::AgentState,
+        paused: &str,
         elapsed_ms: u64,
-        calls: usize,
+        calls: u32,
         before: Instant,
     ) {
         assert_eq!(entry.name, "rich-worker");
         assert_eq!(entry.parent, "coordinator");
         assert_eq!(entry.depth, 3);
-        assert_eq!(entry.state, state);
+        assert_eq!(entry.state.as_known(), Some(state));
+        assert_eq!(entry.paused_reason, paused);
         assert_eq!(
-            entry.provider,
-            ProviderId::new("proxy-fixture", "remote-work")
+            entry.provider.as_option(),
+            Some(&bruh_web::provider_identity::to_proto(&ProviderId::new(
+                "proxy-fixture",
+                "remote-work"
+            )))
         );
         assert_eq!(entry.model, "rich-model");
-        assert_eq!(entry.effort.as_deref(), Some("deliberate"));
-        assert_eq!(entry.cwd, Path::new("/daemon/project"));
+        assert_eq!(entry.effort, "deliberate");
+        assert_eq!(entry.cwd, "/daemon/project");
         assert_eq!(entry.computer.as_deref(), Some("remote-computer"));
+        assert_eq!(entry.tools, ["read", "bash"]);
+        let activity = entry.activity.as_option().expect("its call");
         assert_eq!(
-            entry.tools.as_deref(),
-            Some(["read".into(), "bash".into()].as_slice())
+            (activity.tool.as_str(), activity.args.as_str()),
+            ("read", "{\"path\":\"README.md\"}")
         );
-        assert_eq!(
-            entry.activity,
-            Some(("read".into(), "{\"path\":\"README.md\"}".into()))
-        );
-        let (started, actual_calls) = entry.turn.expect("active turn metadata");
-        assert_eq!(actual_calls, calls);
-        let elapsed = started.elapsed();
+        assert_eq!(entry.turn_calls, Some(calls));
+        // As sent, then timed as of when it is read: never less, and never
+        // more than has passed since it was observed.
+        let elapsed = Duration::from_millis(entry.turn_elapsed_ms.expect("active turn metadata"));
         let reported = Duration::from_millis(elapsed_ms);
         assert!(
             elapsed >= reported,
@@ -2013,21 +2021,22 @@ mod projections {
             "turn was reconstructed outside its observation bounds: {elapsed:?}"
         );
         assert_eq!(entry.last_reply.as_deref(), Some("previous answer"));
-        assert_eq!(entry.turns, 7);
-        assert_eq!(entry.waiting, ["root", "requester-two"]);
-        assert_eq!(entry.colour, 11);
+        assert_eq!(entry.turns, Some(7));
+        assert_eq!(entry.answering, ["root", "requester-two"]);
+        assert_eq!(entry.colour, Some(11));
         assert_eq!(
             entry.journal.as_deref(),
-            Some(Path::new("/not-mounted-on-terminal/rich-worker.jsonl"))
+            Some("/not-mounted-on-terminal/rich-worker.jsonl")
         );
+        let cost = entry.cost.as_option().unwrap();
         assert_eq!(
             (
-                entry.cost.context,
-                entry.cost.output,
-                entry.cost.steps,
-                entry.cost.fresh_input,
-                entry.cost.cached_input,
-                entry.cost.cache_write
+                cost.context,
+                cost.output,
+                cost.steps,
+                cost.fresh_input,
+                cost.cached_input,
+                cost.cache_write
             ),
             (12_345, 6_789, 17, 11_111, 22_222, 3_333)
         );
@@ -2040,8 +2049,9 @@ mod projections {
         let before = Instant::now();
         let state = State::from_snapshot(&initial).unwrap();
         assert_rich(
-            &state.agents[0],
-            bruh_agents::State::Paused("needs approval from the human".into()),
+            &state.agents[0].0,
+            pb::AgentState::Paused,
+            "needs approval from the human",
             5_500,
             3,
             before,
@@ -2051,7 +2061,8 @@ mod projections {
         let mut attached = Attached::open(fixture.client.clone(), "projection").await;
         assert_rich(
             &attached.link.entries()[0],
-            bruh_agents::State::Paused("needs approval from the human".into()),
+            pb::AgentState::Paused,
+            "needs approval from the human",
             5_500,
             3,
             before,
@@ -2065,7 +2076,8 @@ mod projections {
         attached.next().await;
         assert_rich(
             &attached.link.entries()[0],
-            bruh_agents::State::Running,
+            pb::AgentState::Running,
+            "",
             1_750,
             9,
             before,
@@ -2079,7 +2091,8 @@ mod projections {
         attached.next().await;
         assert_rich(
             &attached.link.entries()[0],
-            bruh_agents::State::Paused("waiting for clarification".into()),
+            pb::AgentState::Paused,
+            "waiting for clarification",
             250,
             4,
             before,
@@ -2109,22 +2122,23 @@ mod projections {
         attached.next().await;
         let entries = attached.link.entries();
         let idle = &entries[0];
-        assert_eq!(idle.state, bruh_agents::State::Idle);
-        assert!(idle.turn.is_none() && idle.activity.is_none());
+        assert_eq!(idle.state.as_known(), Some(pb::AgentState::Idle));
+        assert!(idle.turn_elapsed_ms.is_none() && !idle.activity.is_set());
         assert_eq!(idle.last_reply.as_deref(), Some("latest completed answer"));
-        assert_eq!(idle.turns, 8);
+        assert_eq!(idle.turns, Some(8));
         assert_eq!(idle.computer, None);
-        assert_eq!(idle.tools, None);
-        assert!(idle.waiting.is_empty());
-        assert_eq!(idle.colour, 12);
+        assert!(idle.tools.is_empty());
+        assert!(idle.answering.is_empty());
+        assert_eq!(idle.colour, Some(12));
+        let cost = idle.cost.as_option().unwrap();
         assert_eq!(
             (
-                idle.cost.context,
-                idle.cost.output,
-                idle.cost.steps,
-                idle.cost.fresh_input,
-                idle.cost.cached_input,
-                idle.cost.cache_write
+                cost.context,
+                cost.output,
+                cost.steps,
+                cost.fresh_input,
+                cost.cached_input,
+                cost.cache_write
             ),
             (234, 345, 18, 456, 567, 678)
         );

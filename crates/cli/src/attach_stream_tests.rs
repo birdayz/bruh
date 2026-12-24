@@ -905,7 +905,7 @@ impl Provider for ScriptedProvider {
     async fn stream(
         &self,
         _: bruh_core::provider::Request<'_>,
-        tx: &EventTx,
+        tx: &bruh_core::event::EventTx,
     ) -> Result<bruh_core::provider::Response> {
         let first = self.0.fetch_add(1, Ordering::SeqCst) == 0;
         if first {
@@ -1343,11 +1343,11 @@ async fn child_status_before_first_entry_exposes_remote_cache_and_tracks_replace
         ("worker", bruh_agents::ROOT, 1)
     );
     assert_eq!(child.model, "child-model");
-    assert_eq!(child.effort.as_deref(), Some("deep"));
-    assert_eq!(child.cwd, Path::new("/daemon-only/project"));
+    assert_eq!(child.effort, "deep");
+    assert_eq!(child.cwd, "/daemon-only/project");
     assert_eq!(
         child.journal.as_deref(),
-        Some(Path::new("/unavailable-on-client/worker.jsonl"))
+        Some("/unavailable-on-client/worker.jsonl")
     );
     tx.send(Ok(change_message(
         "worker",
@@ -1647,7 +1647,7 @@ impl Provider for ScopedProvider {
     async fn stream(
         &self,
         request: bruh_core::provider::Request<'_>,
-        _: &EventTx,
+        _: &bruh_core::event::EventTx,
     ) -> Result<bruh_core::provider::Response> {
         let text = request
             .items

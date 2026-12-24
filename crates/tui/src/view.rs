@@ -97,7 +97,7 @@ impl AgentPalette {
     /// The same name always gets the same colour; an empty pool leaves agents
     /// in the terminal's default colour.
     pub fn colour(&self, name: &str) -> Color {
-        if name == bruh_agents::ROOT {
+        if name == crate::agents::ROOT {
             return self.root;
         }
         if self.pool.is_empty() {
@@ -446,9 +446,7 @@ pub fn item_lines_with_palette(
             out
         }
         Some(Kind::ToolCall(call)) => vec![tool_start(&call.name, &call.args)],
-        Some(Kind::ToolResult(result)) => {
-            result_lines(result, &Places::default(), &palette.syntax)
-        }
+        Some(Kind::ToolResult(result)) => result_lines(result, &Places::default(), &palette.syntax),
         _ => Vec::new(),
     }
     .into_iter()

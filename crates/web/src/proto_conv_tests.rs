@@ -5,6 +5,8 @@ fn wire<M: buffa::Message>(message: &M) -> M {
     M::decode_from_slice(&message.encode_to_vec()).unwrap()
 }
 
+use bruh_core::provider::ProviderId;
+
 fn settings() -> Settings {
     Settings {
         provider: ProviderId::new("mock", "work"),
@@ -668,46 +670,84 @@ fn task_updates_use_legacy_fields_only_when_the_typed_result_is_absent() {
 }
 
 #[test]
-fn agent_entry_proto_round_trips_live_step_bg_tasks_and_last_error() {
+fn agent_live_steps_carry_their_kind_and_details() {
+    use bruh_agents::LiveStep;
+    use pb::agent_live_step::Kind;
     let steps = [
-        bruh_agents::LiveStep::AwaitingProvider,
-        bruh_agents::LiveStep::Retry {
-            attempt: 2,
-            max_retries: 6,
-            delay: Duration::from_secs(15),
-            error: "429 rate limited".into(),
-        },
-        bruh_agents::LiveStep::Reasoning { bytes: 2048 },
-        bruh_agents::LiveStep::Responding { bytes: 512 },
-        bruh_agents::LiveStep::RunningTools { total: 3 },
-        bruh_agents::LiveStep::Progress {
-            purpose: "compacting".into(),
-            completed: 50,
-            total: 100,
-        },
-        bruh_agents::LiveStep::CheckingStop,
+        (LiveStep::AwaitingProvider, Kind::KIND_AWAITING_PROVIDER),
+        (
+            LiveStep::Retry {
+                attempt: 2,
+                max_retries: 6,
+                delay: Duration::from_secs(15),
+                error: "429 rate limited".into(),
+            },
+            Kind::KIND_RETRY,
+        ),
+        (LiveStep::Reasoning { bytes: 2048 }, Kind::KIND_REASONING),
+        (LiveStep::Responding { bytes: 512 }, Kind::KIND_RESPONDING),
+        (
+            LiveStep::RunningTools { total: 3 },
+            Kind::KIND_RUNNING_TOOLS,
+        ),
+        (
+            LiveStep::Progress {
+                purpose: "compacting".into(),
+                completed: 50,
+                total: 100,
+            },
+            Kind::KIND_PROGRESS,
+        ),
+        (LiveStep::CheckingStop, Kind::KIND_CHECKING_STOP),
     ];
-    for live_step in steps {
-        let proto = pb::AgentStatus {
+    for (live_step, kind) in steps {
+        let proto = wire(&pb::AgentStatus {
             name: "worker".into(),
-            parent: "root".into(),
-            depth: 1,
             state: pb::AgentState::AGENT_STATE_RUNNING.into(),
-            phase: pb::Phase::PHASE_AWAITING_PROVIDER.into(),
-            model: "mock-1".into(),
-            cwd: "/tmp".into(),
             step_elapsed_ms: Some(4_000),
             live_step: live_step_to_proto(&live_step).into(),
-            bg_tasks: Some(2),
-            last_error: "previous failure".into(),
             ..Default::default()
-        };
-        let entry = agent_entry_from_proto(&wire(&proto));
-        assert_eq!(entry.bg_tasks, 2);
-        assert_eq!(entry.last_error.as_deref(), Some("previous failure"));
-        let (decoded, since) = entry.step.expect("live step decoded");
-        assert_eq!(decoded, live_step);
-        assert!(since.elapsed() >= Duration::from_secs(3));
+        });
+        assert_eq!(proto.step_elapsed_ms, Some(4_000));
+        let step = proto.live_step.as_option().expect("live step sent");
+        assert_eq!(step.kind.as_known(), Some(kind));
+        match live_step {
+            LiveStep::Retry {
+                attempt,
+                max_retries,
+                delay,
+                error,
+            } => {
+                let retry = step.retry.as_option().unwrap();
+                assert_eq!(
+                    (
+                        retry.attempt,
+                        retry.max_retries,
+                        retry.delay_ms,
+                        &retry.error
+                    ),
+                    (attempt, max_retries, delay.as_millis() as u64, &error)
+                );
+            }
+            LiveStep::Reasoning { bytes } | LiveStep::Responding { bytes } => {
+                assert_eq!(step.stream_bytes, bytes as u64);
+            }
+            LiveStep::RunningTools { total } => {
+                assert_eq!(step.running_tools as usize, total);
+            }
+            LiveStep::Progress {
+                purpose,
+                completed,
+                total,
+            } => {
+                let progress = step.progress.as_option().unwrap();
+                assert_eq!(
+                    (&progress.purpose, progress.completed, progress.total),
+                    (&purpose, completed as u64, total as u64)
+                );
+            }
+            LiveStep::AwaitingProvider | LiveStep::CheckingStop => {}
+        }
     }
 }
 

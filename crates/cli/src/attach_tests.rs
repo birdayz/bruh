@@ -83,7 +83,6 @@ async fn core_errors_and_display_notices_are_forwarded_as_sent() {
 
 #[tokio::test]
 async fn every_agents_computer_follows_its_status_and_the_root_redraws_the_table() {
-    use bruh_tui::computers::{Attached, Connection};
     use bruh_tui::link::AgentTable;
     let (link, _news, _recoveries) = link();
     let mut table = AgentTable::subscribe(&link);
@@ -102,22 +101,27 @@ async fn every_agents_computer_follows_its_status_and_the_root_redraws_the_table
             ..Default::default()
         })
     };
-    let devbox = |connection| Attached {
-        id: "devbox".into(),
+    let devbox = |connection: pb::execution_target::Connection| pb::ExecutionTarget {
+        computer: "devbox".into(),
         endpoint: "sandbox_host devbox".into(),
         cwd: "/workspace".into(),
-        connection,
+        connection: connection.into(),
+        ..Default::default()
+    };
+    let computer = |name: &str| {
+        link.entry(name)
+            .and_then(|status| status.execution.into_option())
     };
     use pb::execution_target::Connection as Wire;
-    assert_eq!(link.computer(bruh_agents::ROOT), None);
+    assert_eq!(computer(bruh_agents::ROOT), None);
 
     link.apply_root(update(
         "",
         Change::Status(status(bruh_agents::ROOT, Some(Wire::CONNECTION_CONNECTED))),
     ));
     assert_eq!(
-        link.computer(bruh_agents::ROOT),
-        Some(devbox(Connection::Connected))
+        computer(bruh_agents::ROOT),
+        Some(devbox(Wire::CONNECTION_CONNECTED))
     );
     assert!(table.has_changed().unwrap());
     table.mark_unchanged();
@@ -133,12 +137,12 @@ async fn every_agents_computer_follows_its_status_and_the_root_redraws_the_table
         Change::Status(status("worker", Some(Wire::CONNECTION_DISCONNECTED))),
     ));
     assert_eq!(
-        link.computer("worker"),
-        Some(devbox(Connection::Disconnected))
+        computer("worker"),
+        Some(devbox(Wire::CONNECTION_DISCONNECTED))
     );
     link.apply_root(update("", Change::Status(status(bruh_agents::ROOT, None))));
-    assert_eq!(link.computer(bruh_agents::ROOT), None);
-    assert!(link.computer("worker").is_some());
+    assert_eq!(computer(bruh_agents::ROOT), None);
+    assert!(computer("worker").is_some());
 }
 
 #[tokio::test]

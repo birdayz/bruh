@@ -86,13 +86,14 @@ impl Ui {
         let Some(settings) = current(&loaded, &snapshot) else {
             return;
         };
-        self.inbox.observe_effort_options(pb::ObservedEffortOptions {
-            provider: settings.provider.clone(),
-            model: settings.model.clone(),
-            levels: loaded.info.efforts.clone(),
-            default_effort: loaded.info.default_effort.clone(),
-            ..Default::default()
-        });
+        self.inbox
+            .observe_effort_options(pb::ObservedEffortOptions {
+                provider: settings.provider.clone(),
+                model: settings.model.clone(),
+                levels: loaded.info.efforts.clone(),
+                default_effort: loaded.info.default_effort.clone(),
+                ..Default::default()
+            });
         self.status.window = loaded.info.context_window;
         self.status.effort = settings
             .effort

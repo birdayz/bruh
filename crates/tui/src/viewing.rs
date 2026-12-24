@@ -31,7 +31,7 @@ pub(crate) struct Viewing {
 impl Ui {
     /// Show `name`'s conversation instead of the root's.
     pub(crate) fn view_agent(&mut self, name: &str) {
-        if name == bruh_agents::ROOT {
+        if name == crate::agents::ROOT {
             self.view_root();
             return;
         }
@@ -96,7 +96,7 @@ impl Ui {
     fn apply_view_items(
         &mut self,
         width: usize,
-        entry: &bruh_agents::Entry,
+        entry: &bruh_proto::pb::AgentStatus,
         items: Arc<Vec<pb::Entry>>,
         reset: bool,
         start: usize,
@@ -131,7 +131,7 @@ impl Ui {
     }
 
     /// The line a viewed conversation opens with: who, on what, where.
-    fn view_heading(&mut self, entry: &bruh_agents::Entry) {
+    fn view_heading(&mut self, entry: &bruh_proto::pb::AgentStatus) {
         let palette = self.palette.borrow().agents.clone();
         let line = Line::from(vec![
             Span::styled("agent    ", view::dim()),
@@ -139,9 +139,12 @@ impl Ui {
             Span::styled(
                 format!(
                     " · {}/{} · {} · created by {}",
-                    entry.provider,
+                    crate::agents::provider(entry.provider.as_option()),
                     entry.model,
-                    view::pwd(&entry.cwd, self.places.home.as_deref()),
+                    view::pwd(
+                        std::path::Path::new(&entry.cwd),
+                        self.places.home.as_deref()
+                    ),
                     entry.parent
                 ),
                 view::dim(),
@@ -211,52 +214,18 @@ impl Ui {
         ];
         if let Some(computer) = self.attached_computer(&viewing.name) {
             spans.push(Span::styled(
-                format!(" {}", computer.badge()),
-                computer.style(),
+                format!(" {}", crate::computers::badge(&computer)),
+                crate::computers::style(&computer),
             ));
         }
         if let Some(entry) = entry {
             spans.push(Span::styled(" (", view::dim()));
-            match &entry.state {
-                bruh_agents::State::Running => {
-                    spans.extend(crate::agents::live_step_spans(&entry, &self.places));
-                    if let Some((_, since)) = &entry.step {
-                        spans.push(Span::styled(
-                            format!(" · {}", bruh_core::fmt::tool_duration(since.elapsed())),
-                            view::dim(),
-                        ));
-                    }
-                }
-                bruh_agents::State::Paused(why) => {
-                    spans.push(Span::styled(
-                        format!("paused: {}", view::clip(why.trim(), 40)),
-                        ratatui::style::Style::default().fg(ratatui::style::Color::Red),
-                    ));
-                }
-                bruh_agents::State::Idle => {
-                    if let Some(err) = &entry.last_error {
-                        spans.push(Span::styled(
-                            format!(
-                                "failed: {}",
-                                view::clip(err.lines().next().unwrap_or_default().trim(), 40)
-                            ),
-                            ratatui::style::Style::default().fg(ratatui::style::Color::Red),
-                        ));
-                    } else if entry.cost.context > 0 {
-                        spans.push(Span::styled(
-                            format!("idle · {} ctx", bruh_core::fmt::abbrev(entry.cost.context)),
-                            view::dim(),
-                        ));
-                    } else {
-                        spans.push(Span::styled("idle", view::dim()));
-                    }
-                }
-            }
+            spans.extend(crate::agents::banner_spans(&entry, &self.places));
             spans.push(Span::styled(")", view::dim()));
         }
         spans.extend([
             Span::styled(" · you are typing to it · ", view::dim()),
-            Span::styled(bruh_agents::ROOT, palette.style(bruh_agents::ROOT)),
+            Span::styled(crate::agents::ROOT, palette.style(crate::agents::ROOT)),
             Span::styled(format!(" {root} · Esc returns"), view::dim()),
         ]);
         Some(view::clip_line(Line::from(spans), width))
@@ -286,22 +255,23 @@ mod tests {
     use crate::tests::{entries, entry};
 
     struct Table {
-        entry: bruh_agents::Entry,
+        entry: bruh_proto::pb::AgentStatus,
+        root: Mutex<bruh_proto::pb::AgentStatus>,
         cached: Mutex<Option<AgentTranscript>>,
         transcript_calls: std::sync::atomic::AtomicUsize,
         told: Mutex<Vec<(String, String)>>,
         changed: watch::Sender<u64>,
-        computers: Mutex<Vec<(String, crate::computers::Attached)>>,
     }
 
     impl Table {
         fn new(ui: &Ui, journal: Option<PathBuf>, items: Option<Vec<Item>>) -> Self {
             let mut entry = ui.root_entry();
             entry.name = "worker".into();
-            entry.parent = bruh_agents::ROOT.into();
-            entry.journal = journal;
+            entry.parent = crate::agents::ROOT.into();
+            entry.journal = journal.map(|path| path.display().to_string());
             Self {
                 entry,
+                root: Mutex::new(ui.root_entry()),
                 cached: Mutex::new(items.map(|items| AgentTranscript {
                     revision: 0,
                     items: entries(&items),
@@ -309,7 +279,6 @@ mod tests {
                 transcript_calls: std::sync::atomic::AtomicUsize::new(0),
                 told: Mutex::new(Vec::new()),
                 changed: watch::channel(0).0,
-                computers: Mutex::new(Vec::new()),
             }
         }
 
@@ -323,8 +292,14 @@ mod tests {
     }
 
     impl AgentTable for Table {
-        fn entries(&self) -> Vec<bruh_agents::Entry> {
+        fn entries(&self) -> Vec<bruh_proto::pb::AgentStatus> {
             vec![self.entry.clone()]
+        }
+        fn entry(&self, name: &str) -> Option<bruh_proto::pb::AgentStatus> {
+            match name {
+                crate::agents::ROOT => Some(self.root.lock().unwrap().clone()),
+                _ => (name == self.entry.name).then(|| self.entry.clone()),
+            }
         }
         fn transcript(&self, name: &str) -> Option<AgentTranscript> {
             self.transcript_calls
@@ -333,17 +308,10 @@ mod tests {
                 .then(|| self.cached.lock().unwrap().clone())
                 .flatten()
         }
-        fn deleted(&self) -> Vec<bruh_agents::Spec> {
+        fn deleted(&self) -> Vec<bruh_proto::pb::DeletedAgent> {
             Vec::new()
         }
-        fn computer(&self, name: &str) -> Option<crate::computers::Attached> {
-            let computers = self.computers.lock().unwrap();
-            computers
-                .iter()
-                .find(|(agent, _)| agent == name)
-                .map(|(_, computer)| computer.clone())
-        }
-        fn delivery(&self, _name: &str) -> Option<bruh_core::delivery::Snapshot> {
+        fn delivery(&self, _name: &str) -> Option<bruh_proto::pb::Delivery> {
             None
         }
         fn subscribe(&self) -> watch::Receiver<u64> {
@@ -630,16 +598,21 @@ mod tests {
     fn view_banner_surfaces_viewed_agents_live_step_pause_and_failure() {
         let mut ui = crate::tests::ui(false);
         let mut table = Table::new(&ui, None, Some(Vec::new()));
-        table.entry.state = bruh_agents::State::Running;
-        table.entry.step = Some((
-            bruh_agents::LiveStep::Retry {
+        table.entry.state = bruh_proto::pb::AgentState::AGENT_STATE_RUNNING.into();
+        table.entry.live_step = bruh_proto::pb::AgentLiveStep {
+            kind: bruh_proto::pb::agent_live_step::Kind::KIND_RETRY.into(),
+            retry: bruh_proto::pb::RetryNotice {
                 attempt: 2,
                 max_retries: 5,
-                delay: Duration::from_secs(10),
+                delay_ms: 10_000,
                 error: "503 upstream overloaded".into(),
-            },
-            std::time::Instant::now(),
-        ));
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }
+        .into();
+        table.entry.step_elapsed_ms = Some(0);
         ui.opts.agents = Some(Arc::new(table));
         ui.view_agent("worker");
         let banner = ui.view_banner(200).unwrap().to_string();
@@ -654,15 +627,14 @@ mod tests {
     fn an_attached_terminal_names_the_computer_its_connection_reports() {
         let mut ui = crate::tests::ui(false);
         let table = Table::new(&ui, None, Some(Vec::new()));
-        table.computers.lock().unwrap().push((
-            bruh_agents::ROOT.into(),
-            crate::computers::Attached {
-                id: "devbox".into(),
-                endpoint: "sandbox_host devbox".into(),
-                cwd: "/workspace".into(),
-                connection: crate::computers::Connection::Connected,
-            },
-        ));
+        table.root.lock().unwrap().execution = bruh_proto::pb::ExecutionTarget {
+            computer: "devbox".into(),
+            endpoint: "sandbox_host devbox".into(),
+            cwd: "/workspace".into(),
+            connection: bruh_proto::pb::execution_target::Connection::CONNECTION_CONNECTED.into(),
+            ..Default::default()
+        }
+        .into();
         ui.opts.agents = Some(Arc::new(table));
         ui.session_name = Some("sandbox work".into());
         let status = ui.status_line(160).to_string();

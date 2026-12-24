@@ -867,9 +867,9 @@ fn root_entry_preserves_unset_effort_instead_of_its_resolved_display_label() {
     ui.inbox = queue.clone();
     ui.status = Status::new(fixture.work_id.clone(), &fixture.work.model);
     ui.status.effort = fixture.work.effort.clone();
-    assert_eq!(ui.root_entry().effort, None);
+    assert_eq!(ui.root_entry().effort, "");
     queue.inbox.lock().unwrap().settings = settings(Some(fixture.work.effort.clone())).into();
-    assert_eq!(ui.root_entry().effort, Some(fixture.work.effort.clone()));
+    assert_eq!(ui.root_entry().effort, fixture.work.effort);
 }
 
 #[tokio::test]

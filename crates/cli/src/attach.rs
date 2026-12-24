@@ -16,8 +16,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use bruh_core::action::Settings;
-use bruh_core::delivery;
-use bruh_core::event::EventTx;
 use bruh_core::provider::ProviderId;
 use bruh_proto::client::{Channel, ConnectError, ErrorCode, Transport, WatchStream};
 use bruh_proto::pb;
@@ -33,7 +31,6 @@ use pb::__buffa::oneof::{agent_update::Change, watch_response::Update};
 use tokio::sync::{mpsc, watch};
 /// Where background task transitions go, for the terminal.
 type TaskTx = mpsc::UnboundedSender<bruh_tui::link::TaskNews>;
-
 
 use crate::Opts;
 
@@ -1048,12 +1045,16 @@ struct State {
     turn_highwater: u64,
     /// The root's queue as the host last sent it, generations translated.
     inbox: pb::InboxSnapshot,
-    delivery: Option<delivery::Snapshot>,
+    delivery: Option<pb::Delivery>,
     /// The root's commands and what its plugins report, as last sent.
     commands: pb::CommandCatalog,
-    agents: Vec<bruh_agents::Entry>,
-    deleted_agents: Vec<bruh_agents::Spec>,
-    agent_deliveries: HashMap<String, delivery::Snapshot>,
+    /// The root's status as last sent.
+    root: pb::AgentStatus,
+    /// Every other agent's status as last sent, and when: a running agent's
+    /// elapsed times are as of then.
+    agents: Vec<(pb::AgentStatus, Instant)>,
+    deleted_agents: Vec<pb::DeletedAgent>,
+    agent_deliveries: HashMap<String, pb::Delivery>,
     tally: pb::TaskTally,
     elapsed: HashMap<u64, Duration>,
     /// The root's background tasks as last sent, and when: an open task's
@@ -1069,8 +1070,6 @@ struct State {
     secrets: pb::SecretState,
     /// The conversation's MCP servers, as Ctrl-M shows them.
     mcp: Arc<[pb::McpServer]>,
-    /// The remote computer each agent, the root included, is attached to.
-    computers: HashMap<String, bruh_tui::computers::Attached>,
     /// The conversation's browsers as `Watch` last listed them, the root's
     /// first: what Ctrl-N shows.
     browsers: Vec<pb::BrowserStatus>,
@@ -1100,6 +1099,7 @@ impl Default for State {
             },
             delivery: None,
             commands: pb::CommandCatalog::default(),
+            root: pb::AgentStatus::default(),
             agents: Vec::new(),
             deleted_agents: Vec::new(),
             agent_deliveries: HashMap::new(),
@@ -1119,7 +1119,6 @@ impl Default for State {
             transcripts: HashMap::new(),
             secrets: pb::SecretState::default(),
             mcp: Arc::new([]),
-            computers: HashMap::new(),
             browsers: Vec::new(),
             mcp_logins: std::collections::HashSet::new(),
             applied_seq: 0,
@@ -1156,20 +1155,18 @@ impl State {
             title: (!snapshot.title.is_empty()).then(|| snapshot.title.clone()),
             title_revision: snapshot.title_revision,
             transcripts: transcripts(snapshot),
-            delivery: root
-                .delivery
-                .as_option()
-                .map(proto_conv::delivery_from_proto),
+            delivery: root.delivery.as_option().cloned(),
             tally: snapshot.tasks.as_option().cloned().unwrap_or_default(),
             task_list: (
                 snapshot.task_list.as_option().cloned().unwrap_or_default(),
                 Instant::now(),
             ),
+            root: status.clone(),
             agents: snapshot
                 .agents
                 .iter()
                 .skip(1)
-                .filter_map(|a| a.status.as_option().map(proto_conv::agent_entry_from_proto))
+                .filter_map(|a| Some((a.status.as_option()?.clone(), Instant::now())))
                 .collect(),
             agent_deliveries: snapshot
                 .agents
@@ -1178,29 +1175,17 @@ impl State {
                 .filter_map(|a| {
                     Some((
                         a.status.as_option()?.name.clone(),
-                        proto_conv::delivery_from_proto(a.delivery.as_option()?),
+                        a.delivery.as_option()?.clone(),
                     ))
                 })
                 .collect(),
-            deleted_agents: snapshot
-                .deleted_agents
-                .iter()
-                .map(proto_conv::deleted_agent_from_proto)
-                .collect(),
+            deleted_agents: snapshot.deleted_agents.clone(),
             secrets: snapshot.secrets.as_option().cloned().unwrap_or_default(),
             mcp: snapshot
                 .mcp
                 .as_option()
                 .map(|list| list.servers.clone().into())
                 .unwrap_or_default(),
-            computers: snapshot
-                .agents
-                .iter()
-                .filter_map(|agent| {
-                    let status = agent.status.as_option()?;
-                    Some((status.name.clone(), attached_from_proto(status)?))
-                })
-                .collect(),
             browsers: snapshot
                 .browsers
                 .as_option()
@@ -1234,20 +1219,7 @@ impl State {
         self.running_turn.map(|turn| self.turn_base + turn)
     }
 
-    /// Whether `name`'s computer changed.
-    fn set_computer(&mut self, name: &str, status: &pb::AgentStatus) -> bool {
-        let next = attached_from_proto(status);
-        if self.computers.get(name) == next.as_ref() {
-            return false;
-        }
-        match next {
-            Some(computer) => self.computers.insert(name.to_owned(), computer),
-            None => self.computers.remove(name),
-        };
-        true
-    }
-
-    fn translate_delivery(&self, mut delivery: delivery::Snapshot) -> delivery::Snapshot {
+    fn translate_delivery(&self, mut delivery: pb::Delivery) -> pb::Delivery {
         delivery.generation += self.generation_base;
         for input in &mut delivery.inputs {
             input.generation += self.generation_base;
@@ -1800,18 +1772,14 @@ impl Link {
                 }
             }
             Update::DeletedAgents(deleted) => {
-                self.state.lock().unwrap().deleted_agents = deleted
-                    .agents
-                    .iter()
-                    .map(proto_conv::deleted_agent_from_proto)
-                    .collect();
+                self.state.lock().unwrap().deleted_agents = deleted.agents;
                 self.agents.send_modify(|v| *v += 1);
             }
             Update::Removed(removed) => {
                 let mut state = self.state.lock().unwrap();
                 state
                     .agents
-                    .retain(|entry| !removed.names.contains(&entry.name));
+                    .retain(|(entry, _)| !removed.names.contains(&entry.name));
                 state
                     .transcripts
                     .retain(|name, _| !removed.names.contains(name));
@@ -1820,9 +1788,6 @@ impl Link {
                     .retain(|name, _| !removed.names.contains(name));
                 state
                     .windows
-                    .retain(|name, _| !removed.names.contains(name));
-                state
-                    .computers
                     .retain(|name, _| !removed.names.contains(name));
                 drop(state);
                 self.agents.send_modify(|v| *v += 1);
@@ -2056,10 +2021,11 @@ impl Link {
                 let mut started_turn = None;
                 {
                     let mut state = self.state.lock().unwrap();
-                    if state.set_computer(bruh_agents::ROOT, &status) {
+                    if state.root.execution != status.execution {
                         // Its indicator is read with the table's.
                         self.agents.send_modify(|v| *v += 1);
                     }
+                    state.root = (*status).clone();
                     if let Some(inbox) = status.inbox.as_option() {
                         state.set_inbox(inbox);
                     }
@@ -2101,9 +2067,9 @@ impl Link {
             }
             Change::Delivery(del) => {
                 let mut state = self.state.lock().unwrap();
-                let snapshot = state.translate_delivery(proto_conv::delivery_from_proto(&del));
-                state.delivery = Some(snapshot);
-                Change::Delivery(del)
+                let delivery = state.translate_delivery(*del);
+                state.delivery = Some(delivery.clone());
+                Change::Delivery(Box::new(delivery))
             }
             change => change,
         };
@@ -2123,16 +2089,15 @@ impl Link {
                 }
             }
             Change::Status(status) => {
-                let entry = proto_conv::agent_entry_from_proto(&status);
+                let entry = (*status, Instant::now());
                 let mut state = self.state.lock().unwrap();
-                state.set_computer(&name, &status);
                 state.transcripts.entry(name.clone()).or_insert_with(|| {
                     bruh_tui::link::AgentTranscript {
                         revision: 0,
                         items: Vec::new(),
                     }
                 });
-                if let Some(existing) = state.agents.iter_mut().find(|a| a.name == name) {
+                if let Some(existing) = state.agents.iter_mut().find(|(a, _)| a.name == name) {
                     *existing = entry;
                 } else {
                     state.agents.push(entry);
@@ -2142,8 +2107,8 @@ impl Link {
             }
             Change::Delivery(del) => {
                 let mut state = self.state.lock().unwrap();
-                let snapshot = state.translate_delivery(proto_conv::delivery_from_proto(&del));
-                state.agent_deliveries.insert(name, snapshot);
+                let delivery = state.translate_delivery(*del);
+                state.agent_deliveries.insert(name, delivery);
                 self.agents.send_modify(|v| *v += 1);
             }
             _ => {}
@@ -2780,13 +2745,13 @@ impl bruh_tui::link::Queue for Link {
     fn snapshot(&self) -> pb::InboxSnapshot {
         self.state.lock().unwrap().inbox.clone()
     }
-    fn delivery(&self) -> delivery::Snapshot {
+    fn delivery(&self) -> pb::Delivery {
         self.state
             .lock()
             .unwrap()
             .delivery
             .clone()
-            .unwrap_or_else(|| bruh_core::Inbox::new().delivery())
+            .unwrap_or_default()
     }
     fn push_user(&self, text: String) -> Result<()> {
         self.online()?;
@@ -3022,13 +2987,30 @@ impl bruh_tui::link::TaskView for Link {
 }
 
 impl bruh_tui::link::AgentTable for Link {
-    fn entries(&self) -> Vec<bruh_agents::Entry> {
-        self.state.lock().unwrap().agents.clone()
+    fn entries(&self) -> Vec<pb::AgentStatus> {
+        self.state
+            .lock()
+            .unwrap()
+            .agents
+            .iter()
+            .map(|(status, at)| as_of_now(status, *at))
+            .collect()
     }
-    fn deleted(&self) -> Vec<bruh_agents::Spec> {
+    fn entry(&self, name: &str) -> Option<pb::AgentStatus> {
+        let state = self.state.lock().unwrap();
+        if name == bruh_agents::ROOT {
+            return Some(state.root.clone());
+        }
+        state
+            .agents
+            .iter()
+            .find(|(status, _)| status.name == name)
+            .map(|(status, at)| as_of_now(status, *at))
+    }
+    fn deleted(&self) -> Vec<pb::DeletedAgent> {
         self.state.lock().unwrap().deleted_agents.clone()
     }
-    fn delivery(&self, name: &str) -> Option<delivery::Snapshot> {
+    fn delivery(&self, name: &str) -> Option<pb::Delivery> {
         self.state
             .lock()
             .unwrap()
@@ -3041,9 +3023,6 @@ impl bruh_tui::link::AgentTable for Link {
     }
     fn transcript(&self, name: &str) -> Option<bruh_tui::link::AgentTranscript> {
         self.state.lock().unwrap().transcripts.get(name).cloned()
-    }
-    fn computer(&self, name: &str) -> Option<bruh_tui::computers::Attached> {
-        self.state.lock().unwrap().computers.get(name).cloned()
     }
     fn stop(&self, name: &str) -> Result<()> {
         self.call(self.client.stop(pb::StopRequest {
@@ -3279,21 +3258,18 @@ impl bruh_tui::McpControl for Link {
     }
 }
 
-/// The remote computer an agent's status says it is attached to.
-fn attached_from_proto(status: &pb::AgentStatus) -> Option<bruh_tui::computers::Attached> {
-    use bruh_tui::computers::Connection;
-    use pb::execution_target::Connection as Wire;
-    let target = status.execution.as_option()?;
-    Some(bruh_tui::computers::Attached {
-        id: target.computer.clone(),
-        endpoint: target.endpoint.clone(),
-        cwd: target.cwd.clone(),
-        connection: match target.connection.as_known() {
-            Some(Wire::CONNECTION_CONNECTED) => Connection::Connected,
-            Some(Wire::CONNECTION_CONNECTING) => Connection::Connecting,
-            _ => Connection::Disconnected,
-        },
-    })
+/// `status` received at `at`, its running step and turn timed as of now. A
+/// running agent whose step is not timed has been on it since it was seen.
+fn as_of_now(status: &pb::AgentStatus, at: Instant) -> pb::AgentStatus {
+    let mut status = status.clone();
+    let since = u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let running = status.state.as_known() == Some(pb::AgentState::AGENT_STATE_RUNNING);
+    status.step_elapsed_ms = match status.step_elapsed_ms {
+        Some(ms) => Some(ms.saturating_add(since)),
+        None => running.then_some(since),
+    };
+    status.turn_elapsed_ms = status.turn_elapsed_ms.map(|ms| ms.saturating_add(since));
+    status
 }
 
 impl bruh_tui::SecretControl for Link {

@@ -4,7 +4,7 @@
 use std::sync::Mutex;
 
 use anyhow::Result;
-use bruh_core::delivery;
+
 use bruh_proto::pb;
 
 use crate::link::{self, PendingKind};
@@ -87,8 +87,8 @@ impl link::Queue for Queue {
     fn snapshot(&self) -> pb::InboxSnapshot {
         self.inbox.lock().unwrap().clone()
     }
-    fn delivery(&self) -> delivery::Snapshot {
-        self.delivered.delivery()
+    fn delivery(&self) -> pb::Delivery {
+        link::delivery_fixture(self.delivered.delivery())
     }
     fn push_user(&self, text: String) -> Result<()> {
         self.delivered.push_user(text.clone());

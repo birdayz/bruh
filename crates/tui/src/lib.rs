@@ -76,6 +76,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 #[cfg(test)]
 use bruh_core::event;
+#[cfg(test)]
 use bruh_core::event::Event;
 use bruh_core::fmt;
 use bruh_core::provider::ProviderId;
@@ -3137,7 +3138,7 @@ impl Ui {
         self.fold_task_news(news, screen.width().max(1))
     }
 
-    fn fold_task_news(&mut self, news: link::TaskNews, width: usize) -> Result<()> {
+    fn fold_task_news(&mut self, news: link::TaskNews, _width: usize) -> Result<()> {
         let (update, result) = news;
         let (id, tool) = (update.id, update.tool);
         let state = tasks::state_kind(update.state.as_known());
@@ -3235,12 +3236,10 @@ impl Ui {
 
     /// Whether any other agent is mid-turn, so its live row needs animating.
     fn agents_running(&self) -> bool {
-        self.opts.agents.as_ref().is_some_and(|agents| {
-            agents
-                .entries()
-                .iter()
-                .any(|entry| entry.state == bruh_agents::State::Running)
-        })
+        self.opts
+            .agents
+            .as_ref()
+            .is_some_and(|agents| agents.entries().iter().any(agents::running))
     }
 
     /// `:pwd`, or a `:cd` that `directory` could not turn into a path.
@@ -3269,71 +3268,83 @@ impl Ui {
     }
 
     /// The root as a row of the agents panel, from what the status bar knows.
-    fn root_entry(&self) -> bruh_agents::Entry {
-        use bruh_agents::LiveStep;
+    fn root_entry(&self) -> pb::AgentStatus {
         use pb::Phase;
+        use pb::agent_live_step::Kind;
         let running = self.status.phase != Phase::Idle;
-        let step_since = self.turn_started.unwrap_or_else(Instant::now);
-        let step = match self.status.phase {
-            Phase::Idle | Phase::Unspecified => None,
-            Phase::AwaitingProvider => Some((
-                if self.md.is_some() || !self.streaming.is_empty() {
-                    LiveStep::Responding {
-                        bytes: self.streaming.len(),
-                    }
-                } else {
-                    LiveStep::AwaitingProvider
-                },
-                step_since,
-            )),
-            Phase::RunningTools => Some((
-                LiveStep::RunningTools {
-                    total: usize::from(self.tool_transcript.has_pending()),
-                },
-                step_since,
-            )),
-            Phase::CheckingStop => Some((LiveStep::CheckingStop, step_since)),
+        let since_turn =
+            |started: Instant| u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let step = |kind: Kind| pb::AgentLiveStep {
+            kind: kind.into(),
+            ..Default::default()
         };
-        bruh_agents::Entry {
-            name: bruh_agents::ROOT.into(),
-            parent: String::new(),
-            depth: 0,
+        let live_step = match self.status.phase {
+            Phase::Idle | Phase::Unspecified => None,
+            Phase::AwaitingProvider if self.md.is_some() || !self.streaming.is_empty() => {
+                Some(pb::AgentLiveStep {
+                    stream_bytes: self.streaming.len() as u64,
+                    ..step(Kind::KIND_RESPONDING)
+                })
+            }
+            Phase::AwaitingProvider => Some(step(Kind::KIND_AWAITING_PROVIDER)),
+            Phase::RunningTools => Some(pb::AgentLiveStep {
+                running_tools: u32::from(self.tool_transcript.has_pending()),
+                ..step(Kind::KIND_RUNNING_TOOLS)
+            }),
+            Phase::CheckingStop => Some(step(Kind::KIND_CHECKING_STOP)),
+        };
+        pb::AgentStatus {
+            name: agents::ROOT.into(),
             state: if running {
-                bruh_agents::State::Running
+                pb::AgentState::AGENT_STATE_RUNNING
             } else {
-                bruh_agents::State::Idle
-            },
-            provider: self.status.provider.clone(),
+                pb::AgentState::AGENT_STATE_IDLE
+            }
+            .into(),
+            provider: pb::ProviderIdentity {
+                r#type: self.status.provider.kind.clone(),
+                name: self.status.provider.name.clone(),
+                ..Default::default()
+            }
+            .into(),
             model: self.status.model.clone(),
             effort: self
                 .inbox
                 .snapshot()
                 .settings
                 .as_option()
-                .and_then(|settings| settings.effort.clone()),
-            cwd: self.places.cwd.clone().unwrap_or_default(),
-            computer: None,
-            tools: None,
-            activity: self.tool_transcript.running(),
-            step,
-            turn: self.turn_started.map(|started| (started, self.turn_tools)),
-            bg_tasks: self.tasks.tally().running as usize,
-            last_error: self.turn_failed.clone(),
-            last_reply: None,
-            turns: self.conversation.turn as u32,
-            // stage-3: the agents table reads pb (stage3-b).
-            cost: bruh_core::Cost {
-                steps: self.cost.steps,
-                fresh_input: self.cost.fresh_input,
-                cached_input: self.cost.cached_input,
-                cache_write: self.cost.cache_write,
-                output: self.cost.output,
-                context: self.cost.context,
-            },
-            waiting: Vec::new(),
-            held: None,
-            colour: 0,
-            journal: self.inbox.session_path(),
+                .and_then(|settings| settings.effort.clone())
+                .unwrap_or_default(),
+            cwd: self
+                .places
+                .cwd
+                .as_deref()
+                .map(|cwd| cwd.display().to_string())
+                .unwrap_or_default(),
+            activity: self
+                .tool_transcript
+                .running()
+                .map(|(tool, args)| pb::Call {
+                    tool,
+                    args,
+                    ..Default::default()
+                })
+                .into(),
+            step_elapsed_ms: live_step
+                .as_ref()
+                .map(|_| self.turn_started.map_or(0, since_turn)),
+            live_step: live_step.into(),
+            turn_elapsed_ms: self.turn_started.map(since_turn),
+            turn_calls: self.turn_started.map(|_| self.turn_tools as u32),
+            bg_tasks: Some(u32::try_from(self.tasks.tally().running).unwrap_or(u32::MAX)),
+            last_error: self.turn_failed.clone().unwrap_or_default(),
+            turns: Some(self.conversation.turn as u32),
+            cost: self.cost.clone().into(),
+            journal: self
+                .inbox
+                .session_path()
+                .map(|path| path.display().to_string()),
+            ..Default::default()
         }
     }
 
@@ -3359,7 +3370,7 @@ impl Ui {
             let viewed = self
                 .viewing
                 .as_ref()
-                .map_or(bruh_agents::ROOT, |v| v.name.as_str());
+                .map_or(agents::ROOT, |v| v.name.as_str());
             let mut panel = agents::Panel::at(&listed(self), viewed);
             let mut changed = control.subscribe();
             let places = self.places.clone();
@@ -3369,9 +3380,7 @@ impl Ui {
                 paint_panel(&mut term, |frame| {
                     panel.draw(frame, &entries, &deleted, &places)
                 })?;
-                let running = entries
-                    .iter()
-                    .any(|entry| entry.state == bruh_agents::State::Running);
+                let running = entries.iter().any(agents::running);
                 let event = tokio::select! {
                     wake = self.panel_wake(keys, width) => match wake? {
                         PanelWake::Terminal(event) => event,
@@ -4701,7 +4710,7 @@ impl Ui {
     fn fold_event(&mut self, ev: Event, width: usize) -> Result<()> {
         let projection = self
             .projection
-            .get_or_insert_with(|| bruh_web::Projection::new(bruh_agents::ROOT));
+            .get_or_insert_with(|| bruh_web::Projection::new(agents::ROOT));
         for news in tests::news(projection, ev) {
             self.root_news(news, width)?;
         }
@@ -5665,19 +5674,14 @@ impl Ui {
         // served before the unbounded prompt.
         let delivery = self.delivery_snapshot();
         if let Some(input) = delivery.inputs.iter().find(|input| {
-            matches!(
-                input.state,
-                bruh_core::delivery::State::Queued | bruh_core::delivery::State::Accepted
-            )
+            delivery::queued(input)
+                || input.state.as_known()
+                    == Some(bruh_proto::pb::delivery_input::State::STATE_ACCEPTED)
         }) && rows.len() < extra
         {
             rows.push(
                 view::note(&view::clip(
-                    &format!(
-                        "  input #{} · {} · :delivery",
-                        input.id,
-                        delivery.status(input)
-                    ),
+                    &format!("  input #{} · {} · :delivery", input.id, input.status),
                     width,
                 ))
                 .into(),
@@ -5842,17 +5846,23 @@ impl Ui {
 
     /// The remote computer `agent` is attached to, as the connection
     /// reports it.
-    pub(crate) fn attached_computer(&self, agent: &str) -> Option<computers::Attached> {
-        self.opts.agents.as_ref()?.computer(agent)
+    pub(crate) fn attached_computer(&self, agent: &str) -> Option<bruh_proto::pb::ExecutionTarget> {
+        self.opts
+            .agents
+            .as_ref()?
+            .entry(agent)?
+            .execution
+            .into_option()
     }
 
     fn status_line(&self, width: usize) -> Line<'static> {
         let palette = self.palette.borrow();
         // The root's calls run where it is attached, not in the session's
         // directory, once that is another computer.
-        let here = self
-            .attached_computer(bruh_agents::ROOT)
-            .map_or_else(|| self.pwd.clone(), |computer| computer.location());
+        let here = self.attached_computer(agents::ROOT).map_or_else(
+            || self.pwd.clone(),
+            |computer| computers::location(&computer),
+        );
         let location = self
             .session_name
             .as_ref()
@@ -6116,7 +6126,7 @@ mod tests {
             root,
             Script {
                 remote,
-                projection: bruh_web::Projection::new(bruh_agents::ROOT),
+                projection: bruh_web::Projection::new(agents::ROOT),
             },
         )
     }

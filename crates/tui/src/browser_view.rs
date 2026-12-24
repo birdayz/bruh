@@ -795,14 +795,14 @@ impl Ui {
         let wanted = self
             .viewing
             .as_ref()
-            .map_or(bruh_agents::ROOT, |v| v.name.as_str());
+            .map_or(crate::agents::ROOT, |v| v.name.as_str());
         if agents.iter().any(|a| a == wanted) {
             wanted.to_string()
         } else {
             agents
                 .into_iter()
                 .next()
-                .unwrap_or_else(|| bruh_agents::ROOT.to_string())
+                .unwrap_or_else(|| crate::agents::ROOT.to_string())
         }
     }
 

@@ -59,7 +59,7 @@ impl link::Queue for Remote {
     fn snapshot(&self) -> pb::InboxSnapshot {
         link::Queue::snapshot(&self.inbox)
     }
-    fn delivery(&self) -> bruh_core::delivery::Snapshot {
+    fn delivery(&self) -> bruh_proto::pb::Delivery {
         link::Queue::delivery(&self.inbox)
     }
     fn push_user(&self, text: String) -> Result<()> {

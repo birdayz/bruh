@@ -471,7 +471,9 @@ impl Ui {
                 .agents
                 .as_ref()
                 .and_then(|agents| agents.entry(name))
-                .and_then(|entry| entry.journal),
+                .and_then(|entry| entry.journal)
+                .filter(|journal| !journal.is_empty())
+                .map(std::path::PathBuf::from),
             None => self.inbox.session_path(),
         };
         Ok(calls.page(link::CallsRequest {
