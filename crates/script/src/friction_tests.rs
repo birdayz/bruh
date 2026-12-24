@@ -281,15 +281,16 @@ async fn embedded_text_that_breaks_the_parse_says_why() {
             "At script.ts:1:24, \\\\` is a literal backslash",
         ),
         ("const s = `a ${b c}`;", "interpolation"),
+        // At statement level the parser's only help is a semicolon.
         (
             "const s = `a `b` c`;",
             "The backtick at script.ts:1:14 ends",
         ),
-        // The parser's only help is a semicolon, and not right after the
-        // backtick: README.md parses as a member access.
+        // The same, with the error away from the backtick: `pass ` - v
+        // parses, and the semicolon is missing only after `v`.
         (
-            "const s = `see `README.md` for`;",
-            "The backtick at script.ts:1:16 ends",
+            "const s = `pass `-v flag` here`;",
+            "The backtick at script.ts:1:17 ends",
         ),
     ] {
         let error = execute(source, host(), Limits::default())
