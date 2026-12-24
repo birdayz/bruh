@@ -145,6 +145,65 @@ fn ends_gracefully_on(signal: i32) {
     );
 }
 
+/// A terminal that closes hangs up its session leader and its foreground
+/// process group, and bruh is both: one hangup can arrive as two `SIGHUP`s.
+/// The second is not a human asking twice, so the teardown the first started
+/// still gives the background command its grace. Seen on macOS CI as
+/// `closing_the_tuis_terminal_leaves_no_orphan` missing its `termed` marker:
+/// the second hangup killed the group outright.
+#[test]
+fn a_repeated_hangup_does_not_cut_the_teardown_short() {
+    let dir = tempfile::tempdir().unwrap();
+    let script_path = dir.path().join("script.json");
+    let pgid = marker(dir.path(), "pgid");
+    let termed = marker(dir.path(), "termed");
+    // Slow to clean up, so the second hangup lands while it does.
+    let command = format!(
+        "trap 'sleep 1; touch \"{}\"; exit 143' TERM; sleep 300 & echo $$ > \"{p}.tmp\"; mv \"{p}.tmp\" \"{p}\"; wait",
+        termed.display(),
+        p = pgid.display(),
+    );
+    let script = serde_json::json!({ "steps": [
+        { "calls": [{ "id": "b1", "name": "bash",
+            "args": serde_json::json!({ "command": command, "background": true }).to_string() }] },
+        { "text": "started" },
+    ]});
+    std::fs::write(&script_path, script.to_string()).unwrap();
+    harness::tool_mode::pin_standard_tools(dir.path());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bruh"))
+        .args([
+            "--provider",
+            "mock/default",
+            "--plain",
+            "--no-session",
+            "--no-context-files",
+            "--no-browser",
+            "--no-desktop",
+            "--no-skills",
+        ])
+        .env(bruh_core::mock::SCRIPT_ENV, &script_path)
+        .env("HOME", dir.path())
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+    let mut run = Run {
+        pgid: read_pgid(dir.path()),
+        child,
+        dir,
+    };
+    run.signal(libc::SIGHUP);
+    std::thread::sleep(Duration::from_millis(300));
+    run.signal(libc::SIGHUP);
+    let status = run.exit();
+    assert_eq!(status.code(), Some(128 + libc::SIGHUP), "{status:?}");
+    assert!(!group_exists(run.pgid), "the background command outlived bruh");
+    assert!(run.termed(), "the second hangup killed it without its grace");
+}
+
 #[test]
 fn sigterm_runs_the_teardown_and_leaves_no_orphan() {
     ends_gracefully_on(libc::SIGTERM);

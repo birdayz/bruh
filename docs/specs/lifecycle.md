@@ -281,7 +281,10 @@ non-interactive shell's background job ignores `SIGINT` and `SIGQUIT`) would
 otherwise stay ignored in every child and turn each graceful stop into the
 `SIGKILL` after the grace.
 
-A second signal during teardown kills every owned group and exits at once. The
+A second signal during teardown kills every owned group and exits at once,
+except `SIGHUP`: nobody repeats a hangup to hurry bruh, and one closed terminal
+can deliver it twice (to the session leader and to the foreground process
+group, which bruh can both be), so a later hangup leaves the teardown alone. The
 runtime is then shut down with a 2 s bound (`shutdown_timeout`), so a blocking
 job that never returns cannot hold the exit; a final `kill_all` runs after it.
 
