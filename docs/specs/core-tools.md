@@ -711,7 +711,8 @@ Layered. Each layer only runs if the one above found nothing.
    by part of the offset it would change the structure. Then nothing is
    applied, and the miss is reported as usual, its first sentence adding that
    the shifted match exists and that `new` has a line shallower than old's
-   indentation. There is no special rule for column 0. Lines compare without their line endings, so a
+   indentation (for a SEARCH/REPLACE block: the REPLACE text has a line
+   shallower than the SEARCH text's indentation). There is no special rule for column 0. Lines compare without their line endings, so a
    SEARCH block put into a CRLF file's endings matches too, and a CRLF file
    gets CRLF lines. The offset is reported in spaces only when both
    indentations are all spaces; otherwise the note names both.

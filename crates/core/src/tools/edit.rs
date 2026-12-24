@@ -498,9 +498,15 @@ impl Edit {
                 match shifted(content, &e.old, &e.new) {
                     Shift::None => {}
                     Shift::Shallow { line, ours } => {
+                        // A SEARCH/REPLACE block has no `old` or `new`.
+                        let (new, old) = if what == "`old`" {
+                            ("`new`", "old's")
+                        } else {
+                            ("the REPLACE text", "the SEARCH text's")
+                        };
                         rule.push_str(&format!(
-                            "; with its indentation shifted it matches at line {}, but `new` has \
-                             a line shallower than old's indentation ({ours}), so `new` cannot \
+                            "; with its indentation shifted it matches at line {}, but {new} has \
+                             a line shallower than {old} indentation ({ours}), so {new} cannot \
                              be shifted consistently and nothing was applied",
                             line + 1
                         ));
@@ -3224,6 +3230,39 @@ mod tests {
             out.text
         );
         assert_eq!(read(&ctx, "m.go"), src);
+    }
+
+    #[tokio::test]
+    async fn a_search_block_shallower_than_its_search_text_names_the_block_texts() {
+        let (_d, ctx) = fixture();
+        let src = "def f():\n    if a:\n        x = 1\n    return x\n";
+        write(&ctx, "m.py", src);
+
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "m.py",
+                "patch": "<<<<<<< SEARCH\n      if a:\n          x = 1\n=======\n      if a:\n          x = 1\n  y = 2\n>>>>>>> REPLACE\n" }),
+        )
+        .await;
+
+        assert!(out.is_error, "{}", out.text);
+        assert!(
+            out.text.starts_with("SEARCH/REPLACE block 1: "),
+            "{}",
+            out.text
+        );
+        assert!(
+            out.text.contains(
+                "with its indentation shifted it matches at line 2, but the REPLACE text has a \
+                 line shallower than the SEARCH text's indentation (6 spaces), so the REPLACE \
+                 text cannot be shifted consistently and nothing was applied"
+            ),
+            "{}",
+            out.text
+        );
+        assert!(!out.text.contains("`new`"), "{}", out.text);
+        assert_eq!(read(&ctx, "m.py"), src);
     }
 
     /// The refusal for a `new` with a line shallower than `old`'s indentation.
