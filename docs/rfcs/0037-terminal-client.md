@@ -513,7 +513,21 @@ unchanged in what they assert.
 - Viewing an agent whose transcript is not cached yet shows its heading and
   fills in when `Watch` sends it, instead of reading its journal.
 
-**Measured.** MEASUREMENTS
+**Measured.** `embedded_performance.rs` in release with the scripted model,
+interleaved run by run, `BRUH_BASELINE` a release build of `main` before this
+change (`a9016984`, stage 2) against this build; both run on an embedded host.
+At `0f05db12` (the hot path as merged), load average 88 falling to 35:
+
+| | main (stage 2) | stage 3 | difference | threshold |
+|:-|-:|-:|-:|:-|
+| first frame, resuming a 10,000-entry journal (median of 7) | 131 ms | 129 ms | −1 % | within 10 %: passes |
+| keystroke to frame while streaming (median of 90; p90) | 1.16 ms (2.16) | 1.16 ms (2.17) | +0.00 ms | within 2 ms: passes |
+| CPU for a streamed turn, ~2,000 deltas in 12.6 s (median of 5) | 1.00 s | 1.02 s | +2 % | within 10 %: passes |
+
+An earlier run, at `5609d371` under heavier load (30 rising to 103): 493 / 435 ms
+(−12 %), 2.41 / 2.55 ms (+0.14 ms), 1.06 / 1.05 s (−1 %). Reading `pb` in the
+terminal costs about what converting it to core's values in the connection did;
+the per-message work moved, it did not grow.
 
 ## Specs to change
 
