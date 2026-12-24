@@ -692,4 +692,52 @@ mod tests {
         empty.key(KeyCode::Enter.into(), &[], 1);
         assert!(empty.detail.is_none());
     }
+
+    /// A finished task's result is the update's typed one, whatever legacy
+    /// annotation sits beside it; an older host sends only the legacy fields,
+    /// which are read then: whether it failed, its presentation and its time.
+    #[test]
+    fn task_results_use_legacy_fields_only_when_the_typed_result_is_absent() {
+        use bruh_core::tool::{Diff, Done, ToolPresentation};
+        let tasks = bruh_core::task::Tasks::new();
+        let mut expected = Done::err("exit 7");
+        expected.elapsed = Some(Duration::from_millis(456));
+        expected.presentation = Some(ToolPresentation::Diff(Diff {
+            added: 1,
+            removed: 0,
+            lines: vec![],
+            path: None,
+        }));
+        let event = bruh_core::Event::Task {
+            id: 12,
+            tool: "bash".into(),
+            state: bruh_core::task::State::Failed,
+            result: Some(Box::new(expected.clone())),
+        };
+        let original =
+            bruh_web::proto_conv::task_update_to_proto(&event, &tasks.activity()).unwrap();
+
+        let mut update = original.clone();
+        update.has_result = false;
+        update.is_error = false;
+        update.presentation_json = Some("invalid legacy annotation".into());
+        update.elapsed_ms = None;
+        let read = result(&update).unwrap();
+        assert_eq!(read.id, "12");
+        assert_eq!(read.output, "exit 7");
+        assert!(read.is_error);
+        assert_eq!(crate::result::presentation(&read), expected.presentation);
+        assert_eq!(crate::result::elapsed(&read), expected.elapsed);
+
+        let mut legacy = original;
+        legacy.result = Default::default();
+        let read = result(&legacy).unwrap();
+        assert_eq!(read.id, "12");
+        assert!(read.output.is_empty());
+        assert!(read.is_error);
+        assert_eq!(crate::result::presentation(&read), expected.presentation);
+        assert_eq!(crate::result::elapsed(&read), expected.elapsed);
+        legacy.has_result = false;
+        assert!(result(&legacy).is_none());
+    }
 }

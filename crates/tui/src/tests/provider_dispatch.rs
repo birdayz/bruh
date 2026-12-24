@@ -151,6 +151,8 @@ struct Host {
     /// Readiness the account has by the next listing: another viewer signed
     /// in meanwhile, say.
     refresh_to: Mutex<Option<bool>>,
+    /// The host lists its accounts but cannot reach their catalogs.
+    unreachable: AtomicBool,
 }
 
 impl Host {
@@ -215,8 +217,10 @@ impl link::Providers for Host {
         self.record(HostCall::ModelInfo(provider.clone(), model.into()));
         let leaf = self.leaf(provider);
         let model = model.to_string();
+        let unreachable = self.unreachable.load(Ordering::SeqCst);
         Box::pin(async move {
             let leaf = leaf.ok_or_else(|| anyhow::anyhow!("no such provider"))?;
+            anyhow::ensure!(!unreachable, "the host could not reach the provider");
             if model.is_empty() {
                 return Ok(pb::GetModelInfoResponse {
                     default_model: leaf.model.clone(),
@@ -326,6 +330,7 @@ fn fixture(work_ready: bool) -> Fixture {
         supported: work_id.clone(),
         calls: Mutex::new(Vec::new()),
         refresh_to: Mutex::new(None),
+        unreachable: AtomicBool::new(false),
     });
     Fixture {
         providers,
@@ -486,6 +491,7 @@ async fn initialization_loads_metadata_and_status_from_the_selected_named_instan
             supported: fixture.work_id.clone(),
             calls: Mutex::new(Vec::new()),
             refresh_to: Mutex::new(None),
+            unreachable: AtomicBool::new(false),
         });
         let settings = bruh_core::action::Settings {
             provider: selected.id(),
@@ -572,6 +578,33 @@ async fn catalog_queries_only_the_requested_full_pair_and_retains_its_metadata()
     assert!(fixture.host.take_calls().is_empty());
     assert!(fixture.work.take_calls().is_empty());
     assert!(fixture.default.take_calls().is_empty());
+}
+
+/// A ready account whose catalog the host cannot give still offers its
+/// configured default model, with nothing known about it.
+#[tokio::test]
+async fn a_catalog_the_host_cannot_give_still_offers_the_configured_default() {
+    let fixture = fixture(true);
+    fixture.host.unreachable.store(true, Ordering::SeqCst);
+    let providers = fixture.shown().unwrap();
+    let entry = listed(&providers.list(), &fixture.work_id).cloned();
+    assert!(entry.as_ref().is_some_and(|entry| entry.available));
+    let (id, loaded) = load_catalog(providers, entry, fixture.work_id.clone()).await;
+    assert_eq!(id, fixture.work_id);
+    let CatalogLoad::Ready(choices, unavailable) = loaded else {
+        panic!("an unreachable catalog did not fall back to the default model");
+    };
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0].id, fixture.work.model);
+    assert_eq!(choices[0].info, pb::GetModelInfoResponse::default());
+    assert!(unavailable.is_empty());
+    assert_eq!(
+        fixture.host.take_calls(),
+        [
+            HostCall::ModelInfo(fixture.work_id.clone(), String::new()),
+            HostCall::ModelInfo(fixture.work_id.clone(), fixture.work.model.clone()),
+        ]
+    );
 }
 
 #[tokio::test]

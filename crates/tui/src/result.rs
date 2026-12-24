@@ -225,4 +225,79 @@ mod tests {
         let effects = super::effects(&bare);
         assert!(effects.tests.is_empty() && effects.activity.is_none());
     }
+
+    fn packed<M: Message + MessageName>(message: &M) -> buffa_types::google::protobuf::Any {
+        buffa_types::google::protobuf::Any::pack(message, M::TYPE_URL)
+    }
+
+    /// A message effect without a receiver or with a kind this side does not
+    /// know is no message: it is skipped, and the valid ones around it keep
+    /// their order.
+    #[test]
+    fn a_malformed_message_is_skipped_and_the_rest_kept_in_order() {
+        use pb::__buffa::oneof::message_sent::To;
+        use pb::message_sent::Kind::{KIND_NOTE, KIND_REQUEST, KIND_UNSPECIFIED};
+        let message =
+            |to: Option<To>, kind: buffa::EnumValue<pb::message_sent::Kind>, body: &str| {
+                packed(&pb::MessageSent {
+                    to,
+                    kind,
+                    body: body.into(),
+                    size: body.len() as u32,
+                    ..Default::default()
+                })
+            };
+        let agent = |name: &str| Some(To::Agent(name.into()));
+        let result = pb::ToolResult {
+            effects: vec![
+                message(agent("a"), KIND_NOTE.into(), "first"),
+                message(None, KIND_NOTE.into(), "nowhere"),
+                message(agent("b"), KIND_UNSPECIFIED.into(), "no kind"),
+                // A kind from a newer sender.
+                message(agent("b"), buffa::EnumValue::Unknown(7), "newer kind"),
+                message(agent("c"), KIND_REQUEST.into(), "last"),
+            ],
+            ..Default::default()
+        };
+        let bodies: Vec<_> = effects(&result)
+            .messages
+            .iter()
+            .map(|message| message.body.clone())
+            .collect();
+        assert_eq!(bodies, ["first", "last"]);
+    }
+
+    /// A schedule change without an action this side knows, or without a
+    /// timing, names no schedule: it is skipped, the rest kept in order.
+    #[test]
+    fn a_schedule_without_a_known_action_or_timing_is_skipped() {
+        use pb::__buffa::oneof::schedule::Timing;
+        use pb::schedule::Action::{ACTION_CREATED, ACTION_DELETED, ACTION_UNSPECIFIED};
+        let schedule =
+            |action: buffa::EnumValue<pb::schedule::Action>, timing: Option<Timing>, name: &str| {
+                packed(&pb::Schedule {
+                    action,
+                    timing,
+                    name: name.into(),
+                    ..Default::default()
+                })
+            };
+        let at = || Some(Timing::At("2027-01-15T08:00:00Z".into()));
+        let result = pb::ToolResult {
+            effects: vec![
+                schedule(ACTION_CREATED.into(), at(), "first"),
+                schedule(ACTION_CREATED.into(), None, "untimed"),
+                schedule(ACTION_UNSPECIFIED.into(), at(), "no action"),
+                schedule(buffa::EnumValue::Unknown(9), at(), "newer action"),
+                schedule(ACTION_DELETED.into(), at(), "last"),
+            ],
+            ..Default::default()
+        };
+        let names: Vec<_> = effects(&result)
+            .schedules
+            .iter()
+            .map(|schedule| schedule.name.clone())
+            .collect();
+        assert_eq!(names, ["first", "last"]);
+    }
 }

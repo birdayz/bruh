@@ -154,4 +154,38 @@ mod tests {
         assert_eq!(ours.context, cores.context);
         assert_eq!(turn(&ours), bruh_core::fmt::turn(&cores));
     }
+
+    /// An older host times a step in milliseconds only: those are read when
+    /// the nanosecond fields are absent, and the nanoseconds win when both are.
+    #[test]
+    fn timing_falls_back_to_milliseconds_without_nanoseconds() {
+        let older = pb::StepUsage {
+            elapsed_ms: 55,
+            ttft_ms: Some(20),
+            ..Default::default()
+        };
+        assert_eq!(
+            timing(&older),
+            (Duration::from_millis(55), Some(Duration::from_millis(20)))
+        );
+        let untimed = pb::StepUsage {
+            elapsed_ms: 55,
+            ..Default::default()
+        };
+        assert_eq!(timing(&untimed), (Duration::from_millis(55), None));
+        let exact = pb::StepUsage {
+            elapsed_ms: 55,
+            elapsed_ns: Some(55_123_456),
+            ttft_ms: Some(20),
+            ttft_ns: Some(20_000_001),
+            ..Default::default()
+        };
+        assert_eq!(
+            timing(&exact),
+            (
+                Duration::from_nanos(55_123_456),
+                Some(Duration::from_nanos(20_000_001))
+            )
+        );
+    }
 }

@@ -813,6 +813,8 @@ mod tests {
     enum Reply {
         Now(Box<pb::QuotaReport>),
         Held(tokio::sync::oneshot::Receiver<pb::QuotaReport>),
+        /// The host could not reach the provider's quota source.
+        Unreachable,
     }
 
     /// Ends a held read; `false` when its reader already gave up.
@@ -830,6 +832,9 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push_back(Reply::Now(Box::new(report)));
+        }
+        fn push_unreachable(&self) {
+            self.replies.lock().unwrap().push_back(Reply::Unreachable);
         }
         fn push_held(&self) -> Held {
             let (complete, wait) = tokio::sync::oneshot::channel();
@@ -937,6 +942,10 @@ mod tests {
                 // The whole guard, not only its flag: dropping the read drops it.
                 let mut guard = guard;
                 let report = match reply {
+                    Some(Reply::Unreachable) => {
+                        guard.completed = true;
+                        anyhow::bail!("the host could not reach the quota source");
+                    }
                     Some(Reply::Now(report)) => *report,
                     Some(Reply::Held(wait)) => wait
                         .await
@@ -1457,6 +1466,28 @@ mod tests {
             1,
             "model and effort keys do not fetch quota"
         );
+    }
+
+    /// A read the host could not answer is the source not being reached:
+    /// said so, never mistaken for a provider without quota.
+    #[tokio::test]
+    async fn an_unreachable_source_is_a_transport_failure_not_an_unsupported_report() {
+        let fake = Arc::new(Source::default());
+        let providers = fake_of(&fake);
+        let mut pane = Pane::default();
+        fake.push_unreachable();
+        pane.open(&providers, scripted());
+        let completion = pane.next().await;
+        pane.accept(completion);
+        assert_eq!(fake.call_count(), 1);
+        assert_eq!(
+            pane.reports[&scripted()].report,
+            failed(pb::QuotaErrorKind::Transport)
+        );
+        let text = pane.lines(120, Instant::now()).join("\n");
+        assert!(text.contains("source could not be reached"), "{text}");
+        assert!(!text.contains("Not supported"), "{text}");
+        assert!(screen(&pane, 120, 20).contains("source could not be reached"));
     }
 
     #[tokio::test]

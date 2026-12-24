@@ -754,6 +754,73 @@ mod tests {
         );
     }
 
+    /// A group of a kind this side does not know is skipped, and so is one
+    /// of no kind; an exploring action it does not know is counted with the
+    /// omitted ones.
+    #[test]
+    fn an_activity_kind_or_action_this_side_does_not_know_is_skipped_and_counted() {
+        let mut explore = group(ActivityKind::Explore, &[]);
+        explore.calls = 4;
+        explore.explore = vec![
+            read("/w/src/a.rs", Some("1-20")),
+            read("/w/src/b.rs", None),
+            read("/w/src/c.rs", None),
+        ];
+        explore.explore_omitted = 1;
+        let mut command = group(ActivityKind::Command, &[]);
+        command.calls = 2;
+        command.commands = vec![ActivityCommand {
+            command: "cargo build".into(),
+            exit: Some(0),
+            call: None,
+        }];
+        let mut browser = group(ActivityKind::Browser, &[]);
+        browser.calls = 1;
+        browser.pages = vec!["https://example.com/".into()];
+        let mut tool = group(ActivityKind::Tool, &[]);
+        tool.calls = 3;
+        tool.name = Some("zigbee.list_devices".into());
+        let report = report(Vec::new(), vec![explore, command, browser, tool]);
+        let sent = crate::result::sent_script(report);
+        let Some(ToolPresentation::CodeExecution(read)) = crate::result::presentation(&sent) else {
+            panic!("a script's presentation");
+        };
+        let mut effects = crate::result::effects(&sent);
+        let activity = effects.activity.as_mut().unwrap();
+        // From a newer sender: a kind this side does not know, one of no
+        // kind, and an exploring action it cannot read.
+        activity.groups[1].kind = buffa::EnumValue::Unknown(99);
+        activity.groups[2].kind = Kind::KIND_UNSPECIFIED.into();
+        activity.groups[0].explore[1].action = None;
+        let kinds: Vec<_> = groups(&effects).filter_map(kind).collect();
+        assert_eq!(kinds, [Kind::KIND_EXPLORE, Kind::KIND_TOOL]);
+        let places = Places {
+            cwd: Some("/w".into()),
+            ..Default::default()
+        };
+        let rows: Vec<String> = rows(&read, &effects, &places, &SyntaxPalette::default())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert!(
+            rows.iter()
+                .any(|row| row.trim_start().starts_with("Explored  2 files")),
+            "{rows:#?}"
+        );
+        assert!(
+            rows.iter().any(|row| row.trim() == "… 2 more actions"),
+            "{rows:#?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("Called") && row.contains("zigbee.list_devices")),
+            "{rows:#?}"
+        );
+        for gone in ["cargo build", "example.com", "Ran", "Browsed"] {
+            assert!(!rows.iter().any(|row| row.contains(gone)), "{rows:#?}");
+        }
+    }
+
     #[test]
     fn a_failed_command_keeps_the_line_that_says_what_failed() {
         let calls = vec![call(

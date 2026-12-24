@@ -57,6 +57,8 @@ pub use bruh_proto::{connect, proto};
 pub use auth::{Options, token_from_file};
 #[doc(hidden)]
 pub use conversation::Projection;
+#[doc(hidden)]
+pub use conversation::delivery as delivery_to_proto;
 pub use runtime::{ModelInfo, SessionAgent};
 use uploads::Uploads;
 pub use widgets::Widgets;

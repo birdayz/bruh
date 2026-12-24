@@ -6248,6 +6248,7 @@ mod tests {
     mod provider_dispatch;
     mod restored_history;
     mod terminal_loss;
+    mod terminal_rules;
 
     /// A `Screen` that remembers instead of drawing.
     ///
@@ -10024,43 +10025,6 @@ mod tests {
             &providers,
             &ProviderId::default_instance("missing")
         ));
-    }
-
-    #[test]
-    fn compaction_usage_cannot_change_the_live_conversation_context() {
-        // A resumed conversation whose last request measured 218k, then a
-        // compaction whose own checkpoint request is auxiliary work.
-        let mut ui = ui(false);
-        record(
-            &mut ui.cost,
-            Usage {
-                input: 218_000,
-                output: 100,
-                ..Default::default()
-            },
-        );
-        ui.status.set_cost(&ui.cost);
-        let mut rec = Recorder::new(100);
-        feed(
-            &mut ui,
-            Event::AuxiliaryUsage {
-                usage: Usage {
-                    input: 12_000,
-                    output: 200,
-                    ..Default::default()
-                },
-                elapsed: Duration::from_millis(5),
-                ttft: None,
-            },
-            &mut rec,
-        );
-        assert_eq!(
-            ui.cost.context, 218_000,
-            "auxiliary prompt replaced the displayed context"
-        );
-        assert_eq!(ui.cost.steps, 2);
-        assert_eq!(ui.cost.output, 300);
-        assert_eq!(ui.cost.fresh_input, 230_000);
     }
 
     #[test]

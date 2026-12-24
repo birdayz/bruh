@@ -827,7 +827,10 @@ fn stamps(change: &Change) -> bool {
         .is_some_and(|usage| usage.reasoning_times.iter().any(|time| time.ms.is_some())))
 }
 
-fn delivery(snapshot: &bruh_core::delivery::Snapshot) -> pb::Delivery {
+/// A delivery snapshot as `Watch` carries it; public for a frontend's
+/// tests, which build their queue's deliveries as the host does.
+#[doc(hidden)]
+pub fn delivery(snapshot: &bruh_core::delivery::Snapshot) -> pb::Delivery {
     use bruh_core::delivery::{State, WaitKind};
     pb::Delivery {
         owner: snapshot.owner.clone(),

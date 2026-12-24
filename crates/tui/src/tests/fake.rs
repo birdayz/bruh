@@ -88,7 +88,7 @@ impl link::Queue for Queue {
         self.inbox.lock().unwrap().clone()
     }
     fn delivery(&self) -> pb::Delivery {
-        link::delivery_fixture(self.delivered.delivery())
+        bruh_web::delivery_to_proto(&self.delivered.delivery())
     }
     fn push_user(&self, text: String) -> Result<()> {
         self.delivered.push_user(text.clone());
