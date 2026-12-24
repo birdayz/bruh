@@ -22,7 +22,7 @@ mod linux {
     /// the tests in it (they run concurrently), so that a child reading 1000
     /// was raised rather than inherited it. `None`: it cannot be, and the test
     /// is skipped.
-    fn below_children() -> Option<i32> {
+    fn lowered_for_test() -> Option<i32> {
         static LOWERED: std::sync::LazyLock<Option<i32>> =
             std::sync::LazyLock::new(|| super::super::lower_own_score(900));
         if LOWERED.is_none() {
@@ -35,7 +35,7 @@ mod linux {
     /// inherits it; bruh's own is left alone.
     #[tokio::test]
     async fn an_isolated_child_and_its_descendants_are_the_oom_killers_first_choice() {
-        let Some(before) = below_children() else {
+        let Some(before) = lowered_for_test() else {
             return;
         };
         let mut cmd = tokio::process::Command::new("sh");
@@ -99,44 +99,25 @@ mod linux {
         assert_eq!(kills_in(root.path(), "3:cpu:/z\n"), None);
     }
 
-    const AT_CHILDREN: &str = "BRUH_TEST_OOM_AT_CHILDREN";
-
     /// A bruh started by a bruh command inherits 1000, its children's score;
-    /// it lowers its own before its first child, rather than tie with them.
+    /// before its first child it goes to 500: below them, above the outer
+    /// bruh (which keeps its own, at most 500 on an ordinary machine).
     #[tokio::test]
     async fn a_bruh_started_at_the_childrens_score_lowers_its_own() {
-        if std::env::var_os(AT_CHILDREN).is_some() {
-            assert_eq!(own_score(), 1000);
-            let mut cmd = tokio::process::Command::new("sh");
-            cmd.arg("-c")
-                .arg("cat /proc/self/oom_score_adj")
-                .stdout(Stdio::piped());
-            isolate(&mut cmd);
-            let out = cmd.output().await.unwrap();
-            assert_eq!(String::from_utf8_lossy(&out.stdout), "1000\n");
-            let own = own_score();
-            assert!(own < 1000, "{own}");
+        if !super::super::at_childrens_score(
+            "process::oom::tests::linux::a_bruh_started_at_the_childrens_score_lowers_its_own",
+        ) {
             return;
         }
-        let output = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("echo 1000 > /proc/self/oom_score_adj && exec \"$@\"")
-            .arg("sh")
-            .arg(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "process::oom::tests::linux::a_bruh_started_at_the_childrens_score_lowers_its_own",
-                "--test-threads=1",
-            ])
-            .env(AT_CHILDREN, "1")
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "{stdout}{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert_eq!(own_score(), 1000);
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c")
+            .arg("cat /proc/self/oom_score_adj")
+            .stdout(Stdio::piped());
+        isolate(&mut cmd);
+        let out = cmd.output().await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "1000\n");
+        assert_eq!(own_score(), super::super::linux::NESTED_SCORE);
     }
 
     fn own_cgroup_is_root() -> bool {
@@ -158,7 +139,7 @@ mod linux {
     /// A `bash` command, under its supervisor, and what it starts.
     #[tokio::test]
     async fn a_bash_command_is_the_oom_killers_first_choice() {
-        if below_children().is_none() {
+        if lowered_for_test().is_none() {
             return;
         }
         let out = bash("cat /proc/self/oom_score_adj; (cat /proc/self/oom_score_adj)").await;
@@ -168,7 +149,7 @@ mod linux {
     /// A detached launch has no supervisor: the score is set before exec.
     #[tokio::test]
     async fn a_detached_bash_command_is_the_oom_killers_first_choice() {
-        if below_children().is_none() {
+        if lowered_for_test().is_none() {
             return;
         }
         let dir = tempfile::tempdir().unwrap();

@@ -36,10 +36,22 @@ pub(super) fn prefer(cmd: &mut tokio::process::Command) {
     }
 }
 
+/// Where a bruh started at its children's score goes: between the outer
+/// bruh (which keeps the score it was given, normally 0 or a service's) and
+/// its own children at 1000. The kernel's badness is roughly
+/// `rss + adj × memory / 1000`, so at 500 the nested bruh stays below its
+/// children unless it holds half the memory, and above an outer bruh at 0
+/// unless that one does. Lowering all the way would tie it with the outer
+/// bruh, which would then be killed for its size instead of its own tool.
+pub(super) const NESTED_SCORE: i32 = 500;
+
 pub(super) fn below_children() {
-    let at_children = std::fs::read_to_string("/proc/self/oom_score_adj")
-        .is_ok_and(|score| score.trim() == child_score!());
-    if at_children {
+    const PATH: &str = "/proc/self/oom_score_adj";
+    let at_children =
+        std::fs::read_to_string(PATH).is_ok_and(|score| score.trim() == child_score!());
+    // Refused only where the inherited minimum is above it: then as low as
+    // that minimum allows, still below the children.
+    if at_children && std::fs::write(PATH, NESTED_SCORE.to_string()).is_err() {
         let _ = lower_own_score(999);
     }
 }

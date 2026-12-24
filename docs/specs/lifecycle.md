@@ -222,9 +222,16 @@ use, more than bruh can, so every such child is taken before bruh. bruh keeps
 the score it was given, with one exception: a bruh started by a bruh command
 (a nested one-shot, a `bruh review`, a manual test) inherits 1000, would tie
 with its own children and lose by size. So before it starts its first child
-(`process::oom::below_children`, once), a bruh whose score is 1000 lowers it
-as far as it may, which is the score of the first bruh's parent rounded up to
-a step of 100.
+(`process::oom::below_children`, once), a bruh whose score is 1000 sets it to
+500. Both orderings hold: badness is roughly `rss + adj × memory / 1000`, so
+the nested bruh goes before an outer bruh at 0 unless the outer one holds half
+the memory, and after its own children unless it does. Lowering it further
+would tie it with the outer bruh, which would then be killed for its size in
+place of the tool it ran. The floor for an unprivileged write is the minimum
+the process inherited, which only a privileged writer sets (systemd's
+`OOMScoreAdjust`), not its parent's current score; where that minimum is
+above 500, the nested bruh goes to the lowest of 600, 700, 800, 900 and 999 it
+allows.
 
 The score is the machine's, not only bruh's: in a machine-wide OOM these
 children go before every other process, not just before bruh, and a detached

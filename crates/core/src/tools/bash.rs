@@ -2067,6 +2067,23 @@ mod tests {
         assert!(!ctx.cwd.join("ran").exists());
     }
 
+    /// A supervised command is not spawned through `prefer`; building it
+    /// still ranks a bruh started at its children's score below them.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_supervised_command_lowers_a_nested_bruh_below_it() {
+        if !crate::process::oom::at_childrens_score(
+            "tools::bash::tests::a_supervised_command_lowers_a_nested_bruh_below_it",
+        ) {
+            return;
+        }
+        let score = || std::fs::read_to_string("/proc/self/oom_score_adj").unwrap();
+        assert_eq!(score().trim(), "1000");
+        let dir = tempfile::tempdir().unwrap();
+        let _ = supervised_command(&tokio::process::Command::new("true"), dir.path());
+        assert_eq!(score().trim(), "500");
+    }
+
     #[test]
     fn sigkill_is_named_as_a_signal_and_as_a_shell_status() {
         assert_eq!(
