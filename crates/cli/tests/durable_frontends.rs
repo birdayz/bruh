@@ -264,6 +264,26 @@ fn quitting_mid_turn_beside_a_daemon_can_still_stop_it() {
     assert_stopped(&daemon.dir, &journal(&daemon.dir));
 }
 
+/// A daemon that is there but slow to answer is still a daemon: quitting
+/// asks rather than stopping the turn. The probe used to give up after
+/// 500 ms, which a loaded CI runner exceeded, and the terminal quit and
+/// stopped the turn as if no daemon ran.
+#[test]
+fn quitting_mid_turn_beside_a_slow_daemon_still_asks() {
+    let daemon = Daemon::start(&hanging());
+    let mut pty = beside_a_daemon(&daemon);
+    go(&mut pty, &daemon.dir);
+    daemon.pause(true);
+    pty.send(key::CTRL_D);
+    // Longer than the old probe's whole budget, then the daemon answers.
+    pty.pump_for(Duration::from_millis(1500));
+    daemon.pause(false);
+    pty.until_volatile(|vt| vt.screen().contains(ASKED));
+    pty.send(b"s");
+    pty.wait_for_exit(Duration::from_secs(30));
+    assert_stopped(&daemon.dir, &journal(&daemon.dir));
+}
+
 /// `bruh --plain` with the model's script, its stdin a pipe held open.
 fn plain(dir: &Path, script: &str, extra: &[&str]) -> Child {
     std::fs::write(dir.join("script.json"), script).unwrap();
