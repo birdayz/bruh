@@ -28,7 +28,8 @@ struct Header {
 #[derive(Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub(crate) enum StoredItem {
-    Conversation(Item),
+    /// Boxed: an `Item` is several times the size of a plugin record.
+    Conversation(Box<Item>),
     Plugin {
         #[serde(rename = "type")]
         tag: PluginTag,
@@ -46,7 +47,7 @@ pub(crate) enum PluginTag {
 
 impl From<Item> for StoredItem {
     fn from(item: Item) -> Self {
-        Self::Conversation(item)
+        Self::Conversation(Box::new(item))
     }
 }
 
@@ -158,7 +159,7 @@ impl From<SessionRecord> for Record {
 impl Record {
     fn flatten(self, out: &mut Vec<SessionRecord>) -> Result<()> {
         let record = match self {
-            Self::Item(StoredItem::Conversation(item)) => SessionRecord::Item(item),
+            Self::Item(StoredItem::Conversation(item)) => SessionRecord::Item(*item),
             Self::Item(StoredItem::Plugin {
                 plugin,
                 version,

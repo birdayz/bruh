@@ -168,7 +168,7 @@ impl<'de> Visitor<'de> for Tagged<StoredItem> {
                     payload: fields.payload,
                 }
             }
-            tag => StoredItem::Conversation(conversation(tag, rest)?),
+            tag => StoredItem::Conversation(Box::new(conversation(tag, rest)?)),
         }))
     }
 }
