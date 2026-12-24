@@ -111,10 +111,10 @@ engine; both automatic and manual dispatch pin the same managed compactor handle
 A multi-request compaction keeps its engine/output policy until completion or
 cancellation. Engine changes discard its private resumable state only when that
 generation retires. Retry policy is pinned for an operation, not changed during a
-backoff. Palette publication and the TUI's `resize-scrollback` and
-`scrollback-items` policy follow the same section change detection through pure
-projections. Changing either applies to subsequent resizes and resumes; it does
-not itself rewrite the visible transcript.
+backoff. The palette and the TUI's `resize-scrollback` and `scrollback-items`
+policy are read by a terminal when it starts, which keeps them: a change applies
+to the next terminal (RFC 0037, stage 2). Their sections are still owned here,
+so an edit to them is accepted, not reported as needing a restart.
 `palette.turns.user` and `palette.turns.bruh` are ordered `#rrggbb` background
 pools, with turn-rotated preferences and a perceptual-distance heuristic to avoid
 similar adjacent blocks. Missing pools use frontend defaults; `[]`

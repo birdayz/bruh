@@ -127,9 +127,10 @@ effort, compact history, generate a session name, select a provider/model/effort
 session. Actions have
 monotonic IDs and belong to the current session generation. They are not chat
 input, are not journal items, and never start a main provider request by themselves.
-An in-process resume replaces the session and discards pending actions along
-with pending human input. An [attached terminal](daemon.md) instead selects
-another hosted conversation: its previous conversation and queue keep running.
+A resume (the plain line reader's, or a switch the embedded host runs)
+replaces the session and discards pending actions along with pending human
+input. An [attached terminal](daemon.md) instead selects another hosted
+conversation: its previous conversation and queue keep running.
 
 User-issued actions execute only at `Idle`, preserving the existing effort and
 compaction restrictions. Script's [`context.compact`](scripting.md#context-compaction)
@@ -215,7 +216,7 @@ to callers, but the TUI never queues them into the agent loop.
 
 ## Panels during activity
 
-Ctrl-P (provider/model/effort), Ctrl-K (skills), Ctrl-M (MCP), Ctrl-H (computers), and Ctrl-S
+Ctrl-P (provider/model/effort), Ctrl-K (skills), Ctrl-M (MCP), and Ctrl-S
 (sessions), including their colon-command equivalents, open immediately during
 provider requests, tool batches and compaction. Opening/browsing/dismissing a
 panel is frontend work, not an agent action and not an interruption. Escape
@@ -239,12 +240,11 @@ A provider/model/effort selection is one atomic queued action: core validates th
 whole selection before replacing any effective settings, and applies it only at
 `Idle`. The selected provider instance is retained in effective/desired settings
 and status; selecting another instance of the same type is a provider change.
-In an in-process terminal (`BRUH_IN_PROCESS=1`; default `bruh` on an
-[embedded host](daemon.md#the-embedded-host) switches at once, as an attached
-terminal does, until RFC 0037's stage 2), choosing a different saved session
-that is not already hosted queues a switch for `Idle`, after the current assistant tool loop
-finishes normally. The terminal host opens the journal and prepares a fresh
-agent and its registrations before retiring the source; see
+On an [embedded host](daemon.md#the-embedded-host) (default `bruh`), choosing
+a different saved session that no live view shows queues a switch for `Idle`,
+after the current assistant tool loop finishes normally (`SwitchSession`). The
+host opens the journal and prepares a fresh agent and its registrations before
+retiring the source; see
 [session installation](plugins.md#session-installation). Failure leaves the
 current conversation and draft in place, and the terminal shows why it could
 not open the destination. A successful switch discards old-session pending
@@ -257,7 +257,7 @@ saved journal uses the same queue while idle and busy.
 An [attached terminal](daemon.md#the-attached-terminal) instead changes only its
 own selection, immediately joining an already hosted session without replacing
 its agents or queued input. Switching away leaves the old session's work and
-queues unchanged; selecting the current session is a no-op. In either mode,
+queues unchanged; selecting the current session reloads it. In either mode,
 selections belong to the generation in which the panel opened; an old panel
 cannot submit into a different session. Opening a panel never changes history
 or causes a provider request by itself.

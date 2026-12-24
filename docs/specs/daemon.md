@@ -1,14 +1,14 @@
 # The daemon and attached terminals
 
 **Status: implemented in part** ([RFC 0028](../rfcs/0028-attached-terminal.md),
-[RFC 0037](../rfcs/0037-terminal-client.md) stage 1).
+[RFC 0037](../rfcs/0037-terminal-client.md) stages 1 and 2).
 The shared protocol is `proto/bruh/web/v1/web.proto`; its service and
 conversation state live in `crates/web/src/rpc.rs` and `conversation.rs`, Unix
 transport in `crates/web/src/socket.rs`, typed core conversions in
 `crates/web/src/proto_conv.rs`, and the attached terminal in
 `crates/cli/src/attach.rs`. `crates/tui/src/link.rs` is the terminal's seam.
-CLI PTY coverage lives in `crates/cli/tests/attach.rs`; rendering parity with
-the in-process terminal in `crates/cli/tests/attach_parity.rs`. Losing and
+CLI PTY coverage lives in `crates/cli/tests/attach.rs`; rendering parity
+between the embedded host and a daemon in `crates/cli/tests/attach_parity.rs`. Losing and
 regaining the daemon is covered against a scripted service that can be killed
 and restarted on its socket (`crates/cli/src/attach_reconnect_tests.rs`), and
 on the terminal side against a scripted connection
@@ -29,9 +29,8 @@ A terminal that closes unexpectedly takes no daemon-owned work with it.
   the daemon's conversation host, built with no listener, reached over an
   in-memory transport carrying the socket's HTTP/2 gRPC framing. That
   embedded host belongs to the terminal (see
-  [The embedded host](#the-embedded-host)). `BRUH_IN_PROCESS=1` keeps the
-  terminal on core's handles instead, as do `--session <path>` and a
-  `--resume` journal outside the session directory. One-shot and plain modes
+  [The embedded host](#the-embedded-host)). Nothing in the interactive
+  terminal reaches its host any other way. One-shot and plain modes
   retain their own ownership on core's handles; no daemon is spawned
   automatically. Options that cannot be passed to a daemon keep the session
   out of the daemon.
@@ -195,7 +194,7 @@ is replaced and the file is removed on normal server exit. Both ends check
 a daemon of another UID.
 
 There is no socket token: a socket client has the daemon user's authority, as
-the in-process terminal has. HTTP still requires browser authentication, Host
+a terminal on its own embedded host has. HTTP still requires browser authentication, Host
 and same-origin checks. Socket-only privileges (journal-path/profile creation, directory changes and
 observed effort metadata) are selected by the server listener, not a
 client-supplied profile. HTTP rejects these local-only inputs. `ssh://` and a `dial-stdio` relay
@@ -208,10 +207,19 @@ still a local Unix-socket connection.
 
 - `cwd`: a new conversation in that existing absolute directory (the daemon's
   cwd when empty). Unlike HTTP creation, any existing directory is accepted.
-- `path`: open a journal in the daemon's session directory. A journal the daemon
-  created is named `web-<id>.jsonl` and opened as `<id>`, the name it is live
-  under. The CLI makes `--resume` absolute before sending it; this is a path on
-  the daemon host, not an uploaded client file.
+- `path`: open a journal and continue it. In the daemon's session directory,
+  a journal the daemon created is named `web-<id>.jsonl` and opened as `<id>`,
+  the name it is live under; any other is live under its file name. A journal
+  elsewhere on the host is live under `file-<name>-<hash>`, the same id for
+  the same path for the life of the server (`id_for_any`); it is not listed
+  by `ListConversations`, which lists the session directory. The CLI makes
+  `--resume` absolute before sending it; this is a path on the daemon host,
+  not an uploaded client file.
+- `journal`: a new conversation whose journal is written at this path (the
+  terminal's `--session`), which must not exist yet; with `path` also set, it
+  starts as a copy of that journal's whole log, which is only read, and its
+  first open replays the copy without continuing a turn the source was
+  running (as a fork does). `cwd` may accompany it.
 
 The response identifies the conversation; `Watch(conversation_id)` opens an
 existing id and observes its state. Multiple attached terminals and browser
@@ -233,8 +241,8 @@ Typed `ConversationOptions` carries provider, model, effort,
 `--no-context-files`, `--no-skills`, `--project-skills`, `--no-browser`,
 `--browser-profile`, `--no-desktop`, and the **profile**:
 
-- `terminal` builds the conversation as an in-process terminal session is
-  built: elevated bash where available, the desktop tool, computers and
+- `terminal` builds the conversation as the interactive terminal's session
+  is built: elevated bash where available, the desktop tool, computers and
   `compute`, the terminal's system prompt and context discovery. Its browser
   tool is the exception: the daemon hosts the
   conversation, so the web UI can watch it like any other, and the browser is
@@ -431,7 +439,21 @@ with an accepted `sessions.switch` request, a server-owned switch job runs:
    server job (never from inside `A`'s own driver task).
 4. **Watchers follow:** browsers replace their URL with `/c/<B.id>`
    (`history.replaceState`) and open `Watch(B.id)`; attached terminals follow
-   directly inside their watch pump without blocking on the UI thread.
+   directly inside their watch pump without blocking on the UI thread. A
+   terminal that followed a switch keeps its draft and says `switched to …`.
+
+A terminal that owns its host ([the embedded host](#the-embedded-host)) asks
+for the same switch when the human picks another saved session:
+`SwitchSession` (socket only) names the conversation, the generation the
+choice was made in and the target journal, runs the switcher's preflight and
+queues the request in the conversation's inbox, refused as `sessions.switch`
+refuses one. The switch then waits for the running turn's tool loop to end,
+tears the source down as above and redirects its watchers; human input sent
+meanwhile cancels it, as it cancels a script's. A target whose writer lease
+another process holds fails the switch with `switch to <target> failed: it is
+open in another bruh process`, on the source's `Watch` as a `switch`
+notice. Choosing the conversation's own journal is the client's: the
+terminal reloads it (below).
 
 ## Commands
 
@@ -504,27 +526,28 @@ any pasted callback and trailing keystrokes instead of passing them to chat.
 
 ## The attached terminal
 
-The terminal is the in-process renderer. It talks through `bruh_tui::link`
-(`Queue`, `CommandSource`, `TaskView`, `AgentTable`) and a core `driver::Root`
-whose loop is elsewhere (`Root::elsewhere`). Attached, these are backed by
-cached typed stream state and RPCs. Provider and session-store proxies consult
+It is the one interactive terminal, on a daemon or on [the embedded
+host](#the-embedded-host). It talks through `bruh_tui::link` (`Queue`,
+`CommandSource`, `TaskView`, `AgentTable`) and a core `driver::Root` whose
+loop is elsewhere (`Root::elsewhere`), backed by cached typed stream state
+and RPCs. Provider and session-store proxies consult
 the daemon; they neither infer locally nor write its journals. Synchronous UI
 calls block the terminal thread for at most one bounded round trip (see
 *Losing the daemon*); a failed call is shown in the line under the status bar
 and among diagnostics, and a refused message goes back into the editor.
 
-Rendering is the same as in process: the same keys on the same conversation
-draw the same scrollback, live region, styles, cursor and title, apart from
-the journal's name and what is listed under *what differs* below. The startup
-banner's `daemon` row names the socket it is attached through
-(`unix:/run/user/1000/bruh/daemon.sock`); in process it reads
-`none (in process)`. Two things
-keep it so. A call that queues something returns only once its own updates
-have been applied from `Watch`, as an in-process queue holds them the moment it
-returns; until the terminal next draws or waits on the terminal, later updates
-wait too (at most 250 ms), as the in-process agent's reaction would race the
-terminal's next frame. And the terminal has no secrets control when the daemon
-says the conversation has no password manager, as in process.
+Rendering is the same on a daemon as on the embedded host: the same keys on
+the same conversation draw the same scrollback, live region, styles, cursor
+and title, apart from the journal's name and what is listed under *what
+differs* below. The startup banner's `host` row names the daemon's socket
+it is attached through (`daemon unix:/run/user/1000/bruh/daemon.sock`); on the
+embedded host it reads `embedded (this process)`. Two things keep the terminal's picture
+what core's own handles would draw. A call that queues something returns only
+once its own updates have been applied from `Watch`, as a queue in the same
+process holds them the moment it returns; until the terminal next draws or
+waits on the terminal, later updates wait too (at most 250 ms), as the
+agent's reaction would race the terminal's next frame. And the terminal has no
+secrets control when the host says the conversation has no password manager.
 
 Attaching should take well under half a second, so its startup path makes no
 network or MCP waits, and no work that grows with the conversation: a
@@ -540,7 +563,15 @@ first frame. The daemon does not wait for them either: opening a conversation
 returns before its agents' context windows are looked up (a model catalog can
 be a CLI process or a network round trip), and they arrive as status changes.
 
-What differs from in-process:
+Live forks (Ctrl-F, `:fork`) are `ForkConversation`, the browser's fork: the
+host captures the shown conversation's committed history when asked, and the
+terminal watches the new conversation in a live view of its own (`:live`
+switches views; [panels](panels.md#live-sessions-and-forks)). `:browser-profile`
+lists and chooses the host's Firefox profiles for the shown conversation's
+browser (`ListBrowserProfiles`, `SetBrowserProfile`, socket only), its
+`--browser-profile` directory or the agents' default.
+
+What differs on a daemon from the embedded host:
 
 - **Quit** stops a running turn by number, then detaches. The conversation stays
   hosted until eligible for idle reclamation; when that journal exists, the
@@ -555,13 +586,18 @@ What differs from in-process:
 - **Quit while disconnected** detaches at once and stops nothing; the exit hint
   says so before the reattach command.
 - **Switching sessions** (`:sessions`, Ctrl-S) changes only this terminal's
-  selection. The terminal opens and loads the target before leaving its current
+  selection (an embedded host's terminal instead asks its host to switch:
+  [above](#agent-initiated-switching)). The terminal opens and loads the target before leaving its current
   watch; a failed selection leaves the current session usable. An already hosted
   target is joined, not reopened or replaced, and switching away never stops its
   work or other clients. Drafts and editor history stay local to each terminal
   and session; switching back restores them. The selected child resets to root.
   The target's snapshot replaces the display before its later updates arrive.
   Stale selection metadata and stop requests cannot cross the session boundary.
+  Selecting the session shown reloads it: a fresh `Watch` snapshot replaces
+  the display, which says `session  <journal>` above its history, and the
+  draft stays.
+- **Live forks** stay the daemon's when the terminal detaches.
 - **The browser view** (Ctrl-N, [browser](browser.md#in-the-terminal)) is
   the daemon's conversation's: statuses from `Watch`'s browser list, frames
   from `GetBrowserFrame` (the socket has no HTTP route), control and input
@@ -573,9 +609,8 @@ What differs from in-process:
   human's recorded steps are never fetched: `Send` takes them on the daemon
   for whichever agent the message goes to, the root's or a viewed child's,
   and puts them back when it is refused.
-- Not yet available attached: explicit `:detach`, live forks (Ctrl-F, `:live`),
-  `:computers`, `:browser-profile` and configuration diagnostics. The palette and
-  scrollback settings are read once at attach.
+- Not yet available attached: explicit `:detach` and configuration
+  diagnostics.
 - A model or effort chosen attached is not saved as the next startup
   `selection`. In process it is, and the configuration runtime then warns that
   `selection` needs a restart (a diagnostics badge attached terminals do not show).
@@ -591,8 +626,9 @@ that was cut off. Handoff and draining are not implemented. See
 ## The embedded host
 
 Interactive `bruh` with no daemon to attach to runs the attached terminal on
-a host in its own process (RFC 0037, stage 1; `crates/cli/src/daemon/embedded.rs`,
-`bruh_web::Server::embedded`):
+a host in its own process (RFC 0037; `crates/cli/src/daemon/embedded.rs`,
+`bruh_web::Server::embedded`). It is the only interactive terminal: nothing
+in it reads the host except through `BruhService`.
 
 - **Transport.** A `tokio::io::duplex` pair per connection, carrying the
   bytes the Unix socket would, served by the socket-privileged service.
@@ -602,25 +638,26 @@ a host in its own process (RFC 0037, stage 1; `crates/cli/src/daemon/embedded.rs
   nothing.
 - **Host.** The daemon's factory with the terminal's options, and none of
   the daemon's jobs: it adopts no other journal, runs no project schedules
-  and reclaims nothing idle. Each conversation runs its own MCP servers, as
-  in process. Host diagnostics go to the terminal's diagnostics panel (two rare
-  session-messaging persistence failures and a fork's call-log copy still
-  write to standard error). New
-  journals are named as in process (`<seconds>-<pid>.jsonl`). `--no-session`
-  is honoured: a new conversation has no journal, and a `--resume`d one is
-  read without being continued.
-- **Ownership.** The host belongs to the terminal, which ends it as the
-  in-process terminal ends its roots ([lifecycle](lifecycle.md#what-each-frontend-guarantees)):
-  quitting stops a running turn by number and waits for its end, or, beside
-  a running daemon, offers *(b)ackground*; terminal loss, `SIGHUP` and
-  `SIGTERM` suspend; `SIGINT` stops. The host then closes every
-  conversation the same way: suspended, agents included, or stopped. On the
-  way out it prints the in-process resume line, not a reattach command; the
-  banner's `daemon` row reads `none (in process)`.
-- **Bridges.** Live forks (from the root's committed snapshot), the
-  computers panel and `:browser-profile` read the host directly in this
-  process until the protocol carries them (RFC 0037's gap list, stage 2).
-- **Differences from in process** are listed in RFC 0037: switching
-  sessions mid-turn switches at once and leaves the old conversation
-  running until quit; re-selecting the current session does not reload it;
-  recovery notices other than a give-up are not shown.
+  and reclaims nothing idle. Each conversation runs its own MCP servers.
+  Host diagnostics, session messaging's persistence failures and a fork's
+  call-log copy included, go to the terminal's diagnostics panel. New
+  journals are named `<seconds>-<pid>.jsonl`; `--session <path>` and a
+  `--resume` journal outside the session directory are opened where they are
+  ([Opening a conversation](#opening-a-conversation)). `--no-session` is
+  honoured: a new conversation has no journal, and a `--resume`d one is read
+  without being continued.
+- **Ownership.** The host belongs to the terminal, which ends it as
+  [lifecycle](lifecycle.md#what-each-frontend-guarantees) says: quitting
+  stops a running turn by number and waits for its end, or, beside a running
+  daemon, offers *(b)ackground*; terminal loss, `SIGHUP` and `SIGTERM`
+  suspend; `SIGINT` stops. The host then closes every conversation, its live
+  forks included, the same way: suspended, agents included, or stopped. On
+  the way out it prints the resume line, not a reattach command; the
+  banner's `host` row reads `embedded (this process)`.
+- **Session switching** is the host's: a picked session is switched to at
+  the next idle boundary with the source torn down
+  ([`SwitchSession`](#agent-initiated-switching)); a daemon's attached
+  terminal only changes its own selection.
+- **Differences** that remain are listed in RFC 0037: recovery notices
+  other than a give-up are not shown, the palette and scrollback settings
+  are read once at start, and the picker lists the session directory only.

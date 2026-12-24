@@ -95,8 +95,6 @@ pub mod key {
     pub const TAB: &[u8] = b"\t";
     pub const CTRL_K: &[u8] = b"\x0b";
     pub const CTRL_L: &[u8] = b"\x0c";
-    /// Ctrl-H with keyboard disambiguation (legacy terminals may send Backspace).
-    pub const CTRL_H: &[u8] = b"\x1b[104;5u";
     pub const CTRL_S: &[u8] = b"\x13";
     pub const CTRL_P: &[u8] = b"\x10";
     /// Ctrl-M with kitty keyboard disambiguation. Without it Ctrl-M is the
@@ -134,12 +132,13 @@ pub struct Session {
     config: Option<String>,
     no_context: bool,
     resume_path: Option<std::path::PathBuf>,
-    /// `Some(true)`: the terminal on core's handles (`BRUH_IN_PROCESS=1`);
-    /// `Some(false)`: on an embedded host (RFC 0037); `None`: as the
-    /// environment running the tests says, the embedded host by default.
-    in_process: Option<bool>,
+    /// `--session`: where the journal is written.
+    journal: Option<std::path::PathBuf>,
     /// A command the binary runs under, such as a profiler.
     wrapper: Vec<String>,
+    /// Another bruh to run than this build's, with environment of its own:
+    /// a baseline to measure against.
+    program: Option<(std::path::PathBuf, Vec<(String, String)>)>,
 }
 
 impl Session {
@@ -162,8 +161,9 @@ impl Session {
             config: None,
             no_context: false,
             resume_path: None,
-            in_process: None,
+            journal: None,
             wrapper: Vec::new(),
+            program: None,
         }
     }
 
@@ -206,6 +206,14 @@ impl Session {
         self
     }
 
+    /// Write the journal at `path` (`--session`); implies a saved session.
+    #[allow(dead_code)]
+    pub fn journal(mut self, path: std::path::PathBuf) -> Self {
+        self.journal = Some(path);
+        self.session = true;
+        self
+    }
+
     /// Resume a journal already on disk, instead of one written from items.
     pub fn resume_path(mut self, path: std::path::PathBuf) -> Self {
         self.resume_path = Some(path);
@@ -232,10 +240,15 @@ impl Session {
         self
     }
 
-    /// Run the in-process terminal on core's handles, or (`false`) the
-    /// terminal on an embedded host, whatever the environment says.
-    pub fn in_process(mut self, in_process: bool) -> Self {
-        self.in_process = Some(in_process);
+    /// Run `program` instead of this build's bruh, with `env` set.
+    #[allow(dead_code)]
+    pub fn program(mut self, program: &std::path::Path, env: &[(&str, &str)]) -> Self {
+        self.program = Some((
+            program.to_path_buf(),
+            env.iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect(),
+        ));
         self
     }
 
@@ -338,14 +351,21 @@ impl Session {
             Some(path)
         };
 
+        let bruh = self.program.as_ref().map_or_else(
+            || env!("CARGO_BIN_EXE_bruh").into(),
+            |(path, _)| path.clone(),
+        );
         let mut cmd = match self.wrapper.split_first() {
             Some((program, args)) => {
                 let mut cmd = Command::new(program);
-                cmd.args(args).arg(env!("CARGO_BIN_EXE_bruh"));
+                cmd.args(args).arg(&bruh);
                 cmd
             }
-            None => Command::new(env!("CARGO_BIN_EXE_bruh")),
+            None => Command::new(&bruh),
         };
+        for (key, value) in self.program.iter().flat_map(|(_, env)| env) {
+            cmd.env(key, value);
+        }
         cmd.arg("--provider").arg("mock/default");
         if let Some(storage) = &self.storage {
             cmd.arg("--storage").arg(storage);
@@ -358,20 +378,14 @@ impl Session {
         if let Some(path) = &resume {
             cmd.arg("--resume").arg(path);
         }
+        if let Some(path) = &self.journal {
+            cmd.arg("--session").arg(path);
+        }
         if self.think {
             cmd.arg("--think");
         }
         if self.no_context {
             cmd.arg("--no-context-files");
-        }
-        match self.in_process {
-            Some(true) => {
-                cmd.env("BRUH_IN_PROCESS", "1");
-            }
-            Some(false) => {
-                cmd.env_remove("BRUH_IN_PROCESS");
-            }
-            None => {}
         }
         cmd.env(bruh_core::mock::SCRIPT_ENV, &script);
         cmd.env("HOME", &dir);

@@ -89,6 +89,18 @@ enum ScopeAdmission {
     Returned,
 }
 
+/// Where persistence failures are reported: an embedded host's terminal
+/// (RFC 0037), set by [`crate::Server::set_diagnostics`]; standard error
+/// otherwise. One per process, as an embedded host is.
+pub(crate) static DIAGNOSTICS: std::sync::OnceLock<crate::Diagnostics> = std::sync::OnceLock::new();
+
+fn report(line: String) {
+    match DIAGNOSTICS.get() {
+        Some(sink) => sink(line),
+        None => eprintln!("{line}"),
+    }
+}
+
 #[derive(Clone)]
 pub struct Directory {
     sessions: PathBuf,
@@ -472,7 +484,9 @@ impl Directory {
         }
         entry.storage_failed = true;
         if let Err(marking) = self.store(path, entry, Some(entry)) {
-            eprintln!("session messaging: could not persist storage failure: {marking:#}");
+            report(format!(
+                "session messaging: could not persist storage failure: {marking:#}"
+            ));
         }
     }
 
@@ -1733,7 +1747,9 @@ impl Sink {
         });
         if let Err(error) = result {
             self.errors.lock().unwrap().insert(self.id.clone());
-            eprintln!("session messaging: could not persist {phase}: {error:#}");
+            report(format!(
+                "session messaging: could not persist {phase}: {error:#}"
+            ));
         }
         self.changed.notify_waiters();
     }

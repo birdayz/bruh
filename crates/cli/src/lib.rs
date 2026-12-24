@@ -11,7 +11,6 @@ mod classifier;
 mod computers;
 mod configuration;
 mod daemon;
-mod forks;
 mod interrupted;
 mod lifecycle;
 mod render;
@@ -24,6 +23,7 @@ mod service;
 mod service;
 mod session;
 mod speech_tool;
+mod switching;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -155,7 +155,6 @@ Computers (experimental):
   `ssh` (one computer named <name>), `docker`, `substrate` or `sandbox_host`.
   Inside script, compute.create({...}) saves a sandbox, and compute.attach({computer})
   runs all of that agent's machine tools on it until compute.detach({}).
-  Ctrl-H or :computers shows what this session uses and disconnects it.
   SSH uses the SSH agent or standard key files and requires an already trusted host key.
 
 Keys (interactive):
@@ -170,7 +169,6 @@ Keys (interactive):
                         arguments and result, logs, returned value (:scripts)
   ctrl-k                show available and loaded skills
   ctrl-s                switch to another saved session (:sessions)
-  ctrl-h                computers in use: disconnect, local on/off (:computers fallback)
   ctrl-m                manage MCP servers, connections and authorization
                         (`:mcp` where the terminal cannot distinguish Ctrl-M from Enter)
   shift-tab             cycle reasoning effort for the current model
@@ -677,6 +675,20 @@ fn restore_resume_startup(opts: &mut Opts, meta: &Meta) {
     }
 }
 
+/// Fork-local defaults outrank the global picker selection, but explicit CLI
+/// selection still wins. A different provider/model also selects its own defaults.
+pub(crate) fn restore_fork_startup(opts: &mut Opts, metadata: &bruh_session_store::ForkMetadata) {
+    if !opts.provider_explicit {
+        opts.provider = metadata.meta.provider.clone();
+        if !opts.model_explicit {
+            opts.model = Some(metadata.meta.model.clone());
+            if !opts.effort_explicit {
+                opts.effort = metadata.provenance.effort.clone();
+            }
+        }
+    }
+}
+
 /// A stale saved choice must not prevent startup and access to the picker.
 /// Explicit flags still fail rather than silently changing what was requested.
 /// Either way the reason is the catalog's, including a catalog that could not
@@ -828,61 +840,28 @@ impl BrowserProfiles {
     }
 }
 
-fn list_browser_profiles(roots: &[PathBuf]) -> Result<Vec<bruh_tui::BrowserProfileEntry>> {
-    let mut entries = Vec::new();
-    for profile in roots
-        .iter()
-        .flat_map(|root| bruh_browser::profiles::list(root))
-    {
-        let path = profile
-            .path
-            .canonicalize()
-            .with_context(|| format!("resolve profile {}", profile.path.display()))?;
-        let path = path
-            .to_str()
-            .context("profile path is not UTF-8")?
-            .to_owned();
-        if entries
-            .iter()
-            .any(|entry: &bruh_tui::BrowserProfileEntry| entry.path == path)
-        {
-            continue;
-        }
-        entries.push(bruh_tui::BrowserProfileEntry {
-            name: profile.name,
-            path,
-            in_use: profile.held,
-        });
+fn profile_entry(profile: bruh_web::browser_profiles::Profile) -> bruh_tui::BrowserProfileEntry {
+    bruh_tui::BrowserProfileEntry {
+        name: profile.name,
+        path: profile.path,
+        in_use: profile.in_use,
     }
-    Ok(entries)
 }
 
 impl bruh_tui::BrowserProfile for BrowserProfiles {
     fn list(&self) -> Result<Vec<bruh_tui::BrowserProfileEntry>> {
-        list_browser_profiles(&bruh_browser::profiles::roots(self.home()?))
+        Ok(bruh_web::browser_profiles::list(self.home()?)?
+            .into_iter()
+            .map(profile_entry)
+            .collect())
     }
 
     fn select(&self, name_or_path: &str) -> Result<String> {
-        anyhow::ensure!(
-            !name_or_path.trim().is_empty(),
-            "choose a profile name or path"
-        );
-        Ok(
-            bruh_browser::profiles::adopt_into(self.home()?, Some(name_or_path), &self.base)?
-                .to_string(),
-        )
+        bruh_web::browser_profiles::select(self.home()?, &self.base, name_or_path)
     }
 
     fn unlink(&self) -> Result<String> {
-        let removed = bruh_browser::profiles::unlink(&self.base)?;
-        Ok(format!(
-            "{}; future launches use the original static import. Already-open browsers are unchanged.",
-            if removed {
-                "Browser profile source unlinked; future source access revoked"
-            } else {
-                "No browser profile source is linked"
-            }
-        ))
+        bruh_web::browser_profiles::unlink(&self.base)
     }
 }
 
@@ -1412,22 +1391,23 @@ async fn app(extensions: Extensions) -> Result<()> {
         }
     };
     // Without a daemon, the interactive terminal hosts its conversation in
-    // this process behind `BruhService` (RFC 0037), unless asked not to or
-    // the host cannot serve this run yet.
-    let embedded = interactive && daemon::embedded::hostable_run(&opts);
+    // this process behind `BruhService` (RFC 0037). Only the line reader and
+    // a one-shot prompt drive core directly, below.
     // Its HTTP clients read the system's TLS roots, which takes long enough to
     // be worth doing while the session loads rather than before MCP starts.
     // An embedded host's conversations make their own.
     let mcp_notice = notice.clone();
-    let connector = (!embedded).then(|| tokio::task::spawn_blocking(move || {
-        bruh_mcp::HttpConnector::new(bruh_mcp::HttpConnector::default_auth_directory()).map(
-            |connector| {
-                connector.with_diagnostics(move |message| {
-                    mcp_notice(render::diagnostic_text(&message));
-                })
-            },
-        )
-    }));
+    let connector = (!interactive).then(|| {
+        tokio::task::spawn_blocking(move || {
+            bruh_mcp::HttpConnector::new(bruh_mcp::HttpConnector::default_auth_directory()).map(
+                |connector| {
+                    connector.with_diagnostics(move |message| {
+                        mcp_notice(render::diagnostic_text(&message));
+                    })
+                },
+            )
+        })
+    });
     let config_path = bruh_config::default_path();
     let config = bruh_config::load(&config_path)?;
     if let Some(selection) = &config.selection
@@ -1485,7 +1465,7 @@ async fn app(extensions: Extensions) -> Result<()> {
             notice(line);
         }
     }
-    if embedded {
+    if interactive {
         return daemon::embedded::run(
             opts,
             &process,
@@ -1544,12 +1524,11 @@ async fn app(extensions: Extensions) -> Result<()> {
                 && metadata.meta.cwd == loaded.meta.cwd,
             "fork metadata does not match the saved session"
         );
-        forks::restore_startup(&mut opts, metadata);
+        restore_fork_startup(&mut opts, metadata);
     }
 
     // Fail before the first request rather than after it.
     let registry = providers(&process, &config)?;
-    let provider_login = process.providers.interactive_logins(&config, &registry)?;
     let startup_config = Arc::new(config.clone());
     let session_plugins = configuration::plugins::session::SessionPlugins::new(
         process.clone(),
@@ -1568,15 +1547,8 @@ async fn app(extensions: Extensions) -> Result<()> {
                 .join(", ")
         );
     };
-    // An interactive picker can recover an expired sign-in. Plain/headless
-    // callers still fail before constructing session resources or sending.
-    if !(interactive
-        && provider_login
-            .as_ref()
-            .is_some_and(|login| login.supports(&opts.provider)))
-    {
-        provider.ready()?;
-    }
+    // Fail before constructing session resources or sending.
+    provider.ready()?;
 
     let cwd = if let Some(metadata) = &resumed_fork {
         let cwd = PathBuf::from(&metadata.meta.cwd);
@@ -1606,22 +1578,11 @@ async fn app(extensions: Extensions) -> Result<()> {
     if bruh_core::mock::active() {
         bruh_core::mock::register_tools(&toolbox)?;
     }
-    // The terminal shows its browsers (Ctrl-N) from frames: watchable and
-    // recorded, but never with the chrome access native streaming needs.
-    let mut browsers = None;
     if let Some(mut browser) = browser(&opts)? {
         if let Some(broker) = &secrets_broker {
             browser = browser.with_secrets(broker.clone());
         }
-        if interactive {
-            let catalog = bruh_browser::BrowserCatalog::frames_only();
-            browser = browser.with_catalog(catalog.clone());
-            browsers = Some(catalog);
-        }
         let browser = Arc::new(browser);
-        if let Some(catalog) = &browsers {
-            catalog.register(bruh_agents::ROOT, &browser);
-        }
         toolbox.register(browser.clone(), browser.definition())?;
     }
     if !opts.no_phone {
@@ -1762,7 +1723,7 @@ async fn app(extensions: Extensions) -> Result<()> {
     if let Some(model) = &opts.model {
         agent.switch_model(model)?;
     }
-    if !interactive && let Some(effort) = &opts.effort {
+    if let Some(effort) = &opts.effort {
         let effort = startup_effort(&agent, effort, opts.effort_explicit, &notice).await?;
         agent.set_effort(effort)?;
     }
@@ -1807,9 +1768,7 @@ async fn app(extensions: Extensions) -> Result<()> {
         if !continue_resume && let Some(back) = &resumed {
             session.append_records(&back.records)?;
         }
-        if !interactive {
-            eprintln!("session {}", bruh_tui::display_path(session.path()));
-        }
+        eprintln!("session {}", bruh_tui::display_path(session.path()));
         session_path = Some(session.path().to_path_buf());
         // A one-shot run is its own only executor: a daemon must never adopt
         // it, so its turns stay out of the working index. They are journaled
@@ -1820,10 +1779,7 @@ async fn app(extensions: Extensions) -> Result<()> {
         agent = agent.with_session(session);
     }
     if let Some(back) = resumed {
-        // The terminal shows what was resumed; so does an attached one.
-        if !interactive {
-            eprintln!("resumed {} items", back.items.len());
-        }
+        eprintln!("resumed {} items", back.items.len());
         if let Some(metadata) = &resumed_fork {
             anyhow::ensure!(
                 metadata.provenance.record_count <= back.records.len(),
@@ -1868,10 +1824,6 @@ async fn app(extensions: Extensions) -> Result<()> {
         }
     }
 
-    if interactive && let Some(effort) = &opts.effort {
-        agent.set_startup_effort(effort.clone(), opts.effort_explicit)?;
-    }
-
     agent.set_session_store(session_store.clone());
     let mut messaging = if opts.prompt.is_none() {
         match session::Owner::start(agent.inbox(), Arc::new(notice.clone())).await {
@@ -1892,7 +1844,7 @@ async fn app(extensions: Extensions) -> Result<()> {
     if opts.prompt.is_none()
         && let Some(store) = &base_session_store
     {
-        script_host = script_host.with_switcher(forks::local_switcher(
+        script_host = script_host.with_switcher(switching::local_switcher(
             registry.clone(),
             store.clone(),
             agent.tasks().scope().clone(),
@@ -1904,7 +1856,7 @@ async fn app(extensions: Extensions) -> Result<()> {
     // The root's agents live beside its journal; bring back the ones it had.
     session_agents.attach_root(agent.inbox(), agent.session_path());
     let (restored, failed) = session_agents.restore().await;
-    if !interactive && !restored.is_empty() {
+    if !restored.is_empty() {
         eprintln!("agents: restored {}", restored.join(", "));
     }
     for failure in failed {
@@ -1950,7 +1902,6 @@ async fn app(extensions: Extensions) -> Result<()> {
     );
     let mut computer_runtime =
         computers::Runtime::start_section(computer_catalog.clone(), computers_config);
-    let active_palette = components.palette;
     let secrets_reconciler = secrets::spawn_config_reconciler(
         vault_hub.clone(),
         vault_settings.clone(),
@@ -1968,25 +1919,14 @@ async fn app(extensions: Extensions) -> Result<()> {
     )
     .await;
     // A command-line prompt has no UI in which to show `applying`, so wait for
-    // its bounded initial catalog. Interactive frontends start immediately;
+    // its bounded initial catalog. The line reader starts immediately;
     // initialization continues in the reconciler while the user can type.
     if opts.prompt.is_some() {
         mcp.settle().await;
         computer_runtime.settle().await;
     }
     let mut runtime = mcp.runtime().subscribe();
-    let initial_runtime_view = mcp_runtime_view(
-        &runtime.borrow(),
-        &config_handle.current().value,
-        &config_path,
-    );
-    let (runtime_view_updates, runtime_view) = tokio::sync::watch::channel(initial_runtime_view);
-    let mcp_control: Arc<dyn bruh_tui::McpControl> = Arc::new(McpManagement {
-        runtime: mcp.runtime(),
-        path: config_path.clone(),
-    });
-    let projection_path = config_path.clone();
-    let fork_config = config_handle.clone();
+    let switch_config = config_handle.clone();
     let runtime_projection = tokio::spawn(async move {
         let mut opened = std::collections::BTreeMap::new();
         while runtime.changed().await.is_ok() {
@@ -2005,35 +1945,15 @@ async fn app(extensions: Extensions) -> Result<()> {
                     });
                 }
             }
-            let config = config_handle.current();
-            let path = projection_path.clone();
-            let Ok(view) = tokio::task::spawn_blocking(move || {
-                mcp_runtime_view(&snapshot, &config.value, &path)
-            })
-            .await
-            else {
-                return;
-            };
-            runtime_view_updates.send_replace(view);
         }
     });
-    let mcp_runtime: Arc<bruh_tui::McpRuntime> = Arc::new(move || runtime_view.borrow().clone());
-    let speech: Arc<dyn bruh_speech::Dictate> = speech_engine;
-    let fork_factory = Arc::new(forks::Factory::new(
+    let switcher = Arc::new(switching::Switcher::new(
         opts.clone(),
         registry.clone(),
         startup_config,
         session_plugins,
-        fork_config,
+        switch_config,
         base_session_store.clone(),
-        forks::Display {
-            config_path: config_path.clone(),
-            palette: active_palette.clone(),
-            scrollback: components.scrollback.clone(),
-            speech: speech.clone(),
-            provider_login: provider_login.clone(),
-            interactive,
-        },
         vault_hub,
         vault_settings,
     ));
@@ -2042,217 +1962,13 @@ async fn app(extensions: Extensions) -> Result<()> {
     // quitting does, rather than killing bruh where it stands.
     let mut signals = lifecycle::Signals::install()?;
     let prompt = opts.prompt.take();
-    let non_interactive_denier = (!interactive)
-        .then(|| {
-            secrets_broker.as_ref().map(|broker| {
-                secrets::spawn_non_interactive_denier(
-                    broker.clone(),
-                    "cannot request secret approval in non-interactive mode",
-                )
-            })
-        })
-        .flatten();
-    struct PrimaryResources {
-        messaging: Option<session::Owner>,
-        secrets_reconciler: Option<tokio::task::JoinHandle<()>>,
-        secrets_broker: Option<Arc<bruh_secrets::SecretBroker>>,
-        compute: Option<Arc<computers::ComputeTool>>,
-        computer_runtime: Option<computers::Runtime>,
-        mcp: Option<bruh_mcp::Reconciler>,
-        runtime_projection: Option<tokio::task::JoinHandle<()>>,
-        runtime: Option<bruh_config::runtime::Runtime<bruh_config::Config>>,
-        config_diagnostics: Option<tokio::task::JoinHandle<()>>,
-    }
-    impl Drop for PrimaryResources {
-        fn drop(&mut self) {
-            if let Some(h) = self.secrets_reconciler.take() {
-                h.abort();
-            }
-            if let Some(broker) = self.secrets_broker.take() {
-                broker.revoke_by_ref(None);
-            }
-            if let Some(h) = self.runtime_projection.take() {
-                h.abort();
-            }
-            if let Some(h) = self.config_diagnostics.take() {
-                h.abort();
-            }
-        }
-    }
-    impl bruh_tui::SessionResources for PrimaryResources {
-        fn shutdown(
-            mut self: Box<Self>,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-            Box::pin(async move {
-                drop(self.messaging.take());
-                if let Some(h) = self.secrets_reconciler.take() {
-                    h.abort();
-                }
-                if let Some(broker) = self.secrets_broker.take() {
-                    broker.revoke_by_ref(None);
-                }
-                if let Some(compute) = self.compute.take() {
-                    compute.ports.close().await;
-                    for error in compute.mounts.close().await {
-                        use std::io::Write;
-                        let _ = writeln!(std::io::stderr(), "compute mount cleanup: {error}");
-                    }
-                }
-                if let Some(cr) = self.computer_runtime.take() {
-                    cr.close().await;
-                }
-                if let Some(mcp) = self.mcp.take() {
-                    mcp.close().await;
-                }
-                if let Some(h) = self.runtime_projection.take() {
-                    let _ = h.await;
-                }
-                if let Some(rt) = self.runtime.take() {
-                    rt.close().await;
-                }
-                if let Some(h) = self.config_diagnostics.take() {
-                    let _ = h.await;
-                }
-            })
-        }
-    }
-
-    if prompt.is_none() && interactive {
-        let secret_control = match &secrets_broker {
-            Some(broker) => Some(
-                secrets::LocalSecretControl::new(broker.clone()).await
-                    as Arc<dyn bruh_tui::SecretControl>,
-            ),
-            None => None,
-        };
-        let selection_path = config_path.clone();
-        let browser_profile = BrowserProfiles::new(opts.browser_profile.as_deref());
-        // How a signal reaches the terminal: it decides whether running turns
-        // are suspended or stopped, which only the terminal's roots can do.
-        let (exit_tx, exit_rx) = bruh_tui::exit_channel();
-        let probe_socket = daemon_socket.clone();
-        let hosted = bruh_tui::HostedSession {
-            agent,
-            options: bruh_tui::Options {
-                providers: registry.clone(),
-                sessions: session_store.clone(),
-                provider_login,
-                browser_profile: Some(Arc::new(browser_profile)),
-                browser: browsers
-                    .clone()
-                    .map(|catalog| Arc::new(catalog) as Arc<dyn bruh_tui::BrowserView>),
-                save_selection: Some(Arc::new(move |provider, model, effort| {
-                    bruh_config::save_selection(
-                        &selection_path,
-                        bruh_config::Selection {
-                            provider: provider.clone(),
-                            model: model.to_string(),
-                            effort: effort.map(String::from),
-                        },
-                    )
-                })),
-                show_reasoning: opts.think,
-                palette: active_palette,
-                scrollback: components.scrollback,
-                notices: Some(notices),
-                mcp_runtime: Some(mcp_runtime),
-                mcp_control: Some(mcp_control),
-                computers: Some(Arc::new(computers::Management {
-                    catalog: computer_catalog.clone(),
-                })),
-                agents: Some(Arc::new(session_agents)),
-                secrets: secret_control,
-                forks: Some(fork_factory),
-                speech: Some(speech),
-                // Quitting mid-turn offers the background only to a daemon
-                // that is there to adopt the turn.
-                daemon: Some(Arc::new(move || {
-                    let socket = probe_socket.clone();
-                    Box::pin(async move { attach::daemon_available(&socket).await })
-                })),
-                exit: Some(exit_rx),
-                execution_calls: None,
-            },
-            resources: Box::new(PrimaryResources {
-                messaging,
-                secrets_reconciler: Some(secrets_reconciler),
-                secrets_broker,
-                compute: Some(compute),
-                computer_runtime: Some(computer_runtime),
-                mcp: Some(mcp),
-                runtime_projection: Some(runtime_projection),
-                runtime: Some(components.runtime),
-                config_diagnostics: Some(config_diagnostics),
-            }),
-        };
-        let frontend = bruh_tui::run_hosted(hosted);
-        let outcome = {
-            tokio::pin!(frontend);
-            let outcome = tokio::select! {
-                outcome = &mut frontend => outcome.map(Some),
-                signal = signals.recv() => {
-                    lifecycle::record(signal);
-                    // The terminal ends its turns itself, before anything is
-                    // killed under them: a hangup or `SIGTERM` suspends them
-                    // (the human did not ask to stop), `SIGINT` stops them.
-                    let _ = exit_tx.send(Some(if lifecycle::suspends(signal) {
-                        bruh_tui::ExitRequest::Suspend
-                    } else {
-                        bruh_tui::ExitRequest::Stop
-                    }));
-                    tokio::select! {
-                        _ = &mut frontend => {}
-                        () = tokio::time::sleep(lifecycle::TEARDOWN) => {}
-                    }
-                    Ok(None)
-                }
-            };
-            lifecycle::watchdog(lifecycle::EXIT_LIMIT);
-            outcome
-        };
-        signals.arm_terminal_hard_exit();
-        let grace = bruh_core::process::GRACE;
-        let teardown = async {
-            if let Some(denier) = non_interactive_denier {
-                denier.abort();
-            }
-            bruh_core::process::shutdown(grace).await;
-            config_hub.close().await;
-            config_loader.close().await;
-        };
-        if tokio::time::timeout(lifecycle::TEARDOWN, teardown)
-            .await
-            .is_err()
-        {
-            bruh_core::process::kill_all();
-        }
-        match outcome {
-            Ok(Some(final_session)) => {
-                if final_session.suspended && !lifecycle::hung_up() {
-                    eprintln!(
-                        "the running turn was left for the daemon to continue; resume it here with:"
-                    );
-                }
-                if !lifecycle::hung_up()
-                    && let Some(path) = final_session.path.as_deref().or(session_path.as_deref())
-                {
-                    resume_hint(
-                        path,
-                        &final_session.provider,
-                        &final_session.model,
-                        final_session.effort.as_deref(),
-                        final_session.steps,
-                        opts.storage,
-                    );
-                }
-                return Ok(());
-            }
-            Ok(None) => return Ok(()),
-            Err(err) => return Err(err),
-        }
-    }
-
-    let mut switched_resources: Option<Box<dyn bruh_tui::SessionResources>> = None;
+    let non_interactive_denier = secrets_broker.as_ref().map(|broker| {
+        secrets::spawn_non_interactive_denier(
+            broker.clone(),
+            "cannot request secret approval in non-interactive mode",
+        )
+    });
+    let mut switched_resources: Option<switching::Resources> = None;
     let mut session_agents = session_agents;
     let one_shot = prompt.is_some();
     let frontend = async {
@@ -2278,7 +1994,7 @@ async fn app(extensions: Extensions) -> Result<()> {
                     opts.think,
                     session_store.clone(),
                     opts.browser_profile.as_deref(),
-                    Some(fork_factory),
+                    Some(switcher),
                 )
                 .await
             }
@@ -2570,8 +2286,8 @@ async fn finish_agent_work(
 async fn apply_plain_switch(
     agent: &mut Agent,
     agents: &mut bruh_agents::Agents,
-    switched_resources: &mut Option<Box<dyn bruh_tui::SessionResources>>,
-    factory: &Option<Arc<forks::Factory>>,
+    switched_resources: &mut Option<switching::Resources>,
+    factory: &Option<Arc<switching::Switcher>>,
     think: bool,
 ) -> Result<bool> {
     let Some(req) = agent.inbox().take_and_seal_switch() else {
@@ -2637,13 +2353,13 @@ async fn apply_plain_switch(
         prev_res.shutdown().await;
     }
     // Phase 3: activate destination & deliver optional handoff.
-    let bruh_tui::HostedSession {
+    let switching::Switched {
         agent: next_agent,
-        options,
+        agents: next_agents,
         resources,
     } = next;
     *agent = next_agent;
-    if let Some(next_agents) = options.agents.as_ref().and_then(|a| a.local()).cloned() {
+    if let Some(next_agents) = next_agents {
         *agents = next_agents;
     }
     *switched_resources = Some(resources);
@@ -2662,11 +2378,11 @@ async fn apply_plain_switch(
 async fn repl(
     agent: &mut Agent,
     agents: &mut bruh_agents::Agents,
-    switched_resources: &mut Option<Box<dyn bruh_tui::SessionResources>>,
+    switched_resources: &mut Option<switching::Resources>,
     think: bool,
     session_store: Option<Arc<dyn SessionStore>>,
     browser_profile: Option<&Path>,
-    fork_factory: Option<Arc<forks::Factory>>,
+    switcher: Option<Arc<switching::Switcher>>,
 ) -> Result<()> {
     // Bare `:name` saves the model's name through the agent, like the TUI.
     agent.set_session_store(session_store.clone());
@@ -2707,7 +2423,7 @@ async fn repl(
                     eprintln!();
                     prompt_visible = false;
                     let _ = pending_turn(agent, think).await;
-                    if apply_plain_switch(agent, agents, switched_resources, &fork_factory, think)
+                    if apply_plain_switch(agent, agents, switched_resources, &switcher, think)
                         .await?
                     {
                         inbox = agent.inbox();
@@ -2790,7 +2506,7 @@ async fn repl(
         // A failed turn is not a failed session: report it and take the next
         // prompt.
         let _ = turn(agent, line, think).await;
-        if apply_plain_switch(agent, agents, switched_resources, &fork_factory, think).await? {
+        if apply_plain_switch(agent, agents, switched_resources, &switcher, think).await? {
             inbox = agent.inbox();
         }
         naming_due = true;
@@ -3053,36 +2769,6 @@ mod browser_profile_tests {
             *control.0.lock().unwrap(),
             ["select:/fixture/profile with spaces", "unlink"]
         );
-    }
-
-    #[test]
-    fn discovery_lists_canonical_paths_and_current_use_without_importing() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("firefox");
-        let source = root.join("profile with spaces");
-        std::fs::create_dir_all(&source).unwrap();
-        std::fs::write(
-            root.join("profiles.ini"),
-            "[Profile0]\nName=example\nPath=profile with spaces\nIsRelative=1\n",
-        )
-        .unwrap();
-        std::fs::write(source.join("prefs.js"), "// fixture").unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(
-            format!("127.0.0.1:+{}", std::process::id()),
-            source.join("lock"),
-        )
-        .unwrap();
-        let entries = list_browser_profiles(&[root.clone(), root]).unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].name, "example");
-        assert_eq!(
-            entries[0].path,
-            source.canonicalize().unwrap().to_str().unwrap()
-        );
-        #[cfg(target_os = "linux")]
-        assert!(entries[0].in_use);
-        assert!(!dir.path().join("base").exists());
     }
 
     #[test]

@@ -2100,11 +2100,13 @@ pub fn startup(
         ]),
         row("model", model.to_string()),
         row("directory", pwd(cwd, home)),
+        // Where the conversation is hosted: always behind `BruhService`, by a
+        // daemon or by this process (RFC 0037).
         row(
-            "daemon",
+            "host",
             daemon.map_or_else(
-                || "none (in process)".to_string(),
-                |socket| format!("unix:{}", socket.display()),
+                || "embedded (this process)".to_string(),
+                |socket| format!("daemon unix:{}", socket.display()),
             ),
         ),
     ];
@@ -4572,7 +4574,7 @@ mod tests {
                 "\n╭─ bruh v",
                 env!("CARGO_PKG_VERSION"),
                 "\n│ model         test-model\n│ directory     ~/work",
-                "\n│ daemon        unix:/run/user/1000/bruh/daemon.sock",
+                "\n│ host          daemon unix:/run/user/1000/bruh/daemon.sock",
                 "\n│ session       ~/.bruh/sessions/123.jsonl",
                 "\n│ instructions  ~/.bruh/AGENTS.md\n│               /work/AGENTS.md",
                 "\n╰─ :help for commands · Ctrl-D to quit\n"
@@ -4595,7 +4597,7 @@ mod tests {
         ));
         assert!(text.contains("│ model         test-model"));
         assert!(text.contains("│ directory     /work"));
-        assert!(text.contains("│ daemon        none (in process)"));
+        assert!(text.contains("│ host          embedded (this process)"));
         assert!(!text.contains("session"));
         assert!(!text.contains("instructions"));
     }

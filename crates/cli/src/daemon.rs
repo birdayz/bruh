@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use bruh_core::{Agent, SYSTEM_PROMPT, provider::Provider, tool::ToolCtx, tools};
 
 use crate::configuration::plugins::session::SessionPlugins;
-use sys::{remove_owned_socket, socket_identity};
 use crate::{Opts, classifier, configured_mcp_name, default_sessions_dir};
+use sys::{remove_owned_socket, socket_identity};
 
 /// Owned outside-core resources (e.g. MCP subprocesses), closed after a session.
 #[async_trait]
@@ -235,7 +235,7 @@ pub(crate) struct CliFactory {
     vault_settings: Arc<std::sync::Mutex<bruh_config::SecretsSettings>>,
     opts: Opts,
     /// The daemon's MCP servers, mounted by every conversation it builds.
-    /// `None` builds each session its own, as an in-process terminal does.
+    /// `None` builds each session its own, as an embedded host does.
     host_mcp: Option<Arc<host_mcp::HostMcp>>,
     /// The desktop once found: finding it asks the compositor for its whole
     /// tree and runs `grim`, which every new terminal conversation waited on.
@@ -243,9 +243,8 @@ pub(crate) struct CliFactory {
     /// one is not remembered, so a desktop that appears later is found.
     desktop: Arc<tokio::sync::Mutex<Option<bruh_desktop::Desktop>>>,
     /// Set for an embedded host (RFC 0037): where its terminal shows a
-    /// conversation's construction and runtime diagnostics, as the
-    /// in-process terminal shows its own. A daemon logs them to standard
-    /// error.
+    /// conversation's construction and runtime diagnostics. A daemon logs
+    /// them to standard error.
     embedded: Option<Notice>,
 }
 
@@ -254,9 +253,8 @@ pub(crate) type Notice = Arc<dyn Fn(String) + Send + Sync>;
 pub(crate) struct TerminalSession {
     pub session: SessionAgent,
     pub agents: Option<bruh_agents::Agents>,
-    /// The browsers a conversation's viewers can watch: a daemon
-    /// conversation's, or an interactive in-process terminal's (frames only);
-    /// `None` when nobody can show them.
+    /// The browsers a conversation's viewers can watch; `None` when nobody
+    /// can show them.
     pub browsers: Option<bruh_browser::BrowserCatalog>,
     pub secrets: Option<Arc<bruh_secrets::SecretBroker>>,
     pub mcp: bruh_mcp::RuntimeHandle,
@@ -289,7 +287,7 @@ impl CliFactory {
     }
 
     #[cfg(test)]
-    pub(crate) fn for_forks(
+    pub(crate) fn for_switches(
         provider: Arc<dyn Provider>,
         providers: bruh_core::provider::Providers,
         provider_config: Arc<bruh_config::Config>,
@@ -298,7 +296,7 @@ impl CliFactory {
     ) -> Self {
         let vault_settings = config.current().value.secrets.clone();
         let vault_hub = crate::secrets::build_vault_hub(&vault_settings, opts.no_secrets);
-        Self::for_forks_with_vault_hub(
+        Self::for_switches_with_vault_hub(
             provider,
             providers,
             provider_config,
@@ -311,7 +309,7 @@ impl CliFactory {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn for_forks_with_vault_hub(
+    pub(crate) fn for_switches_with_vault_hub(
         provider: Arc<dyn Provider>,
         providers: bruh_core::provider::Providers,
         provider_config: Arc<bruh_config::Config>,
@@ -337,23 +335,14 @@ impl CliFactory {
         }
     }
 
-    pub(crate) fn with_provider_login(
-        mut self,
-        login: Option<Arc<dyn bruh_core::provider::ProviderLogin>>,
-    ) -> Self {
-        self.provider_login = login;
-        self
-    }
-
-    /// An in-process terminal's fork or switched session. `browsers`: the
-    /// frames-only catalog its browser view (Ctrl-N) reads, when it has one.
-    pub(crate) async fn terminal_fork(
+    /// A session the plain line reader switches to: nobody watches its
+    /// browser.
+    pub(crate) async fn switched_session(
         &self,
         cwd: PathBuf,
         notice: Notice,
-        browsers: Option<bruh_browser::BrowserCatalog>,
     ) -> Result<TerminalSession> {
-        self.build_session(cwd, Some(notice), true, browsers).await
+        self.build_session(cwd, Some(notice), true, None).await
     }
 
     /// A web conversation: its root, the agents it can create, and the
@@ -443,7 +432,7 @@ impl CliFactory {
         // The daemon hosts it, so the web UI can watch it like any other of
         // its conversations: its browser goes in the live pane's catalog. An
         // embedded host's terminal is its only viewer, and it only takes
-        // frames, as the in-process terminal's does.
+        // frames.
         let catalog = if self.embedded.is_some() {
             bruh_browser::BrowserCatalog::frames_only()
         } else {
@@ -556,8 +545,8 @@ impl CliFactory {
     /// `browsers`: the catalog a viewer finds the browser in (RFC 0026). A
     /// streaming one for every conversation the daemon hosts, whichever
     /// profile built it, since the web UI may watch it; a frames-only one for
-    /// an interactive in-process terminal's, whose own view only takes
-    /// frames; none for a browser nobody can show.
+    /// an embedded host's, whose terminal only takes frames; none for a
+    /// browser nobody can show.
     async fn build_session(
         &self,
         cwd: PathBuf,
@@ -876,8 +865,7 @@ impl CliFactory {
                     elicitation_router,
                 )
                 .await;
-                // An attached terminal is interactive: like the in-process one it
-                // starts at once and its MCP tools arrive as their servers come up.
+                // A terminal is interactive: it starts at once and its MCP tools arrive as their servers come up.
                 if !fork && !terminal {
                     mcp.settle().await;
                 }

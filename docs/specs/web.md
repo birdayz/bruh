@@ -469,6 +469,10 @@ snapshot. A source
 hosted by another process fails with `ABORTED` while its writer lease is held. Ordinary `Send` is used for the first thought in a fork; retries of
 fork creation cannot duplicate human input or tool execution.
 
+The terminal forks the same way (Ctrl-F, [panels](panels.md#live-sessions-and-forks)),
+on a daemon or on its [embedded host](daemon.md#the-embedded-host), and watches
+the new conversation in a live view of its own.
+
 ## Ownership and persistence
 
 Conversations live on the server, not in a connection. Watching or sending to one

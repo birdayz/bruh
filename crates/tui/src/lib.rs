@@ -33,7 +33,7 @@ mod keys;
 pub mod link;
 mod live;
 pub use link::SecretControl;
-pub use live::{ForkFactory, HostedSession, SessionResources};
+pub use live::{ForkFactory, Opened};
 mod mcp;
 mod metadata;
 mod names;
@@ -72,6 +72,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+#[cfg(test)]
 use bruh_core::Agent;
 use bruh_core::event::{self, Event};
 use bruh_core::fmt;
@@ -1061,7 +1062,6 @@ pub struct Options {
     /// Current configured MCP generations and their actual runtime state.
     pub mcp_runtime: Option<std::sync::Arc<McpRuntime>>,
     pub mcp_control: Option<Arc<dyn McpControl>>,
-    pub computers: Option<Arc<dyn computers::Control>>,
     /// Frontend-owned, for `:browser-profile`. `None` in a build with no
     /// browser, where the command says so rather than doing nothing.
     pub browser_profile: Option<std::sync::Arc<dyn BrowserProfile>>,
@@ -1071,7 +1071,7 @@ pub struct Options {
     pub agents: Option<link::Agents>,
     /// Secret manager control for approval/unlock prompts and `:secrets`.
     pub secrets: Option<std::sync::Arc<dyn SecretControl>>,
-    /// Construct independent configured roots from committed live snapshots.
+    /// Fork the conversation shown into a live view of its own (Ctrl-F).
     pub forks: Option<Arc<dyn ForkFactory>>,
     /// Dictation into the prompt with Ctrl-Space: this process's engine, or
     /// the daemon an attached terminal records for.
@@ -1221,14 +1221,6 @@ impl Drop for NoAutoWrap {
     }
 }
 
-/// The next change to the computer catalog, or never without one.
-async fn computer_news(watch: &mut Option<tokio::sync::watch::Receiver<u64>>) -> Option<()> {
-    match watch {
-        Some(watch) => watch.changed().await.ok(),
-        None => std::future::pending().await,
-    }
-}
-
 /// The next change to the agents table, or never without agents.
 async fn agent_news(watch: &mut Option<tokio::sync::watch::Receiver<u64>>) -> Option<()> {
     match watch {
@@ -1275,40 +1267,6 @@ pub struct FinalSession {
     pub suspend_requested: bool,
 }
 
-pub async fn run(agent: &mut Agent, opts: Options) -> Result<()> {
-    let start = link::Start::local(agent, opts.sessions.clone(), opts.providers.clone());
-    // From here the agent is the root loop's; the terminal only talks to it.
-    let (root, driver) = bruh_core::driver::start(agent);
-    let (result, ()) = tokio::join!(
-        terminal(start, root, opts, RootLocation::Local, None),
-        driver
-    );
-    result.map(|_| ())
-}
-
-/// Run an interactive terminal owning its primary root as a full `HostedSession`
-/// so `sessions.switch` can cleanly tear down every session-level resource and
-/// instantiate the destination session fresh.
-pub async fn run_hosted(mut session: HostedSession) -> Result<FinalSession> {
-    let start = link::Start::local(
-        &mut session.agent,
-        session.options.sessions.clone(),
-        session.options.providers.clone(),
-    );
-    let tasks = session.agent.tasks().clone();
-    let agents = session.options.agents.clone();
-    let (root, driver) = bruh_core::driver::start_owned(session.agent);
-    let runner = live::Runner::new(tokio::spawn(driver), session.resources, tasks, agents);
-    terminal(
-        start,
-        root,
-        session.options,
-        RootLocation::Local,
-        Some(runner),
-    )
-    .await
-}
-
 /// The terminal on a conversation whose loop runs somewhere else: a daemon
 /// this process attached to (RFC 0028). Dropping `root` when the human quits
 /// detaches; the conversation's owner decides what happens to it then.
@@ -1317,14 +1275,14 @@ pub async fn run_attached(
     root: bruh_core::driver::Root,
     opts: Options,
 ) -> Result<()> {
-    terminal(start, root, opts, RootLocation::Attached, None)
+    terminal(start, root, opts, RootLocation::Attached)
         .await
         .map(|_| ())
 }
 
 /// The terminal on a conversation its own process hosts behind
 /// `BruhService` (RFC 0037): reached as an attached terminal reaches a
-/// daemon's, owned as an in-process root is. Ending decides whether a running
+/// daemon's, but owned by the terminal. Ending decides whether a running
 /// turn stops or is suspended, and the returned [`FinalSession`] says which,
 /// so the host's owner can close it the same way.
 pub async fn run_embedded(
@@ -1332,17 +1290,15 @@ pub async fn run_embedded(
     root: bruh_core::driver::Root,
     opts: Options,
 ) -> Result<FinalSession> {
-    terminal(start, root, opts, RootLocation::Embedded, None).await
+    terminal(start, root, opts, RootLocation::Embedded).await
 }
 
 /// Where the root's loop runs, which decides who owns it.
 #[derive(Clone, Copy)]
 enum RootLocation {
-    /// In this process, on core's handles.
-    Local,
     /// In this process's embedded host, reached through `BruhService`
-    /// (RFC 0037). Owned by the terminal like a local root, live forks
-    /// beside it included; drawn like an attached one.
+    /// (RFC 0037). Owned by the terminal, live forks included: its end stops
+    /// or suspends their turns.
     Embedded,
     /// In a daemon: the terminal only watches and drives it.
     Attached,
@@ -1357,13 +1313,11 @@ impl RootLocation {
 }
 
 /// Raw mode, the inline viewport and the key reader around the interface.
-/// Only an in-process root hosts forks beside it.
 async fn terminal(
     start: link::Start,
     root: bruh_core::driver::Root,
     opts: Options,
     location: RootLocation,
-    initial_runner: Option<live::Runner>,
 ) -> Result<FinalSession> {
     enable_raw_mode()?;
     let raw = RawGuard;
@@ -1378,15 +1332,9 @@ async fn terminal(
     // where the cursor is, and a reader would eat the reply.
     let mut screen = TermScreen::new(BASE_LIVE as u16)?;
     let mut ui = Ui::new(start, opts, screen.width().max(1)).await?;
-    // Forks run in this process beside whichever root it owns. An embedded
-    // root has no runner here: the host closes it (RFC 0037).
-    if location.owned() {
-        let mut host = live::Host::default();
-        if let Some(runner) = initial_runner {
-            host.register_runner(ui.live_id, runner);
-        }
-        ui.live = Some(Box::new(host));
-    }
+    // Forks are conversations of the same host, each shown through its own
+    // connection; whoever owns the host closes them.
+    ui.live = Some(Box::<live::Host>::default());
     ui.root = Some(root);
     let mut keys = Keys::new();
     let result = ui.interact(&mut screen, &mut keys, location).await;
@@ -1401,8 +1349,6 @@ async fn terminal(
     // conversation.
     let finished = ui.finish(&mut screen, &mut keys).await;
     let final_session = ui.final_session();
-    // Drop revokes any owner that misses the graceful close deadline. The
-    // application still performs its process-wide hard teardown afterward.
     let closed = tokio::time::timeout(Duration::from_secs(10), ui.shutdown_live())
         .await
         .map_err(|_| anyhow::anyhow!("live session shutdown exceeded ten seconds"));
@@ -1526,7 +1472,6 @@ impl Ui {
             root: None,
             running_turn: None,
             sign_in_due: false,
-            snapshots: start.snapshots,
             recoveries: start.recoveries,
             connection_seen: start
                 .connection
@@ -1569,7 +1514,7 @@ impl Ui {
 impl Ui {
     /// The terminal's loop: keys, the root's news, and everything else that
     /// changes what is drawn. Explicit Quit waits for the root's turn to end;
-    /// terminal loss returns immediately, stopping only in-process roots.
+    /// terminal loss returns immediately, suspending only owned roots.
     async fn interact(
         &mut self,
         screen: &mut dyn Screen,
@@ -1586,7 +1531,6 @@ impl Ui {
         let mut tally = self.tasks.tally();
         let mut plugins_watch = self.commands.subscribe();
         let mut connection_watch = self.connection.as_ref().map(|c| c.subscribe());
-        let mut computers_watch = self.computers_watch();
         let mut exit_watch = self.opts.exit.clone();
         self.draw(screen)?;
         loop {
@@ -1683,26 +1627,13 @@ impl Ui {
                     let width = screen.width().max(1);
                     match news {
                         live::News::Background(result) => result?,
-                        live::News::BackgroundSwitch { live_id, req } => {
-                            self.begin_switch(live_id, *req);
-                        }
                         live::News::Fork(result) => {
                             self.fork_ready(*result, width).await?;
-                        }
-                        live::News::SwitchPrepared(result) => {
-                            self.switch_prepared(*result);
-                        }
-                        live::News::SwitchProgress { source_live_id, progress } => {
-                            self.switch_progress(source_live_id, progress);
-                        }
-                        live::News::SwitchClosed => {
-                            self.switch_closed(width).await?;
                         }
                     }
                     agents_watch = self.opts.agents.as_ref().map(|agents| agents.subscribe());
                     secrets_watch = self.opts.secrets.as_ref().map(|secrets| secrets.subscribe());
                     tasks_watch = self.tasks.subscribe_tally();
-                    computers_watch = self.computers_watch();
                     self.draw_now(screen)?;
                     continue;
                 }
@@ -1800,12 +1731,6 @@ impl Ui {
                 Some(()) = agent_news(&mut agents_watch) => {
                     self.refresh_view(screen.width().max(1));
                     self.schedule_journal_load();
-                    self.draw_now(screen)?;
-                    continue;
-                }
-                // An agent attached, detached or lost its computer: the
-                // indicator says so before its next call.
-                Some(()) = computer_news(&mut computers_watch) => {
                     self.draw_now(screen)?;
                     continue;
                 }
@@ -2002,7 +1927,6 @@ impl Ui {
                 | Action::Mcps
                 | Action::Secrets
                 | Action::Skills
-                | Action::Computers
                 | Action::Delivery
                 | Action::Diagnostics
                 | Action::Outputs
@@ -2058,7 +1982,6 @@ impl Ui {
                     .as_ref()
                     .map(|secrets| secrets.subscribe());
                 tasks_watch = self.tasks.subscribe_tally();
-                computers_watch = self.computers_watch();
             }
             self.draw(screen)?;
         }
@@ -2178,11 +2101,6 @@ impl Ui {
     }
 
     fn force_switch_teardown(&self) {
-        if let Some(host) = &self.live
-            && host.force_switch_teardown()
-        {
-            return;
-        }
         self.inbox.force_switch();
     }
 
@@ -2198,11 +2116,9 @@ impl Ui {
             }
             bruh_core::driver::News::Event(ev) => self.fold(ev, width),
             bruh_core::driver::News::Ended(ended) => self.turn_ended(ended, width),
-            bruh_core::driver::News::Switch(req) => {
-                let id = self.live_id;
-                self.begin_switch(id, req);
-                Ok(())
-            }
+            // A switch a root asks for is its host's to run; it arrives as
+            // a replacement snapshot.
+            bruh_core::driver::News::Switch(_) => Ok(()),
         }
     }
 
@@ -2215,11 +2131,26 @@ impl Ui {
                 .session_path
                 .and_then(|path| self.session_inputs.remove(&path))
                 .unwrap_or_default();
-            self.session_inputs
-                .insert(previous, std::mem::replace(&mut self.input, next_input));
+            let left = std::mem::replace(&mut self.input, next_input);
+            if recovery.switched_to.is_some() && !left.text().is_empty() {
+                // The host ran the switch: the draft goes along, and one the
+                // target had kept waits for the next time it is shown.
+                let kept = std::mem::replace(&mut self.input, left);
+                if !kept.text().is_empty()
+                    && let Some(path) = self.inbox.snapshot().session_path
+                {
+                    self.session_inputs.insert(path, kept);
+                }
+            } else if !left.text().is_empty() || !self.session_inputs.contains_key(&previous) {
+                // An empty editor does not replace a draft kept for later.
+                self.session_inputs.insert(previous, left);
+            }
             self.view_root();
             self.previous_dir = None;
-            self.message = None;
+            self.message = recovery
+                .switched_to
+                .take()
+                .map(|label| format!("switched to {label}"));
             self.command_completion = None;
         }
         // The adapter pauses later news until `applied`: everything queued here
@@ -2253,9 +2184,6 @@ impl Ui {
         self.places.cwd = Some(recovery.cwd.clone());
         self.pwd = view::pwd(&recovery.cwd, self.places.home.as_deref());
         self.tool_transcript = view::ToolTranscript::new(self.places.clone());
-        if let Some(computers) = &self.opts.computers {
-            computers.set_local_cwd(&recovery.cwd);
-        }
         let same_model = self.status.provider == recovery.settings.provider
             && self.status.model == recovery.settings.model;
         let window = same_model.then_some(self.status.window).flatten();
@@ -2298,6 +2226,15 @@ impl Ui {
             &recovery.items,
             recovery.human_turns,
         );
+        if recovery.reloaded
+            && let Some(path) = self.inbox.snapshot().session_path
+        {
+            self.emit(vec![view::note(&format!(
+                "session  {}",
+                display_path(&path)
+            ))]);
+            self.message = Some(format!("resumed {}", path.display()));
+        }
         self.project_bounded(width, &recovery.items, recovery.human_turns, true);
         // Below what was settled, above what is still being written.
         if let Some(reconnected) = recovery.reconnected.take() {
@@ -2731,7 +2668,6 @@ const COLON_COMMANDS: &[&str] = &[
     "browser-profile",
     "cd",
     "compact",
-    "computers",
     "effort",
     "help",
     "fork",
@@ -2807,7 +2743,6 @@ enum Action {
     Mcps,
     /// Manage password manager vaults and active secret leases.
     Secrets,
-    Computers,
     Skills,
     /// Replace bruh's browser profile with a copy of a real one. The argument
     /// names a profile; without it, the one a browser is holding now.
@@ -2962,11 +2897,10 @@ struct Ui {
     journal_loads: viewing::JournalLoader,
     /// What the terminal can draw, once the browser view has asked it.
     graphics: Option<graphics::Caps>,
-    snapshots: Option<link::Snapshots>,
     recoveries: Option<tokio::sync::mpsc::UnboundedReceiver<link::Recovery>>,
-    /// The attached conversation's connection; `None` in process.
+    /// The conversation's connection; `None` only in tests.
     connection: Option<Arc<dyn link::Connection>>,
-    /// The daemon's socket, for the startup banner; `None` in process.
+    /// The daemon's socket, for the startup banner; `None` on the embedded host.
     daemon: Option<std::path::PathBuf>,
     /// The connection's state as last shown, for saying what changed.
     connection_seen: link::ConnectionState,
@@ -3425,62 +3359,6 @@ impl Ui {
                 Ok(said) => said,
                 Err(error) => format!("{error:#}"),
             });
-        }
-        self.refit_with_keys(screen, keys).await
-    }
-
-    async fn show_computers(&mut self, screen: &mut dyn Screen, keys: &mut Keys) -> Result<()> {
-        let Some(control) = self.opts.computers.clone() else {
-            self.message = Some("Computer management is unavailable in this build".into());
-            return Ok(());
-        };
-        {
-            let width = screen.width().max(1);
-            let _alt = AltScreen::enter(screen)?;
-            let mut term = Terminal::with_options(
-                CrosstermBackend::new(std::io::stdout()),
-                TerminalOptions {
-                    viewport: Viewport::Fullscreen,
-                },
-            )?;
-            let mut panel = computers::Panel::default();
-            let mut pending: Option<tokio::task::JoinHandle<Result<()>>> = None;
-            loop {
-                if pending.as_ref().is_some_and(|task| task.is_finished())
-                    && let Some(task) = pending.take()
-                {
-                    panel.notice = match task.await {
-                        Ok(Ok(())) => None,
-                        Ok(Err(error)) => Some(format!("{error:#}")),
-                        Err(_) => Some("Computer action stopped".into()),
-                    };
-                }
-                let entries = control.entries();
-                paint_panel(&mut term, |frame| panel.draw(frame, &entries))?;
-                let event = tokio::select! {
-                    wake = self.panel_wake(keys, width) => match wake? {
-                        PanelWake::Terminal(event) => event,
-                        PanelWake::Turn => continue,
-                    },
-                    _ = tokio::time::sleep(Duration::from_millis(100)) => continue,
-                };
-                let key = match event {
-                    Some(Ok(TermEvent::Key(key))) if key.kind == KeyEventKind::Press => key,
-                    Some(Ok(_)) => continue,
-                    Some(Err(_)) | None => break,
-                };
-                match panel.key(key, &entries) {
-                    computers::Outcome::Close => break,
-                    computers::Outcome::Toggle(id, active) if pending.is_none() => {
-                        panel.notice = Some(format!(
-                            "{} {id}…",
-                            if active { "Enabling" } else { "Disconnecting" }
-                        ));
-                        pending = Some(tokio::spawn(control.set_active(id, active)));
-                    }
-                    _ => {}
-                }
-            }
         }
         self.refit_with_keys(screen, keys).await
     }
@@ -4327,7 +4205,6 @@ impl Ui {
             Action::Sessions => self.pick_session(screen, keys).await,
             Action::Mcps => self.show_mcps(screen, keys).await,
             Action::Secrets => self.show_secrets(screen, keys).await,
-            Action::Computers => self.show_computers(screen, keys).await,
             Action::Agents => self.show_agents(screen, keys).await,
             Action::Delivery => self.show_delivery(screen, keys).await,
             Action::Diagnostics => self.show_diagnostics(screen, keys).await,
@@ -4353,7 +4230,6 @@ impl Ui {
             ("redraw", None | Some("")) => Action::Rebuild,
             ("mcp" | "mcps", None | Some("")) => Action::Mcps,
             ("secrets", None | Some("")) => Action::Secrets,
-            ("computers", None | Some("")) => Action::Computers,
             ("sessions", None | Some("")) => Action::Sessions,
             ("fork", None | Some("")) => Action::Fork,
             ("live", None | Some("")) => Action::Live,
@@ -4511,7 +4387,6 @@ impl Ui {
             KeyCode::Char('g') if ctrl => return Action::Live,
             KeyCode::Char('o') if ctrl => return Action::Scripts,
             KeyCode::Char('m') if ctrl => return Action::Mcps,
-            KeyCode::Char('h') if ctrl => return Action::Computers,
             KeyCode::Char('t') if ctrl => return Action::Agents,
             KeyCode::Char('w') if ctrl => return Action::Diagnostics,
             KeyCode::Char('r') if ctrl => return Action::Outputs,
@@ -4523,6 +4398,9 @@ impl Ui {
             KeyCode::Char('a') if ctrl => self.input.home(),
             KeyCode::Char('e') if ctrl => self.input.end(),
             KeyCode::Char('j') if ctrl && !command => self.input.newline(),
+            // What Ctrl-H always meant to a terminal; it opened the computers
+            // panel until that went (RFC 0037).
+            KeyCode::Char('h') if ctrl => self.input.backspace(),
             KeyCode::Char(c) => self.input.insert(c),
             KeyCode::Backspace => self.input.backspace(),
             KeyCode::Delete => self.input.delete(),
@@ -4695,9 +4573,6 @@ impl Ui {
         self.pwd = view::pwd(&moved.cwd, home.as_deref());
         self.places.cwd = Some(moved.cwd.clone());
         self.tool_transcript.set_places(self.places.clone());
-        if let Some(computers) = &self.opts.computers {
-            computers.set_local_cwd(&moved.cwd);
-        }
         let mut lines = vec![view::note(&format!("directory  {}", self.pwd))];
         lines.extend(view::context_files(&moved.context_files, home.as_deref()));
         self.emit(lines);
@@ -4785,17 +4660,6 @@ impl Ui {
                     }
                     Ok(Outcome::Resumed(resumed)) => {
                         self.view_root();
-                        // The session's agents belong to its journal: stop the
-                        // ones the old root had and bring back the new one's.
-                        if let Some(agents) =
-                            self.opts.agents.as_ref().and_then(|a| a.local()).cloned()
-                            && let Some(inbox) = self.inbox.local()
-                        {
-                            agents.attach_root(inbox, Some(&resumed.path));
-                            tokio::spawn(async move {
-                                agents.restore().await;
-                            });
-                        }
                         self.flush_streaming()?;
                         self.flush_batch()?;
                         self.cost = resumed.cost;
@@ -5047,7 +4911,9 @@ impl Ui {
                             .unwrap_or_else(|| "default".into());
                     }
                 }
-                if source == "session" {
+                // A session switch that failed, chosen here or run by the
+                // host: said where the human looks.
+                if source == "session" || source == "switch" {
                     self.message = Some(message.lines().next().unwrap_or_default().to_string());
                     self.diagnostic(Severity::Error, source, message);
                 } else if source == link::CONNECTION {
@@ -5830,16 +5696,9 @@ impl Ui {
         self.palette.borrow().markdown.clone()
     }
 
-    fn computers_watch(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
-        self.opts.computers.as_ref()?.subscribe()
-    }
-
-    /// The remote computer `agent` is attached to: from the catalog in
-    /// process, or as the connection reports it.
+    /// The remote computer `agent` is attached to, as the connection
+    /// reports it.
     pub(crate) fn attached_computer(&self, agent: &str) -> Option<computers::Attached> {
-        if let Some(control) = &self.opts.computers {
-            return computers::Attached::find(&control.entries(), agent);
-        }
         self.opts.agents.as_ref()?.computer(agent)
     }
 
@@ -6355,7 +6214,6 @@ mod tests {
             root: None,
             running_turn: None,
             sign_in_due: false,
-            snapshots: None,
             recoveries: None,
             connection: None,
             connection_seen: link::ConnectionState::Connected,
@@ -6380,7 +6238,6 @@ mod tests {
                 notices: None,
                 mcp_runtime: None,
                 mcp_control: None,
-                computers: None,
                 agents: None,
                 secrets: None,
                 forks: None,
@@ -8880,6 +8737,8 @@ mod tests {
         });
         link::Recovery {
             switch_from: None,
+            switched_to: None,
+            reloaded: false,
             items,
             human_turns: 8,
             settings: bruh_core::action::Settings {
@@ -9372,7 +9231,7 @@ mod tests {
         let (mut keys, _key_tx) = keys::Keys::scripted();
         tokio::time::timeout(
             Duration::from_secs(2),
-            ui.interact(&mut rec, &mut keys, RootLocation::Local),
+            ui.interact(&mut rec, &mut keys, RootLocation::Embedded),
         )
         .await
         .unwrap()
@@ -9407,7 +9266,10 @@ mod tests {
             .unwrap();
         };
         let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(ui.interact(&mut rec, &mut keys, RootLocation::Local), ended)
+            tokio::join!(
+                ui.interact(&mut rec, &mut keys, RootLocation::Embedded),
+                ended
+            )
         })
         .await
         .unwrap();
@@ -10242,13 +10104,15 @@ mod tests {
 
     #[test]
     fn queued_messages_keep_their_own_boundaries_in_the_core_inbox() {
-        let ui = ui(false);
+        let mut ui = ui(false);
+        let inbox = bruh_core::Inbox::new();
+        ui.inbox = Arc::new(inbox.clone());
         ui.inbox.push_user("first correction".into()).unwrap();
         ui.inbox.push_user("second correction".into()).unwrap();
         ui.inbox.push_user("third correction".into()).unwrap();
 
         assert_eq!(
-            ui.inbox.local().unwrap().pending_users(),
+            inbox.pending_users(),
             ["first correction", "second correction", "third correction"]
         );
     }
@@ -10501,15 +10365,12 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_h_opens_computers_without_editing_the_prompt() {
+    fn ctrl_h_is_backspace() {
         let mut ui = ui(false);
         ui.input.insert_str("draft");
-        assert!(matches!(
-            ui.key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL)),
-            Action::Computers
-        ));
-        assert_eq!(ui.input.text(), "draft");
-        assert!(matches!(Ui::command(":computers"), Action::Computers));
+        // As a terminal that disambiguates keys reports it, not as Backspace.
+        ui.key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL));
+        assert_eq!(ui.input.text(), "draf");
     }
 
     #[test]

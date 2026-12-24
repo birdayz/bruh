@@ -340,6 +340,15 @@ pub mod action_finished_update {
         ),
     }
 }
+pub mod set_browser_profile_request {
+    #[allow(unused_imports)]
+    use super::*;
+    #[derive(Clone, Debug)]
+    pub enum Change<'a> {
+        Source(&'a str),
+        Unlink(bool),
+    }
+}
 pub mod browser_input_event {
     #[allow(unused_imports)]
     use super::*;

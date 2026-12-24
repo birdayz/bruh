@@ -22,8 +22,8 @@ pub struct Options {
     /// Conversations a terminal creates here are not saved: no journal, as
     /// `--no-session` in process. Only an embedded host (RFC 0037) sets it.
     pub ephemeral: bool,
-    /// A terminal's new conversation is named as an in-process terminal
-    /// names its journal (`<seconds>-<pid>.jsonl`), not `web-<uuid>.jsonl`:
+    /// A terminal's new conversation is named as a terminal has always named
+    /// its journal (`<seconds>-<pid>.jsonl`), not `web-<uuid>.jsonl`:
     /// an embedded host's (RFC 0037), whose sessions are the terminal's own.
     pub terminal_journals: bool,
 }

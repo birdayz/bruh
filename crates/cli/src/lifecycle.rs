@@ -34,7 +34,8 @@ pub fn record(signal: i32) {
     let _ = SIGNALLED.compare_exchange(0, signal, Ordering::AcqRel, Ordering::Acquire);
 }
 
-/// What an in-process terminal does with its running turns when `signal`
+/// What a terminal that owns its work (on its embedded host) or the plain
+/// line reader does with its running turns when `signal`
 /// ends it. A closed terminal and `SIGTERM` are not the human asking to stop:
 /// the turns are suspended, still running in their journals, for a daemon or
 /// `bruh --resume` to continue. `SIGINT` and `SIGQUIT` are, and stop them.
@@ -136,7 +137,7 @@ impl Signals {
     }
 
     /// [`arm_hard_exit`](Self::arm_hard_exit) for the terminal frontends (the
-    /// TUI, in process or on its embedded host, plain and one-shot modes),
+    /// TUI on its embedded host, plain and one-shot modes),
     /// whose teardown may have begun because their terminal closed.
     ///
     /// A hangup that arrives while no signal has ended bruh yet is that closed

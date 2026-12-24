@@ -939,63 +939,6 @@ mod tests {
         assert!(banner.contains("root idle"), "{banner}");
     }
 
-    /// The computer catalog, in process.
-    struct Catalog(Vec<crate::computers::Entry>);
-    impl crate::computers::Control for Catalog {
-        fn entries(&self) -> Vec<crate::computers::Entry> {
-            self.0.clone()
-        }
-        fn set_active(
-            &self,
-            _: String,
-            _: bool,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + Send>>
-        {
-            Box::pin(async { Ok(()) })
-        }
-    }
-
-    fn computer(id: &str, agents: &[&str], active: bool) -> crate::computers::Entry {
-        crate::computers::Entry {
-            id: id.into(),
-            endpoint: format!("sandbox_host {id}"),
-            cwd: "/workspace".into(),
-            active,
-            connecting: false,
-            capabilities: String::new(),
-            agents: agents.iter().map(|agent| agent.to_string()).collect(),
-            error: None,
-        }
-    }
-
-    #[test]
-    fn the_agent_on_screen_names_its_computer_in_process() {
-        let mut ui = crate::tests::ui(false);
-        ui.opts.agents = Some(Arc::new(Table::new(&ui, None, Some(Vec::new()))));
-        ui.opts.computers = Some(Arc::new(Catalog(vec![
-            computer("local", &["root"], true),
-            computer("devbox", &["worker"], true),
-        ])));
-        // The root runs here: the session's directory, and no computer.
-        let status = ui.status_line(160).to_string();
-        assert!(
-            status.contains(&ui.pwd) && !status.contains('⌁'),
-            "{status}"
-        );
-        ui.view_agent("worker");
-        let banner = ui.view_banner(200).unwrap().to_string();
-        assert!(banner.starts_with("⇄ viewing worker ⌁devbox ("), "{banner}");
-
-        ui.view_root();
-        ui.opts.computers = Some(Arc::new(Catalog(vec![
-            computer("local", &[], true),
-            computer("devbox", &["root", "worker"], false),
-        ])));
-        let status = ui.status_line(160).to_string();
-        assert!(status.contains("⌁devbox disconnected"), "{status}");
-        assert!(!status.contains(&ui.pwd), "{status}");
-    }
-
     #[test]
     fn an_attached_terminal_names_the_computer_its_connection_reports() {
         let mut ui = crate::tests::ui(false);

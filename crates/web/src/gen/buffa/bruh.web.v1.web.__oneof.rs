@@ -934,6 +934,34 @@ pub mod action_finished_update {
         }
     }
 }
+pub mod set_browser_profile_request {
+    #[allow(unused_imports)]
+    use super::*;
+    #[derive(Clone, PartialEq, Debug)]
+    pub enum Change {
+        Source(::buffa::alloc::string::String),
+        Unlink(bool),
+    }
+    impl ::buffa::Oneof for Change {}
+    impl ::serde::Serialize for Change {
+        fn serialize<S: ::serde::Serializer>(
+            &self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            use ::serde::ser::SerializeMap;
+            let mut map = s.serialize_map(Some(1))?;
+            match self {
+                Self::Source(v) => {
+                    map.serialize_entry("source", v)?;
+                }
+                Self::Unlink(v) => {
+                    map.serialize_entry("unlink", v)?;
+                }
+            }
+            map.end()
+        }
+    }
+}
 pub mod browser_input_event {
     #[allow(unused_imports)]
     use super::*;

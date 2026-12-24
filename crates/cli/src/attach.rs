@@ -167,37 +167,12 @@ pub(crate) async fn run(opts: &Opts, socket: &Path) -> Result<()> {
 /// attached terminal does without (RFC 0037): the terminal owns the
 /// conversation, so it is told about signals, may offer to leave a turn to a
 /// running daemon, saves the human's selection and shows the host's
-/// diagnostics, as the in-process terminal does.
+/// diagnostics.
 pub(crate) struct Embedded {
     pub exit: watch::Receiver<Option<bruh_tui::ExitRequest>>,
     pub daemon: Arc<bruh_tui::DaemonProbe>,
     pub save_selection: Arc<bruh_tui::SaveSelection>,
     pub notices: mpsc::UnboundedReceiver<String>,
-    /// What the protocol cannot carry yet, read from the host in this
-    /// process (stage 1): built once the terminal knows its conversation.
-    pub bridge: Box<dyn FnOnce(BridgeContext) -> Bridged + Send>,
-}
-
-/// What a stage-1 bridge needs from the terminal (RFC 0037).
-pub(crate) struct BridgeContext {
-    /// The id of the conversation the terminal shows now, which a session
-    /// switch changes.
-    pub current: Arc<dyn Fn() -> String + Send + Sync>,
-    pub palette: watch::Receiver<bruh_tui::Palette>,
-    pub scrollback: watch::Receiver<bruh_tui::Scrollback>,
-}
-
-/// The in-process terminal's handles an embedded host's terminal gets from
-/// the host directly until the protocol carries them (RFC 0037, stage 2):
-/// the computers panel, live forks and the snapshots they start from.
-#[derive(Default)]
-pub(crate) struct Bridged {
-    pub computers: Option<Arc<dyn bruh_tui::computers::Control>>,
-    pub forks: Option<Arc<dyn bruh_tui::ForkFactory>>,
-    pub snapshots: Option<bruh_tui::link::Snapshots>,
-    /// `:browser-profile`, which works on this machine's profiles: the
-    /// host's, since the host is this process.
-    pub browser_profile: Option<Arc<dyn bruh_tui::BrowserProfile>>,
 }
 
 /// Who hosts the conversation the terminal talks to.
@@ -209,9 +184,9 @@ enum Host<'a> {
 }
 
 /// The terminal on this process's embedded host (RFC 0037), over `channel`:
-/// the same adapter and the same calls as on a daemon, owned like an
-/// in-process root. Returns how the terminal ended, for the host's owner to
-/// close the host the same way.
+/// the same adapter and the same calls as on a daemon, owned by the
+/// terminal. Returns how the terminal ended, for the host's owner to close
+/// the host the same way.
 pub(crate) async fn run_embedded(
     opts: &Opts,
     channel: Channel,
@@ -220,6 +195,47 @@ pub(crate) async fn run_embedded(
     run_on(opts, channel, Host::Embedded(embedded))
         .await
         .map(|ended| ended.expect("an embedded terminal reports how it ended"))
+}
+
+/// How the command line asks for its conversation: `--resume` opens a
+/// journal and continues it; `--session` writes a new one where it says,
+/// starting as a copy of the `--resume`d one when that is another; neither
+/// starts a new conversation here.
+fn create_request(opts: &Opts) -> Result<pb::CreateConversationRequest> {
+    let mut create = pb::CreateConversationRequest {
+        options: conversation_options(opts).into(),
+        ..Default::default()
+    };
+    let resume = opts
+        .resume
+        .as_deref()
+        .map(std::path::absolute)
+        .transpose()?;
+    let session = opts
+        .session
+        .as_deref()
+        .filter(|_| !opts.no_session)
+        .map(std::path::absolute)
+        .transpose()?;
+    let continued = match (&session, &resume) {
+        (Some(session), Some(resume)) => {
+            session == resume
+                || session
+                    .canonicalize()
+                    .is_ok_and(|session| resume.canonicalize().is_ok_and(|r| r == session))
+        }
+        _ => false,
+    };
+    match (session, resume) {
+        (Some(session), resume) if !continued => {
+            create.journal = Some(session.display().to_string());
+            create.path = resume.map(|resume| resume.display().to_string());
+            create.cwd = std::env::current_dir()?.display().to_string();
+        }
+        (_, Some(resume)) => create.path = Some(resume.display().to_string()),
+        (_, None) => create.cwd = std::env::current_dir()?.display().to_string(),
+    }
+    Ok(create)
 }
 
 async fn run_on(
@@ -242,20 +258,10 @@ async fn run_on(
         })?
         .into_owned();
 
-    let mut create = pb::CreateConversationRequest {
-        options: conversation_options(opts).into(),
-        ..Default::default()
-    };
-    match &opts.resume {
-        Some(path) => {
-            create.path = Some(std::path::absolute(path)?.display().to_string());
-        }
-        None => {
-            create.cwd = std::env::current_dir()?.display().to_string();
-        }
-    }
+    let create = create_request(opts)?;
     let config = bruh_config::load(&bruh_config::default_path())?;
     let scrollback_policy = crate::configuration::scrollback(&config.tui);
+    let whole = scrollback_policy.items == 0;
     // The provider list does not depend on the conversation: fetch it while
     // the daemon builds and opens that.
     let open = async {
@@ -266,7 +272,7 @@ async fn run_on(
                 Host::Daemon(_) => {
                     anyhow::anyhow!("the daemon could not open the conversation: {error}")
                 }
-                // As the in-process terminal says it: the host is this process.
+                // The host is this process: its own words, unprefixed.
                 Host::Embedded(_) => anyhow::anyhow!(
                     "{}",
                     error
@@ -282,7 +288,7 @@ async fn run_on(
         // written: then it all is, before the first frame, rather than
         // written again once it arrives.
         let (stream, snapshot) = watch_snapshot(&client, &id).await?;
-        let (stream, snapshot) = if scrollback_policy.items == 0 {
+        let (stream, snapshot) = if whole {
             hydrate_or_refresh(&client, &id, stream, snapshot).await?
         } else {
             (stream, snapshot)
@@ -290,58 +296,20 @@ async fn run_on(
         anyhow::Ok((id, stream, snapshot))
     };
     let ((id, stream, snapshot), provider_list) = tokio::try_join!(open, list_providers(&client))?;
-    let root_agent = snapshot
-        .agents
-        .first()
-        .context("snapshot contains no root agent")?;
-    let items = transcript_items(root_agent);
-    let root_status = root_agent.status.as_option().cloned().unwrap_or_default();
-    let provider = root_status
-        .provider
-        .as_option()
-        .map_or_else(|| opts.provider.clone(), ProviderId::from);
-    let model = root_status.model.clone();
-    let effort = (!root_status.effort.is_empty()).then(|| root_status.effort.clone());
-    let cwd = if root_status.cwd.is_empty() {
-        PathBuf::from(&account.cwd)
-    } else {
-        PathBuf::from(&root_status.cwd)
-    };
-    let session_path = snapshot
-        .session_path
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
-    let context_files: Vec<PathBuf> = snapshot.context_files.iter().map(PathBuf::from).collect();
-    let cost = proto_conv::cost_from_proto(root_status.cost.as_option());
-    let context_measured = root_status.context_tokens.is_some();
 
-    let mut initial_state =
-        State::from_snapshot(&snapshot).context("snapshot contains no root status")?;
-    // Older hosts may omit workspace/selection details. These startup fallbacks
-    // come from the account response and CLI, not a second snapshot projection.
-    initial_state.cwd = cwd.clone();
-    initial_state.settings = Settings {
-        provider: provider.clone(),
-        model: model.clone(),
-        effort: effort.clone(),
-    };
-
-    let (root, elsewhere) = Root::elsewhere();
-    let (task_tx, task_news) = bruh_core::event::channel();
-    let (recoveries, recovery_rx) = mpsc::unbounded_channel();
-    let link = Arc::new(
-        Link::new(
-            client.clone(),
-            id,
-            initial_state,
-            elsewhere.news.clone(),
-            recoveries,
-        )
-        .reopening(Reopen {
-            options: Some(conversation_options(opts)),
-        })
-        .timed(match &host {
+    let (_palette_tx, palette) = watch::channel(crate::palette(&config.palette));
+    let (_scrollback_tx, scrollback) = watch::channel(scrollback_policy);
+    let owned = matches!(host, Host::Embedded(_));
+    let views = Arc::new(Views {
+        client: client.clone(),
+        cwd: PathBuf::from(&account.cwd),
+        home: account
+            .home
+            .as_deref()
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from),
+        providers: provider_list,
+        timing: match &host {
             Host::Daemon(_) => Timing::default(),
             // The host is this process: a quiet stream is an idle one, not a
             // lost one, and it sends no heartbeats.
@@ -349,139 +317,51 @@ async fn run_on(
                 stall: Duration::from_secs(365 * 24 * 60 * 60),
                 ..Timing::default()
             },
-        }),
-    );
-    let (earlier, backfill) = backfill(&snapshot);
-    // A running snapshot needs the same replacement path as lag recovery:
-    // unanswered calls are still live, not interrupted replay history.
-    let (earlier, initial_recovery) = if snapshot.running_turn.is_some() {
-        (
-            None,
-            link.replace_snapshot_for(snapshot.clone(), Replace::Resync, earlier),
-        )
-    } else {
-        (earlier, None)
-    };
-    if let Some(backfill) = backfill {
-        link.backfill(backfill);
-    }
-    let pump_link = link.clone();
-    let pump = tokio::spawn(async move {
-        let mut elsewhere = elsewhere;
-        let mut switches = pump_link
-            .switch_rx
-            .lock()
-            .unwrap()
-            .take()
-            .expect("one attached pump");
-        if let Some(applied) = initial_recovery
-            && !pump_link
-                .recovered(applied, &mut elsewhere.dropped, &mut switches)
-                .await
-        {
-            return;
-        }
-        pump_with(pump_link, stream, elsewhere, task_tx, switches).await;
-    });
-
-    let (providers, provider_login) = providers(&link, provider_list);
-    let (_palette_tx, palette) = watch::channel(crate::palette(&config.palette));
-    let (_scrollback_tx, scrollback) = watch::channel(scrollback_policy);
-    // The microphone is this terminal's; recognition is the daemon's.
-    let speech_source = config.speech.source.clone();
-    let start = bruh_tui::link::Start {
-        items,
-        human_turns: snapshot.human_turns.unwrap_or(0) as usize,
-        provider,
-        model,
-        effort,
-        cwd,
-        home: account
-            .home
-            .as_deref()
-            .filter(|h| !h.is_empty())
-            .map(PathBuf::from),
-        session_path,
-        context_files,
-        cost,
-        context_measured,
-        inbox: link.clone(),
-        commands: link.clone(),
-        tasks: link.clone(),
-        task_news,
-        snapshots: None,
-        recoveries: Some(recovery_rx),
-        connection: Some(link.clone()),
-        // The banner's `daemon` row: an embedded host is not one.
+        },
+        whole,
+        think: opts.think,
+        palette,
+        scrollback,
+        // The microphone is this terminal's; recognition is the host's.
+        speech_source: config.speech.source.clone(),
+        owned,
+        // An unsaved embedded conversation has no catalog, as in process.
+        catalog: !(owned && opts.no_session),
+        save_selection: match &host {
+            Host::Daemon(_) => None,
+            Host::Embedded(embedded) => Some(embedded.save_selection.clone()),
+        },
+        provider: opts.provider.clone(),
+        // The banner's `host` row: a daemon's socket, or the embedded host.
         daemon: match &host {
             Host::Daemon(socket) => Some(std::path::absolute(socket)?),
             Host::Embedded(_) => None,
         },
-        earlier,
-    };
-    let (exit, daemon_probe, save_selection, notices, bridged) = match host {
-        Host::Daemon(_) => (None, None, None, None, Bridged::default()),
-        Host::Embedded(embedded) => {
-            let current = {
-                let link = link.clone();
-                Arc::new(move || link.id()) as Arc<dyn Fn() -> String + Send + Sync>
-            };
-            let bridged = (embedded.bridge)(BridgeContext {
-                current,
-                palette: palette.clone(),
-                scrollback: scrollback.clone(),
-            });
-            (
-                Some(embedded.exit),
-                Some(embedded.daemon),
-                Some(embedded.save_selection),
-                Some(embedded.notices),
-                bridged,
-            )
-        }
-    };
-    let embedded = exit.is_some();
-    let mut start = start;
-    start.snapshots = bridged.snapshots;
-    let options = bruh_tui::Options {
-        providers,
-        // An unsaved embedded conversation has no catalog, as in process.
-        sessions: (!(embedded && opts.no_session))
-            .then(|| Arc::new(RemoteStore(link.clone())) as Arc<dyn SessionStore>),
-        provider_login,
-        save_selection,
-        show_reasoning: opts.think,
-        scrollback,
-        palette,
-        notices,
-        // A daemon without MCP state cannot show it, as before.
-        mcp_runtime: snapshot.mcp.is_set().then(|| {
-            let link = link.clone();
-            Arc::new(move || link.mcp()) as Arc<bruh_tui::McpRuntime>
-        }),
-        mcp_control: Some(link.clone()),
-        computers: bridged.computers,
-        browser_profile: bridged.browser_profile,
-        browser: Some(link.clone()),
-        agents: Some(link.clone()),
-        // As in process: without a password manager there is no control.
-        secrets: snapshot
-            .secrets_enabled
-            .unwrap_or(true)
-            .then(|| link.clone() as Arc<dyn bruh_tui::SecretControl>),
-        forks: bridged.forks,
-        speech: Some(Arc::new(DaemonDictation {
-            link: link.clone(),
-            source: speech_source,
-        })),
-        // A daemon's conversation is the daemon's; quitting only detaches.
-        // An embedded one is this terminal's: quitting mid-turn offers the
-        // background only to a daemon that is there to adopt the turn.
-        daemon: daemon_probe,
-        exit,
-        execution_calls: Some(link.clone()),
-    };
-    if embedded {
+    });
+    let view = views.open(
+        id,
+        stream,
+        snapshot,
+        Reopen {
+            options: Some(conversation_options(opts)),
+        },
+    )?;
+    let mut options = views.options(&view);
+    let View {
+        start,
+        root,
+        link,
+        pump,
+        ..
+    } = view;
+    if let Host::Embedded(embedded) = host {
+        options.notices = Some(embedded.notices);
+        // An embedded conversation is this terminal's: quitting mid-turn
+        // offers the background only to a daemon that is there to adopt the
+        // turn. A daemon's conversation is the daemon's; quitting only
+        // detaches.
+        options.daemon = Some(embedded.daemon);
+        options.exit = Some(embedded.exit);
         let ended = bruh_tui::run_embedded(start, root, options).await;
         let _ = tokio::time::timeout(Duration::from_secs(2), pump).await;
         // Freeing a long conversation's cache is not worth waiting for on exit.
@@ -518,6 +398,337 @@ async fn run_on(
     let state = std::mem::take(&mut *link.state.lock().unwrap());
     std::thread::spawn(move || drop(state));
     result.map(|()| None)
+}
+
+/// What every view of one terminal shares: the connection, and what does not
+/// depend on the conversation a view shows. A live fork (Ctrl-F) is another
+/// conversation of the same host, opened as the first was.
+struct Views {
+    client: BruhServiceClient<Transport>,
+    /// The host's directory, for a status that names none.
+    cwd: PathBuf,
+    home: Option<PathBuf>,
+    providers: pb::ListProvidersResponse,
+    timing: Timing,
+    /// Every entry is written before the first frame (`scrollback-items: 0`).
+    whole: bool,
+    think: bool,
+    palette: watch::Receiver<bruh_tui::Palette>,
+    scrollback: watch::Receiver<bruh_tui::Scrollback>,
+    speech_source: String,
+    /// The terminal owns the host (RFC 0037): a session it picks is switched
+    /// to by the host, which tears the one it leaves down.
+    owned: bool,
+    /// The session catalog is offered.
+    catalog: bool,
+    save_selection: Option<Arc<bruh_tui::SaveSelection>>,
+    /// The provider a status that names none falls back to.
+    provider: ProviderId,
+    /// The daemon's socket for the banner's `host` row; `None` embedded.
+    daemon: Option<PathBuf>,
+}
+
+/// One conversation, opened for a view.
+struct View {
+    start: bruh_tui::link::Start,
+    root: Root,
+    link: Arc<Link>,
+    pump: tokio::task::JoinHandle<()>,
+    /// The host reports MCP servers for it.
+    mcp: bool,
+    /// It has a password manager.
+    secrets: bool,
+}
+
+impl Views {
+    async fn watch(&self, id: &str) -> Result<(WatchStream, pb::Snapshot)> {
+        let (stream, snapshot) = watch_snapshot(&self.client, id).await?;
+        if self.whole {
+            hydrate_or_refresh(&self.client, id, stream, snapshot).await
+        } else {
+            Ok((stream, snapshot))
+        }
+    }
+
+    /// Follow conversation `id` from its first snapshot on `stream`.
+    fn open(
+        &self,
+        id: String,
+        stream: WatchStream,
+        snapshot: pb::Snapshot,
+        reopen: Reopen,
+    ) -> Result<View> {
+        let root_agent = snapshot
+            .agents
+            .first()
+            .context("snapshot contains no root agent")?;
+        let items = transcript_items(root_agent);
+        let root_status = root_agent.status.as_option().cloned().unwrap_or_default();
+        let provider = root_status
+            .provider
+            .as_option()
+            .map_or_else(|| self.provider.clone(), ProviderId::from);
+        let model = root_status.model.clone();
+        let effort = (!root_status.effort.is_empty()).then(|| root_status.effort.clone());
+        let cwd = if root_status.cwd.is_empty() {
+            self.cwd.clone()
+        } else {
+            PathBuf::from(&root_status.cwd)
+        };
+        let session_path = snapshot
+            .session_path
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let context_files: Vec<PathBuf> =
+            snapshot.context_files.iter().map(PathBuf::from).collect();
+        let cost = proto_conv::cost_from_proto(root_status.cost.as_option());
+        let context_measured = root_status.context_tokens.is_some();
+
+        let mut initial_state =
+            State::from_snapshot(&snapshot).context("snapshot contains no root status")?;
+        // Older hosts may omit workspace/selection details. These startup
+        // fallbacks come from the account response and CLI, not a second
+        // snapshot projection.
+        initial_state.cwd = cwd.clone();
+        initial_state.settings = Settings {
+            provider: provider.clone(),
+            model: model.clone(),
+            effort: effort.clone(),
+        };
+
+        let (root, elsewhere) = Root::elsewhere();
+        let (task_tx, task_news) = bruh_core::event::channel();
+        let (recoveries, recovery_rx) = mpsc::unbounded_channel();
+        let link = Arc::new(
+            Link::new(
+                self.client.clone(),
+                id,
+                initial_state,
+                elsewhere.news.clone(),
+                recoveries,
+            )
+            .reopening(reopen)
+            .timed(self.timing)
+            .owning(self.owned),
+        );
+        let (earlier, backfill) = backfill(&snapshot);
+        // A running snapshot needs the same replacement path as lag recovery:
+        // unanswered calls are still live, not interrupted replay history.
+        let (earlier, initial_recovery) = if snapshot.running_turn.is_some() {
+            (
+                None,
+                link.replace_snapshot_for(snapshot.clone(), Replace::Resync, earlier),
+            )
+        } else {
+            (earlier, None)
+        };
+        if let Some(backfill) = backfill {
+            link.backfill(backfill);
+        }
+        let pump_link = link.clone();
+        let pump = tokio::spawn(async move {
+            let mut elsewhere = elsewhere;
+            let mut switches = pump_link
+                .switch_rx
+                .lock()
+                .unwrap()
+                .take()
+                .expect("one attached pump");
+            if let Some(applied) = initial_recovery
+                && !pump_link
+                    .recovered(applied, &mut elsewhere.dropped, &mut switches)
+                    .await
+            {
+                return;
+            }
+            pump_with(pump_link, stream, elsewhere, task_tx, switches).await;
+        });
+        let start = bruh_tui::link::Start {
+            items,
+            human_turns: snapshot.human_turns.unwrap_or(0) as usize,
+            provider,
+            model,
+            effort,
+            cwd,
+            home: self.home.clone(),
+            session_path,
+            context_files,
+            cost,
+            context_measured,
+            inbox: link.clone(),
+            commands: link.clone(),
+            tasks: link.clone(),
+            task_news,
+            recoveries: Some(recovery_rx),
+            connection: Some(link.clone()),
+            daemon: self.daemon.clone(),
+            earlier,
+        };
+        Ok(View {
+            start,
+            root,
+            link,
+            pump,
+            mcp: snapshot.mcp.is_set(),
+            secrets: snapshot.secrets_enabled.unwrap_or(true),
+        })
+    }
+
+    /// What the terminal is given to show `view`: everything over its
+    /// connection. The owner's own parts (notices, exit, the daemon probe)
+    /// are the caller's to add.
+    fn options(self: &Arc<Self>, view: &View) -> bruh_tui::Options {
+        let link = &view.link;
+        let (providers, provider_login) = providers(link, self.providers.clone());
+        bruh_tui::Options {
+            providers,
+            sessions: self
+                .catalog
+                .then(|| Arc::new(RemoteStore(link.clone())) as Arc<dyn SessionStore>),
+            provider_login,
+            save_selection: self.save_selection.clone(),
+            show_reasoning: self.think,
+            scrollback: self.scrollback.clone(),
+            palette: self.palette.clone(),
+            notices: None,
+            // A host without MCP state cannot show it, as before.
+            mcp_runtime: view.mcp.then(|| {
+                let link = link.clone();
+                Arc::new(move || link.mcp()) as Arc<bruh_tui::McpRuntime>
+            }),
+            mcp_control: Some(link.clone()),
+            browser_profile: Some(Arc::new(BrowserProfiles(link.clone()))),
+            browser: Some(link.clone()),
+            agents: Some(link.clone()),
+            // Without a password manager there is no control.
+            secrets: view
+                .secrets
+                .then(|| link.clone() as Arc<dyn bruh_tui::SecretControl>),
+            forks: Some(Arc::new(Forks {
+                views: self.clone(),
+                link: link.clone(),
+            })),
+            speech: Some(Arc::new(DaemonDictation {
+                link: link.clone(),
+                source: self.speech_source.clone(),
+            })),
+            daemon: None,
+            exit: None,
+            execution_calls: Some(link.clone()),
+        }
+    }
+}
+
+/// Live forks of one view's conversation (Ctrl-F): `ForkConversation`, the
+/// browser's fork, then the fork opened for a view of its own.
+struct Forks {
+    views: Arc<Views>,
+    link: Arc<Link>,
+}
+
+impl bruh_tui::ForkFactory for Forks {
+    fn fork(&self) -> BoxFuture<'static, Result<bruh_tui::Opened>> {
+        let (views, link) = (self.views.clone(), self.link.clone());
+        Box::pin(async move {
+            link.online()?;
+            let source = link.id();
+            let opening = async {
+                let id = views
+                    .client
+                    .fork_conversation(pb::ForkConversationRequest {
+                        source_conversation_id: source,
+                        idempotency_key: uuid::Uuid::new_v4().to_string(),
+                        ..Default::default()
+                    })
+                    .await
+                    .map_err(rpc_err)?
+                    .into_owned()
+                    .id;
+                let (stream, snapshot) = views.watch(&id).await?;
+                anyhow::Ok((id, stream, snapshot))
+            };
+            let (id, stream, snapshot) = tokio::time::timeout(views.timing.attempt, opening)
+                .await
+                .map_err(|_| {
+                    anyhow::anyhow!(
+                        "the host did not open the fork within {}",
+                        bruh_core::fmt::duration(views.timing.attempt)
+                    )
+                })??;
+            let view = views.open(id, stream, snapshot, Reopen::default())?;
+            let options = views.options(&view);
+            // The pump follows the fork until its view lets go of the root.
+            Ok(bruh_tui::Opened {
+                start: view.start,
+                root: view.root,
+                options,
+            })
+        })
+    }
+}
+
+/// `:browser-profile` on the host's Firefox profiles, for the browser of
+/// the conversation shown.
+struct BrowserProfiles(Arc<Link>);
+
+impl bruh_tui::BrowserProfile for BrowserProfiles {
+    fn list(&self) -> Result<Vec<bruh_tui::BrowserProfileEntry>> {
+        let link = &self.0;
+        let list = link.call(link.client.list_browser_profiles(
+            pb::ListBrowserProfilesRequest {
+                conversation_id: link.id(),
+                ..Default::default()
+            },
+        ))?;
+        Ok(list
+            .into_owned()
+            .profiles
+            .into_iter()
+            .map(|profile| bruh_tui::BrowserProfileEntry {
+                name: profile.name,
+                path: profile.path,
+                in_use: profile.in_use,
+            })
+            .collect())
+    }
+
+    fn select(&self, name_or_path: &str) -> Result<String> {
+        self.set(
+            pb::__buffa::oneof::set_browser_profile_request::Change::Source(
+                name_or_path.to_string(),
+            ),
+        )
+    }
+
+    fn unlink(&self) -> Result<String> {
+        self.set(pb::__buffa::oneof::set_browser_profile_request::Change::Unlink(true))
+    }
+}
+
+impl BrowserProfiles {
+    fn set(
+        &self,
+        change: pb::__buffa::oneof::set_browser_profile_request::Change,
+    ) -> Result<String> {
+        let link = &self.0;
+        // A profile import can take longer than a quick call.
+        link.online()?;
+        let request = link
+            .client
+            .set_browser_profile(pb::SetBrowserProfileRequest {
+                conversation_id: link.id(),
+                change: Some(change),
+                ..Default::default()
+            });
+        let answer = link.block_on(async {
+            tokio::time::timeout(link.timing.attempt, request)
+                .await
+                .map_err(|_| anyhow::anyhow!("the host did not answer in time"))?
+                .map_err(rpc_err)
+        })?;
+        Ok(answer.into_owned().message)
+    }
 }
 
 /// What the terminal prints on the way out: when the selected session's
@@ -1115,6 +1326,9 @@ enum Hold {
 struct SwitchRequest {
     id: String,
     generation: u64,
+    /// The conversation already shown, opened again: its fresh snapshot
+    /// replaces the display, as re-selecting a session reloads it.
+    reload: bool,
     stream: WatchStream,
     snapshot: pb::Snapshot,
     accepted: tokio::sync::oneshot::Sender<bool>,
@@ -1251,14 +1465,25 @@ struct Link {
     /// Counts replaced projections, so earlier history paged in for one is
     /// never added to another.
     replaced: std::sync::atomic::AtomicU64,
+    /// The terminal owns the host (RFC 0037): a session it picks is the
+    /// host's to switch to.
+    owned: bool,
 }
 
 /// How a snapshot replaces what the terminal shows.
 enum Replace {
     /// The same conversation on the same stream, as after falling behind.
     Resync,
-    /// The session this terminal selected instead.
-    Switch { id: String, stopped: u64 },
+    /// The same conversation on a new stream, because the human picked it
+    /// again.
+    Reload,
+    /// The session this terminal selected instead, or (`switched_to`, the
+    /// target's label) one its host switched to.
+    Switch {
+        id: String,
+        stopped: u64,
+        switched_to: Option<String>,
+    },
     /// The same conversation, on a new stream after the old one was lost;
     /// possibly hosted anew, numbering its turns and generations afresh.
     Reconnect {
@@ -1300,6 +1525,7 @@ impl Link {
             reopen: Mutex::new(Reopen::default()),
             timing: Timing::default(),
             replaced: std::sync::atomic::AtomicU64::new(0),
+            owned: false,
         }
     }
 
@@ -1370,6 +1596,11 @@ impl Link {
         self
     }
 
+    fn owning(mut self, owned: bool) -> Self {
+        self.owned = owned;
+        self
+    }
+
     fn id(&self) -> String {
         self.state.lock().unwrap().id.clone()
     }
@@ -1394,22 +1625,21 @@ impl Link {
                 return Ok(false);
             };
             let path = std::path::absolute(path)?;
-            if self.state.lock().unwrap().session_path.as_deref() == Some(path.as_path()) {
-                return Ok(true);
-            }
-            let target = self
-                .client
-                .create_conversation(pb::CreateConversationRequest {
-                    path: Some(path.display().to_string()),
-                    ..Default::default()
-                })
-                .await
-                .map_err(rpc_err)?
-                .into_owned()
-                .id;
-            if target == id {
-                return Ok(true);
-            }
+            let shown = self.state.lock().unwrap().session_path.as_deref() == Some(path.as_path());
+            let target = if shown {
+                id.clone()
+            } else {
+                self.client
+                    .create_conversation(pb::CreateConversationRequest {
+                        path: Some(path.display().to_string()),
+                        ..Default::default()
+                    })
+                    .await
+                    .map_err(rpc_err)?
+                    .into_owned()
+                    .id
+            };
+            let reload = target == id;
             let (stream, snapshot) = watch_snapshot(&self.client, &target).await?;
             let (stream, snapshot) =
                 hydrate_or_refresh(&self.client, &target, stream, snapshot).await?;
@@ -1422,6 +1652,7 @@ impl Link {
                 .send(SwitchRequest {
                     id: target,
                     generation,
+                    reload,
                     stream,
                     snapshot,
                     accepted,
@@ -1719,14 +1950,19 @@ impl Link {
         let (applied, ready) = tokio::sync::oneshot::channel();
         // A new route numbers turns and generations from where this terminal
         // has been, so nothing aimed at the old one can reach it.
-        let (id, rebase, switched, reconnected) = match replace {
-            Replace::Resync => (None, None, false, None),
-            Replace::Switch { id, stopped } => (Some(id), Some(stopped), true, None),
+        let reloaded = matches!(replace, Replace::Reload);
+        let (id, rebase, switched, reconnected, switched_to) = match replace {
+            Replace::Resync | Replace::Reload => (None, None, false, None, None),
+            Replace::Switch {
+                id,
+                stopped,
+                switched_to,
+            } => (Some(id), Some(stopped), true, None, switched_to),
             Replace::Reconnect {
                 id,
                 stopped,
                 reconnected,
-            } => (Some(id), Some(stopped), false, Some(reconnected)),
+            } => (Some(id), Some(stopped), false, Some(reconnected), None),
         };
         let rebased = rebase.is_some();
         let recovery = {
@@ -1768,6 +2004,8 @@ impl Link {
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             bruh_tui::link::Recovery {
                 switch_from,
+                switched_to,
+                reloaded,
                 items: transcript_items(root),
                 human_turns: snapshot.human_turns.unwrap_or(0) as usize,
                 settings: state.settings.clone(),
@@ -2202,9 +2440,18 @@ impl Link {
                     }
                     let stopped = *elsewhere.stop.borrow_and_update();
                     elsewhere.maintenance.borrow_and_update();
+                    let replace = if request.reload {
+                        Replace::Reload
+                    } else {
+                        Replace::Switch {
+                            id: request.id,
+                            stopped,
+                            switched_to: None,
+                        }
+                    };
                     let Some(applied) = self.replace_snapshot_for(
                         request.snapshot,
-                        Replace::Switch { id: request.id, stopped },
+                        replace,
                         None,
                     ) else {
                         let _ = request.accepted.send(false);
@@ -2282,7 +2529,7 @@ impl Link {
                                 == Some(pb::SessionSwitchState::SESSION_SWITCH_STATE_SWITCHED)
                                 && !sw.target_conversation_id.is_empty() =>
                         {
-                            Some(sw.target_conversation_id.clone())
+                            Some((sw.target_conversation_id.clone(), sw.target_label.clone()))
                         }
                         Some(Update::Snapshot(snapshot)) => snapshot
                             .session_switch
@@ -2292,10 +2539,10 @@ impl Link {
                                     == Some(pb::SessionSwitchState::SESSION_SWITCH_STATE_SWITCHED)
                                     && !sw.target_conversation_id.is_empty()
                             })
-                            .map(|sw| sw.target_conversation_id.clone()),
+                            .map(|sw| (sw.target_conversation_id.clone(), sw.target_label.clone())),
                         _ => None,
                     };
-                    if let Some(target_id) = switched_target {
+                    if let Some((target_id, target_label)) = switched_target {
                         let _ = self.news.send(News::Event(Event::SessionSwitch(None)));
                         let opened = tokio::select! {
                             opened = async {
@@ -2310,7 +2557,11 @@ impl Link {
                                 elsewhere.maintenance.borrow_and_update();
                                 if let Some(applied) = self.replace_snapshot_for(
                                     target_snapshot,
-                                    Replace::Switch { id: target_id, stopped },
+                                    Replace::Switch {
+                                        id: target_id,
+                                        stopped,
+                                        switched_to: Some(target_label),
+                                    },
                                     None,
                                 ) {
                                     stream = target_stream;
@@ -2919,6 +3170,41 @@ impl bruh_tui::link::Queue for Link {
     fn frame_boundary(&self) {
         self.release();
     }
+    fn select_session(&self, generation: u64, path: PathBuf) -> bruh_tui::link::Selected {
+        use bruh_tui::link::Selected;
+        let Some((id, wire_generation)) = self.route_for(generation) else {
+            return Selected::Changed;
+        };
+        let Ok(path) = std::path::absolute(path) else {
+            return Selected::Changed;
+        };
+        let shown = self.state.lock().unwrap().session_path.as_deref() == Some(path.as_path());
+        // The terminal's own: opening another (a daemon's conversation stays
+        // the daemon's), or the one shown again, reloaded.
+        if shown || !self.owned {
+            return if self.switch(generation, path) {
+                Selected::Done
+            } else {
+                Selected::Changed
+            };
+        }
+        // The terminal owns the host: the host switches, waiting for the
+        // running turn and tearing the session it leaves down, as a
+        // `sessions.switch` does.
+        let request = self.client.switch_session(pb::SwitchSessionRequest {
+            conversation_id: id,
+            generation: Some(wire_generation),
+            path: path.display().to_string(),
+            ..Default::default()
+        });
+        Selected::Said(match self.call(request) {
+            Ok(response) => format!(
+                "opening {} at the next idle boundary",
+                response.into_owned().target_label
+            ),
+            Err(error) => format!("{error:#}"),
+        })
+    }
 }
 
 impl bruh_tui::link::CommandSource for Link {
@@ -3072,7 +3358,7 @@ fn browsers_from_proto(list: &pb::BrowserList) -> Vec<bruh_browser::live::Status
         .collect()
 }
 
-/// JPEG quality of a frame, as the in-process terminal asks for one: text
+/// JPEG quality of a frame the terminal asks for: text
 /// stays crisp, a frame stays small on a socket that is a memory copy away.
 const FRAME_QUALITY: u32 = 85;
 

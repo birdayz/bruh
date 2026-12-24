@@ -1576,15 +1576,44 @@ fn resumed_as(
 }
 
 impl Conversation {
-    /// The root's committed snapshots (an embedded host's stage-1 bridge,
-    /// RFC 0037).
-    pub(crate) fn snapshots(&self) -> bruh_core::snapshot::SnapshotHandle {
-        self.snapshots.clone()
+    /// Queue the session switch the human chose in `generation` (the
+    /// conversation's own numbering; now when `None`): the same server-owned
+    /// switch `sessions.switch` runs, at the next idle boundary, refused as
+    /// it refuses one (docs/specs/daemon.md § Agent-initiated switching).
+    /// Returns the target's label.
+    pub(crate) async fn queue_human_switch(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        generation: Option<u64>,
+        path: &std::path::Path,
+    ) -> std::result::Result<String, String> {
+        use bruh_core::switching::SessionSwitcher as _;
+        let switcher = DaemonSwitcher {
+            server: Arc::downgrade(server),
+            source_id: self.id.clone(),
+            root_scope: self.processes.clone(),
+            agents: self.agents.clone(),
+        };
+        let target_id = bruh_core::switching::session_handle(path);
+        let (target, stops) = switcher
+            .preflight(Some(&self.path), path, &target_id, false)
+            .await?;
+        let generation = generation.unwrap_or_else(|| self.inbox.snapshot().generation);
+        let request = self
+            .inbox
+            .queue_switch_for(generation, None, target, None, stops)?;
+        Ok(request.target.label())
     }
 
-    /// Where its agents run their machine tools.
-    pub(crate) fn computers(&self) -> Option<Arc<dyn crate::Computers>> {
-        self.computers.clone()
+    /// The directory a conversation's browser profile lives in: the one its
+    /// terminal named (`--browser-profile`), or the agents' default.
+    pub(crate) fn browser_profile(&self) -> PathBuf {
+        self.native
+            .as_ref()
+            .map(|options| options.browser_profile.as_str())
+            .filter(|profile| !profile.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(bruh_browser::profiles::agent_profile)
     }
 
     /// Open the conversation `id`: resume its journal, or, given the directory
@@ -1623,6 +1652,9 @@ impl Conversation {
         // continued, as `--no-session --resume` reads one in process.
         let ephemeral = forked.is_none() && native.is_some() && server.options.ephemeral;
         let is_new_fork = forked.is_some();
+        // A copy a socket client made (a terminal's `--resume` into its
+        // `--session`): history to replay, not a turn to continue.
+        let copied = server.take_copy(&id);
         let fork_metadata = match &forked {
             Some(forked) => Some(forked.metadata.clone()),
             None if create.is_none() => {
@@ -1837,10 +1869,10 @@ impl Conversation {
                             .skip(metadata.provenance.record_count)
                             .any(|record| matches!(record, SessionRecord::Usage(_)))
                     });
-                    if is_new_fork || ephemeral {
+                    if is_new_fork || ephemeral || copied {
                         // A fork starts from a copy of history, never from
-                        // someone else's running turn; so does a journal read
-                        // without being continued.
+                        // someone else's running turn; so do any other copy
+                        // and a journal read without being continued.
                         session.agent.resume(loaded.records)?;
                     } else {
                         // A turn the last executor was cut off in continues
@@ -2208,8 +2240,7 @@ impl Conversation {
         }
         {
             // Collecting a result, or delivering it to the model, changes the
-            // tally without a transition. An in-process terminal reads the
-            // table itself; a watcher is told.
+            // tally without a transition; a watcher is told.
             let conversation = conversation.clone();
             tasks.push(tokio::spawn(async move {
                 let closed = conversation.closed.clone();
@@ -3811,7 +3842,19 @@ impl Hub {
         self.get_or_with(server, id, Some(cwd), Some(options)).await
     }
 
-    /// A new journal's id as an in-process terminal names it,
+    /// A new conversation for an attached terminal, live as `id`: its
+    /// journal is where a socket client asked (`CreateConversation.journal`).
+    pub(crate) async fn create_native_at(
+        &self,
+        server: &Arc<Server>,
+        id: String,
+        cwd: PathBuf,
+        options: pb::ConversationOptions,
+    ) -> Result<Arc<Conversation>> {
+        self.get_or_with(server, id, Some(cwd), Some(options)).await
+    }
+
+    /// A new journal's id as the terminal has always named it,
     /// `<seconds>-<pid>`, with a counter when that is taken.
     fn terminal_id(&self, server: &Server) -> String {
         let seconds = std::time::SystemTime::now()
@@ -4030,7 +4073,17 @@ impl Hub {
                     Ok(lease) => lease,
                     Err(error) => {
                         source.switching.store(false, Ordering::Release);
-                        source.fail_switch(&target_label, &format!("{error:#}"));
+                        // Worded as the terminal words a journal another
+                        // process holds.
+                        let reason = if error
+                            .chain()
+                            .any(|cause| cause.is::<bruh_core::session::InUse>())
+                        {
+                            "it is open in another bruh process".to_string()
+                        } else {
+                            format!("{error:#}")
+                        };
+                        source.fail_switch(&target_label, &reason);
                         return;
                     }
                 }

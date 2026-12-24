@@ -175,7 +175,7 @@ bypass `Tool::run`.
   `Snapshot` and `WatchResponse.update`; `ResolveSecretRequest`, `UnlockVault`,
   `LockVault`, `SyncVault`, and `RevokeSecretLease` are unary RPCs.
 - **TUI (`crates/tui`):** `SecretControl` seam in `crates/tui/src/link.rs`
-  powers both in-process TUI and `bruh --attach`, rendering non-destructive
+  is implemented over `BruhService` (the embedded host or a daemon), rendering non-destructive
   approval/unlock overlays (preserving chat drafts) and a `:secrets` panel.
 - **Second factor (intended):** a vault's locked status carries any pending
   second-factor challenge (offered providers); the unlock prompt then asks for a

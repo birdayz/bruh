@@ -203,7 +203,7 @@ async fn chart_prompts_are_web_only_for_roots_children_resumes_and_forks() {
         };
         opts.no_browser = true;
         opts.no_desktop = true;
-        let factory = CliFactory::for_forks(
+        let factory = CliFactory::for_switches(
             provider.clone(),
             providers,
             hub.handle().current().value.clone(),
@@ -231,7 +231,7 @@ async fn chart_prompts_are_web_only_for_roots_children_resumes_and_forks() {
             .unwrap(),
             _ => {
                 let built = factory
-                    .terminal_fork(cwd, Arc::new(|_| {}), None)
+                    .switched_session(cwd, Arc::new(|_| {}))
                     .await
                     .unwrap();
                 headless_session(built.session, built.agents)

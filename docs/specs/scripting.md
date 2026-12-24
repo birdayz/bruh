@@ -1302,9 +1302,8 @@ counted (`unrecorded`). A fork copies the log of the executions in its
 copied prefix; compaction never touches it; `remove_calls` removes it with
 its journal. `SessionStore::call_log` reads it without the lease; a page holds
 at most 200 calls. The web serves it as `ListExecutionCalls` (web § Protocol),
-which the terminal's script detail pages too when it runs on a host (embedded
-or a daemon); an in-process terminal (`BRUH_IN_PROCESS=1`) reads the store's
-call log itself, with the same check of the script's call count.
+which the terminal's script detail pages too, on its embedded host or a
+daemon, with the same check of the script's call count.
 
 Generic `CodeExecution` presentation metadata carries code and result sections;
 core does not render terminal escape sequences or depend on a specific language.

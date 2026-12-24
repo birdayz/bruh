@@ -213,16 +213,19 @@ async fn rebind_keeps_old_watch_live_then_commits_route_and_waits_for_recovery_b
     );
     assert!(stops.iter().any(|r| r.maintenance_only == Some(true)));
 
-    // A same-session choice succeeds without another Create or Watch.
-    assert_eq!(
-        bounded(switch(link.clone(), "/b.jsonl").await)
-            .await
-            .unwrap(),
-        Some(0)
-    );
-    assert!(recoveries.try_recv().is_err());
+    // Choosing the session shown again reloads it: a fresh Watch of the same
+    // conversation, no Create and no navigation.
+    let reload = service.watch_channel();
+    reload
+        .send(Ok(snapshot_message(session("b", Some(1)))))
+        .unwrap();
+    let reloading = switch(link.clone(), "/b.jsonl").await;
+    let recovery = bounded(recoveries.recv()).await.unwrap();
+    assert!(recovery.reloaded && recovery.switch_from.is_none());
+    acknowledge_and_wait(&link, recovery).await;
+    assert_eq!(bounded(reloading).await.unwrap(), Some(0));
     assert_eq!(service.create_requests.lock().unwrap().len(), 1);
-    assert_eq!(service.watch_requests.lock().unwrap().len(), 2);
+    assert_eq!(service.watch_requests.lock().unwrap().len(), 3);
 
     let again = service.watch_channel();
     again
@@ -365,6 +368,7 @@ async fn rebind_translates_all_generation_projections_and_keeps_resync_in_the_sa
             Replace::Switch {
                 id: "b".into(),
                 stopped: 0,
+                switched_to: None,
             },
             None,
         )
@@ -533,6 +537,7 @@ async fn prepared_switch_drains_old_stop_and_maintenance_before_committing_targe
     let (accepted, ready) = oneshot::channel();
     link.switches
         .send(SwitchRequest {
+            reload: false,
             id: "b".into(),
             generation: 0,
             stream: target_stream,

@@ -118,6 +118,8 @@ pub mod __buffa {
         reg.register_json_any(super::__SESSION_SWITCH_JSON_ANY);
         reg.register_json_any(super::__FORCE_SWITCH_REQUEST_JSON_ANY);
         reg.register_json_any(super::__FORCE_SWITCH_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__SWITCH_SESSION_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__SWITCH_SESSION_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__SNAPSHOT_JSON_ANY);
         reg.register_json_any(super::__PANEL_JSON_ANY);
         reg.register_json_any(super::__AGENT_JSON_ANY);
@@ -194,6 +196,11 @@ pub mod __buffa {
         reg.register_json_any(super::__BROWSER_TAB_JSON_ANY);
         reg.register_json_any(super::__OPEN_BROWSER_REQUEST_JSON_ANY);
         reg.register_json_any(super::__OPEN_BROWSER_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__LIST_BROWSER_PROFILES_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__LIST_BROWSER_PROFILES_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__BROWSER_PROFILE_JSON_ANY);
+        reg.register_json_any(super::__SET_BROWSER_PROFILE_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__SET_BROWSER_PROFILE_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__START_BROWSER_STREAM_REQUEST_JSON_ANY);
         reg.register_json_any(super::__START_BROWSER_STREAM_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__ANSWER_BROWSER_STREAM_REQUEST_JSON_ANY);
@@ -568,6 +575,14 @@ pub use self::__buffa::view::ForceSwitchResponseView;
 #[doc(inline)]
 pub use self::__buffa::view::ForceSwitchResponseOwnedView;
 #[doc(inline)]
+pub use self::__buffa::view::SwitchSessionRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::SwitchSessionRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::SwitchSessionResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::SwitchSessionResponseOwnedView;
+#[doc(inline)]
 pub use self::__buffa::view::SnapshotView;
 #[doc(inline)]
 pub use self::__buffa::view::SnapshotOwnedView;
@@ -871,6 +886,26 @@ pub use self::__buffa::view::OpenBrowserRequestOwnedView;
 pub use self::__buffa::view::OpenBrowserResponseView;
 #[doc(inline)]
 pub use self::__buffa::view::OpenBrowserResponseOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ListBrowserProfilesRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::ListBrowserProfilesRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ListBrowserProfilesResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::ListBrowserProfilesResponseOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::BrowserProfileView;
+#[doc(inline)]
+pub use self::__buffa::view::BrowserProfileOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::SetBrowserProfileRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::SetBrowserProfileRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::SetBrowserProfileResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::SetBrowserProfileResponseOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::StartBrowserStreamRequestView;
 #[doc(inline)]

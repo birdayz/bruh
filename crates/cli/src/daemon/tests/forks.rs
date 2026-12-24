@@ -32,14 +32,14 @@ fn fork_startup_defaults_override_global_selection_but_not_explicit_cli_flags() 
     global.model = Some("global-model".into());
     global.effort = Some("global-effort".into());
     let mut restored = global.clone();
-    crate::forks::restore_startup(&mut restored, &metadata(Some("high")));
+    crate::restore_fork_startup(&mut restored, &metadata(Some("high")));
     assert_eq!(
         restored.provider,
         bruh_core::provider::ProviderId::new("captured-provider", "account-2")
     );
     assert_eq!(restored.model.as_deref(), Some("captured-model"));
     assert_eq!(restored.effort.as_deref(), Some("high"));
-    crate::forks::restore_startup(&mut restored, &metadata(None));
+    crate::restore_fork_startup(&mut restored, &metadata(None));
     assert_eq!(
         restored.effort, None,
         "global effort must not leak into a fork"
@@ -47,13 +47,13 @@ fn fork_startup_defaults_override_global_selection_but_not_explicit_cli_flags() 
 
     let mut explicit = global.clone();
     explicit.effort_explicit = true;
-    crate::forks::restore_startup(&mut explicit, &metadata(Some("high")));
+    crate::restore_fork_startup(&mut explicit, &metadata(Some("high")));
     assert_eq!(explicit.model.as_deref(), Some("captured-model"));
     assert_eq!(explicit.effort.as_deref(), Some("global-effort"));
 
     let mut explicit = global.clone();
     explicit.model_explicit = true;
-    crate::forks::restore_startup(&mut explicit, &metadata(Some("high")));
+    crate::restore_fork_startup(&mut explicit, &metadata(Some("high")));
     assert_eq!(
         explicit.provider,
         bruh_core::provider::ProviderId::new("captured-provider", "account-2")
@@ -62,7 +62,7 @@ fn fork_startup_defaults_override_global_selection_but_not_explicit_cli_flags() 
     assert_eq!(explicit.effort.as_deref(), Some("global-effort"));
 
     global.provider_explicit = true;
-    crate::forks::restore_startup(&mut global, &metadata(Some("high")));
+    crate::restore_fork_startup(&mut global, &metadata(Some("high")));
     assert_eq!(
         global.provider,
         bruh_core::provider::ProviderId::new("captured-provider", "account-1")
@@ -103,7 +103,7 @@ impl Provider for HeldSource {
 }
 
 #[tokio::test]
-async fn terminal_fork_factory_has_fresh_authority_and_runs_while_source_provider_is_held() {
+async fn switched_session_factory_has_fresh_authority_and_runs_while_source_provider_is_held() {
     let directory = tempfile::tempdir().unwrap();
     let hub = ConfigHub::start(MemoryLoader::new(Config::default()))
         .await
@@ -116,7 +116,7 @@ async fn terminal_fork_factory_has_fresh_authority_and_runs_while_source_provide
     opts.no_desktop = true;
     opts.model = Some("stale-startup-model".into());
     opts.effort = Some("stale-startup-effort".into());
-    let factory = CliFactory::for_forks(
+    let factory = CliFactory::for_switches(
         provider.clone(),
         providers,
         hub.handle().current().value.clone(),
@@ -124,7 +124,7 @@ async fn terminal_fork_factory_has_fresh_authority_and_runs_while_source_provide
         opts,
     );
     let mut source = factory
-        .terminal_fork(directory.path().into(), Arc::new(|_| {}), None)
+        .switched_session(directory.path().into(), Arc::new(|_| {}))
         .await
         .unwrap();
     source.session.agent.switch_model("captured-model").unwrap();
@@ -149,7 +149,7 @@ async fn terminal_fork_factory_has_fresh_authority_and_runs_while_source_provide
     let captured = snapshots.capture().unwrap();
     let mut fork = tokio::time::timeout(
         std::time::Duration::from_secs(3),
-        factory.terminal_fork(captured.cwd.clone(), Arc::new(|_| {}), None),
+        factory.switched_session(captured.cwd.clone(), Arc::new(|_| {})),
     )
     .await
     .expect("fresh factory waited for the source")
@@ -244,7 +244,7 @@ async fn dropped_session_resources_cancel_the_diagnostics_subscription() {
 }
 
 #[tokio::test]
-async fn terminal_fork_factory_installs_goal_namespace_and_pauses_inherited_goal() {
+async fn switched_session_factory_installs_goal_namespace_and_pauses_inherited_goal() {
     let directory = tempfile::tempdir().unwrap();
     let hub = ConfigHub::start(MemoryLoader::new(Config::default()))
         .await
@@ -255,7 +255,7 @@ async fn terminal_fork_factory_installs_goal_namespace_and_pauses_inherited_goal
     let mut opts = web_browser_opts(crate::Command::Web);
     opts.no_browser = true;
     opts.no_desktop = true;
-    let factory = CliFactory::for_forks(
+    let factory = CliFactory::for_switches(
         provider,
         providers,
         hub.handle().current().value.clone(),
@@ -263,7 +263,7 @@ async fn terminal_fork_factory_installs_goal_namespace_and_pauses_inherited_goal
         opts,
     );
     let mut fork = factory
-        .terminal_fork(directory.path().into(), Arc::new(|_| {}), None)
+        .switched_session(directory.path().into(), Arc::new(|_| {}))
         .await
         .unwrap();
     fork.session

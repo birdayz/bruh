@@ -91,6 +91,11 @@ service BruhService {
   rpc WatchTaskOutput(WatchTaskOutputRequest) returns (stream WatchTaskOutputResponse);
   // Skip remaining graceful teardown countdown on a switching conversation and escalate to SIGKILL.
   rpc ForceSwitch(ForceSwitchRequest) returns (ForceSwitchResponse);
+  // Socket only: queue the server-owned session switch `sessions.switch`
+  // runs (docs/specs/daemon.md § Agent-initiated switching) for the human, at
+  // the conversation's next idle boundary: the terminal that owns its host
+  // picking another saved session. Watchers follow it to the target.
+  rpc SwitchSession(SwitchSessionRequest) returns (SwitchSessionResponse);
 
   // Password manager / secret broker approvals, vault unlocks, and leases (RFC 0029).
   rpc ResolveSecretRequest(ResolveSecretRequestRequest) returns (ResolveSecretRequestResponse);
@@ -136,6 +141,14 @@ service BruhService {
   // capture failed. Binary protocol only, as `BrowserInput`: `quality` is a
   // JSON number.
   rpc GetBrowserFrame(GetBrowserFrameRequest) returns (GetBrowserFrameResponse);
+  // Socket only: the host's Firefox profiles a conversation's browser could
+  // take its credentials from (the terminal's `:browser-profile`). Discovery
+  // only: nothing is imported or chosen.
+  rpc ListBrowserProfiles(ListBrowserProfilesRequest) returns (ListBrowserProfilesResponse);
+  // Socket only: authorize fresh snapshots of one profile on every future
+  // launch of the conversation's browser, or revoke that. Open browsers are
+  // unchanged.
+  rpc SetBrowserProfile(SetBrowserProfileRequest) returns (SetBrowserProfileResponse);
 
   // Local owner endpoints only. These never invoke human commands or resume a journal.
   rpc SendSessionMessage(SendSessionMessageRequest) returns (SendSessionMessageResponse);
@@ -427,9 +440,16 @@ message CreateConversationRequest {
   // may open any existing directory.
   string cwd = 1;
   // Open or resume an existing journal in the server's session directory.
+  // Socket clients may name a journal anywhere on the host.
   optional string path = 2;
   // Construction options for a terminal-profile conversation.
   ConversationOptions options = 3;
+  // Socket only: where the new conversation's journal is written, a path of
+  // the client's choosing that must not exist yet (the terminal's
+  // `--session`). With `path`, the journal starts as a copy of that one's
+  // records, which is only read: the copy never continues a turn it was
+  // running.
+  optional string journal = 4;
 }
 
 message CreateConversationResponse {
@@ -630,6 +650,21 @@ message ForceSwitchRequest {
 }
 
 message ForceSwitchResponse {}
+
+message SwitchSessionRequest {
+  string conversation_id = 1;
+  // The generation the human chose in; a switch chosen before the
+  // conversation moved on is refused (FAILED_PRECONDITION).
+  optional uint64 generation = 2;
+  // The saved journal to switch to, a path on the host. Selecting the
+  // conversation's own journal is the client's to handle (INVALID_ARGUMENT).
+  string path = 3;
+}
+
+message SwitchSessionResponse {
+  // The target as the switch names it in its progress and outcome.
+  string target_label = 1;
+}
 
 // Everything about the conversation now.
 message Snapshot {
@@ -1577,6 +1612,37 @@ message OpenBrowserRequest {
 }
 
 message OpenBrowserResponse {}
+
+message ListBrowserProfilesRequest {
+  string conversation_id = 1;
+}
+
+message ListBrowserProfilesResponse {
+  repeated BrowserProfile profiles = 1;
+}
+
+message BrowserProfile {
+  string name = 1;
+  // Absolute and canonical: choosing pins this profile, not its name.
+  string path = 2;
+  // A Firefox holds it open now.
+  bool in_use = 3;
+}
+
+message SetBrowserProfileRequest {
+  string conversation_id = 1;
+  oneof change {
+    // A profile's name or absolute path.
+    string source = 2;
+    // Revoke future access to the linked source.
+    bool unlink = 3;
+  }
+}
+
+message SetBrowserProfileResponse {
+  // What changed, as the human reads it.
+  string message = 1;
+}
 
 message StartBrowserStreamRequest {
   string conversation_id = 1;

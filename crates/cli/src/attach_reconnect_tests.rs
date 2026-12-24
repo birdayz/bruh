@@ -316,6 +316,27 @@ impl BruhService for Fake {
     ) -> ServiceResult<pb::ForceSwitchResponse> {
         Response::ok(pb::ForceSwitchResponse::default())
     }
+    async fn switch_session(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, pb::SwitchSessionRequest>,
+    ) -> ServiceResult<pb::SwitchSessionResponse> {
+        Err(ConnectError::unimplemented("switch_session"))
+    }
+    async fn list_browser_profiles(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, pb::ListBrowserProfilesRequest>,
+    ) -> ServiceResult<pb::ListBrowserProfilesResponse> {
+        Err(ConnectError::unimplemented("list_browser_profiles"))
+    }
+    async fn set_browser_profile(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, pb::SetBrowserProfileRequest>,
+    ) -> ServiceResult<pb::SetBrowserProfileResponse> {
+        Err(ConnectError::unimplemented("set_browser_profile"))
+    }
 }
 
 /// A fake daemon serving on a socket until killed, as a crash or restart
@@ -1126,6 +1147,7 @@ async fn a_switch_prepared_before_a_loss_is_not_selected_after_it() {
     let (accepted, ready) = tokio::sync::oneshot::channel();
     link.switches
         .send(SwitchRequest {
+            reload: false,
             id: "b".into(),
             generation,
             stream,

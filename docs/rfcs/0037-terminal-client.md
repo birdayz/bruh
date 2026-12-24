@@ -1,9 +1,11 @@
 # RFC 0037 — The terminal is always a client
 
-**Status:** stage 1 implemented (see [Stage 1, as built](#stage-1-as-built)):
-interactive `bruh` without a daemon runs on an embedded host, within all
-three [performance](#performance) thresholds ([measured](#measurements)).
-Stages 2 and 3 are proposed. Supersedes the part of [RFC 0028](0028-attached-terminal.md)
+**Status:** stages 1 and 2 implemented (see [Stage 1, as built](#stage-1-as-built)
+and [Stage 2, as built](#stage-2-as-built)): interactive `bruh` without a
+daemon runs on an embedded host, within all three [performance](#performance)
+thresholds ([measured](#measurements)), and nothing in the interactive
+terminal reaches its host except through `BruhService`; the in-process
+terminal on core's handles is gone. Stage 3 is proposed. Supersedes the part of [RFC 0028](0028-attached-terminal.md)
 that keeps the interactive terminal on core's in-process handles.
 
 ## Problem
@@ -321,6 +323,91 @@ graphs, so the profiles are flat (`perf record` of the whole process;
   embedded host never used. Loading the journal beside the build (from the
   catalog's copy of its header) and not building the unused connector
   removed both.
+
+## Stage 2, as built
+
+**Every stage-1 bridge is an RPC, or gone.** The terminal no longer reads
+its host in its own process:
+
+- **Live forks** (Ctrl-F, `:live`) are the browser's `ForkConversation`: the
+  host captures the shown conversation's committed history when asked, builds
+  the fork as it builds the browser's (fresh registry, owners and agent tree,
+  the captured provider, model, effort and cwd, the publication gate, the
+  call-log copy), and the terminal watches the new conversation through its
+  own `Watch` in a live view (`bruh_tui::ForkFactory::fork` returns the
+  `Start`, root and options for it). The live selector lists the views this
+  terminal opened, each a conversation of the host, and switching shows
+  another `Watch`. Nothing in `ForkConversation` had to change: what the
+  terminal's own fork did beyond it was hosting the fork in the terminal
+  process (MCP projection for its Ctrl-M, its own secrets control and
+  browser catalog), which a hosted conversation already has over the
+  protocol, and restoring a fork journal's startup selection, which the
+  host does on open. Daemon-attached terminals fork too.
+- **`:browser-profile`**: `ListBrowserProfiles` and `SetBrowserProfile`
+  (socket only) work on the host's profile directories for the shown
+  conversation's browser; `bruh_web::browser_profiles` is the one
+  implementation, which the plain line reader calls directly.
+- **The computers panel** (Ctrl-H, `:computers`) is removed, not ported. The
+  indicator of an agent's computer stays (`AgentStatus.execution`), as do
+  `compute` and the web's computer UI.
+- **Session switching** on a host the terminal owns is the host's:
+  `SwitchSession` queues the server-owned switch `sessions.switch` runs, so a
+  pick mid-turn waits for the tool loop, the source is torn down with the
+  same countdown, and the terminal follows the redirect keeping its draft
+  (`switched to …`). A journal held by another process fails it with
+  `switch to … failed: it is open in another bruh process`, the in-process
+  wording. Re-selecting the session shown reloads it on any host (a fresh
+  `Watch`, the `session` line, history again). A daemon's attached terminal
+  still only changes its own selection.
+- **Journals anywhere.** `CreateConversation.path` may name a journal outside
+  the session directory for a socket client (live as `file-<name>-<hash>`),
+  and `CreateConversation.journal` creates one where `--session` says,
+  optionally as a copy of the `--resume`d one that does not continue its
+  turn. So `--session <path>` and an outside `--resume` run on the host.
+- The last host diagnostics on standard error (session messaging's
+  persistence failures, a fork's call-log copy) go to the terminal.
+
+**Removed.** `BRUH_IN_PROCESS`, `RootLocation::Local`, `bruh_tui::run` and
+`run_hosted`, `HostedSession`, `SessionResources` and the live host's
+runners and switch jobs, `link::Start::local`, `Queue::local` and
+`AgentTable::local` (core's handles still implement the `link` traits, for
+the TUI crate's own tests only), `link::Snapshots`, the embedded bridge
+(`attach::Bridged`, `Server::conversation_snapshots` and
+`conversation_computers`, `Computers::host`), the terminal's fork factory
+(`crates/cli/src/forks.rs`: `Factory::construct`, its publication gate,
+`project_mcp`, `close_unhosted`; what the plain line reader needs to switch
+sessions moved to `crates/cli/src/switching.rs`), the in-process TUI's
+startup in `crates/cli/src/lib.rs` and its `LocalSecretControl`, and the
+computers panel.
+
+**Tests.** The five render cases pinned to core's handles run on the
+embedded host. `attach_parity.rs` compares a daemon's terminal with the
+embedded host's. The TUI crate's live-view tests fork through a scripted
+`ForkFactory`; the in-process runner tests went with the runners.
+`embedded_performance.rs` measures this build, beside `BRUH_BASELINE` (a
+stage-1 binary run with `BRUH_IN_PROCESS=1`) when given.
+
+**Measured.** `embedded_performance.rs` in release with the scripted
+model, interleaved run by run, `BRUH_BASELINE` a release build of the
+stage-1 merge base (`1e2963b8`) run with `BRUH_IN_PROCESS=1`, against this
+build's embedded host; load average 25 falling to 7 over the run:
+
+| | stage 1, in process | stage 2, embedded host | difference | threshold |
+|:-|-:|-:|-:|:-|
+| first frame, resuming a 10,000-entry journal (median of 7) | 149 ms | 135 ms | −9 % | within 10 %: passes |
+| keystroke to frame while streaming (median of 90; p90) | 0.84 ms (1.15) | 0.82 ms (1.08) | −0.02 ms | within 2 ms: passes |
+| CPU for a streamed turn, ~2,000 deltas in 12.4 s (median of 5) | 750 ms | 760 ms | +1.3 % | within 10 %: passes |
+
+The startup banner's `daemon` row became `host`: `daemon unix:<socket>`
+attached, `embedded (this process)` otherwise.
+
+**Differences that remain** (not gaps: decided or minor):
+
+- Recovery notices other than a give-up are not shown on resume.
+- Palette and scrollback settings are read once at start.
+- The picker lists the host's session directory; the in-process catalog also
+  listed journals the store had created elsewhere.
+- Streamed code highlighting depends on frame boundaries (stage 1's note).
 
 ## Specs to change
 

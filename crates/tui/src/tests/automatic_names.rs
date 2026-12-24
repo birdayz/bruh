@@ -96,7 +96,7 @@ async fn escape_cancels_real_idle_name_maintenance_without_consuming_the_draft_o
             drop(keyboard);
         };
         let (result, ()) = tokio::join!(
-            ui.interact(&mut screen, &mut keys, RootLocation::Local),
+            ui.interact(&mut screen, &mut keys, RootLocation::Embedded),
             human
         );
         result.unwrap();

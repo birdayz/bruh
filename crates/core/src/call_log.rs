@@ -217,7 +217,7 @@ impl std::error::Error for PageError {}
 /// A page of `execution`'s calls for a reader that knows how many calls its
 /// script made (`expected_total`): refused when the log holds another number
 /// under that call id, as a reused id would. One rule for every reader, the
-/// web's `ListExecutionCalls` and an in-process terminal alike.
+/// web's `ListExecutionCalls` and whatever else reads a store's log.
 pub fn execution_page(
     log: &dyn CallLog,
     execution: &str,

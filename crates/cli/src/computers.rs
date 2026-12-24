@@ -1,54 +1,5 @@
 use anyhow::Result;
-use bruh_tui::computers::{Control, Entry};
-use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
-
-/// The Computers panel: what this session uses. It disconnects; agents attach.
-pub struct Management {
-    pub catalog: Arc<bruh_computers::Catalog>,
-}
-impl Control for Management {
-    fn entries(&self) -> Vec<Entry> {
-        self.catalog
-            .session()
-            .into_iter()
-            .map(|entry| Entry {
-                id: entry.id,
-                endpoint: entry.endpoint,
-                cwd: entry.cwd,
-                active: entry.connected,
-                connecting: entry.connecting,
-                capabilities: entry.capabilities,
-                agents: entry.agents,
-                error: entry.error,
-            })
-            .collect()
-    }
-    fn subscribe(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
-        Some(self.catalog.subscribe())
-    }
-    fn set_local_cwd(&self, cwd: &std::path::Path) {
-        self.catalog.set_local_cwd(cwd);
-    }
-    fn set_active(
-        &self,
-        id: String,
-        active: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
-        let catalog = self.catalog.clone();
-        Box::pin(async move {
-            if id == "local" {
-                catalog.set_local_enabled(active);
-                return Ok(());
-            }
-            anyhow::ensure!(
-                !active,
-                "agents attach computers with compute.attach; this panel only disconnects them"
-            );
-            catalog.revoke(&id);
-            Ok(())
-        })
-    }
-}
+use std::{future::Future, path::PathBuf, sync::Arc};
 
 /// Where a daemon conversation's agents run, for its watchers' indicators
 /// (`docs/specs/computers.md#indicator`).
@@ -62,20 +13,7 @@ impl Execution {
         catalog.map(|catalog| Arc::new(Self { catalog }) as Arc<dyn bruh_web::Computers>)
     }
 }
-impl Execution {
-    /// The computers panel's control over the catalog behind `computers`,
-    /// when it is this process's (an embedded host's, RFC 0037).
-    pub(crate) fn management(computers: &dyn bruh_web::Computers) -> Option<Management> {
-        let execution = computers.host()?.downcast_ref::<Execution>()?;
-        Some(Management {
-            catalog: execution.catalog.clone(),
-        })
-    }
-}
 impl bruh_web::Computers for Execution {
-    fn host(&self) -> Option<&(dyn std::any::Any + Send + Sync)> {
-        Some(self)
-    }
     fn targets(
         &self,
     ) -> std::collections::HashMap<String, bruh_web::proto::bruh::web::v1::ExecutionTarget> {

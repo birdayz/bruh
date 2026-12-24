@@ -58,9 +58,9 @@ Core replay remains caller-selected: `Agent::resume` restores records, not a
 provider or model. The frontend must resolve and install the saved selection
 before handing it those records.
 
-An in-process frontend that continues a journal (`--resume`, the picker, a
+A host or frontend that continues a journal (`--resume`, the picker, a
 session switch) hands the records to `Agent::recover` instead, which also
-continues a turn that was cut off ([lifecycle](lifecycle.md#durable-turns-in-the-in-process-frontends)).
+continues a turn that was cut off ([lifecycle](lifecycle.md#durable-turns-in-the-frontends-that-own-their-work)).
 A fork and a one-shot run use `resume`, which ends a cut-off turn as stopped.
 
 ## Provider routing identity
@@ -230,9 +230,10 @@ frontend lifetime requirements are specified in the linked contract.
 
 **implemented.** In the terminal UI, Ctrl-S opens the session picker. The picker
 lists metadata newest first in bounded keyset pages, showing a manual name when
-present and the filename otherwise. In an in-process terminal, Enter unloads the
-current session and resumes the selected one in the same process; Escape or
-Ctrl-S dismisses the picker. `/` fuzzy-searches manual names in the frontend;
+present and the filename otherwise. On default `bruh`'s
+[embedded host](daemon.md#the-embedded-host), Enter asks the host to switch:
+it unloads the current session and resumes the selected one at the next idle
+boundary; Escape or Ctrl-S dismisses the picker. `/` fuzzy-searches manual names in the frontend;
 the store gains no search query.
 The responsive table, current-session marker, metadata preview and shared panel
 styles are specified in [Terminal panels](panels.md).
@@ -240,13 +241,9 @@ styles are specified in [Terminal panels](panels.md).
 An [attached terminal](daemon.md#the-attached-terminal) instead joins the selected
 conversation on its daemon immediately. Its agents, queued input and running work
 are not reopened or replaced, and the previous session continues unchanged.
-Selecting the current session is a no-op.
+Selecting the current session reloads it, either way.
 
-Default `bruh`, which runs on an [embedded host](daemon.md#the-embedded-host),
-switches as an attached terminal does until RFC 0037's stage 2; the
-in-process behaviour above applies with `BRUH_IN_PROCESS=1`.
-
-An in-process resume installs the session only while the agent is idle. The
+A resume installs the session only while the agent is idle. The
 selected log's provider and model metadata are restored before its items. A
 backend may also supply saved explicit effort through `SessionStore::saved_effort`;
 ordinary journals return
@@ -271,8 +268,7 @@ host process or restarting shared services (`ConfigHub`, `Providers`,
 `SessionStore`, `VaultHub`, shared `HostMcp`):
 
 1. **Prepare target (non-destructive on source):** acquire and pin the target
-   session (or reuse it if already live in the same in-process live host or
-   daemon `Hub`), validate its effective saved `{provider, model, effort}`,
+   session (or reuse it if already live in the host's `Hub`), validate its effective saved `{provider, model, effort}`,
    and verify its saved working directory exists. Do not start the target's
    driver, browser, or handoff turn yet. If preparation fails, the outgoing
    session remains intact and receives the failure notice/feedback.
@@ -286,13 +282,14 @@ host process or restarting shared services (`ConfigHub`, `Providers`,
    `finishing…` while final handles drop. Pressing `Esc` (or triggering the
    web force-switch action) during teardown skips the remaining wait and
    escalates immediately to `SIGKILL`, never leaking into the destination.
-3. **Activate target and close source:** in process, build/activate a fresh
-   `HostedSession` adopting the target's saved `cwd` and context files (or
-   focus the already-live view), enqueue any provenance-wrapped `handoff` as
+3. **Activate target and close source:** activate the target with its saved
+   `cwd` and context files, enqueue any provenance-wrapped `handoff` as
    agent-origin input, and release the outgoing session's resources and writer
    lease (its `.jsonl` journal stays preserved on disk). On exit, the printed
-   resume hint names the final active session. In the daemon, see
-   [Daemon](daemon.md#agent-initiated-switching).
+   resume hint names the final active session. The interactive terminal's
+   embedded host and the daemon run it server-side
+   ([Daemon](daemon.md#agent-initiated-switching)); the plain line reader runs
+   it in process.
 
 ## Resume cost
 

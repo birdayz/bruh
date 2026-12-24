@@ -289,6 +289,27 @@ impl BruhService for Controlled {
     ) -> ServiceResult<pb::ForceSwitchResponse> {
         Response::ok(pb::ForceSwitchResponse::default())
     }
+    async fn switch_session(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, pb::SwitchSessionRequest>,
+    ) -> ServiceResult<pb::SwitchSessionResponse> {
+        Err(ConnectError::unimplemented("switch_session"))
+    }
+    async fn list_browser_profiles(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, pb::ListBrowserProfilesRequest>,
+    ) -> ServiceResult<pb::ListBrowserProfilesResponse> {
+        Err(ConnectError::unimplemented("list_browser_profiles"))
+    }
+    async fn set_browser_profile(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, pb::SetBrowserProfileRequest>,
+    ) -> ServiceResult<pb::SetBrowserProfileResponse> {
+        Err(ConnectError::unimplemented("set_browser_profile"))
+    }
 
     async fn watch(
         &self,
