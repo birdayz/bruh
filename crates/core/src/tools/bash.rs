@@ -3371,7 +3371,8 @@ mod tests {
         let mut writer = std::process::Command::new("sh")
             .arg("-c")
             .arg(format!(
-                "exec 3>'{}' 4>'{}'; touch '{}'; sleep 30",
+                // One process holds the write ends: the shell becomes the sleep.
+                "exec 3>'{}' 4>'{}'; touch '{}'; exec sleep 30",
                 d.join("out").display(),
                 d.join("err").display(),
                 d.join("ready").display()
