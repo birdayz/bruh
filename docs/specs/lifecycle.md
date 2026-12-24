@@ -284,8 +284,13 @@ otherwise stay ignored in every child and turn each graceful stop into the
 A second signal during teardown kills every owned group and exits at once,
 except `SIGHUP`: nobody repeats a hangup to hurry bruh, and one closed terminal
 can deliver it twice (to the session leader and to the foreground process
-group, which bruh can both be), so a later hangup leaves the teardown alone. The
-runtime is then shut down with a 2 s bound (`shutdown_timeout`), so a blocking
+group, which bruh can both be), so a later hangup leaves the teardown alone.
+In the TUI (in process or on its embedded host), plain and one-shot modes a
+hangup that arrives while no signal has ended bruh is recorded as the reason
+(exit `128 + SIGHUP`, no resume hint): a frontend that noticed its closed
+terminal itself (its keys ended, a write failed) returns before the `SIGHUP`
+is handled, which macOS's ptys make common (`Signals::arm_terminal_hard_exit`).
+The runtime is then shut down with a 2 s bound (`shutdown_timeout`), so a blocking
 job that never returns cannot hold the exit; a final `kill_all` runs after it.
 
 `web` and `daemon` treat the same four signals as their normal stop: every

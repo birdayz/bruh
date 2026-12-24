@@ -490,6 +490,9 @@ impl Pty {
                 return;
             }
             if last > deadline {
+                // Never quiet (a spinner, say): at least do not stop inside a
+                // frame, which shows rows a terminal has not displayed yet.
+                self.finish_frame();
                 return;
             }
         }

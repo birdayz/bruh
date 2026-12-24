@@ -122,14 +122,14 @@ fn two_terminals_watch_the_same_turn_and_attaching_mid_tool_keeps_it_live() {
     until_shown(&mut first, "tool-started");
     let journal = daemon.journals()[0].display().to_string();
     let mut second = daemon.terminal(&["--resume", &journal]);
-    until_shown(&mut second, "tool-started");
-    second.settle();
+    // The running call's spinner never lets the terminal settle; wait for a
+    // whole frame (outside a synchronized update) that shows the call running.
+    second.until_volatile_within(Duration::from_secs(20), |vt| {
+        vt.sync_depth == 0
+            && vt.status().contains("TOOLCLL")
+            && vt.screen().contains("tool-started")
+    });
     assert!(!daemon.dir.join("tool-completed").exists());
-    assert!(
-        second.vt.status().contains("TOOLCLL"),
-        "{}",
-        second.vt.screen()
-    );
     assert!(!second.vt.screen().contains('⏹'), "{}", second.vt.screen());
     std::fs::write(daemon.dir.join("release-tool"), "release").unwrap();
     until_shown(&mut first, "Ran the shared tool.");

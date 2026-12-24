@@ -36,11 +36,15 @@ fn marker(dir: &Path, name: &str) -> PathBuf {
 /// A script whose first turn leaves `sleep 300` running in the background,
 /// its group id and TERM trap writing into `dir`.
 fn background_script(dir: &Path) -> String {
-    let pgid = marker(dir, "pgid");
     let termed = marker(dir, "termed");
+    background_script_trapping(dir, &format!("touch \"{}\"; exit 143", termed.display()))
+}
+
+/// `background_script` whose TERM trap runs `trap`.
+fn background_script_trapping(dir: &Path, trap: &str) -> String {
+    let pgid = marker(dir, "pgid");
     let command = format!(
-        "trap 'touch \"{}\"; exit 143' TERM; sleep 300 & echo $$ > \"{p}.tmp\"; mv \"{p}.tmp\" \"{p}\"; wait",
-        termed.display(),
+        "trap '{trap}' TERM; sleep 300 & echo $$ > \"{p}.tmp\"; mv \"{p}.tmp\" \"{p}\"; wait",
         p = pgid.display(),
     );
     let script = serde_json::json!({ "steps": [
@@ -69,8 +73,14 @@ fn read_pgid(dir: &Path) -> i32 {
 /// background, waiting at the prompt for more.
 fn start() -> Run {
     let dir = tempfile::tempdir().unwrap();
+    let script = background_script(dir.path());
+    start_with(dir, &script)
+}
+
+/// `start` with the model's `script`, in `dir`.
+fn start_with(dir: tempfile::TempDir, script: &str) -> Run {
     let script_path = dir.path().join("script.json");
-    std::fs::write(&script_path, background_script(dir.path())).unwrap();
+    std::fs::write(&script_path, script).unwrap();
     harness::tool_mode::pin_standard_tools(dir.path());
     let mut child = Command::new(env!("CARGO_BIN_EXE_bruh"))
         .args([
@@ -441,6 +451,88 @@ fn closing_the_tuis_terminal_leaves_no_orphan() {
         "the background command outlived the terminal"
     );
     assert!(marker(&scratch, "termed").exists());
+}
+
+/// A hangup that arrives after the frontend has already ended is that same
+/// closed terminal reported late: the teardown still gives the background
+/// command its `SIGTERM` and grace, and bruh exits `128 + SIGHUP`, printing
+/// no resume hint, as if the hangup had come first. On macOS the key reader
+/// often sees the closed pty before the `SIGHUP` is handled, so the frontend
+/// returns first (`closing_the_tuis_terminal_leaves_no_orphan`). Here the
+/// frontend ends first by Ctrl-D (the TUI on its embedded host) or end of
+/// input (plain mode), which makes the order certain. The in-process TUI
+/// ends its background commands before its frontend returns, so a hangup
+/// then still finds the frontend running and is handled as the first signal.
+#[test]
+fn a_hangup_after_the_frontend_ended_is_why_bruh_ended() {
+    let scratch = harness::Session::directory();
+    std::fs::create_dir_all(&scratch).unwrap();
+    for stale in ["pgid", "terming", "hung-up", "termed"] {
+        let _ = std::fs::remove_file(scratch.join(stale));
+    }
+    let script = background_script_trapping(&scratch, &slow_trap(&scratch));
+    // Saved, so a resume hint would be printed; on the embedded host, where
+    // the frontend returns before the teardown signals the command.
+    let mut pty = harness::Session::new(&script)
+        .session()
+        .in_process(false)
+        .start();
+    pty.type_text("go");
+    pty.send(harness::key::ENTER);
+    let pgid = read_pgid(&scratch);
+    pty.until(|vt| vt.screen().contains("started"));
+    pty.send(harness::key::CTRL_D);
+    let terming = marker(&scratch, "terming");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !terming.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the teardown never signalled the command"
+        );
+        pty.pump(Duration::from_millis(20));
+    }
+    assert_eq!(unsafe { libc::kill(pty.pid() as i32, libc::SIGHUP) }, 0);
+    std::fs::write(marker(&scratch, "hung-up"), "").unwrap();
+    let status = pty.wait_for_exit(Duration::from_secs(30));
+    assert_eq!(status.code(), Some(128 + libc::SIGHUP), "{status:?}");
+    assert!(
+        marker(&scratch, "termed").exists(),
+        "the hangup cut the command's grace short"
+    );
+    assert!(
+        !pty.written().contains("--resume"),
+        "a resume hint for a terminal that is gone"
+    );
+    wait_until("the process group is gone", Duration::from_secs(3), || {
+        !group_exists(pgid)
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let script = background_script_trapping(dir.path(), &slow_trap(dir.path()));
+    let mut run = start_with(dir, &script);
+    drop(run.child.stdin.take());
+    wait_until(
+        "the teardown signalled the command",
+        Duration::from_secs(30),
+        || marker(run.dir.path(), "terming").exists(),
+    );
+    run.signal(libc::SIGHUP);
+    std::fs::write(marker(run.dir.path(), "hung-up"), "").unwrap();
+    let status = run.exit();
+    assert_eq!(status.code(), Some(128 + libc::SIGHUP), "{status:?}");
+    assert!(run.termed(), "the hangup cut the command's grace short");
+}
+
+/// A TERM trap that marks `terming` as it starts, then holds the teardown
+/// open until the test has sent its signal (`hung-up`, at most 20 s), then
+/// marks `termed`: the signal lands while it runs, by order, not by a timer.
+fn slow_trap(dir: &Path) -> String {
+    format!(
+        "touch \"{}\"; i=0; while [ ! -e \"{}\" ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done; touch \"{}\"; exit 143",
+        marker(dir, "terming").display(),
+        marker(dir, "hung-up").display(),
+        marker(dir, "termed").display(),
+    )
 }
 
 /// Once the model is idle, a one-shot run waits for its own background task

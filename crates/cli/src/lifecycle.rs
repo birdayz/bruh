@@ -131,11 +131,32 @@ impl Signals {
     /// process group, and bruh can be both, so one closed terminal can deliver
     /// two `SIGHUP`s, and the second must not cut short the grace the first
     /// one's teardown gives.
-    pub fn arm_hard_exit(mut self) {
+    pub fn arm_hard_exit(self) {
+        self.arm(false);
+    }
+
+    /// [`arm_hard_exit`](Self::arm_hard_exit) for the terminal frontends (the
+    /// TUI, in process or on its embedded host, plain and one-shot modes),
+    /// whose teardown may have begun because their terminal closed.
+    ///
+    /// A hangup that arrives while no signal has ended bruh yet is that closed
+    /// terminal reported late: the frontend noticed it first (its keys ended,
+    /// a write failed) and returned before the `SIGHUP` was handled, which
+    /// macOS's ptys make common. It becomes the reason bruh ended, as if it
+    /// had come first: exit `128 + SIGHUP`, no resume hint on a terminal
+    /// that is gone.
+    pub fn arm_terminal_hard_exit(self) {
+        self.arm(true);
+    }
+
+    fn arm(mut self, terminal: bool) {
         tokio::spawn(async move {
             let signal = loop {
                 let signal = self.recv().await;
                 if self.is_hangup(signal) {
+                    if terminal {
+                        record(signal);
+                    }
                     continue;
                 }
                 break signal;
