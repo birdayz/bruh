@@ -93,6 +93,10 @@ fn explain_beside_a_daemon(daemon: &Daemon, pty: &Pty) -> String {
         }
     }
     out += &format!("--- store working index: {:?} ---\n", store(dir).working());
+    out += &format!(
+        "--- terminal trace ---\n{}\n",
+        std::fs::read_to_string(dir.join("trace")).unwrap_or_else(|e| format!("(no trace: {e})"))
+    );
     let ps = Command::new("ps")
         .args(["-A", "-o", "pid=,ppid=,pgid=,stat=,command="])
         .output()
@@ -334,6 +338,7 @@ fn beside_a_daemon(daemon: &Daemon) -> Pty {
     .env_remove("XDG_RUNTIME_DIR")
     .env("LANG", "C.UTF-8")
     .env("TERM", "xterm-256color")
+    .env("BRUH_DIAG_TRACE", daemon.dir.join("trace"))
     .current_dir(&daemon.dir);
     let mut pty = Pty::spawn(cmd, 100, 24).expect("pty");
     pty.until_within(Duration::from_secs(60), |vt| vt.prompt().is_some());

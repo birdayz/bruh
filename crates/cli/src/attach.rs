@@ -1460,6 +1460,10 @@ impl Link {
         tasks: &EventTx,
     ) -> Option<tokio::sync::oneshot::Receiver<()>> {
         let seq = message.seq;
+        diag_trace(&format!("apply seq={seq} {}", {
+            let text = format!("{:?}", message.update);
+            text.chars().take(240).collect::<String>()
+        }));
         let applied = self.apply_update(message, tasks);
         if seq > 0 {
             let mut state = self.state.lock().unwrap();
@@ -1500,6 +1504,7 @@ impl Link {
     /// cannot overtake them. Every `requesting` is followed by `caught_up`
     /// or `release`.
     fn requesting(&self) {
+        diag_trace("requesting");
         *self.hold.lock().unwrap() = Hold::Request;
     }
 
@@ -1511,6 +1516,7 @@ impl Link {
     /// `queued` says the request queued something the terminal will draw;
     /// later updates then also wait for its next frame boundary: see `held`.
     fn caught_up(&self, id: &str, seq: Option<u64>, queued: bool) {
+        diag_trace(&format!("caught_up seq={seq:?} queued={queued}"));
         let Some(seq) = seq else {
             self.release();
             return;
@@ -1546,6 +1552,7 @@ impl Link {
     fn release(&self) {
         let held = std::mem::replace(&mut *self.hold.lock().unwrap(), Hold::Free);
         if held != Hold::Free {
+            diag_trace(&format!("release {held:?}"));
             self.released.notify_waiters();
         }
     }
@@ -1984,6 +1991,7 @@ impl Link {
                     }
                 }
                 if let Some(turn) = started_turn {
+                    diag_trace(&format!("news Started({turn})"));
                     let _ = self.news.send(News::Started(turn));
                 }
                 for ev in events {
@@ -3979,5 +3987,19 @@ impl SessionStore for RemoteStore {
     }
     fn reconcile(&self) -> Result<Vec<String>> {
         Ok(Vec::new())
+    }
+}
+
+/// DIAGNOSTICS ONLY (diag/macos-quitting): append a timestamped line to the
+/// file `BRUH_DIAG_TRACE` names.
+fn diag_trace(line: &str) {
+    if let Some(path) = std::env::var_os("BRUH_DIAG_TRACE") {
+        use std::io::Write;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(file, "{}.{:03} {line}", now.as_secs(), now.subsec_millis());
+        }
     }
 }
