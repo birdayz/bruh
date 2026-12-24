@@ -1,8 +1,9 @@
 # RFC 0037 — The terminal is always a client
 
-**Status:** proposed on branch `rfc/tui-client`. Supersedes the part of
-[RFC 0028](0028-attached-terminal.md) that keeps the interactive terminal on
-core's in-process handles.
+**Status:** stage 1 implemented (see [Stage 1, as built](#stage-1-as-built)):
+interactive `bruh` without a daemon runs on an embedded host. Stages 2 and 3
+are proposed. Supersedes the part of [RFC 0028](0028-attached-terminal.md)
+that keeps the interactive terminal on core's in-process handles.
 
 ## Problem
 
@@ -135,6 +136,132 @@ Measured, not assumed, and recorded in the PR.
    `bruh-core`'s driver and agent types.
 
 Each stage is a PR that leaves `cargo test` and the terminal working.
+
+## Stage 1, as built
+
+**Transport.** `bruh_web::Server::embedded` returns a `socket::Channel`
+whose connector makes a `tokio::io::duplex` pair (256 KiB a direction, the
+backpressure a socket buffer gives) and serves the other end with the same
+socket-privileged `BruhService` the daemon's Unix socket serves
+(`socket::serve_connection`). No listener exists, so nothing else can
+connect. The peer is this process, so the connection has no HTTP/2
+keepalive and `Watch` sends no heartbeats; the terminal's stall detection
+is off for it.
+
+**Host.** `crates/cli/src/daemon/embedded.rs` builds the daemon's
+`CliFactory` and `Server` with the terminal's options and none of the
+daemon's jobs: no adoption of other journals, no project schedules, no idle
+reclamation, each conversation its own MCP servers as in process. Its
+diagnostics (construction, configuration, MCP, recovery, messaging) go to
+the terminal's diagnostics panel, not standard error. New journals are
+named `<seconds>-<pid>.jsonl` as in process, not `web-<uuid>`; with
+`--no-session` its conversations get no journal and a `--resume`d one is
+read, not continued, as in process.
+
+**Terminal.** `attach::run_embedded` is the attached terminal with its
+channel, plus what an owner hands it: the exit channel for signals, the
+daemon probe for *(b)ackground*, selection saving and the diagnostics
+feed. `bruh_tui::run_embedded` runs it as `RootLocation::Embedded`.
+
+**Ownership.** `RootLocation` is the policy: `Local` and `Embedded` are
+owned by the terminal (`RootLocation::owned`), `Attached` is not. An owned
+root's quit stops a running turn and waits for its end, or offers
+*(b)ackground* beside a running daemon; terminal loss, `SIGHUP`, `SIGTERM`
+and a failing terminal suspend; `SIGINT` stops. `FinalSession::
+suspend_requested` tells the owner which, and it closes the host the same
+way: `Server::close` suspends every conversation (agents included),
+`Server::close_stopping` stops them. Live forks run beside an embedded root
+as beside a local one.
+
+**Opt-out.** `BRUH_IN_PROCESS=1` keeps the terminal on core's handles.
+The in-process path is also kept, automatically, for `--session <path>`
+and for a `--resume` journal outside `~/.bruh/sessions/` (the host opens
+journals of its session directory only, by the id their name gives).
+
+**Tests.** The render suite (`crates/cli/tests/render.rs`) runs on the
+embedded host; harness journals moved into the session directory.
+`attach_parity.rs` drives every case three ways and compares the embedded
+host and the daemon against core's handles. Cases that hit a behaviour
+difference below run with `Session::in_process(true)` and say why.
+`embedded_performance.rs` holds the measurements (ignored by default).
+
+### Gaps found in stage 1
+
+Stage-2 RPCs. Each works today through a **stage-1 bridge**: the terminal
+reads the host in its own process, outside the protocol. A daemon-attached
+terminal still lacks them.
+
+- **Live forks beside the root** (Ctrl-F, `:live`): the fork source is the
+  root's committed snapshot, read with `Server::conversation_snapshots` for
+  the conversation shown now; forks are in-process sessions built by the
+  in-process fork factory. Needs a snapshot export (or forks hosted by the
+  host, as `ForkConversation` does for the browser).
+- **Computers panel** (`:computers`): `Server::conversation_computers`, and
+  the catalog behind it downcast from `Computers::host`. Needs list, toggle
+  and disconnect RPCs.
+- **`:browser-profile`**: works on this machine's profile directories,
+  which are the host's. Needs an RPC only for a remote daemon.
+
+Behaviour differences (no bridge; the render cases named run on core's
+handles until stage 2 decides):
+
+- **Switching sessions mid-turn** (`sessions.switch` teardown,
+  `HostedSession`): the embedded terminal switches at once, as an attached
+  one does, and the old conversation stays hosted, its turn running, until
+  the terminal quits and stops it. In process the switch waits for the turn
+  and tears the old session down.
+  `session_picker_queues_the_switch_until_the_current_tool_loop_finishes`.
+  Stage 2: an owner policy that closes a conversation the terminal leaves,
+  or the switch job for picker switches too.
+- **Re-selecting the session already shown** is a no-op; in process it
+  reloads the journal and prints its `session` line.
+  `ctrl_s_opens_the_session_resume_picker_and_switches`,
+  `panel_vim_and_arrow_navigation_and_q_work_through_the_real_keyboard`.
+- **A journal another process holds**: refused with the daemon's wording
+  ("open in another bruh session") in the line under the status bar, not
+  core's `switch to … failed: … open in another bruh process` row.
+  `ctrl_s_says_why_a_session_open_elsewhere_cannot_be_resumed`.
+- **Recovery notices on resume**: the host continues a cut-off turn the
+  same way (`Agent::recover`) but sends only a recovery that gave up to the
+  diagnostics, not "continuing the turn …" or "repaired N unanswered tool
+  call(s)".
+- **Live palette and scrollback settings** are read once at start, as
+  attached; in process they follow configuration edits.
+- **A row lost while narrowing during a burst** (open, not understood
+  yet): `narrowing_during_streaming_preserves_the_visible_transcript`
+  streams 1,000 rows one character at a time and narrows the terminal
+  mid-stream. On the embedded host it passes alone but, with the machine
+  loaded (22 busy loops), loses one row from scrollback in about a third of
+  runs; in process it never did (0 of 4 under the same load). It is not the
+  lag-snapshot path (instrumented: no lag in the failing runs). The case runs
+  on core's handles; `narrowing_during_streaming_on_an_embedded_host`
+  (ignored) reproduces it. To be found before stage 2 removes the old path.
+- **Idle after startup**: the host finishes setting the conversation up
+  behind the first frame and wakes once about 1.6 s after it
+  (`an_idle_session_sleeps` now lets startup settle before measuring).
+
+Checked and not gaps:
+
+- **Plugin input prepared locally** (`Queue::push_plugin`/`push_control`):
+  the attached `CommandSource::prepare` sends root commands to the host
+  (`Send` with `command_only`), which applies their input and control; the
+  terminal pushes none itself. Only the in-process switch handoff does.
+- **The inbox a resumed agents table attaches to** (`Queue::local`): the
+  agents table, notes and replies come from `Watch` (the `agents` and
+  `agent_notes_and_replies` parity cases).
+- **Ctrl-R detail**: both terminals draw it from transcript entries;
+  neither calls `ListExecutionCalls`.
+- **Selection saving**: an embedded terminal saves the picker's selection
+  as in process (an attached one does not).
+
+Found and fixed on the way, for attached terminals too: a session switch's
+name now reaches the window title; `GetModelInfo` asks its lookups
+together, so a slow catalog costs the slowest lookup rather than their sum;
+an idle conversation no longer polls its browsers every two seconds.
+
+### Measurements
+
+See the PR; recorded here once merged.
 
 ## Specs to change
 

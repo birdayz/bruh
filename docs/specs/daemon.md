@@ -1,6 +1,7 @@
 # The daemon and attached terminals
 
-**Status: implemented in part** ([RFC 0028](../rfcs/0028-attached-terminal.md)).
+**Status: implemented in part** ([RFC 0028](../rfcs/0028-attached-terminal.md),
+[RFC 0037](../rfcs/0037-terminal-client.md) stage 1).
 The shared protocol is `proto/bruh/web/v1/web.proto`; its service and
 conversation state live in `crates/web/src/rpc.rs` and `conversation.rs`, Unix
 transport in `crates/web/src/socket.rs`, typed core conversions in
@@ -19,9 +20,17 @@ A terminal that closes unexpectedly takes no daemon-owned work with it.
 ## Processes
 
 - Interactive `bruh` attaches to a running daemon when its socket answers.
-  Without one, it runs the terminal and agent in process. One-shot and plain
-  modes retain their own ownership; no daemon is spawned automatically.
-  Options that cannot be passed to a daemon keep the session in process.
+  Without one, it hosts the conversation in process behind `BruhService`
+  and runs the attached terminal on it ([RFC 0037](../rfcs/0037-terminal-client.md)):
+  the daemon's conversation host, built with no listener, reached over an
+  in-memory transport carrying the socket's HTTP/2 gRPC framing. That
+  embedded host belongs to the terminal (see
+  [The embedded host](#the-embedded-host)). `BRUH_IN_PROCESS=1` keeps the
+  terminal on core's handles instead, as do `--session <path>` and a
+  `--resume` journal outside the session directory. One-shot and plain modes
+  retain their own ownership on core's handles; no daemon is spawned
+  automatically. Options that cannot be passed to a daemon keep the session
+  out of the daemon.
 - There is no editor-protocol (ACP) frontend. `bruh acp …` is refused rather
   than taken as a prompt; editors use the browser or an attached terminal.
 - A one-shot prompt is the positional arguments after `-p`/`--print`, as in
@@ -151,9 +160,10 @@ h2c; the browser uses Connect at `/rpc`. Generated Rust types and client live in
 `bruh-web`, alongside the generated browser types (`just web-proto`). There is
 no second daemon service or protocol crate.
 
-Core handles and types remain normal Rust values in process. RPC conversion is
-a frontend boundary, not serde serialization of `Event`, `Item`, `News` or
-`Action`. The schema has typed transcript entries, runtime state and commands.
+Core handles and types remain normal Rust values in process; the interactive
+terminal reaches them through this service even when its host is in the same
+process (RFC 0037). RPC conversion is a frontend boundary, not serde
+serialization of `Event`, `Item`, `News` or `Action`. The schema has typed transcript entries, runtime state and commands.
 Existing tool argument, presentation and result-metadata JSON fields are
 payloads within that contract, not a general core-state tunnel. Provider opaque
 blobs stay on the server; the terminal consumes a display transcript, not a
@@ -573,3 +583,38 @@ the daemon closes its conversations and ends their work; attached terminals
 reconnect and reopen them from their journals, but nothing resumes the work
 that was cut off. Handoff and draining are not implemented. See
 [lifecycle](lifecycle.md) for server teardown.
+
+## The embedded host
+
+Interactive `bruh` with no daemon to attach to runs the attached terminal on
+a host in its own process (RFC 0037, stage 1; `crates/cli/src/daemon/embedded.rs`,
+`bruh_web::Server::embedded`):
+
+- **Transport.** A `tokio::io::duplex` pair per connection, carrying the
+  bytes the Unix socket would, served by the socket-privileged service.
+  There is no listener: no browser or other terminal can join it (start
+  `bruh daemon` for that). No HTTP/2 keepalive and no `Watch` heartbeats:
+  the peer cannot vanish without this process, and an idle terminal wakes
+  nothing.
+- **Host.** The daemon's factory with the terminal's options, and none of
+  the daemon's jobs: it adopts no other journal, runs no project schedules
+  and reclaims nothing idle. Each conversation runs its own MCP servers, as
+  in process. Host diagnostics go to the terminal's diagnostics panel. New
+  journals are named as in process (`<seconds>-<pid>.jsonl`). `--no-session`
+  is honoured: a new conversation has no journal, and a `--resume`d one is
+  read without being continued.
+- **Ownership.** The host belongs to the terminal, which ends it as the
+  in-process terminal ends its roots ([lifecycle](lifecycle.md#what-each-frontend-guarantees)):
+  quitting stops a running turn by number and waits for its end, or, beside
+  a running daemon, offers *(b)ackground*; terminal loss, `SIGHUP` and
+  `SIGTERM` suspend; `SIGINT` stops. The host then closes every
+  conversation the same way: suspended, agents included, or stopped. On the
+  way out it prints the in-process resume line, not a reattach command; the
+  banner's `daemon` row reads `none (in process)`.
+- **Bridges.** Live forks (from the root's committed snapshot), the
+  computers panel and `:browser-profile` read the host directly in this
+  process until the protocol carries them (RFC 0037's gap list, stage 2).
+- **Differences from in process** are listed in RFC 0037: switching
+  sessions mid-turn switches at once and leaves the old conversation
+  running until quit; re-selecting the current session does not reload it;
+  recovery notices other than a give-up are not shown.
