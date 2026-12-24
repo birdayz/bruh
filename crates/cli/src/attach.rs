@@ -1077,7 +1077,7 @@ struct State {
     computers: HashMap<String, bruh_tui::computers::Attached>,
     /// The conversation's browsers as `Watch` last listed them, the root's
     /// first: what Ctrl-N shows.
-    browsers: Vec<bruh_browser::live::Status>,
+    browsers: Vec<pb::BrowserStatus>,
     /// Servers this terminal asked to authenticate: their authorization page
     /// opens here, where the human is, once the daemon has its URL.
     mcp_logins: std::collections::HashSet<String>,
@@ -1213,7 +1213,7 @@ impl State {
             browsers: snapshot
                 .browsers
                 .as_option()
-                .map(browsers_from_proto)
+                .map(|list| list.browsers.clone())
                 .unwrap_or_default(),
             applied_seq: snapshot.seq.unwrap_or(0),
             root_epoch: root.transcript_epoch,
@@ -1900,7 +1900,7 @@ impl Link {
             }
             Update::Snapshot(snapshot) => return self.replace_snapshot(*snapshot),
             Update::Browsers(list) => {
-                self.state.lock().unwrap().browsers = browsers_from_proto(&list);
+                self.state.lock().unwrap().browsers = list.browsers;
                 self.browsers.send_modify(|v| *v += 1);
             }
             // The terminal does not show the session panel yet (docs/specs/panel.md).
@@ -3110,13 +3110,6 @@ impl bruh_tui::link::AgentTable for Link {
     }
 }
 
-fn browsers_from_proto(list: &pb::BrowserList) -> Vec<bruh_browser::live::Status> {
-    list.browsers
-        .iter()
-        .map(proto_conv::browser_status_from_proto)
-        .collect()
-}
-
 /// JPEG quality of a frame the terminal asks for: text
 /// stays crisp, a frame stays small on a socket that is a memory copy away.
 const FRAME_QUALITY: u32 = 85;
@@ -3145,7 +3138,8 @@ impl Link {
 /// `Watch`; frames, input and control are the web pane's RPCs, in the binary
 /// protocol `BrowserInput` needs, each bounded as a panel's call is. The
 /// human's recorded steps never come here: the daemon's `Send` takes them
-/// for whichever agent a message goes to, the root's or a viewed child's.
+/// for whichever agent a message goes to, the root's or a viewed child's, and
+/// keeps a refused message's steps itself.
 impl bruh_tui::BrowserView for Link {
     fn agents(&self) -> Vec<String> {
         let state = self.state.lock().unwrap();
@@ -3156,7 +3150,7 @@ impl bruh_tui::BrowserView for Link {
         self.browsers.subscribe()
     }
 
-    fn status(&self, agent: &str) -> BoxFuture<'static, Option<bruh_browser::live::Status>> {
+    fn status(&self, agent: &str) -> BoxFuture<'static, Option<pb::BrowserStatus>> {
         let status = {
             let state = self.state.lock().unwrap();
             state.browsers.iter().find(|b| b.agent == agent).cloned()
@@ -3178,7 +3172,7 @@ impl bruh_tui::BrowserView for Link {
         &self,
         agent: &str,
         since: Option<String>,
-    ) -> BoxFuture<'static, Result<Option<bruh_browser::live::Frame>>> {
+    ) -> BoxFuture<'static, Result<pb::GetBrowserFrameResponse>> {
         let client = self.client.clone();
         let request = pb::GetBrowserFrameRequest {
             conversation_id: self.id(),
@@ -3187,15 +3181,7 @@ impl bruh_tui::BrowserView for Link {
             since: since.unwrap_or_default(),
             ..Default::default()
         };
-        self.later(async move {
-            let frame = client.get_browser_frame(request).await?.into_owned();
-            Ok((!frame.unchanged).then_some(bruh_browser::live::Frame {
-                jpeg: frame.jpeg,
-                width: frame.width,
-                height: frame.height,
-                etag: frame.etag,
-            }))
-        })
+        self.later(async move { Ok(client.get_browser_frame(request).await?.into_owned()) })
     }
 
     fn take_control(&self, agent: &str) -> BoxFuture<'static, Result<()>> {
@@ -3247,32 +3233,17 @@ impl bruh_tui::BrowserView for Link {
     fn input(
         &self,
         agent: &str,
-        events: Vec<bruh_browser::live::Input>,
+        events: Vec<pb::BrowserInputEvent>,
     ) -> BoxFuture<'static, Result<()>> {
         let client = self.client.clone();
         let request = pb::BrowserInputRequest {
             conversation_id: self.id(),
             agent: agent.to_string(),
-            events: events
-                .iter()
-                .map(proto_conv::browser_input_to_proto)
-                .collect(),
+            events,
             ..Default::default()
         };
         self.later(async move { client.browser_input(request).await.map(|_| ()) })
     }
-
-    /// Nothing to take here: the daemon attaches the steps to the message.
-    fn take_activity(
-        &self,
-        _agent: &str,
-    ) -> BoxFuture<'static, Option<bruh_browser::live::Activity>> {
-        Box::pin(async { None })
-    }
-
-    /// Never given any, so never any to put back: the daemon keeps a refused
-    /// message's steps itself.
-    fn restore_activity(&self, _activity: bruh_browser::live::Activity) {}
 }
 
 impl Link {

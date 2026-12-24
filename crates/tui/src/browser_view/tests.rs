@@ -1,4 +1,14 @@
 use super::*;
+use pb::browser_input_event::Kind;
+use pb::browser_pointer::Type as Pointer;
+
+/// A pointer event's type, point and button.
+fn pointer(event: &pb::BrowserInputEvent) -> (Option<Pointer>, f64, f64, u32) {
+    let Some(Kind::Pointer(p)) = &event.kind else {
+        panic!("{event:?}");
+    };
+    (p.r#type.as_known(), p.x, p.y, p.button)
+}
 
 fn caps(protocol: Protocol, pixel_mouse: bool) -> Caps {
     Caps {
@@ -8,25 +18,33 @@ fn caps(protocol: Protocol, pixel_mouse: bool) -> Caps {
     }
 }
 
-fn status(human: bool) -> page::Status {
-    page::Status {
+fn status(human: bool) -> pb::BrowserStatus {
+    pb::BrowserStatus {
         agent: "root".into(),
         running: true,
-        viewport: (1000, 500),
+        viewport_width: 1000,
+        viewport_height: 500,
         tabs: vec![
-            page::Tab {
+            pb::BrowserTab {
                 id: "a".into(),
                 url: "https://a.example/".into(),
                 title: "A".into(),
+                ..Default::default()
             },
-            page::Tab {
+            pb::BrowserTab {
                 id: "b".into(),
                 url: "https://b.example/".into(),
                 title: "B".into(),
+                ..Default::default()
             },
         ],
-        active_tab: Some("a".into()),
-        human,
+        active_tab: "a".into(),
+        control: if human {
+            pb::BrowserControl::BROWSER_CONTROL_HUMAN
+        } else {
+            pb::BrowserControl::BROWSER_CONTROL_AGENT
+        }
+        .into(),
         ..Default::default()
     }
 }
@@ -67,10 +85,8 @@ fn a_click_in_cells_lands_on_the_page_point_under_it() {
     // The cell at column 50, row 13: its centre is pixel (505, 270).
     let outcome = panel.mouse(mouse(MouseEventKind::Down(MouseButton::Left), 50, 13));
     assert_eq!(outcome, Outcome::Do(Command::Take));
-    let page::Input::Pointer { kind, x, y, button } = panel.pending[1].clone() else {
-        panic!("{:?}", panel.pending);
-    };
-    assert_eq!((kind, button), (page::Pointer::Down, 0));
+    let (kind, x, y, button) = pointer(&panel.pending[1]);
+    assert_eq!((kind, button), (Some(Pointer::TYPE_DOWN), 0));
     assert!((x - (505.0 - 40.0) / 920.0 * 1000.0).abs() < 1e-9);
     assert!((y - (270.0 - 40.0) / 460.0 * 500.0).abs() < 1e-9);
 }
@@ -84,12 +100,7 @@ fn pixel_reports_are_taken_as_pixels() {
     panel.mouse(mouse(MouseEventKind::Moved, ox as u16, oy as u16));
     assert_eq!(
         panel.pending,
-        vec![page::Input::Pointer {
-            kind: page::Pointer::Move,
-            x: 0.0,
-            y: 0.0,
-            button: 0,
-        }]
+        vec![send::pointer(Pointer::TYPE_MOVE, 0.0, 0.0, 0)]
     );
 }
 
@@ -121,11 +132,8 @@ fn a_drag_released_outside_the_picture_still_lets_go() {
     panel.mouse(mouse(MouseEventKind::Down(MouseButton::Left), 50, 10));
     panel.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 99, 25));
     panel.mouse(mouse(MouseEventKind::Up(MouseButton::Left), 99, 25));
-    let last = panel.pending.last().unwrap().clone();
-    let page::Input::Pointer { kind, x, y, .. } = last else {
-        panic!();
-    };
-    assert_eq!(kind, page::Pointer::Up);
+    let (kind, x, y, _) = pointer(panel.pending.last().unwrap());
+    assert_eq!(kind, Some(Pointer::TYPE_UP));
     assert!(x <= 999.0 && y <= 499.0);
 }
 
@@ -150,8 +158,16 @@ fn keys_go_to_the_page_with_their_modifiers_while_driving() {
     let keys: Vec<_> = panel
         .pending
         .iter()
-        .map(|input| match input {
-            page::Input::Key { down, key } => format!("{}{key}", if *down { "+" } else { "-" }),
+        .map(|input| match &input.kind {
+            Some(Kind::Key(key)) => format!(
+                "{}{}",
+                if key.r#type.as_known() == Some(pb::browser_key::Type::TYPE_DOWN) {
+                    "+"
+                } else {
+                    "-"
+                },
+                key.key
+            ),
             other => format!("{other:?}"),
         })
         .collect();
@@ -180,10 +196,10 @@ fn browser_keys_become_browser_actions() {
     assert_eq!(
         panel.pending,
         vec![
-            page::Input::Back,
-            page::Input::Reload,
-            page::Input::SelectTab("b".into()),
-            page::Input::SelectTab("b".into()),
+            send::history(pb::BrowserHistory::BROWSER_HISTORY_BACK),
+            send::history(pb::BrowserHistory::BROWSER_HISTORY_RELOAD),
+            send::select_tab("b".into()),
+            send::select_tab("b".into()),
         ]
     );
     panel.pending.clear();
@@ -197,29 +213,14 @@ fn browser_keys_become_browser_actions() {
         panel.key(key(KeyCode::Char(c), KeyModifiers::NONE));
     }
     panel.key(key(KeyCode::Enter, KeyModifiers::NONE));
-    assert_eq!(
-        panel.pending,
-        vec![page::Input::Navigate("example.org".into())]
-    );
+    assert_eq!(panel.pending, vec![send::navigate("example.org".into())]);
     assert!(panel.prompt.is_none());
 }
 
 #[test]
 fn a_typed_capital_carries_its_own_shift() {
     let keys = page_keys(key(KeyCode::Char('A'), KeyModifiers::SHIFT));
-    assert_eq!(
-        keys,
-        vec![
-            page::Input::Key {
-                down: true,
-                key: "A".into()
-            },
-            page::Input::Key {
-                down: false,
-                key: "A".into()
-            },
-        ]
-    );
+    assert_eq!(keys, vec![send::key(true, "A"), send::key(false, "A")]);
     let tab = page_keys(key(KeyCode::BackTab, KeyModifiers::SHIFT));
     assert_eq!(tab.len(), 4);
 }

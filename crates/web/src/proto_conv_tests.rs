@@ -1016,7 +1016,7 @@ fn secret_state_reaches_the_wire_with_every_field() {
 }
 
 #[test]
-fn browser_statuses_round_trip_and_control_is_the_humans_only_when_said() {
+fn browser_statuses_reach_the_wire_and_control_is_the_humans_only_when_said() {
     use bruh_browser::live::{Status, Tab};
     let status = Status {
         agent: "lead".into(),
@@ -1034,100 +1034,178 @@ fn browser_statuses_round_trip_and_control_is_the_humans_only_when_said() {
         recorded_steps: 3,
         webrtc: false,
     };
-    let back = browser_status_from_proto(&wire(&browser_status_to_proto(status.clone())));
+    let sent = wire(&browser_status_to_proto(status));
     assert_eq!(
         (
-            back.agent,
-            back.running,
-            back.headless,
-            back.viewport,
-            back.tabs,
-            back.active_tab,
-            back.human,
-            back.private_mode,
-            back.recorded_steps,
-            back.webrtc,
+            sent.agent.as_str(),
+            sent.running,
+            sent.headless,
+            (sent.viewport_width, sent.viewport_height),
+            sent.active_tab.as_str(),
+            sent.control.as_known(),
+            sent.private_mode,
+            sent.recorded_steps,
+            sent.webrtc,
         ),
         (
-            status.agent,
-            status.running,
-            status.headless,
-            status.viewport,
-            status.tabs,
-            status.active_tab,
-            status.human,
-            status.private_mode,
-            status.recorded_steps,
-            status.webrtc,
+            "lead",
+            true,
+            false,
+            (1280, 800),
+            "tab-1",
+            Some(pb::BrowserControl::BROWSER_CONTROL_HUMAN),
+            true,
+            3,
+            false,
         )
     );
+    let tabs: Vec<_> = sent
+        .tabs
+        .iter()
+        .map(|t| (t.id.as_str(), t.url.as_str(), t.title.as_str()))
+        .collect();
+    assert_eq!(tabs, [("tab-1", "https://shop.test/", "Shop")]);
     // Nothing running: no active tab, and the agent drives.
-    let idle = browser_status_from_proto(&pb::BrowserStatus {
+    let idle = wire(&browser_status_to_proto(Status {
         agent: "root".into(),
         ..Default::default()
-    });
+    }));
     assert_eq!(
-        (idle.active_tab, idle.human, idle.running),
-        (None, false, false)
+        (
+            idle.active_tab.as_str(),
+            idle.control.as_known(),
+            idle.running
+        ),
+        ("", Some(pb::BrowserControl::BROWSER_CONTROL_AGENT), false)
     );
 }
 
 #[test]
 fn every_browser_input_survives_the_wire_as_the_server_reads_it() {
     use bruh_browser::live::{Input, Pointer};
-    let inputs = [
-        Input::Pointer {
-            kind: Pointer::Move,
-            x: 1.5,
-            y: 2.0,
-            button: 0,
-        },
-        Input::Pointer {
-            kind: Pointer::Down,
-            x: 10.0,
-            y: 20.0,
-            button: 2,
-        },
-        Input::Pointer {
-            kind: Pointer::Up,
-            x: 10.0,
-            y: 20.0,
-            button: 1,
-        },
-        Input::Wheel {
-            x: 3.0,
-            y: 4.0,
-            delta_x: -5.0,
-            delta_y: 100.0,
-        },
-        Input::Key {
-            down: true,
-            key: "Enter".into(),
-        },
-        Input::Key {
-            down: false,
-            key: "a".into(),
-        },
-        Input::Text("héllo".into()),
-        Input::Navigate("shop.test".into()),
-        Input::Back,
-        Input::Forward,
-        Input::Reload,
-        Input::SelectTab("tab-2".into()),
-        Input::NewTab(Some("https://example.test/".into())),
-        Input::CloseTab("tab-2".into()),
+    use pb::browser_input_event::Kind;
+    let pointer = |r#type: pb::browser_pointer::Type, x, y, button| {
+        Kind::Pointer(Box::new(pb::BrowserPointer {
+            r#type: r#type.into(),
+            x,
+            y,
+            button,
+            ..Default::default()
+        }))
+    };
+    let key = |r#type: pb::browser_key::Type, key: &str| {
+        Kind::Key(Box::new(pb::BrowserKey {
+            r#type: r#type.into(),
+            key: key.into(),
+            ..Default::default()
+        }))
+    };
+    let new_tab = |url: &str| {
+        Kind::NewTab(Box::new(pb::BrowserNewTab {
+            url: url.into(),
+            ..Default::default()
+        }))
+    };
+    let history = |h: pb::BrowserHistory| Kind::History(h.into());
+    use pb::browser_key::Type as KeyType;
+    use pb::browser_pointer::Type as PointerType;
+    let events = [
+        (
+            pointer(PointerType::TYPE_MOVE, 1.5, 2.0, 0),
+            Input::Pointer {
+                kind: Pointer::Move,
+                x: 1.5,
+                y: 2.0,
+                button: 0,
+            },
+        ),
+        (
+            pointer(PointerType::TYPE_DOWN, 10.0, 20.0, 2),
+            Input::Pointer {
+                kind: Pointer::Down,
+                x: 10.0,
+                y: 20.0,
+                button: 2,
+            },
+        ),
+        (
+            pointer(PointerType::TYPE_UP, 10.0, 20.0, 1),
+            Input::Pointer {
+                kind: Pointer::Up,
+                x: 10.0,
+                y: 20.0,
+                button: 1,
+            },
+        ),
+        (
+            Kind::Wheel(Box::new(pb::BrowserWheel {
+                x: 3.0,
+                y: 4.0,
+                delta_x: -5.0,
+                delta_y: 100.0,
+                ..Default::default()
+            })),
+            Input::Wheel {
+                x: 3.0,
+                y: 4.0,
+                delta_x: -5.0,
+                delta_y: 100.0,
+            },
+        ),
+        (
+            key(KeyType::TYPE_DOWN, "Enter"),
+            Input::Key {
+                down: true,
+                key: "Enter".into(),
+            },
+        ),
+        (
+            key(KeyType::TYPE_UP, "a"),
+            Input::Key {
+                down: false,
+                key: "a".into(),
+            },
+        ),
+        (Kind::Text("héllo".into()), Input::Text("héllo".into())),
+        (
+            Kind::Navigate("shop.test".into()),
+            Input::Navigate("shop.test".into()),
+        ),
+        (
+            history(pb::BrowserHistory::BROWSER_HISTORY_BACK),
+            Input::Back,
+        ),
+        (
+            history(pb::BrowserHistory::BROWSER_HISTORY_FORWARD),
+            Input::Forward,
+        ),
+        (
+            history(pb::BrowserHistory::BROWSER_HISTORY_RELOAD),
+            Input::Reload,
+        ),
+        (
+            Kind::SelectTab("tab-2".into()),
+            Input::SelectTab("tab-2".into()),
+        ),
+        (
+            new_tab("https://example.test/"),
+            Input::NewTab(Some("https://example.test/".into())),
+        ),
+        // A blank tab has no URL to go to, which the browser reads as blank.
+        (new_tab(""), Input::NewTab(Some(String::new()))),
+        (
+            Kind::CloseTab("tab-2".into()),
+            Input::CloseTab("tab-2".into()),
+        ),
     ];
-    for input in inputs {
-        let event = wire(&browser_input_to_proto(&input));
+    for (kind, input) in events {
+        let event = wire(&pb::BrowserInputEvent {
+            kind: Some(kind),
+            ..Default::default()
+        });
         let read = crate::rpc::browser_input(event.kind.unwrap()).unwrap();
         assert_eq!(read, Some(input));
     }
-    // A blank tab has no URL to go to, which the browser reads as blank.
-    let event = wire(&browser_input_to_proto(&Input::NewTab(None)));
-    assert_eq!(
-        crate::rpc::browser_input(event.kind.unwrap()).unwrap(),
-        Some(Input::NewTab(Some(String::new())))
-    );
 }
 
 /// A result with effects, as the server makes its entry and the attached

@@ -465,17 +465,10 @@ async fn the_browser_view_shows_the_browsers_watch_lists() {
     assert!(changes.has_changed().unwrap());
     changes.borrow_and_update();
     assert_eq!(link.agents(), [bruh_agents::ROOT, "worker"]);
-    let status = link.status(bruh_agents::ROOT).await.unwrap();
-    assert!(status.running && status.human);
-    assert_eq!(status.viewport, (1280, 800));
-    assert_eq!(status.active_tab.as_deref(), Some("tab-1"));
-    assert_eq!(status.tabs[0].title, "Shop");
-    assert_eq!(status.recorded_steps, 2);
-    let status = link.status("worker").await.unwrap();
-    assert!(!status.running && !status.human && status.active_tab.is_none());
+    // Each as `Watch` listed it.
+    assert_eq!(link.status(bruh_agents::ROOT).await.unwrap(), root);
+    assert_eq!(link.status("worker").await.unwrap(), worker);
     assert!(link.status("nobody").await.is_none());
-    // The daemon attaches the human's steps to messages; none are held here.
-    assert!(link.take_activity(bruh_agents::ROOT).await.is_none());
 
     // A replacement snapshot replaces the list with its own.
     let snapshot = pb::Snapshot {

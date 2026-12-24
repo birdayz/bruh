@@ -1,12 +1,12 @@
 //! The agent's browser, live in the terminal: Ctrl-N or `:browser`.
 //!
-//! Frames are JPEGs of the page (`LiveBrowser::frame`), drawn with kitty
+//! Frames are JPEGs of the page (`GetBrowserFrame`), drawn with kitty
 //! graphics, sixel or half blocks (`graphics`). Clicking the picture takes
 //! control as the web view's takeover does; then the mouse and keyboard go to
 //! the page, and what the human does is recorded for their next message.
 
 use super::*;
-use bruh_browser::live as page;
+use bruh_proto::pb;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use futures_util::future::BoxFuture;
 use graphics::{Caps, Placement, Protocol};
@@ -18,106 +18,32 @@ use std::io::Write as _;
 mod tests;
 
 /// What the terminal needs of a conversation's browsers, over its host's
-/// RPCs (RFC 0037).
+/// RPCs (RFC 0037). The human's recorded steps never come here: the host
+/// attaches them to the message they go with.
 pub trait BrowserView: Send + Sync {
     /// Agents with a browser, in the order they were created.
     fn agents(&self) -> Vec<String>;
     /// Bumped whenever a status may have changed.
     fn changes(&self) -> tokio::sync::watch::Receiver<u64>;
-    fn status(&self, agent: &str) -> BoxFuture<'static, Option<page::Status>>;
+    fn status(&self, agent: &str) -> BoxFuture<'static, Option<pb::BrowserStatus>>;
     fn open(&self, agent: &str) -> BoxFuture<'static, Result<()>>;
+    /// The page now, or `unchanged` when it still shows the frame `since`.
     fn frame(
         &self,
         agent: &str,
         since: Option<String>,
-    ) -> BoxFuture<'static, Result<Option<page::Frame>>>;
+    ) -> BoxFuture<'static, Result<pb::GetBrowserFrameResponse>>;
     fn take_control(&self, agent: &str) -> BoxFuture<'static, Result<()>>;
     fn release_control(&self, agent: &str) -> BoxFuture<'static, Result<()>>;
     fn set_private(&self, agent: &str, on: bool) -> Result<()>;
     fn mark(&self, agent: &str, note: String) -> BoxFuture<'static, Result<()>>;
-    fn input(&self, agent: &str, events: Vec<page::Input>) -> BoxFuture<'static, Result<()>>;
-    /// What the human did and has not yet told `agent`, now handed over.
-    fn take_activity(&self, agent: &str) -> BoxFuture<'static, Option<page::Activity>>;
-    /// Put taken steps back: the message they were going with was refused.
-    fn restore_activity(&self, activity: page::Activity);
-}
-
-impl BrowserView for bruh_browser::BrowserCatalog {
-    fn agents(&self) -> Vec<String> {
-        self.browsers()
-            .iter()
-            .map(|b| b.agent().to_string())
-            .collect()
-    }
-
-    fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
-        bruh_browser::BrowserCatalog::changes(self)
-    }
-
-    fn status(&self, agent: &str) -> BoxFuture<'static, Option<page::Status>> {
-        let browser = self.get(agent);
-        Box::pin(async move { Some(browser?.status().await) })
-    }
-
-    fn open(&self, agent: &str) -> BoxFuture<'static, Result<()>> {
-        let browser = self.get(agent);
-        Box::pin(async move { found(browser)?.open().await })
-    }
-
-    fn frame(
+    fn input(
         &self,
         agent: &str,
-        since: Option<String>,
-    ) -> BoxFuture<'static, Result<Option<page::Frame>>> {
-        let browser = self.get(agent);
-        Box::pin(async move {
-            found(browser)?
-                .frame(None, FRAME_QUALITY, since.as_deref())
-                .await
-        })
-    }
-
-    fn take_control(&self, agent: &str) -> BoxFuture<'static, Result<()>> {
-        let browser = self.get(agent);
-        Box::pin(async move { found(browser)?.take_control().await })
-    }
-
-    fn release_control(&self, agent: &str) -> BoxFuture<'static, Result<()>> {
-        let browser = self.get(agent);
-        Box::pin(async move { found(browser)?.release_control().await })
-    }
-
-    fn set_private(&self, agent: &str, on: bool) -> Result<()> {
-        found(self.get(agent))?.set_private(on)
-    }
-
-    fn mark(&self, agent: &str, note: String) -> BoxFuture<'static, Result<()>> {
-        let browser = self.get(agent);
-        Box::pin(async move { found(browser)?.mark(&note, None).await })
-    }
-
-    fn input(&self, agent: &str, events: Vec<page::Input>) -> BoxFuture<'static, Result<()>> {
-        let browser = self.get(agent);
-        Box::pin(async move { found(browser)?.input(None, events).await.map(|_| ()) })
-    }
-
-    fn take_activity(&self, agent: &str) -> BoxFuture<'static, Option<page::Activity>> {
-        let catalog = self.clone();
-        let agent = agent.to_string();
-        Box::pin(async move { catalog.take_activity(&agent).await })
-    }
-
-    fn restore_activity(&self, activity: page::Activity) {
-        bruh_browser::BrowserCatalog::restore_activity(self, activity);
-    }
+        events: Vec<pb::BrowserInputEvent>,
+    ) -> BoxFuture<'static, Result<()>>;
 }
 
-fn found(browser: Option<page::LiveBrowser>) -> Result<page::LiveBrowser> {
-    browser.ok_or_else(|| anyhow::anyhow!("that agent has no browser any more"))
-}
-
-/// JPEG quality of a frame: text stays crisp, a frame stays small.
-const FRAME_QUALITY: u8 = 85;
 /// Polling an unchanged page backs off to this.
 const IDLE_POLL: Duration = Duration::from_millis(250);
 /// After input, the page is looked at again this soon.
@@ -179,12 +105,12 @@ struct Panel {
     caps: Caps,
     /// The pixels of one cell; (1, 2) for half blocks.
     cell: (u32, u32),
-    status: Option<page::Status>,
+    status: Option<pb::BrowserStatus>,
     mode: Mode,
     prompt: Option<(Prompt, String)>,
     note: Option<(String, Instant)>,
     /// The last frame, kept to redraw at a new size without asking again.
-    frame: Option<Arc<page::Frame>>,
+    frame: Option<Arc<pb::GetBrowserFrameResponse>>,
     /// Where the picture goes at the current size, if there is one.
     target: Option<Placement>,
     /// What is on screen now.
@@ -194,7 +120,7 @@ struct Panel {
     blocks: Option<(Placement, RgbImage)>,
     /// The screen must be cleared before the next paint: the picture moved.
     clear: bool,
-    pending: Vec<page::Input>,
+    pending: Vec<pb::BrowserInputEvent>,
     /// A button is held on the page, so a drag outside still reaches it.
     pressed: bool,
     /// This view took control and has not handed it back: closing must.
@@ -243,20 +169,25 @@ impl Panel {
     }
 
     fn viewport(&self) -> (u32, u32) {
-        self.status.as_ref().map_or((1280, 800), |s| s.viewport)
+        self.status
+            .as_ref()
+            .map_or((1280, 800), |s| (s.viewport_width, s.viewport_height))
     }
 
     fn say(&mut self, note: impl Into<String>) {
         self.note = Some((note.into(), Instant::now()));
     }
 
-    fn tabs(&self) -> &[page::Tab] {
+    fn tabs(&self) -> &[pb::BrowserTab] {
         self.status.as_ref().map_or(&[], |s| &s.tabs)
     }
 
     fn active_tab(&self) -> Option<usize> {
         let status = self.status.as_ref()?;
-        let active = status.active_tab.as_ref()?;
+        let active = &status.active_tab;
+        if active.is_empty() {
+            return None;
+        }
         status.tabs.iter().position(|t| &t.id == active)
     }
 
@@ -328,19 +259,9 @@ impl Panel {
         Some(((clamp(x, vw), clamp(y, vh)), inside))
     }
 
-    fn queue(&mut self, input: page::Input) {
+    fn queue(&mut self, input: pb::BrowserInputEvent) {
         // Only the latest of a run of moves matters.
-        if let (
-            page::Input::Pointer {
-                kind: page::Pointer::Move,
-                ..
-            },
-            Some(page::Input::Pointer {
-                kind: page::Pointer::Move,
-                ..
-            }),
-        ) = (&input, self.pending.last())
-        {
+        if send::is_move(&input) && self.pending.last().is_some_and(send::is_move) {
             self.pending.pop();
         }
         self.pending.push(input);
@@ -354,6 +275,7 @@ impl Panel {
             return Outcome::Stay;
         };
         let (x, y) = point;
+        use pb::browser_pointer::Type as Pointer;
         let button = |b: MouseButton| match b {
             MouseButton::Left => 0,
             MouseButton::Middle => 1,
@@ -363,46 +285,21 @@ impl Panel {
         match event.kind {
             MouseEventKind::Down(b) if inside => {
                 self.pressed = true;
-                self.queue(page::Input::Pointer {
-                    kind: page::Pointer::Move,
-                    x,
-                    y,
-                    button: 0,
-                });
-                self.queue(page::Input::Pointer {
-                    kind: page::Pointer::Down,
-                    x,
-                    y,
-                    button: button(b),
-                });
+                self.queue(send::pointer(Pointer::TYPE_MOVE, x, y, 0));
+                self.queue(send::pointer(Pointer::TYPE_DOWN, x, y, button(b)));
                 if !driving {
                     return Outcome::Do(Command::Take);
                 }
             }
             MouseEventKind::Up(b) if driving && self.pressed => {
                 self.pressed = false;
-                self.queue(page::Input::Pointer {
-                    kind: page::Pointer::Up,
-                    x,
-                    y,
-                    button: button(b),
-                });
+                self.queue(send::pointer(Pointer::TYPE_UP, x, y, button(b)));
             }
             MouseEventKind::Drag(_) if driving && self.pressed => {
-                self.queue(page::Input::Pointer {
-                    kind: page::Pointer::Move,
-                    x,
-                    y,
-                    button: 0,
-                });
+                self.queue(send::pointer(Pointer::TYPE_MOVE, x, y, 0));
             }
             MouseEventKind::Moved if driving && inside => {
-                self.queue(page::Input::Pointer {
-                    kind: page::Pointer::Move,
-                    x,
-                    y,
-                    button: 0,
-                });
+                self.queue(send::pointer(Pointer::TYPE_MOVE, x, y, 0));
             }
             MouseEventKind::ScrollUp
             | MouseEventKind::ScrollDown
@@ -426,12 +323,7 @@ impl Panel {
                 } else {
                     (dx, dy)
                 };
-                self.queue(page::Input::Wheel {
-                    x,
-                    y,
-                    delta_x: dx,
-                    delta_y: dy,
-                });
+                self.queue(send::wheel(x, y, dx, dy));
             }
             _ => {}
         }
@@ -453,7 +345,7 @@ impl Panel {
                     let text = text.trim().to_string();
                     match prompt {
                         Prompt::Address if !text.is_empty() => {
-                            self.queue(page::Input::Navigate(text));
+                            self.queue(send::navigate(text));
                         }
                         Prompt::Mark => return Outcome::Do(Command::Mark(text)),
                         Prompt::Address => {}
@@ -477,6 +369,7 @@ impl Panel {
             let next = (at + step).rem_euclid(tabs.max(1) as isize) as usize;
             Some(panel.tabs()[next].id.clone())
         };
+        use pb::BrowserHistory as History;
         match key.code {
             KeyCode::Char('g') if ctrl => return Outcome::Do(Command::Release),
             KeyCode::Char('l') if ctrl => {
@@ -486,23 +379,25 @@ impl Panel {
                     .unwrap_or_default();
                 self.prompt = Some((Prompt::Address, url));
             }
-            KeyCode::F(5) => self.queue(page::Input::Reload),
-            KeyCode::Char('r') if ctrl => self.queue(page::Input::Reload),
-            KeyCode::Left if alt => self.queue(page::Input::Back),
-            KeyCode::Right if alt => self.queue(page::Input::Forward),
+            KeyCode::F(5) => self.queue(send::history(History::BROWSER_HISTORY_RELOAD)),
+            KeyCode::Char('r') if ctrl => {
+                self.queue(send::history(History::BROWSER_HISTORY_RELOAD))
+            }
+            KeyCode::Left if alt => self.queue(send::history(History::BROWSER_HISTORY_BACK)),
+            KeyCode::Right if alt => self.queue(send::history(History::BROWSER_HISTORY_FORWARD)),
             KeyCode::PageUp | KeyCode::PageDown if ctrl => {
                 let step = if key.code == KeyCode::PageUp { -1 } else { 1 };
                 if let Some(id) = tab(self, step) {
-                    self.queue(page::Input::SelectTab(id));
+                    self.queue(send::select_tab(id));
                 }
             }
-            KeyCode::Char('t') if ctrl => self.queue(page::Input::NewTab(None)),
+            KeyCode::Char('t') if ctrl => self.queue(send::new_tab()),
             KeyCode::Char('w') if ctrl => {
                 if tabs > 1
                     && let Some(i) = self.active_tab()
                 {
                     let id = self.tabs()[i].id.clone();
-                    self.queue(page::Input::CloseTab(id));
+                    self.queue(send::close_tab(id));
                 } else {
                     self.say("the last tab stays open");
                 }
@@ -560,7 +455,7 @@ impl Panel {
                 Style::default().fg(Color::Black).bg(Color::Yellow),
             ),
             (Mode::Taking, _) => (" taking control… ", Style::default().fg(Color::Yellow)),
-            (Mode::Watching, Some(s)) if s.human => {
+            (Mode::Watching, Some(s)) if human(s) => {
                 (" paused for you ", Style::default().fg(Color::Yellow))
             }
             (Mode::Watching, Some(s)) if s.running => (" watching ", panel::muted()),
@@ -692,7 +587,7 @@ impl Panel {
 
 /// A key as the page would get it: modifiers pressed around it, as DOM
 /// `KeyboardEvent.key` values. Keys a page cannot be sent give nothing.
-fn page_keys(key: KeyEvent) -> Vec<page::Input> {
+fn page_keys(key: KeyEvent) -> Vec<pb::BrowserInputEvent> {
     let mut shift = key.modifiers.contains(KeyModifiers::SHIFT);
     let name = match key.code {
         KeyCode::Char(c) => {
@@ -738,26 +633,99 @@ fn page_keys(key: KeyEvent) -> Vec<page::Input> {
     }
     let mut out = Vec::new();
     for m in &held {
-        out.push(page::Input::Key {
-            down: true,
-            key: (*m).into(),
-        });
+        out.push(send::key(true, *m));
     }
-    out.push(page::Input::Key {
-        down: true,
-        key: name.clone(),
-    });
-    out.push(page::Input::Key {
-        down: false,
-        key: name,
-    });
+    out.push(send::key(true, name.clone()));
+    out.push(send::key(false, name));
     for m in held.iter().rev() {
-        out.push(page::Input::Key {
-            down: false,
-            key: (*m).into(),
-        });
+        out.push(send::key(false, *m));
     }
     out
+}
+
+/// Whether the human holds the browser: only when its status says so.
+fn human(status: &pb::BrowserStatus) -> bool {
+    status.control.as_known() == Some(pb::BrowserControl::BROWSER_CONTROL_HUMAN)
+}
+
+/// What the page is sent, as the protocol carries it.
+mod send {
+    use bruh_proto::pb;
+    use pb::browser_input_event::Kind;
+
+    fn event(kind: Kind) -> pb::BrowserInputEvent {
+        pb::BrowserInputEvent {
+            kind: Some(kind),
+            ..Default::default()
+        }
+    }
+
+    /// At (`x`, `y`) in viewport CSS pixels; `button` 0 left, 1 middle,
+    /// 2 right.
+    pub(super) fn pointer(
+        r#type: pb::browser_pointer::Type,
+        x: f64,
+        y: f64,
+        button: u32,
+    ) -> pb::BrowserInputEvent {
+        event(Kind::Pointer(Box::new(pb::BrowserPointer {
+            r#type: r#type.into(),
+            x,
+            y,
+            button,
+            ..Default::default()
+        })))
+    }
+
+    pub(super) fn is_move(event: &pb::BrowserInputEvent) -> bool {
+        matches!(&event.kind, Some(Kind::Pointer(p))
+            if p.r#type.as_known() == Some(pb::browser_pointer::Type::TYPE_MOVE))
+    }
+
+    pub(super) fn wheel(x: f64, y: f64, delta_x: f64, delta_y: f64) -> pb::BrowserInputEvent {
+        event(Kind::Wheel(Box::new(pb::BrowserWheel {
+            x,
+            y,
+            delta_x,
+            delta_y,
+            ..Default::default()
+        })))
+    }
+
+    /// A DOM `KeyboardEvent.key`, pressed or let go.
+    pub(super) fn key(down: bool, key: impl Into<String>) -> pb::BrowserInputEvent {
+        use pb::browser_key::Type;
+        event(Kind::Key(Box::new(pb::BrowserKey {
+            r#type: if down { Type::TYPE_DOWN } else { Type::TYPE_UP }.into(),
+            key: key.into(),
+            ..Default::default()
+        })))
+    }
+
+    pub(super) fn text(text: String) -> pb::BrowserInputEvent {
+        event(Kind::Text(text))
+    }
+
+    pub(super) fn navigate(url: String) -> pb::BrowserInputEvent {
+        event(Kind::Navigate(url))
+    }
+
+    pub(super) fn history(history: pb::BrowserHistory) -> pb::BrowserInputEvent {
+        event(Kind::History(history.into()))
+    }
+
+    pub(super) fn select_tab(tab: String) -> pb::BrowserInputEvent {
+        event(Kind::SelectTab(tab))
+    }
+
+    /// A blank tab: one with no URL.
+    pub(super) fn new_tab() -> pb::BrowserInputEvent {
+        event(Kind::NewTab(Box::default()))
+    }
+
+    pub(super) fn close_tab(tab: String) -> pb::BrowserInputEvent {
+        event(Kind::CloseTab(tab))
+    }
 }
 
 /// Mouse reporting for the panel's lifetime: buttons, drags and motion, in
@@ -802,7 +770,11 @@ async fn job<T>(slot: &mut Option<BoxFuture<'static, T>>) -> T {
     }
 }
 
-fn render(frame: Arc<page::Frame>, at: Placement, protocol: Protocol) -> Result<Rendered> {
+fn render(
+    frame: Arc<pb::GetBrowserFrameResponse>,
+    at: Placement,
+    protocol: Protocol,
+) -> Result<Rendered> {
     let image = graphics::decode_scaled(&frame.jpeg, at.width, at.height)?;
     let picture = match protocol {
         Protocol::Kitty => Picture::Bytes(graphics::kitty(&image, &at)),
@@ -817,26 +789,6 @@ fn render(frame: Arc<page::Frame>, at: Placement, protocol: Protocol) -> Result<
 }
 
 impl Ui {
-    /// What the human did in `agent`'s browser and has not yet told it, as
-    /// the block their message `line` carries, and the steps to put back if
-    /// that message is refused. A command carries nothing.
-    pub(super) async fn browser_activity(
-        &self,
-        agent: &str,
-        line: &str,
-    ) -> (String, Option<page::Activity>) {
-        let Some(view) = &self.opts.browser else {
-            return (String::new(), None);
-        };
-        if input::is_command(line) {
-            return (String::new(), None);
-        }
-        match view.take_activity(agent).await {
-            Some(activity) => (activity.prompt_block(), Some(activity)),
-            None => (String::new(), None),
-        }
-    }
-
     /// The agent shown on screen, if it has a browser; else the root's.
     fn browser_agent(&self, view: &dyn BrowserView) -> String {
         let agents = view.agents();
@@ -963,12 +915,12 @@ impl Ui {
             let epoch = panel.epoch;
             let asked = view.status(&panel.agent);
             Some(Box::pin(async move { (epoch, asked.await) })
-                as BoxFuture<'static, (u64, Option<page::Status>)>)
+                as BoxFuture<'static, (u64, Option<pb::BrowserStatus>)>)
         };
         let mut status_job = status(view, panel);
         // A change arrived while a status was being asked for.
         let mut status_again = false;
-        let mut frame_job: Option<BoxFuture<'static, Result<Option<page::Frame>>>> = None;
+        let mut frame_job: Option<BoxFuture<'static, Result<pb::GetBrowserFrameResponse>>> = None;
         let mut render_job: Option<BoxFuture<'static, (String, Result<Rendered>)>> = None;
         let mut input_job: Option<BoxFuture<'static, Result<()>>> = None;
         let mut command_job: Option<BoxFuture<'static, (Command, Result<()>)>> = None;
@@ -1051,7 +1003,7 @@ impl Ui {
                             if let Some((_, prompt)) = &mut panel.prompt {
                                 prompt.push_str(&text.replace(['\n', '\r'], " "));
                             } else if panel.mode != Mode::Watching {
-                                panel.queue(page::Input::Text(text));
+                                panel.queue(send::text(text));
                             }
                             Outcome::Stay
                         }
@@ -1149,7 +1101,7 @@ impl Ui {
                     status_due = Instant::now() + Duration::from_secs(2);
                     if let Some(answer) = &panel.status {
                         // Control returned elsewhere (another viewer).
-                        if !answer.human
+                        if !human(answer)
                             && panel.mode == Mode::Driving
                             && Instant::now() >= panel.settled
                         {
@@ -1168,13 +1120,14 @@ impl Ui {
                 }
                 frame = job(&mut frame_job) => {
                     match frame {
-                        Ok(Some(frame)) => {
-                            idle = INPUT_POLL;
-                            panel.frame = Some(Arc::new(frame));
-                        }
-                        Ok(None) => {
+                        // The pixels of `since`, still on screen.
+                        Ok(frame) if frame.unchanged => {
                             idle = (idle * 2).min(IDLE_POLL);
                             next_frame = Some(Instant::now() + idle);
+                        }
+                        Ok(frame) => {
+                            idle = INPUT_POLL;
+                            panel.frame = Some(Arc::new(frame));
                         }
                         Err(_) => {
                             // Usually the browser closing: the status says.

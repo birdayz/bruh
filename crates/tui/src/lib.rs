@@ -1875,11 +1875,8 @@ impl Ui {
                     if let Some(agents) = &self.opts.agents {
                         agents.human_input();
                     }
-                    let (block, activity) = self.browser_activity(bruh_agents::ROOT, &line).await;
-                    let sent = self.submit_with(line, &block, screen.width().max(1))?;
-                    if !sent && let (Some(activity), Some(view)) = (activity, &self.opts.browser) {
-                        view.restore_activity(activity);
-                    }
+                    // The host attaches the human's browser steps itself.
+                    self.submit_with(line, "", screen.width().max(1))?;
                 }
                 Action::Effort(_)
                 | Action::CycleEffort
@@ -1906,16 +1903,7 @@ impl Ui {
                     self.open_panel(action, screen, keys).await?;
                 }
                 Action::Tell(line) => {
-                    let name = self.viewing.as_ref().map(|v| v.name.clone());
-                    let (block, activity) = match name {
-                        Some(name) => self.browser_activity(&name, &line).await,
-                        None => (String::new(), None),
-                    };
-                    if !self.tell_viewed(&line, &block)
-                        && let (Some(activity), Some(view)) = (activity, &self.opts.browser)
-                    {
-                        view.restore_activity(activity);
-                    }
+                    self.tell_viewed(&line, "");
                 }
                 Action::BrowserProfile(_) if self.running_turn.is_some() => {
                     self.message = Some("finish or cancel the current activity first".into());

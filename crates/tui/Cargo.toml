@@ -13,7 +13,8 @@ bruh-web.workspace = true
 bruh-md.workspace = true
 bruh-agents.workspace = true
 bruh-speech.workspace = true
-# The browser view (Ctrl-N): live types, frames and the catalog it watches.
+# Only `live::split_activity`: the transcript reads the human's browser steps
+# out of a message they went with (view.rs).
 bruh-browser.workspace = true
 
 anyhow.workspace = true
