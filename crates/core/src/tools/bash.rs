@@ -810,13 +810,31 @@ trait Reader: AsyncRead + Unpin + Send + Sized + 'static {
             let _ = tokio::io::copy(&mut self, &mut tokio::io::sink()).await;
         });
     }
+
+    /// Once the shell is gone, whether what is still to come is only bruh's
+    /// own copying and reading of the output, not something the command left
+    /// running.
+    fn still_copying(&self) -> Option<Arc<dyn Fn() -> bool + Send + Sync>> {
+        None
+    }
 }
 
 impl Reader for tokio::process::ChildStdout {}
 impl Reader for tokio::process::ChildStderr {}
 impl Reader for crate::spool::Tail {
     fn abandon(self) {}
+
+    fn still_copying(&self) -> Option<Arc<dyn Fn() -> bool + Send + Sync>> {
+        let dir = self.dir().to_path_buf();
+        Some(Arc::new(move || crate::spool::nothing_left_running(&dir)))
+    }
 }
+
+/// How long, past EXIT_DRAIN, a call waits for output that nothing left
+/// running holds: its pumps still copying, or its reading still catching up,
+/// on a busy machine. Both finish; this only bounds one that cannot (a pump
+/// on a full disk, say).
+const COPY_DRAIN: Duration = Duration::from_secs(60);
 
 /// The command whose end a call waits for: a child of this process, or the
 /// supervisor of an earlier run of the call, which is not.
@@ -1166,6 +1184,10 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
     let exceeded = Arc::new(AtomicBool::new(false));
     let exceeded_notify = Arc::new(tokio::sync::Notify::new());
 
+    let copying = stdout
+        .as_ref()
+        .and_then(Reader::still_copying)
+        .or_else(|| stderr.as_ref().and_then(Reader::still_copying));
     let cap_out = capture_pipe(
         stdout,
         scratchpad.clone(),
@@ -1209,7 +1231,18 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
                     // The shell is done. Its output is too, unless something
                     // it started kept the pipes: that is a service or a
                     // daemon, and it is left running rather than waited for.
-                    match tokio::time::timeout(EXIT_DRAIN, &mut captures).await {
+                    // On a busy machine bruh's own output pumps can still be
+                    // copying what it wrote, or its reading catching up; that
+                    // is waited for, bounded.
+                    let mut drained = tokio::time::timeout(EXIT_DRAIN, &mut captures).await;
+                    let copy_deadline = tokio::time::Instant::now() + COPY_DRAIN;
+                    while drained.is_err()
+                        && tokio::time::Instant::now() < copy_deadline
+                        && copying.as_ref().is_some_and(|copying| copying())
+                    {
+                        drained = tokio::time::timeout(Duration::from_millis(200), &mut captures).await;
+                    }
+                    match drained {
                         Ok(parts) => (parts, status),
                         Err(_) => {
                             left_running.store(matches!(status, Some(Ok(_))), Ordering::Release);
@@ -3236,6 +3269,140 @@ mod tests {
         assert!(!spool_of(&journal, "x").parent().unwrap().exists());
     }
 
+    /// Output that arrives after the shell has ended, as from a pump still copying.
+    struct LateOutput {
+        at: tokio::time::Instant,
+        data: &'static [u8],
+        sent: bool,
+        sleep: std::pin::Pin<Box<tokio::time::Sleep>>,
+    }
+
+    impl LateOutput {
+        fn after(delay: Duration, data: &'static [u8]) -> Self {
+            let at = tokio::time::Instant::now() + delay;
+            LateOutput {
+                at,
+                data,
+                sent: false,
+                sleep: Box::pin(tokio::time::sleep_until(at)),
+            }
+        }
+    }
+
+    impl AsyncRead for LateOutput {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            if self.sleep.as_mut().poll(cx).is_pending() {
+                return std::task::Poll::Pending;
+            }
+            if !self.sent {
+                self.sent = true;
+                buf.put_slice(self.data);
+            }
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    impl Reader for LateOutput {
+        fn still_copying(&self) -> Option<Arc<dyn Fn() -> bool + Send + Sync>> {
+            let at = self.at;
+            Some(Arc::new(move || tokio::time::Instant::now() < at))
+        }
+    }
+
+    /// On a busy machine bruh's output pumps can still be copying what a
+    /// command wrote when it ends. That is not something the command left
+    /// running: the call waits for it and returns all of it. Before, the call
+    /// gave up after EXIT_DRAIN, said something was left running and dropped
+    /// the rest (output_is_capped, 1 in 24 at 6x oversubscription).
+    #[tokio::test]
+    async fn output_still_being_copied_when_the_command_ends_is_all_returned() {
+        let mut cmd = tokio::process::Command::new("true");
+        crate::process::isolate(&mut cmd);
+        let child = cmd.spawn().unwrap();
+        let group = crate::process::Group::adopt(child.id());
+        let done = run_bounded(
+            Waiter::Child(child),
+            group,
+            Some(LateOutput::after(
+                EXIT_DRAIN + Duration::from_secs(1),
+                b"copied late\n",
+            )),
+            Some(LateOutput::after(Duration::ZERO, b"")),
+            Some(Duration::from_secs(60)),
+            None,
+            super::super::spill::MAX_SPILL_BYTES,
+            None,
+        )
+        .await;
+        assert!(done.text.contains("copied late"), "{}", done.text);
+        assert!(!done.text.contains("left running"), "{}", done.text);
+    }
+
+    /// What tells bruh's pumps apart from what a command left running: a pump
+    /// holds the pipe read-only, a leftover holds it for writing.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pump_is_not_something_left_running_and_a_writer_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        for name in ["out", "err"] {
+            let status = std::process::Command::new("mkfifo")
+                .arg(d.join(name))
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let pump = |name: &str, fifo: &str| {
+            std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!(
+                    "exec cat <'{}' >'{}'",
+                    d.join(fifo).display(),
+                    d.join(name).display()
+                ))
+                .spawn()
+                .unwrap()
+        };
+        let mut pumps = [pump("stdout", "out"), pump("stderr", "err")];
+        let mut writer = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "exec 3>'{}' 4>'{}'; touch '{}'; sleep 30",
+                d.join("out").display(),
+                d.join("err").display(),
+                d.join("ready").display()
+            ))
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !(d.join("ready").exists() && crate::spool::pump_pids(d).len() == 2) {
+            assert!(std::time::Instant::now() < deadline, "pumps never attached");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !crate::spool::nothing_left_running(d),
+            "a writer still holds the pipes"
+        );
+        for pump in &pumps {
+            unsafe { libc::kill(pump.id() as i32, libc::SIGSTOP) };
+        }
+        writer.kill().unwrap();
+        writer.wait().unwrap();
+        assert!(
+            crate::spool::nothing_left_running(d),
+            "only the (paused) pumps hold it"
+        );
+        for pump in &mut pumps {
+            unsafe { libc::kill(pump.id() as i32, libc::SIGCONT) };
+            pump.wait().unwrap();
+        }
+        assert!(crate::spool::nothing_left_running(d), "nothing holds it");
+    }
+
     #[tokio::test]
     async fn stopping_a_supervised_call_still_kills_its_group() {
         let (dir, ctx) = fixture();
@@ -3417,9 +3584,12 @@ mod tests {
         // of the call (this process has closed its own scopes, so only a
         // fresh bruh can adopt it; reattaching is tested above).
         eventually("it never finished", || spool.join("exit").exists()).await;
-        assert_eq!(
-            std::fs::read_to_string(spool.join("stdout")).unwrap(),
-            "started\nfinished\n"
-        );
+        // The exit status is written as the command ends; its pump may still
+        // be copying the last line into the file (seen 2 in 24 at 6x load).
+        eventually("its output never landed", || {
+            std::fs::read_to_string(spool.join("stdout"))
+                .is_ok_and(|out| out == "started\nfinished\n")
+        })
+        .await;
     }
 }
