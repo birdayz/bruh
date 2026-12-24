@@ -111,11 +111,16 @@ fn tui(script: &str) -> Pty {
     Session::new(script).session().start()
 }
 
-/// Type the first message and wait until its command is running.
+/// Type the first message and wait until its command is running and the
+/// terminal shows it so. The terminal is read meanwhile: one that is not
+/// blocks drawing as soon as the pty's buffer is full (about 1 KiB on macOS),
+/// and a Ctrl-D sent then reaches a terminal that never saw the turn start.
 fn go(pty: &mut Pty, dir: &Path) {
     pty.type_text("go");
     pty.send(key::ENTER);
-    wait_started(dir);
+    pty.until_within(Duration::from_secs(60), |vt| {
+        started(dir) && vt.status().contains("TOOLCLL")
+    });
 }
 
 #[test]
