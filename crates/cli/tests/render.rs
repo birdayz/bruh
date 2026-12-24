@@ -2326,7 +2326,10 @@ fn the_caret_tracks_the_prompt_as_the_region_moves_down_the_screen() {
             .any(|r| r.contains("sleep") && !r.starts_with('•'))
     });
     pty.type_text("queued while waiting");
-    pty.until_volatile(|vt| vt.rows().iter().any(|r| r == "> queued while waiting"));
+    // Between frames: inside one the caret is wherever the paint left it.
+    pty.until_volatile(|vt| {
+        vt.sync_depth == 0 && vt.rows().iter().any(|r| r == "> queued while waiting")
+    });
 
     let prompt = pty.vt.prompt().unwrap();
     assert_eq!(pty.vt.typed(), "queued while waiting");
