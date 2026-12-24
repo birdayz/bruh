@@ -59,6 +59,8 @@ bruh-browser = { workspace = true, features = ["test-support"] }
 serde_json = { workspace = true, features = ["arbitrary_precision"] }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3"
+# The notices test hashes the lockfiles as collect-notices.mjs does.
+sha2.workspace = true
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 # A WebSocket client for the dictation socket.

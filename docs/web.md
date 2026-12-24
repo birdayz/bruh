@@ -425,7 +425,9 @@ faster. `package-lock.json` and the hoisted `node_modules` it produces also
 feed the third-party notices: `licenses/collect-notices.mjs` reads the lock,
 the notices record license paths under `node_modules/<package>`, and the
 build refuses to run when the recorded lock hashes are stale. CI and release
-builds never run Node; they embed the checked-in `dist`.
+builds never run Node; they embed the checked-in `dist`. Without Node,
+`cargo test` checks the same lock hashes and checked-in notice sources, so a
+`Cargo.lock` change that skips the notice refresh fails CI.
 
 The UI uses the current Vercel AI Elements registry, installed with shadcn, including
 Context, Conversation, Message, Reasoning, Tool, PromptInput, ModelSelector,
