@@ -187,7 +187,8 @@ name, each with its own behaviour and documentation, chosen by configuration:
 `tools.edit.strategy` selects how `edit` addresses text and what it reports
 (`exact`: substring replacement with a one-line summary; `exact-feedback`,
 the default: the changed lines with context, a match up to a uniformly shifted
-indentation, the nearest match on a miss, and patch bodies; see
+indentation when every line of `new` can be shifted alike, the nearest match
+on a miss, and patch bodies; see
 [core tools](core-tools.md#strategies)). The selected
 strategy's documentation is what every delivery form shows. A strategy is
 part of the snapshot, so switching it takes effect at the next model step, and

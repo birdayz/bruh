@@ -73,7 +73,8 @@ pub enum EditStrategy {
     Exact,
     /// Exact substring replacement, or a Codex patch or SEARCH/REPLACE
     /// blocks; text found nowhere exactly may still match with its
-    /// indentation shifted by one uniform offset, `new` re-indented alike;
+    /// indentation shifted by one uniform offset when every line of `new`
+    /// can move by it too, `new` re-indented alike;
     /// the result shows the changed lines with context, and a miss names the
     /// nearest match.
     #[default]
@@ -215,7 +216,8 @@ impl Style for ExactFeedback {
              via `edits`, each applied as given and independently of the others. Changes to \
              several files are one call per file, all in the same response, or one `patch`. ",
             "Text found nowhere exactly but once with every line's indentation shifted by the same \
-             amount still matches; `new` is then re-indented by that amount and the result says so. \
+             amount still matches; `new` is then re-indented by that amount and the result says so \
+             (not when a line of `new` is shallower than `old`'s indentation). \
              A miss names the most similar lines in the file and what differs. `patch` instead takes \
              a Codex apply_patch body or aider SEARCH/REPLACE blocks."
         )
@@ -491,9 +493,18 @@ impl Edit {
                 return Err(format!("{}old and new are identical", at(i)));
             }
             let hits: Vec<usize> = content.match_indices(&e.old).map(|(o, _)| o).collect();
+            let mut rule = "it must match the file exactly, including whitespace".to_string();
             if hits.is_empty() && !e.replace_all && self.style().shifts() {
                 match shifted(content, &e.old, &e.new) {
                     Shift::None => {}
+                    Shift::Shallow { line, ours } => {
+                        rule.push_str(&format!(
+                            "; with its indentation shifted it matches at line {}, but `new` has \
+                             a line shallower than old's indentation ({ours}), so `new` cannot \
+                             be shifted consistently and nothing was applied",
+                            line + 1
+                        ));
+                    }
                     Shift::One(found) => {
                         notes.push(format!("{}{what} {}", at(i), found.note));
                         out.push(Replacement {
@@ -524,12 +535,7 @@ impl Edit {
                         "{}{}: {}",
                         at(i),
                         path.display(),
-                        self.style().not_found(
-                            what,
-                            "it must match the file exactly, including whitespace",
-                            content,
-                            &e.old
-                        )
+                        self.style().not_found(what, &rule, content, &e.old)
                     ));
                 }
                 n if n > 1 && !e.replace_all => {
@@ -1613,6 +1619,13 @@ enum Shift {
     One(Shifted),
     /// Several regions match, at these 0-based lines: nothing is applied.
     Many(Vec<usize>),
+    /// One region matches, at this 0-based line, but a line of `new` is
+    /// shallower than `old`'s common indentation (`ours`, in words), so
+    /// `new` cannot be shifted consistently: nothing is applied.
+    Shallow {
+        line: usize,
+        ours: String,
+    },
 }
 
 fn blank(line: &str) -> bool {
@@ -1652,7 +1665,8 @@ fn common_lead<'a>(lines: impl IntoIterator<Item = &'a str>) -> Option<&'a str> 
 /// their common leading whitespace removed; blank lines match blank lines. A
 /// first line without indentation may start mid-line, as an exact `old` may,
 /// and a last line may end mid-line. `new` is re-indented the same way:
-/// `old`'s common indentation becomes the file's.
+/// `old`'s common indentation becomes the file's on every non-blank line,
+/// which must all start with it ([`Shift::Shallow`] otherwise).
 fn shifted(content: &str, old: &str, new: &str) -> Shift {
     let mut want: Vec<&str> = old.split('\n').collect();
     let whole_lines = want.len() > 1 && want.last() == Some(&"");
@@ -1741,16 +1755,11 @@ fn shifted(content: &str, old: &str, new: &str) -> Shift {
     } else {
         starts[last] + theirs.len() + want[k - 1].len() - ours.len()
     };
-    // `new`'s lines move by the same offset. A line at the margin stays
-    // there (a preprocessor line, a heredoc's end), whichever way the offset
-    // goes. Another line indented less than `old`'s common indentation moves
-    // by the offset's width when all three are spaces (or all tabs),
-    // stopping at the margin; otherwise there is no faithful re-indentation.
-    let unit = |s: &str| -> Option<char> {
-        let c = s.chars().next()?;
-        s.chars().all(|x| x == c).then_some(c)
-    };
-    let alike = |s: &str, c: char| s.chars().all(|x| x == c);
+    // Every non-blank line of `new` moves by the same offset, so its
+    // relative indentation is kept. A line shallower than `old`'s common
+    // indentation cannot move with the rest: kept in place it would detach
+    // the lines after it from their block, moved by part of the offset it
+    // would change the structure. Either is a guess, so nothing is applied.
     let mut lines_new = Vec::new();
     let pieces: Vec<&str> = new.split('\n').collect();
     for (n, line) in pieces.iter().enumerate() {
@@ -1760,21 +1769,15 @@ fn shifted(content: &str, old: &str, new: &str) -> Shift {
         } else {
             line
         };
-        if (n == 0 && fragment) || blank(line) || (!ours.is_empty() && lead(line).is_empty()) {
+        if (n == 0 && fragment) || blank(line) {
             lines_new.push(line.to_string());
         } else if let Some(rest) = line.strip_prefix(ours) {
             lines_new.push(format!("{theirs}{rest}"));
         } else {
-            let own = lead(line);
-            let Some(c) = unit(ours).filter(|&c| alike(own, c) && alike(theirs, c)) else {
-                return Shift::None;
+            return Shift::Shallow {
+                line: j + body,
+                ours: indent(ours),
             };
-            let width = (own.len() + theirs.len()).saturating_sub(ours.len());
-            lines_new.push(format!(
-                "{}{}",
-                c.to_string().repeat(width),
-                &line[own.len()..]
-            ));
         }
     }
     let eol = if raw[j].ends_with('\r') { "\r\n" } else { "\n" };
@@ -3073,7 +3076,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_shifted_match_keeps_crlf_and_moves_less_indented_new_lines() {
+    async fn a_shifted_match_keeps_crlf() {
         let (_d, ctx) = fixture();
         write(&ctx, "m.py", "if a:\r\n    if b:\r\n        go()\r\n");
 
@@ -3082,30 +3085,14 @@ mod tests {
             &ctx,
             json!({ "path": "m.py",
                 "old": "      if b:\n          go()",
-                "new": "      if b:\n          go()\n  done()" }),
+                "new": "      if b:\n          go()\n      done()" }),
         )
         .await;
 
         assert!(!out.is_error, "{}", out.text);
         assert_eq!(
             read(&ctx, "m.py"),
-            "if a:\r\n    if b:\r\n        go()\r\ndone()\r\n"
-        );
-
-        // A line at the margin stays there.
-        write(&ctx, "m.c", "void f() {\n  decode();\n}\n");
-        let out = run(
-            &Edit::default(),
-            &ctx,
-            json!({ "path": "m.c",
-                "old": "    decode();",
-                "new": "#ifdef FAST\n    decode_fast();\n#else\n    decode();\n#endif" }),
-        )
-        .await;
-        assert!(!out.is_error, "{}", out.text);
-        assert_eq!(
-            read(&ctx, "m.c"),
-            "void f() {\n#ifdef FAST\n  decode_fast();\n#else\n  decode();\n#endif\n}\n"
+            "if a:\r\n    if b:\r\n        go()\r\n    done()\r\n"
         );
     }
 
@@ -3230,6 +3217,7 @@ mod tests {
         .await;
 
         assert!(out.is_error, "{}", out.text);
+        assert!(out.text.contains(&shallow(2, "4 spaces")), "{}", out.text);
         assert!(
             out.text.contains("The most similar text is at lines 2-4"),
             "{}",
@@ -3238,25 +3226,85 @@ mod tests {
         assert_eq!(read(&ctx, "m.go"), src);
     }
 
+    /// The refusal for a `new` with a line shallower than `old`'s indentation.
+    fn shallow(at: usize, ours: &str) -> String {
+        format!(
+            "with its indentation shifted it matches at line {at}, but `new` has a line \
+             shallower than old's indentation ({ours}), so `new` cannot be shifted \
+             consistently and nothing was applied. The most similar text"
+        )
+    }
+
     #[tokio::test]
-    async fn a_margin_line_stays_when_the_file_is_deeper() {
+    async fn a_new_line_shallower_than_old_refuses_a_deeper_file() {
         let (_d, ctx) = fixture();
-        write(&ctx, "m.c", "void f() {\n    a();\n    b();\n}\n");
+        // Copied one level too shallow (the file is 4 deeper), and `new` adds
+        // a method at `old`'s outer level, column 0. Kept there it would end
+        // both classes; moved by the offset the rest would have to follow.
+        let src = "class C:\n    class D:\n        def f(self):\n            return x\n        def h(self):\n            pass\n";
+        write(&ctx, "m.py", src);
 
         let out = run(
             &Edit::default(),
             &ctx,
-            json!({ "path": "m.c",
-                "old": "  a();\n  b();",
-                "new": "#ifdef X\n  a();\n#endif\n  b();" }),
+            json!({ "path": "m.py",
+                "old": "    def f(self):\n        return x",
+                "new": "    def f(self):\n        return x\n\ndef g(self):\n    return y" }),
         )
         .await;
 
+        assert!(out.is_error, "{}", out.text);
+        assert!(out.text.contains(&shallow(3, "4 spaces")), "{}", out.text);
+        assert_eq!(read(&ctx, "m.py"), src);
+
+        // Without the shallow line the same `old` applies.
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "m.py",
+                "old": "    def f(self):\n        return x",
+                "new": "    def f(self):\n        return y" }),
+        )
+        .await;
         assert!(!out.is_error, "{}", out.text);
-        assert_eq!(
-            read(&ctx, "m.c"),
-            "void f() {\n#ifdef X\n    a();\n#endif\n    b();\n}\n"
-        );
+        assert_eq!(read(&ctx, "m.py"), src.replace("return x", "return y"));
+    }
+
+    #[tokio::test]
+    async fn a_new_line_shallower_than_old_refuses_a_shallower_file() {
+        let (_d, ctx) = fixture();
+        // Copied two too deep, and `new` adds a line 4 shallower than
+        // `old`: moved by the offset it would land at the module level and
+        // cut `return x` off from `f`.
+        let src = "def f():\n    if a:\n        x = 1\n    return x\n";
+        write(&ctx, "m.py", src);
+
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "m.py",
+                "old": "      if a:\n          x = 1",
+                "new": "      if a:\n          x = 1\n  y = 2" }),
+        )
+        .await;
+
+        assert!(out.is_error, "{}", out.text);
+        assert!(out.text.contains(&shallow(2, "6 spaces")), "{}", out.text);
+        assert_eq!(read(&ctx, "m.py"), src);
+
+        // A preprocessor line at the margin is shallower too.
+        write(&ctx, "m.c", "void f() {\n  decode();\n}\n");
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "m.c",
+                "old": "    decode();",
+                "new": "#ifdef FAST\n    decode_fast();\n#else\n    decode();\n#endif" }),
+        )
+        .await;
+        assert!(out.is_error, "{}", out.text);
+        assert!(out.text.contains(&shallow(2, "4 spaces")), "{}", out.text);
+        assert_eq!(read(&ctx, "m.c"), "void f() {\n  decode();\n}\n");
     }
 
     #[tokio::test]

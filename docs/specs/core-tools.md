@@ -703,12 +703,15 @@ Layered. Each layer only runs if the one above found nothing.
    has a tab), but relative indentation is never converted between tabs and
    spaces: that would be a guess about tab width.
    `new` is re-indented the same way: `old`'s common indentation becomes the
-   file's on every line that starts with it. A line of `new` at the margin
-   stays there whichever way the offset goes, so a preprocessor line keeps
-   column 0. Another line indented less moves by the offset's width when
-   `old`'s, the file's and its own indentation are all spaces (or all tabs),
-   stopping at the margin; otherwise nothing is applied and the miss is
-   reported as usual. Lines compare without their line endings, so a
+   file's on every non-blank line, so its relative indentation is kept. That
+   requires every non-blank line of `new` to start with `old`'s common
+   indentation. If one is shallower (a line at column 0 included, whichever
+   way the offset goes), it cannot be shifted consistently with the rest:
+   kept in place it would detach the lines after it from their block, moved
+   by part of the offset it would change the structure. Then nothing is
+   applied, and the miss is reported as usual, its first sentence adding that
+   the shifted match exists and that `new` has a line shallower than old's
+   indentation. There is no special rule for column 0. Lines compare without their line endings, so a
    SEARCH block put into a CRLF file's endings matches too, and a CRLF file
    gets CRLF lines. The offset is reported in spaces only when both
    indentations are all spaces; otherwise the note names both.
@@ -813,8 +816,12 @@ src/main.rs (1 replacement at line 42)`, see [presentation](#presentation)),
 then the changed regions of the file as it now is, numbered in `cat -n` style
 (`<line>\t<text>`, numbers right-aligned): every line a replacement produced
 plus three unchanged lines either side, overlapping regions merged, `…` where
-lines are skipped. A replacement of more than twelve lines shows its first six
-and last three; the excerpt shows at most 60 lines (then `… (N more lines not
+lines are skipped. An edit that matched only with its indentation shifted
+([matching](#matching)) adds one line after the summary, before the excerpt:
+`` `old` matched with its indentation shifted by -2 spaces: … `new` was
+re-indented the same way `` (in a batch prefixed `edits[1]: `, for a SEARCH
+block `SEARCH/REPLACE block 1: the SEARCH text …`). A replacement of more
+than twelve lines shows its first six and last three; the excerpt shows at most 60 lines (then `… (N more lines not
 shown)`), each clipped at 200 characters.
 
 Measured on Terminal-Bench, models read a file back after a quarter to a third
