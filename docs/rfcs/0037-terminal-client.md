@@ -1,8 +1,9 @@
 # RFC 0037 — The terminal is always a client
 
 **Status:** stage 1 implemented (see [Stage 1, as built](#stage-1-as-built)):
-interactive `bruh` without a daemon runs on an embedded host. Stages 2 and 3
-are proposed. Supersedes the part of [RFC 0028](0028-attached-terminal.md)
+interactive `bruh` without a daemon runs on an embedded host, within all
+three [performance](#performance) thresholds ([measured](#measurements)).
+Stages 2 and 3 are proposed. Supersedes the part of [RFC 0028](0028-attached-terminal.md)
 that keeps the interactive terminal on core's in-process handles.
 
 ## Problem
@@ -275,26 +276,47 @@ Found and fixed on the way, for attached terminals and browsers too:
 ### Measurements
 
 `crates/cli/tests/embedded_performance.rs`, release build, the scripted
-model, this repository's development machine (24 cores, shared: load average
-14 falling to 9 during the run), the two paths interleaved run by run:
+model, this repository's development machine (24 cores, shared with other
+work), the two paths interleaved run by run. At the head of the stage-1 PR,
+load average 18 to 27:
 
 | | in process | embedded host | difference | threshold |
 |:-|-:|-:|-:|:-|
-| first frame, resuming a 10,000-entry journal (median of 7) | 100 ms | 122 ms | +22 % | within 10 % — **fails** |
-| keystroke to frame while streaming (median of 90; p90) | 0.93 ms (1.20) | 0.95 ms (1.28) | +0.02 ms | within 2 ms — passes |
-| CPU for a streamed turn, ~2,000 deltas in 12.5 s (median of 5) | 860 ms | 1,130 ms | +31 % | within 10 % — **fails** |
+| first frame, resuming a 10,000-entry journal (median of 7) | 158 ms | 152 ms | −4 % | within 10 %: passes |
+| keystroke to frame while streaming (median of 90; p90) | 1.15 ms (2.73) | 1.37 ms (2.53) | +0.22 ms | within 2 ms: passes |
+| CPU for a streamed turn, ~2,000 deltas in 12.5 s (median of 5) | 880 ms | 920 ms | +4.5 % | within 10 %: passes |
 
-An earlier run, not interleaved, under heavier load: 116 / 132 ms (+14 %)
-and 840 / 1,130 ms (+35 %). Two thresholds fail; per the RFC this stage
-reports them rather than tuning blindly. Stage 1 therefore does not meet the
-bar for removing the in-process path, which stays behind
-`BRUH_IN_PROCESS=1`. Not yet separated: how much of the CPU is transport
-(about 130 µs per delta: Protobuf, HTTP/2 framing and the conversions both
-ways, since terminal streams get one message per delta) and how much is the
-host's own view of the conversation, which the in-process terminal does not
-keep. A profile of the streamed turn decides between the encoding-free
-channel (§ Alternatives) and making the host's view cheaper; the first frame
-pays building the host and a `Watch` snapshot before it.
+The same probes on the way there (each a separate build, so the machine's
+load differs between rows; compare within a row):
+
+| build | first frame | CPU, streamed turn |
+|:-|:-|:-|
+| first stage-1 build (load 14 → 9) | 100 / 122 ms (+22 %) | 860 / 1,130 ms (+31 %) |
+| Watch gathers deltas for terminals | — | 790 / 730 ms (−8 %) |
+| journal load beside the session build | 122 / 113 ms (−8 %) | — |
+| all of it (load 47 → 69) | 247 / 212 ms (−14 %) | 1,230 / 1,280 ms (+4 %) |
+
+**Where the time went.** This machine allows unprivileged users no call
+graphs, so the profiles are flat (`perf record` of the whole process;
+`profile_a_streamed_turn` and `profile_the_first_frame` take them).
+
+- *Streamed turn:* the embedded host took 813 samples more than in process
+  (4,658 against 3,845): 418 in the transport (h2 frame scheduling, hyper,
+  connectrpc decoding, buffa encoding), 83 in the host's view and
+  conversions, 72 in the attach adapter, 69 in Tokio wakeups and 30 in lock
+  contention. All of it is per message, and the terminal got one message
+  per delta. Gathering deltas for 16 ms, as the browser's stream already
+  did, cut the messages by an order of magnitude; it also hands the
+  terminal fewer, larger deltas to lay out, which is why the embedded host
+  then used less CPU than core's handles.
+- *First frame:* startup marks put the embedded host's extra time in
+  series: the journal loaded (60 ms) and only then the session was built
+  (65 ms); then session messaging (18 ms) and the host's view of the
+  conversation (14 ms). The flat profile also showed the system's TLS roots
+  parsed twice, for an MCP connector the interactive start built and the
+  embedded host never used. Loading the journal beside the build (from the
+  catalog's copy of its header) and not building the unused connector
+  removed both.
 
 ## Specs to change
 
