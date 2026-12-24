@@ -35,10 +35,6 @@ jobs:
     name: check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
-    # macOS does not build yet: the platform-code split (docs/specs/platforms.md)
-    # is in progress. Reported, not blocking, until it is green
-    # (github.com/birdayz/bruh/issues/29).
-    continue-on-error: ${{ matrix.os == 'macos-15' }}
     strategy:
       fail-fast: false
       matrix:
