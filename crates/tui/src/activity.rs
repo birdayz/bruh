@@ -513,7 +513,7 @@ fn explore(
     places: &Places,
     syntax: &SyntaxPalette,
 ) -> (Vec<Span<'static>>, Vec<Line<'static>>, bool) {
-    use bruh_core::shell::Action;
+    use bruh_shell::Action;
     let actions: Vec<Action> = group.explore.iter().filter_map(explored).collect();
     // An action this side does not know is counted with the omitted.
     let omitted = group.explore_omitted as usize + (group.explore.len() - actions.len());
@@ -572,8 +572,8 @@ fn explore(
 
 /// An exploring action as the shell's parser names it, for the rows a direct
 /// command's actions get; none for one this side does not know.
-fn explored(action: &pb::ExploreAction) -> Option<bruh_core::shell::Action> {
-    use bruh_core::shell::Action;
+fn explored(action: &pb::ExploreAction) -> Option<bruh_shell::Action> {
+    use bruh_shell::Action;
     use pb::__buffa::oneof::explore_action::Action as Sent;
     Some(match action.action.as_ref()? {
         Sent::Read(read) => Action::Read {
@@ -633,12 +633,12 @@ fn host(url: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bruh_core::shell::Action;
     use bruh_core::tool::{
         ActivityCommand, ActivityGroup, ActivityKind, Commit, ExploreItem, MessageKind,
         MessageSent, MessageTarget, Push, ScriptActivity, TestFailure, TestReport, TestRunner,
         TestUnit, ToolPresentation,
     };
+    use bruh_shell::Action;
 
     fn call(name: &str, arguments: &str, result: &str, is_error: bool) -> ExecutionCall {
         ExecutionCall {

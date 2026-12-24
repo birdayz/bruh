@@ -7,9 +7,9 @@
 //! transcript only when every program in it was understood; anything else
 //! keeps the line, minus a `cd` into where the session already is.
 
-use bruh_core::shell::{Action, Shell};
 use bruh_core::tool::Command;
 use bruh_proto::pb;
+use bruh_shell::{Action, Shell};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::path::{Component, Path, PathBuf};
@@ -448,7 +448,7 @@ pub(crate) fn command_line(
     places: &Places,
     syntax: &SyntaxPalette,
 ) -> Vec<Span<'static>> {
-    let (rest, elsewhere) = summary(&bruh_core::shell::describe(command), places);
+    let (rest, elsewhere) = summary(&bruh_shell::describe(command), places);
     let mut spans = command_inline(&rest, syntax);
     if let Some(dir) = elsewhere {
         spans.push(Span::styled(format!(" · in {dir}"), dim()));

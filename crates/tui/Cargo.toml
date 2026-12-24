@@ -12,6 +12,8 @@ bruh-proto.workspace = true
 buffa = "0.9"
 buffa-types = "0.9"
 bruh-md.workspace = true
+# How a shell command reads (`describe`), for the bash tool's presentation.
+bruh-shell.workspace = true
 bruh-speech.workspace = true
 
 anyhow.workspace = true

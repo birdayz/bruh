@@ -200,8 +200,19 @@ fn held(entry: &Entry) -> Option<String> {
     let task = entry.held_task.as_deref().filter(|task| !task.is_empty())?;
     Some(format!(
         "waiting on task {task} for {}",
-        bruh_core::task::requests_named(&entry.held_requests)
+        requests_named(&entry.held_requests)
     ))
+}
+
+/// `request #3`, `requests #3, #4`.
+fn requests_named(ids: &[u64]) -> String {
+    let list: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
+    let noun = if ids.len() == 1 {
+        "request"
+    } else {
+        "requests"
+    };
+    format!("{noun} {}", list.join(", "))
 }
 
 /// The glyph for an agent's state in the status bar and panel.

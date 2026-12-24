@@ -1875,8 +1875,7 @@ pub(crate) fn tool_heading(name: &str, args: &str, places: &Places) -> Line<'sta
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(args) {
         if name == "bash"
             && let Some(command) = v.get("command").and_then(|c| c.as_str())
-            && let Some(spans) =
-                crate::command::intent(&bruh_core::shell::describe(command), places)
+            && let Some(spans) = crate::command::intent(&bruh_shell::describe(command), places)
         {
             return Line::from(spans);
         }
@@ -2739,7 +2738,7 @@ fn shell_command(name: &str, args: &str, places: &Places) -> Option<String> {
     }
     let v: serde_json::Value = serde_json::from_str(args).ok()?;
     let command = v.get("command")?.as_str()?;
-    let shell = bruh_core::shell::describe(command);
+    let shell = bruh_shell::describe(command);
     Some(match crate::command::summary(&shell, places) {
         (rest, None) => rest,
         (_, Some(_)) => command.to_string(),
@@ -3970,7 +3969,7 @@ mod tests {
         for command in commands {
             let lines = bash_rows(command, "tokyonight");
             // What the heading said before it was coloured, byte for byte.
-            let shell = bruh_core::shell::describe(command);
+            let shell = bruh_shell::describe(command);
             let (rest, elsewhere) = crate::command::summary(
                 &shell,
                 &Places {

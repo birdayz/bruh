@@ -1067,7 +1067,7 @@ async fn background_task_lifecycle_reaches_task_view_with_full_results_and_froze
         assert_eq!((tally.running, tally.ready), (1, 0));
         attached
             .until(|link| {
-                bruh_tui::link::TaskView::list(&*link)
+                bruh_tui::link::TaskView::list(link)
                     .tasks
                     .first()
                     .is_some_and(|task| task.state.as_known() == Some(pb::TaskStateKind::Running))
@@ -1119,7 +1119,7 @@ async fn background_task_lifecycle_reaches_task_view_with_full_results_and_froze
             .await;
         attached
             .until(|link| {
-                bruh_tui::link::TaskView::list(&*link)
+                bruh_tui::link::TaskView::list(link)
                     .tasks
                     .first()
                     .is_some_and(|task| task.state.as_known() == Some(expected_kind))
