@@ -1153,6 +1153,9 @@ dependencies = [
 [[package]]
 name = "bruh-testkit"
 version = "0.1.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "bruh-tui"
@@ -1219,6 +1222,7 @@ dependencies = [
  "bruh-session-store",
  "bruh-shell",
  "bruh-speech",
+ "bruh-testkit",
  "buffa",
  "buffa-types",
  "bytes",

@@ -97,7 +97,7 @@ mod tests {
     async fn stale_listener_is_replaced_but_drop_keeps_a_replacement() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("control");
-        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        bruh_testkit::stale_unix_socket(&path);
         let listener = Listener::bind(&path).await.unwrap();
         std::fs::remove_file(&path).unwrap();
         let replacement = std::os::unix::net::UnixListener::bind(&path).unwrap();
