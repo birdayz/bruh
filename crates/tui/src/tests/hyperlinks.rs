@@ -140,14 +140,14 @@ fn paired_agent_tool_acknowledgement_keeps_styled_links_through_replay_and_encod
 
     let mut tools = view::ToolTranscript::default();
     let syntax = SyntaxPalette::default();
-    assert!(tools.push(&items[0], &syntax).is_empty());
+    assert!(tools.push(&entry(&items[0]), &syntax).is_empty());
     assert!(tools.has_pending());
-    let completed = tools.push(&items[1], &syntax);
+    let completed = tools.push(&entry(&items[1]), &syntax);
     assert!(!tools.has_pending());
     check(&completed, 240);
 
     let mut ui = ui(false);
-    ui.emit_history(80, &items, 0, None);
+    ui.emit_history(80, &entries(&items), 0, None);
     for width in [7, 16, 80, 240] {
         check(&ui.transcript.render(width), width);
     }
@@ -163,7 +163,7 @@ fn item_and_agent_replay_keep_links_but_not_decorative_gutters() {
         ),
     ] {
         let mut ui = ui(false);
-        ui.emit_item(16, &item);
+        ui.emit_item(16, &entry(&item));
         for width in [6, 16, 80] {
             let rows = ui.transcript.render(width);
             assert!(rows.iter().any(|row| !row.links.is_empty()));

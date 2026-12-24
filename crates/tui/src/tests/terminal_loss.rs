@@ -5,7 +5,7 @@ async fn attached_terminal_eof_and_error_detach_without_stopping_before_root_dro
     for error in [false, true] {
         for panel in [false, true] {
             let mut ui = ui(false);
-            let (root, remote) = bruh_core::driver::Root::elsewhere();
+            let (root, remote) = link::Root::elsewhere();
             ui.root = Some(root);
             ui.running_turn = Some(17);
             ui.input.insert_str("unsent draft");
@@ -58,7 +58,7 @@ async fn attached_terminal_eof_and_error_detach_without_stopping_before_root_dro
 async fn explicit_quit_stops_the_numbered_turn_and_waits_for_its_end_in_both_modes() {
     for location in [RootLocation::Embedded, RootLocation::Attached] {
         let mut ui = ui(false);
-        let (root, mut remote) = bruh_core::driver::Root::elsewhere();
+        let (root, mut remote) = link::Root::elsewhere();
         ui.root = Some(root);
         ui.running_turn = Some(27);
         let (mut keys, keyboard) = Keys::scripted();
@@ -75,12 +75,7 @@ async fn explicit_quit_stops_the_numbered_turn_and_waits_for_its_end_in_both_mod
             assert!(!remote.dropped.has_changed().unwrap());
             remote
                 .news
-                .send(bruh_core::driver::News::Ended(bruh_core::driver::Ended {
-                    error: None,
-                    interrupted: None,
-                    phase: Phase::Idle,
-                    cost: Cost::default(),
-                }))
+                .send(ended_news(None, None, Phase::Idle, Default::default()))
                 .unwrap();
         };
         let mut screen = Recorder::new(100);

@@ -51,15 +51,25 @@ impl Load {
         }
     }
 
-    pub fn default_effort(&self, snapshot: &bruh_core::action::Snapshot) -> Option<&str> {
+    pub fn default_effort(&self, snapshot: &bruh_proto::pb::InboxSnapshot) -> Option<&str> {
         let loaded = self.loaded.as_ref()?;
-        let settings = snapshot.settings.as_ref()?;
-        (loaded.generation == snapshot.generation
-            && loaded.settings.provider == settings.provider
-            && loaded.settings.model == settings.model)
-            .then_some(loaded.options.default.as_deref())
-            .flatten()
+        current(loaded, snapshot)?;
+        loaded.options.default.as_deref()
     }
+}
+
+/// The queue's settings, when `loaded` describes them: the same session
+/// generation, provider and model.
+fn current<'a>(
+    loaded: &Loaded,
+    snapshot: &'a bruh_proto::pb::InboxSnapshot,
+) -> Option<&'a bruh_proto::pb::SettingsInfo> {
+    let settings = snapshot.settings.as_option()?;
+    let id = settings.provider.as_option()?;
+    (loaded.generation == snapshot.generation
+        && loaded.settings.provider == bruh_core::provider::ProviderId::new(&id.r#type, &id.name)
+        && loaded.settings.model == settings.model)
+        .then_some(settings)
 }
 
 impl Drop for Load {
@@ -71,18 +81,12 @@ impl Drop for Load {
 impl Ui {
     pub(super) fn fold_metadata(&mut self, loaded: Loaded) {
         let snapshot = self.inbox.snapshot();
-        let Some(settings) = snapshot.settings.as_ref() else {
+        let Some(settings) = current(&loaded, &snapshot) else {
             return;
         };
-        if loaded.generation != snapshot.generation
-            || loaded.settings.provider != settings.provider
-            || loaded.settings.model != settings.model
-        {
-            return;
-        }
         self.inbox.observe_effort_options(
-            &settings.provider,
-            &settings.model,
+            &loaded.settings.provider,
+            &loaded.settings.model,
             loaded.options.clone(),
         );
         self.status.window = loaded.window;
@@ -112,25 +116,34 @@ mod tests {
         }
     }
 
-    fn fixture() -> (Agent, Ui, Settings) {
-        let provider = bruh_core::mock::Mock::new(serde_json::from_str(r#"{"steps":[]}"#).unwrap());
-        let agent = Agent::new(
-            Arc::new(provider),
-            bruh_core::Registry::new(),
-            bruh_core::ToolCtx {
-                cwd: std::env::temp_dir(),
-            },
-        );
+    fn fixture() -> (Arc<crate::tests::fake::Queue>, Ui, Settings) {
+        let settings = Settings {
+            provider: bruh_core::provider::ProviderId::default_instance("mock"),
+            model: "mock-1".into(),
+            effort: None,
+        };
+        let queue = Arc::new(crate::tests::fake::Queue::with(
+            None,
+            Some(bruh_web::proto_conv::settings_to_proto(&settings)),
+        ));
         let mut ui = crate::tests::ui(false);
-        ui.inbox = Arc::new(agent.inbox());
-        ui.status = Status::new(agent.provider_id(), agent.model());
-        let settings = ui.inbox.snapshot().settings.unwrap();
-        (agent, ui, settings)
+        ui.inbox = queue.clone();
+        ui.status = view::Status::new(settings.provider.clone(), &settings.model);
+        (queue, ui, settings)
+    }
+
+    /// The queue's settings change as the host's would once it applied a
+    /// selection.
+    fn apply(queue: &crate::tests::fake::Queue, change: impl FnOnce(&mut pb::SettingsInfo)) {
+        let mut inbox = queue.inbox.lock().unwrap();
+        let mut settings = inbox.settings.as_option().cloned().unwrap();
+        change(&mut settings);
+        inbox.settings = settings.into();
     }
 
     #[test]
     fn metadata_fills_the_status_without_saving_a_selection() {
-        let (_agent, mut ui, settings) = fixture();
+        let (_queue, mut ui, settings) = fixture();
         ui.fold_metadata(loaded(ui.inbox.snapshot().generation, settings));
         assert_eq!(ui.status.window, Some(123_000));
         assert_eq!(ui.status.effort, "low");
@@ -139,19 +152,19 @@ mod tests {
 
     #[test]
     fn a_later_effort_selection_wins_over_initial_metadata() {
-        let (mut agent, mut ui, settings) = fixture();
-        agent.set_effort(Some("high".into())).unwrap();
+        let (queue, mut ui, settings) = fixture();
+        apply(&queue, |settings| settings.effort = Some("high".into()));
         ui.fold_metadata(loaded(ui.inbox.snapshot().generation, settings));
         assert_eq!(ui.status.effort, "high");
     }
 
     #[test]
     fn saved_effort_fallback_updates_the_status_without_saving_it() {
-        let (mut agent, mut ui, settings) = fixture();
+        let (queue, mut ui, settings) = fixture();
         ui.fold_metadata(loaded(ui.inbox.snapshot().generation, settings));
-        agent.set_effort(None).unwrap();
+        apply(&queue, |settings| settings.effort = None);
         ui.status.effort = "removed".into();
-        ui.fold(
+        ui.fold_event(
             Event::Notice {
                 source: "startup".into(),
                 message: "saved effort is unavailable".into(),
@@ -165,17 +178,17 @@ mod tests {
 
     #[test]
     fn stale_generation_or_model_metadata_is_ignored() {
-        let (mut agent, mut ui, settings) = fixture();
+        let (queue, mut ui, settings) = fixture();
         ui.fold_metadata(loaded(ui.inbox.snapshot().generation + 1, settings.clone()));
         assert_eq!(ui.status.window, None);
-        agent.switch_model("another-model").unwrap();
+        apply(&queue, |settings| settings.model = "another-model".into());
         ui.fold_metadata(loaded(ui.inbox.snapshot().generation, settings));
         assert_eq!(ui.status.window, None);
     }
 
     #[test]
     fn metadata_for_another_instance_of_the_same_kind_is_ignored() {
-        let (_agent, mut ui, mut settings) = fixture();
+        let (_queue, mut ui, mut settings) = fixture();
         settings.provider.name = "other-account".into();
         ui.fold_metadata(loaded(ui.inbox.snapshot().generation, settings));
         assert_eq!(ui.status.window, None);

@@ -8,6 +8,8 @@ license.workspace = true
 bruh-core.workspace = true
 # The protocol the terminal renders (RFC 0037).
 bruh-proto.workspace = true
+# stage-3 bridge: removed when tool results render from the protocol.
+bruh-web.workspace = true
 bruh-md.workspace = true
 bruh-agents.workspace = true
 bruh-secrets.workspace = true

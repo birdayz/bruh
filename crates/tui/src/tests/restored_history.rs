@@ -61,7 +61,7 @@ fn a_long_history_lays_out_only_its_newest_entries_and_the_rest_on_ctrl_l() {
     let items = history(400);
     let mut ui = bounded(30);
     let mut rec = Recorder::new(100);
-    ui.emit_history(100, &items, 400, None);
+    ui.emit_history(100, &entries(&items), 400, None);
     // Bounded: a deferred entry and little more than what was shown, not an
     // entry for each of the 1600 items.
     assert!(ui.transcript.len() < 200, "{}", ui.transcript.len());
@@ -97,9 +97,9 @@ fn a_long_history_lays_out_only_its_newest_entries_and_the_rest_on_ctrl_l() {
 fn a_bounded_restore_shows_the_same_newest_entries_as_projecting_everything() {
     let items = history(120);
     let mut whole = bounded(0);
-    whole.emit_history(100, &items, 120, None);
+    whole.emit_history(100, &entries(&items), 120, None);
     let mut part = bounded(30);
-    part.emit_history(100, &items, 120, None);
+    part.emit_history(100, &entries(&items), 120, None);
     let tail = |ui: &mut Ui| -> Vec<String> {
         ui.transcript
             .render_tail(100, 30)
@@ -115,7 +115,7 @@ fn a_bounded_restore_shows_the_same_newest_entries_as_projecting_everything() {
 fn deferred_outputs_are_listed_before_the_laid_out_ones_when_asked_for() {
     let items = history(200);
     let mut ui = bounded(30);
-    ui.emit_history(100, &items, 200, None);
+    ui.emit_history(100, &entries(&items), 200, None);
     let laid_out = ui.tool_transcript.outputs.len();
     assert!(laid_out < 200, "{laid_out}");
     let mut earlier = ui.transcript.take_outputs();
@@ -137,7 +137,7 @@ async fn history_still_loading_holds_its_place_until_it_arrives() {
         let mut rec = Recorder::new(100);
         ui.emit_history(
             100,
-            &window,
+            &entries(&window),
             53,
             Some(link::Earlier {
                 count: 200,
@@ -155,7 +155,7 @@ async fn history_still_loading_holds_its_place_until_it_arrives() {
         assert!(text.contains("200 earlier entries not shown"), "{text}");
         assert!(ui.earlier.is_some());
 
-        tx.send(earlier).unwrap();
+        tx.send(entries(&earlier)).unwrap();
         let loaded = ui.earlier.take().unwrap().await;
         ui.earlier_loaded(loaded);
         // Everything was asked for: written again; otherwise left unwritten.
@@ -183,11 +183,11 @@ async fn history_still_loading_holds_its_place_until_it_arrives() {
 
 #[tokio::test]
 async fn history_that_cannot_be_loaded_says_so_in_its_place() {
-    let (tx, rx) = tokio::sync::oneshot::channel::<Vec<Item>>();
+    let (tx, rx) = tokio::sync::oneshot::channel::<Vec<pb::Entry>>();
     let mut ui = bounded(0);
     ui.emit_history(
         100,
-        &history(2),
+        &entries(&history(2)),
         12,
         Some(link::Earlier {
             count: 40,

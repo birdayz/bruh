@@ -4,6 +4,8 @@ use super::*;
 
 #[path = "attach_switch_tests.rs"]
 mod switch_tests;
+use bruh_core::event::Event;
+use bruh_core::item::Usage;
 use bruh_proto::service::{BruhService, BruhServiceExt as _};
 use buffa::Message as _;
 use connectrpc::{
@@ -545,6 +547,40 @@ fn running_snapshot() -> pb::Snapshot {
     }
 }
 
+/// The ordered root notice [`marker`] sends.
+fn is_marker(news: &News) -> bool {
+    matches!(news, News::Root(Change::Notice(notice)) if notice.text == "after all preceding updates")
+}
+
+/// The turn ended because it was stopped: the terminal shows what it interrupted.
+fn stopped(ended: &pb::TurnEnded) -> bool {
+    ended.reason.as_known() == Some(pb::turn_ended::Reason::REASON_STOPPED)
+}
+
+/// A step's timing as the host measured it: nanoseconds where it sends them.
+fn timing(usage: &pb::StepUsage) -> (Duration, Option<Duration>) {
+    (
+        usage.elapsed_ns.map_or_else(
+            || Duration::from_millis(usage.elapsed_ms),
+            Duration::from_nanos,
+        ),
+        usage
+            .ttft_ns
+            .map(Duration::from_nanos)
+            .or(usage.ttft_ms.map(Duration::from_millis)),
+    )
+}
+
+fn counts(usage: &pb::StepUsage) -> Usage {
+    Usage {
+        input: usage.input,
+        cached_input: usage.cached_input,
+        cache_write: usage.cache_write,
+        output: usage.output,
+        reasoning: usage.reasoning,
+    }
+}
+
 fn acknowledge(mut recovery: bruh_tui::link::Recovery) {
     recovery.applied.take().unwrap().send(()).unwrap();
 }
@@ -731,11 +767,9 @@ async fn pump_waits_for_replacement_ack_before_delivering_immediately_following_
     acknowledge(recovery);
     assert!(matches!(
         bounded(root.news.recv()).await.unwrap(),
-        News::Ended(Ended { error: None, .. })
+        News::Root(Change::TurnEnded(ended)) if ended.error.is_empty()
     ));
-    assert!(
-        matches!(bounded(root.news.recv()).await.unwrap(), News::Event(Event::Notice { message, .. }) if message == "after all preceding updates")
-    );
+    assert!(is_marker(&bounded(root.news.recv()).await.unwrap()));
     assert!(
         root.news.try_recv().is_err(),
         "completion was delivered twice"
@@ -812,11 +846,11 @@ async fn watch_loss(error: bool) {
     fresh_tx.send(Ok(ended())).unwrap();
     assert!(matches!(
         bounded(root.news.recv()).await.unwrap(),
-        News::Event(Event::Item(_))
+        News::Root(Change::Entry(entry)) if *entry == message("continued work")
     ));
     assert!(matches!(
         bounded(root.news.recv()).await.unwrap(),
-        News::Ended(Ended { error: None, .. })
+        News::Root(Change::TurnEnded(ended)) if ended.error.is_empty()
     ));
     assert!(turn > 42, "turns are numbered past the old route: {turn}");
     assert_eq!(
@@ -1096,54 +1130,43 @@ async fn real_producer_usage_precedes_dispatch_and_connection_loss_does_not_canc
     let mut repairs = Vec::new();
     loop {
         match bounded(root.news.recv()).await.unwrap() {
-            News::Event(Event::Usage {
-                usage,
-                elapsed,
-                ttft,
-                ..
-            }) => {
-                observed.push("usage");
-                main = Some((usage, elapsed, ttft));
+            News::Root(Change::Status(status)) => {
+                if let Some(usage) = status.last_step_usage.as_option() {
+                    let (elapsed, ttft) = timing(usage);
+                    if usage.auxiliary {
+                        observed.push("auxiliary");
+                        auxiliary = Some((counts(usage), elapsed, ttft));
+                    } else {
+                        observed.push("usage");
+                        main = Some((usage.clone(), elapsed, ttft));
+                    }
+                }
+                if let Some(id) = status.activity.id.as_deref().filter(|id| !id.is_empty()) {
+                    assert_eq!((id, status.activity.tool.as_str()), ("held-call", "held"));
+                    observed.push("dispatch");
+                    break;
+                }
             }
-            News::Event(Event::AuxiliaryUsage {
-                usage,
-                elapsed,
-                ttft,
-            }) => {
-                observed.push("auxiliary");
-                auxiliary = Some((usage, elapsed, ttft));
+            News::Root(Change::Notice(notice)) => {
+                if let Some(retry) = notice.retry.as_option() {
+                    retries.push((
+                        retry.attempt,
+                        retry.max_retries,
+                        Duration::from_millis(retry.delay_ms),
+                        retry.error.clone(),
+                        retry.reset_output,
+                    ));
+                } else if let Some(stop) = notice.stop_evaluated.as_option() {
+                    assert_eq!(stop.source, "policy");
+                    stop_outcomes.push((stop.outcome.as_known(), stop.message.clone()));
+                } else if notice.repaired == Some(true) {
+                    repairs.push(notice.text);
+                } else {
+                    notices.push((notice.source.unwrap_or_default(), notice.text));
+                }
             }
-            News::Event(Event::Retry {
-                attempt,
-                max_retries,
-                delay,
-                error,
-                reset_output,
-            }) => {
-                retries.push((attempt, max_retries, delay, error, reset_output));
-            }
-            News::Event(Event::Notice { source, message }) => notices.push((source, message)),
-            News::Event(Event::StopEvaluated {
-                source,
-                outcome,
-                message,
-            }) => {
-                assert_eq!(source, "policy");
-                assert_eq!(message, format!("{outcome:?}"));
-                stop_outcomes.push(outcome);
-            }
-            News::Event(Event::Progress {
-                purpose,
-                completed,
-                total,
-            }) => progress.push((purpose, completed, total)),
-            News::Event(Event::Repaired(message)) => repairs.push(message),
-            News::Event(Event::ToolStart { id, name, .. }) => {
-                assert_eq!((id.as_str(), name.as_str()), ("held-call", "held"));
-                observed.push("dispatch");
-                break;
-            }
-            News::Ended(ended) => panic!("tool was not held: {ended:?}"),
+            News::Root(Change::Progress(p)) => progress.push((p.purpose, p.completed, p.total)),
+            News::Root(Change::TurnEnded(ended)) => panic!("tool was not held: {ended:?}"),
             _ => {}
         }
     }
@@ -1167,22 +1190,26 @@ async fn real_producer_usage_precedes_dispatch_and_connection_loss_does_not_canc
             ),
         ]
     );
-    assert!(notices.contains(&("custom-policy".into(), "colon: retained".into())));
+    assert!(notices.contains(&(
+        "custom-policy".into(),
+        "custom-policy: colon: retained".into()
+    )));
     assert_eq!(
         stop_outcomes,
         [
-            bruh_core::stop::StopOutcome::Completed,
-            bruh_core::stop::StopOutcome::Continued,
-            bruh_core::stop::StopOutcome::Paused,
-            bruh_core::stop::StopOutcome::Failed,
+            (Some(pb::StopOutcomeKind::Completed), "Completed".into()),
+            (Some(pb::StopOutcomeKind::Continued), "Continued".into()),
+            (Some(pb::StopOutcomeKind::Paused), "Paused".into()),
+            (Some(pb::StopOutcomeKind::Failed), "Failed".into()),
         ]
     );
     assert_eq!(progress, [("auxiliary check".into(), 3, 7)]);
     assert_eq!(repairs, ["repaired authoritative exchange"]);
     let (usage, elapsed, ttft) = main.unwrap();
-    assert_eq!(usage, MAIN_USAGE);
+    assert_eq!(counts(&usage), MAIN_USAGE);
     // Core's own measurement, exactly: the terminal derives the step's rate
     // from it, as in process, and whole milliseconds would change that.
+    assert!(usage.ttft_ns.is_some() && usage.elapsed_ns.is_some());
     assert_eq!(ttft.map(|ttft| ttft.as_millis()), Some(123));
     assert!(elapsed < DEADLINE);
     assert_eq!(
@@ -1193,9 +1220,7 @@ async fn real_producer_usage_precedes_dispatch_and_connection_loss_does_not_canc
             Some(Duration::from_millis(321))
         )
     );
-    let step = bruh_core::fmt::step(&usage, elapsed, ttft);
-    assert!(step.contains("56 thinking"), "{step}");
-    assert!(step.contains("234 out"), "{step}");
+    assert_eq!((usage.reasoning, usage.output), (56, 234));
     assert!(!completed.load(Ordering::SeqCst));
     assert!(!cancelled.load(Ordering::SeqCst));
 
@@ -1211,7 +1236,7 @@ async fn real_producer_usage_precedes_dispatch_and_connection_loss_does_not_canc
     .unwrap();
     while let Ok(news) = root.news.try_recv() {
         assert!(
-            !matches!(news, News::Ended(_)),
+            !matches!(news, News::Root(Change::TurnEnded(_))),
             "a lost connection invented a turn end: {news:?}"
         );
     }
@@ -1238,15 +1263,13 @@ async fn real_producer_usage_precedes_dispatch_and_connection_loss_does_not_canc
             let message = fresh.message().await.unwrap().unwrap().to_owned_message();
             if let Some(Update::Agent(update)) = message.update {
                 match update.change {
-                    Some(Change::Entry(entry)) => match proto_conv::entry_to_item(&entry) {
-                        Some(bruh_core::Item::ToolResult { id, output, .. })
-                            if id == "held-call" =>
-                        {
-                            assert_eq!(output, "daemon-owned tool finished");
+                    Some(Change::Entry(entry)) => match &entry.kind {
+                        Some(EntryKind::ToolResult(result)) if result.id == "held-call" => {
+                            assert_eq!(result.output, "daemon-owned tool finished");
                             saw_result = true;
                         }
-                        Some(bruh_core::Item::Message { text, .. })
-                            if text == "continued after detached Watch" =>
+                        Some(EntryKind::Message(message))
+                            if message.text == "continued after detached Watch" =>
                         {
                             saw_answer = true
                         }
@@ -1331,10 +1354,7 @@ async fn child_status_before_first_entry_exposes_remote_cache_and_tracks_replace
     changes.borrow_and_update();
     let live = link.transcript("worker").unwrap();
     assert!(live.revision > empty.revision);
-    assert_eq!(
-        live.items,
-        vec![bruh_core::Item::assistant("first child output")]
-    );
+    assert_eq!(live.items, vec![message("first child output")]);
     let mut replacement = running_snapshot();
     let mut child = agent("worker", 71, &[message("replaced child history")], 0);
     child.status = status.into();
@@ -1343,10 +1363,7 @@ async fn child_status_before_first_entry_exposes_remote_cache_and_tracks_replace
     let recovery = bounded(recoveries.recv()).await.unwrap();
     let replaced = link.transcript("worker").unwrap();
     assert!(replaced.revision > live.revision);
-    assert_eq!(
-        replaced.items,
-        vec![bruh_core::Item::assistant("replaced child history")]
-    );
+    assert_eq!(replaced.items, vec![message("replaced child history")]);
     acknowledge(recovery);
     changes.borrow_and_update();
     tx.send(Ok(pb::WatchResponse {
@@ -1373,10 +1390,7 @@ async fn child_status_before_first_entry_exposes_remote_cache_and_tracks_replace
     // Ordered root marker proves both table changes have crossed the real pump.
     tx.send(Ok(marker())).unwrap();
     let mut root = root;
-    assert!(matches!(
-        bounded(root.news.recv()).await.unwrap(),
-        News::Event(Event::Notice { .. })
-    ));
+    assert!(is_marker(&bounded(root.news.recv()).await.unwrap()));
     assert!(link.entries().is_empty());
     assert!(link.transcript("worker").is_none());
     let deleted = link.deleted();
@@ -1458,41 +1472,25 @@ async fn invalidated_snapshot_refreshes(initial: bool, deleted: bool) {
     let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
     if !initial {
         let recovery = bounded(recoveries.recv()).await.unwrap();
-        assert_eq!(
-            recovery.items,
-            vec![bruh_core::Item::assistant("current root history")]
-        );
+        assert_eq!(recovery.items, vec![message("current root history")]);
         acknowledge(recovery);
     }
     let mut output = Vec::new();
     loop {
         match bounded(root.news.recv()).await.unwrap() {
-            News::Event(Event::Item(item)) => output.push(item),
-            News::Event(Event::Notice { message, .. })
-                if message == "after all preceding updates" =>
-            {
-                break;
-            }
+            News::Root(Change::Entry(entry)) => output.push(*entry),
+            news if is_marker(&news) => break,
             other => panic!(
                 "ordinary transcript invalidation detached or diagnosed a healthy attachment: {other:?}"
             ),
         }
     }
-    assert_eq!(
-        output,
-        vec![bruh_core::Item::assistant("fresh live output")]
-    );
+    assert_eq!(output, vec![message("fresh live output")]);
     assert_eq!(link.state.lock().unwrap().running_turn, Some(42));
     if deleted {
         assert!(link.transcript("worker").is_none());
     } else {
-        assert_eq!(
-            link.transcript("worker").unwrap().items,
-            child_history
-                .iter()
-                .filter_map(proto_conv::entry_to_item)
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(link.transcript("worker").unwrap().items, child_history);
     }
     let watches = service.watch_requests.lock().unwrap().clone();
     assert_eq!(
@@ -1837,7 +1835,7 @@ async fn started_turn(root: &mut Root) -> u64 {
         loop {
             match root.news.recv().await.unwrap() {
                 News::Started(turn) => return turn,
-                News::Ended(ended) => {
+                News::Root(Change::TurnEnded(ended)) => {
                     panic!("unexpected turn end before the next start: {ended:?}")
                 }
                 _ => {}
@@ -1847,11 +1845,11 @@ async fn started_turn(root: &mut Root) -> u64 {
     .await
 }
 
-async fn ended_turn(root: &mut Root) -> Ended {
+async fn ended_turn(root: &mut Root) -> pb::TurnEnded {
     bounded(async {
         loop {
-            if let News::Ended(ended) = root.news.recv().await.unwrap() {
-                return ended;
+            if let News::Root(Change::TurnEnded(ended)) = root.news.recv().await.unwrap() {
+                return *ended;
             }
         }
     })
@@ -1921,7 +1919,7 @@ async fn attached_root_current_and_stale_stops_and_named_child_stops_are_isolate
         "the current provider operation was not cancelled"
     );
     let ended = ended_turn(&mut root).await;
-    assert!(ended.interrupted.is_some());
+    assert!(stopped(&ended));
     drop(root);
     bounded(pumping).await.unwrap();
 
@@ -1993,9 +1991,9 @@ async fn attached_root_current_and_stale_stops_and_named_child_stops_are_isolate
     second.dropped().await;
     assert!(second.completed.load(Ordering::SeqCst));
     let ended = ended_turn(&mut root).await;
-    assert!(ended.error.is_none());
+    assert!(ended.error.is_empty());
     assert!(
-        ended.interrupted.is_none(),
+        !stopped(&ended),
         "a late numbered stop cancelled the successor"
     );
     let stops = service.stops.lock().unwrap().clone();
@@ -2034,7 +2032,7 @@ async fn attached_cancel_maintenance_positively_cancels_held_idle_automatic_nami
     let (link, mut root, pumping) = attach_pump(&fixture.client, &hosted.id).await;
     hosted.send("first useful question").await;
     let ended = ended_turn(&mut root).await;
-    assert!(ended.interrupted.is_none());
+    assert!(!stopped(&ended));
     title.entered().await;
     assert_eq!(provider.automatic_calls.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -2067,7 +2065,7 @@ async fn attached_cancel_maintenance_positively_cancels_held_idle_automatic_nami
     assert!(hosted.snapshot().await.title.is_empty());
     while let Ok(news) = root.news.try_recv() {
         assert!(
-            !matches!(news, News::Ended(_)),
+            !matches!(news, News::Root(Change::TurnEnded(_))),
             "idle cancellation invented a conversational turn end"
         );
     }
@@ -2077,7 +2075,7 @@ async fn attached_cancel_maintenance_positively_cancels_held_idle_automatic_nami
     let next = started_turn(&mut root).await;
     assert!(next > 0);
     let ended = ended_turn(&mut root).await;
-    assert!(ended.error.is_none() && ended.interrupted.is_none());
+    assert!(ended.error.is_empty() && !stopped(&ended));
     assert!(
         service
             .stops
@@ -2167,7 +2165,7 @@ impl bruh_web::Factory for ErrorFactory {
 
 /// The actual journal append succeeds, but a derived metadata update reports a
 /// PostCommitError once during idle naming. Core, not this transport fixture,
-/// produces the Event::Error and still accepts the auxiliary operation.
+/// produces the core error notice and still accepts the auxiliary operation.
 struct AuxiliaryMetadataStore {
     inner: bruh_session_store::LocalStore,
     reports: Arc<AtomicUsize>,
@@ -2261,17 +2259,21 @@ async fn expect_core_error(root: &mut Root, needle: &str) -> String {
     bounded(async {
         loop {
             match root.news.recv().await.unwrap() {
-                News::Event(Event::Error(error)) => {
+                News::Root(Change::Notice(notice)) if notice.core_error => {
                     assert!(
-                        error.contains(needle),
-                        "unexpected core diagnostic: {error}"
+                        notice.text.contains(needle),
+                        "unexpected core diagnostic: {}",
+                        notice.text
                     );
-                    return error;
+                    return notice.text;
                 }
-                News::Event(Event::Notice { message, .. }) if message.contains(needle) => {
-                    panic!("core error was downgraded to an informational notice: {message}");
+                News::Root(Change::Notice(notice)) if notice.text.contains(needle) => {
+                    panic!(
+                        "core error was downgraded to an informational notice: {}",
+                        notice.text
+                    );
                 }
-                News::Ended(ended) => {
+                News::Root(Change::TurnEnded(ended)) => {
                     panic!("core diagnostic was lost until a turn end: {ended:?}")
                 }
                 _ => {}
@@ -2281,14 +2283,14 @@ async fn expect_core_error(root: &mut Root, needle: &str) -> String {
     .await
 }
 
-async fn finish_without_error_event(root: &mut Root) -> Ended {
+async fn finish_without_error_event(root: &mut Root) -> pb::TurnEnded {
     bounded(async {
         loop {
             match root.news.recv().await.unwrap() {
-                News::Event(Event::Error(error)) => {
-                    panic!("unexpected or duplicate core diagnostic: {error}")
+                News::Root(Change::Notice(notice)) if notice.core_error => {
+                    panic!("unexpected or duplicate core diagnostic: {}", notice.text)
                 }
-                News::Ended(ended) => return ended,
+                News::Root(Change::TurnEnded(ended)) => return *ended,
                 _ => {}
             }
         }
@@ -2338,10 +2340,10 @@ async fn rejected_plugin_control_during_a_successful_held_turn_forwards_exact_co
     held.release.add_permits(1);
     let ended = finish_without_error_event(&mut root).await;
     assert!(
-        ended.error.is_none(),
+        ended.error.is_empty(),
         "the isolated core error must not be printed again by the turn footer"
     );
-    assert!(ended.interrupted.is_none());
+    assert!(!stopped(&ended));
     assert!(held.completed.load(Ordering::SeqCst));
     drop(root);
     bounded(pumping).await.unwrap();
@@ -2377,7 +2379,7 @@ async fn idle_automatic_name_core_error_is_preserved_without_a_later_turn_end() 
         .send("first useful answer before idle metadata")
         .await;
     let ended = finish_without_error_event(&mut root).await;
-    assert!(ended.error.is_none() && ended.interrupted.is_none());
+    assert!(ended.error.is_empty() && !stopped(&ended));
     title.entered().await;
     assert_eq!(link.state.lock().unwrap().running_turn, None);
     assert_eq!(hosted.snapshot().await.running_turn, None);
@@ -2390,12 +2392,19 @@ async fn idle_automatic_name_core_error_is_preserved_without_a_later_turn_end() 
     bounded(async {
         loop {
             match root.news.recv().await.unwrap() {
-                News::Event(Event::AuxiliaryUsage { .. }) => break,
-                News::Ended(ended) => {
+                News::Root(Change::Status(status))
+                    if status
+                        .last_step_usage
+                        .as_option()
+                        .is_some_and(|usage| usage.auxiliary) =>
+                {
+                    break;
+                }
+                News::Root(Change::TurnEnded(ended)) => {
                     panic!("idle maintenance manufactured a turn footer: {ended:?}")
                 }
-                News::Event(Event::Error(error)) => {
-                    panic!("idle diagnostic printed twice: {error}")
+                News::Root(Change::Notice(notice)) if notice.core_error => {
+                    panic!("idle diagnostic printed twice: {}", notice.text)
                 }
                 _ => {}
             }
@@ -2412,7 +2421,7 @@ async fn idle_automatic_name_core_error_is_preserved_without_a_later_turn_end() 
         .await;
     started_turn(&mut root).await;
     let ended = finish_without_error_event(&mut root).await;
-    assert!(ended.error.is_none() && ended.interrupted.is_none());
+    assert!(ended.error.is_empty() && !stopped(&ended));
     drop(root);
     bounded(pumping).await.unwrap();
     hosted.close().await;
@@ -2445,14 +2454,17 @@ async fn terminal_provider_failure_is_reported_only_by_ended_not_a_duplicate_err
         let ended = bounded(async {
             loop {
                 match root.news.recv().await.unwrap() {
-                    News::Ended(ended) => break ended,
-                    News::Event(Event::Error(error)) => {
-                        panic!("terminal error would be printed before and again by Ended: {error}")
+                    News::Root(Change::TurnEnded(ended)) => break ended,
+                    News::Root(Change::Notice(notice)) if notice.core_error => {
+                        panic!(
+                            "terminal error would be printed before and again by its turn end: {}",
+                            notice.text
+                        )
                     }
-                    News::Event(Event::Notice { message, .. })
-                        if message.contains("terminal fixture failure") =>
+                    News::Root(Change::Notice(notice))
+                        if notice.text.contains("terminal fixture failure") =>
                     {
-                        panic!("terminal error was duplicated as a notice: {message}")
+                        panic!("terminal error was duplicated as a notice: {}", notice.text)
                     }
                     _ => {}
                 }
@@ -2460,18 +2472,12 @@ async fn terminal_provider_failure_is_reported_only_by_ended_not_a_duplicate_err
         })
         .await;
         if first {
-            assert!(
-                ended
-                    .error
-                    .as_deref()
-                    .unwrap()
-                    .contains("terminal fixture failure")
-            );
+            assert!(ended.error.contains("terminal fixture failure"));
             failed_footers += 1;
         } else {
-            assert!(ended.error.is_none());
+            assert!(ended.error.is_empty());
         }
-        assert!(ended.interrupted.is_none());
+        assert!(!stopped(&ended));
     }
     assert_eq!(failed_footers, 1);
     drop(root);

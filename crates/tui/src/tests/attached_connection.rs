@@ -39,22 +39,28 @@ impl link::Connection for Scripted {
 }
 
 /// A queue over a connection that may refuse what it is given.
-#[derive(Default)]
 struct Remote {
-    inbox: bruh_core::Inbox,
+    inbox: fake::Queue,
     refuse: AtomicBool,
     sent: Mutex<Vec<String>>,
 }
 
+impl Default for Remote {
+    fn default() -> Self {
+        Remote {
+            inbox: fake::Queue::new(),
+            refuse: AtomicBool::new(false),
+            sent: Mutex::new(Vec::new()),
+        }
+    }
+}
+
 impl link::Queue for Remote {
-    fn snapshot(&self) -> bruh_core::action::Snapshot {
-        self.inbox.snapshot()
+    fn snapshot(&self) -> pb::InboxSnapshot {
+        link::Queue::snapshot(&self.inbox)
     }
     fn delivery(&self) -> bruh_core::delivery::Snapshot {
-        self.inbox.delivery()
-    }
-    fn pending(&self) -> Vec<bruh_core::inbox::PendingInput> {
-        self.inbox.pending()
+        link::Queue::delivery(&self.inbox)
     }
     fn push_user(&self, text: String) -> Result<()> {
         anyhow::ensure!(!self.refuse.load(Ordering::SeqCst), "the daemon went away");
@@ -62,22 +68,22 @@ impl link::Queue for Remote {
         Ok(())
     }
     fn push_plugin(&self, input: bruh_core::plugin::PluginInput) {
-        self.inbox.push_plugin(input);
+        link::Queue::push_plugin(&self.inbox, input);
     }
     fn push_control(&self, control: bruh_core::plugin::PluginControl) {
-        self.inbox.push_control(control);
+        link::Queue::push_control(&self.inbox, control);
     }
-    fn push_action(&self, action: bruh_core::action::Action) {
-        self.inbox.push_action(action);
+    fn push_action(&self, action: pb::ActionSpec) {
+        link::Queue::push_action(&self.inbox, action);
     }
-    fn push_action_for(&self, generation: u64, action: bruh_core::action::Action) -> Option<u64> {
-        self.inbox.push_action_for(generation, action)
+    fn push_action_for(&self, generation: u64, action: pb::ActionSpec) -> Option<u64> {
+        link::Queue::push_action_for(&self.inbox, generation, action)
     }
     fn observe_effort_options(&self, provider: &ProviderId, model: &str, options: EffortOptions) {
-        self.inbox.observe_effort_options(provider, model, options);
+        link::Queue::observe_effort_options(&self.inbox, provider, model, options);
     }
     fn is_empty(&self) -> bool {
-        self.inbox.is_empty()
+        link::Queue::is_empty(&self.inbox)
     }
 }
 
@@ -112,13 +118,13 @@ fn reconnecting(error: &str, attempts: u32, retry_in: Option<Duration>) -> Conne
 }
 
 /// An attached Ui on `connection`, with its root's other side.
-fn attached(connection: &Arc<Scripted>) -> (Ui, Arc<Remote>, bruh_core::driver::Elsewhere) {
+fn attached(connection: &Arc<Scripted>) -> (Ui, Arc<Remote>, link::Elsewhere) {
     let mut ui = ui(false);
     let remote = Arc::new(Remote::default());
     ui.inbox = remote.clone();
     ui.connection_seen = link::Connection::state(&**connection);
     ui.connection = Some(connection.clone());
-    let (root, elsewhere) = bruh_core::driver::Root::elsewhere();
+    let (root, elsewhere) = link::Root::elsewhere();
     ui.root = Some(root);
     (ui, remote, elsewhere)
 }

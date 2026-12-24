@@ -12,7 +12,7 @@ mod tests;
 /// and the root that drives it, its loop on the host.
 pub struct Opened {
     pub start: link::Start,
-    pub root: bruh_core::driver::Root,
+    pub root: link::Root,
     pub options: Options,
 }
 
@@ -181,8 +181,7 @@ impl Ui {
         let index = self.live.as_ref().and_then(|host| {
             host.views.iter().position(|ui| {
                 ui.inbox
-                    .snapshot()
-                    .session_path
+                    .session_path()
                     .as_deref()
                     .is_some_and(|live| bruh_core::switching::same_file(live, path))
             })
@@ -362,7 +361,7 @@ impl Ui {
 
     fn live_label(&self) -> String {
         self.session_name.clone().unwrap_or_else(|| {
-            self.inbox.snapshot().session_path.map_or_else(
+            self.inbox.session_path().map_or_else(
                 || format!("Unsaved session {}", self.live_id + 1),
                 |path| display_path(&path),
             )

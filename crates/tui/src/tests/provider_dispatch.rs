@@ -289,17 +289,20 @@ async fn initialization_loads_metadata_and_status_from_the_selected_named_instan
         } else {
             providers.register(selected.clone());
         }
-        let mut agent = Agent::new(
-            selected,
-            bruh_core::Registry::new(),
-            bruh_core::ToolCtx {
-                cwd: std::env::temp_dir(),
-            },
-        );
+        let settings = bruh_core::action::Settings {
+            provider: selected.id(),
+            model: selected.default_model().into(),
+            effort: None,
+        };
+        let queue = Arc::new(fake::Queue::with(
+            None,
+            Some(bruh_web::proto_conv::settings_to_proto(&settings)),
+        ));
         let mut options = ui(false).opts;
         options.providers = providers;
         options.provider_login = Some(fixture.login.clone());
-        let mut ui = Ui::local(&mut agent, options, 160).await.unwrap();
+        let start = link_start(&[], settings.provider, &settings.model, queue);
+        let mut ui = Ui::new(start, options, 160).await.unwrap();
         assert_eq!(ui.status.provider, fixture.work_id);
         assert_eq!(ui.status.model, "work-model");
         let loaded = tokio::time::timeout(Duration::from_secs(5), ui.metadata.rx.recv())
@@ -453,12 +456,14 @@ async fn ctrl_p_authenticates_and_reloads_only_the_selected_instance() {
     let actions = ui.inbox.snapshot().actions;
     assert_eq!(actions.len(), 1);
     assert_eq!(
-        actions[0].action,
-        bruh_core::action::Action::Select {
-            provider: fixture.work_id.clone(),
-            model: fixture.work.model.clone(),
-            effort: Some(fixture.work.effort.clone()),
-        }
+        actions[0].action.as_option(),
+        Some(&bruh_web::proto_conv::action_to_proto(
+            &bruh_core::action::Action::Select {
+                provider: fixture.work_id.clone(),
+                model: fixture.work.model.clone(),
+                effort: Some(fixture.work.effort.clone()),
+            }
+        ))
     );
     assert_eq!(
         *fixture.login.calls.lock().unwrap(),
@@ -481,56 +486,36 @@ async fn ctrl_p_authenticates_and_reloads_only_the_selected_instance() {
 #[tokio::test]
 async fn request_failure_authenticates_the_failed_instance_not_its_ready_sibling() {
     let fixture = fixture(true);
-    fixture.work.fail_request.store(true, Ordering::SeqCst);
-    let provider = fixture.providers.get(&fixture.work_id).unwrap().clone();
-    let mut agent = Agent::new(
-        provider,
-        bruh_core::Registry::new(),
-        bruh_core::ToolCtx {
-            cwd: std::env::temp_dir(),
-        },
-    );
-    agent.set_providers(fixture.providers.clone());
     let mut ui = ui(false);
-    ui.inbox = Arc::new(agent.inbox());
     ui.status = Status::new(fixture.work_id.clone(), &fixture.work.model);
     ui.opts.providers = fixture.providers;
     ui.opts.provider_login = Some(fixture.login.clone());
-    let (mut root, driver) = bruh_core::driver::start_owned(agent);
-    let driver = tokio::spawn(driver);
+    let (root, mut news) = scripted();
+    ui.root = Some(root);
     ui.inbox
         .push_user("a request whose credentials expire".into())
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let news = root
-                .news
-                .recv()
-                .await
-                .expect("driver ended before its request");
-            let ended = matches!(news, bruh_core::driver::News::Ended(_));
-            ui.root_news(news, 120).unwrap();
-            if ended {
-                break;
-            }
-        }
-    })
-    .await
-    .expect("fixture request did not fail");
+    // The host runs it on the work account, whose login expires meanwhile.
+    news.send(link::News::Started(1));
+    news.event(Event::Item(Item::user(
+        "a request whose credentials expire",
+    )));
+    news.event(Event::Phase(Phase::AwaitingProvider));
+    fixture.work.ready.store(false, Ordering::SeqCst);
+    news.send(ended_news(
+        Some("provider: account login expired during request".into()),
+        None,
+        Phase::Idle,
+        Default::default(),
+    ));
+    let mut root = ui.root.take().unwrap();
+    while let Ok(news) = root.news.try_recv() {
+        ui.root_news(news, 120).unwrap();
+    }
     drop(root);
-    tokio::time::timeout(Duration::from_secs(5), driver)
-        .await
-        .unwrap()
-        .unwrap();
     assert!(
         ui.sign_in_due,
         "request failure did not offer authentication"
-    );
-    assert!(
-        fixture
-            .work
-            .take_calls()
-            .contains(&LeafCall::Stream("work-model".into()))
     );
     assert!(fixture.default.take_calls().is_empty());
     assert!(fixture.login.calls.lock().unwrap().is_empty());
@@ -698,19 +683,20 @@ async fn completed_sign_in_consumes_queued_and_late_pastes_before_releasing_inpu
 #[test]
 fn root_entry_preserves_unset_effort_instead_of_its_resolved_display_label() {
     let fixture = fixture(true);
-    let mut agent = Agent::new(
-        fixture.providers.get(&fixture.work_id).unwrap().clone(),
-        bruh_core::Registry::new(),
-        bruh_core::ToolCtx {
-            cwd: std::env::temp_dir(),
-        },
-    );
+    let settings = |effort: Option<String>| {
+        bruh_web::proto_conv::settings_to_proto(&bruh_core::action::Settings {
+            provider: fixture.work_id.clone(),
+            model: fixture.work.model.clone(),
+            effort,
+        })
+    };
+    let queue = Arc::new(fake::Queue::with(None, Some(settings(None))));
     let mut ui = ui(false);
-    ui.inbox = Arc::new(agent.inbox());
-    ui.status = Status::new(fixture.work_id, &fixture.work.model);
+    ui.inbox = queue.clone();
+    ui.status = Status::new(fixture.work_id.clone(), &fixture.work.model);
     ui.status.effort = fixture.work.effort.clone();
     assert_eq!(ui.root_entry().effort, None);
-    agent.set_effort(Some(fixture.work.effort.clone())).unwrap();
+    queue.inbox.lock().unwrap().settings = settings(Some(fixture.work.effort.clone())).into();
     assert_eq!(ui.root_entry().effort, Some(fixture.work.effort.clone()));
 }
 

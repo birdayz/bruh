@@ -17,7 +17,7 @@ use bruh_core::task::{Listing, State as TaskState, Tally};
 use bruh_core::tool::{Done, OutputKind};
 use bruh_core::{Event, Role};
 
-use crate::conversation::entry as item_to_entry;
+pub use crate::conversation::entry as item_to_entry;
 use crate::proto::bruh::web::v1 as pb;
 use pb::__buffa::oneof::{
     action_finished_update::Result as ActionResult, action_spec::Kind as ActionKind,

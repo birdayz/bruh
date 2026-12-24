@@ -55,6 +55,8 @@ use tokio_util::sync::CancellationToken;
 pub use bruh_proto::{connect, proto};
 
 pub use auth::{Options, token_from_file};
+#[doc(hidden)]
+pub use conversation::Projection;
 pub use runtime::{ModelInfo, SessionAgent};
 use uploads::Uploads;
 pub use widgets::Widgets;

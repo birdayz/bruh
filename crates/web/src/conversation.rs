@@ -145,6 +145,23 @@ struct AgentView {
     unthought: Vec<usize>,
 }
 
+/// The host's projection of one agent's events into what `Watch` carries
+/// for it: a frontend's tests script core events and see the changes the
+/// host would publish, in order.
+#[doc(hidden)]
+pub struct Projection(AgentView);
+
+impl Projection {
+    pub fn new(name: &str) -> Self {
+        Projection(AgentView::new(name))
+    }
+
+    /// The changes `event` publishes.
+    pub fn fold(&mut self, event: &Event) -> Vec<Change> {
+        self.0.fold(event)
+    }
+}
+
 /// What a view's history is rebuilt from: items, and each step's thinking times.
 enum Past {
     Item(Box<Item>),
@@ -1232,7 +1249,7 @@ mod execution_tests {
 
 /// An item as the browser shows it: attachment manifests and browser activity
 /// become cards and provider opaque data stays behind.
-pub(crate) fn entry(item: &Item) -> pb::Entry {
+pub fn entry(item: &Item) -> pb::Entry {
     let kind = match item {
         Item::Message {
             role, text, origin, ..

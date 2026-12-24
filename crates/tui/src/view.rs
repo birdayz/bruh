@@ -5,13 +5,13 @@
 //! is.
 
 pub use crate::command::Places;
+use crate::entry::{self, Kind, Origin, Role};
 pub use crate::syntax::SyntaxPalette;
 use crate::{OutputRow, output::LinkRange};
 use bruh_core::fmt::abbrev;
-use bruh_core::item::{Cost, Item, MessageOrigin, Role, Usage};
-use bruh_core::state::{Phase, Status};
 use bruh_core::task::Tally;
 use bruh_core::tool::{Diff, Done, PresentationKind, ToolPresentation};
+use bruh_proto::pb::{self, Phase};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::path::Path;
@@ -290,6 +290,74 @@ pub(crate) fn dim() -> Style {
     Style::default().add_modifier(Modifier::DIM)
 }
 
+/// What the status bar shows, as the terminal last heard it: the root's
+/// phase and settings from its status, the session's counters from its cost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    pub phase: Phase,
+    /// Committed plugin presentation, independent of transient machine phase.
+    pub plugins: Vec<bruh_core::plugin::PluginStatus>,
+    pub provider: bruh_core::provider::ProviderId,
+    pub model: String,
+    /// Selected reasoning effort, or `default` when the provider chooses.
+    pub effort: String,
+    /// Size of the last prompt sent. A level: assigned, never summed.
+    pub context: u64,
+    /// The model's window, when we know it. `None` renders a raw count rather
+    /// than a fabricated percentage.
+    pub window: Option<u64>,
+    /// Whole-prompt input accumulated across the session.
+    pub input: u64,
+    /// Output accumulated across the session.
+    pub output: u64,
+}
+
+impl Status {
+    pub fn new(provider: bruh_core::provider::ProviderId, model: impl Into<String>) -> Self {
+        Status {
+            phase: Phase::Idle,
+            plugins: Vec::new(),
+            provider,
+            model: model.into(),
+            effort: "default".into(),
+            context: 0,
+            window: None,
+            input: 0,
+            output: 0,
+        }
+    }
+
+    /// Seed or refresh the session counters from the session's cost.
+    pub fn with_cost(mut self, cost: &pb::Cost) -> Self {
+        self.set_cost(cost);
+        self
+    }
+
+    pub fn set_cost(&mut self, cost: &pb::Cost) {
+        self.context = cost.context;
+        self.input = crate::tokens::input(cost);
+        self.output = cost.output;
+    }
+
+    /// How full the window is, when there is a window to be full of.
+    pub fn fill(&self) -> Option<u64> {
+        match self.window {
+            Some(w) if w > 0 => Some(self.context * 100 / w),
+            _ => None,
+        }
+    }
+}
+
+/// The phase as the protocol says it, an unknown or unset one read as idle.
+pub fn phase(phase: Option<Phase>) -> Phase {
+    match phase {
+        Some(phase @ (Phase::AwaitingProvider | Phase::RunningTools | Phase::CheckingStop)) => {
+            phase
+        }
+        _ => Phase::Idle,
+    }
+}
+
 /// A finished item, as it should appear in scrollback.
 ///
 /// `width` is the terminal's, because assistant prose is Markdown and Markdown
@@ -300,35 +368,30 @@ pub(crate) fn dim() -> Style {
 /// carry nothing a reader wants — an empty vector means "print nothing", not
 /// "print a blank line".
 #[cfg(test)]
-pub fn item_lines(item: &Item, show_reasoning: bool, width: usize) -> Vec<OutputRow> {
+pub fn item_lines(item: &pb::Entry, show_reasoning: bool, width: usize) -> Vec<OutputRow> {
     item_lines_with_palette(item, show_reasoning, width, &MarkdownPalette::default())
 }
 
 pub fn item_lines_with_palette(
-    item: &Item,
+    item: &pb::Entry,
     show_reasoning: bool,
     width: usize,
     palette: &MarkdownPalette,
 ) -> Vec<OutputRow> {
-    match item {
-        Item::Message {
-            role: Role::User,
-            text,
-            origin,
-            ..
-        } => {
+    match &item.kind {
+        Some(Kind::Message(message)) if entry::role(message) == Role::User => {
+            let text = &message.text;
             let mut out = vec![Line::default()];
             // What the human did in a browser rides along as data for the
             // model; they see a summary of it, not the JSON. Only on the
             // human's own messages, as the web UI does.
-            let (text, activity) = if origin.is_none() {
-                bruh_browser::live::split_activity(text)
-            } else {
-                (text.clone(), None)
-            };
+            let activity = entry::origin(message)
+                .is_none()
+                .then(|| message.browser_activity.as_option())
+                .flatten();
             // A submitted paste keeps the same wrapping and continuation
             // indent as its editor, but has no live caret or row limit.
-            let (rows, _) = prompt_rows(&text, 0, width, usize::MAX);
+            let (rows, _) = prompt_rows(text, 0, width, usize::MAX);
             for row in rows {
                 let text = row.to_string();
                 let (prefix, body) = text.split_at(MARK.len());
@@ -338,7 +401,7 @@ pub fn item_lines_with_palette(
                 ]));
             }
             if let Some(activity) = activity {
-                let steps = activity.total;
+                let steps = activity.total as usize;
                 out.push(Line::from(vec![
                     Span::styled(" ".repeat(MARK.len()), Style::default()),
                     Span::styled(
@@ -372,31 +435,37 @@ pub fn item_lines_with_palette(
             }
             out
         }
-        Item::Message {
-            role: Role::Assistant,
-            text,
-            ..
-        } => return md_lines_with_palette(text, width, palette),
-        Item::Reasoning { text, .. } if show_reasoning && !text.trim().is_empty() => {
+        Some(Kind::Message(message)) => {
+            return md_lines_with_palette(&message.text, width, palette);
+        }
+        Some(Kind::Reasoning(reasoning)) if show_reasoning && !reasoning.text.trim().is_empty() => {
             let mut out = vec![Line::default()];
-            out.extend(text.lines().map(|line| assistant_line(line, true)));
+            out.extend(
+                reasoning
+                    .text
+                    .lines()
+                    .map(|line| assistant_line(line, true)),
+            );
             out
         }
-        Item::ToolCall { name, args, .. } => vec![tool_start(name, args)],
-        Item::ToolResult {
-            presentation: Some(ToolPresentation::CodeExecution(report)),
-            ..
-        } => crate::execution::result_with_syntax(report, &Places::default(), &palette.syntax),
-        Item::ToolResult {
-            output,
-            is_error,
-            metadata,
-            ..
-        } => {
-            let mut out = tool_end(output, *is_error, TOOL_OUTPUT_LINES);
-            out.extend(read_range(metadata));
-            out
-        }
+        Some(Kind::ToolCall(call)) => vec![tool_start(&call.name, &call.args)],
+        Some(Kind::ToolResult(result)) => match crate::bridge::item(result) {
+            bruh_core::Item::ToolResult {
+                presentation: Some(ToolPresentation::CodeExecution(report)),
+                ..
+            } => crate::execution::result_with_syntax(&report, &Places::default(), &palette.syntax),
+            bruh_core::Item::ToolResult {
+                output,
+                is_error,
+                metadata,
+                ..
+            } => {
+                let mut out = tool_end(&output, is_error, TOOL_OUTPUT_LINES);
+                out.extend(read_range(&metadata));
+                out
+            }
+            _ => Vec::new(),
+        },
         _ => Vec::new(),
     }
     .into_iter()
@@ -511,9 +580,13 @@ impl Conversation {
         }
     }
 
-    pub fn seed(&mut self, items: &[Item], human_turns: usize) {
-        self.turn =
-            human_turns.saturating_sub(items.iter().filter(|item| item.is_human_input()).count());
+    pub fn seed(&mut self, items: &[pb::Entry], human_turns: usize) {
+        self.turn = human_turns.saturating_sub(
+            items
+                .iter()
+                .filter(|item| entry::is_human_input(item))
+                .count(),
+        );
         self.colours = None;
         self.last_background = None;
         self.heading_turn = None;
@@ -588,28 +661,22 @@ impl Conversation {
 
     pub fn item_lines(
         &mut self,
-        item: &Item,
+        item: &pb::Entry,
         show_reasoning: bool,
         width: usize,
         palette: &Palette,
     ) -> Vec<OutputRow> {
-        if let Item::Message {
-            role: Role::User,
-            origin: Some(MessageOrigin::Agent),
-            text,
-            ..
-        } = item
+        if let Some(message) = entry::message(item)
+            && entry::role(message) == Role::User
+            && entry::origin(message) == Some(Origin::Agent)
         {
             self.break_section();
-            return agent_message(text, width, &palette.markdown, &palette.agents);
+            return agent_message(&message.text, width, &palette.markdown, &palette.agents);
         }
         let mut lines = item_lines_with_palette(item, show_reasoning, width, &palette.markdown);
-        match item {
-            Item::Message {
-                role: Role::User,
-                origin,
-                ..
-            } => {
+        match &item.kind {
+            Some(Kind::Message(message)) if entry::role(message) == Role::User => {
+                let origin = entry::origin(message);
                 self.break_section();
                 let label = match origin {
                     None => {
@@ -619,9 +686,9 @@ impl Conversation {
                         self.colours = Some(colours);
                         format!("YOU · {}", self.turn)
                     }
-                    Some(MessageOrigin::Runtime) => "RUNTIME".into(),
-                    Some(MessageOrigin::Compaction) => "CONTEXT".into(),
-                    Some(MessageOrigin::Agent) => "AGENT".into(),
+                    Some(Origin::Runtime) => "RUNTIME".into(),
+                    Some(Origin::Compaction) => "CONTEXT".into(),
+                    Some(_) => "AGENT".into(),
                 };
                 let heading = clip_columns(&format!("── {label}"), width);
                 if origin.is_none() {
@@ -648,23 +715,19 @@ impl Conversation {
                     lines.insert(1, Line::styled(heading, dim()).into());
                 }
             }
-            Item::Message {
-                role: Role::Assistant,
-                text,
-                ..
-            } if !text.trim().is_empty() => {
+            Some(Kind::Message(message)) if !message.text.trim().is_empty() => {
                 lines = self.bruh_lines(lines, palette);
                 let mut heading = self.assistant_heading(palette);
                 heading.append(&mut lines);
                 lines = heading;
             }
-            Item::Reasoning { .. } if !lines.is_empty() => {
+            Some(Kind::Reasoning(_)) if !lines.is_empty() => {
                 lines = self.bruh_lines(lines, palette);
                 let mut heading = self.assistant_heading(palette);
                 heading.append(&mut lines);
                 lines = heading;
             }
-            Item::ToolCall { .. } | Item::ToolResult { .. } => {
+            Some(Kind::ToolCall(_) | Kind::ToolResult(_)) => {
                 self.break_section();
                 lines = self.bruh_lines(lines, palette);
             }
@@ -678,7 +741,7 @@ impl Conversation {
     #[cfg(test)]
     pub fn history_lines(
         &mut self,
-        items: &[Item],
+        items: &[pb::Entry],
         human_turns: usize,
         show_reasoning: bool,
         width: usize,
@@ -697,7 +760,7 @@ impl Conversation {
     /// [`Self::history_lines`], with paths shown relative to `places`.
     pub fn history_lines_at(
         &mut self,
-        items: &[Item],
+        items: &[pb::Entry],
         human_turns: usize,
         show_reasoning: bool,
         width: usize,
@@ -708,7 +771,7 @@ impl Conversation {
         let mut tools = ToolTranscript::new(places.clone());
         let mut out = Vec::new();
         for item in items {
-            if matches!(item, Item::ToolCall { .. } | Item::ToolResult { .. }) {
+            if entry::is_tool(item) {
                 self.break_section();
                 out.extend(self.bruh_lines(tools.push(item, &palette.markdown.syntax), palette));
             } else {
@@ -723,27 +786,31 @@ impl Conversation {
 }
 
 #[cfg(test)]
-pub fn history_lines(items: &[Item], show_reasoning: bool, width: usize) -> Vec<OutputRow> {
+pub fn history_lines(items: &[pb::Entry], show_reasoning: bool, width: usize) -> Vec<OutputRow> {
     Conversation::default().history_lines(items, 0, show_reasoning, width, &Palette::default())
 }
 
-pub fn step_usage(usage: &Usage, elapsed: Duration, ttft: Option<Duration>) -> Line<'static> {
+pub fn step_usage(
+    usage: &pb::StepUsage,
+    elapsed: Duration,
+    ttft: Option<Duration>,
+) -> Line<'static> {
     Line::from(vec![
         Span::raw("  "),
         Span::styled("step", Style::default().add_modifier(Modifier::BOLD)),
-        Span::raw(format!(" · {}", bruh_core::fmt::step(usage, elapsed, ttft))),
+        Span::raw(format!(" · {}", crate::tokens::step(usage, elapsed, ttft))),
     ])
     .style(dim())
 }
 
-pub fn turn_footer(label: &str, cost: &Cost, tools: usize, elapsed: Duration) -> Line<'static> {
+pub fn turn_footer(label: &str, cost: &pb::Cost, tools: usize, elapsed: Duration) -> Line<'static> {
     let mut text = format!(
         "  {label} · {tools} {} · {}",
         if tools == 1 { "tool" } else { "tools" },
         bruh_core::fmt::duration(elapsed),
     );
     if cost.steps > 0 {
-        text.push_str(&format!(" · {}", bruh_core::fmt::turn(cost)));
+        text.push_str(&format!(" · {}", crate::tokens::turn(cost)));
     }
     Line::styled(text, dim())
 }
@@ -812,18 +879,22 @@ impl ToolTranscript {
         self.places = places;
     }
 
-    pub fn push(&mut self, item: &Item, syntax: &SyntaxPalette) -> Vec<OutputRow> {
-        match item {
-            Item::ToolCall { id, name, args, .. } => {
+    pub fn push(&mut self, item: &pb::Entry, syntax: &SyntaxPalette) -> Vec<OutputRow> {
+        let item = match &item.kind {
+            Some(Kind::ToolCall(call)) => {
                 self.pending.push((
-                    id.clone(),
-                    name.clone(),
-                    args.clone(),
+                    call.id.clone(),
+                    call.name.clone(),
+                    call.args.clone(),
                     std::time::Instant::now(),
                 ));
-                Vec::new()
+                return Vec::new();
             }
-            Item::ToolResult {
+            Some(Kind::ToolResult(result)) => crate::bridge::item(result),
+            _ => return Vec::new(),
+        };
+        match &item {
+            bruh_core::Item::ToolResult {
                 id,
                 output,
                 is_error,
@@ -992,7 +1063,8 @@ impl ToolTranscript {
         index: usize,
         name: String,
         args: String,
-        state: bruh_core::event::NestedState,
+        // Whether it failed and how long it took, once it has settled.
+        finished: Option<(bool, Option<Duration>)>,
     ) {
         if !self.pending.iter().any(|(call_id, ..)| call_id == id) {
             return;
@@ -1007,8 +1079,8 @@ impl ToolTranscript {
             });
         }
         let call = &mut calls[index];
-        match state {
-            bruh_core::event::NestedState::Started => {
+        match finished {
+            None => {
                 *call = LiveCall {
                     name,
                     args,
@@ -1016,12 +1088,12 @@ impl ToolTranscript {
                     finished: None,
                 };
             }
-            bruh_core::event::NestedState::Finished { is_error, elapsed } => {
+            Some(finished) => {
                 if call.name.is_empty() {
                     call.name = name;
                     call.args = args;
                 }
-                call.finished = Some((is_error, elapsed));
+                call.finished = Some(finished);
             }
         }
     }
@@ -1134,13 +1206,20 @@ impl ToolTranscript {
 
 /// The outputs `ToolTranscript::push` would keep for `items`, without laying
 /// any of them out: history that is not shown still has its outputs.
-pub(crate) fn tool_outputs(items: &[Item]) -> Vec<std::sync::Arc<crate::outputs::Output>> {
+pub(crate) fn tool_outputs(items: &[pb::Entry]) -> Vec<std::sync::Arc<crate::outputs::Output>> {
     let mut calls: Vec<(&str, &str, &str)> = Vec::new();
     let mut outputs = Vec::new();
     for item in items {
-        match item {
-            Item::ToolCall { id, name, args, .. } => calls.push((id, name, args)),
-            Item::ToolResult {
+        let result = match &item.kind {
+            Some(Kind::ToolCall(call)) => {
+                calls.push((&call.id, &call.name, &call.args));
+                continue;
+            }
+            Some(Kind::ToolResult(result)) => crate::bridge::item(result),
+            _ => continue,
+        };
+        match &result {
+            bruh_core::Item::ToolResult {
                 id,
                 output,
                 is_error,
@@ -2040,15 +2119,15 @@ pub fn note(msg: &str) -> Line<'static> {
 /// An accepted hook result has its own chat row, never dim assistant prose.
 pub fn stop_evaluated(
     source: &str,
-    outcome: bruh_core::stop::StopOutcome,
+    outcome: Option<pb::StopOutcomeKind>,
     message: &str,
 ) -> Vec<Line<'static>> {
-    use bruh_core::stop::StopOutcome;
+    use pb::StopOutcomeKind;
     let (symbol, color) = match outcome {
-        StopOutcome::Completed => ("✓", Color::Green),
-        StopOutcome::Continued => ("↻", Color::Cyan),
-        StopOutcome::Paused => ("Ⅱ", Color::Yellow),
-        StopOutcome::Failed => ("!", ERROR),
+        Some(StopOutcomeKind::Completed) => ("✓", Color::Green),
+        Some(StopOutcomeKind::Continued) => ("↻", Color::Cyan),
+        Some(StopOutcomeKind::Paused) => ("Ⅱ", Color::Yellow),
+        _ => ("!", ERROR),
     };
     let source = display_input(source).replace('\n', " ");
     let message = display_input(message);
@@ -2710,6 +2789,9 @@ pub fn clip_columns(s: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{entries, entry};
+    use bruh_core::Item;
+    use bruh_core::item::MessageOrigin;
 
     mod agent_messages;
 
@@ -2742,13 +2824,13 @@ mod tests {
         let command = "export PATH=$HOME/.bun/bin:$HOME/bin:$HOME/.local/go/bin:$HOME/go/bin:$PATH; sleep 3; k3d cluster delete conformance; k3d cluster create conformance --agents 3";
         let mut tools = ToolTranscript::default();
         tools.push(
-            &Item::ToolCall {
+            &entry(&Item::ToolCall {
                 id: "long".into(),
                 name: "bash".into(),
                 args: serde_json::json!({"command": command, "computer": "adp-bazel-tilt"})
                     .to_string(),
                 opaque: None,
-            },
+            }),
             &SyntaxPalette::default(),
         );
         tools.run_for(Duration::from_secs(198));
@@ -2781,7 +2863,7 @@ mod tests {
     fn a_running_script_shows_its_text_block_rows() {
         let mut tools = ToolTranscript::default();
         tools.push(
-            &Item::ToolCall {
+            &entry(&Item::ToolCall {
                 id: "s".into(),
                 name: "script".into(),
                 args: serde_json::json!({
@@ -2790,7 +2872,7 @@ mod tests {
                 })
                 .to_string(),
                 opaque: None,
-            },
+            }),
             &SyntaxPalette::default(),
         );
         let rows = text_of(&tools.pending_lines(0, 120));
@@ -2829,35 +2911,25 @@ mod tests {
 
     #[test]
     fn a_running_script_short_of_rows_gives_up_its_source_before_its_calls() {
-        use bruh_core::event::NestedState;
         let mut tools = ToolTranscript::new(Places::default());
         let source = (1..=8)
             .map(|n| format!("const v{n} = {n};"))
             .collect::<Vec<_>>()
             .join("\n");
         tools.push(
-            &Item::ToolCall {
+            &entry(&Item::ToolCall {
                 id: "s".into(),
                 name: "script".into(),
                 args: serde_json::json!({ "source": source }).to_string(),
                 opaque: Default::default(),
-            },
+            }),
             &SyntaxPalette::default(),
         );
         for index in 0..8 {
             let args = format!(r#"{{"command":"step {index}"}}"#);
-            tools.nested(
-                "s",
-                index,
-                "bash".into(),
-                args.clone(),
-                NestedState::Started,
-            );
+            tools.nested("s", index, "bash".into(), args.clone(), None);
             if index < 7 {
-                let settled = NestedState::Finished {
-                    is_error: false,
-                    elapsed: None,
-                };
+                let settled = Some((false, None));
                 tools.nested("s", index, "bash".into(), args, settled);
             }
         }
@@ -2893,19 +2965,18 @@ mod tests {
 
     #[test]
     fn a_running_script_lists_its_calls_as_they_start_and_settle() {
-        use bruh_core::event::NestedState;
         let mut tools = ToolTranscript::new(Places::default());
         let source = (1..=8)
             .map(|n| format!("const v{n} = {n};"))
             .collect::<Vec<_>>()
             .join("\n");
         tools.push(
-            &Item::ToolCall {
+            &entry(&Item::ToolCall {
                 id: "s".into(),
                 name: "script".into(),
                 args: serde_json::json!({ "source": source }).to_string(),
                 opaque: Default::default(),
-            },
+            }),
             &SyntaxPalette::default(),
         );
         let text = |tools: &ToolTranscript| -> Vec<String> {
@@ -2927,21 +2998,18 @@ mod tests {
         );
 
         let edit = r#"{"path":"a.rs","old":"x","new":"y"}"#;
-        tools.nested("s", 0, "edit".into(), edit.into(), NestedState::Started);
+        tools.nested("s", 0, "edit".into(), edit.into(), None);
         tools.nested(
             "s",
             0,
             "edit".into(),
             edit.into(),
-            NestedState::Finished {
-                is_error: false,
-                elapsed: Some(Duration::from_millis(3)),
-            },
+            Some((false, Some(Duration::from_millis(3)))),
         );
         let bash = r#"{"command":"cargo test"}"#;
-        tools.nested("s", 1, "bash".into(), bash.into(), NestedState::Started);
+        tools.nested("s", 1, "bash".into(), bash.into(), None);
         // A call for a script that is not running is ignored.
-        tools.nested("other", 0, "bash".into(), bash.into(), NestedState::Started);
+        tools.nested("other", 0, "bash".into(), bash.into(), None);
         let rows = text(&tools);
         let at = |needle: &str| {
             rows.iter()
@@ -2965,10 +3033,7 @@ mod tests {
                 index,
                 "read".into(),
                 format!(r#"{{"path":"f{index}"}}"#),
-                NestedState::Finished {
-                    is_error: index == 9,
-                    elapsed: None,
-                },
+                Some((index == 9, None)),
             );
         }
         let rows = text(&tools);
@@ -2984,7 +3049,7 @@ mod tests {
 
         // Its result ends the live view.
         tools.push(
-            &Item::ToolResult {
+            &entry(&Item::ToolResult {
                 id: "s".into(),
                 output: "{}".into(),
                 is_error: false,
@@ -2994,7 +3059,7 @@ mod tests {
                 synthetic: None,
                 elapsed: None,
                 images: Vec::new(),
-            },
+            }),
             &SyntaxPalette::default(),
         );
         assert!(!tools.calling());
@@ -3009,7 +3074,7 @@ mod tests {
             args: r#"{"command":"sleep 240; grep -E x /tmp/very/long/log | tail -25","computer":"pr-1"}"#.into(),
             opaque: Default::default(),
         };
-        tools.push(&call, &SyntaxPalette::default());
+        tools.push(&entry(&call), &SyntaxPalette::default());
         let text = |tools: &ToolTranscript| -> String {
             tools.pending_lines(0, 80)[0]
                 .spans
@@ -3030,12 +3095,12 @@ mod tests {
         let mut tools = ToolTranscript::new(Places::default());
         let args = r#"{"command":"sleep 3","computer":"pr-1"}"#;
         tools.push(
-            &Item::ToolCall {
+            &entry(&Item::ToolCall {
                 id: "c1".into(),
                 name: "bash".into(),
                 args: args.into(),
                 opaque: Default::default(),
-            },
+            }),
             &SyntaxPalette::default(),
         );
         tools.run_for(Duration::from_millis(3_200));
@@ -3045,7 +3110,7 @@ mod tests {
             .map(|s| s.content.as_ref())
             .collect();
         let done = tools.push(
-            &Item::ToolResult {
+            &entry(&Item::ToolResult {
                 id: "c1".into(),
                 output: "[computer: pr-1]\n".into(),
                 is_error: false,
@@ -3055,7 +3120,7 @@ mod tests {
                 output_kind: Default::default(),
                 metadata: Default::default(),
                 synthetic: None,
-            },
+            }),
             &SyntaxPalette::default(),
         );
         let finished: String = done[0].spans.iter().map(|s| s.content.as_ref()).collect();
@@ -3096,9 +3161,9 @@ mod tests {
         let mut conversation = Conversation::default();
         let text = "  one\n\t界e\u{301}\n\u{1b}[31m\n";
         for width in [12, 24, 80] {
-            let lines = conversation.item_lines(&Item::user(text), false, width, &palette);
+            let lines = conversation.item_lines(&entry(&Item::user(text)), false, width, &palette);
             assert!(lines[0].to_string().contains("YOU"));
-            let body = item_lines(&Item::user(text), false, width);
+            let body = item_lines(&entry(&Item::user(text)), false, width);
             for (shown, expected) in lines[1..lines.len() - 1].iter().zip(&body[1..]) {
                 assert_eq!(
                     shown.to_string().trim_end(),
@@ -3143,7 +3208,8 @@ mod tests {
             Item::assistant("followup"),
         ];
         let mut conversation = Conversation::default();
-        let lines = conversation.history_lines(&items, 24, false, 80, &Palette::default());
+        let lines =
+            conversation.history_lines(&entries(&items), 24, false, 80, &Palette::default());
         let text = text_of(&lines);
         assert_eq!(conversation.turn, 24);
         assert_eq!(text.matches("YOU ·").count(), 1, "{text}");
@@ -3151,11 +3217,12 @@ mod tests {
         assert_eq!(text.matches("BRUH · 24").count(), 1, "{text}");
         assert!(text.contains("CONTEXT"));
         assert!(text.contains("RUNTIME"));
-        let next = conversation.item_lines(&Item::user("next"), false, 80, &Palette::default());
+        let next =
+            conversation.item_lines(&entry(&Item::user("next")), false, 80, &Palette::default());
         assert!(text_of(&next).contains("YOU · 25"));
         // Authorship is metadata, not a heuristic over human-supplied text.
         let literal = conversation.item_lines(
-            &Item::user("Background task notification."),
+            &entry(&Item::user("Background task notification.")),
             false,
             80,
             &Palette::default(),
@@ -3167,11 +3234,11 @@ mod tests {
     fn assistant_chrome_does_not_reduce_markdown_width_or_box_its_body() {
         let palette = Palette::default();
         let mut conversation = Conversation::default();
-        conversation.item_lines(&Item::user("go"), false, 30, &palette);
+        conversation.item_lines(&entry(&Item::user("go")), false, 30, &palette);
         let bruh = conversation.bruh_background(&palette);
         let src =
             "```rust\nlet count = 1234567890;\n```\n\n| left | right |\n| --- | --- |\n| a | b |";
-        let lines = conversation.item_lines(&Item::assistant(src), false, 30, &palette);
+        let lines = conversation.item_lines(&entry(&Item::assistant(src)), false, 30, &palette);
         assert_eq!(lines[1].to_string(), "BRUH · 1");
         assert_eq!(
             lines[2..],
@@ -3202,7 +3269,8 @@ mod tests {
         for turn in 1..=8 {
             let user_bg = Some(rgb(palette.turns.user[(turn - 1) % 2]));
             let bruh_bg = Some(rgb(palette.turns.bruh[(turn - 1) % 3]));
-            let lines = conversation.item_lines(&Item::user("question"), true, 80, &palette);
+            let lines =
+                conversation.item_lines(&entry(&Item::user("question")), true, 80, &palette);
             assert!(lines[1..].iter().all(|line| line.style.bg == user_bg));
             for item in [
                 Item::assistant("**answer** with `code`"),
@@ -3218,7 +3286,7 @@ mod tests {
                 },
                 Item::assistant("more"),
             ] {
-                let lines = conversation.item_lines(&item, true, 80, &palette);
+                let lines = conversation.item_lines(&entry(&item), true, 80, &palette);
                 assert!(!lines.is_empty());
                 assert!(
                     lines.iter().all(|line| line.style.bg == bruh_bg),
@@ -3232,12 +3300,16 @@ mod tests {
                 let aside = Item::user_from("aside", Some(origin));
                 assert!(
                     conversation
-                        .item_lines(&aside, true, 80, &changed)
+                        .item_lines(&entry(&aside), true, 80, &changed)
                         .iter()
                         .all(|line| line.style.bg.is_none())
                 );
-                let lines =
-                    conversation.item_lines(&Item::assistant("followup"), true, 80, &changed);
+                let lines = conversation.item_lines(
+                    &entry(&Item::assistant("followup")),
+                    true,
+                    80,
+                    &changed,
+                );
                 assert!(lines.iter().all(|line| line.style.bg == bruh_bg));
             }
             assert_eq!(conversation.turn, turn);
@@ -3296,10 +3368,12 @@ mod tests {
         let mut conversation = Conversation::default();
         let mut previous = None;
         for _ in 0..12 {
-            let user = conversation.item_lines(&Item::user("question"), false, 80, &palette);
+            let user =
+                conversation.item_lines(&entry(&Item::user("question")), false, 80, &palette);
             let user_bg = user[0].style.bg.unwrap();
             assert_ne!(Some(user_bg), previous);
-            let bruh = conversation.item_lines(&Item::assistant("answer"), false, 80, &palette);
+            let bruh =
+                conversation.item_lines(&entry(&Item::assistant("answer")), false, 80, &palette);
             let bruh_bg = bruh[0].style.bg.unwrap();
             assert_ne!(bruh_bg, user_bg);
             previous = Some(bruh_bg);
@@ -3314,10 +3388,10 @@ mod tests {
         let mut answers = std::collections::BTreeSet::new();
         let mut previous = None;
         for _ in 0..12 {
-            conversation.item_lines(&Item::user("question"), false, 80, &palette);
+            conversation.item_lines(&entry(&Item::user("question")), false, 80, &palette);
             let user = conversation.colours.unwrap().user.unwrap();
             users.insert(user);
-            conversation.item_lines(&Item::assistant("answer"), false, 80, &palette);
+            conversation.item_lines(&entry(&Item::assistant("answer")), false, 80, &palette);
             let bruh = conversation.bruh_background(&palette).unwrap();
             answers.insert(bruh);
             for (a, b) in [(Some(user), Some(bruh)), (previous, Some(user))] {
@@ -3347,15 +3421,15 @@ mod tests {
             conversation.colours.is_none(),
             "empty flush pinned an unseen turn"
         );
-        conversation.item_lines(&Item::user("one"), false, 80, &palette);
+        conversation.item_lines(&entry(&Item::user("one")), false, 80, &palette);
         // Empty tool/history flushes must not pretend that Bruh's answer was shown.
         conversation.bruh_lines(Vec::<OutputRow>::new(), &palette);
-        let next = conversation.item_lines(&Item::user("two"), false, 80, &palette);
+        let next = conversation.item_lines(&entry(&Item::user("two")), false, 80, &palette);
         assert_eq!(next[0].style.bg, Some(rgb([100; 3])));
         // With user shading disabled, Bruh must compare to the last shaded block.
         palette.turns.user.clear();
         palette.turns.bruh = vec![[100; 3], [20; 3]];
-        conversation.item_lines(&Item::user("three"), false, 80, &palette);
+        conversation.item_lines(&entry(&Item::user("three")), false, 80, &palette);
         assert_eq!(conversation.bruh_background(&palette), Some([20; 3]));
     }
 
@@ -3366,9 +3440,11 @@ mod tests {
         palette.turns.bruh = vec![[1, 2, 3]];
         let mut conversation = Conversation::default();
         for _ in 0..4 {
-            let user = conversation.item_lines(&Item::user("question"), false, 80, &palette);
+            let user =
+                conversation.item_lines(&entry(&Item::user("question")), false, 80, &palette);
             assert!(user.iter().all(|line| line.style.bg.is_none()));
-            let reply = conversation.item_lines(&Item::assistant("reply"), false, 80, &palette);
+            let reply =
+                conversation.item_lines(&entry(&Item::assistant("reply")), false, 80, &palette);
             assert!(
                 reply
                     .iter()
@@ -3376,8 +3452,9 @@ mod tests {
             );
         }
         palette.turns.bruh.clear();
-        conversation.item_lines(&Item::user("next"), false, 80, &palette);
-        let reply = conversation.item_lines(&Item::assistant("**reply**"), false, 80, &palette);
+        conversation.item_lines(&entry(&Item::user("next")), false, 80, &palette);
+        let reply =
+            conversation.item_lines(&entry(&Item::assistant("**reply**")), false, 80, &palette);
         assert!(reply.iter().all(|line| line.style.bg.is_none()));
         assert!(
             reply
@@ -3395,13 +3472,13 @@ mod tests {
         palette.turns.user = vec![[0, 0, 0], [100, 100, 100]];
         palette.turns.bruh = vec![[120, 30, 30], [30, 120, 30], [30, 30, 120]];
         let mut conversation = Conversation::default();
-        conversation.item_lines(&Item::user("old session"), false, 80, &palette);
+        conversation.item_lines(&entry(&Item::user("old session")), false, 80, &palette);
         let items = [
             Item::assistant("retained answer"),
             Item::user("latest question"),
             Item::assistant("latest answer"),
         ];
-        let lines = conversation.history_lines(&items, 8, false, 80, &palette);
+        let lines = conversation.history_lines(&entries(&items), 8, false, 80, &palette);
         let row = |text: &str| lines.iter().find(|line| line.to_string() == text).unwrap();
         assert_eq!(
             row("retained answer").style.bg,
@@ -3445,7 +3522,7 @@ mod tests {
 
     #[test]
     fn a_user_message_is_prefixed_on_its_first_line_only() {
-        let out = item_lines(&Item::user("one\ntwo"), false, 80);
+        let out = item_lines(&entry(&Item::user("one\ntwo")), false, 80);
         assert_eq!(text_of(&out), "\n> one\n  two");
     }
 
@@ -3455,8 +3532,8 @@ mod tests {
             text: "thought".into(),
             opaque: None,
         };
-        assert!(item_lines(&item, false, 80).is_empty());
-        assert!(text_of(&item_lines(&item, true, 80)).contains("thought"));
+        assert!(item_lines(&entry(&item), false, 80).is_empty());
+        assert!(text_of(&item_lines(&entry(&item), true, 80)).contains("thought"));
     }
 
     #[test]
@@ -3467,7 +3544,7 @@ mod tests {
             text: "  ".into(),
             opaque: None,
         };
-        assert!(item_lines(&item, true, 80).is_empty());
+        assert!(item_lines(&entry(&item), true, 80).is_empty());
     }
 
     #[test]
@@ -3478,7 +3555,7 @@ mod tests {
             args: "{}".into(),
             opaque: None,
         };
-        assert_eq!(text_of(&item_lines(&call, true, 80)), "  ⠋ bash");
+        assert_eq!(text_of(&item_lines(&entry(&call), true, 80)), "  ⠋ bash");
     }
 
     #[test]
@@ -3509,13 +3586,13 @@ mod tests {
             Item::assistant("answer"),
         ];
 
-        let hidden = text_of(&history_lines(&items, false, 80));
+        let hidden = text_of(&history_lines(&entries(&items), false, 80));
         assert!(hidden.contains("> question"));
         assert!(!hidden.contains("thought"));
         assert!(hidden.contains("❯ bash pwd"));
         assert!(hidden.contains("⎿ /tmp"));
         assert!(hidden.contains("answer"));
-        assert!(text_of(&history_lines(&items, true, 80)).contains("thought"));
+        assert!(text_of(&history_lines(&entries(&items), true, 80)).contains("thought"));
     }
 
     #[test]
@@ -3559,9 +3636,9 @@ mod tests {
         let mut live_projector = ToolTranscript::default();
         let live: Vec<_> = items
             .iter()
-            .flat_map(|item| live_projector.push(item, &SyntaxPalette::default()))
+            .flat_map(|item| live_projector.push(&entry(item), &SyntaxPalette::default()))
             .collect();
-        let resumed = history_lines(&items, false, 80);
+        let resumed = history_lines(&entries(&items), false, 80);
 
         let live = Conversation::default().bruh_lines(live, &Palette::default());
         assert_eq!(live, resumed);
@@ -3662,7 +3739,7 @@ mod tests {
             },
         ];
 
-        let text = text_of(&history_lines(&items, false, 80));
+        let text = text_of(&history_lines(&entries(&items), false, 80));
         let slow_call = text.find("❯ bash sleep 2; echo slow").unwrap();
         let slow_result = text.find("slow result").unwrap();
         let fast_call = text.find("❯ bash echo fast").unwrap();
@@ -3687,7 +3764,11 @@ mod tests {
             args: r#"{"command":"cargo test"}"#.into(),
             opaque: None,
         };
-        assert!(tools.push(&call, &SyntaxPalette::default()).is_empty());
+        assert!(
+            tools
+                .push(&entry(&call), &SyntaxPalette::default())
+                .is_empty()
+        );
         assert_eq!(text_of(&tools.pending_lines(0, 80)), "  ⠋ bash cargo test");
         assert_eq!(text_of(&tools.pending_lines(1, 80)), "  ⠙ bash cargo test");
 
@@ -3702,7 +3783,7 @@ mod tests {
             elapsed: Some(Duration::from_secs(90)),
             images: Vec::new(),
         };
-        let lines = tools.push(&result, &SyntaxPalette::default());
+        let lines = tools.push(&entry(&result), &SyntaxPalette::default());
         assert_eq!(text_of(&lines), "  ❯ 1m30s bash cargo test\n  ⎿ ok");
         // The command is coloured as bash; an argument keeps the default.
         let span = |text: &str| lines[0].spans.iter().find(|s| s.content == text).unwrap();
@@ -3817,12 +3898,12 @@ mod tests {
             ..Default::default()
         });
         tools.push(
-            &Item::ToolCall {
+            &entry(&Item::ToolCall {
                 id: "c".into(),
                 name: "bash".into(),
                 args: r#"{"command":"cd /home/me/project && cargo build"}"#.into(),
                 opaque: None,
-            },
+            }),
             &SyntaxPalette::default(),
         );
         assert!(text_of(&tools.pending_lines(0, 80)).ends_with("bash cargo build"));
@@ -3979,12 +4060,12 @@ mod tests {
         // A `cd` the heading cannot fold away is the first command.
         let mut tools = ToolTranscript::new(Places::default());
         tools.push(
-            &Item::ToolCall {
+            &entry(&Item::ToolCall {
                 id: "c".into(),
                 name: "bash".into(),
                 args: serde_json::json!({ "command": command }).to_string(),
                 opaque: None,
-            },
+            }),
             &SyntaxPalette::default(),
         );
         let running = tools.pending_lines(0, 200);
@@ -4024,12 +4105,12 @@ mod tests {
         let mut tools = ToolTranscript::new(places);
         let args = serde_json::json!({ "command": command }).to_string();
         tools.push(
-            &Item::ToolCall {
+            &entry(&Item::ToolCall {
                 id: "c".into(),
                 name: "bash".into(),
                 args: args.clone(),
                 opaque: None,
-            },
+            }),
             &SyntaxPalette::default(),
         );
         let running = tools.pending_lines(0, 80);
@@ -4121,12 +4202,12 @@ mod tests {
         );
         let mut transcript = ToolTranscript::new(places);
         transcript.push(
-            &Item::ToolCall {
+            &entry(&Item::ToolCall {
                 id: "raw".into(),
                 name: "bash".into(),
                 args: r#"{"command":"echo"}"#.into(),
                 opaque: None,
-            },
+            }),
             &syntax,
         );
         let result = Item::ToolResult {
@@ -4140,7 +4221,10 @@ mod tests {
             elapsed: None,
             images: Vec::new(),
         };
-        assert_eq!(text_of(&transcript.push(&result, &syntax)), expected);
+        assert_eq!(
+            text_of(&transcript.push(&entry(&result), &syntax)),
+            expected
+        );
     }
 
     #[test]
@@ -4192,7 +4276,7 @@ mod tests {
                 images: Vec::new(),
             };
             let raw = text_of(&item_lines_with_palette(
-                &item,
+                &entry(&item),
                 false,
                 120,
                 &MarkdownPalette::default(),
@@ -4297,7 +4381,7 @@ mod tests {
             "[note from tests]\nCI is **red**",
             Some(MessageOrigin::Agent),
         );
-        let lines = conversation.item_lines(&note, false, 80, &Palette::default());
+        let lines = conversation.item_lines(&entry(&note), false, 80, &Palette::default());
         assert_eq!(text_of(&lines), "\n── tests · NOTE\n  │ CI is red");
         assert_eq!(
             conversation.turn, 0,
@@ -4307,13 +4391,13 @@ mod tests {
             "[request #4 from root]\ncount them",
             Some(MessageOrigin::Agent),
         );
-        let lines = conversation.item_lines(&request, false, 80, &Palette::default());
+        let lines = conversation.item_lines(&entry(&request), false, 80, &Palette::default());
         assert_eq!(text_of(&lines), "\n── root · REQUEST #4\n  │ count them");
         let reply = Item::user_from(
             "[reply from tests]\nCI is **green**",
             Some(MessageOrigin::Agent),
         );
-        let lines = conversation.item_lines(&reply, false, 80, &Palette::default());
+        let lines = conversation.item_lines(&entry(&reply), false, 80, &Palette::default());
         assert_eq!(text_of(&lines), "\n── tests · REPLY\n  │ CI is green");
         assert_eq!(conversation.turn, 0, "a reply is not a human turn");
     }
@@ -4324,10 +4408,10 @@ mod tests {
         for width in [32, 80, 160] {
             let render = |kind| {
                 Conversation::default().item_lines(
-                    &Item::user_from(
+                    &entry(&Item::user_from(
                         format!("[{kind} from tests]\n{body}"),
                         Some(MessageOrigin::Agent),
-                    ),
+                    )),
                     false,
                     width,
                     &Palette::default(),
@@ -4508,16 +4592,16 @@ mod tests {
 
     #[test]
     fn accepted_check_outcomes_are_distinct_chat_rows_not_dim_asides() {
-        use bruh_core::stop::StopOutcome;
+        use pb::StopOutcomeKind;
         for outcome in [
-            StopOutcome::Completed,
-            StopOutcome::Continued,
-            StopOutcome::Paused,
-            StopOutcome::Failed,
+            StopOutcomeKind::Completed,
+            StopOutcomeKind::Continued,
+            StopOutcomeKind::Paused,
+            StopOutcomeKind::Failed,
         ] {
             let rows = stop_evaluated(
                 "goal",
-                outcome,
+                Some(outcome),
                 "completed — tests passed\nObserved exit code 0.",
             );
             assert!(text_of(&rows).contains("goal check: completed — tests passed"));
@@ -5231,21 +5315,18 @@ mod wrap_tests {
 
 /// Which live buffer an arriving item corresponds to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
+pub enum Streamed {
     Text,
     Reasoning,
     /// Never streams: user echoes, tool calls, tool results.
     Other,
 }
 
-pub fn kind_of(item: &Item) -> Kind {
-    match item {
-        Item::Message {
-            role: Role::Assistant,
-            ..
-        } => Kind::Text,
-        Item::Reasoning { .. } => Kind::Reasoning,
-        _ => Kind::Other,
+pub fn kind_of(item: &pb::Entry) -> Streamed {
+    match &item.kind {
+        Some(Kind::Message(message)) if entry::role(message) == Role::Assistant => Streamed::Text,
+        Some(Kind::Reasoning(_)) => Streamed::Reasoning,
+        _ => Streamed::Other,
     }
 }
 
@@ -5508,11 +5589,11 @@ impl Drawn {
     /// before any item does, so both are already in scrollback. Consuming the
     /// flag made the first item swallow it and the second reprint a tail the
     /// user had already watched appear. Cleared by `finish_response`.
-    pub fn needs_print(&mut self, item: &Item) -> bool {
+    pub fn needs_print(&mut self, item: &pb::Entry) -> bool {
         match kind_of(item) {
-            Kind::Text => !self.text,
-            Kind::Reasoning => !self.reasoning,
-            Kind::Other => true,
+            Streamed::Text => !self.text,
+            Streamed::Reasoning => !self.reasoning,
+            Streamed::Other => true,
         }
     }
 
@@ -5525,6 +5606,8 @@ impl Drawn {
 #[cfg(test)]
 mod drawn_tests {
     use super::*;
+    use crate::tests::entry;
+    use bruh_core::Item;
 
     fn reasoning() -> Item {
         Item::Reasoning {
@@ -5543,15 +5626,15 @@ mod drawn_tests {
         d.mark(false); // deltas for the first block
         d.mark(false); // deltas for the second, same contiguous run
 
-        assert!(!d.needs_print(&Item::assistant("first")));
-        assert!(d.needs_print(&Item::ToolCall {
+        assert!(!d.needs_print(&entry(&Item::assistant("first"))));
+        assert!(d.needs_print(&entry(&Item::ToolCall {
             id: "c1".into(),
             name: "bash".into(),
             args: "{}".into(),
             opaque: None,
-        }));
+        })));
         assert!(
-            !d.needs_print(&Item::assistant("second")),
+            !d.needs_print(&entry(&Item::assistant("second"))),
             "second text item reprinted what the deltas already drew"
         );
     }
@@ -5562,25 +5645,25 @@ mod drawn_tests {
     fn a_new_response_starts_clean() {
         let mut d = Drawn::default();
         d.mark(false);
-        assert!(!d.needs_print(&Item::assistant("streamed")));
+        assert!(!d.needs_print(&entry(&Item::assistant("streamed"))));
         d.finish_response();
         assert!(
-            d.needs_print(&Item::assistant("not streamed")),
+            d.needs_print(&entry(&Item::assistant("not streamed"))),
             "flags leaked into the next response"
         );
     }
     #[test]
     fn an_item_nothing_streamed_still_needs_printing() {
         let mut d = Drawn::default();
-        assert!(d.needs_print(&Item::assistant("hi")));
-        assert!(d.needs_print(&Item::user("hi")));
+        assert!(d.needs_print(&entry(&Item::assistant("hi"))));
+        assert!(d.needs_print(&entry(&Item::user("hi"))));
     }
 
     #[test]
     fn streamed_prose_is_not_printed_again() {
         let mut d = Drawn::default();
         d.mark(false);
-        assert!(!d.needs_print(&Item::assistant("hi")));
+        assert!(!d.needs_print(&entry(&Item::assistant("hi"))));
     }
 
     #[test]
@@ -5592,8 +5675,11 @@ mod drawn_tests {
         d.mark(true);
         d.mark(false);
 
-        assert!(!d.needs_print(&reasoning()), "reasoning reprinted");
-        assert!(!d.needs_print(&Item::assistant("hi")), "prose reprinted");
+        assert!(!d.needs_print(&entry(&reasoning())), "reasoning reprinted");
+        assert!(
+            !d.needs_print(&entry(&Item::assistant("hi"))),
+            "prose reprinted"
+        );
     }
 
     #[test]
@@ -5603,27 +5689,33 @@ mod drawn_tests {
         let mut d = Drawn::default();
         d.mark(false);
 
-        assert!(d.needs_print(&reasoning()), "reasoning item was swallowed");
-        assert!(!d.needs_print(&Item::assistant("hi")), "prose reprinted");
+        assert!(
+            d.needs_print(&entry(&reasoning())),
+            "reasoning item was swallowed"
+        );
+        assert!(
+            !d.needs_print(&entry(&Item::assistant("hi"))),
+            "prose reprinted"
+        );
     }
 
     #[test]
     fn a_user_echo_always_prints() {
         let mut d = Drawn::default();
         d.mark(false);
-        assert!(d.needs_print(&Item::user("typed")));
+        assert!(d.needs_print(&entry(&Item::user("typed"))));
     }
 
     #[test]
     fn tool_items_are_neither() {
         assert_eq!(
-            kind_of(&Item::ToolCall {
+            kind_of(&entry(&Item::ToolCall {
                 id: "c".into(),
                 name: "bash".into(),
                 args: "{}".into(),
                 opaque: None,
-            }),
-            Kind::Other
+            })),
+            Streamed::Other
         );
     }
 }
@@ -5635,7 +5727,7 @@ mod drawn_tests {
 /// columns, so transitions never move the segments beside it.
 pub fn phase_label(phase: Phase) -> String {
     match phase {
-        Phase::Idle => " WAITING ",
+        Phase::Idle | Phase::Unspecified => " WAITING ",
         Phase::AwaitingProvider => " PROVIDR ",
         Phase::RunningTools => " TOOLCLL ",
         Phase::CheckingStop => " CHECKNG ",
@@ -5645,7 +5737,7 @@ pub fn phase_label(phase: Phase) -> String {
 
 fn phase_palette(phase: Phase, palette: &StatePalette) -> StateStylePalette {
     match phase {
-        Phase::Idle => palette.waiting,
+        Phase::Idle | Phase::Unspecified => palette.waiting,
         Phase::AwaitingProvider | Phase::CheckingStop => palette.provider,
         Phase::RunningTools => palette.tool_call,
     }
@@ -5900,6 +5992,7 @@ mod picker_tests {
 #[cfg(test)]
 mod prompt_tests {
     use super::{MARK, prompt_rows};
+    use crate::tests::entry;
     use unicode_width::UnicodeWidthStr;
 
     fn rows(text: &str, cursor: usize, width: usize, max: usize) -> (Vec<String>, (u16, u16)) {
@@ -5918,12 +6011,13 @@ mod prompt_tests {
         let text = "alpha beta gamma delta\n\tnested words follow here\n";
         for width in 8..40 {
             let (draft, _) = super::prompt_rows(text, 0, width, usize::MAX);
-            let echo: Vec<_> = super::item_lines(&bruh_core::Item::user(text), false, width)
-                .into_iter()
-                .skip(1)
-                .flat_map(|line| super::wrap_row(line, width))
-                .map(|row| row.line)
-                .collect();
+            let echo: Vec<_> =
+                super::item_lines(&entry(&bruh_core::Item::user(text)), false, width)
+                    .into_iter()
+                    .skip(1)
+                    .flat_map(|line| super::wrap_row(line, width))
+                    .map(|row| row.line)
+                    .collect();
             let flatten = |rows: Vec<ratatui::text::Line<'static>>| {
                 rows.into_iter()
                     .map(|row| row.to_string().trim_end().to_string())
@@ -5936,7 +6030,7 @@ mod prompt_tests {
     #[test]
     fn a_pasted_final_blank_line_survives_the_durable_echo() {
         let text = "code\n\n";
-        let echo = super::item_lines(&bruh_core::Item::user(text), false, 80);
+        let echo = super::item_lines(&entry(&bruh_core::Item::user(text)), false, 80);
         assert_eq!(
             echo.iter()
                 .skip(1)
@@ -5972,7 +6066,7 @@ mod prompt_tests {
             ["> head", "      日本    👩‍💻e\u{0301} X", "  ␛[31mred␡�"]
         );
         assert_eq!(caret, (12, 2));
-        let echo = super::item_lines(&bruh_core::Item::user(text), false, 80);
+        let echo = super::item_lines(&entry(&bruh_core::Item::user(text)), false, 80);
         assert_eq!(
             echo.iter()
                 .skip(1)

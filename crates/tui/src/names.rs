@@ -45,7 +45,7 @@ impl crate::Ui {
         name: Option<String>,
     ) {
         let selected = self.inbox.snapshot();
-        if selected.session_path.as_ref() != Some(&path)
+        if crate::link::path(&selected.session_path).as_ref() != Some(&path)
             || selected.generation != generation
             || revision <= self.session_name_revision
             || self.name_saves.desired(&path).is_some()

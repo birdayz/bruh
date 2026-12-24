@@ -1191,6 +1191,7 @@ dependencies = [
  "bruh-secrets",
  "bruh-session-store",
  "bruh-speech",
+ "bruh-web",
  "chrono",
  "crossterm",
  "flate2",

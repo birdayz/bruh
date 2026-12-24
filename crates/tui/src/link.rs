@@ -15,21 +15,41 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use bruh_core::action::{Action, Snapshot};
 use bruh_core::delivery;
-use bruh_core::inbox::PendingInput;
 use bruh_core::plugin::{CommandOutput, PluginControl, PluginInput, PluginStatus};
 use bruh_core::provider::{EffortOptions, ProviderId};
+use bruh_proto::pb;
 use futures_util::future::BoxFuture;
 use tokio::sync::{mpsc, watch};
+
+/// What an action asks of the root, as `RunAction` carries it.
+pub use bruh_proto::pb::__buffa::oneof::action_spec::Kind as ActionKind;
+/// One change to an agent, as `Watch` carries it.
+pub use bruh_proto::pb::__buffa::oneof::agent_update::Change;
+/// One queued input, as the root's queue lists it.
+pub use bruh_proto::pb::__buffa::oneof::pending_input_item::Kind as PendingKind;
+
+/// An action for the root's queue.
+pub fn action(kind: ActionKind) -> pb::ActionSpec {
+    pb::ActionSpec {
+        kind: Some(kind),
+        ..Default::default()
+    }
+}
+
+/// A path the protocol sends as a string, empty for none.
+pub fn path(text: &str) -> Option<std::path::PathBuf> {
+    (!text.is_empty()).then(|| std::path::PathBuf::from(text))
+}
 
 /// The root's queue: where typed input and local commands go, and what is
 /// waiting in it.
 pub trait Queue: Send + Sync {
-    fn snapshot(&self) -> Snapshot;
+    /// The queue as the host last sent it: its generation, journal, settings,
+    /// actions and pending input (running first, then queued), generations
+    /// numbered by the connection.
+    fn snapshot(&self) -> pb::InboxSnapshot;
     fn delivery(&self) -> delivery::Snapshot;
-    /// Running first, then queued, in order.
-    fn pending(&self) -> Vec<PendingInput>;
     /// Refused when the message did not reach the queue (over a connection
     /// that is down, say): the caller still has the text.
     fn push_user(&self, text: String) -> Result<()>;
@@ -37,9 +57,9 @@ pub trait Queue: Send + Sync {
     /// crate's tests) prepares one; a host applies its commands' input itself.
     fn push_plugin(&self, input: PluginInput);
     fn push_control(&self, control: PluginControl);
-    fn push_action(&self, action: Action);
+    fn push_action(&self, action: pb::ActionSpec);
     /// `None` when the session has moved on from `generation`.
-    fn push_action_for(&self, generation: u64, action: Action) -> Option<u64>;
+    fn push_action_for(&self, generation: u64, action: pb::ActionSpec) -> Option<u64>;
     fn observe_effort_options(&self, provider: &ProviderId, model: &str, options: EffortOptions);
     /// Nothing queued, running or waiting to settle.
     fn is_empty(&self) -> bool;
@@ -55,10 +75,21 @@ pub trait Queue: Send + Sync {
     /// The saved session the human picked (Ctrl-S) in `generation`: the
     /// connection opens it, switches to it, or reloads the one shown.
     fn select_session(&self, generation: u64, path: std::path::PathBuf) -> Selected {
-        match self.push_action_for(generation, Action::Resume(path)) {
+        match self.push_action_for(
+            generation,
+            action(ActionKind::Resume(path.display().to_string())),
+        ) {
             Some(_) => Selected::Done,
             None => Selected::Changed,
         }
+    }
+    /// The queue's session generation.
+    fn generation(&self) -> u64 {
+        self.snapshot().generation
+    }
+    /// The journal of the session shown, when it keeps one.
+    fn session_path(&self) -> Option<std::path::PathBuf> {
+        path(&self.snapshot().session_path)
     }
 }
 
@@ -71,41 +102,6 @@ pub enum Selected {
     Done,
     /// What to say on the line under the status bar.
     Said(String),
-}
-
-#[cfg(test)]
-impl Queue for bruh_core::Inbox {
-    fn snapshot(&self) -> Snapshot {
-        bruh_core::Inbox::snapshot(self)
-    }
-    fn delivery(&self) -> delivery::Snapshot {
-        bruh_core::Inbox::delivery(self)
-    }
-    fn pending(&self) -> Vec<PendingInput> {
-        bruh_core::Inbox::pending(self)
-    }
-    fn push_user(&self, text: String) -> Result<()> {
-        bruh_core::Inbox::push_user(self, text);
-        Ok(())
-    }
-    fn push_plugin(&self, input: PluginInput) {
-        bruh_core::Inbox::push_plugin(self, input);
-    }
-    fn push_control(&self, control: PluginControl) {
-        bruh_core::Inbox::push_control(self, control);
-    }
-    fn push_action(&self, action: Action) {
-        bruh_core::Inbox::push_action(self, action);
-    }
-    fn push_action_for(&self, generation: u64, action: Action) -> Option<u64> {
-        bruh_core::Inbox::push_action_for(self, generation, action)
-    }
-    fn observe_effort_options(&self, provider: &ProviderId, model: &str, options: EffortOptions) {
-        bruh_core::Inbox::observe_effort_options(self, provider, model, options);
-    }
-    fn is_empty(&self) -> bool {
-        bruh_core::Inbox::is_empty(self)
-    }
 }
 
 /// The root's plugin commands: their names, what they report, and running one.
@@ -175,7 +171,7 @@ impl TaskView for bruh_core::task::Tasks {
 pub struct AgentTranscript {
     /// Changes whenever the cached items change, including history replacement.
     pub revision: u64,
-    pub items: Vec<bruh_core::Item>,
+    pub items: Vec<pb::Entry>,
 }
 
 /// The session's other agents.
@@ -341,15 +337,13 @@ pub struct Recovery {
     /// The session shown, opened again because the human picked it: said as
     /// a resumed session is.
     pub reloaded: bool,
-    pub items: Vec<bruh_core::Item>,
+    pub items: Vec<pb::Entry>,
     pub human_turns: usize,
-    pub settings: bruh_core::action::Settings,
-    pub cwd: std::path::PathBuf,
+    /// The root's status: its settings, directory, cost and phase.
+    pub status: pb::AgentStatus,
     pub context_files: Vec<std::path::PathBuf>,
-    pub cost: bruh_core::item::Cost,
     pub context_measured: bool,
     pub running_turn: Option<u64>,
-    pub phase: bruh_core::state::Phase,
     pub streaming_text: String,
     pub streaming_reasoning: String,
     pub title: Option<String>,
@@ -373,7 +367,7 @@ pub struct Earlier {
     /// How many transcript entries come before the ones given.
     pub count: usize,
     /// Their items, oldest first. Dropped unsent when they cannot be loaded.
-    pub items: tokio::sync::oneshot::Receiver<Vec<bruh_core::Item>>,
+    pub items: tokio::sync::oneshot::Receiver<Vec<pb::Entry>>,
 }
 
 /// The source of the notices a connection adapter emits about its own calls:
@@ -444,7 +438,7 @@ pub trait Connection: Send + Sync {
 /// What the terminal needs of a conversation to start showing it: its history
 /// and settings as they are now, and the handles above.
 pub struct Start {
-    pub items: Vec<bruh_core::Item>,
+    pub items: Vec<pb::Entry>,
     /// Original human inputs in `items`, for numbering turns.
     pub human_turns: usize,
     pub provider: ProviderId,
@@ -455,7 +449,10 @@ pub struct Start {
     pub home: Option<std::path::PathBuf>,
     pub session_path: Option<std::path::PathBuf>,
     pub context_files: Vec<std::path::PathBuf>,
-    pub cost: bruh_core::item::Cost,
+    pub cost: pb::Cost,
+    /// The root's status the terminal starts from: later statuses are told
+    /// apart from it (its phase, the call it is running).
+    pub status: pb::AgentStatus,
     /// The current context has a main-request measurement.
     pub context_measured: bool,
     pub inbox: Arc<dyn Queue>,
@@ -475,41 +472,109 @@ pub struct Start {
     pub earlier: Option<Earlier>,
 }
 
-#[cfg(test)]
-impl Start {
-    /// An in-process agent, wired to report to the terminal: this crate's
-    /// tests drive the terminal on core's handles.
-    pub fn local(
-        agent: &mut bruh_core::Agent,
-        sessions: Option<Arc<dyn bruh_core::session_store::SessionStore>>,
-        providers: bruh_core::provider::Providers,
-    ) -> Self {
-        agent.set_session_store(sessions);
-        agent.set_providers(providers);
-        let (task_tx, task_news) = bruh_core::event::channel();
-        agent.report_tasks_to(task_tx);
-        Start {
-            items: agent.items().to_vec(),
-            human_turns: agent.human_turns(),
-            provider: agent.provider_id(),
-            model: agent.model().to_string(),
-            effort: agent.effort().map(str::to_owned),
-            cwd: agent.cwd().to_path_buf(),
-            home: std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .map(std::path::PathBuf::from),
-            session_path: agent.session_path().map(std::path::Path::to_path_buf),
-            context_files: agent.context_files().to_vec(),
-            cost: agent.cost(),
-            context_measured: agent.last_input_tokens().is_some(),
-            inbox: Arc::new(agent.inbox()),
-            commands: Arc::new(agent.commands()),
-            tasks: Arc::new(agent.tasks().clone()),
-            task_news,
-            recoveries: None,
-            connection: None,
-            daemon: None,
-            earlier: None,
-        }
+/// What the root's conversation tells the terminal, in order, as the
+/// protocol carries it.
+#[derive(Debug)]
+pub enum News {
+    /// Queued input woke the root; this is turn `n`, as the connection
+    /// numbers them.
+    Started(u64),
+    /// One change to the root: its status, streamed output, a settled entry,
+    /// a notice, progress, a running script's call, its delivery, or the end
+    /// of its turn.
+    Root(Change),
+    /// The name of the session shown in `generation` changed.
+    Title {
+        path: std::path::PathBuf,
+        generation: u64,
+        title: pb::Title,
+    },
+    /// A session switch the host runs, as it goes.
+    Switch(pb::SessionSwitch),
+}
+
+/// The terminal's side of the root's conversation: its news, and stopping
+/// its turns.
+pub struct Root {
+    pub news: mpsc::UnboundedReceiver<News>,
+    stop: Arc<watch::Sender<u64>>,
+    maintenance: Arc<watch::Sender<u64>>,
+    /// Set before the handle drops: the host suspends a running turn for the
+    /// next executor instead of stopping it (RFC 0035).
+    suspend: Arc<std::sync::atomic::AtomicBool>,
+    /// Dropped, it tells the connection the terminal let go.
+    _dropped: watch::Sender<()>,
+}
+
+impl Root {
+    /// Stop turn `n` if it is still running. Naming the turn keeps a late
+    /// request from stopping the next one.
+    pub fn stop(&self, turn: u64) {
+        self.stop.send_if_modified(|stopped| {
+            let newer = turn > *stopped;
+            *stopped = (*stopped).max(turn);
+            newer
+        });
+        self.cancel_maintenance();
     }
+
+    /// Cancel idle auxiliary work without inventing a conversational turn ID.
+    pub fn cancel_maintenance(&self) {
+        self.maintenance
+            .send_modify(|revision| *revision = revision.wrapping_add(1));
+    }
+
+    /// Let go for a host shutdown (RFC 0035): a running turn is suspended
+    /// for whoever continues its journal, not stopped.
+    pub fn suspend(self) {
+        self.suspend
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// A shared switch that suspends instead of stopping when the handle
+    /// drops, for owners that drop the handle elsewhere.
+    pub fn suspender(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.suspend.clone()
+    }
+
+    /// A handle whose news the caller writes, for testing the terminal.
+    #[cfg(test)]
+    pub fn scripted() -> (Self, mpsc::UnboundedSender<News>) {
+        let (root, elsewhere) = Self::elsewhere();
+        (root, elsewhere.news)
+    }
+
+    /// A handle for a conversation the caller relays: the returned
+    /// [`Elsewhere`] writes its news and carries the terminal's stops.
+    pub fn elsewhere() -> (Self, Elsewhere) {
+        let (news_tx, news) = mpsc::unbounded_channel();
+        let (stop, stop_rx) = watch::channel(0);
+        let (maintenance, maintenance_rx) = watch::channel(0);
+        let (dropped, dropped_rx) = watch::channel(());
+        let root = Root {
+            news,
+            stop: Arc::new(stop),
+            maintenance: Arc::new(maintenance),
+            suspend: Default::default(),
+            _dropped: dropped,
+        };
+        let elsewhere = Elsewhere {
+            news: news_tx,
+            stop: stop_rx,
+            maintenance: maintenance_rx,
+            dropped: dropped_rx,
+        };
+        (root, elsewhere)
+    }
+}
+
+/// The connection's side of a [`Root`].
+pub struct Elsewhere {
+    pub news: mpsc::UnboundedSender<News>,
+    /// The highest turn the terminal asked to stop.
+    pub stop: watch::Receiver<u64>,
+    /// Bumped each time the terminal cancels idle maintenance.
+    pub maintenance: watch::Receiver<u64>,
+    /// Closes when the terminal drops its handle.
+    pub dropped: watch::Receiver<()>,
 }

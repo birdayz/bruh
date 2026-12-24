@@ -17,23 +17,19 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use async_trait::async_trait;
-use bruh_core::action::{Action, Settings, Snapshot};
+use bruh_core::action::Settings;
 use bruh_core::delivery;
-use bruh_core::driver::{Elsewhere, Ended, News, Root};
-use bruh_core::event::{Event, EventTx};
-use bruh_core::inbox::PendingInput;
-use bruh_core::item::Usage;
+use bruh_core::event::EventTx;
 use bruh_core::plugin::{CommandOutput, PluginControl, PluginInput, PluginStatus};
 use bruh_core::provider::{EffortOptions, Provider, ProviderId, ProviderLogin, Providers};
 use bruh_core::session::{Loaded, Meta, SessionWriter};
 use bruh_core::session_store::{
     SessionCursor, SessionInfo, SessionPage, SessionQuery, SessionStore,
 };
-use bruh_core::state::Phase;
 use bruh_proto::client::{Channel, ConnectError, ErrorCode, Transport, WatchStream};
 use bruh_proto::pb;
 use bruh_proto::service::BruhServiceClient;
-use bruh_tui::link::{ConnectionState, Reconnected};
+use bruh_tui::link::{ActionKind, ConnectionState, Elsewhere, News, Reconnected, Root};
 use bruh_web::proto_conv;
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
@@ -482,7 +478,7 @@ impl Views {
             .map(PathBuf::from);
         let context_files: Vec<PathBuf> =
             snapshot.context_files.iter().map(PathBuf::from).collect();
-        let cost = proto_conv::cost_from_proto(root_status.cost.as_option());
+        let cost = root_status.cost.as_option().cloned().unwrap_or_default();
         let context_measured = root_status.context_tokens.is_some();
 
         let mut initial_state =
@@ -555,6 +551,7 @@ impl Views {
             session_path,
             context_files,
             cost,
+            status: root_status,
             context_measured,
             inbox: link.clone(),
             commands: link.clone(),
@@ -926,7 +923,7 @@ struct Backfill {
     /// Agent, transcript epoch and the index its window starts at.
     windows: Vec<(String, u64, u64)>,
     /// The terminal waiting for the root's.
-    root: Option<tokio::sync::oneshot::Sender<Vec<bruh_core::Item>>>,
+    root: Option<tokio::sync::oneshot::Sender<Vec<pb::Entry>>>,
 }
 
 /// What `snapshot` leaves out, and the terminal's side of waiting for the
@@ -964,11 +961,14 @@ fn backfill(snapshot: &pb::Snapshot) -> (Option<bruh_tui::link::Earlier>, Option
     (earlier, Some(Backfill { windows, root }))
 }
 
-fn transcript_items(agent: &pb::Agent) -> Vec<bruh_core::Item> {
+/// What the terminal draws of an agent's transcript window: its entries,
+/// those of a kind this side does not know left out.
+fn transcript_items(agent: &pb::Agent) -> Vec<pb::Entry> {
     agent
         .transcript
         .iter()
-        .filter_map(proto_conv::entry_to_item)
+        .filter(|entry| entry.kind.is_some())
+        .cloned()
         .collect()
 }
 
@@ -1059,9 +1059,8 @@ struct State {
     generation_base: u64,
     turn_base: u64,
     turn_highwater: u64,
-    snapshot: Snapshot,
-    pending: Vec<PendingInput>,
-    empty: bool,
+    /// The root's queue as the host last sent it, generations translated.
+    inbox: pb::InboxSnapshot,
     delivery: Option<delivery::Snapshot>,
     command_names: Vec<String>,
     plugin_statuses: Vec<PluginStatus>,
@@ -1075,10 +1074,7 @@ struct State {
     task_list: (Vec<bruh_core::task::Listing>, usize, Instant),
     settings: Settings,
     cwd: PathBuf,
-    phase: Phase,
-    cost: bruh_core::item::Cost,
     running_turn: Option<u64>,
-    active_call_id: Option<String>,
     session_path: Option<PathBuf>,
     title: Option<String>,
     title_revision: u64,
@@ -1111,9 +1107,10 @@ impl Default for State {
             generation_base: 0,
             turn_base: 0,
             turn_highwater: 0,
-            snapshot: Snapshot::default(),
-            pending: Vec::new(),
-            empty: true,
+            inbox: pb::InboxSnapshot {
+                empty: true,
+                ..Default::default()
+            },
             delivery: None,
             command_names: Vec::new(),
             plugin_statuses: Vec::new(),
@@ -1129,10 +1126,7 @@ impl Default for State {
                 effort: None,
             },
             cwd: PathBuf::new(),
-            phase: Phase::Idle,
-            cost: bruh_core::item::Cost::default(),
             running_turn: None,
-            active_call_id: None,
             session_path: None,
             title: None,
             title_revision: 0,
@@ -1165,15 +1159,9 @@ impl State {
                 model: status.model.clone(),
                 effort: (!status.effort.is_empty()).then(|| status.effort.clone()),
             },
-            phase: status
-                .phase
-                .as_known()
-                .map_or(Phase::Idle, proto_conv::phase_from_proto),
-            cost: proto_conv::cost_from_proto(status.cost.as_option()),
             cwd: PathBuf::from(&status.cwd),
             running_turn: snapshot.running_turn,
             turn_highwater: snapshot.running_turn.unwrap_or(0),
-            active_call_id: status.activity.as_option().and_then(|a| a.id.clone()),
             session_path: snapshot
                 .session_path
                 .as_deref()
@@ -1291,22 +1279,27 @@ impl State {
     }
 
     fn set_inbox(&mut self, proto: &pb::InboxSnapshot) {
-        let (mut snapshot, mut pending, empty) = proto_conv::inbox_from_proto(proto);
-        snapshot.generation += self.generation_base;
-        for action in &mut snapshot.actions {
-            action.generation += self.generation_base;
+        let mut inbox = proto.clone();
+        translate_inbox(&mut inbox, self.generation_base);
+        if !inbox.session_path.is_empty() {
+            self.session_path = Some(PathBuf::from(&inbox.session_path));
         }
-        for input in &mut pending {
-            if let PendingInput::Action(action) = input {
-                action.generation += self.generation_base;
-            }
+        self.inbox = inbox;
+    }
+}
+
+/// Number a queue's generations as this connection does: the wire's plus
+/// `base`, so nothing aimed at a conversation shown before reaches this one.
+fn translate_inbox(inbox: &mut pb::InboxSnapshot, base: u64) {
+    use pb::__buffa::oneof::pending_input_item::Kind;
+    inbox.generation += base;
+    for action in &mut inbox.actions {
+        action.generation += base;
+    }
+    for input in &mut inbox.pending {
+        if let Some(Kind::Action(action)) = &mut input.kind {
+            action.generation += base;
         }
-        if snapshot.session_path.is_some() {
-            self.session_path = snapshot.session_path.clone();
-        }
-        self.snapshot = snapshot;
-        self.pending = pending;
-        self.empty = empty;
     }
 }
 
@@ -1553,9 +1546,9 @@ impl Link {
                     }
                     continue;
                 };
-                let items: Vec<bruh_core::Item> = entries
-                    .iter()
-                    .filter_map(proto_conv::entry_to_item)
+                let items: Vec<pb::Entry> = entries
+                    .into_iter()
+                    .filter(|entry| entry.kind.is_some())
                     .collect();
                 {
                     let mut state = link.state.lock().unwrap();
@@ -1611,7 +1604,7 @@ impl Link {
 
     fn route_for(&self, generation: u64) -> Option<(String, u64)> {
         let state = self.state.lock().unwrap();
-        (generation == state.snapshot.generation)
+        (generation == state.inbox.generation)
             .then(|| (state.id.clone(), generation - state.generation_base))
     }
 
@@ -1676,10 +1669,10 @@ impl Link {
         match result {
             Ok(accepted) => accepted,
             Err(error) => {
-                let _ = self.news.send(News::Event(Event::Notice {
-                    source: "session".into(),
-                    message: format!("could not open the session: {error}"),
-                }));
+                let _ = self.news.send(notice(
+                    "session",
+                    format!("could not open the session: {error}"),
+                ));
                 false
             }
         }
@@ -1855,15 +1848,14 @@ impl Link {
                     state.title_revision = title.revision;
                     (
                         state.session_path.clone().unwrap_or_default(),
-                        state.snapshot.generation,
+                        state.inbox.generation,
                     )
                 };
-                let _ = self.news.send(News::Event(Event::SessionNameChanged {
+                let _ = self.news.send(News::Title {
                     path,
                     generation,
-                    revision: title.revision,
-                    name: (!title.title.is_empty()).then_some(title.title),
-                }));
+                    title: *title,
+                });
             }
             Update::Inbox(inbox) => {
                 self.state.lock().unwrap().set_inbox(&inbox);
@@ -1971,7 +1963,7 @@ impl Link {
             let switch_from = switched.then(|| state.session_path.clone().unwrap_or_default());
             next.id = id.unwrap_or_else(|| state.id.clone());
             next.generation_base = if rebased {
-                state.snapshot.generation + 1
+                state.inbox.generation + 1
             } else {
                 state.generation_base
             };
@@ -1979,15 +1971,7 @@ impl Link {
                 state.turn_highwater.max(stopped) + 1
             });
             next.turn_highwater = state.turn_highwater.max(next.frontend_turn().unwrap_or(0));
-            next.snapshot.generation += next.generation_base;
-            for action in &mut next.snapshot.actions {
-                action.generation += next.generation_base;
-            }
-            for input in &mut next.pending {
-                if let PendingInput::Action(action) = input {
-                    action.generation += next.generation_base;
-                }
-            }
+            translate_inbox(&mut next.inbox, next.generation_base);
             next.delivery = next
                 .delivery
                 .take()
@@ -2008,13 +1992,10 @@ impl Link {
                 reloaded,
                 items: transcript_items(root),
                 human_turns: snapshot.human_turns.unwrap_or(0) as usize,
-                settings: state.settings.clone(),
-                cwd: PathBuf::from(&status.cwd),
+                status: status.clone(),
                 context_files: snapshot.context_files.iter().map(PathBuf::from).collect(),
-                cost: state.cost,
                 context_measured: status.context_tokens.is_some(),
                 running_turn: state.frontend_turn(),
-                phase: state.phase,
                 streaming_text: root.streaming_text.clone(),
                 streaming_reasoning: root.streaming_reasoning.clone(),
                 title: (!snapshot.title.is_empty()).then_some(snapshot.title),
@@ -2038,7 +2019,8 @@ impl Link {
 
     /// Enrich a settled exchange in the cache without emitting a second live
     /// completion (an Item after ToolEnd may add images or presentation).
-    fn record_item(&self, name: &str, item: &bruh_core::Item) -> bool {
+    fn record_item(&self, name: &str, item: &pb::Entry) -> bool {
+        use pb::__buffa::oneof::entry::Kind;
         let mut state = self.state.lock().unwrap();
         let transcript = state
             .transcripts
@@ -2047,15 +2029,15 @@ impl Link {
                 revision: 0,
                 items: Vec::new(),
             });
-        let existing = match item {
-            bruh_core::Item::ToolCall { id, .. } => transcript
+        let existing = match &item.kind {
+            Some(Kind::ToolCall(call)) => transcript
                 .items
                 .iter_mut()
-                .find(|i| matches!(i, bruh_core::Item::ToolCall { id: old, .. } if old == id)),
-            bruh_core::Item::ToolResult { id, .. } => transcript
+                .find(|i| matches!(&i.kind, Some(Kind::ToolCall(old)) if old.id == call.id)),
+            Some(Kind::ToolResult(result)) => transcript
                 .items
                 .iter_mut()
-                .find(|i| matches!(i, bruh_core::Item::ToolResult { id: old, .. } if old == id)),
+                .find(|i| matches!(&i.kind, Some(Kind::ToolResult(old)) if old.id == result.id)),
             _ => None,
         };
         if let Some(existing) = existing {
@@ -2071,55 +2053,21 @@ impl Link {
         }
     }
 
+    /// One change to the root, for the terminal: what it says about a turn
+    /// starting, a session switch's routing and the cache is the
+    /// connection's, the rest the terminal reads itself.
     fn apply_root(&self, update: pb::AgentUpdate) {
         let Some(change) = update.change else {
             return;
         };
-        match change {
-            Change::Delta(delta) => {
-                let ev = match delta.kind.as_known() {
-                    Some(pb::delta::Kind::KIND_REASONING) => Event::ReasoningDelta(delta.text),
-                    _ => Event::TextDelta(delta.text),
-                };
-                let _ = self.news.send(News::Event(ev));
-            }
+        let change = match change {
             Change::Entry(entry) => {
-                let Some(item) = proto_conv::entry_to_item(&entry) else {
-                    return;
-                };
-                if !self.record_item(bruh_agents::ROOT, &item)
-                    || entry.failed_attempt.unwrap_or(false)
-                {
+                if entry.kind.is_none() || !self.record_item(bruh_agents::ROOT, &entry) {
                     return;
                 }
-                let event = match item {
-                    bruh_core::Item::ToolResult {
-                        synthetic: Some(_), ..
-                    } => return,
-                    bruh_core::Item::ToolResult {
-                        id,
-                        output,
-                        output_kind,
-                        metadata,
-                        elapsed,
-                        is_error,
-                        presentation,
-                        ..
-                    } => Event::ToolEnd {
-                        id,
-                        output,
-                        output_kind,
-                        metadata: Box::new(metadata),
-                        elapsed,
-                        is_error,
-                        presentation,
-                    },
-                    item => Event::Item(item),
-                };
-                let _ = self.news.send(News::Event(event));
+                Change::Entry(entry)
             }
-            Change::Status(status) => {
-                let mut events = Vec::new();
+            Change::Status(mut status) => {
                 let mut started_turn = None;
                 {
                     let mut state = self.state.lock().unwrap();
@@ -2130,7 +2078,6 @@ impl Link {
                     if let Some(inbox) = status.inbox.as_option() {
                         state.set_inbox(inbox);
                     }
-                    state.cost = proto_conv::cost_from_proto(status.cost.as_option());
                     state.cwd = PathBuf::from(&status.cwd);
                     if let Some(turn) = status.running_turn
                         && state.running_turn != Some(turn)
@@ -2140,197 +2087,42 @@ impl Link {
                         state.turn_highwater = state.turn_highwater.max(turn);
                         started_turn = Some(turn);
                     }
-                    if let Some(usage) = status.last_step_usage.as_option() {
-                        let u = Usage {
-                            input: usage.input,
-                            cached_input: usage.cached_input,
-                            cache_write: usage.cache_write,
-                            output: usage.output,
-                            reasoning: usage.reasoning,
-                        };
-                        // Exact where the daemon sends it: the step's rate
-                        // is derived from these, as in process.
-                        let elapsed = usage.elapsed_ns.map_or_else(
-                            || Duration::from_millis(usage.elapsed_ms),
-                            Duration::from_nanos,
-                        );
-                        let ttft = match (usage.ttft_ns, usage.ttft_ms) {
-                            (Some(ns), _) => Some(Duration::from_nanos(ns)),
-                            (None, ms) => ms.map(Duration::from_millis),
-                        };
-                        events.push(if usage.auxiliary {
-                            Event::AuxiliaryUsage {
-                                usage: u,
-                                elapsed,
-                                ttft,
-                            }
-                        } else {
-                            Event::Usage {
-                                usage: u,
-                                elapsed,
-                                ttft,
-                                // The web protocol puts it on the reasoning entry.
-                                thinking: Vec::new(),
-                            }
-                        });
-                    }
                     if let Some(provider) = status
                         .provider
                         .as_option()
                         .map(bruh_web::provider_identity::from_proto)
                     {
-                        let next_settings = Settings {
+                        state.settings = Settings {
                             provider,
                             model: status.model.clone(),
                             effort: (!status.effort.is_empty()).then(|| status.effort.clone()),
                         };
-                        if next_settings != state.settings {
-                            state.settings = next_settings.clone();
-                            events.push(Event::SettingsChanged(next_settings));
-                        }
                     }
-                    if let Some(mut finished) = status
-                        .action_finished
-                        .as_option()
-                        .and_then(proto_conv::action_finished_from_proto)
+                    // Generations as this connection numbers them.
+                    if let Some(finished) = status.action_finished.as_option_mut()
+                        && let Some(action) = finished.action.as_option_mut()
                     {
-                        if let Event::ActionFinished { action, .. } = &mut finished {
-                            action.generation += state.generation_base;
-                        }
-                        events.push(finished);
-                    }
-                    let next_phase = status
-                        .phase
-                        .as_known()
-                        .map_or(Phase::Idle, proto_conv::phase_from_proto);
-                    if next_phase != state.phase {
-                        state.phase = next_phase;
-                        events.push(Event::Phase(next_phase));
-                    }
-                    match status
-                        .activity
-                        .as_option()
-                        .and_then(|c| Some((c.id.as_deref().filter(|id| !id.is_empty())?, c)))
-                    {
-                        Some((id, call)) if state.active_call_id.as_deref() != Some(id) => {
-                            state.active_call_id = Some(id.to_string());
-                            events.push(Event::ToolStart {
-                                id: id.to_string(),
-                                name: call.tool.clone(),
-                                args: call.args.clone(),
-                                of: call.of.unwrap_or(1).max(1) as usize,
-                            });
-                        }
-                        None => state.active_call_id = None,
-                        _ => {}
+                        action.generation += state.generation_base;
                     }
                 }
                 if let Some(turn) = started_turn {
                     let _ = self.news.send(News::Started(turn));
                 }
-                for ev in events {
-                    let _ = self.news.send(News::Event(ev));
-                }
-            }
-            Change::Notice(notice) => {
-                if let Some(retry) = notice.retry.as_option() {
-                    let _ = self.news.send(News::Event(Event::Retry {
-                        attempt: retry.attempt,
-                        max_retries: retry.max_retries,
-                        delay: Duration::from_millis(retry.delay_ms),
-                        error: retry.error.clone(),
-                        reset_output: retry.reset_output,
-                    }));
-                } else if let Some(stop) = notice.stop_evaluated.as_option() {
-                    let outcome = stop.outcome.as_known().map_or(
-                        bruh_core::stop::StopOutcome::Failed,
-                        proto_conv::stop_outcome_from_proto,
-                    );
-                    let _ = self.news.send(News::Event(Event::StopEvaluated {
-                        source: stop.source.clone(),
-                        outcome,
-                        message: stop.message.clone(),
-                    }));
-                } else if notice.repaired.unwrap_or(false) {
-                    let _ = self.news.send(News::Event(Event::Repaired(notice.text)));
-                } else if notice.core_error {
-                    let _ = self.news.send(News::Event(Event::Error(notice.text)));
-                } else if let Some(source) = notice.source.filter(|s| !s.is_empty()) {
-                    let prefix = format!("{source}: ");
-                    let message = notice
-                        .text
-                        .strip_prefix(&prefix)
-                        .unwrap_or(&notice.text)
-                        .to_string();
-                    let _ = self
-                        .news
-                        .send(News::Event(Event::Notice { source, message }));
-                } else {
-                    let _ = self.news.send(News::Event(Event::Notice {
-                        source: "daemon".into(),
-                        message: notice.text,
-                    }));
-                }
-            }
-            Change::Progress(p) => {
-                let _ = self.news.send(News::Event(Event::Progress {
-                    purpose: p.purpose,
-                    completed: p.completed as usize,
-                    total: p.total as usize,
-                }));
-            }
-            Change::NestedCall(call) => {
-                let _ = self.news.send(News::Event(Event::NestedCall {
-                    id: call.id,
-                    index: call.index as usize,
-                    name: call.name,
-                    args: call.args,
-                    state: if call.finished {
-                        bruh_core::event::NestedState::Finished {
-                            is_error: call.is_error,
-                            elapsed: call.elapsed_ns.map(Duration::from_nanos),
-                        }
-                    } else {
-                        bruh_core::event::NestedState::Started
-                    },
-                }));
+                Change::Status(status)
             }
             Change::TurnEnded(ended) => {
-                let phase = ended
-                    .phase
-                    .and_then(|p| p.as_known())
-                    .map_or(Phase::Idle, proto_conv::phase_from_proto);
-                {
-                    let mut state = self.state.lock().unwrap();
-                    state.running_turn = None;
-                    state.phase = phase;
-                }
-                let stopped =
-                    ended.reason.as_known() == Some(pb::turn_ended::Reason::REASON_STOPPED);
-                let interrupted = stopped.then(|| {
-                    ended
-                        .interrupted
-                        .iter()
-                        .filter_map(proto_conv::entry_to_item)
-                        .collect()
-                });
-                let error = (!ended.error.is_empty()).then_some(ended.error);
-                let cost = proto_conv::cost_from_proto(ended.cost.as_option());
-                let _ = self.news.send(News::Ended(Ended {
-                    error,
-                    interrupted,
-                    phase,
-                    cost,
-                }));
+                self.state.lock().unwrap().running_turn = None;
+                Change::TurnEnded(ended)
             }
             Change::Delivery(del) => {
                 let mut state = self.state.lock().unwrap();
                 let snapshot = state.translate_delivery(proto_conv::delivery_from_proto(&del));
-                state.delivery = Some(snapshot.clone());
-                drop(state);
-                let _ = self.news.send(News::Event(Event::Delivery(snapshot)));
+                state.delivery = Some(snapshot);
+                Change::Delivery(del)
             }
-        }
+            change => change,
+        };
+        let _ = self.news.send(News::Root(change));
     }
 
     fn apply_child(&self, update: pb::AgentUpdate) {
@@ -2340,8 +2132,8 @@ impl Link {
         };
         match change {
             Change::Entry(entry) => {
-                if let Some(item) = proto_conv::entry_to_item(&entry) {
-                    self.record_item(&name, &item);
+                if entry.kind.is_some() {
+                    self.record_item(&name, &entry);
                     self.agents.send_modify(|v| *v += 1);
                 }
             }
@@ -2374,42 +2166,11 @@ impl Link {
     }
 
     fn apply_session_switch(&self, sw: &pb::SessionSwitch) {
-        use bruh_core::switching::{SwitchPhase, SwitchProgress};
-        let Some(state) = sw.state.as_known() else {
-            return;
-        };
-        let phase = match state {
-            pb::SessionSwitchState::SESSION_SWITCH_STATE_PREPARING => SwitchPhase::Preparing,
-            pb::SessionSwitchState::SESSION_SWITCH_STATE_CLOSING => SwitchPhase::Closing,
-            pb::SessionSwitchState::SESSION_SWITCH_STATE_SWITCHED => {
-                let _ = self.news.send(News::Event(Event::SessionSwitch(None)));
-                return;
-            }
-            pb::SessionSwitchState::SESSION_SWITCH_STATE_FAILED => {
-                let _ = self.news.send(News::Event(Event::SessionSwitch(None)));
-                return;
-            }
-            pb::SessionSwitchState::SESSION_SWITCH_STATE_UNSPECIFIED => return,
-        };
-        let _ = self
-            .news
-            .send(News::Event(Event::SessionSwitch(Some(SwitchProgress {
-                phase,
-                target_id: sw.target_conversation_id.clone(),
-                target_label: sw.target_label.clone(),
-                remaining_ms: sw.remaining_ms,
-                total_ms: sw.total_ms,
-                processes: sw.processes as usize,
-                active_agents: sw.active_agents as usize,
-                error: (!sw.error.is_empty()).then(|| sw.error.clone()),
-            }))));
+        let _ = self.news.send(News::Switch(sw.clone()));
     }
 
     fn notice(&self, message: String) {
-        let _ = self.news.send(News::Event(Event::Notice {
-            source: "daemon".into(),
-            message,
-        }));
+        let _ = self.news.send(notice("daemon", message));
     }
 
     fn block_on<F: std::future::Future>(&self, fut: F) -> F::Output {
@@ -2547,7 +2308,10 @@ impl Link {
                         _ => None,
                     };
                     if let Some((target_id, target_label)) = switched_target {
-                        let _ = self.news.send(News::Event(Event::SessionSwitch(None)));
+                        let _ = self.news.send(News::Switch(pb::SessionSwitch {
+                            state: pb::SessionSwitchState::SESSION_SWITCH_STATE_SWITCHED.into(),
+                            ..Default::default()
+                        }));
                         let opened = tokio::select! {
                             opened = async {
                                 let (target_stream, target_snapshot) = watch_snapshot(&self.client, &target_id).await?;
@@ -2921,10 +2685,7 @@ impl Link {
 
     /// A request of the human's that the daemon refused or never got.
     fn refused(&self, message: String) {
-        let _ = self.news.send(News::Event(Event::Notice {
-            source: bruh_tui::link::CONNECTION.into(),
-            message,
-        }));
+        let _ = self.news.send(notice(bruh_tui::link::CONNECTION, message));
     }
 }
 
@@ -2940,9 +2701,19 @@ impl bruh_tui::link::Connection for Link {
     }
 }
 
+/// A notice of the connection's own, from `source`.
+fn notice(source: &str, message: String) -> News {
+    News::Root(Change::Notice(Box::new(pb::Notice {
+        source: Some(source.to_owned()),
+        text: message,
+        ..Default::default()
+    })))
+}
+
 /// A daemon's error, as the terminal shows it: its message alone. Its code
 /// stays available to whoever decides what to do about it.
 #[derive(Debug)]
+
 struct RpcError(ConnectError);
 
 impl std::fmt::Display for RpcError {
@@ -3021,8 +2792,8 @@ fn fatal(error: &anyhow::Error) -> bool {
 }
 
 impl bruh_tui::link::Queue for Link {
-    fn snapshot(&self) -> Snapshot {
-        self.state.lock().unwrap().snapshot.clone()
+    fn snapshot(&self) -> pb::InboxSnapshot {
+        self.state.lock().unwrap().inbox.clone()
     }
     fn delivery(&self) -> delivery::Snapshot {
         self.state
@@ -3031,9 +2802,6 @@ impl bruh_tui::link::Queue for Link {
             .delivery
             .clone()
             .unwrap_or_else(|| bruh_core::Inbox::new().delivery())
-    }
-    fn pending(&self) -> Vec<PendingInput> {
-        self.state.lock().unwrap().pending.clone()
     }
     fn push_user(&self, text: String) -> Result<()> {
         self.online()?;
@@ -3061,10 +2829,10 @@ impl bruh_tui::link::Queue for Link {
     fn push_control(&self, _control: PluginControl) {
         self.notice("plugin control is applied by the daemon".into());
     }
-    fn push_action(&self, action: Action) {
-        if let Action::Resume(path) = action {
-            let generation = self.state.lock().unwrap().snapshot.generation;
-            self.switch(generation, path);
+    fn push_action(&self, action: pb::ActionSpec) {
+        if let Some(ActionKind::Resume(path)) = action.kind {
+            let generation = self.state.lock().unwrap().inbox.generation;
+            self.switch(generation, PathBuf::from(path));
             return;
         }
         if let Err(error) = self.online() {
@@ -3073,17 +2841,17 @@ impl bruh_tui::link::Queue for Link {
         }
         let id = self.id();
         self.requesting();
-        let res = match action {
-            Action::Compact => self
+        let res = match action.kind {
+            Some(ActionKind::Compact(_)) => self
                 .call(self.client.compact(pb::CompactRequest {
                     conversation_id: id.clone(),
                     ..Default::default()
                 }))
                 .map(|response| response.into_owned().watch_seq),
-            other => self
+            _ => self
                 .call(self.client.run_action(pb::RunActionRequest {
                     conversation_id: id.clone(),
-                    action: proto_conv::action_to_proto(&other).into(),
+                    action: action.into(),
                     ..Default::default()
                 }))
                 .map(|response| response.into_owned().watch_seq),
@@ -3096,12 +2864,12 @@ impl bruh_tui::link::Queue for Link {
             }
         }
     }
-    fn push_action_for(&self, generation: u64, action: Action) -> Option<u64> {
+    fn push_action_for(&self, generation: u64, action: pb::ActionSpec) -> Option<u64> {
         let (id, wire_generation) = self.route_for(generation)?;
-        if let Action::Resume(path) = action {
+        if let Some(ActionKind::Resume(path)) = &action.kind {
             // Navigation has no remote PendingAction. Zero is a connection-
             // local acceptance marker, including selecting the current session.
-            return self.switch(generation, path).then_some(0);
+            return self.switch(generation, PathBuf::from(path)).then_some(0);
         }
         if let Err(error) = self.online() {
             self.refused(format!("{error}: the change was not sent"));
@@ -3111,7 +2879,7 @@ impl bruh_tui::link::Queue for Link {
         match self.call(self.client.run_action(pb::RunActionRequest {
             conversation_id: id.clone(),
             generation: Some(wire_generation),
-            action: proto_conv::action_to_proto(&action).into(),
+            action: action.into(),
             ..Default::default()
         })) {
             Ok(resp) => {
@@ -3169,7 +2937,7 @@ impl bruh_tui::link::Queue for Link {
         });
     }
     fn is_empty(&self) -> bool {
-        self.state.lock().unwrap().empty
+        self.state.lock().unwrap().inbox.empty
     }
     fn frame_boundary(&self) {
         self.release();
@@ -3472,10 +3240,10 @@ impl bruh_tui::BrowserView for Link {
         let news = self.news.clone();
         self.handle.spawn(async move {
             if let Err(error) = request.await {
-                let _ = news.send(News::Event(Event::Notice {
-                    source: bruh_tui::link::CONNECTION.into(),
-                    message: format!("private mode was not changed: {error}"),
-                }));
+                let _ = news.send(notice(
+                    bruh_tui::link::CONNECTION,
+                    format!("private mode was not changed: {error}"),
+                ));
             }
         });
         Ok(())
@@ -4211,19 +3979,12 @@ impl SessionStore for RemoteStore {
                 },
             )
         };
-        let items = state
-            .transcripts
-            .get(name)
-            .context("the agent has no transcript")?
-            .items
-            .clone();
+        // The terminal reads transcripts from `Watch`, not as journals.
+        let _ = name;
+        let items: Vec<bruh_core::Item> = Vec::new();
         Ok(Loaded {
             meta,
-            records: items
-                .iter()
-                .cloned()
-                .map(bruh_core::session::SessionRecord::Item)
-                .collect(),
+            records: Vec::new(),
             items,
             usage: Vec::new(),
             auxiliary: Vec::new(),

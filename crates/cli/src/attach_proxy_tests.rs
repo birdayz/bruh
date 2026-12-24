@@ -1,10 +1,11 @@
 //! Consumer contracts exercised against the real hosted service and generated client.
 
 use super::*;
+use bruh_core::event::Event;
 use bruh_core::provider::quota as q;
 use bruh_core::provider::quota_test_support::report_scenarios;
 use bruh_core::{Agent, Item, ToolCtx};
-use bruh_tui::link::{CommandSource as _, Queue as _, TaskView as _};
+use bruh_tui::link::{ActionKind, CommandSource as _, Queue as _, TaskView as _, action};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::UNIX_EPOCH;
@@ -428,7 +429,7 @@ struct Attached {
     tasks: EventTx,
     task_rx: mpsc::UnboundedReceiver<Event>,
     recoveries: mpsc::UnboundedReceiver<bruh_tui::link::Recovery>,
-    replayed: Vec<Item>,
+    replayed: Vec<pb::Entry>,
 }
 impl Attached {
     async fn open(client: BruhServiceClient<Transport>, id: &str) -> Self {
@@ -505,21 +506,52 @@ impl Attached {
         .await
         .expect("attached task event did not arrive")
     }
-    async fn event(&mut self, ready: impl Fn(&Event) -> bool) -> Event {
+    /// The first change to the root handed to the terminal that `ready` wants.
+    async fn change(&mut self, ready: impl Fn(&Change) -> bool) -> Change {
         tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 while let Ok(news) = self.news.try_recv() {
-                    if let News::Event(event) = news
-                        && ready(&event)
+                    if let News::Root(change) = news
+                        && ready(&change)
                     {
-                        return event;
+                        return change;
                     }
                 }
                 self.next().await;
             }
         })
         .await
-        .expect("attached event did not arrive")
+        .expect("attached change did not arrive")
+    }
+}
+
+/// An entry saying `text`.
+fn says(change: &Change, text: &str) -> bool {
+    matches!(change, Change::Entry(entry)
+        if matches!(&entry.kind, Some(EntryKind::Message(message)) if message.text == text))
+}
+
+/// A status saying call `id` started.
+fn dispatched(change: &Change, id: &str) -> bool {
+    matches!(change, Change::Status(status) if status.activity.id.as_deref() == Some(id))
+}
+
+/// A status saying queued action `id` finished.
+fn finished(change: &Change, id: u64) -> Option<pb::ActionFinishedUpdate> {
+    match change {
+        Change::Status(status) => status
+            .action_finished
+            .as_option()
+            .filter(|finished| finished.action.id == id)
+            .cloned(),
+        _ => None,
+    }
+}
+
+impl Attached {
+    async fn finished(&mut self, id: u64) -> pb::ActionFinishedUpdate {
+        let change = self.change(|change| finished(change, id).is_some()).await;
+        finished(&change, id).unwrap()
     }
 }
 
@@ -778,7 +810,7 @@ async fn remote_store_reads_unwritten_metadata_and_rename_preserves_its_full_ide
     let fixture = Fixture::new(json!([{ "text": "unused" }]), None).await;
     let id = fixture.create(fixture.dir.path(), None).await;
     let mut attached = fixture.attach(&id).await;
-    let path = attached.link.snapshot().session_path.unwrap();
+    let path = attached.link.session_path().unwrap();
     assert!(!path.exists(), "the daemon owns a deferred journal");
     let remote = RemoteStore(attached.link.clone());
     assert!(
@@ -820,7 +852,7 @@ async fn remote_store_reads_unwritten_metadata_and_rename_preserves_its_full_ide
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_store_loads_the_current_watched_projection_not_the_local_journal() {
+async fn remote_store_loads_watched_metadata_and_never_the_local_journal() {
     let fixture = Fixture::new(json!([{ "text": "watched reply" }]), None).await;
     let id = fixture.create(fixture.dir.path(), None).await;
     let mut attached = fixture.attach(&id).await;
@@ -844,23 +876,38 @@ async fn remote_store_loads_the_current_watched_projection_not_the_local_journal
         })
         .await
         .unwrap();
-    attached.event(|event| matches!(event, Event::Item(Item::Message { text, .. }) if text == "watched reply")).await;
+    attached
+        .change(|change| says(change, "watched reply"))
+        .await;
     let loaded = remote.load(&path).unwrap();
     assert_eq!(loaded.meta.provider, fixture.factory.source.id());
     assert_eq!(loaded.meta.model, "model-b");
     assert_eq!(loaded.meta.cwd, fixture.dir.path().display().to_string());
+    assert!(loaded.items.is_empty() && loaded.records.is_empty());
+    let watched = bruh_tui::link::AgentTable::transcript(&*attached.link, bruh_agents::ROOT)
+        .unwrap()
+        .items;
+    let texts: Vec<_> = watched
+        .iter()
+        .filter_map(|entry| match &entry.kind {
+            Some(EntryKind::Message(message)) => {
+                Some((message.role.as_known(), message.text.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
     assert_eq!(
-        loaded.items,
-        vec![
-            Item::user("watched input"),
-            Item::assistant("watched reply")
+        texts,
+        [
+            (Some(pb::message::Role::ROLE_USER), "watched input"),
+            (Some(pb::message::Role::ROLE_ASSISTANT), "watched reply")
         ]
     );
-    assert_eq!(loaded.records.len(), loaded.items.len());
     // Even a locally inaccessible/corrupt journal must not affect the cached view.
     std::fs::rename(&path, path.with_extension("hidden")).unwrap();
     std::fs::write(&path, "not a journal").unwrap();
-    assert_eq!(remote.load(&path).unwrap().items, loaded.items);
+    assert_eq!(remote.load(&path).unwrap().meta.cwd, loaded.meta.cwd);
+    assert!(remote.load(&path).unwrap().items.is_empty());
     assert!(
         remote
             .load(&fixture.dir.path().join("unwatched.jsonl"))
@@ -968,11 +1015,12 @@ async fn remote_commands_return_tables_only_to_the_caller_and_publish_committed_
     for attached in [&mut caller, &mut observer] {
         while let Ok(news) = attached.news.try_recv() {
             assert!(
-                !matches!(news, News::Event(Event::Notice { source, message }) if source == "command" || message.contains("private reply")),
+                !matches!(&news, News::Root(Change::Notice(notice))
+                    if notice.source.as_deref() == Some("command") || notice.text.contains("private reply")),
                 "caller-only output was broadcast"
             );
         }
-        assert!(attached.link.pending().is_empty());
+        assert!(attached.link.snapshot().pending.is_empty());
     }
     assert_eq!(fixture.factory.source.streams.load(Ordering::SeqCst), 0);
     fixture.close().await;
@@ -1069,7 +1117,9 @@ async fn background_task_lifecycle_reaches_task_view_with_full_results_and_froze
         };
         assert_eq!(attached.link.tally().running, 1);
         attached.task_event(|event| matches!(event, Event::Task { id, state: TaskState::Running, result: None, .. } if *id == task_id)).await;
-        attached.event(|event| matches!(event, Event::Item(Item::Message { text, .. }) if text == "root idle with work held")).await;
+        attached
+            .change(|change| says(change, "root idle with work held"))
+            .await;
         attached
             .until(|link| link.state.lock().unwrap().running_turn.is_none())
             .await;
@@ -1164,7 +1214,7 @@ async fn background_task_lifecycle_reaches_task_view_with_full_results_and_froze
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remote_actions_keep_generation_pending_identity_and_typed_completions() {
-    use bruh_core::action::Outcome;
+    use pb::__buffa::oneof::action_finished_update::Result as Finished;
     let work = Arc::new(HeldWork {
         release: Arc::new(Semaphore::new(0)),
         started: Notify::new(),
@@ -1192,18 +1242,16 @@ async fn remote_actions_keep_generation_pending_identity_and_typed_completions()
     tokio::time::timeout(Duration::from_secs(60), work.started.notified())
         .await
         .unwrap();
-    attached
-        .event(|event| matches!(event, Event::ToolStart { id, .. } if id == "held"))
-        .await;
+    attached.change(|change| dispatched(change, "held")).await;
     let generation = attached.link.snapshot().generation;
     assert!(attached.link.snapshot().actions.is_empty());
     assert_eq!(
         attached
             .link
-            .push_action_for(generation + 1, Action::Effort(Some("low".into()))),
+            .push_action_for(generation + 1, action(ActionKind::Effort("low".into()))),
         None
     );
-    let effort_action = Action::Effort(Some("low".into()));
+    let effort_action = action(ActionKind::Effort("low".into()));
     let effort_id = attached
         .link
         .push_action_for(generation, effort_action.clone())
@@ -1220,40 +1268,23 @@ async fn remote_actions_keep_generation_pending_identity_and_typed_completions()
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].id, effort_id);
     assert_eq!(pending[0].generation, generation);
-    assert_eq!(pending[0].action, effort_action);
+    assert_eq!(pending[0].action.as_option(), Some(&effort_action));
     assert!(!pending[0].running);
     work.release.add_permits(1);
-    let event = attached
-        .event(
-            |event| matches!(event, Event::ActionFinished { action, .. } if action.id == effort_id),
-        )
-        .await;
-    let Event::ActionFinished {
-        action,
-        result:
-            Ok(Outcome::Effort {
-                settings,
-                options,
-                changed,
-            }),
-        ..
-    } = event
-    else {
-        panic!("missing typed effort outcome: {event:?}")
+    let provider = bruh_web::provider_identity::to_proto(&fixture.factory.source.id());
+    let finished = attached.finished(effort_id).await;
+    let Some(Finished::Effort(effort)) = &finished.result else {
+        panic!("missing typed effort outcome: {finished:?}")
     };
-    assert_eq!(action.id, effort_id);
-    assert_eq!(action.generation, generation);
-    assert_eq!(action.action, effort_action);
-    assert!(action.running && changed);
-    assert_eq!(settings.provider, fixture.factory.source.id());
-    assert_eq!(settings.effort.as_deref(), Some("low"));
-    assert_eq!(
-        options,
-        EffortOptions {
-            levels: vec!["low".into(), "high".into()],
-            default: Some("high".into())
-        }
-    );
+    let queued = finished.action.as_option().unwrap();
+    assert_eq!(queued.id, effort_id);
+    assert_eq!(queued.generation, generation);
+    assert_eq!(queued.action.as_option(), Some(&effort_action));
+    assert!(queued.running && effort.changed);
+    assert_eq!(effort.settings.provider.as_option(), Some(&provider));
+    assert_eq!(effort.settings.effort.as_deref(), Some("low"));
+    assert_eq!(effort.levels, ["low", "high"]);
+    assert_eq!(effort.default_effort.as_deref(), Some("high"));
     attached
         .until(|link| link.snapshot().actions.is_empty())
         .await;
@@ -1269,59 +1300,61 @@ async fn remote_actions_keep_generation_pending_identity_and_typed_completions()
         Some("low")
     );
 
-    let selection_action = Action::Select {
-        provider: fixture.factory.source.id(),
+    let selection_action = action(ActionKind::Select(Box::new(pb::ActionSelect {
+        provider: provider.clone().into(),
         model: "model-a".into(),
         effort: Some("high".into()),
-    };
+        ..Default::default()
+    })));
     let selection_id = attached
         .link
         .push_action_for(generation, selection_action.clone())
         .unwrap();
-    let event = attached.event(|event| matches!(event, Event::ActionFinished { action, .. } if action.id == selection_id)).await;
-    let Event::ActionFinished {
-        action,
-        result: Ok(Outcome::Selection(selection)),
-        ..
-    } = event
-    else {
-        panic!("missing typed selection outcome: {event:?}")
+    let finished = attached.finished(selection_id).await;
+    let Some(Finished::Selection(selection)) = &finished.result else {
+        panic!("missing typed selection outcome: {finished:?}")
     };
-    assert_eq!(action.action, selection_action);
-    assert_eq!(selection.settings.provider, fixture.factory.source.id());
+    assert_eq!(finished.action.action.as_option(), Some(&selection_action));
+    assert_eq!(selection.settings.provider.as_option(), Some(&provider));
     assert_eq!(selection.settings.model, "model-a");
     assert_eq!(selection.settings.effort.as_deref(), Some("high"));
-    assert_eq!(selection.window, Some(123_456));
-    assert_eq!(selection.options.default.as_deref(), Some("high"));
+    assert_eq!(selection.context_window, Some(123_456));
+    assert_eq!(selection.default_effort.as_deref(), Some("high"));
+    let settings = attached.link.state.lock().unwrap().settings.clone();
     assert_eq!(
-        attached.link.state.lock().unwrap().settings,
-        selection.settings
+        (
+            settings.provider,
+            settings.model.as_str(),
+            settings.effort.as_deref()
+        ),
+        (fixture.factory.source.id(), "model-a", Some("high"))
     );
 
-    let name_action = Action::Name(Some("attached action name".into()));
+    let name_action = action(ActionKind::Name("attached action name".into()));
     let name_id = attached
         .link
         .push_action_for(generation, name_action.clone())
         .unwrap();
-    let event = attached
-        .event(
-            |event| matches!(event, Event::ActionFinished { action, .. } if action.id == name_id),
-        )
-        .await;
+    let finished = attached.finished(name_id).await;
+    assert_eq!(finished.action.action.as_option(), Some(&name_action));
     assert!(
-        matches!(event, Event::ActionFinished { action, result: Ok(Outcome::Name(Some(name))), .. } if action.action == name_action && name == "attached action name")
+        matches!(&finished.result, Some(Finished::Name(name)) if name == "attached action name")
     );
-    let bad_action = Action::ChangeDirectory(fixture.dir.path().join("missing-directory"));
+    let bad_action = action(ActionKind::ChangeDirectory(
+        fixture
+            .dir
+            .path()
+            .join("missing-directory")
+            .display()
+            .to_string(),
+    ));
     let bad_id = attached
         .link
         .push_action_for(generation, bad_action.clone())
         .unwrap();
-    let event = attached
-        .event(|event| matches!(event, Event::ActionFinished { action, .. } if action.id == bad_id))
-        .await;
-    assert!(
-        matches!(event, Event::ActionFinished { action, result: Err(error), .. } if action.action == bad_action && !error.is_empty())
-    );
+    let finished = attached.finished(bad_id).await;
+    assert_eq!(finished.action.action.as_option(), Some(&bad_action));
+    assert!(matches!(&finished.result, Some(Finished::Error(error)) if !error.is_empty()));
     attached
         .until(|link| link.snapshot().actions.is_empty())
         .await;
@@ -1353,10 +1386,11 @@ async fn observed_effort_catalog_changes_queued_cycle_intent_not_just_publicatio
         .await
         .unwrap();
     attached
-        .event(|event| matches!(event, Event::ToolStart { id, .. } if id == "catalog-held"))
+        .change(|change| dispatched(change, "catalog-held"))
         .await;
     let generation = attached.link.snapshot().generation;
     let provider = fixture.factory.source.id();
+    let identity = bruh_web::provider_identity::to_proto(&provider);
     attached.link.observe_effort_options(
         &provider,
         "model-b",
@@ -1373,17 +1407,24 @@ async fn observed_effort_catalog_changes_queued_cycle_intent_not_just_publicatio
         .until(|link| {
             link.snapshot()
                 .desired
+                .as_option()
                 .is_some_and(|desired| desired.effort_label.as_deref() == Some("project-balanced"))
         })
         .await;
-    let before_cycle = attached.link.snapshot().desired.unwrap();
-    assert_eq!(before_cycle.settings.provider, provider);
+    let before_cycle = attached
+        .link
+        .snapshot()
+        .desired
+        .as_option()
+        .cloned()
+        .unwrap();
+    assert_eq!(before_cycle.settings.provider.as_option(), Some(&identity));
     assert_eq!(before_cycle.settings.model, "model-b");
     assert_eq!(before_cycle.settings.effort, None);
     assert!(!before_cycle.model_pending && !before_cycle.effort_pending);
     let action_id = attached
         .link
-        .push_action_for(generation, Action::CycleEffort)
+        .push_action_for(generation, action(ActionKind::CycleEffort(true)))
         .unwrap();
     attached
         .until(|link| {
@@ -1396,10 +1437,13 @@ async fn observed_effort_catalog_changes_queued_cycle_intent_not_just_publicatio
     let queued = attached.link.snapshot();
     assert_eq!(queued.generation, generation);
     assert_eq!(queued.actions.len(), 1);
-    assert_eq!(queued.actions[0].action, Action::CycleEffort);
+    assert_eq!(
+        queued.actions[0].action.as_option(),
+        Some(&action(ActionKind::CycleEffort(true)))
+    );
     assert!(!queued.actions[0].running);
-    let desired = queued.desired.unwrap();
-    assert_eq!(desired.settings.provider, provider);
+    let desired = queued.desired.as_option().cloned().unwrap();
+    assert_eq!(desired.settings.provider.as_option(), Some(&identity));
     assert_eq!(desired.settings.model, "model-b");
     assert_eq!(desired.settings.effort.as_deref(), Some("project-heavy"));
     assert_eq!(desired.effort_label.as_deref(), Some("project-heavy"));
@@ -1423,12 +1467,13 @@ async fn observed_effort_catalog_changes_queued_cycle_intent_not_just_publicatio
         .until(|link| {
             link.snapshot()
                 .desired
+                .as_option()
                 .is_some_and(|desired| desired.effort_label.as_deref() == Some("replacement-one"))
         })
         .await;
     let updated = attached.link.snapshot();
     assert_eq!(updated.actions[0].id, action_id);
-    let desired = updated.desired.unwrap();
+    let desired = updated.desired.as_option().cloned().unwrap();
     assert_eq!(desired.settings.effort.as_deref(), Some("replacement-one"));
     assert!(!desired.model_pending && desired.effort_pending);
     assert_eq!(fixture.factory.source.streams.load(Ordering::SeqCst), 1);
@@ -1868,16 +1913,19 @@ mod projections {
         );
 
         submit_queued(&mut root_wire, &mut root_expected, 801);
-        fixture.change(bruh_agents::ROOT, Change::Delivery(Box::new(root_wire)));
+        fixture.change(
+            bruh_agents::ROOT,
+            Change::Delivery(Box::new(root_wire.clone())),
+        );
         attached.next().await;
         assert_eq!(
             bruh_tui::link::Queue::delivery(attached.link.as_ref()),
             root_expected
         );
-        let event = attached
-            .event(|event| matches!(event, Event::Delivery(_)))
+        let change = attached
+            .change(|change| matches!(change, Change::Delivery(_)))
             .await;
-        assert!(matches!(event, Event::Delivery(value) if value == root_expected));
+        assert!(matches!(change, Change::Delivery(value) if *value == root_wire));
         assert_eq!(
             bruh_tui::link::AgentTable::delivery(attached.link.as_ref(), "worker"),
             Some(child_expected.clone()),
@@ -2175,36 +2223,10 @@ mod projections {
         })
         .collect()
     }
-    fn assert_display_items(items: &[Item], prefix: &str) {
-        assert_eq!(items.len(), 3);
-        let texts: Vec<_> = items
-            .iter()
-            .map(|item| {
-                let Item::Message {
-                    role: bruh_core::Role::User,
-                    text,
-                    ..
-                } = item
-                else {
-                    panic!("not a user message: {item:?}")
-                };
-                assert!(
-                    !text.trim().is_empty(),
-                    "attachment/activity-only message disappeared"
-                );
-                text
-            })
-            .collect();
-        for index in [0, 2] {
-            assert!(texts[index].contains(&format!("{prefix}-screenshot.png")));
-        }
-        for index in [1, 2] {
-            assert!(texts[index].contains("worker-browser"));
-            assert!(texts[index].contains(&format!("Click {prefix} Submit")));
-            assert!(texts[index].contains(&format!("Type {prefix} coupon")));
-            assert!(texts[index].contains("1 more step"));
-        }
-        assert!(texts[2].contains(&format!("{prefix} explanatory text")));
+    /// The attachment- and activity-only messages, every one still there and
+    /// as the host sent it, for the terminal to show.
+    fn assert_display_items(items: &[pb::Entry], prefix: &str) {
+        assert_eq!(items, display_entries(prefix).as_slice());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2238,13 +2260,13 @@ mod projections {
         let mut root_live = Vec::new();
         for entry in &live_entries {
             fixture.change(bruh_agents::ROOT, Change::Entry(Box::new(entry.clone())));
-            let event = attached
-                .event(|event| matches!(event, Event::Item(Item::Message { .. })))
+            let change = attached
+                .change(|change| matches!(change, Change::Entry(_)))
                 .await;
-            let Event::Item(item) = event else {
+            let Change::Entry(forwarded) = change else {
                 unreachable!()
             };
-            root_live.push(item);
+            root_live.push(*forwarded);
             fixture.change("worker", Change::Entry(Box::new(entry.clone())));
             attached.next().await;
         }

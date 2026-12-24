@@ -473,7 +473,7 @@ impl Ui {
                 .as_ref()
                 .and_then(|agents| agents.entry(name))
                 .and_then(|entry| entry.journal),
-            None => self.inbox.snapshot().session_path,
+            None => self.inbox.session_path(),
         };
         Ok(calls.page(link::CallsRequest {
             agent,
@@ -529,7 +529,6 @@ impl Ui {
                     },
                     Some(()) = agent_news(&mut changes) => {
                         self.refresh_view(width);
-                        self.schedule_journal_load();
                         continue;
                     }
                     page = async { fetch.as_mut().expect("guarded").await }, if fetch.is_some() => {
@@ -581,6 +580,7 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::entries;
     use bruh_core::tool::{ActivityGroup, ActivityKind, ScriptActivity};
     use ratatui::backend::TestBackend;
 
@@ -777,7 +777,7 @@ mod tests {
                 ]
             })
             .collect();
-        let ids: Vec<String> = view::tool_outputs(&items)
+        let ids: Vec<String> = view::tool_outputs(&entries(&items))
             .iter()
             .map(|output| output.script.as_ref().unwrap().id.clone())
             .collect();
