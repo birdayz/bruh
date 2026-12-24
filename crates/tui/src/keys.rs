@@ -217,6 +217,8 @@ mod unix {
     use std::os::fd::{AsFd, AsRawFd, OwnedFd};
     use std::os::unix::net::UnixStream;
 
+    use crate::sys::Tty;
+
     /// The sending half: commands and SIGWINCH both land here.
     pub(super) struct Wake {
         writer: UnixStream,
@@ -266,47 +268,33 @@ mod unix {
     impl super::ReadyWait for Ready {
         /// Block until the terminal is readable or someone woke us.
         fn wait(&mut self) -> std::io::Result<super::Wait> {
-            let mut fds = [
-                libc::pollfd {
-                    fd: self.reader.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                },
-                libc::pollfd {
-                    fd: self.tty.as_ref().map_or(-1, |fd| fd.as_raw_fd()),
-                    events: libc::POLLIN,
-                    revents: 0,
-                },
-            ];
-            // SAFETY: two valid pollfd entries; a negative fd is ignored.
-            let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
-            if n < 0 {
-                let error = std::io::Error::last_os_error();
-                return match error.kind() {
-                    std::io::ErrorKind::Interrupted => Ok(super::Wait::Ready),
-                    _ => Err(error),
-                };
-            }
-            if fds[0].revents != 0 {
+            let woke = match crate::sys::wait(
+                Some(self.reader.as_raw_fd()),
+                self.tty.as_ref().map(|fd| fd.as_raw_fd()),
+                None,
+            ) {
+                Ok(woke) => woke,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                    return Ok(super::Wait::Ready);
+                }
+                Err(error) => return Err(error),
+            };
+            if woke.wake {
                 let mut sink = [0u8; 64];
                 while matches!(self.reader.read(&mut sink), Ok(n) if n > 0) {}
             }
-            let tty = fds[1].revents;
-            if tty & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
-                if tty & libc::POLLIN == 0 {
-                    // Nothing left to read and nothing will come: without this
-                    // a hung-up terminal would spin the reader.
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::BrokenPipe,
-                        "terminal closed",
-                    ));
-                }
-                // Hung-up ttys can report POLLIN alongside POLLHUP|POLLERR and
-                // then yield 0-byte reads; allow one poll attempt for buffered
-                // events before treating it as terminal loss.
-                return Ok(super::Wait::Hangup);
+            match woke.tty {
+                // Nothing left to read and nothing will come: without this a
+                // hung-up terminal would spin the reader.
+                Tty::Closed => Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "terminal closed",
+                )),
+                // Allow one poll attempt for buffered events before treating
+                // it as terminal loss.
+                Tty::HungUp => Ok(super::Wait::Hangup),
+                Tty::Quiet | Tty::Readable => Ok(super::Wait::Ready),
             }
-            Ok(super::Wait::Ready)
         }
     }
 

@@ -126,21 +126,12 @@ pub fn query(wait: std::time::Duration) -> Vec<u8> {
     let started = std::time::Instant::now();
     let mut replies = Vec::new();
     let mut buf = [0u8; 1024];
-    let readable = |tty: &std::fs::File, ms: i32| {
-        let mut fd = libc::pollfd {
-            fd: tty.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        loop {
-            // SAFETY: one valid pollfd for the duration of the call.
-            let ready = unsafe { libc::poll(&mut fd, 1, ms) };
-            if ready < 0
-                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
-            {
-                continue;
-            }
-            return ready > 0;
+    let readable = |tty: &std::fs::File, ms: i32| loop {
+        let timeout = std::time::Duration::from_millis(ms.max(0) as u64);
+        match crate::sys::wait(None, Some(tty.as_raw_fd()), Some(timeout)) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+            Ok(woke) => return woke.tty != crate::sys::Tty::Quiet,
         }
     };
     while !answered(&replies) {

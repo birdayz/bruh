@@ -47,6 +47,7 @@ mod secrets;
 mod selection;
 mod sessions;
 mod skills;
+mod sys;
 mod tasks;
 mod title;
 mod transcript;
