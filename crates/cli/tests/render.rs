@@ -5715,7 +5715,9 @@ fn resizing_an_incrementally_streamed_table_rebuilds_without_repeating_rows() {
     let mut pty = Session::new(&script).size(40, 12).start();
     pty.type_text("go");
     pty.send(key::ENTER);
-    pty.until_volatile(|vt| vt.transcript().iter().any(|row| row.contains("row-03")));
+    pty.until_volatile(|vt| {
+        vt.sync_depth == 0 && vt.transcript().iter().any(|row| row.contains("row-03"))
+    });
     assert!(pty.vt.status().contains("PROVIDR"));
     pty.resize(80, 20);
     pty.until_volatile(|vt| vt.transcript().iter().any(|row| row.contains("row-12")));
@@ -6916,7 +6918,11 @@ fn computers_panel_shows_what_the_session_uses_and_toggles_local_without_losing_
         .start();
     pty.type_text("computer draft");
     pty.send(key::CTRL_H);
-    pty.until_volatile(|vt| vt.screen().contains("Computers") && vt.screen().contains("0 in use"));
+    // A whole frame, not one half repainted: the detail below the table is
+    // drawn after the table.
+    pty.until_volatile(|vt| {
+        vt.sync_depth == 0 && vt.screen().contains("Computers") && vt.screen().contains("0 in use")
+    });
     assert!(pty.vt.screen().contains("local"));
     assert!(pty.vt.screen().contains("Agents: root"));
     // A provider no agent attached is not in use.
