@@ -988,14 +988,18 @@ async fn expanded_and_canonical_urls_have_independent_byte_bounds() {
         host.requests.lock().unwrap().is_empty(),
         "expanded URL must be bounded before realpath"
     );
-    let directory = (0..20)
+    // About 800 bytes: the target's path stays within macOS's PATH_MAX (1024).
+    let directory = (0..8)
         .map(|n| format!("segment{n}{}", "x".repeat(90)))
         .collect::<Vec<_>>()
         .join("/");
     let target = format!("{directory}/target.ts");
     host.put(&target, "export default 42;");
     std::os::unix::fs::symlink(&target, host.cwd.path().join("alias.ts")).unwrap();
-    let value = run("try { await import('./alias.ts?' + 'x'.repeat(15000)); } catch(error) { return error.message.includes('resolved module URL byte limit'); }", host.clone()).await;
+    // The expanded URL stays 200 bytes inside the 16 KiB limit; the
+    // canonical one, the directory longer, exceeds it.
+    let query = 16 * 1024 - host.url("alias.ts?").len() - 200;
+    let value = run(&format!("try {{ await import('./alias.ts?' + 'x'.repeat({query})); }} catch(error) {{ return error.message.includes('resolved module URL byte limit'); }}"), host.clone()).await;
     assert_eq!(value, json!(true));
     let requests = host.requests.lock().unwrap();
     assert!(

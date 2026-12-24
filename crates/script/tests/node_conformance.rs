@@ -15,9 +15,14 @@ fn dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("conformance")
 }
 
-/// `name: reason` lines; `#` starts a comment.
+/// `name: reason` lines; `#` starts a comment. The recordings are node's on
+/// Linux: `expected-failures.<os>.txt` adds, for another system, the snippets
+/// that print what differs there (as node there would).
 fn expected_failures() -> BTreeMap<String, String> {
-    let text = std::fs::read_to_string(dir().join("expected-failures.txt")).unwrap_or_default();
+    let read = |name: String| std::fs::read_to_string(dir().join(name)).unwrap_or_default();
+    let text = read("expected-failures.txt".into())
+        + "\n"
+        + &read(format!("expected-failures.{}.txt", std::env::consts::OS));
     text.lines()
         .map(|line| line.split('#').next().unwrap().trim())
         .filter(|line| !line.is_empty())

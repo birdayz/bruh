@@ -305,6 +305,9 @@ async fn chdir_moves_the_scripts_directory_and_relative_paths_follow() {
     );
 }
 
+// The host's watch (`bruh_core::fs_op::watch_local`) is inotify's; macOS has
+// no port yet and reports ENOSYS (#29).
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn fs_watch_reports_changes_through_the_host_and_stdio_fds_are_the_logs() {
     let dir = tempfile::tempdir().unwrap();
