@@ -2,7 +2,6 @@
 
 use super::*;
 use async_trait::async_trait;
-use bruh_core::delivery;
 
 use bruh_core::plugin::{CommandOutput, PluginControl, PluginInput};
 use bruh_core::provider::quota as q;
@@ -1657,10 +1656,8 @@ mod projections {
         }
     }
 
-    fn ledger(owner: &str, offset: u64) -> (pb::Delivery, delivery::Snapshot) {
-        use bruh_core::delivery::{Input, State, Wait, WaitKind};
-        use bruh_core::item::MessageOrigin;
-        let wire = pb::Delivery {
+    fn ledger(owner: &str, offset: u64) -> pb::Delivery {
+        pb::Delivery {
             owner: owner.into(),
             generation: offset + 7,
             revision: offset + 9,
@@ -1738,120 +1735,23 @@ mod projections {
                 },
             ],
             ..Default::default()
-        };
-        let expected = delivery::Snapshot {
-            owner: owner.into(),
-            generation: offset + 7,
-            revision: offset + 9,
-            inputs: vec![
-                Input {
-                    id: offset + 1,
-                    generation: offset + 7,
-                    origin: None,
-                    preview: "queued human".into(),
-                    operation_id: Some(offset + 101),
-                    state: State::Queued,
-                    record: None,
-                    request: None,
-                    reason: None,
-                    blocked_by_action: Some(offset + 41),
-                },
-                Input {
-                    id: offset + 2,
-                    generation: offset + 7,
-                    origin: Some(MessageOrigin::Runtime),
-                    preview: "accepted runtime".into(),
-                    operation_id: None,
-                    state: State::Accepted,
-                    record: Some(offset + 51),
-                    request: None,
-                    reason: None,
-                    blocked_by_action: None,
-                },
-                Input {
-                    id: offset + 3,
-                    generation: offset + 6,
-                    origin: Some(MessageOrigin::Compaction),
-                    preview: "submitted compaction".into(),
-                    operation_id: Some(offset + 103),
-                    state: State::Submitted,
-                    record: Some(offset + 53),
-                    request: Some(offset + 61),
-                    reason: None,
-                    blocked_by_action: None,
-                },
-                Input {
-                    id: offset + 4,
-                    generation: offset + 5,
-                    origin: Some(MessageOrigin::Agent),
-                    preview: "discarded agent".into(),
-                    operation_id: Some(offset + 104),
-                    state: State::Discarded,
-                    record: None,
-                    request: None,
-                    reason: Some("session changed before acceptance".into()),
-                    blocked_by_action: None,
-                },
-            ],
-            waits: vec![
-                Wait {
-                    id: offset + 11,
-                    kind: WaitKind::Preparing,
-                    name: "prepare request".into(),
-                    call_id: None,
-                    operation_id: None,
-                    request: None,
-                },
-                Wait {
-                    id: offset + 12,
-                    kind: WaitKind::Provider,
-                    name: "provider/work".into(),
-                    call_id: None,
-                    operation_id: None,
-                    request: Some(offset + 61),
-                },
-                Wait {
-                    id: offset + 13,
-                    kind: WaitKind::Tool,
-                    name: "read".into(),
-                    call_id: Some("call-read".into()),
-                    operation_id: None,
-                    request: None,
-                },
-                Wait {
-                    id: offset + 14,
-                    kind: WaitKind::Observer,
-                    name: "background build".into(),
-                    call_id: Some("call-build".into()),
-                    operation_id: Some(offset + 104),
-                    request: Some(offset + 62),
-                },
-            ],
-        };
-        (wire, expected)
+        }
     }
 
-    fn submit_queued(wire: &mut pb::Delivery, expected: &mut delivery::Snapshot, request: u64) {
+    fn submit_queued(wire: &mut pb::Delivery, request: u64) {
         wire.revision += 1;
-        expected.revision += 1;
         wire.inputs[0].state = pb::delivery_input::State::Submitted.into();
-        expected.inputs[0].state = delivery::State::Submitted;
         wire.inputs[0].preview.clear();
-        expected.inputs[0].preview.clear();
         wire.inputs[0].record = Some(701);
-        expected.inputs[0].record = Some(701);
         wire.inputs[0].request = Some(request);
-        expected.inputs[0].request = Some(request);
         wire.inputs[0].blocked_by_action = None;
-        expected.inputs[0].blocked_by_action = None;
         wire.waits.remove(0);
-        expected.waits.remove(0);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn root_and_child_delivery_ledgers_survive_initial_live_and_replacement_watch() {
-        let (mut root_wire, mut root_expected) = ledger("root-ledger", 100);
-        let (mut child_wire, mut child_expected) = ledger("child-ledger", 200);
+        let mut root_wire = ledger("root-ledger", 100);
+        let mut child_wire = ledger("child-ledger", 200);
         let child = pb::AgentStatus {
             name: "worker".into(),
             parent: bruh_agents::ROOT.into(),
@@ -1879,7 +1779,7 @@ mod projections {
             Some(child_wire.clone())
         );
 
-        submit_queued(&mut root_wire, &mut root_expected, 801);
+        submit_queued(&mut root_wire, 801);
         fixture.change(
             bruh_agents::ROOT,
             Change::Delivery(Box::new(root_wire.clone())),
@@ -1898,15 +1798,9 @@ mod projections {
             Some(child_wire.clone()),
             "root updates must not overwrite child diagnostics"
         );
-        submit_queued(&mut child_wire, &mut child_expected, 802);
+        submit_queued(&mut child_wire, 802);
         child_wire.inputs[1].state = pb::delivery_input::State::Discarded.into();
         child_wire.inputs[1].reason = Some("cancelled before provider submission".into());
-        child_expected.inputs[1].state = delivery::State::Discarded;
-        child_expected.inputs[1].reason = Some("cancelled before provider submission".into());
-        assert_eq!(
-            bruh_web::proto_conv::delivery_from_proto(&child_wire),
-            child_expected
-        );
         fixture.change("worker", Change::Delivery(Box::new(child_wire.clone())));
         attached.next().await;
         assert_eq!(
@@ -1918,19 +1812,11 @@ mod projections {
             root_wire
         );
 
-        let (mut replacement_root, mut replacement_root_expected) =
-            ledger("replacement-root-owner", 300);
-        let (mut replacement_child, mut replacement_child_expected) =
-            ledger("replacement-child-owner", 400);
-        for (wire, expected) in [
-            (&mut replacement_root, &mut replacement_root_expected),
-            (&mut replacement_child, &mut replacement_child_expected),
-        ] {
+        let mut replacement_root = ledger("replacement-root-owner", 300);
+        let mut replacement_child = ledger("replacement-child-owner", 400);
+        for wire in [&mut replacement_root, &mut replacement_child] {
             wire.inputs.drain(..3);
-            expected.inputs.drain(..3);
             wire.waits.clear();
-            expected.waits.clear();
-            assert_eq!(bruh_web::proto_conv::delivery_from_proto(wire), *expected);
         }
         fixture.snapshot(snapshot(
             child,

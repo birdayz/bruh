@@ -14,7 +14,7 @@ use std::{
 use bruh_core::Item;
 use bruh_proto::pb;
 use fixture::*;
-use pb::__buffa::oneof::{agent_update::Change, watch_response::Update};
+use pb::__buffa::oneof::{agent_update::Change, entry::Kind as EntryKind, watch_response::Update};
 use serde_json::{Value, json};
 
 #[tokio::test]
@@ -319,10 +319,8 @@ async fn daemon_conversation(
                 }
                 Some(Update::Agent(update)) => match update.change {
                     Some(Change::Entry(entry)) => {
-                        if let Some(Item::Message { text, .. }) =
-                            bruh_web::proto_conv::entry_to_item(&entry)
-                        {
-                            texts.push(text);
+                        if let Some(EntryKind::Message(message)) = entry.kind {
+                            texts.push(message.text);
                         }
                     }
                     Some(Change::TurnEnded(ended)) => {

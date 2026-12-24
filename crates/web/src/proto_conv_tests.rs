@@ -1,5 +1,9 @@
 use super::*;
-use bruh_core::tool::{ResultMetadata, ToolPresentation};
+use bruh_core::Role;
+use bruh_core::action::Selection;
+use bruh_core::item::{Image, MessageOrigin};
+use bruh_core::provider::EffortOptions;
+use bruh_core::tool::{Done, OutputKind, ResultMetadata, ToolPresentation};
 
 fn wire<M: buffa::Message>(message: &M) -> M {
     M::decode_from_slice(&message.encode_to_vec()).unwrap()
@@ -16,7 +20,7 @@ fn settings() -> Settings {
 }
 
 #[test]
-fn all_actions_and_pending_action_identity_round_trip_through_typed_protobuf() {
+fn all_actions_round_trip_and_pending_action_identity_reaches_the_protocol() {
     let actions = [
         Action::Effort(None),
         Action::Effort(Some("high".into())),
@@ -43,17 +47,18 @@ fn all_actions_and_pending_action_identity_round_trip_through_typed_protobuf() {
         let pending = PendingAction {
             id: 23,
             generation: 42,
-            action,
+            action: action.clone(),
             running: true,
         };
         let proto = wire(&pending_action_to_proto(&pending));
-        assert_eq!(pending_action_from_proto(&proto), Some(pending));
+        assert_eq!((proto.id, proto.generation, proto.running), (23, 42, true));
+        // As the host reads the action back from a RunAction request.
+        assert_eq!(
+            proto.action.as_option().and_then(action_from_proto),
+            Some(action)
+        );
     }
     assert_eq!(action_from_proto(&pb::ActionSpec::default()), None);
-    assert_eq!(
-        pending_action_from_proto(&pb::PendingActionInfo::default()),
-        None
-    );
     assert_eq!(
         action_from_proto(&pb::ActionSpec {
             kind: Some(ActionKind::Select(Box::default())),
@@ -83,42 +88,128 @@ fn inbox_keeps_fifo_action_ids_generations_and_settings_intent() {
     inbox.push_user("last");
     let expected = inbox.snapshot();
     let proto = wire(&inbox_to_proto(&inbox));
-    let (snapshot, pending, empty) = inbox_from_proto(&proto);
-    assert!(!empty);
-    assert_eq!(snapshot.generation, expected.generation);
-    assert_eq!(snapshot.actions, expected.actions);
+    assert!(!proto.empty);
+    assert_eq!(proto.generation, expected.generation);
+    assert_eq!(proto.actions.len(), expected.actions.len());
+    for (sent, action) in proto.actions.iter().zip(&expected.actions) {
+        assert_eq!(
+            (sent.id, sent.generation, sent.running),
+            (action.id, action.generation, action.running)
+        );
+        assert_eq!(
+            sent.action.as_option().and_then(action_from_proto),
+            Some(action.action.clone())
+        );
+    }
+    let kinds: Vec<_> = proto.pending.iter().map(|item| item.kind.clone()).collect();
     let [
-        PendingInput::Message(first),
-        PendingInput::Action(action),
-        PendingInput::Message(last),
-    ] = pending.as_slice()
+        Some(PendingInputKind::Message(first)),
+        Some(PendingInputKind::Action(action)),
+        Some(PendingInputKind::Message(last)),
+    ] = kinds.as_slice()
     else {
-        panic!("lost input FIFO: {pending:?}")
+        panic!("lost input FIFO: {kinds:?}")
     };
     assert_eq!(first, "first");
     assert_eq!(last, "last");
     assert_eq!(action.id, id);
-
-    let mut proto = proto;
-    proto.session_path = "/sessions/a.jsonl".into();
-    proto.settings = settings_to_proto(&settings()).into();
-    proto.desired = pb::DesiredSettings {
-        settings: settings_to_proto(&settings()).into(),
-        effort_label: Some("high".into()),
-        model_pending: true,
-        effort_pending: false,
-        ..Default::default()
+    assert_eq!(
+        proto.session_path,
+        expected
+            .session_path
+            .map(|path| path.display().to_string())
+            .unwrap_or_default()
+    );
+    assert_eq!(
+        proto.settings.as_option(),
+        expected.settings.as_ref().map(settings_to_proto).as_ref()
+    );
+    match &expected.desired {
+        Some(desired) => {
+            let sent = proto.desired.as_option().unwrap();
+            assert_eq!(
+                sent.settings.as_option(),
+                Some(&settings_to_proto(&desired.settings))
+            );
+            assert_eq!(sent.effort_label, desired.effort_label);
+            assert_eq!(
+                (sent.model_pending, sent.effort_pending),
+                (desired.model_pending, desired.effort_pending)
+            );
+        }
+        None => assert!(!proto.desired.is_set()),
     }
-    .into();
-    let (snapshot, _, _) = inbox_from_proto(&wire(&proto));
-    assert_eq!(snapshot.session_path, Some("/sessions/a.jsonl".into()));
-    assert_eq!(snapshot.settings, Some(settings()));
-    let desired = snapshot.desired.unwrap();
-    assert_eq!(desired.settings, settings());
-    assert_eq!(desired.effort_label.as_deref(), Some("high"));
-    assert!(desired.model_pending);
-    assert!(!desired.effort_pending);
-    assert_eq!(settings_from_proto(&pb::SettingsInfo::default()), None);
+}
+
+#[test]
+fn settings_carry_their_provider_model_and_effort() {
+    let info = wire(&settings_to_proto(&settings()));
+    let provider = info.provider.as_option().unwrap();
+    assert_eq!(
+        (
+            provider.r#type.as_str(),
+            provider.name.as_str(),
+            info.model.as_str(),
+            info.effort.as_deref()
+        ),
+        ("mock", "work", "reasoning-model", Some("high"))
+    );
+    let default = wire(&settings_to_proto(&Settings {
+        effort: None,
+        ..settings()
+    }));
+    assert_eq!(default.effort, None);
+}
+
+/// The protocol's name for `kind`.
+fn output_kind(kind: OutputKind) -> pb::OutputKind {
+    match kind {
+        OutputKind::Text => pb::OutputKind::OUTPUT_KIND_TEXT,
+        OutputKind::Json => pb::OutputKind::OUTPUT_KIND_JSON,
+        OutputKind::RawText => pb::OutputKind::OUTPUT_KIND_RAW_TEXT,
+    }
+}
+
+/// `result` carries every field of `done`.
+#[track_caller]
+fn carries(result: &pb::ToolResult, done: &Done) {
+    assert_eq!(result.output, done.text);
+    assert_eq!(
+        result.output_kind.as_known(),
+        Some(output_kind(done.output_kind))
+    );
+    let metadata: ResultMetadata = result
+        .metadata_json
+        .as_deref()
+        .map_or_else(Default::default, |json| serde_json::from_str(json).unwrap());
+    assert_eq!(metadata, done.metadata);
+    assert_eq!(
+        result.elapsed_ms,
+        done.elapsed.map(|elapsed| elapsed.as_millis() as u64)
+    );
+    assert_eq!(result.is_error, done.is_error);
+    let (presentation_json, effects) =
+        crate::effects::presentation_to_proto(done.presentation.as_ref());
+    assert_eq!(result.presentation_json, presentation_json);
+    assert_eq!(result.effects, effects);
+    assert_eq!(
+        result.synthetic.map(|kind| kind.as_known()),
+        done.synthetic.map(|reason| Some(match reason {
+            bruh_core::item::Synthetic::NeverRan => pb::SyntheticResultKind::NeverRan,
+            bruh_core::item::Synthetic::MayHaveRun => pb::SyntheticResultKind::MayHaveRun,
+        }))
+    );
+    let images: Vec<_> = result
+        .images
+        .iter()
+        .map(|image| (image.media_type.as_str(), image.data.as_str()))
+        .collect();
+    let expected: Vec<_> = done
+        .images
+        .iter()
+        .map(|image| (image.media_type.as_str(), image.data.as_str()))
+        .collect();
+    assert_eq!(images, expected);
 }
 
 #[test]
@@ -138,53 +229,97 @@ fn entries_keep_origins_tool_metadata_presentations_images_and_elapsed_time() {
         notes: vec!["bounded output".into()],
         ..Default::default()
     };
-    for item in [
-        Item::Message {
-            role: Role::User,
-            text: "runtime input".into(),
-            origin: Some(MessageOrigin::Runtime),
-            opaque: None,
-        },
-        Item::Message {
-            role: Role::Assistant,
-            text: "agent reply".into(),
-            origin: Some(MessageOrigin::Agent),
-            opaque: None,
-        },
-        Item::Reasoning {
-            text: "thought".into(),
-            opaque: None,
-        },
-        Item::ToolCall {
-            id: "c1".into(),
-            name: "read".into(),
-            args: "{}".into(),
-            opaque: None,
-        },
-        Item::ToolResult {
-            id: "c1".into(),
-            output: "{\"ok\":true}".into(),
-            output_kind: OutputKind::Json,
-            metadata: metadata.clone(),
-            elapsed: Some(Duration::from_millis(123)),
-            is_error: true,
-            presentation: Some(presentation.clone()),
-            synthetic: None,
-            images: vec![Image {
-                media_type: "image/png".into(),
-                data: "base64".into(),
-            }],
-        },
+    let entry = |item: &Item| wire(&item_to_entry(item)).kind.unwrap();
+    for (item, role, origin) in [
+        (
+            Item::Message {
+                role: Role::User,
+                text: "runtime input".into(),
+                origin: Some(MessageOrigin::Runtime),
+                opaque: None,
+            },
+            pb::message::Role::ROLE_USER,
+            pb::message::Origin::ORIGIN_RUNTIME,
+        ),
+        (
+            Item::Message {
+                role: Role::Assistant,
+                text: "agent reply".into(),
+                origin: Some(MessageOrigin::Agent),
+                opaque: None,
+            },
+            pb::message::Role::ROLE_ASSISTANT,
+            pb::message::Origin::ORIGIN_AGENT,
+        ),
     ] {
-        let entry = wire(&item_to_entry(&item));
-        let restored = entry_to_item(&entry).unwrap();
-        assert_eq!(restored, item);
+        let Item::Message { text, .. } = &item else {
+            unreachable!()
+        };
+        let EntryKind::Message(message) = entry(&item) else {
+            panic!("a message")
+        };
+        assert_eq!(
+            (
+                message.role.as_known(),
+                message.text.as_str(),
+                message.origin.as_known()
+            ),
+            (Some(role), text.as_str(), Some(origin))
+        );
     }
-    assert!(entry_to_item(&pb::Entry::default()).is_none());
+    let EntryKind::Reasoning(reasoning) = entry(&Item::Reasoning {
+        text: "thought".into(),
+        opaque: None,
+    }) else {
+        panic!("reasoning")
+    };
+    assert_eq!(reasoning.text, "thought");
+    let EntryKind::ToolCall(call) = entry(&Item::ToolCall {
+        id: "c1".into(),
+        name: "read".into(),
+        args: "{}".into(),
+        opaque: None,
+    }) else {
+        panic!("a call")
+    };
+    assert_eq!(
+        (call.id.as_str(), call.name.as_str(), call.args.as_str()),
+        ("c1", "read", "{}")
+    );
+    let mut done = Done::ok("{\"ok\":true}");
+    done.output_kind = OutputKind::Json;
+    done.metadata = metadata;
+    done.elapsed = Some(Duration::from_millis(123));
+    done.is_error = true;
+    done.presentation = Some(presentation);
+    done.images = vec![Image {
+        media_type: "image/png".into(),
+        data: "base64".into(),
+    }];
+    let EntryKind::ToolResult(result) = entry(&Item::ToolResult {
+        id: "c1".into(),
+        output: done.text.clone(),
+        output_kind: done.output_kind,
+        metadata: done.metadata.clone(),
+        elapsed: done.elapsed,
+        is_error: done.is_error,
+        presentation: done.presentation.clone(),
+        synthetic: None,
+        images: done.images.clone(),
+    }) else {
+        panic!("a result")
+    };
+    assert_eq!(result.id, "c1");
+    carries(&result, &done);
+    assert_eq!(
+        serde_json::from_str::<ToolPresentation>(result.presentation_json.as_deref().unwrap())
+            .unwrap(),
+        done.presentation.unwrap()
+    );
 }
 
 #[test]
-fn message_cards_become_useful_display_text_through_encoder_wire_and_decoder() {
+fn message_cards_travel_as_attachments_and_browser_activity() {
     let attachments = format!(
         "{}{}\n</bruh-attachments>\nThese files were uploaded by the user.",
         crate::uploads::MARKER,
@@ -205,32 +340,12 @@ fn message_cards_become_useful_display_text_through_encoder_wire_and_decoder() {
             }
         ])
     );
-    for (text, include_attachments, activity, expected) in [
-        (
-            "",
-            true,
-            None,
-            "Attachment: a.png (image/png, 3 bytes)\nAttachment: notes & plan.txt (text/plain, 1 byte)",
-        ),
-        (
-            "",
-            false,
-            Some(("root", 4)),
-            "Browser activity (root): 4 steps\n- Clicked button \"Pay\"\n- Typed \"hello\"\n- … 2 more steps",
-        ),
-        (
-            "it fails here",
-            true,
-            Some(("helper", 4)),
-            "it fails here\n\nAttachment: a.png (image/png, 3 bytes)\nAttachment: notes & plan.txt (text/plain, 1 byte)\n\nBrowser activity (helper): 4 steps\n- Clicked button \"Pay\"\n- Typed \"hello\"\n- … 2 more steps",
-        ),
-        (
-            "",
-            false,
-            Some(("helper", 3)),
-            "Browser activity (helper): 3 steps\n- Clicked button \"Pay\"\n- Typed \"hello\"\n- … 1 more step",
-        ),
-        ("text without cards", false, None, "text without cards"),
+    for (text, include_attachments, activity) in [
+        ("", true, None),
+        ("", false, Some(("root", 4))),
+        ("it fails here", true, Some(("helper", 4))),
+        ("", false, Some(("helper", 3))),
+        ("text without cards", false, None),
     ] {
         let activity_block = activity.map_or_else(String::new, |(agent, total)| {
             format!(
@@ -267,51 +382,36 @@ fn message_cards_become_useful_display_text_through_encoder_wire_and_decoder() {
             message.attachments.len(),
             if include_attachments { 2 } else { 0 }
         );
+        if include_attachments {
+            let attachments: Vec<_> = message
+                .attachments
+                .iter()
+                .map(|a| (a.name.as_str(), a.media_type.as_str(), a.size))
+                .collect();
+            assert_eq!(
+                attachments,
+                [
+                    ("a.png", "image/png", 3),
+                    ("notes & plan.txt", "text/plain", 1)
+                ]
+            );
+        }
         assert_eq!(message.browser_activity.is_set(), activity.is_some());
-        assert_eq!(
-            entry_to_item(&entry),
-            Some(Item::Message {
-                role: Role::User,
-                text: expected.into(),
-                origin: None,
-                opaque: None,
-            })
-        );
+        if let Some((agent, total)) = activity {
+            let sent = message.browser_activity.as_option().unwrap();
+            assert_eq!((sent.agent.as_str(), sent.total), (agent, total));
+            assert_eq!(sent.steps, ["Clicked button \"Pay\"", "Typed \"hello\""]);
+        }
     }
 }
 
 #[test]
-fn message_activity_display_keeps_present_empty_and_single_step_cards() {
-    for (total, steps, expected) in [
-        (0, vec![], "Browser activity (root): 0 steps"),
-        (
-            1,
-            vec!["Clicked link".into()],
-            "Browser activity (root): 1 step\n- Clicked link",
-        ),
-    ] {
-        let entry = pb::Entry {
-            kind: Some(EntryKind::Message(Box::new(pb::Message {
-                role: pb::message::Role::ROLE_USER.into(),
-                browser_activity: pb::BrowserActivity {
-                    agent: "root".into(),
-                    total,
-                    steps,
-                    ..Default::default()
-                }
-                .into(),
-                ..Default::default()
-            }))),
-            ..Default::default()
-        };
-        assert_eq!(entry_to_item(&wire(&entry)), Some(Item::user(expected)));
-    }
-}
-
-#[test]
-fn synthetic_repairs_keep_their_reason_and_unknown_reasons_remain_repairs() {
+fn synthetic_repairs_keep_their_reason() {
     use bruh_core::item::Synthetic;
-    for reason in [Synthetic::NeverRan, Synthetic::MayHaveRun] {
+    for (reason, sent) in [
+        (Synthetic::NeverRan, pb::SyntheticResultKind::NeverRan),
+        (Synthetic::MayHaveRun, pb::SyntheticResultKind::MayHaveRun),
+    ] {
         let item = Item::ToolResult {
             id: "interrupted".into(),
             output: "tool was interrupted".into(),
@@ -323,23 +423,18 @@ fn synthetic_repairs_keep_their_reason_and_unknown_reasons_remain_repairs() {
             synthetic: Some(reason),
             images: vec![],
         };
-        assert_eq!(entry_to_item(&wire(&item_to_entry(&item))), Some(item));
+        let Some(EntryKind::ToolResult(result)) = wire(&item_to_entry(&item)).kind else {
+            panic!("a result")
+        };
+        assert_eq!(
+            (result.id.as_str(), result.output.as_str(), result.is_error),
+            ("interrupted", "tool was interrupted", true)
+        );
+        assert_eq!(
+            result.synthetic.map(|kind| kind.as_known()),
+            Some(Some(sent))
+        );
     }
-    let proto = pb::Entry {
-        kind: Some(EntryKind::ToolResult(Box::new(pb::ToolResult {
-            id: "interrupted".into(),
-            synthetic: Some(789.into()),
-            ..Default::default()
-        }))),
-        ..Default::default()
-    };
-    assert!(matches!(
-        entry_to_item(&wire(&proto)),
-        Some(Item::ToolResult {
-            synthetic: Some(Synthetic::MayHaveRun),
-            ..
-        })
-    ));
 }
 
 #[test]
@@ -360,23 +455,28 @@ fn action_finished_keeps_typed_outcomes_errors_and_compacted_items() {
         })),
         Duration::from_millis(77),
     ));
-    let Some(Event::ActionFinished {
-        action,
-        result:
-            Ok(Outcome::Compact(CompactionOutcome::Compacted {
-                before,
-                after,
-                introduced: restored,
-            })),
-        elapsed,
-    }) = action_finished_from_proto(&update)
-    else {
+    let action = update.action.as_option().unwrap();
+    assert_eq!((action.id, action.generation, action.running), (7, 3, true));
+    assert_eq!(
+        action.action.as_option().and_then(action_from_proto),
+        Some(Action::Compact)
+    );
+    assert_eq!(update.elapsed_ms, 77);
+    let Some(ActionResult::Compact(compact)) = &update.result else {
         panic!("missing compact result")
     };
-    assert_eq!(action, pending);
-    assert_eq!((before, after), (900, 100));
-    assert_eq!(restored, introduced);
-    assert_eq!(elapsed, Duration::from_millis(77));
+    assert!(compact.compacted);
+    assert_eq!((compact.before, compact.after), (900, 100));
+    assert_eq!(
+        compact.introduced,
+        introduced.iter().map(item_to_entry).collect::<Vec<_>>()
+    );
+    let update = wire(&action_finished_to_proto(
+        &pending,
+        &Ok(Outcome::Compact(CompactionOutcome::NothingToCompact)),
+        Duration::ZERO,
+    ));
+    assert!(matches!(&update.result, Some(ActionResult::Compact(compact)) if !compact.compacted));
 
     let update = wire(&action_finished_to_proto(
         &pending,
@@ -390,44 +490,24 @@ fn action_finished_keeps_typed_outcomes_errors_and_compacted_items() {
         })),
         Duration::ZERO,
     ));
-    let Some(Event::ActionFinished {
-        result: Ok(Outcome::Selection(selection)),
-        ..
-    }) = action_finished_from_proto(&update)
-    else {
+    let Some(ActionResult::Selection(selection)) = &update.result else {
         panic!("missing selection result")
     };
-    assert_eq!(selection.settings, settings());
-    assert_eq!(selection.window, Some(128000));
-    assert_eq!(selection.options.levels, vec!["high"]);
-    assert_eq!(selection.options.default.as_deref(), Some("high"));
+    assert_eq!(
+        selection.settings.as_option(),
+        Some(&settings_to_proto(&settings()))
+    );
+    assert_eq!(selection.context_window, Some(128000));
+    assert_eq!(selection.levels, vec!["high"]);
+    assert_eq!(selection.default_effort.as_deref(), Some("high"));
 
     let update = wire(&action_finished_to_proto(
         &pending,
         &Err("failed deliberately".into()),
         Duration::ZERO,
     ));
-    assert!(matches!(action_finished_from_proto(&update),
-        Some(Event::ActionFinished { result: Err(error), .. }) if error == "failed deliberately"));
-    assert!(action_finished_from_proto(&pb::ActionFinishedUpdate::default()).is_none());
-}
-
-#[test]
-fn malformed_optional_tool_annotations_do_not_discard_the_authoritative_output() {
-    let proto = pb::Entry {
-        kind: Some(EntryKind::ToolResult(Box::new(pb::ToolResult {
-            id: "c1".into(),
-            output: "literal output".into(),
-            metadata_json: Some("not json".into()),
-            presentation_json: Some("{}".into()),
-            ..Default::default()
-        }))),
-        ..Default::default()
-    };
     assert!(
-        matches!(entry_to_item(&wire(&proto)), Some(Item::ToolResult {
-        output, output_kind: OutputKind::Text, metadata, presentation: None, ..
-    }) if output == "literal output" && metadata == ResultMetadata::default())
+        matches!(&update.result, Some(ActionResult::Error(error)) if error == "failed deliberately")
     );
 }
 
@@ -506,7 +586,6 @@ async fn task_producer_results_keep_bodies_annotations_tallies_and_frozen_elapse
                 (update.id, update.tool.as_str(), update.state.as_known()),
                 (id, "bash", Some(task_state(expected_state)))
             );
-            assert_eq!(task_result_from_proto(&update), None);
         }
 
         tokio::time::advance(Duration::from_millis(456)).await;
@@ -528,7 +607,7 @@ async fn task_producer_results_keep_bodies_annotations_tallies_and_frozen_elapse
             (id, "bash", Some(task_state(expected_state)))
         );
         expected.elapsed = Some(Duration::from_millis(456));
-        assert_eq!(task_result_from_proto(&update), Some(expected.clone()));
+        carries(update.result.as_option().unwrap(), &expected);
 
         // A later projection uses the completed duration, not time since acceptance.
         tokio::time::advance(Duration::from_secs(30)).await;
@@ -568,10 +647,9 @@ fn task_updates_preserve_result_absence_separately_from_an_empty_result() {
                 (update.id, update.tool.as_str(), update.state.as_known()),
                 (12, "bash", Some(task_state(state)))
             );
-            assert_eq!(
-                task_result_from_proto(&update),
-                has_result.then(Done::default)
-            );
+            if has_result {
+                carries(update.result.as_option().unwrap(), &Done::default());
+            }
         }
     }
     assert_eq!(tally_from_proto(None), Tally::default());
@@ -632,7 +710,7 @@ fn task_lists_keep_the_newest_and_clip_long_arguments_on_a_char_boundary() {
 }
 
 #[test]
-fn task_updates_use_legacy_fields_only_when_the_typed_result_is_absent() {
+fn task_updates_carry_the_legacy_fields_beside_the_typed_result() {
     let tasks = bruh_core::task::Tasks::new();
     let mut expected = Done::err("exit 7");
     expected.elapsed = Some(Duration::from_millis(456));
@@ -648,25 +726,13 @@ fn task_updates_use_legacy_fields_only_when_the_typed_result_is_absent() {
         state: TaskState::Failed,
         result: Some(Box::new(expected.clone())),
     };
-    let original = task_update_to_proto(&event, &tasks.activity()).unwrap();
-    let mut update = original.clone();
-    update.has_result = false;
-    update.is_error = false;
-    update.presentation_json = Some("invalid legacy annotation".into());
-    update.elapsed_ms = None;
-    let update = wire(&update);
-    assert_eq!(recorded(&update), Some(456));
-    assert_eq!(task_result_from_proto(&update), Some(expected.clone()));
-
-    let mut legacy = original;
-    legacy.result = Default::default();
-    assert_eq!(recorded(&wire(&legacy)), Some(456));
-    let mut fallback = Done::err("");
-    fallback.elapsed = expected.elapsed;
-    fallback.presentation = expected.presentation;
-    assert_eq!(task_result_from_proto(&wire(&legacy)), Some(fallback));
-    legacy.has_result = false;
-    assert_eq!(task_result_from_proto(&wire(&legacy)), None);
+    let update = wire(&task_update_to_proto(&event, &tasks.activity()).unwrap());
+    assert!(update.has_result && update.is_error);
+    assert_eq!(update.elapsed_ms, Some(456));
+    let result = update.result.as_option().unwrap();
+    assert_eq!(update.presentation_json, result.presentation_json);
+    assert!(update.presentation_json.is_some());
+    carries(result, &expected);
 }
 
 #[test]
@@ -1306,7 +1372,7 @@ fn a_results_effects_cross_the_wire_typed_and_come_back_where_core_keeps_them() 
         for key in ["commits", "pushes", "tests"] {
             assert!(rest.get(key).is_none(), "{key} repeated in {rest}");
         }
-        assert_eq!(entry_to_item(&entry), Some(item));
+        assert_eq!(result.output, "done");
     }
 }
 
@@ -1338,8 +1404,5 @@ fn a_task_update_says_its_effects_once() {
         legacy.get("commits").is_none() && legacy.get("pushes").is_none(),
         "{legacy}"
     );
-    assert_eq!(
-        task_result_from_proto(&update).unwrap().presentation,
-        done.presentation
-    );
+    carries(result, &done);
 }

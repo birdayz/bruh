@@ -1,21 +1,18 @@
-//! Typed Protobuf ↔ core conversions for `bruh.web.v1` (RFC 0028).
+//! Typed Protobuf conversions for `bruh.web.v1` (RFC 0028): core to the
+//! protocol for what the host sends, and back only for what it is asked
+//! (an action to run).
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use bruh_core::action::{
-    Action, Desired, Directory, Outcome, PendingAction, Selection, Settings, Snapshot,
-};
+use bruh_core::Event;
+use bruh_core::action::{Action, Outcome, PendingAction, Settings};
 use bruh_core::compaction::Outcome as CompactionOutcome;
 use bruh_core::inbox::PendingInput;
-use bruh_core::item::{Cost, Image, Item, MessageOrigin};
+use bruh_core::item::Item;
 use bruh_core::plugin::{CommandTable, Commands, PluginStatusState};
-use bruh_core::provider::EffortOptions;
-use bruh_core::state::Phase;
 use bruh_core::stop::StopOutcome;
 use bruh_core::task::{Listing, State as TaskState, Tally};
-use bruh_core::tool::{Done, OutputKind};
-use bruh_core::{Event, Role};
 
 /// A transcript item as the protocol carries it. Public for the terminal's
 /// stage-3 bridge (RFC 0037), which renders the items it still holds as
@@ -31,167 +28,6 @@ use pb::__buffa::oneof::{
 #[path = "proto_conv_tests.rs"]
 mod tests;
 
-pub fn output_kind_from_proto(kind: pb::OutputKind) -> OutputKind {
-    match kind {
-        pb::OutputKind::OUTPUT_KIND_JSON => OutputKind::Json,
-        pb::OutputKind::OUTPUT_KIND_RAW_TEXT => OutputKind::RawText,
-        _ => OutputKind::Text,
-    }
-}
-
-pub fn phase_from_proto(phase: pb::Phase) -> Phase {
-    match phase {
-        pb::Phase::PHASE_AWAITING_PROVIDER => Phase::AwaitingProvider,
-        pb::Phase::PHASE_RUNNING_TOOLS => Phase::RunningTools,
-        pb::Phase::PHASE_CHECKING_STOP => Phase::CheckingStop,
-        _ => Phase::Idle,
-    }
-}
-
-pub fn cost_from_proto(cost: Option<&pb::Cost>) -> Cost {
-    let Some(cost) = cost else {
-        return Cost::default();
-    };
-    Cost {
-        context: cost.context,
-        output: cost.output,
-        steps: cost.steps,
-        fresh_input: cost.fresh_input,
-        cached_input: cost.cached_input,
-        cache_write: cost.cache_write,
-    }
-}
-
-/// Restore a live completion or background result with the same annotation fallbacks.
-fn tool_result_from_proto(result: &pb::ToolResult) -> Done {
-    let mut done = Done::ok(result.output.clone());
-    done.output_kind = result
-        .output_kind
-        .as_known()
-        .map_or(OutputKind::Text, output_kind_from_proto);
-    done.metadata = result
-        .metadata_json
-        .as_deref()
-        .and_then(|json| serde_json::from_str(json).ok())
-        .unwrap_or_default();
-    done.presentation = crate::effects::presentation_from_proto(
-        result.presentation_json.as_deref(),
-        &result.effects,
-    );
-    done.images = result
-        .images
-        .iter()
-        .map(|img| Image {
-            media_type: img.media_type.clone(),
-            data: img.data.clone(),
-        })
-        .collect();
-    done.elapsed = result.elapsed_ms.map(Duration::from_millis);
-    done.is_error = result.is_error;
-    done.synthetic = result.synthetic.map(|kind| match kind.as_known() {
-        Some(pb::SyntheticResultKind::NeverRan) => bruh_core::item::Synthetic::NeverRan,
-        // Presence marks a repair even if a newer reason is unknown.
-        // Never mistake it for an ordinary tool completion.
-        _ => bruh_core::item::Synthetic::MayHaveRun,
-    });
-    done
-}
-
-/// Flatten browser cards into display text, not a model prompt or upload manifest.
-fn message_display_text(message: &pb::Message) -> String {
-    let mut parts = Vec::new();
-    if !message.text.is_empty() {
-        parts.push(message.text.clone());
-    }
-    if !message.attachments.is_empty() {
-        parts.push(
-            message
-                .attachments
-                .iter()
-                .map(|attachment| {
-                    format!(
-                        "Attachment: {} ({}, {} {})",
-                        attachment.name,
-                        attachment.media_type,
-                        attachment.size,
-                        if attachment.size == 1 {
-                            "byte"
-                        } else {
-                            "bytes"
-                        }
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
-    }
-    if let Some(activity) = message.browser_activity.as_option() {
-        let mut lines = vec![format!(
-            "Browser activity ({}): {} {}",
-            activity.agent,
-            activity.total,
-            if activity.total == 1 { "step" } else { "steps" }
-        )];
-        lines.extend(activity.steps.iter().map(|step| format!("- {step}")));
-        let omitted = (activity.total as usize).saturating_sub(activity.steps.len());
-        if omitted > 0 {
-            lines.push(format!(
-                "- … {omitted} more {}",
-                if omitted == 1 { "step" } else { "steps" }
-            ));
-        }
-        parts.push(lines.join("\n"));
-    }
-    parts.join("\n\n")
-}
-
-pub fn entry_to_item(entry: &pb::Entry) -> Option<Item> {
-    match entry.kind.as_ref()? {
-        EntryKind::Message(msg) => {
-            let role = match msg.role.as_known() {
-                Some(pb::message::Role::ROLE_ASSISTANT) => Role::Assistant,
-                _ => Role::User,
-            };
-            let origin = match msg.origin.as_known() {
-                Some(pb::message::Origin::ORIGIN_RUNTIME) => Some(MessageOrigin::Runtime),
-                Some(pb::message::Origin::ORIGIN_COMPACTION) => Some(MessageOrigin::Compaction),
-                Some(pb::message::Origin::ORIGIN_AGENT) => Some(MessageOrigin::Agent),
-                _ => None,
-            };
-            Some(Item::Message {
-                role,
-                text: message_display_text(msg),
-                origin,
-                opaque: None,
-            })
-        }
-        EntryKind::Reasoning(r) => Some(Item::Reasoning {
-            text: r.text.clone(),
-            opaque: None,
-        }),
-        EntryKind::ToolCall(call) => Some(Item::ToolCall {
-            id: call.id.clone(),
-            name: call.name.clone(),
-            args: call.args.clone(),
-            opaque: None,
-        }),
-        EntryKind::ToolResult(result) => {
-            let done = tool_result_from_proto(result);
-            Some(Item::ToolResult {
-                id: result.id.clone(),
-                output: done.text,
-                output_kind: done.output_kind,
-                metadata: done.metadata,
-                elapsed: done.elapsed,
-                is_error: done.is_error,
-                presentation: done.presentation,
-                synthetic: done.synthetic,
-                images: done.images,
-            })
-        }
-    }
-}
-
 pub fn settings_to_proto(settings: &Settings) -> pb::SettingsInfo {
     pb::SettingsInfo {
         provider: crate::provider_identity::to_proto(&settings.provider).into(),
@@ -199,18 +35,6 @@ pub fn settings_to_proto(settings: &Settings) -> pb::SettingsInfo {
         effort: settings.effort.clone(),
         ..Default::default()
     }
-}
-
-pub fn settings_from_proto(proto: &pb::SettingsInfo) -> Option<Settings> {
-    let provider = proto
-        .provider
-        .as_option()
-        .map(crate::provider_identity::from_proto)?;
-    Some(Settings {
-        provider,
-        model: proto.model.clone(),
-        effort: proto.effort.clone(),
-    })
 }
 
 pub fn action_to_proto(action: &Action) -> pb::ActionSpec {
@@ -271,15 +95,6 @@ pub fn pending_action_to_proto(action: &PendingAction) -> pb::PendingActionInfo 
     }
 }
 
-pub fn pending_action_from_proto(proto: &pb::PendingActionInfo) -> Option<PendingAction> {
-    Some(PendingAction {
-        id: proto.id,
-        generation: proto.generation,
-        action: action_from_proto(proto.action.as_option()?)?,
-        running: proto.running,
-    })
-}
-
 pub fn inbox_to_proto(inbox: &bruh_core::Inbox) -> pb::InboxSnapshot {
     let snapshot = inbox.snapshot();
     let desired = snapshot.desired.map(|d| pb::DesiredSettings {
@@ -319,39 +134,6 @@ pub fn inbox_to_proto(inbox: &bruh_core::Inbox) -> pb::InboxSnapshot {
         empty: inbox.is_empty(),
         ..Default::default()
     }
-}
-
-pub fn inbox_from_proto(proto: &pb::InboxSnapshot) -> (Snapshot, Vec<PendingInput>, bool) {
-    let desired = proto.desired.as_option().and_then(|d| {
-        Some(Desired {
-            settings: settings_from_proto(d.settings.as_option()?)?,
-            effort_label: d.effort_label.clone(),
-            model_pending: d.model_pending,
-            effort_pending: d.effort_pending,
-        })
-    });
-    let snapshot = Snapshot {
-        desired,
-        generation: proto.generation,
-        session_path: (!proto.session_path.is_empty()).then(|| PathBuf::from(&proto.session_path)),
-        settings: proto.settings.as_option().and_then(settings_from_proto),
-        actions: proto
-            .actions
-            .iter()
-            .filter_map(pending_action_from_proto)
-            .collect(),
-    };
-    let pending = proto
-        .pending
-        .iter()
-        .filter_map(|item| match item.kind.as_ref()? {
-            PendingInputKind::Message(msg) => Some(PendingInput::Message(msg.clone())),
-            PendingInputKind::Action(act) => {
-                Some(PendingInput::Action(pending_action_from_proto(act)?))
-            }
-        })
-        .collect();
-    (snapshot, pending, proto.empty)
 }
 
 pub fn action_finished_to_proto(
@@ -426,69 +208,12 @@ pub fn action_finished_to_proto(
     }
 }
 
-pub fn action_finished_from_proto(proto: &pb::ActionFinishedUpdate) -> Option<Event> {
-    let action = pending_action_from_proto(proto.action.as_option()?)?;
-    let elapsed = Duration::from_millis(proto.elapsed_ms);
-    let result = match proto.result.as_ref()? {
-        ActionResult::Error(error) => Err(error.clone()),
-        ActionResult::Effort(effort) => Ok(Outcome::Effort {
-            settings: settings_from_proto(effort.settings.as_option()?)?,
-            options: EffortOptions {
-                levels: effort.levels.clone(),
-                default: effort.default_effort.clone(),
-            },
-            changed: effort.changed,
-        }),
-        ActionResult::Selection(sel) => Ok(Outcome::Selection(Selection {
-            settings: settings_from_proto(sel.settings.as_option()?)?,
-            options: EffortOptions {
-                levels: sel.levels.clone(),
-                default: sel.default_effort.clone(),
-            },
-            window: sel.context_window,
-        })),
-        ActionResult::Name(name) => Ok(Outcome::Name((!name.is_empty()).then(|| name.clone()))),
-        ActionResult::Compact(compact) => Ok(Outcome::Compact(if compact.compacted {
-            CompactionOutcome::Compacted {
-                before: compact.before as usize,
-                after: compact.after as usize,
-                introduced: compact
-                    .introduced
-                    .iter()
-                    .filter_map(entry_to_item)
-                    .collect(),
-            }
-        } else {
-            CompactionOutcome::NothingToCompact
-        })),
-        ActionResult::Directory(dir) => Ok(Outcome::Directory(Directory {
-            cwd: PathBuf::from(&dir.cwd),
-            previous: PathBuf::from(&dir.previous),
-            context_files: dir.context_files.iter().map(PathBuf::from).collect(),
-        })),
-    };
-    Some(Event::ActionFinished {
-        action,
-        result,
-        elapsed,
-    })
-}
-
 pub fn stop_outcome_to_proto(outcome: StopOutcome) -> pb::StopOutcomeKind {
     match outcome {
         StopOutcome::Completed => pb::StopOutcomeKind::Completed,
         StopOutcome::Continued => pb::StopOutcomeKind::Continued,
         StopOutcome::Paused => pb::StopOutcomeKind::Paused,
         StopOutcome::Failed => pb::StopOutcomeKind::Failed,
-    }
-}
-
-pub fn stop_outcome_from_proto(kind: pb::StopOutcomeKind) -> StopOutcome {
-    match kind {
-        pb::StopOutcomeKind::Completed => StopOutcome::Completed,
-        pb::StopOutcomeKind::Continued => StopOutcome::Continued,
-        pb::StopOutcomeKind::Paused => StopOutcome::Paused,
-        _ => StopOutcome::Failed,
     }
 }
 
@@ -706,95 +431,6 @@ pub fn task_update_to_proto(
         tally: tally_to_proto(activity.tally()).into(),
         ..Default::default()
     })
-}
-
-/// A finished task's result as core's `Done`, for the terminal's transcript.
-///
-/// stage-3 bridge: the lead renders pb::ToolResult. Until the terminal renders
-/// the protocol's tool result, the adapter hands it this beside the update.
-pub fn task_result_from_proto(proto: &pb::TaskUpdate) -> Option<Done> {
-    let elapsed = proto
-        .elapsed_ms
-        .or_else(|| {
-            proto
-                .result
-                .as_option()
-                .and_then(|result| result.elapsed_ms)
-        })
-        .map(Duration::from_millis);
-    proto
-        .result
-        .as_option()
-        .map(|result| {
-            let mut done = tool_result_from_proto(result);
-            done.elapsed = done.elapsed.or(elapsed);
-            done
-        })
-        .or_else(|| {
-            // Older senders carry only result presence and presentation.
-            proto.has_result.then(|| {
-                let mut done = Done::default();
-                done.is_error = proto.is_error;
-                done.elapsed = elapsed;
-                done.presentation = proto
-                    .presentation_json
-                    .as_deref()
-                    .and_then(|json| serde_json::from_str(json).ok());
-                done
-            })
-        })
-}
-
-pub fn delivery_from_proto(proto: &pb::Delivery) -> bruh_core::delivery::Snapshot {
-    use bruh_core::delivery::{Input, State, Wait, WaitKind};
-    bruh_core::delivery::Snapshot {
-        owner: proto.owner.clone(),
-        generation: proto.generation,
-        revision: proto.revision,
-        inputs: proto
-            .inputs
-            .iter()
-            .map(|input| Input {
-                id: input.id,
-                generation: input.generation,
-                origin: match input.origin.as_known() {
-                    Some(pb::message::Origin::ORIGIN_RUNTIME) => Some(MessageOrigin::Runtime),
-                    Some(pb::message::Origin::ORIGIN_COMPACTION) => Some(MessageOrigin::Compaction),
-                    Some(pb::message::Origin::ORIGIN_AGENT) => Some(MessageOrigin::Agent),
-                    _ => None,
-                },
-                preview: input.preview.clone(),
-                operation_id: input.operation_id,
-                state: match input.state.as_known() {
-                    Some(pb::delivery_input::State::STATE_ACCEPTED) => State::Accepted,
-                    Some(pb::delivery_input::State::STATE_SUBMITTED) => State::Submitted,
-                    Some(pb::delivery_input::State::STATE_DISCARDED) => State::Discarded,
-                    _ => State::Queued,
-                },
-                record: input.record,
-                request: input.request,
-                reason: input.reason.clone(),
-                blocked_by_action: input.blocked_by_action,
-            })
-            .collect(),
-        waits: proto
-            .waits
-            .iter()
-            .map(|wait| Wait {
-                id: wait.id,
-                kind: match wait.kind.as_known() {
-                    Some(pb::delivery_wait::Kind::KIND_PROVIDER) => WaitKind::Provider,
-                    Some(pb::delivery_wait::Kind::KIND_TOOL) => WaitKind::Tool,
-                    Some(pb::delivery_wait::Kind::KIND_OBSERVER) => WaitKind::Observer,
-                    _ => WaitKind::Preparing,
-                },
-                name: wait.name.clone(),
-                call_id: wait.call_id.clone(),
-                operation_id: wait.operation_id,
-                request: wait.request,
-            })
-            .collect(),
-    }
 }
 
 pub fn live_step_to_proto(step: &bruh_agents::LiveStep) -> pb::AgentLiveStep {
