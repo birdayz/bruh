@@ -214,6 +214,14 @@ fn detail(
                 format!("    Could not load the remaining calls: {error}"),
                 Style::default().fg(view::ERROR),
             ));
+        } else if left > 0 && run.id.is_empty() {
+            out.push(Line::styled(
+                format!(
+                    "    {left} more call{} · a background task's calls are not paged here",
+                    if left == 1 { "" } else { "s" }
+                ),
+                view::dim(),
+            ));
         } else if left > 0 {
             out.push(Line::styled(
                 format!(
@@ -322,7 +330,9 @@ impl Viewer {
             });
         let more = output
             .and_then(|output| output.script.as_ref())
-            .is_some_and(|run| run.report.omitted.calls > self.paged.calls.len());
+            .is_some_and(|run| {
+                !run.id.is_empty() && run.report.omitted.calls > self.paged.calls.len()
+            });
         let mut hints = vec![("←/→", "script"), ("↑/↓ PgUp/PgDn", "scroll")];
         if more {
             hints.push(("m", "more calls"));
@@ -727,6 +737,48 @@ mod tests {
     fn only_a_script_calls_own_id_pages_its_calls() {
         assert_eq!(logged_under("script", "c1"), "c1");
         assert_eq!(logged_under("tasks", "c2"), "");
+        // Through the transcript's outputs, as Ctrl-O lists them.
+        let report = output("x", "y", 1, 3).script.as_ref().unwrap().report.clone();
+        let presentation = bruh_core::tool::ToolPresentation::CodeExecution(Box::new(report));
+        let items: Vec<bruh_core::Item> = [("s", "script"), ("t", "tasks")]
+            .into_iter()
+            .flat_map(|(id, name)| {
+                [
+                    bruh_core::Item::ToolCall {
+                        id: id.into(),
+                        name: name.into(),
+                        args: "{}".into(),
+                        opaque: None,
+                    },
+                    bruh_core::Item::ToolResult {
+                        id: id.into(),
+                        output: String::new(),
+                        is_error: false,
+                        presentation: Some(presentation.clone()),
+                        output_kind: Default::default(),
+                        metadata: Default::default(),
+                        synthetic: None,
+                        elapsed: None,
+                        images: Vec::new(),
+                    },
+                ]
+            })
+            .collect();
+        let ids: Vec<String> = view::tool_outputs(&items)
+            .iter()
+            .map(|output| output.script.as_ref().unwrap().id.clone())
+            .collect();
+        assert_eq!(ids, ["s", ""]);
+        // A collected background script says why it is not paged, and
+        // offers no key for it.
+        let mut background = output("", "z", 1, 3);
+        Arc::get_mut(&mut background).unwrap().name = "tasks".into();
+        let shown = screen(&mut Viewer::default(), &[background]);
+        assert!(
+            shown.contains("3 more calls · a background task's calls are not paged here"),
+            "{shown}"
+        );
+        assert!(!shown.contains("m more calls"), "{shown}");
     }
 
     /// The latest script first; ←/→ move between them, each from its top,

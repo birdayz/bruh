@@ -710,5 +710,15 @@ mod tests {
             text(&large),
             ["  ⎿ Logged 2 lines", "  ⎿ Returned 2 lines of text"]
         );
+        let long = "x".repeat(COMPACT_VALUE + 1);
+        large.value = Some(serde_json::Value::String(long.clone()));
+        large.logs = vec![long];
+        assert_eq!(
+            text(&large),
+            ["  ⎿ Logged 1 line", "  ⎿ Returned 1 line of text"]
+        );
+        large.logs = vec![String::new()];
+        large.value = None;
+        assert!(text(&large).is_empty());
     }
 }
