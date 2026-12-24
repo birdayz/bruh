@@ -8,7 +8,8 @@
 //! keeps the line, minus a `cd` into where the session already is.
 
 use bruh_core::shell::{Action, Shell};
-use bruh_core::tool::{Command, Done};
+use bruh_core::tool::Command;
+use bruh_proto::pb;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::path::{Component, Path, PathBuf};
@@ -243,21 +244,21 @@ fn fit(s: &str, columns: usize) -> &str {
 pub fn exchange(
     name: &str,
     command: &Command,
-    done: &Done,
+    result: &pb::ToolResult,
     places: &Places,
     syntax: &SyntaxPalette,
 ) -> Vec<Line<'static>> {
-    if let Some((heading, rows, failed)) = explored(command, done, places, syntax) {
+    if let Some((heading, rows, failed)) = explored(command, result, places, syntax) {
         let mut out = vec![heading];
         out.extend(rows);
         // What went wrong is worth its lines; what was read is not.
         if failed {
             let hooked = out.len() > 1;
-            out.extend(failure(&done.text, hooked));
+            out.extend(failure(&result.output, hooked));
         }
         return out;
     }
-    let (glyph, colour) = if done.is_error {
+    let (glyph, colour) = if result.is_error {
         ("✘", ERROR)
     } else {
         ("❯", TOOL)
@@ -275,7 +276,7 @@ pub fn exchange(
     }
     let mut out = vec![Line::from(heading)];
     out.extend(rows);
-    out.extend(tool_end(&done.text, done.is_error, TOOL_OUTPUT_LINES));
+    out.extend(tool_end(&result.output, result.is_error, TOOL_OUTPUT_LINES));
     out
 }
 
@@ -284,7 +285,7 @@ pub fn exchange(
 /// did more than explore.
 fn explored(
     command: &Command,
-    done: &Done,
+    result: &pb::ToolResult,
     places: &Places,
     syntax: &SyntaxPalette,
 ) -> Option<(Line<'static>, Vec<Line<'static>>, bool)> {
@@ -309,14 +310,14 @@ fn explored(
         };
         shorten(&shown, PATH)
     };
-    let failed = command.exit.filter(|_| done.is_error);
+    let failed = command.exit.filter(|_| result.is_error);
     // grep and rg exit 1 when they find nothing, which is an answer.
     let no_match = failed == Some(1)
         && command.output_lines == 0
         && actions
             .iter()
             .all(|a| matches!(a, Action::Search { .. } | Action::List { .. }));
-    let glyph = if done.is_error && !no_match {
+    let glyph = if result.is_error && !no_match {
         Span::styled("✘", Style::default().fg(ERROR))
     } else {
         Span::styled("❯", Style::default().fg(TOOL))
@@ -330,7 +331,7 @@ fn explored(
         meta.push("no matches".to_string());
     } else if let Some(code) = failed {
         meta.push(format!("exit {code}"));
-    } else if done.is_error {
+    } else if result.is_error {
         meta.push("failed".to_string());
     } else if let Some(count) = worth_counting(actions, command.output_lines) {
         meta.push(count);
@@ -363,7 +364,7 @@ fn explored(
     for part in meta {
         heading.push(Span::styled(format!(" · {part}"), dim()));
     }
-    Some((Line::from(heading), rows, done.is_error && !no_match))
+    Some((Line::from(heading), rows, result.is_error && !no_match))
 }
 
 /// A script's exploring actions (RFC 0036), as rows of verb and what it

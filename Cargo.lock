@@ -1191,6 +1191,8 @@ dependencies = [
  "bruh-session-store",
  "bruh-speech",
  "bruh-web",
+ "buffa",
+ "buffa-types",
  "chrono",
  "crossterm",
  "flate2",

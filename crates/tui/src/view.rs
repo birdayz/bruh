@@ -10,7 +10,7 @@ pub use crate::syntax::SyntaxPalette;
 use crate::{OutputRow, output::LinkRange};
 use bruh_core::fmt::abbrev;
 use bruh_core::task::Tally;
-use bruh_core::tool::{Diff, Done, PresentationKind, ToolPresentation};
+use bruh_core::tool::{Diff, PresentationKind, ToolPresentation};
 use bruh_proto::pb::{self, Phase};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -449,23 +449,9 @@ pub fn item_lines_with_palette(
             out
         }
         Some(Kind::ToolCall(call)) => vec![tool_start(&call.name, &call.args)],
-        Some(Kind::ToolResult(result)) => match crate::bridge::item(result) {
-            bruh_core::Item::ToolResult {
-                presentation: Some(ToolPresentation::CodeExecution(report)),
-                ..
-            } => crate::execution::result_with_syntax(&report, &Places::default(), &palette.syntax),
-            bruh_core::Item::ToolResult {
-                output,
-                is_error,
-                metadata,
-                ..
-            } => {
-                let mut out = tool_end(&output, is_error, TOOL_OUTPUT_LINES);
-                out.extend(read_range(&metadata));
-                out
-            }
-            _ => Vec::new(),
-        },
+        Some(Kind::ToolResult(result)) => {
+            result_lines(result, &Places::default(), &palette.syntax)
+        }
         _ => Vec::new(),
     }
     .into_iter()
@@ -880,7 +866,7 @@ impl ToolTranscript {
     }
 
     pub fn push(&mut self, item: &pb::Entry, syntax: &SyntaxPalette) -> Vec<OutputRow> {
-        let item = match &item.kind {
+        match &item.kind {
             Some(Kind::ToolCall(call)) => {
                 self.pending.push((
                     call.id.clone(),
@@ -888,72 +874,39 @@ impl ToolTranscript {
                     call.args.clone(),
                     std::time::Instant::now(),
                 ));
-                return Vec::new();
+                Vec::new()
             }
-            Some(Kind::ToolResult(result)) => crate::bridge::item(result),
-            _ => return Vec::new(),
-        };
-        match &item {
-            bruh_core::Item::ToolResult {
-                id,
-                output,
-                is_error,
-                elapsed,
-                presentation,
-                output_kind,
-                metadata,
-                images,
-                ..
-            } => {
-                let at = self.pending.iter().position(|(call_id, ..)| call_id == id);
-                let (name, args) = at.map_or((id.as_str(), ""), |at| {
-                    let (_, name, args, _) = &self.pending[at];
-                    (name.as_str(), args.as_str())
-                });
-                self.outputs
-                    .push(std::sync::Arc::new(crate::outputs::Output {
-                        name: name.to_owned(),
-                        args: args.to_owned(),
-                        text: output.clone(),
-                        is_error: *is_error,
-                        script: crate::scripts::run(
-                            crate::scripts::logged_under(name, id),
-                            presentation.as_ref(),
-                            *elapsed,
-                            *is_error,
-                        ),
-                    }));
-                let Some(at) = at else {
-                    // A result with no call to pair it with. Show it on its
-                    // own rather than lose it; nothing here is Markdown, so
-                    // there is no width to lay it out at.
-                    return if let Some(ToolPresentation::CodeExecution(report)) = presentation {
-                        crate::execution::result_with_syntax(report, &self.places, syntax)
-                    } else {
-                        let mut out = tool_end(
-                            result_text(output, *output_kind, metadata).1,
-                            *is_error,
-                            TOOL_OUTPUT_LINES,
-                        );
-                        out.extend(read_range(metadata));
-                        out
-                    }
-                    .into_iter()
-                    .map(Into::into)
-                    .collect();
-                };
-                let (_, name, args, _) = self.pending.remove(at);
-                self.nested.remove(id);
-                let mut done = Done::ok(output.clone()).with_images(images.clone());
-                done.is_error = *is_error;
-                done.presentation = presentation.clone();
-                done.output_kind = *output_kind;
-                done.metadata = metadata.clone();
-                done.elapsed = *elapsed;
-                tool_exchange_lines(&name, &args, &done, syntax, &self.places)
-            }
+            Some(Kind::ToolResult(result)) => self.push_result(result, syntax),
             _ => Vec::new(),
         }
+    }
+
+    /// A call's result: with its call, the whole exchange; without one, the
+    /// result on its own.
+    pub fn push_result(
+        &mut self,
+        result: &pb::ToolResult,
+        syntax: &SyntaxPalette,
+    ) -> Vec<OutputRow> {
+        let id = &result.id;
+        let at = self.pending.iter().position(|(call_id, ..)| call_id == id);
+        let (name, args) = at.map_or((id.as_str(), ""), |at| {
+            let (_, name, args, _) = &self.pending[at];
+            (name.as_str(), args.as_str())
+        });
+        self.outputs.push(output(name, args, result));
+        let Some(at) = at else {
+            // A result with no call to pair it with. Show it on its own
+            // rather than lose it; nothing here is Markdown, so there is no
+            // width to lay it out at.
+            return result_lines(result, &self.places, syntax)
+                .into_iter()
+                .map(Into::into)
+                .collect();
+        };
+        let (_, name, args, _) = self.pending.remove(at);
+        self.nested.remove(id);
+        tool_exchange_lines(&name, &args, result, syntax, &self.places)
     }
 
     /// Calls still executing, for the TUI's replaceable live region. They are
@@ -1210,23 +1163,10 @@ pub(crate) fn tool_outputs(items: &[pb::Entry]) -> Vec<std::sync::Arc<crate::out
     let mut calls: Vec<(&str, &str, &str)> = Vec::new();
     let mut outputs = Vec::new();
     for item in items {
-        let result = match &item.kind {
-            Some(Kind::ToolCall(call)) => {
-                calls.push((&call.id, &call.name, &call.args));
-                continue;
-            }
-            Some(Kind::ToolResult(result)) => crate::bridge::item(result),
-            _ => continue,
-        };
-        match &result {
-            bruh_core::Item::ToolResult {
-                id,
-                output,
-                is_error,
-                presentation,
-                elapsed,
-                ..
-            } => {
+        match &item.kind {
+            Some(Kind::ToolCall(call)) => calls.push((&call.id, &call.name, &call.args)),
+            Some(Kind::ToolResult(result)) => {
+                let id = &result.id;
                 let (name, args) = match calls.iter().position(|(call, ..)| call == id) {
                     Some(at) => {
                         let (_, name, args) = calls.remove(at);
@@ -1234,18 +1174,7 @@ pub(crate) fn tool_outputs(items: &[pb::Entry]) -> Vec<std::sync::Arc<crate::out
                     }
                     None => (id.as_str(), ""),
                 };
-                outputs.push(std::sync::Arc::new(crate::outputs::Output {
-                    name: name.to_owned(),
-                    args: args.to_owned(),
-                    text: output.clone(),
-                    is_error: *is_error,
-                    script: crate::scripts::run(
-                        crate::scripts::logged_under(name, id),
-                        presentation.as_ref(),
-                        *elapsed,
-                        *is_error,
-                    ),
-                }));
+                outputs.push(output(name, args, result));
             }
             _ => {}
         }
@@ -1253,80 +1182,122 @@ pub(crate) fn tool_outputs(items: &[pb::Entry]) -> Vec<std::sync::Arc<crate::out
     outputs
 }
 
+/// What the outputs view (Ctrl-R) and the script detail (Ctrl-O) keep of a
+/// finished call.
+fn output(
+    name: &str,
+    args: &str,
+    result: &pb::ToolResult,
+) -> std::sync::Arc<crate::outputs::Output> {
+    std::sync::Arc::new(crate::outputs::Output {
+        name: name.to_owned(),
+        args: args.to_owned(),
+        text: result.output.clone(),
+        is_error: result.is_error,
+        script: crate::scripts::run(crate::scripts::logged_under(name, &result.id), result),
+    })
+}
+
+/// A result shown without its call: a script as what it did, anything else
+/// as its text.
+pub(crate) fn result_lines(
+    result: &pb::ToolResult,
+    places: &Places,
+    syntax: &SyntaxPalette,
+) -> Vec<Line<'static>> {
+    let metadata = crate::result::metadata(result);
+    if let Some(ToolPresentation::CodeExecution(report)) = crate::result::presentation(result) {
+        let effects = crate::result::effects(result);
+        return crate::execution::result_with_syntax(&report, &effects, places, syntax);
+    }
+    let mut out = tool_end(
+        result_text(result, &metadata).1,
+        result.is_error,
+        TOOL_OUTPUT_LINES,
+    );
+    out.extend(read_range(&metadata));
+    out
+}
+
 /// One complete request/response pair, used whenever the request was withheld.
 pub fn tool_exchange_lines(
     name: &str,
     args: &str,
-    done: &Done,
+    result: &pb::ToolResult,
     syntax: &SyntaxPalette,
     places: &Places,
 ) -> Vec<OutputRow> {
+    let presentation = crate::result::presentation(result);
+    let metadata = crate::result::metadata(result);
     // Routing prefixes results with the computer they ran on, for the model.
     // The person watching needs it only when that was not this machine, and
     // then in the heading rather than as a line of output.
-    let (computer, text) = result_text(&done.text, done.output_kind, &done.metadata);
+    let (computer, text) = result_text(result, &metadata);
     let stripped;
-    let done = if computer.is_some() {
-        let mut copy = done.clone();
-        copy.text = text.to_string();
+    let result = if computer.is_some() {
+        let mut copy = result.clone();
+        copy.output = text.to_string();
         stripped = copy;
         &stripped
     } else {
-        done
+        result
     };
-    let mut out: Vec<OutputRow> =
-        if let Some(ToolPresentation::Command(command)) = &done.presentation {
-            crate::command::exchange(&tool_name(name, args), command, done, places, syntax)
+    let mut out: Vec<OutputRow> = if let Some(ToolPresentation::Command(command)) = &presentation {
+        crate::command::exchange(&tool_name(name, args), command, result, places, syntax)
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    } else {
+        let mut out: Vec<OutputRow> = match &presentation {
+            // A script reads as what it did, not as its source: the
+            // source is one key away (Ctrl-O, RFC 0036 § The terminal).
+            Some(ToolPresentation::CodeExecution(report)) if name != "tasks" => {
+                vec![crate::execution::heading(report, result.is_error).into()]
+            }
+            _ => tool_finished(name, args, result.is_error, places, syntax)
                 .into_iter()
                 .map(Into::into)
-                .collect()
-        } else {
-            let mut out: Vec<OutputRow> = match &done.presentation {
-                // A script reads as what it did, not as its source: the
-                // source is one key away (Ctrl-O, RFC 0036 § The terminal).
-                Some(ToolPresentation::CodeExecution(report)) if name != "tasks" => {
-                    vec![crate::execution::heading(report, done.is_error).into()]
-                }
-                _ => tool_finished(name, args, done.is_error, places, syntax)
-                    .into_iter()
-                    .map(Into::into)
-                    .collect(),
-            };
-            if !matches!(done.presentation, Some(ToolPresentation::CodeExecution(_)))
-                && let Some(source) = crate::execution::source_from_args(name, args)
-            {
-                out.extend(
-                    crate::execution::source(&source, "typescript", syntax)
-                        .into_iter()
-                        .map(OutputRow::from),
-                );
-                out.extend(
-                    crate::execution::text_blocks_from_args(name, args)
-                        .into_iter()
-                        .map(OutputRow::from),
-                );
-            }
-            if name == "agents" {
-                out.extend(agent_result(&done.text, done.is_error, &places.markdown));
-            } else {
-                out.extend(
-                    tool_response_lines_with_syntax(name, args, done, places, syntax)
-                        .into_iter()
-                        .map(OutputRow::from),
-                );
-            }
-            out
+                .collect(),
         };
+        if !matches!(presentation, Some(ToolPresentation::CodeExecution(_)))
+            && let Some(source) = crate::execution::source_from_args(name, args)
+        {
+            out.extend(
+                crate::execution::source(&source, "typescript", syntax)
+                    .into_iter()
+                    .map(OutputRow::from),
+            );
+            out.extend(
+                crate::execution::text_blocks_from_args(name, args)
+                    .into_iter()
+                    .map(OutputRow::from),
+            );
+        }
+        if name == "agents" {
+            out.extend(agent_result(
+                &result.output,
+                result.is_error,
+                &places.markdown,
+            ));
+        } else {
+            out.extend(
+                response_lines(name, result, presentation.as_ref(), places, syntax)
+                    .into_iter()
+                    .map(OutputRow::from),
+            );
+        }
+        out
+    };
     if let Some(heading) = out.first_mut() {
         if let Some(id) = computer.filter(|id| *id != "local") {
             badge(&mut heading.line, id);
         }
-        if let Some(elapsed) = done.elapsed {
+        if let Some(elapsed) = crate::result::elapsed(result) {
             stamp(&mut heading.line, &bruh_core::fmt::duration(elapsed));
         }
     }
-    out.extend(read_range(&done.metadata).map(OutputRow::from));
-    for note in &done.metadata.notes {
+    out.extend(read_range(&metadata).map(OutputRow::from));
+    for note in &metadata.notes {
         out.extend(
             note.lines()
                 .map(|line| Line::styled(format!("  ⎿ Note: {line}"), dim()).into()),
@@ -1356,15 +1327,15 @@ fn read_range(metadata: &bruh_core::tool::ResultMetadata) -> Option<Line<'static
     ))
 }
 
+/// The computer a result ran on, and its text without the computer.
 fn result_text<'a>(
-    text: &'a str,
-    output_kind: bruh_core::tool::OutputKind,
+    result: &'a pb::ToolResult,
     metadata: &'a bruh_core::tool::ResultMetadata,
 ) -> (Option<&'a str>, &'a str) {
-    if output_kind == bruh_core::tool::OutputKind::Text && metadata.is_empty() {
-        split_computer(text)
+    if crate::result::is_text(result) && metadata.is_empty() {
+        split_computer(&result.output)
     } else {
-        (metadata.computer.as_deref(), text)
+        (metadata.computer.as_deref(), &result.output)
     }
 }
 
@@ -1440,23 +1411,32 @@ fn badge(heading: &mut Line<'static>, id: &str) {
 #[cfg(test)]
 pub fn tool_response_lines(
     name: &str,
-    args: &str,
-    done: &Done,
+    _args: &str,
+    result: &pb::ToolResult,
     places: &Places,
 ) -> Vec<Line<'static>> {
-    tool_response_lines_with_syntax(name, args, done, places, &places.markdown.syntax)
+    let presentation = crate::result::presentation(result);
+    response_lines(
+        name,
+        result,
+        presentation.as_ref(),
+        places,
+        &places.markdown.syntax,
+    )
 }
 
-fn tool_response_lines_with_syntax(
+/// [`tool_response_lines`] with the result's presentation already read.
+fn response_lines(
     name: &str,
-    _args: &str,
-    done: &Done,
+    result: &pb::ToolResult,
+    presentation: Option<&ToolPresentation>,
     places: &Places,
     syntax: &SyntaxPalette,
 ) -> Vec<Line<'static>> {
-    if let Some(ToolPresentation::CodeExecution(report)) = &done.presentation {
-        crate::execution::result_with_syntax(report, places, syntax)
-    } else if let Some(ToolPresentation::Diff(presentation)) = &done.presentation {
+    if let Some(ToolPresentation::CodeExecution(report)) = presentation {
+        let effects = crate::result::effects(result);
+        crate::execution::result_with_syntax(report, &effects, places, syntax)
+    } else if let Some(ToolPresentation::Diff(presentation)) = presentation {
         let mut out = vec![Line::from(vec![
             Span::styled("  ⎿ ", dim()),
             Span::styled(
@@ -1471,7 +1451,7 @@ fn tool_response_lines_with_syntax(
         out.extend(presentation_lines(presentation, syntax));
         out
     } else if name == "script"
-        && let Ok(receipt) = serde_json::from_str::<serde_json::Value>(&done.text)
+        && let Ok(receipt) = serde_json::from_str::<serde_json::Value>(&result.output)
         && let Some(id) = receipt.get("future_id")
     {
         let id = id
@@ -1483,7 +1463,7 @@ fn tool_response_lines_with_syntax(
             dim(),
         )]
     } else {
-        tool_end(&done.text, done.is_error, TOOL_OUTPUT_LINES)
+        tool_end(&result.output, result.is_error, TOOL_OUTPUT_LINES)
     }
 }
 
@@ -2792,6 +2772,7 @@ mod tests {
     use crate::tests::{entries, entry};
     use bruh_core::Item;
     use bruh_core::item::MessageOrigin;
+    use bruh_core::tool::Done;
 
     mod agent_messages;
 
@@ -2805,7 +2786,12 @@ mod tests {
         );
         let mut receipt = Done::default();
         receipt.text = serde_json::json!({"future_id": id}).to_string();
-        let lines = tool_response_lines("script", "{}", &receipt, &Places::default());
+        let lines = tool_response_lines(
+            "script",
+            "{}",
+            &crate::result::sent(&receipt),
+            &Places::default(),
+        );
         assert!(text_of(&lines).contains(&format!("Running as task {id}")));
         // Old journals still display their numeric receipt, without making
         // it an actionable handle in this session's task authority.
@@ -3808,7 +3794,7 @@ mod tests {
         text_of(&tool_exchange_lines(
             "bash",
             &args.to_string(),
-            &done,
+            &crate::result::sent(&done),
             &SyntaxPalette::default(),
             &places,
         ))
@@ -3924,7 +3910,7 @@ mod tests {
         tool_exchange_lines(
             "bash",
             &args.to_string(),
-            &done,
+            &crate::result::sent(&done),
             &SyntaxPalette::colorscheme(scheme).unwrap(),
             &places,
         )
@@ -4142,7 +4128,7 @@ mod tests {
             text_of(&tool_exchange_lines(
                 "bash",
                 r#"{"command":"cargo test"}"#,
-                &Done::ok(output),
+                &crate::result::sent(&Done::ok(output)),
                 &syntax,
                 &places,
             ))
@@ -4164,7 +4150,7 @@ mod tests {
             text_of(&tool_exchange_lines(
                 "bash",
                 &args.to_string(),
-                &done,
+                &crate::result::sent(&done),
                 &syntax,
                 &places
             )),
@@ -4181,10 +4167,10 @@ mod tests {
             bruh_core::tool::OutputKind::RawText,
             bruh_core::tool::OutputKind::Json,
         ] {
-            assert_eq!(
-                result_text(literal, kind, &Default::default()),
-                (None, literal)
-            );
+            let mut done = Done::ok(literal);
+            done.output_kind = kind;
+            let sent = crate::result::sent(&done);
+            assert_eq!(result_text(&sent, &Default::default()), (None, literal));
         }
         let mut done = Done::ok(literal);
         done.output_kind = bruh_core::tool::OutputKind::RawText;
@@ -4194,7 +4180,7 @@ mod tests {
             text_of(&tool_exchange_lines(
                 "bash",
                 r#"{"command":"echo"}"#,
-                &done,
+                &crate::result::sent(&done),
                 &syntax,
                 &places,
             )),
@@ -4253,7 +4239,7 @@ mod tests {
             let rich = text_of(&tool_exchange_lines(
                 "read",
                 r#"{"path":"a.txt"}"#,
-                &done,
+                &crate::result::sent(&done),
                 &SyntaxPalette::default(),
                 &Places::default(),
             ));
@@ -4292,7 +4278,7 @@ mod tests {
         let shown = text_of(&tool_exchange_lines(
             "bash",
             r#"{"command":"echo"}"#,
-            &done,
+            &crate::result::sent(&done),
             &SyntaxPalette::default(),
             &Places::default(),
         ));
@@ -4314,7 +4300,7 @@ mod tests {
             text_of(&tool_exchange_lines(
                 "read",
                 &args.to_string(),
-                &done,
+                &crate::result::sent(&done),
                 &syntax,
                 &Places::default(),
             ))
@@ -4350,7 +4336,7 @@ mod tests {
         let shown = text_of(&tool_exchange_lines(
             "agents",
             send,
-            &Done::ok("The one in **lib.rs**."),
+            &crate::result::sent(&Done::ok("The one in **lib.rs**.")),
             &syntax,
             &places,
         ));
@@ -4364,7 +4350,7 @@ mod tests {
         let shown = text_of(&tool_exchange_lines(
             "agents",
             create,
-            &Done::ok("Request #1 queued for lead."),
+            &crate::result::sent(&Done::ok("Request #1 queued for lead.")),
             &syntax,
             &places,
         ));
@@ -4434,7 +4420,7 @@ mod tests {
             text_of(&tool_exchange_lines(
                 "bash",
                 r#"{"command":"false"}"#,
-                &Done::err("exit status 1"),
+                &crate::result::sent(&Done::err("exit status 1")),
                 &SyntaxPalette::default(),
                 &Places::default(),
             )),
@@ -4449,7 +4435,7 @@ mod tests {
         let lines = tool_exchange_lines(
             "bash",
             r#"{"command":"false"}"#,
-            &done,
+            &crate::result::sent(&done),
             &SyntaxPalette::default(),
             &Places::default(),
         );

@@ -3,17 +3,20 @@
 //! of a direct command, its paths, ranges and patterns — instead of the
 //! script's source and its calls one by one. Nothing here classifies: the
 //! groups, their counts and their lists come from core
-//! (`bruh_core::execution::activity`); the effects their rows summarize
-//! (commits, pushes, tests, messages, skills, schedules) are the
-//! presentation's own. The whole trace is one key away (Ctrl-O).
+//! (`bruh_core::execution::activity`), sent as the result's
+//! `pb::ScriptActivity`; the effects their rows summarize (commits, pushes,
+//! tests, messages, skills, schedules) are the result's, as the protocol
+//! carries them ([`Effects`]). The whole trace is one key away (Ctrl-O).
 
-use bruh_core::tool::{
-    ActivityGroup, ActivityKind, CodeExecution, ExecutionCall, MessageTarget, TestRunner,
-};
+use bruh_core::tool::{CodeExecution, ExecutionCall};
+use bruh_proto::pb;
+use pb::activity_group::Kind;
+use pb::test_report::Runner;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
 use crate::command::Places;
+use crate::result::Effects;
 use crate::syntax::SyntaxPalette;
 use crate::view::{ERROR, TOOL, clip, dim};
 
@@ -27,22 +30,40 @@ const LISTED: usize = 4;
 /// Widest a summary's own text (a command, a subject) is drawn.
 const SUMMARY: usize = 96;
 
-pub(crate) fn verb(kind: ActivityKind) -> &'static str {
+pub(crate) fn verb(kind: Kind) -> &'static str {
     match kind {
-        ActivityKind::Explore => "Explored",
-        ActivityKind::Edit => "Edited",
-        ActivityKind::Command => "Ran",
-        ActivityKind::Test => "Tested",
-        ActivityKind::Commit => "Committed",
-        ActivityKind::Push => "Pushed",
-        ActivityKind::Merge => "Merged",
-        ActivityKind::Message => "Messaged",
-        ActivityKind::Spawn => "Spawned",
-        ActivityKind::Skill => "Loaded",
-        ActivityKind::Schedule => "Scheduled",
-        ActivityKind::Browser => "Browsed",
-        ActivityKind::Tool => "Called",
+        Kind::KIND_EXPLORE => "Explored",
+        Kind::KIND_EDIT => "Edited",
+        Kind::KIND_COMMAND => "Ran",
+        Kind::KIND_TEST => "Tested",
+        Kind::KIND_COMMIT => "Committed",
+        Kind::KIND_PUSH => "Pushed",
+        Kind::KIND_MERGE => "Merged",
+        Kind::KIND_MESSAGE => "Messaged",
+        Kind::KIND_SPAWN => "Spawned",
+        Kind::KIND_SKILL => "Loaded",
+        Kind::KIND_SCHEDULE => "Scheduled",
+        Kind::KIND_BROWSER => "Browsed",
+        Kind::KIND_TOOL | Kind::KIND_UNSPECIFIED => "Called",
     }
+}
+
+/// A group's kind; none for one this side does not know, which is skipped.
+pub(crate) fn kind(group: &pb::ActivityGroup) -> Option<Kind> {
+    group
+        .kind
+        .as_known()
+        .filter(|kind| *kind != Kind::KIND_UNSPECIFIED)
+}
+
+/// The groups of a script's activity this side knows, in the order core gave
+/// them.
+pub(crate) fn groups(effects: &Effects) -> impl Iterator<Item = &pb::ActivityGroup> {
+    effects
+        .activity
+        .iter()
+        .flat_map(|activity| &activity.groups)
+        .filter(|group| kind(group).is_some())
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -64,16 +85,12 @@ fn hash() -> Style {
 /// Every group's rows, in the order core gave them.
 pub(crate) fn rows(
     report: &CodeExecution,
+    effects: &Effects,
     places: &Places,
     syntax: &SyntaxPalette,
 ) -> Vec<Line<'static>> {
-    let Some(activity) = &report.activity else {
-        return Vec::new();
-    };
-    activity
-        .groups
-        .iter()
-        .flat_map(|group| group_rows(group, report, places, syntax))
+    groups(effects)
+        .flat_map(|group| group_rows(group, report, effects, places, syntax))
         .collect()
 }
 
@@ -92,15 +109,19 @@ fn more(count: usize, what: &str) -> Option<Line<'static>> {
 /// One group: its heading row (status, verb, summary), what it lists under
 /// it, and the line that says what failed.
 pub(crate) fn group_rows(
-    group: &ActivityGroup,
+    group: &pb::ActivityGroup,
     report: &CodeExecution,
+    effects: &Effects,
     places: &Places,
     syntax: &SyntaxPalette,
 ) -> Vec<Line<'static>> {
+    let Some(kind) = kind(group) else {
+        return Vec::new();
+    };
     let calls: Vec<&ExecutionCall> = group
         .itemized
         .iter()
-        .filter_map(|&at| report.calls.get(at))
+        .filter_map(|&at| report.calls.get(at as usize))
         .collect();
     let unsettled =
         |call: &&ExecutionCall| call.is_error && call.result.starts_with(crate::view::UNSETTLED);
@@ -111,15 +132,12 @@ pub(crate) fn group_rows(
     } else {
         Span::raw(" ")
     };
-    let (summary, mut listed, said) = summary(group, &calls, report, places, syntax);
+    let (summary, mut listed, said) = summary(group, kind, &calls, report, effects, places, syntax);
     let mut heading = vec![
         Span::raw("  "),
         glyph,
         Span::raw(" "),
-        Span::styled(
-            format!("{:VERB$}", verb(group.kind)),
-            Style::default().fg(TOOL),
-        ),
+        Span::styled(format!("{:VERB$}", verb(kind)), Style::default().fg(TOOL)),
     ];
     heading.extend(summary);
     if group.failed > 0 && group.calls > 1 {
@@ -136,7 +154,7 @@ pub(crate) fn group_rows(
             if let Some(line) = failure_line(&crate::view::failure_text(&call.result)) {
                 let mut spans = Vec::new();
                 // Of several calls, which one it was.
-                if group.calls > 1 && !matches!(group.kind, ActivityKind::Command) {
+                if group.calls > 1 && kind != Kind::KIND_COMMAND {
                     let mut which = crate::view::summarize(&call.name, &call.arguments, places);
                     if which.is_empty() {
                         which.clone_from(&call.name);
@@ -189,17 +207,20 @@ pub(crate) fn failure_line(text: &str) -> Option<String> {
 /// A group's summary spans, the rows it lists under its heading, and
 /// whether those rows already say what failed.
 fn summary(
-    group: &ActivityGroup,
+    group: &pb::ActivityGroup,
+    kind: Kind,
     calls: &[&ExecutionCall],
     report: &CodeExecution,
+    effects: &Effects,
     places: &Places,
     syntax: &SyntaxPalette,
 ) -> (Vec<Span<'static>>, Vec<Line<'static>>, bool) {
     let mut listed = Vec::new();
     let mut said = false;
-    let summary = match group.kind {
-        ActivityKind::Explore => return explore(group, places, syntax),
-        ActivityKind::Edit => {
+    let group_calls = group.calls as usize;
+    let summary = match kind {
+        Kind::KIND_EXPLORE => return explore(group, places, syntax),
+        Kind::KIND_EDIT => {
             let files = &report.files;
             let added: usize = files.iter().map(|f| f.added).sum();
             let removed: usize = files.iter().map(|f| f.removed).sum();
@@ -208,7 +229,7 @@ fn summary(
                 [file] if file.path.is_some() => {
                     vec![Span::raw(file.path.clone().unwrap_or_default())]
                 }
-                [] => vec![Span::raw(s(group.calls, "write"))],
+                [] => vec![Span::raw(s(group_calls, "write"))],
                 files => vec![Span::raw(s(files.len(), "file"))],
             };
             if !files.is_empty() {
@@ -217,8 +238,8 @@ fn summary(
             }
             spans
         }
-        ActivityKind::Command => {
-            let shown = group.commands.len() + group.commands_omitted;
+        Kind::KIND_COMMAND => {
+            let shown = group.commands.len() + group.commands_omitted as usize;
             match group.commands.as_slice() {
                 [one] if group.calls <= 1 && group.commands_omitted == 0 => {
                     let mut spans = crate::command::command_line(&one.command, places, syntax);
@@ -254,20 +275,20 @@ fn summary(
                         ));
                     }
                     listed.extend(more(shown.saturating_sub(picked.len()), "commands"));
-                    vec![Span::raw(s(group.calls.max(shown), "command"))]
+                    vec![Span::raw(s(group_calls.max(shown), "command"))]
                 }
             }
         }
-        ActivityKind::Test => {
-            let reports = &report.tests;
+        Kind::KIND_TEST => {
+            let reports = &effects.tests;
             if reports.is_empty() {
-                vec![Span::raw(s(group.calls, "run"))]
+                vec![Span::raw(s(group_calls, "run"))]
             } else {
-                let passed: usize = reports.iter().map(|r| r.passed).sum();
-                let failed: usize = reports.iter().map(|r| r.failed).sum();
+                let passed: usize = reports.iter().map(|r| r.passed as usize).sum();
+                let failed: usize = reports.iter().map(|r| r.failed as usize).sum();
                 let mut runners: Vec<&str> = Vec::new();
                 for report in reports {
-                    let name = runner(report.runner);
+                    let name = runner(report.runner.as_known());
                     if !runners.contains(&name) {
                         runners.push(name);
                     }
@@ -281,7 +302,7 @@ fn summary(
                     spans.push(Span::styled(format!(", {failed} failed"), red()));
                 }
                 let failures: Vec<_> = reports.iter().flat_map(|r| &r.failures).collect();
-                let omitted: usize = reports.iter().map(|r| r.failures_omitted).sum();
+                let omitted: usize = reports.iter().map(|r| r.failures_omitted as usize).sum();
                 for failure in failures.iter().take(LISTED) {
                     let mut row = vec![Span::styled(clip(&failure.name, SUMMARY), red())];
                     if let Some(line) = failure_line(&failure.message) {
@@ -300,10 +321,10 @@ fn summary(
                 spans
             }
         }
-        ActivityKind::Commit => {
-            let commits = &report.commits;
+        Kind::KIND_COMMIT => {
+            let commits = &effects.commits;
             match commits.as_slice() {
-                [] => vec![Span::raw(s(group.calls, "commit"))],
+                [] => vec![Span::raw(s(group_calls, "commit"))],
                 [one] => vec![
                     Span::styled(short(&one.hash), hash()),
                     Span::raw(format!(" {}", clip(&one.subject, SUMMARY))),
@@ -333,10 +354,10 @@ fn summary(
                 }
             }
         }
-        ActivityKind::Push => {
-            let pushes = &report.pushes;
+        Kind::KIND_PUSH => {
+            let pushes = &effects.pushes;
             if pushes.is_empty() {
-                vec![Span::raw(s(group.calls, "push"))]
+                vec![Span::raw(s(group_calls, "push"))]
             } else {
                 let mut commits: Vec<&str> = Vec::new();
                 for push in pushes {
@@ -346,7 +367,11 @@ fn summary(
                         }
                     }
                 }
-                let count = commits.len() + pushes.iter().map(|p| p.commits_omitted).sum::<usize>();
+                let count = commits.len()
+                    + pushes
+                        .iter()
+                        .map(|p| p.commits_omitted as usize)
+                        .sum::<usize>();
                 let mut wheres: Vec<String> = Vec::new();
                 for push in pushes {
                     let at = format!("{}/{}", push.remote, push.branch);
@@ -368,33 +393,36 @@ fn summary(
                 spans
             }
         }
-        ActivityKind::Merge => vec![Span::raw(s(group.calls, "merge"))],
-        ActivityKind::Message => {
+        Kind::KIND_MERGE => vec![Span::raw(s(group_calls, "merge"))],
+        Kind::KIND_MESSAGE => {
+            use pb::__buffa::oneof::message_sent::To;
             let mut to: Vec<String> = Vec::new();
-            for message in &report.messages {
+            for message in &effects.messages {
                 let name = match &message.to {
-                    MessageTarget::Agent(name) => name.clone(),
-                    MessageTarget::Session { title, .. } if !title.is_empty() => title.clone(),
-                    MessageTarget::Session { .. } => "a session".into(),
+                    Some(To::Agent(name)) => name.clone(),
+                    Some(To::Session(session)) if !session.title.is_empty() => {
+                        session.title.clone()
+                    }
+                    Some(To::Session(_)) | None => "a session".into(),
                 };
                 if !to.contains(&name) {
                     to.push(name);
                 }
             }
             if to.is_empty() {
-                vec![Span::raw(s(group.calls, "message"))]
+                vec![Span::raw(s(group_calls, "message"))]
             } else {
                 let mut spans = vec![Span::raw(clip(&to.join(", "), SUMMARY))];
                 if group.calls > 1 {
                     spans.push(Span::styled(
-                        format!(" · {}", s(group.calls, "message")),
+                        format!(" · {}", s(group_calls, "message")),
                         dim(),
                     ));
                 }
                 spans
             }
         }
-        ActivityKind::Spawn => {
+        Kind::KIND_SPAWN => {
             let names: Vec<String> = calls
                 .iter()
                 .filter_map(|call| {
@@ -406,22 +434,22 @@ fn summary(
                 })
                 .collect();
             let mut spans = vec![Span::raw(if names.is_empty() {
-                s(group.calls, "agent")
+                s(group_calls, "agent")
             } else {
                 clip(&names.join(", "), SUMMARY)
             })];
-            if !names.is_empty() && group.calls > names.len() {
+            if !names.is_empty() && group_calls > names.len() {
                 spans.push(Span::styled(
-                    format!(" · {} more", group.calls - names.len()),
+                    format!(" · {} more", group_calls - names.len()),
                     dim(),
                 ));
             }
             spans
         }
-        ActivityKind::Skill => {
-            let names: Vec<&str> = report.skills.iter().map(|s| s.name.as_str()).collect();
+        Kind::KIND_SKILL => {
+            let names: Vec<&str> = effects.skills.iter().map(|s| s.name.as_str()).collect();
             vec![Span::raw(if names.is_empty() {
-                s(group.calls, "skill")
+                s(group_calls, "skill")
             } else {
                 format!(
                     "skill{} {}",
@@ -430,10 +458,10 @@ fn summary(
                 )
             })]
         }
-        ActivityKind::Schedule => match report.schedules.as_slice() {
-            [] => vec![Span::raw(s(group.calls, "change"))],
+        Kind::KIND_SCHEDULE => match effects.schedules.as_slice() {
+            [] => vec![Span::raw(s(group_calls, "change"))],
             [one] => vec![
-                Span::styled(format!("{:?} ", one.action).to_lowercase(), dim()),
+                Span::styled(format!("{} ", action(one)), dim()),
                 Span::raw(clip(&one.name, SUMMARY)),
             ],
             changes => vec![Span::raw(s(
@@ -441,10 +469,10 @@ fn summary(
                 "change",
             ))],
         },
-        ActivityKind::Browser => {
-            let pages = group.pages.len() + group.pages_omitted;
+        Kind::KIND_BROWSER => {
+            let pages = group.pages.len() + group.pages_omitted as usize;
             if pages == 0 {
-                vec![Span::raw(s(group.calls, "action"))]
+                vec![Span::raw(s(group_calls, "action"))]
             } else {
                 let mut hosts: Vec<&str> = Vec::new();
                 for page in &group.pages {
@@ -463,10 +491,9 @@ fn summary(
                 ]
             }
         }
-        ActivityKind::Tool => {
-            let name = group
-                .name
-                .clone()
+        Kind::KIND_TOOL | Kind::KIND_UNSPECIFIED => {
+            let name = (!group.name.is_empty())
+                .then(|| group.name.clone())
                 .or_else(|| calls.first().map(|call| call.name.clone()))
                 .unwrap_or_else(|| "tools".into());
             let mut spans = vec![Span::raw(name)];
@@ -482,22 +509,24 @@ fn summary(
 /// An `explore` group: one action is its summary; several are counted, then
 /// listed under it as a direct command's `Explored` rows are.
 fn explore(
-    group: &ActivityGroup,
+    group: &pb::ActivityGroup,
     places: &Places,
     syntax: &SyntaxPalette,
 ) -> (Vec<Span<'static>>, Vec<Line<'static>>, bool) {
     use bruh_core::shell::Action;
-    let actions: Vec<Action> = group
-        .explore
-        .iter()
-        .map(|item| item.action.clone())
-        .collect();
-    if actions.is_empty() && group.explore_omitted == 0 {
+    let actions: Vec<Action> = group.explore.iter().filter_map(explored).collect();
+    // An action this side does not know is counted with the omitted.
+    let omitted = group.explore_omitted as usize + (group.explore.len() - actions.len());
+    if actions.is_empty() && omitted == 0 {
         // Only checks, such as a file's existence.
-        return (vec![Span::raw(s(group.calls, "call"))], Vec::new(), false);
+        return (
+            vec![Span::raw(s(group.calls as usize, "call"))],
+            Vec::new(),
+            false,
+        );
     }
     let rows = crate::command::action_rows(&actions, places, syntax);
-    if rows.len() == 1 && group.explore_omitted == 0 {
+    if rows.len() == 1 && omitted == 0 {
         let (verb, spans) = rows.into_iter().next().unwrap();
         let mut out = vec![Span::styled(format!("{verb} "), dim())];
         out.extend(spans);
@@ -537,22 +566,58 @@ fn explore(
             crate::view::clip_line(hang(row), crate::view::TOOL_OUTPUT_COLUMNS)
         })
         .collect();
-    listed.extend(more(
-        total.saturating_sub(LISTED) + group.explore_omitted,
-        "actions",
-    ));
+    listed.extend(more(total.saturating_sub(LISTED) + omitted, "actions"));
     (vec![Span::raw(parts.join(", "))], listed, false)
 }
 
-fn runner(runner: TestRunner) -> &'static str {
+/// An exploring action as the shell's parser names it, for the rows a direct
+/// command's actions get; none for one this side does not know.
+fn explored(action: &pb::ExploreAction) -> Option<bruh_core::shell::Action> {
+    use bruh_core::shell::Action;
+    use pb::__buffa::oneof::explore_action::Action as Sent;
+    Some(match action.action.as_ref()? {
+        Sent::Read(read) => Action::Read {
+            path: read.path.clone(),
+            lines: read.lines.clone(),
+        },
+        Sent::List(list) => Action::List {
+            path: list.path.clone(),
+            pattern: list.pattern.clone(),
+        },
+        Sent::Search(search) => Action::Search {
+            pattern: search.pattern.clone(),
+            paths: search.paths.clone(),
+            glob: search.glob.clone(),
+        },
+        Sent::Count(count) => Action::Count {
+            path: count.path.clone(),
+        },
+    })
+}
+
+/// What a schedule change did, as its row says it.
+fn action(change: &pb::Schedule) -> &'static str {
+    use pb::schedule::Action;
+    match change.action.as_known() {
+        Some(Action::ACTION_CREATED) => "created",
+        Some(Action::ACTION_UPDATED) => "updated",
+        Some(Action::ACTION_PAUSED) => "paused",
+        Some(Action::ACTION_RESUMED) => "resumed",
+        Some(Action::ACTION_DELETED) => "deleted",
+        Some(Action::ACTION_UNSPECIFIED) | None => "changed",
+    }
+}
+
+fn runner(runner: Option<Runner>) -> &'static str {
     match runner {
-        TestRunner::Cargo => "cargo test",
-        TestRunner::Nextest => "nextest",
-        TestRunner::Go => "go test",
-        TestRunner::Pytest => "pytest",
-        TestRunner::Jest => "jest",
-        TestRunner::Vitest => "vitest",
-        TestRunner::Bazel => "bazel test",
+        Some(Runner::RUNNER_CARGO) => "cargo test",
+        Some(Runner::RUNNER_NEXTEST) => "nextest",
+        Some(Runner::RUNNER_GO) => "go test",
+        Some(Runner::RUNNER_PYTEST) => "pytest",
+        Some(Runner::RUNNER_JEST) => "jest",
+        Some(Runner::RUNNER_VITEST) => "vitest",
+        Some(Runner::RUNNER_BAZEL) => "bazel test",
+        Some(Runner::RUNNER_UNSPECIFIED) | None => "tests",
     }
 }
 
@@ -570,8 +635,9 @@ mod tests {
     use super::*;
     use bruh_core::shell::Action;
     use bruh_core::tool::{
-        ActivityCommand, Commit, ExploreItem, MessageKind, MessageSent, Push, ScriptActivity,
-        TestFailure, TestReport, TestUnit,
+        ActivityCommand, ActivityGroup, ActivityKind, Commit, ExploreItem, MessageKind,
+        MessageSent, MessageTarget, Push, ScriptActivity, TestFailure, TestReport, TestRunner,
+        TestUnit, ToolPresentation,
     };
 
     fn call(name: &str, arguments: &str, result: &str, is_error: bool) -> ExecutionCall {
@@ -616,12 +682,19 @@ mod tests {
         group
     }
 
+    /// The rows of `report` as the host sends it: its activity and effects
+    /// beside its presentation.
     fn text(report: &CodeExecution) -> Vec<String> {
         let places = Places {
             cwd: Some("/w".into()),
             ..Default::default()
         };
-        rows(report, &places, &SyntaxPalette::default())
+        let sent = crate::result::sent_script(report.clone());
+        let Some(ToolPresentation::CodeExecution(read)) = crate::result::presentation(&sent) else {
+            panic!("a script's presentation");
+        };
+        let effects = crate::result::effects(&sent);
+        rows(&read, &effects, &places, &SyntaxPalette::default())
             .iter()
             .map(ToString::to_string)
             .collect()

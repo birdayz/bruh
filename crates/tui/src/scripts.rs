@@ -9,6 +9,7 @@
 use super::*;
 use bruh_core::call_log::{CallPage, LoggedCall};
 use bruh_core::tool::{CodeExecution, ExecutionCall};
+use bruh_proto::pb;
 use futures_util::future::BoxFuture;
 use ratatui::style::Style;
 
@@ -18,24 +19,24 @@ pub(crate) struct ScriptRun {
     /// known (a background task's result).
     pub id: String,
     pub report: CodeExecution,
+    /// What its calls amounted to and the effects its rows summarize, as the
+    /// result carries them beside its report.
+    pub effects: crate::result::Effects,
     pub elapsed: Option<Duration>,
     pub is_error: bool,
 }
 
-/// A script's run when `presentation` is a script's: what the detail view
-/// keeps of a finished call.
-pub(crate) fn run(
-    id: String,
-    presentation: Option<&bruh_core::tool::ToolPresentation>,
-    elapsed: Option<Duration>,
-    is_error: bool,
-) -> Option<Arc<ScriptRun>> {
-    match presentation? {
+/// A script's run when `result` is a script's: what the detail view keeps
+/// of a finished call. `id` is the call id its calls are logged under
+/// ([`logged_under`]).
+pub(crate) fn run(id: String, result: &pb::ToolResult) -> Option<Arc<ScriptRun>> {
+    match crate::result::presentation(result)? {
         bruh_core::tool::ToolPresentation::CodeExecution(report) => Some(Arc::new(ScriptRun {
             id,
-            report: (**report).clone(),
-            elapsed,
-            is_error,
+            report: *report,
+            effects: crate::result::effects(result),
+            elapsed: crate::result::elapsed(result),
+            is_error: result.is_error,
         })),
         _ => None,
     }
@@ -154,20 +155,27 @@ fn detail(
         }
     }
     let total = report.calls.len() + report.omitted.calls;
-    if let Some(activity) = report.activity.as_ref().filter(|a| !a.groups.is_empty()) {
+    let groups: Vec<&pb::ActivityGroup> = activity::groups(&run.effects).collect();
+    if !groups.is_empty() {
         out.push(Line::default());
         out.push(heading(&format!(
             "What it did · {total} call{}",
             if total == 1 { "" } else { "s" }
         )));
-        for group in &activity.groups {
-            out.extend(activity::group_rows(group, report, places, syntax));
+        for group in groups {
+            out.extend(activity::group_rows(
+                group,
+                report,
+                &run.effects,
+                places,
+                syntax,
+            ));
             for &at in &group.itemized {
-                if let Some(call) = report.calls.get(at) {
+                if let Some(call) = report.calls.get(at as usize) {
                     out.extend(call_lines(call, places));
                 }
             }
-            let past = group.calls.saturating_sub(group.itemized.len());
+            let past = (group.calls as usize).saturating_sub(group.itemized.len());
             if past > 0 {
                 out.push(Line::styled(
                     format!(
@@ -630,12 +638,15 @@ mod tests {
             args: serde_json::json!({"source": source, "text": {"doc": "block text"}}).to_string(),
             text: String::new(),
             is_error: false,
-            script: Some(Arc::new(ScriptRun {
-                id: id.into(),
-                report,
-                elapsed: Some(Duration::from_millis(1200)),
-                is_error: false,
-            })),
+            // As the host sends it: its activity beside the report.
+            script: Some({
+                let mut done = bruh_core::tool::Done::ok("");
+                done.presentation = Some(bruh_core::tool::ToolPresentation::CodeExecution(
+                    Box::new(report),
+                ));
+                done.elapsed = Some(Duration::from_millis(1200));
+                run(id.into(), &crate::result::sent(&done)).expect("a script")
+            }),
         })
     }
 

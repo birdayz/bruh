@@ -12,7 +12,6 @@
 mod activity;
 mod agents;
 mod backend;
-mod bridge;
 mod browser_profiles;
 mod browser_view;
 mod command;
@@ -46,6 +45,7 @@ mod panel;
 mod picker;
 mod quota;
 mod resize;
+pub mod result;
 mod scripts;
 mod secrets;
 mod selection;
@@ -3151,7 +3151,7 @@ impl Ui {
         self.fold_task_news(ev, screen.width().max(1))
     }
 
-    fn fold_task_news(&mut self, ev: Event, width: usize) -> Result<()> {
+    fn fold_task_news(&mut self, ev: Event, _width: usize) -> Result<()> {
         let Event::Task {
             id,
             tool,
@@ -3175,25 +3175,6 @@ impl Ui {
         self.emit(vec![view::task_end(id, &tool, state, failed, elapsed)]);
         if let Some(out) = result {
             let out = *out;
-            self.tool_transcript.outputs.push(Arc::new(outputs::Output {
-                name: format!("task {id} · {tool}"),
-                args: String::new(),
-                text: out.text.clone(),
-                is_error: out.is_error,
-                script: crate::scripts::run(
-                    String::new(),
-                    out.presentation.as_ref(),
-                    out.elapsed,
-                    out.is_error,
-                ),
-            }));
-            if matches!(
-                out.presentation,
-                Some(bruh_core::tool::ToolPresentation::CodeExecution(_))
-            ) {
-                self.emit(vec![view::task_report_ready()]);
-                return Ok(());
-            }
             let item = bruh_core::Item::ToolResult {
                 id: id.to_string(),
                 output: out.text,
@@ -3205,12 +3186,30 @@ impl Ui {
                 elapsed: out.elapsed,
                 images: Vec::new(),
             };
-            self.emit(view::item_lines_with_palette(
-                &crate::bridge::entry(&item),
-                self.opts.show_reasoning,
-                width,
-                &self.markdown_palette(),
-            ));
+            let result = crate::result::bridge(&item);
+            let script = crate::scripts::run(String::new(), &result);
+            let is_script = script.is_some();
+            self.tool_transcript.outputs.push(Arc::new(outputs::Output {
+                name: format!("task {id} · {tool}"),
+                args: String::new(),
+                text: result.output.clone(),
+                is_error: result.is_error,
+                script,
+            }));
+            if is_script {
+                self.emit(vec![view::task_report_ready()]);
+                return Ok(());
+            }
+            self.emit(
+                view::result_lines(
+                    &result,
+                    &view::Places::default(),
+                    &self.markdown_palette().syntax,
+                )
+                .into_iter()
+                .map(OutputRow::from)
+                .collect(),
+            );
         }
         Ok(())
     }

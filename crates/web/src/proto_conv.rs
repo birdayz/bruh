@@ -17,6 +17,9 @@ use bruh_core::task::{Listing, State as TaskState, Tally};
 use bruh_core::tool::{Done, OutputKind};
 use bruh_core::{Event, Role};
 
+/// A transcript item as the protocol carries it. Public for the terminal's
+/// stage-3 bridge (RFC 0037), which renders the items it still holds as
+/// core's through the host's own conversion.
 pub use crate::conversation::entry as item_to_entry;
 use crate::proto::bruh::web::v1 as pb;
 use pb::__buffa::oneof::{
