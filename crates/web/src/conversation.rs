@@ -2240,8 +2240,7 @@ impl Conversation {
         }
         {
             // Collecting a result, or delivering it to the model, changes the
-            // tally without a transition. An in-process terminal reads the
-            // table itself; a watcher is told.
+            // tally without a transition; a watcher is told.
             let conversation = conversation.clone();
             tasks.push(tokio::spawn(async move {
                 let closed = conversation.closed.clone();

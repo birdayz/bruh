@@ -563,6 +563,14 @@ first frame. The daemon does not wait for them either: opening a conversation
 returns before its agents' context windows are looked up (a model catalog can
 be a CLI process or a network round trip), and they arrive as status changes.
 
+Live forks (Ctrl-F, `:fork`) are `ForkConversation`, the browser's fork: the
+host captures the shown conversation's committed history when asked, and the
+terminal watches the new conversation in a live view of its own (`:live`
+switches views; [panels](panels.md#live-sessions-and-forks)). `:browser-profile`
+lists and chooses the host's Firefox profiles for the shown conversation's
+browser (`ListBrowserProfiles`, `SetBrowserProfile`, socket only), its
+`--browser-profile` directory or the agents' default.
+
 What differs on a daemon from the embedded host:
 
 - **Quit** stops a running turn by number, then detaches. The conversation stays
@@ -589,14 +597,7 @@ What differs on a daemon from the embedded host:
   Selecting the session shown reloads it: a fresh `Watch` snapshot replaces
   the display, which says `session  <journal>` above its history, and the
   draft stays.
-- **Live forks** (Ctrl-F, `:fork`) are `ForkConversation`, the browser's
-  fork: the host captures the shown conversation's committed history when
-  asked, and the terminal watches the new conversation in a live view of its
-  own (`:live` switches views; [panels](panels.md#live-sessions-and-forks)).
-  A daemon's forks stay the daemon's when the terminal detaches.
-- **`:browser-profile`** lists and chooses the host's Firefox profiles for the
-  shown conversation's browser (`ListBrowserProfiles`, `SetBrowserProfile`,
-  socket only), its `--browser-profile` directory or the agents' default.
+- **Live forks** stay the daemon's when the terminal detaches.
 - **The browser view** (Ctrl-N, [browser](browser.md#in-the-terminal)) is
   the daemon's conversation's: statuses from `Watch`'s browser list, frames
   from `GetBrowserFrame` (the socket has no HTTP route), control and input

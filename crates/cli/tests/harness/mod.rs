@@ -95,8 +95,6 @@ pub mod key {
     pub const TAB: &[u8] = b"\t";
     pub const CTRL_K: &[u8] = b"\x0b";
     pub const CTRL_L: &[u8] = b"\x0c";
-    /// Ctrl-H with keyboard disambiguation (legacy terminals may send Backspace).
-    pub const CTRL_H: &[u8] = b"\x1b[104;5u";
     pub const CTRL_S: &[u8] = b"\x13";
     pub const CTRL_P: &[u8] = b"\x10";
     /// Ctrl-M with kitty keyboard disambiguation. Without it Ctrl-M is the
@@ -208,7 +206,6 @@ impl Session {
         self
     }
 
-    /// Resume a journal already on disk, instead of one written from items.
     /// Write the journal at `path` (`--session`); implies a saved session.
     #[allow(dead_code)]
     pub fn journal(mut self, path: std::path::PathBuf) -> Self {
@@ -217,6 +214,7 @@ impl Session {
         self
     }
 
+    /// Resume a journal already on disk, instead of one written from items.
     pub fn resume_path(mut self, path: std::path::PathBuf) -> Self {
         self.resume_path = Some(path);
         self

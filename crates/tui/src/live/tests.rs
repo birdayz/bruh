@@ -59,6 +59,16 @@ struct Factory {
     begun: mpsc::UnboundedSender<()>,
     /// Each fork's loop, which ends once its view lets go of the root.
     drivers: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<Agent>>>>,
+    /// Counts forks whose construction ended, finished or dropped.
+    ended: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// Counts its drop: a fork's construction ended, whichever way.
+struct Ended(Arc<std::sync::atomic::AtomicUsize>);
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 impl Factory {
@@ -87,7 +97,9 @@ impl ForkFactory for Factory {
         let gate = self.gate.clone();
         let begun = self.begun.clone();
         let drivers = self.drivers.clone();
+        let ended = Ended(self.ended.clone());
         Box::pin(async move {
+            let _ended = ended;
             let snapshot = snapshot?;
             begun.send(()).unwrap();
             if let Some(gate) = gate {
@@ -124,6 +136,7 @@ fn factory(
         gate,
         begun,
         drivers: Arc::default(),
+        ended: Arc::default(),
     })
 }
 
@@ -335,10 +348,12 @@ async fn quit_cancels_pending_factory_and_preserves_the_source() {
         Some("a fork is already initializing")
     );
     ui.shutdown_live().await;
-    assert!(
-        forks.drivers.lock().unwrap().is_empty(),
-        "an aborted fork built nothing"
+    assert_eq!(
+        forks.ended.load(Ordering::SeqCst),
+        1,
+        "quitting abandons the fork being made"
     );
+    assert!(forks.drivers.lock().unwrap().is_empty());
     let after = agent.snapshots().capture().unwrap();
     assert_eq!(original.publication, after.publication);
     assert_eq!(original.incarnation, after.incarnation);

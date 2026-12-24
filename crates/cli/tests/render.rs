@@ -6014,7 +6014,6 @@ fn each_shortcut_panel_has_a_blue_headline_and_restores_one_status_after_resize(
         (key::CTRL_S, "Resume session"),
         (key::CTRL_P, "Choose model"),
         (key::CTRL_M, "Manage MCP servers"),
-        (key::CTRL_H, "Computers"),
         (key::CTRL_W, "Diagnostics"),
         (key::CTRL_R, "Tool outputs"),
     ] {
@@ -6437,7 +6436,6 @@ fn shortcut_panels_keep_provider_and_tools_running_without_painting_over_the_pan
         (key::CTRL_P, "Choose model"),
         (key::CTRL_K, "Skills"),
         (key::CTRL_M, "Manage MCP servers"),
-        (key::CTRL_H, "Computers"),
         (key::CTRL_S, "Resume session"),
         (key::CTRL_W, "Diagnostics"),
         (key::CTRL_R, "Tool outputs"),
@@ -6513,7 +6511,6 @@ fn escape_from_each_panel_during_tools_closes_only_the_panel() {
         (key::CTRL_P, "Choose model"),
         (key::CTRL_K, "Skills"),
         (key::CTRL_M, "Manage MCP servers"),
-        (key::CTRL_H, "Computers"),
         (key::CTRL_S, "Resume session"),
         (key::CTRL_W, "Diagnostics"),
         (key::CTRL_R, "Tool outputs"),
@@ -6883,36 +6880,8 @@ fn provider_errors_behind_a_panel_show_the_reason_above_the_failed_footer() {
     });
 }
 
-#[test]
-fn computers_panel_shows_what_the_session_uses_and_toggles_local_without_losing_the_draft() {
-    let mut pty = Session::new(&says("unused")).size(110, 24).kitty()
-        .config("version: 1\ncomputer_providers:\n  laptop:\n    ssh:\n      host: laptop\n      user: alex\n")
-        .start();
-    pty.type_text("computer draft");
-    pty.send(key::CTRL_H);
-    // A whole frame, not one half repainted: the detail below the table is
-    // drawn after the table.
-    pty.until_volatile(|vt| {
-        vt.sync_depth == 0 && vt.screen().contains("Computers") && vt.screen().contains("0 in use")
-    });
-    assert!(pty.vt.screen().contains("local"));
-    assert!(pty.vt.screen().contains("Agents: root"));
-    // A provider no agent attached is not in use.
-    assert!(!pty.vt.screen().contains("laptop"));
-    pty.send(key::ENTER);
-    pty.until_volatile(|vt| vt.screen().contains("INACTIVE"));
-    pty.send(key::ENTER);
-    pty.until_volatile(|vt| vt.screen().contains("ACTIVE") && !vt.screen().contains("INACTIVE"));
-    pty.send(key::CTRL_H);
-    pty.until_volatile(|vt| vt.typed() == "computer draft" && vt.prompt().is_some());
-    pty.send(key::CTRL_U);
-    pty.type_text(":computers");
-    pty.send(key::ENTER);
-    pty.until_volatile(|vt| vt.screen().contains("Computers"));
-    pty.send(key::ESC);
-    pty.until_volatile(|vt| vt.prompt().is_some());
-}
-
+/// `computers:` is retired: a configuration that still has it starts, and
+/// reloads, without a word about it, and the draft is untouched.
 #[test]
 fn a_retired_computers_section_is_ignored_at_startup_and_on_reload() {
     let initial = "version: 1\ncomputers:\n  first:\n    enabled: true\n    ssh: {host: offline.invalid, user: fixture}\n  broken: {docker: {}}\n";
@@ -6923,20 +6892,17 @@ fn a_retired_computers_section_is_ignored_at_startup_and_on_reload() {
         .start();
     let config_path = Session::directory().join(".bruh/config.yaml");
     pty.type_text("retired draft");
-    pty.send(key::CTRL_H);
-    pty.until_volatile(|vt| vt.screen().contains("local") && vt.screen().contains("0 in use"));
-    assert!(!pty.vt.screen().contains("first"));
+    pty.until_volatile(|vt| vt.typed() == "retired draft");
     std::fs::write(
         &config_path,
         "version: 1\ncomputers:\n  second: {ssh: {host: offline.invalid, user: fixture}}\ncomputer_providers:\n  third:\n    ssh: {host: offline.invalid, user: fixture, cwd: /changed}\n",
     )
     .unwrap();
-    pty.pump_for(Duration::from_millis(300));
-    for name in ["second", "third"] {
-        assert!(!pty.vt.screen().contains(name), "{name} is not in use");
+    pty.pump_for(Duration::from_millis(500));
+    for name in ["first", "second", "third"] {
+        assert!(!pty.vt.screen().contains(name), "{name}: {}", pty.vt.screen());
     }
-    pty.send(key::CTRL_H);
-    pty.until_volatile(|vt| vt.typed() == "retired draft");
+    assert_eq!(pty.vt.typed(), "retired draft");
 }
 
 #[test]

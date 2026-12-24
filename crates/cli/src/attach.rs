@@ -272,7 +272,7 @@ async fn run_on(
                 Host::Daemon(_) => {
                     anyhow::anyhow!("the daemon could not open the conversation: {error}")
                 }
-                // As the in-process terminal said it: the host is this process.
+                // The host is this process: its own words, unprefixed.
                 Host::Embedded(_) => anyhow::anyhow!(
                     "{}",
                     error
@@ -3358,7 +3358,7 @@ fn browsers_from_proto(list: &pb::BrowserList) -> Vec<bruh_browser::live::Status
         .collect()
 }
 
-/// JPEG quality of a frame, as the in-process terminal asks for one: text
+/// JPEG quality of a frame the terminal asks for: text
 /// stays crisp, a frame stays small on a socket that is a memory copy away.
 const FRAME_QUALITY: u32 = 85;
 

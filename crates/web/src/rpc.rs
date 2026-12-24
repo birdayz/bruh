@@ -451,6 +451,9 @@ impl Api {
             dir
         };
         let id = self.0.id_for_any(journal).map_err(invalid)?;
+        // Where it was asked for, even in the session directory, where a
+        // daemon would name a new journal `web-<id>`.
+        self.0.pin_journal(&id, journal);
         let Some(source) = copy else {
             self.0
                 .hub
@@ -1782,7 +1785,9 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
         }
         // Named so a conversation that is not this host's is refused alike.
         self.conversation(request.conversation_id).await?;
-        let profiles = tokio::task::spawn_blocking(crate::browser_profiles::list)
+        let profiles = tokio::task::spawn_blocking(|| {
+            crate::browser_profiles::list(&crate::browser_profiles::home()?)
+        })
             .await
             .map_err(failed)?
             .map_err(failed)?;
@@ -1824,7 +1829,9 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
             .browser_profile();
         // A profile import completes before another choice can replace it.
         let message = tokio::task::spawn_blocking(move || match change {
-            Some(source) => crate::browser_profiles::select(&base, &source),
+            Some(source) => {
+                crate::browser_profiles::select(&crate::browser_profiles::home()?, &base, &source)
+            }
             None => crate::browser_profiles::unlink(&base),
         })
         .await

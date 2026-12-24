@@ -840,61 +840,28 @@ impl BrowserProfiles {
     }
 }
 
-fn list_browser_profiles(roots: &[PathBuf]) -> Result<Vec<bruh_tui::BrowserProfileEntry>> {
-    let mut entries = Vec::new();
-    for profile in roots
-        .iter()
-        .flat_map(|root| bruh_browser::profiles::list(root))
-    {
-        let path = profile
-            .path
-            .canonicalize()
-            .with_context(|| format!("resolve profile {}", profile.path.display()))?;
-        let path = path
-            .to_str()
-            .context("profile path is not UTF-8")?
-            .to_owned();
-        if entries
-            .iter()
-            .any(|entry: &bruh_tui::BrowserProfileEntry| entry.path == path)
-        {
-            continue;
-        }
-        entries.push(bruh_tui::BrowserProfileEntry {
-            name: profile.name,
-            path,
-            in_use: profile.held,
-        });
+fn profile_entry(profile: bruh_web::browser_profiles::Profile) -> bruh_tui::BrowserProfileEntry {
+    bruh_tui::BrowserProfileEntry {
+        name: profile.name,
+        path: profile.path,
+        in_use: profile.in_use,
     }
-    Ok(entries)
 }
 
 impl bruh_tui::BrowserProfile for BrowserProfiles {
     fn list(&self) -> Result<Vec<bruh_tui::BrowserProfileEntry>> {
-        list_browser_profiles(&bruh_browser::profiles::roots(self.home()?))
+        Ok(bruh_web::browser_profiles::list(self.home()?)?
+            .into_iter()
+            .map(profile_entry)
+            .collect())
     }
 
     fn select(&self, name_or_path: &str) -> Result<String> {
-        anyhow::ensure!(
-            !name_or_path.trim().is_empty(),
-            "choose a profile name or path"
-        );
-        Ok(
-            bruh_browser::profiles::adopt_into(self.home()?, Some(name_or_path), &self.base)?
-                .to_string(),
-        )
+        bruh_web::browser_profiles::select(self.home()?, &self.base, name_or_path)
     }
 
     fn unlink(&self) -> Result<String> {
-        let removed = bruh_browser::profiles::unlink(&self.base)?;
-        Ok(format!(
-            "{}; future launches use the original static import. Already-open browsers are unchanged.",
-            if removed {
-                "Browser profile source unlinked; future source access revoked"
-            } else {
-                "No browser profile source is linked"
-            }
-        ))
+        bruh_web::browser_profiles::unlink(&self.base)
     }
 }
 
@@ -1959,7 +1926,7 @@ async fn app(extensions: Extensions) -> Result<()> {
         computer_runtime.settle().await;
     }
     let mut runtime = mcp.runtime().subscribe();
-    let fork_config = config_handle.clone();
+    let switch_config = config_handle.clone();
     let runtime_projection = tokio::spawn(async move {
         let mut opened = std::collections::BTreeMap::new();
         while runtime.changed().await.is_ok() {
@@ -1985,7 +1952,7 @@ async fn app(extensions: Extensions) -> Result<()> {
         registry.clone(),
         startup_config,
         session_plugins,
-        fork_config,
+        switch_config,
         base_session_store.clone(),
         vault_hub,
         vault_settings,
@@ -2415,7 +2382,7 @@ async fn repl(
     think: bool,
     session_store: Option<Arc<dyn SessionStore>>,
     browser_profile: Option<&Path>,
-    fork_factory: Option<Arc<switching::Switcher>>,
+    switcher: Option<Arc<switching::Switcher>>,
 ) -> Result<()> {
     // Bare `:name` saves the model's name through the agent, like the TUI.
     agent.set_session_store(session_store.clone());
@@ -2456,7 +2423,7 @@ async fn repl(
                     eprintln!();
                     prompt_visible = false;
                     let _ = pending_turn(agent, think).await;
-                    if apply_plain_switch(agent, agents, switched_resources, &fork_factory, think)
+                    if apply_plain_switch(agent, agents, switched_resources, &switcher, think)
                         .await?
                     {
                         inbox = agent.inbox();
@@ -2539,7 +2506,7 @@ async fn repl(
         // A failed turn is not a failed session: report it and take the next
         // prompt.
         let _ = turn(agent, line, think).await;
-        if apply_plain_switch(agent, agents, switched_resources, &fork_factory, think).await? {
+        if apply_plain_switch(agent, agents, switched_resources, &switcher, think).await? {
             inbox = agent.inbox();
         }
         naming_due = true;
@@ -2802,36 +2769,6 @@ mod browser_profile_tests {
             *control.0.lock().unwrap(),
             ["select:/fixture/profile with spaces", "unlink"]
         );
-    }
-
-    #[test]
-    fn discovery_lists_canonical_paths_and_current_use_without_importing() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("firefox");
-        let source = root.join("profile with spaces");
-        std::fs::create_dir_all(&source).unwrap();
-        std::fs::write(
-            root.join("profiles.ini"),
-            "[Profile0]\nName=example\nPath=profile with spaces\nIsRelative=1\n",
-        )
-        .unwrap();
-        std::fs::write(source.join("prefs.js"), "// fixture").unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(
-            format!("127.0.0.1:+{}", std::process::id()),
-            source.join("lock"),
-        )
-        .unwrap();
-        let entries = list_browser_profiles(&[root.clone(), root]).unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].name, "example");
-        assert_eq!(
-            entries[0].path,
-            source.canonicalize().unwrap().to_str().unwrap()
-        );
-        #[cfg(target_os = "linux")]
-        assert!(entries[0].in_use);
-        assert!(!dir.path().join("base").exists());
     }
 
     #[test]

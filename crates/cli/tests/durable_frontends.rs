@@ -211,7 +211,7 @@ fn quitting_mid_turn_without_a_daemon_stops_it_as_before() {
     assert_stopped(&dir, &journal(&dir));
 }
 
-/// An in-process terminal beside a daemon that answers on its socket.
+/// A terminal on its embedded host beside a daemon that answers on its socket.
 fn beside_a_daemon(daemon: &Daemon) -> Pty {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_bruh"));
     cmd.args([

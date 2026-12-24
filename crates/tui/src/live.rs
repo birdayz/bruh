@@ -249,6 +249,8 @@ impl Ui {
         };
         if let Some(pending) = host.pending.take() {
             pending.abort();
+            // Gone before the terminal is: its connection lets go of the fork.
+            let _ = pending.await;
         }
         for ui in &mut host.views {
             ui.root.take();

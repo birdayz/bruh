@@ -405,8 +405,8 @@ screen; ←/→ go to earlier and later scripts of the viewed transcript. It
 holds the source and its text blocks, then every row opened to its itemized
 calls (each with its arguments, pretty-printed, and its result or error
 whole), then the calls past the itemized prefix, paged in from the call log
-by `m` 200 at a time (`ListExecutionCalls` for a terminal on a host, embedded
-or a daemon; the session store's call log for `BRUH_IN_PROCESS=1`), then the
+by `m` 200 at a time (`ListExecutionCalls`, on the embedded host or a
+daemon; RFC 0037 stage 2 removed the in-process terminal), then the
 diffs, logs, returned value and error. A page that cannot be loaded says why
 where the calls would be. Ctrl-R keeps every tool's literal output.
 

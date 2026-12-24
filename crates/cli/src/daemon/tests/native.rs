@@ -284,19 +284,14 @@ async fn native_profiles_preserve_real_browser_and_terminal_prompts_and_registra
             close(session).await;
         }
     }
-    // An in-process terminal's browser is nobody else's to watch: without a
-    // terminal UI it has a browser tool and no catalog; with one, its own
-    // view's frames-only catalog lists it, still unlaunched.
-    for browsers in [None, Some(bruh_browser::BrowserCatalog::frames_only())] {
-        let watched = browsers.is_some();
+    // The plain line reader's browser is nobody's to watch: it has a browser
+    // tool and no catalog.
+    {
         let mut built = factory
-            .terminal_fork(directory.path().into(), Arc::new(|_| {}), browsers)
+            .switched_session(directory.path().into(), Arc::new(|_| {}))
             .await
             .unwrap();
-        assert_eq!(built.browsers.is_some(), watched);
-        if let Some(catalog) = &built.browsers {
-            assert!(catalog.get(bruh_agents::ROOT).is_some());
-        }
+        assert!(built.browsers.is_none());
         assert!(built.tools.get("browser").is_some());
         built
             .session

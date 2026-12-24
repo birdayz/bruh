@@ -575,8 +575,7 @@ impl Server {
     }
 
     /// Close every conversation, stopping what still runs: an embedded host
-    /// whose terminal the human quit (RFC 0037), as an in-process terminal's
-    /// roots stop when it ends.
+    /// whose terminal the human quit (RFC 0037).
     pub async fn close_stopping(&self) {
         self.close_as(false).await;
     }
@@ -680,6 +679,14 @@ impl Server {
         valid_id(&id)?;
         external.insert(id.clone(), path.to_path_buf());
         Ok(id)
+    }
+    /// Write conversation `id`'s journal exactly at `path`, wherever its
+    /// name would otherwise put it (a daemon names its own `web-<id>`).
+    pub(crate) fn pin_journal(&self, id: &str, path: &std::path::Path) {
+        self.external
+            .lock()
+            .unwrap()
+            .insert(id.to_string(), path.to_path_buf());
     }
     /// Note that the journal of conversation `id` is a copy whose first open
     /// must not continue a turn: see [`Server::copies`].

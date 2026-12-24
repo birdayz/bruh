@@ -2133,8 +2133,14 @@ impl Ui {
                 .unwrap_or_default();
             let left = std::mem::replace(&mut self.input, next_input);
             if recovery.switched_to.is_some() && !left.text().is_empty() {
-                // The host ran the switch: the draft goes along.
-                self.input = left;
+                // The host ran the switch: the draft goes along, and one the
+                // target had kept waits for the next time it is shown.
+                let kept = std::mem::replace(&mut self.input, left);
+                if !kept.text().is_empty()
+                    && let Some(path) = self.inbox.snapshot().session_path
+                {
+                    self.session_inputs.insert(path, kept);
+                }
             } else {
                 self.session_inputs.insert(previous, left);
             }
@@ -4391,6 +4397,9 @@ impl Ui {
             KeyCode::Char('a') if ctrl => self.input.home(),
             KeyCode::Char('e') if ctrl => self.input.end(),
             KeyCode::Char('j') if ctrl && !command => self.input.newline(),
+            // What Ctrl-H always meant to a terminal; it opened the computers
+            // panel until that went (RFC 0037).
+            KeyCode::Char('h') if ctrl => self.input.backspace(),
             KeyCode::Char(c) => self.input.insert(c),
             KeyCode::Backspace => self.input.backspace(),
             KeyCode::Delete => self.input.delete(),

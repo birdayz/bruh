@@ -235,7 +235,7 @@ pub(crate) struct CliFactory {
     vault_settings: Arc<std::sync::Mutex<bruh_config::SecretsSettings>>,
     opts: Opts,
     /// The daemon's MCP servers, mounted by every conversation it builds.
-    /// `None` builds each session its own, as an in-process terminal does.
+    /// `None` builds each session its own, as an embedded host does.
     host_mcp: Option<Arc<host_mcp::HostMcp>>,
     /// The desktop once found: finding it asks the compositor for its whole
     /// tree and runs `grim`, which every new terminal conversation waited on.
@@ -243,9 +243,8 @@ pub(crate) struct CliFactory {
     /// one is not remembered, so a desktop that appears later is found.
     desktop: Arc<tokio::sync::Mutex<Option<bruh_desktop::Desktop>>>,
     /// Set for an embedded host (RFC 0037): where its terminal shows a
-    /// conversation's construction and runtime diagnostics, as the
-    /// in-process terminal shows its own. A daemon logs them to standard
-    /// error.
+    /// conversation's construction and runtime diagnostics. A daemon logs
+    /// them to standard error.
     embedded: Option<Notice>,
 }
 
@@ -297,7 +296,7 @@ impl CliFactory {
     ) -> Self {
         let vault_settings = config.current().value.secrets.clone();
         let vault_hub = crate::secrets::build_vault_hub(&vault_settings, opts.no_secrets);
-        Self::for_forks_with_vault_hub(
+        Self::for_switches_with_vault_hub(
             provider,
             providers,
             provider_config,
@@ -310,7 +309,7 @@ impl CliFactory {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn for_forks_with_vault_hub(
+    pub(crate) fn for_switches_with_vault_hub(
         provider: Arc<dyn Provider>,
         providers: bruh_core::provider::Providers,
         provider_config: Arc<bruh_config::Config>,
@@ -336,15 +335,14 @@ impl CliFactory {
         }
     }
 
-    /// A session the plain line reader switches to. `browsers`: the
-    /// frames-only catalog a browser view reads, when it has one.
-    pub(crate) async fn terminal_fork(
+    /// A session the plain line reader switches to: nobody watches its
+    /// browser.
+    pub(crate) async fn switched_session(
         &self,
         cwd: PathBuf,
         notice: Notice,
-        browsers: Option<bruh_browser::BrowserCatalog>,
     ) -> Result<TerminalSession> {
-        self.build_session(cwd, Some(notice), true, browsers).await
+        self.build_session(cwd, Some(notice), true, None).await
     }
 
     /// A web conversation: its root, the agents it can create, and the
@@ -434,7 +432,7 @@ impl CliFactory {
         // The daemon hosts it, so the web UI can watch it like any other of
         // its conversations: its browser goes in the live pane's catalog. An
         // embedded host's terminal is its only viewer, and it only takes
-        // frames, as the in-process terminal's does.
+        // frames.
         let catalog = if self.embedded.is_some() {
             bruh_browser::BrowserCatalog::frames_only()
         } else {
@@ -867,8 +865,7 @@ impl CliFactory {
                     elicitation_router,
                 )
                 .await;
-                // An attached terminal is interactive: like the in-process one it
-                // starts at once and its MCP tools arrive as their servers come up.
+                // A terminal is interactive: it starts at once and its MCP tools arrive as their servers come up.
                 if !fork && !terminal {
                     mcp.settle().await;
                 }

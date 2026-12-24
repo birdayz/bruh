@@ -2731,5 +2731,128 @@ async fn socket_clients_write_and_open_journals_outside_the_session_directory() 
         .unwrap_err();
     assert_eq!(own.code, crate::socket::ErrorCode::InvalidArgument, "{own:?}");
     drop(watch);
+
+    // In the session directory too, a daemon writes exactly where it was
+    // asked, not `web-<name>.jsonl`.
+    let notes = dir.path().join("sessions/notes.jsonl");
+    let id = client
+        .create_conversation(pb::CreateConversationRequest {
+            journal: Some(notes.display().to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_owned()
+        .id;
+    assert_eq!(id, "notes");
+    let mut watch = client
+        .watch(pb::WatchRequest {
+            conversation_id: id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    next_snapshot(&mut watch).await;
+    client
+        .send(pb::SendRequest {
+            conversation_id: id,
+            text: "write it".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    seen(&mut watch, |message| ended(message).is_some()).await;
+    assert!(notes.is_file());
+    assert!(!dir.path().join("sessions/web-notes.jsonl").exists());
+    drop(watch);
+    hosted.finish(&server).await;
+}
+
+/// What only a local socket client may do is refused to the browser, with
+/// nothing written or linked.
+#[tokio::test]
+async fn the_browser_cannot_write_journals_switch_sessions_or_touch_browser_profiles() {
+    let (dir, server, _factory) = fixture();
+    let journal = dir.path().join("elsewhere.jsonl");
+    for (method, message) in [
+        (
+            "CreateConversation",
+            json!({"journal": journal.display().to_string()}),
+        ),
+        (
+            "SwitchSession",
+            json!({"conversationId": "any", "path": journal.display().to_string()}),
+        ),
+        ("ListBrowserProfiles", json!({"conversationId": "any"})),
+        (
+            "SetBrowserProfile",
+            json!({"conversationId": "any", "unlink": true}),
+        ),
+    ] {
+        assert_eq!(
+            http(&server, method, message).await.unwrap_err(),
+            "invalid_argument",
+            "{method}"
+        );
+    }
+    assert!(!journal.exists());
+}
+
+/// A copy (`journal` with `path`) replays the source's history and never
+/// continues a turn the source was cut off in: that turn is the source's.
+#[tokio::test]
+async fn a_copied_journal_does_not_continue_the_sources_cut_off_turn() {
+    use bruh_core::session_store::SessionStore;
+    let (dir, server, factory) = fixture();
+    factory.script.lock().unwrap()["steps"] = json!([{"text":"continued the source's turn"}]);
+    let hosted = Hosted::start(&server, &dir.path().join("run/copy.sock"));
+    let client = &hosted.client;
+    let store = bruh_session_store::LocalStore::new(dir.path()).unwrap();
+    let source = dir.path().join("elsewhere/source.jsonl");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    let mut writer = store
+        .create(
+            &source,
+            &bruh_core::session::Meta {
+                provider: bruh_core::provider::ProviderId::default_instance("mock"),
+                model: "mock-1".into(),
+                cwd: dir.path().display().to_string(),
+            },
+        )
+        .unwrap();
+    writer.append(&bruh_core::Item::user("cut off question")).unwrap();
+    writer
+        .append_records(&[bruh_core::session::SessionRecord::Durable(
+            bruh_core::durable::Fact::TurnStarted,
+        )])
+        .unwrap();
+    drop(writer);
+    let copy = dir.path().join("elsewhere/copy.jsonl");
+    let id = client
+        .create_conversation(pb::CreateConversationRequest {
+            journal: Some(copy.display().to_string()),
+            path: Some(source.display().to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_owned()
+        .id;
+    let mut watch = client
+        .watch(pb::WatchRequest {
+            conversation_id: id,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let snapshot = next_snapshot(&mut watch).await;
+    assert!(snapshot.running_turn.is_none(), "{snapshot:?}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let copied = std::fs::read_to_string(&copy).unwrap();
+    assert!(copied.contains("cut off question"), "{copied}");
+    assert!(!copied.contains("continued the source's turn"), "{copied}");
+    let original = std::fs::read_to_string(&source).unwrap();
+    assert!(!original.contains("continued"), "{original}");
+    drop(watch);
     hosted.finish(&server).await;
 }

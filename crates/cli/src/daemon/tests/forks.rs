@@ -103,7 +103,7 @@ impl Provider for HeldSource {
 }
 
 #[tokio::test]
-async fn terminal_fork_factory_has_fresh_authority_and_runs_while_source_provider_is_held() {
+async fn switched_session_factory_has_fresh_authority_and_runs_while_source_provider_is_held() {
     let directory = tempfile::tempdir().unwrap();
     let hub = ConfigHub::start(MemoryLoader::new(Config::default()))
         .await
@@ -124,7 +124,7 @@ async fn terminal_fork_factory_has_fresh_authority_and_runs_while_source_provide
         opts,
     );
     let mut source = factory
-        .terminal_fork(directory.path().into(), Arc::new(|_| {}), None)
+        .switched_session(directory.path().into(), Arc::new(|_| {}))
         .await
         .unwrap();
     source.session.agent.switch_model("captured-model").unwrap();
@@ -149,7 +149,7 @@ async fn terminal_fork_factory_has_fresh_authority_and_runs_while_source_provide
     let captured = snapshots.capture().unwrap();
     let mut fork = tokio::time::timeout(
         std::time::Duration::from_secs(3),
-        factory.terminal_fork(captured.cwd.clone(), Arc::new(|_| {}), None),
+        factory.switched_session(captured.cwd.clone(), Arc::new(|_| {})),
     )
     .await
     .expect("fresh factory waited for the source")
@@ -244,7 +244,7 @@ async fn dropped_session_resources_cancel_the_diagnostics_subscription() {
 }
 
 #[tokio::test]
-async fn terminal_fork_factory_installs_goal_namespace_and_pauses_inherited_goal() {
+async fn switched_session_factory_installs_goal_namespace_and_pauses_inherited_goal() {
     let directory = tempfile::tempdir().unwrap();
     let hub = ConfigHub::start(MemoryLoader::new(Config::default()))
         .await
@@ -263,7 +263,7 @@ async fn terminal_fork_factory_installs_goal_namespace_and_pauses_inherited_goal
         opts,
     );
     let mut fork = factory
-        .terminal_fork(directory.path().into(), Arc::new(|_| {}), None)
+        .switched_session(directory.path().into(), Arc::new(|_| {}))
         .await
         .unwrap();
     fork.session

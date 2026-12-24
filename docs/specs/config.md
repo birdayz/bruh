@@ -199,13 +199,11 @@ the sign, and `LineNr` for the line-number gutter. A group entry takes `fg`,
 that group entirely, as `nvim_set_hl` does. Group names are not checked: a name
 no capture uses has no effect.
 
-**implemented.** The active TUI subscribes to accepted configuration snapshots.
-Changing any palette value repaints the live status bar and any replaceable live
-Markdown immediately, including while a provider or foreground tool is running.
-Rows already committed to native terminal scrollback cannot be recoloured; new
-rows use the new palette. A malformed colour or unknown palette field rejects
-the candidate as a whole, so the last-known-good palette stays on screen.
-Selection writes preserve the palette.
+**implemented.** A terminal reads the palette when it starts and keeps it: a
+change applies to the next terminal ([RFC 0037](../rfcs/0037-terminal-client.md#stage-2-as-built);
+until stage 2 the in-process terminal repainted live). A malformed colour or
+unknown palette field rejects the candidate as a whole, so a terminal starting
+then uses the last-known-good palette. Selection writes preserve the palette.
 
 ## MCP
 

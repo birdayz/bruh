@@ -102,7 +102,7 @@ impl Switcher {
         opts.resume = None;
         opts.prompt = None;
         opts.no_session = false;
-        let factory = crate::daemon::CliFactory::for_forks_with_vault_hub(
+        let factory = crate::daemon::CliFactory::for_switches_with_vault_hub(
             provider,
             self.providers.clone(),
             self.provider_config.clone(),
@@ -114,7 +114,7 @@ impl Switcher {
         );
         // The line reader prints what it would otherwise not show.
         let notice: crate::daemon::Notice = Arc::new(|message| eprintln!("{message}"));
-        let built = factory.terminal_fork(cwd, notice.clone(), None).await?;
+        let built = factory.switched_session(cwd, notice.clone()).await?;
         let crate::daemon::TerminalSession {
             session, agents, ..
         } = built;

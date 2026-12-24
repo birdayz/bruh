@@ -190,8 +190,9 @@ see `crates/script/README.md`. Install the updated
 binary and restart existing processes once to pick up this configuration support;
 a running older binary does not acquire new code through config reloads.
 
-Compaction settings, retry policy, script time and source limits and palette hot-reload
-through the shared [component runtime](specs/configuration.md). Each operation
+Compaction settings, retry policy and script time and source limits reload
+through the shared [component runtime](specs/configuration.md); the palette and
+scrollback settings apply to the next terminal you start. Each operation
 keeps the instance and settings it started with; replacements apply to new
 operations. Invalid edits or failed construction keep the last working state.
 Unrelated edits do not reset compaction checkpoints. Startup-only sections report when a restart is required.
