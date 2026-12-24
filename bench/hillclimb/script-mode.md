@@ -26,6 +26,7 @@ Rules against overfitting: RFC 0033 (no task names, files or phrasing in a fix).
 | v1 | dc43d817 | baseline: direct-tool prompt in script mode, nothrow output ×3, JSON results | 16.1 | 741k | 26.0k | 0.027 | 8/9 | 3 tasks × 3 (path-tracing-reverse, financial-document-processor, sqlite-with-gcov) |
 | v2 | f9c17c59 (#31) | one nothrow output, YAML-like results, globals, script-mode system prompt | 11.7 | 435k | 23.9k | 0.023 | 8/9 | same, same jobs as v1 |
 | v3 | 761a6048 (hc/v4b-edit-feedback) | edit() shows changed lines with context; a miss names the nearest match | 0.95× | 0.86× | 0.94× | — (tokens) | 82.2% vs 84.4% (n.s.) | gpt-6.2-sol, 45 tune tasks × 3, against v2 |
+| v5 | 6c24bb55 (#55) | `tools.script.text` on by default: `script` takes named raw text blocks (`T.name`); `off` opts out | 0.94× | 0.88× | 1.01× | — (tokens) | 87.1% vs 85.1% (+2.0 [−1.6, +5.7]) | Sonnet 5.6 medium (new series), 143 tasks: script-tune-x2 × 3 + script-holdout-x2 × 2, against `tools.script.text: off` in the same jobs (rounds 6, 6b) |
 | v4b | 761a6048 | edit() returns each changed region with ±3 lines and line numbers; a miss names the nearest match | 16.6 | 529k | 23.9k | 0.023 | 26/30 | tune set 6 × 5 (hc-r2; v2 in the same jobs: 16.8, 604k, 27.0k, 0.025, 24/30); held-out check pending |
 
 ## Rounds
@@ -293,6 +294,9 @@ DeepSWE), 1 attempt per arm, Sonnet 5.6 at medium on the Claude subscription,
 all arms in the same jobs; one stream error (stop for tool_use without calls)
 in st-hint. No 429s.
 
+Counts (string_syntax, text calls, script errors) are summed over the 75
+trials of each arm (one attempt); steps and tokens are per trial.
+
 | Arm | Pass (75 tasks) | Diff (95% CI) | Tasks +/− | Steps | Input | Uncached | Output | string_syntax | text calls (blocks) | script errors |
 |---|---|---|---|---|---|---|---|---|---|---|
 | st-off | 63 (84.0%) | | | 14.7 | 1089k | 86.5k | 24.4k | 3 | 0 | 37 |
@@ -358,17 +362,33 @@ DeepSWE), 2 per arm. From 00:41 to 08:14 the tune run overlapped another
 | all, 143 tasks | off | 121.7 (85.1%) | | | 12.1 | 795k | 64.6k | 20.0k | |
 | | text | 124.5 (87.1%) | +2.0 [−1.6, +5.7] | +17/−10 | **0.94×** [0.90, 0.97] | **0.88×** [0.81, 0.96] | 0.94× [0.88, 1.00] | 1.01× | 242 / 1623 |
 
-Readings: pooled over everything, pass is not worse and steps and input are
-lower (both intervals below 1); output does not grow from JSON escaping. The
-held-out set alone is neutral (shorter tasks, less file writing). Failed edits
-drop (165 → 71 pooled, mostly unsettled and other, from a few trials).
-Reference/type errors rise (12.5 → 26 pooled); 3 of the 64 in st-text concern
-T, the rest are ordinary model code errors. String-syntax failures stay rare
-in both arms (1.7 vs 3.0), so the mechanism itself is not what moves the
-numbers; the effect is plausibly fewer escape round trips in large writes.
-ApiRateLimitError hit 4 trials per arm in the held-out run (scored as
-failures, evenly).
+Units: steps and tokens are per trial. Counts (failed edits, errors,
+string_syntax) are per arm, summed over tasks of each task's mean over its
+attempts: for "tune" about one 75-trial pass, for "all" one 143-trial pass.
+"T used" counts scripts, summed over every trial of the set.
 
-Decision: the decision rule holds over all tasks (cheaper in steps and input,
-pass not worse). Keep `tools.script.text` on by default (#55); DeepSeek
-confirmation waits for a DeepInfra top-up.
+Readings:
+
+- Pooled over all 143 tasks pass is not worse, and steps (0.94×) and input
+  (0.88×) are lower with intervals below 1; output does not grow from JSON
+  escaping (1.01×). The held-out set alone is neutral (shorter tasks, less
+  file writing).
+- The targeted mechanism did not measurably move: string-syntax failures are
+  rare in both arms (1.7 off vs 3.0 text per 143-trial pass), too few to show
+  any drop, and are not lower with text. What did move is failed edits (165 →
+  71 per pass, mostly unsettled and other, concentrated in a few trials),
+  steps and input. Why is not established; fewer escape round trips in large
+  writes is a guess, not measured.
+- Reference/type errors rise (12.5 → 26 per pass); 3 of the 64 st-text cases
+  (summed over all its trials) concern `T`, the rest are ordinary model code
+  errors.
+- ApiRateLimitError hit 4 trials per arm in the held-out run (scored as
+  failures, evenly).
+
+Decision: the decision rule's cost and pass clauses hold over all tasks, but
+its mechanism clause does not: the hypothesized mechanism (fewer
+string-syntax failures) was not shown. The kept effect is fewer failed edits,
+steps and input. The default-on setting is the user's decision (made after
+round 6, before these runs), and these runs did not contradict it; it is
+recorded in Maxima as v5 with that qualification. DeepSeek confirmation waits
+for a DeepInfra top-up.
