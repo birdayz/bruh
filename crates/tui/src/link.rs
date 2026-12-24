@@ -368,6 +368,9 @@ pub trait Connection: Send + Sync {
     fn retry(&self);
 }
 
+/// Where a live fork's source snapshot comes from, asked when the human forks.
+pub type Snapshots = Arc<dyn Fn() -> Option<bruh_core::snapshot::SnapshotHandle> + Send + Sync>;
+
 /// What the terminal needs of a conversation to start showing it: its history
 /// and settings as they are now, and the handles above.
 pub struct Start {
@@ -390,8 +393,10 @@ pub struct Start {
     pub tasks: Arc<dyn TaskView>,
     /// Background task transitions, for the whole session.
     pub task_news: bruh_core::event::EventRx,
-    /// Committed snapshots, for live forks; in-process only.
-    pub snapshots: Option<bruh_core::snapshot::SnapshotHandle>,
+    /// Committed snapshots of the selected session's root, for live forks:
+    /// an in-process agent's, or (RFC 0037) an embedded host's for the
+    /// conversation the terminal shows now.
+    pub snapshots: Option<Snapshots>,
     /// Replacement remote snapshots; local roots keep their event-only path.
     pub recoveries: Option<mpsc::UnboundedReceiver<Recovery>>,
     /// The connection to the conversation's host; `None` in process.
@@ -431,7 +436,10 @@ impl Start {
             commands: Arc::new(agent.commands()),
             tasks: Arc::new(agent.tasks().clone()),
             task_news,
-            snapshots: Some(agent.snapshots()),
+            snapshots: Some({
+                let snapshots = agent.snapshots();
+                Arc::new(move || Some(snapshots.clone())) as Snapshots
+            }),
             recoveries: None,
             connection: None,
             daemon: None,

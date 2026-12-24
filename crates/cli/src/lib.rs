@@ -1405,10 +1405,15 @@ async fn app(extensions: Extensions) -> Result<()> {
             eprintln!("{message}");
         }
     };
+    // Without a daemon, the interactive terminal hosts its conversation in
+    // this process behind `BruhService` (RFC 0037), unless asked not to or
+    // the host cannot serve this run yet.
+    let embedded = interactive && daemon::embedded::hostable_run(&opts);
     // Its HTTP clients read the system's TLS roots, which takes long enough to
     // be worth doing while the session loads rather than before MCP starts.
+    // An embedded host's conversations make their own.
     let mcp_notice = notice.clone();
-    let connector = tokio::task::spawn_blocking(move || {
+    let connector = (!embedded).then(|| tokio::task::spawn_blocking(move || {
         bruh_mcp::HttpConnector::new(bruh_mcp::HttpConnector::default_auth_directory()).map(
             |connector| {
                 connector.with_diagnostics(move |message| {
@@ -1416,7 +1421,7 @@ async fn app(extensions: Extensions) -> Result<()> {
                 })
             },
         )
-    });
+    }));
     let config_path = bruh_config::default_path();
     let config = bruh_config::load(&config_path)?;
     if let Some(selection) = &config.selection
@@ -1473,6 +1478,20 @@ async fn app(extensions: Extensions) -> Result<()> {
         if !daemon && let Some(line) = found.ok().as_deref().and_then(interrupted::notice) {
             notice(line);
         }
+    }
+    if embedded {
+        return daemon::embedded::run(
+            opts,
+            &process,
+            daemon::embedded::Start {
+                config,
+                store: session_store,
+                notice: Arc::new(notice),
+                notices,
+                daemon_socket,
+            },
+        )
+        .await;
     }
     let continue_resume = !opts.no_session
         && opts.resume.as_ref().is_some_and(|resume| {
@@ -1919,6 +1938,7 @@ async fn app(extensions: Extensions) -> Result<()> {
     );
     let connector = Arc::new(
         connector
+            .expect("an in-process session starts its connector")
             .await??
             .with_elicitation(elicitation_router.clone()),
     );

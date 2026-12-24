@@ -287,7 +287,8 @@ Explicit attachment uses the shared typed `bruh.web.v1.BruhService` and `Watch`
 stream ([daemon](specs/daemon.md)), including snapshot lag recovery, transcript
 paging for root and child agents, and client-local session selection that joins
 already hosted conversations without stopping other clients' work, and
-automatic reconnect after transport loss or a daemon restart. Ordinary `bruh` stays in-process; there is no
+automatic reconnect after transport loss or a daemon restart. Ordinary `bruh` without a daemon runs its
+terminal on an embedded host through the same service (RFC 0037); there is no
 separate native protocol or exact-build handshake. Open:
 
 - [ ] **Host controls over the socket.** `:mcp` (state, enable/disable,

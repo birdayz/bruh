@@ -1,10 +1,13 @@
 //! The terminal must look the same whichever process runs the agent.
 //!
-//! `bruh` runs the agent in process; `bruh --attach` runs the same terminal on
-//! a daemon conversation, fed by the `Watch` stream and RPCs instead of core's
-//! own handles (RFC 0028). Each case here drives one scripted conversation both
-//! ways with the same keys and compares everything a person could see: every
-//! row that scrolled away and the screen, with colour, weight, background and
+//! `BRUH_IN_PROCESS=1 bruh` runs the agent in process on core's handles;
+//! `bruh` hosts it in process behind `BruhService` and attaches to that
+//! (RFC 0037); `bruh --attach` runs the same terminal on a daemon
+//! conversation, fed by the `Watch` stream and RPCs instead of core's own
+//! handles (RFC 0028). Each case here drives one scripted conversation all
+//! three ways with the same keys and compares everything a person could see,
+//! the embedded host's and the daemon's against core's handles: every row
+//! that scrolled away and the screen, with colour, weight, background and
 //! hyperlinks, the cursor, and the window title.
 //!
 //! Masked, because two runs of either kind disagree about them: elapsed times
@@ -74,22 +77,26 @@ impl<'a> Case<'a> {
         self
     }
 
-    /// Run `drive` in process and attached, and require the same picture at
-    /// every checkpoint it records and once it is done.
+    /// Run `drive` in process, on an embedded host and attached to a daemon,
+    /// and require the same picture at every checkpoint it records and once
+    /// it is done.
     fn same(self, drive: impl Fn(&mut Run)) {
-        let local = self.in_process(&drive);
+        let local = self.in_process(&drive, true);
+        let embedded = self.in_process(&drive, false);
         let attached = self.attached(&drive);
         let labels = |seen: &[(String, Seen)]| -> Vec<String> {
             seen.iter().map(|(label, _)| label.clone()).collect()
         };
-        assert_eq!(labels(&local), labels(&attached), "checkpoints");
         let mut report = String::new();
-        for ((label, local), (_, attached)) in local.iter().zip(&attached) {
-            if local != attached {
-                report += &format!(
-                    "=== {label}: attached differs from in process ===\n{}",
-                    difference(local, attached)
-                );
+        for (kind, other) in [("embedded", &embedded), ("attached", &attached)] {
+            assert_eq!(labels(&local), labels(other), "{kind} checkpoints");
+            for ((label, local), (_, other)) in local.iter().zip(other) {
+                if local != other {
+                    report += &format!(
+                        "=== {label}: {kind} differs from in process ===\n{}",
+                        difference(local, other)
+                    );
+                }
             }
         }
         assert!(report.is_empty(), "{report}");
@@ -116,10 +123,13 @@ impl<'a> Case<'a> {
         Some(path)
     }
 
-    fn in_process(&self, drive: &impl Fn(&mut Run)) -> Vec<(String, Seen)> {
+    /// The terminal in process: on core's handles, or (`core: false`) on an
+    /// embedded host.
+    fn in_process(&self, drive: &impl Fn(&mut Run), core: bool) -> Vec<(String, Seen)> {
         let _ = std::fs::remove_dir_all(Session::directory());
         let mut session = Session::new(self.script)
             .size(self.cols, self.rows)
+            .in_process(core)
             .session();
         if let Some(path) = self.place_journal() {
             session = session.resume_path(path);
@@ -188,6 +198,13 @@ impl<'a> Run<'a> {
     /// Record the picture as it is now, while something animates: a spinner
     /// frame is not a difference, so every frame is the same glyph here.
     fn glance(&mut self, label: &str) {
+        // Between frames, as a terminal shows them: a read can end in the
+        // middle of a synchronized update, and a loaded machine makes that
+        // likely.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while self.pty.vt.sync_depth != 0 && std::time::Instant::now() < deadline {
+            self.pty.pump(Duration::from_millis(5));
+        }
         let mut seen = Seen::of(self.pty);
         for row in &mut seen.rows {
             let spinning = row.chars().any(|c| ('\u{2800}'..='\u{28ff}').contains(&c));
@@ -485,7 +502,16 @@ fn a_plain_answer() {
 #[test]
 fn markdown() {
     let text = "# Heading\n\nSome **bold**, *italic* and `code`, with [a link](https://example.com).\n\n- one\n- two\n  - nested\n\n1. first\n2. second\n\n> quoted\n\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nDone.";
-    Case::new(&harness::says(text)).same(|pty| {
+    // In one delta. How a code block is highlighted depends on how much of it
+    // had arrived when its rows were laid out, and `Watch` gathers streamed
+    // text into frames where core's handles deliver every delta: streamed in
+    // small pieces, the terminal on core's handles colours `main` from a
+    // parse of the unfinished block. Streaming itself is compared below.
+    let script = serde_json::json!({"window": 200000, "steps": [{
+        "text": text, "chunk": text.len(), "usage": {"input": 100, "output": 10}
+    }]})
+    .to_string();
+    Case::new(&script).same(|pty| {
         submit(pty, "format something");
         until_shown(pty, "Done.");
         until_idle(pty);

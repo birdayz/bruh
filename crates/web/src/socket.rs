@@ -341,33 +341,66 @@ where
         if !stream.peer_cred().is_ok_and(|cred| cred.uid() == ours) {
             continue;
         }
-        let service = service.clone();
-        let stop = stop.clone();
-        connections.spawn(async move {
-            let service = hyper_util::service::TowerToHyperService::new(service);
-            let mut builder =
-                hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
-            builder
-                .http2()
-                .timer(hyper_util::rt::TokioTimer::new())
-                .keep_alive_interval(KEEPALIVE_INTERVAL)
-                .keep_alive_timeout(KEEPALIVE_TIMEOUT);
-            let io = hyper_util::rt::TokioIo::new(stream);
-            let conn = builder.serve_connection(io, service);
-            tokio::pin!(conn);
-            tokio::select! {
-                _ = &mut conn => {}
-                _ = stop.cancelled() => {
-                    conn.as_mut().graceful_shutdown();
-                    let _ = tokio::time::timeout(SHUTDOWN_GRACE, &mut conn).await;
-                }
-            }
-        });
+        connections.spawn(serve_connection(
+            stream,
+            service.clone(),
+            stop.clone(),
+            true,
+        ));
     }
     stop.cancel();
     while connections.join_next().await.is_some() {}
     Ok(())
 }
+
+/// Serve `service` over HTTP/2 (h2c) on one connected stream, a Unix
+/// socket's or an in-memory pipe's (RFC 0037), until the peer goes or `stop`
+/// is cancelled; then in-flight calls get [`SHUTDOWN_GRACE`]. `keepalive`
+/// pings the peer to notice one that vanished; an in-memory peer is this
+/// process and cannot.
+pub async fn serve_connection<S, B, I>(
+    stream: I,
+    service: S,
+    stop: tokio_util::sync::CancellationToken,
+    keepalive: bool,
+) where
+    S: tower::Service<http::Request<hyper::body::Incoming>, Response = http::Response<B>>
+        + Clone
+        + Send
+        + 'static,
+    S::Future: Send + 'static,
+    S::Error: Into<BoxError>,
+    B: hyper::body::Body + Send + 'static,
+    B::Data: Send,
+    B::Error: Into<BoxError>,
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+{
+    let service = hyper_util::service::TowerToHyperService::new(service);
+    let mut builder =
+        hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+    let mut http2 = builder.http2();
+    http2.timer(hyper_util::rt::TokioTimer::new());
+    if keepalive {
+        http2
+            .keep_alive_interval(KEEPALIVE_INTERVAL)
+            .keep_alive_timeout(KEEPALIVE_TIMEOUT);
+    }
+    let io = hyper_util::rt::TokioIo::new(stream);
+    let conn = builder.serve_connection(io, service);
+    tokio::pin!(conn);
+    tokio::select! {
+        _ = &mut conn => {}
+        _ = stop.cancelled() => {
+            conn.as_mut().graceful_shutdown();
+            let _ = tokio::time::timeout(SHUTDOWN_GRACE, &mut conn).await;
+        }
+    }
+}
+
+/// How much one direction of an in-memory connection holds before its
+/// writer waits for the reader (RFC 0037): backpressure as a socket's buffer
+/// gives it, sized like one.
+pub const IN_MEMORY_BUFFER: usize = 256 * 1024;
 
 /// gRPC over a socket on this machine. Accepting no compression keeps the
 /// daemon from gzipping every update and transcript page for a peer that is
@@ -425,6 +458,24 @@ impl Channel {
             .keep_alive_timeout(KEEPALIVE_TIMEOUT)
             .keep_alive_while_idle(true)
             .lazy_with_connector(connector, authority.clone());
+        Self {
+            transport: connection.shared(BUFFER),
+            config: local_config(authority),
+        }
+    }
+
+    /// A connection to a host in this process (RFC 0037): the same framing,
+    /// without keepalive pings, since the peer cannot vanish on its own.
+    pub fn in_memory<C>(connector: C) -> Self
+    where
+        C: tower::Service<http::Uri> + Send + 'static,
+        C::Response: hyper::rt::Read + hyper::rt::Write + Send + Unpin + 'static,
+        C::Error: Into<BoxError>,
+        C::Future: Send + 'static,
+    {
+        let authority: http::Uri = AUTHORITY.parse().expect("static authority");
+        let connection =
+            Http2Connection::builder().lazy_with_connector(connector, authority.clone());
         Self {
             transport: connection.shared(BUFFER),
             config: local_config(authority),

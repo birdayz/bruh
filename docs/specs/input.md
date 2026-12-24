@@ -239,8 +239,10 @@ A provider/model/effort selection is one atomic queued action: core validates th
 whole selection before replacing any effective settings, and applies it only at
 `Idle`. The selected provider instance is retained in effective/desired settings
 and status; selecting another instance of the same type is a provider change.
-In an in-process terminal, choosing a different saved session that is not
-already hosted queues a switch for `Idle`, after the current assistant tool loop
+In an in-process terminal (`BRUH_IN_PROCESS=1`; default `bruh` on an
+[embedded host](daemon.md#the-embedded-host) switches at once, as an attached
+terminal does, until RFC 0037's stage 2), choosing a different saved session
+that is not already hosted queues a switch for `Idle`, after the current assistant tool loop
 finishes normally. The terminal host opens the journal and prepares a fresh
 agent and its registrations before retiring the source; see
 [session installation](plugins.md#session-installation). Failure leaves the

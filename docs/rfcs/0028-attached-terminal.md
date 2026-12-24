@@ -1,7 +1,10 @@
 # RFC 0028 — The terminal on the daemon
 
 **Status:** explicit attachment and automatic reconnect are implemented; the
-design of record is [`docs/specs/daemon.md`](../specs/daemon.md). Host controls,
+design of record is [`docs/specs/daemon.md`](../specs/daemon.md).
+[RFC 0037](0037-terminal-client.md) supersedes the in-process column below and
+"no serialization round trip on the local TUI path": without a daemon, the
+interactive terminal now runs on an embedded host through `BruhService`. Host controls,
 service-managed upgrades and client environment transfer remain open. This
 revision replaces the separate native service and exact-build handshake design.
 

@@ -176,9 +176,11 @@ finishes, fails, is stopped or disconnects; they are not conversation items.
 
 The browser speaks [Connect](https://connectrpc.com) to one service,
 `bruh.web.v1.BruhService` (`proto/bruh/web/v1/web.proto`), mounted at
-`/rpc`. [Attached terminals](daemon.md) use the same typed Protobuf service and
-`Watch` stream over the daemon's owner-only Unix socket, with binary gRPC framing
-over h2c. There is no second daemon protocol or exact-build handshake. The proto
+`/rpc`. Terminals use the same typed Protobuf service and `Watch` stream with
+binary gRPC framing over h2c: [attached](daemon.md) ones over the daemon's
+owner-only Unix socket, and the default interactive terminal over an in-memory
+pipe to the host in its own process ([the embedded host](daemon.md#the-embedded-host),
+RFC 0037). The protocol is every interactive frontend's. There is no second daemon protocol or exact-build handshake. The proto
 is the contract and its comments are the reference; `buf` generates the Rust
 service/client and browser types (`just web-proto`: buffa and connect-rust for
 Rust, protobuf-es for the browser), and the output is checked in so `cargo build`
@@ -220,14 +222,18 @@ finish: if opening is pending, an immediate heartbeat and further heartbeats eve
 20 seconds keep the browser from mistaking a slow restore for a dead connection.
 Heartbeats may precede the initial snapshot; they carry no conversation state and
 do not enable commands. The same heartbeat interval keeps idle streams open through
-proxies after opening. A browser's stream gathers streamed text: a text or
-reasoning delta waits up to 16 ms for the deltas of the same kind from the same
-agent that follow it, and goes out as one delta with their text joined, in order;
-the first other update ends the wait and follows it. A provider can stream
-hundreds of deltas a second while a browser shows text at most once a frame, and
-every message costs an encoding and a compressor flush on the server and a decode
-on the client. An attached terminal's stream carries every update as published,
-each with its own sequence number, which it holds updates by. An open failure still ends the stream with its original
+proxies after opening. Every `Watch` stream, a browser's or a terminal's, gathers streamed text: a
+text or reasoning delta waits up to 16 ms for the deltas of the same kind from
+the same agent that follow it, and goes out as one delta with their text
+joined, in order, under the last one's sequence number; the first other update
+ends the wait and follows it. A provider can stream hundreds of deltas a second
+while a browser or a terminal shows text at most once a frame, and every message
+costs an encoding (and, to a browser, a compressor flush) on the server and a
+decode on the client (RFC 0037 measured it at a quarter of a streamed turn's
+CPU). Every other update goes out as published, with its own sequence number.
+An attached terminal holds updates after the sequence a request returned until
+its next frame; a gathered delta counts as its last part, so text gathered
+across that sequence waits for the frame with the rest (16 ms later at most). An open failure still ends the stream with its original
 Connect error. Opening remains owned by the stream: disconnect or server shutdown
 cancels an unfinished open, rather than leaving an untracked setup job. Because a
 command's effect only ever arrives on the stream, a command and the view cannot
@@ -515,8 +521,9 @@ the home page.
 
 The same server serves attached terminals on its [daemon](daemon.md) socket,
 over the same conversations and `Watch` stream: a terminal and a browser on one
-conversation are two watchers of it, not two writers. Ordinary `bruh` remains
-in-process. `bruh daemon` binds only the socket unless `--web`, `--http` or
+conversation are two watchers of it, not two writers. Ordinary `bruh` without a
+daemon builds the same server in its own process, with no listener, and runs
+its terminal on it through the same service. `bruh daemon` binds only the socket unless `--web`, `--http` or
 `--listen` enables HTTP; `bruh web` enables HTTP and binds the socket best-effort.
 An attached terminal opening a new conversation can request a terminal profile;
 viewing a conversation through another frontend does not change its profile.

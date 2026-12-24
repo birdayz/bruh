@@ -43,8 +43,10 @@ column into unreadable fragments. Text is ellipsized on grapheme/display-column
 boundaries. A selected-session preview shows its journal path and provider/model
 without changing the catalog or loading the conversation.
 
-In an in-process terminal, selecting a session that another bruh process holds
-open leaves the current conversation in place and says so on the command line
+In an in-process terminal (`BRUH_IN_PROCESS=1`; default `bruh` on an embedded
+host words it as an attached terminal does), selecting a session that another
+bruh process holds open leaves the current conversation in place and says so on
+the command line
 ("can't resume …: it is open in another bruh process"). One held by another live
 root in this process is focused instead.
 
@@ -83,8 +85,10 @@ idle naming maintenance, without changing the draft or stopping another root.
 
 ## Live sessions and forks
 
-These live-root hosting rules apply to in-process terminals. Attached terminals
-use the client-local session selection described [above](#sessions).
+These live-root hosting rules apply to in-process terminals, and to the forks
+default `bruh` hosts beside its [embedded host](daemon.md#the-embedded-host)'s
+root. Attached terminals use the client-local session selection described
+[above](#sessions).
 
 `:fork` (Ctrl-F, preserving a draft) captures the selected root's committed publication even while that root
 is generating or running tools. The frontend builds a new root through its

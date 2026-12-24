@@ -19,6 +19,13 @@ pub struct Options {
     /// attached (RFC 0035). `--no-resume` turns it off; a client opening a
     /// conversation still continues its turn.
     pub adopt: bool,
+    /// Conversations a terminal creates here are not saved: no journal, as
+    /// `--no-session` in process. Only an embedded host (RFC 0037) sets it.
+    pub ephemeral: bool,
+    /// A terminal's new conversation is named as an in-process terminal
+    /// names its journal (`<seconds>-<pid>.jsonl`), not `web-<uuid>.jsonl`:
+    /// an embedded host's (RFC 0037), whose sessions are the terminal's own.
+    pub terminal_journals: bool,
 }
 impl Options {
     pub fn new(
@@ -74,6 +81,8 @@ impl Options {
             token,
             allowed_hosts,
             adopt: true,
+            ephemeral: false,
+            terminal_journals: false,
         })
     }
     pub(crate) fn check_host(&self, headers: &HeaderMap, uri: &Uri) -> HttpResult<()> {

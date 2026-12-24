@@ -526,7 +526,7 @@ fn naming_is_immediate_while_agent_commands_and_editing_remain_live_during_compa
     pty.until_volatile(|vt| vt.screen().contains("compacting…"));
     let root = Session::directory();
     let store = bruh_session_store::LocalStore::new(&root.join(".bruh")).unwrap();
-    let path = root.join("resume.jsonl");
+    let path = Session::resume_journal();
     let before = std::fs::read(&path).unwrap();
     for command in [":name bedrock-ux", ":effort high"] {
         pty.type_text(command);
@@ -2813,7 +2813,13 @@ fn skills_table_updates_open_without_losing_the_draft() {
 
 #[test]
 fn ctrl_s_opens_the_session_resume_picker_and_switches() {
-    let mut pty = Session::new(&says("noted")).size(80, 12).session().start();
+    let mut pty = Session::new(&says("noted"))
+        .size(80, 12)
+        .session()
+        // On core's handles: re-selecting the session already shown reloads
+        // it only in process (RFC 0037's gap list).
+        .in_process(true)
+        .start();
     // A fresh session is saved from its first conversation, not at launch.
     pty.type_text("hello");
     pty.send(key::ENTER);
@@ -4114,8 +4120,74 @@ fn resizing_while_a_large_markdown_stream_starves_terminal_input_loses_nothing()
 /// A shrink is more dangerous than a grow: ratatui's automatic resize clears
 /// the entire screen when width decreases. Model output must not reach that
 /// path while SIGWINCH is still waiting behind the event stream.
+/// `--no-session` on an embedded host (the harness's default) saves nothing,
+/// as in process: no journal of its own, no settings beside one, and a
+/// resumed journal is read, not continued.
+#[test]
+fn an_unsaved_session_on_an_embedded_host_writes_nothing() {
+    let mut pty = Session::new(&says("answered"))
+        .in_process(false)
+        .resume(vec![
+            bruh_core::Item::user("old question"),
+            bruh_core::Item::assistant("old answer"),
+        ])
+        .start();
+    let journal = Session::resume_journal();
+    let before = std::fs::read(&journal).unwrap();
+    pty.type_text("new question");
+    pty.send(key::ENTER);
+    pty.until(|vt| {
+        vt.transcript().iter().any(|row| row == "answered") && vt.prompt().is_some()
+    });
+    pty.send(key::CTRL_D);
+    pty.wait_for_exit(Duration::from_secs(60));
+    assert_eq!(
+        std::fs::read(&journal).unwrap(),
+        before,
+        "the resumed journal changed"
+    );
+    let saved: Vec<_> = std::fs::read_dir(journal.parent().unwrap())
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name != "resume.jsonl")
+        .filter(|name| name.ends_with(".jsonl") || name.ends_with(".settings.json"))
+        .collect();
+    assert!(saved.is_empty(), "saved: {saved:?}");
+
+    // A fresh one, too, after a turn.
+    let mut pty = Session::new(&says("fresh answer")).in_process(false).start();
+    pty.type_text("fresh question");
+    pty.send(key::ENTER);
+    pty.until(|vt| {
+        vt.transcript().iter().any(|row| row == "fresh answer") && vt.prompt().is_some()
+    });
+    pty.send(key::CTRL_D);
+    pty.wait_for_exit(Duration::from_secs(60));
+    let saved: Vec<_> = std::fs::read_dir(journal.parent().unwrap())
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name != "resume.jsonl")
+        .filter(|name| name.ends_with(".jsonl") || name.ends_with(".settings.json"))
+        .collect();
+    assert!(saved.is_empty(), "a fresh unsaved session saved: {saved:?}");
+}
+
 #[test]
 fn narrowing_during_streaming_preserves_the_visible_transcript() {
+    // On core's handles; the twin below runs it on an embedded host.
+    narrowing_during_streaming(true);
+}
+
+/// [`narrowing_during_streaming_preserves_the_visible_transcript`] on an
+/// embedded host. On a loaded machine its watcher falls behind the burst,
+/// and `Watch` used to read on past the lag, skipping the dropped deltas
+/// (rows never written) instead of sending a snapshot.
+#[test]
+fn narrowing_during_streaming_on_an_embedded_host() {
+    narrowing_during_streaming(false);
+}
+
+fn narrowing_during_streaming(in_process: bool) {
     let answer = (0..1000)
         .map(|i| format!("checkpoint-{i:04}"))
         .collect::<Vec<_>>()
@@ -4125,7 +4197,10 @@ fn narrowing_during_streaming_preserves_the_visible_transcript() {
         serde_json::to_string(&answer).unwrap()
     );
     for (cols, rows) in [(31, 20), (31, 12), (90, 28)] {
-        let mut pty = Session::new(&script).size(70, 20).start();
+        let mut pty = Session::new(&script)
+            .size(70, 20)
+            .in_process(in_process)
+            .start();
         pty.type_text("go");
         pty.send(key::ENTER);
         pty.until_volatile(|vt| vt.transcript().iter().any(|row| row == "checkpoint-0200"));
@@ -4260,6 +4335,9 @@ fn an_idle_session_sleeps() {
     let mut pty = Session::new(&says("unused")).size(70, 20).start();
     pty.type_text("draft");
     pty.until(|vt| vt.typed() == "draft" && vt.status().contains("WAITING"));
+    // Startup is not idleness: an embedded host (RFC 0037) finishes setting
+    // its conversation up behind the first frame, waking once.
+    pty.pump_for(Duration::from_secs(2));
     let (cpu, woken) = (pty.cpu_time(), pty.wakeups());
     pty.pump_for(Duration::from_secs(2));
     let spent = pty.cpu_time() - cpu;
@@ -5028,7 +5106,7 @@ fn explicit_rebuild_is_atomic_preserves_the_draft_and_does_not_touch_the_journal
         .config("tui:\n  resize-scrollback: preserve\n")
         .resume(vec![bruh_core::Item::assistant(prose)])
         .start();
-    let journal = Session::directory().join("resume.jsonl");
+    let journal = Session::resume_journal();
     let before = std::fs::read(&journal).unwrap();
     pty.vt.scrollback.insert(0, "pre-bruh shell output".into());
     let reports = pty.vt.cursor_reports;
@@ -6069,6 +6147,9 @@ fn a_lone_key_arriving_with_a_resize_never_needs_a_second_key_to_wake_it() {
 fn panel_vim_and_arrow_navigation_and_q_work_through_the_real_keyboard() {
     let mut pty = Session::new(&says("unused"))
         .size(120, 24).session().kitty()
+        // On core's handles: re-selecting the session already shown reloads
+        // it only in process (RFC 0037's gap list).
+        .in_process(true)
         .config("version: 1\nmcp:\n  docs:\n    enabled: false\n    stdio:\n      command: offline-fixture\n  weather:\n    enabled: false\n    stdio:\n      command: offline-fixture\n")
         .start();
     // Something to resume at the end: a fresh session is saved from its first
@@ -6414,7 +6495,7 @@ fn shortcut_panels_keep_provider_and_tools_running_without_painting_over_the_pan
         pty.until_volatile(|vt| {
             vt.screen().contains(title)
                 && marker.exists()
-                && std::fs::read_to_string(root.join("resume.jsonl"))
+                && std::fs::read_to_string(Session::resume_journal())
                     .unwrap_or_default()
                     .contains("answer behind the panel")
         });
@@ -6495,7 +6576,6 @@ fn model_picker_queues_its_selection_during_compaction_and_skills_can_stay_open(
     let script = r#"{"window":200000,"models":["mock-2"],"efforts":["low","high"],"steps":[
         {"text":"checkpoint while browsing","delay_ms":3000}
     ]}"#;
-    let root = Session::directory();
     let mut pty = Session::new(script)
         .session()
         .size(110, 20)
@@ -6534,7 +6614,7 @@ fn model_picker_queues_its_selection_during_compaction_and_skills_can_stay_open(
     pty.until_volatile(|vt| vt.screen().contains("Skills"));
     pty.until_volatile(|vt| {
         vt.screen().contains("Skills")
-            && std::fs::read_to_string(root.join("resume.jsonl"))
+            && std::fs::read_to_string(Session::resume_journal())
                 .unwrap_or_default()
                 .contains("\"kind\":\"compacted\"")
     });
@@ -6580,6 +6660,9 @@ fn session_picker_queues_the_switch_until_the_current_tool_loop_finishes() {
     let mut pty = Session::new(script)
         .session()
         .size(110, 22)
+        // On core's handles: an embedded host switches at once and keeps the
+        // old session's turn running beside it (RFC 0037's gap list).
+        .in_process(true)
         .resume(vec![
             bruh_core::Item::user("old question"),
             bruh_core::Item::assistant("old answer"),
@@ -6635,7 +6718,7 @@ fn session_picker_queues_the_switch_until_the_current_tool_loop_finishes() {
             && vt.status().contains("target session")
             && vt.transcript().iter().any(|row| row == "target answer")
     });
-    let old = store.load(&root.join("resume.jsonl")).unwrap();
+    let old = store.load(&Session::resume_journal()).unwrap();
     assert!(old.items.contains(&bruh_core::Item::assistant(
         "old loop finished before switching"
     )));
@@ -6682,7 +6765,7 @@ fn quit_shortcuts_during_tools_repair_the_exchange_before_exiting() {
         use bruh_core::session_store::SessionStore;
         let root = Session::directory();
         let store = bruh_session_store::LocalStore::new(&root.join(".bruh")).unwrap();
-        let loaded = store.load(&root.join("resume.jsonl")).unwrap();
+        let loaded = store.load(&Session::resume_journal()).unwrap();
         assert!(bruh_core::encode(&loaded.items).is_unchanged());
         assert!(
             loaded
@@ -6708,7 +6791,7 @@ fn provider_retries_update_the_diagnostics_panel_without_entering_chat_or_the_jo
             bruh_core::Item::assistant("old answer"),
         ])
         .start();
-    let journal = Session::directory().join("resume.jsonl");
+    let journal = Session::resume_journal();
     pty.type_text("go");
     pty.send(key::ENTER);
     pty.until_volatile(|vt| vt.status().contains("PROVIDR"));
@@ -6767,7 +6850,7 @@ fn provider_errors_behind_a_panel_show_the_reason_above_the_failed_footer() {
             bruh_core::Item::assistant("old answer"),
         ])
         .start();
-    let journal = Session::directory().join("resume.jsonl");
+    let journal = Session::resume_journal();
     pty.type_text("go");
     pty.send(key::ENTER);
     pty.until_volatile(|vt| vt.status().contains("PROVIDR"));
@@ -7059,6 +7142,9 @@ fn ctrl_s_says_why_a_session_open_elsewhere_cannot_be_resumed() {
     let mut pty = Session::new(&says("current session still usable"))
         .size(120, 16)
         .session()
+        // On core's handles: an embedded host words the refusal as the daemon
+        // does (RFC 0037's gap list).
+        .in_process(true)
         .start();
     pty.type_text("draft kept");
     pty.send(key::CTRL_S);

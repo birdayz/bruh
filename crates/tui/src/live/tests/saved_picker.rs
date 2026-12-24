@@ -85,7 +85,10 @@ async fn check_account(ui: &mut Ui, account: &str) {
         .unwrap();
     selected_until(ui, |ui| ui.running_turn.is_some()).await;
     selected_until(ui, |ui| ui.running_turn.is_none()).await;
-    let snapshot = ui.snapshots.as_ref().unwrap().capture().unwrap();
+    let snapshot = (ui.snapshots.as_ref().unwrap())()
+        .unwrap()
+        .capture()
+        .unwrap();
     assert!(snapshot.records.iter().any(|record| matches!(
         record, SessionRecord::Item(Item::ToolResult { output, is_error: false, .. }) if output == account
     )), "{account} tool was not bound: {:?}", snapshot.records);

@@ -36,6 +36,7 @@ async fn all_frontend_builds_apply_minimal_mode_and_existing_children_follow_rel
             opts,
             host_mcp: None,
             desktop: Arc::default(),
+            embedded: None,
         };
         let mut built = factory
             .build_scoped(
@@ -218,6 +219,7 @@ async fn all_frontend_builds_apply_script_mode_exposing_only_script() {
             opts,
             host_mcp: None,
             desktop: Arc::default(),
+            embedded: None,
         };
         let mut built = factory
             .build_scoped(

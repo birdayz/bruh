@@ -18,6 +18,7 @@ mod cache;
 mod cache_lifecycle;
 mod compress;
 mod delivery;
+mod embedded;
 mod execution_calls;
 mod forks;
 mod lifecycle;

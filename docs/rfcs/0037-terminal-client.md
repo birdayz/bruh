@@ -1,0 +1,357 @@
+# RFC 0037 — The terminal is always a client
+
+**Status:** stage 1 implemented (see [Stage 1, as built](#stage-1-as-built)):
+interactive `bruh` without a daemon runs on an embedded host, within all
+three [performance](#performance) thresholds ([measured](#measurements)).
+Stages 2 and 3 are proposed. Supersedes the part of [RFC 0028](0028-attached-terminal.md)
+that keeps the interactive terminal on core's in-process handles.
+
+## Problem
+
+The terminal reaches a conversation two ways (RFC 0028):
+
+| | In-process terminal | Attached terminal |
+|:-|:-|:-|
+| Talks to | core's handles (`Root`, the inbox, `Agent`, `Providers`, `SessionStore`) | `bruh.web.v1.BruhService` over the daemon's socket |
+| Renders | core values | core values, rebuilt from protocol messages |
+
+The attached terminal pretends to be in process. `crates/cli/src/attach.rs`
+(3,789 lines) implements the terminal's `link` traits and core's own
+`Provider`, `ProviderLogin` and `SessionStore` over RPC (`Link`,
+`RemoteProvider`, `RemoteLogin`, `RemoteStore`), and `crates/web` converts
+every protocol message back into the core value it came from (21 conversion
+functions in `proto_conv.rs`, 8 in `effects.rs`, for `from_proto` alone).
+
+Every new thing a frontend shows therefore exists five times: the core type,
+its protobuf message, the conversion out, the conversion back in, and the two
+renderers (TypeScript and the terminal). RFC 0036's script activity is the
+latest: a core struct, `ScriptActivity` in `effects.proto`, `to_proto` and
+`from_proto`, the web's rows and the terminal's. The two terminal paths also
+drift: some things exist only in process (forks hosted beside the root,
+plugin input prepared by the local command registry, session switching
+through `HostedSession`, the inbox handle a resumed agents table attaches to),
+and `crates/cli/tests/attach_parity.rs` exists to catch the rest.
+
+RFC 0028 kept the in-process path so the local terminal pays no
+serialization. That is a real but small cost, and it is the only thing the
+second path buys.
+
+## Decision
+
+### One frontend interface
+
+`BruhService` is the interface of every interactive frontend. The terminal is
+always its client, as the browser is. Core stays as it is: ordinary Rust
+types, no dependency on generated protocol types, no serde for RPC (RFC 0028's
+rule stands). Conversion runs one way, from core to the protocol, in the
+conversation host (`crates/web`).
+
+### Without a daemon, the host runs in the terminal's process
+
+Interactive `bruh` with no daemon to attach to starts the same conversation
+host `bruh daemon` runs, inside its own process and without a listener, and
+connects the terminal to it over an in-memory transport: a `tokio::io::duplex`
+pair carrying the same HTTP/2 gRPC framing the Unix socket carries. The bytes
+are the attached terminal's; the code is the attached terminal's. Only the
+transport's constructor differs.
+
+An in-memory channel passing messages without encoding is a later
+optimization if measurement asks for it (§ Performance). It is not where
+this starts: identical framing means identical behaviour, including
+backpressure, cancellation and errors.
+
+### Ownership does not change
+
+An embedded host belongs to its terminal. Quitting stops or suspends a
+running turn exactly as the in-process terminal does today; a crash takes
+both, as it does today; a terminal attached to a daemon still only detaches.
+What is now `RootLocation::{Local, Attached}`, a branch through the
+terminal, becomes the host's ownership policy (owned by the terminal, or by a
+daemon), set when the host is built. The embedded host opens no socket and no
+port, so no other client can join it.
+
+### The terminal renders protocol types
+
+The terminal's view model is built from what `Watch` and the unary calls
+return: transcript entries, tool results with their presentation JSON and
+typed effects (`google.protobuf.Any`), agent, task and runtime updates. It
+reads the same messages the browser reads. The `from_proto` half of the
+conversions, the `Remote*` stand-ins for core traits and `link::Start::local`
+go away.
+
+The generated protocol types and the client move into their own crate
+(`bruh-proto`), shared by the host and the terminal, so `bruh-tui` depends on
+the protocol rather than on the web server.
+
+### What only the in-process path can do, the protocol gains first
+
+Nothing the terminal does today is dropped. Before the in-process path is
+removed, each of these has an RPC or is shown not to need one:
+
+- plugin input prepared by the local command registry (`Queue::push_plugin`);
+- forks hosted beside the root (`live::Host`);
+- session switching with full teardown (`HostedSession`, `sessions.switch`);
+- the inbox a resumed session's agents table attaches to (`Queue::local`);
+- the full call detail Ctrl-R shows, and RFC 0036's `ListExecutionCalls`;
+- anything else the parity suite turns up in stage 1.
+
+MCP control, secrets, the browser view, dictation, quotas and the session
+catalog already go over the protocol (attached terminals use them today).
+
+### Scope
+
+The interactive terminal. The plain line reader and one-shot `-p` draw no
+transcript UI and keep driving core directly; they can follow later.
+
+## Performance
+
+The attached terminal decoded every update one by one (before stage 1 it got
+no 16 ms gathering; every terminal stream gathers now), so the cost is known in kind. The hot path is streamed text:
+a few hundred deltas a second at most, each a small message whose encoding
+and decoding cost microseconds. Start-up adds building the host, which the
+in-process terminal does too, and a windowed transcript snapshot, which
+`GetTranscript` already pages.
+
+The change ships when, against today's in-process terminal on the same
+machine:
+
+- first frame when resuming a 10,000-entry journal is within 10%;
+- keystroke to frame while a turn streams is within 2 ms at the median;
+- CPU for a streamed turn is within 10%.
+
+Measured, not assumed, and recorded in the PR.
+
+## Migration
+
+1. **Embedded host, existing adapter.** `bruh` without a daemon builds the
+   host in process and attaches the terminal through the in-memory transport,
+   using today's attach adapter unchanged. The terminal's rendering does not
+   change. The in-process path stays behind a flag for comparison; the TUI
+   suite and `attach_parity.rs` run against the embedded host with the mock
+   provider. Every gap becomes an item in the list above.
+2. **Close the gaps, drop the second path.** The missing RPCs land; interactive
+   `bruh` no longer drives core directly; tests build an embedded host.
+3. **Render protocol types.** The terminal's view model reads `pb` messages;
+   `from_proto`, the `Remote*` stand-ins and the `link` traits' in-process
+   implementations are deleted. `bruh-tui` depends on `bruh-proto`, not on
+   `bruh-core`'s driver and agent types.
+
+Each stage is a PR that leaves `cargo test` and the terminal working.
+
+## Stage 1, as built
+
+**Transport.** `bruh_web::Server::embedded` returns a `socket::Channel`
+whose connector makes a `tokio::io::duplex` pair (256 KiB a direction, the
+backpressure a socket buffer gives) and serves the other end with the same
+socket-privileged `BruhService` the daemon's Unix socket serves
+(`socket::serve_connection`). No listener exists, so nothing else can
+connect. The peer is this process, so the connection has no HTTP/2
+keepalive and `Watch` sends no heartbeats; the terminal's stall detection
+is off for it.
+
+**Host.** `crates/cli/src/daemon/embedded.rs` builds the daemon's
+`CliFactory` and `Server` with the terminal's options and none of the
+daemon's jobs: no adoption of other journals, no project schedules, no idle
+reclamation, each conversation its own MCP servers as in process. Its
+diagnostics (construction, configuration, MCP, recovery, messaging setup) go
+to the terminal's diagnostics panel, not standard error; two rare
+persistence failures in session messaging and a fork's call-log copy still
+write to standard error (stage 2). New journals are
+named `<seconds>-<pid>.jsonl` as in process, not `web-<uuid>`; with
+`--no-session` its conversations get no journal and a `--resume`d one is
+read, not continued, as in process.
+
+**Terminal.** `attach::run_embedded` is the attached terminal with its
+channel, plus what an owner hands it: the exit channel for signals, the
+daemon probe for *(b)ackground*, selection saving and the diagnostics
+feed. `bruh_tui::run_embedded` runs it as `RootLocation::Embedded`.
+
+**Ownership.** `RootLocation` is the policy: `Local` and `Embedded` are
+owned by the terminal (`RootLocation::owned`), `Attached` is not. An owned
+root's quit stops a running turn and waits for its end, or offers
+*(b)ackground* beside a running daemon; terminal loss, `SIGHUP`, `SIGTERM`
+and a failing terminal suspend; `SIGINT` stops. `FinalSession::
+suspend_requested` tells the owner which, and it closes the host the same
+way: `Server::close` suspends every conversation (agents included),
+`Server::close_stopping` stops them. Live forks run beside an embedded root
+as beside a local one.
+
+**Opt-out.** `BRUH_IN_PROCESS=1` keeps the terminal on core's handles.
+The in-process path is also kept, automatically, for `--session <path>`
+and for a `--resume` journal outside `~/.bruh/sessions/` (the host opens
+journals of its session directory only, by the id their name gives).
+
+**Tests.** The render suite (`crates/cli/tests/render.rs`) runs on the
+embedded host; harness journals moved into the session directory.
+`attach_parity.rs` drives every case three ways and compares the embedded
+host and the daemon against core's handles. Cases that hit a behaviour
+difference below run with `Session::in_process(true)` and say why.
+`embedded_performance.rs` holds the measurements (ignored by default).
+
+### Gaps found in stage 1
+
+Stage-2 RPCs. Each works today through a **stage-1 bridge**: the terminal
+reads the host in its own process, outside the protocol. A daemon-attached
+terminal still lacks them.
+
+- **Live forks beside the root** (Ctrl-F, `:live`): the fork source is the
+  root's committed snapshot, read with `Server::conversation_snapshots` for
+  the conversation shown now; forks are in-process sessions built by the
+  in-process fork factory. Needs a snapshot export (or forks hosted by the
+  host, as `ForkConversation` does for the browser).
+- **Computers panel** (`:computers`): `Server::conversation_computers`, and
+  the catalog behind it downcast from `Computers::host`. Needs list, toggle
+  and disconnect RPCs.
+- **`:browser-profile`**: works on this machine's profile directories,
+  which are the host's. Needs an RPC only for a remote daemon.
+
+Behaviour differences (no bridge; the render cases named run on core's
+handles). Each needs the terminal's side of the adapter to change, not only
+the host, so each is a stage-2 item:
+
+- **Switching sessions mid-turn** (`sessions.switch` teardown,
+  `HostedSession`): the embedded terminal switches at once, as an attached
+  one does, and the old conversation stays hosted, its turn running, until
+  the terminal quits and stops it. In process the switch waits for the turn
+  and tears the old session down.
+  `session_picker_queues_the_switch_until_the_current_tool_loop_finishes`.
+  Stage 2: the adapter defers a picker switch to the turn's end as the
+  in-process queue does, and the owner closes the conversation it leaves.
+- **Re-selecting the session already shown** is a no-op; in process it
+  reloads the journal and prints its `session` line.
+  `ctrl_s_opens_the_session_resume_picker_and_switches`,
+  `panel_vim_and_arrow_navigation_and_q_work_through_the_real_keyboard`.
+- **A journal another process holds**: refused with the daemon's wording
+  ("open in another bruh session") in the line under the status bar, not
+  core's `switch to … failed: … open in another bruh process` row.
+  `ctrl_s_says_why_a_session_open_elsewhere_cannot_be_resumed`.
+- **Recovery notices on resume**: the host continues a cut-off turn the
+  same way (`Agent::recover`) but sends only a recovery that gave up to the
+  diagnostics, not "continuing the turn …" or "repaired N unanswered tool
+  call(s)".
+- **Live palette and scrollback settings** are read once at start, as
+  attached; in process they follow configuration edits.
+- **Streamed code highlighting** depends on how much of a fenced block had
+  arrived when its rows were laid out, on either path: streamed delta by
+  delta, the terminal on core's handles colours a block from a parse of its
+  unfinished text (`main` in `fn main() {` stays plain), where frames of
+  gathered text give the embedded and attached terminals the whole line.
+  The parity `markdown` case now streams its answer in one delta; laying a
+  block out again once it closes is a terminal fix for both paths.
+- **Idle after startup**: the host finishes setting the conversation up
+  behind the first frame and wakes once about 1.6 s after it
+  (`an_idle_session_sleeps` now lets startup settle before measuring).
+
+Checked and not gaps:
+
+- **Plugin input prepared locally** (`Queue::push_plugin`/`push_control`):
+  the attached `CommandSource::prepare` sends root commands to the host
+  (`Send` with `command_only`), which applies their input and control; the
+  terminal pushes none itself. Only the in-process switch handoff does.
+- **The inbox a resumed agents table attaches to** (`Queue::local`): the
+  agents table, notes and replies come from `Watch` (the `agents` and
+  `agent_notes_and_replies` parity cases).
+- **Ctrl-R detail**: both terminals draw it from transcript entries;
+  neither calls `ListExecutionCalls`.
+- **Selection saving**: an embedded terminal saves the picker's selection
+  as in process (an attached one does not).
+
+Found and fixed on the way, for attached terminals and browsers too:
+
+- **Rows lost from a fast stream.** `Watch` read its backlog with a
+  non-blocking read first and took a lag there for an empty queue, so the
+  next read continued past the updates the channel had dropped: a watcher
+  that fell behind lost streamed text with no replacement snapshot. On an
+  embedded host under load that was a run of rows never written while
+  narrowing (`narrowing_during_streaming_on_an_embedded_host`, now run).
+  A lag is a lag whichever read finds it; a test stalls a watcher behind
+  200,000 deltas over the embedded channel (6 of 6 failed before).
+- **One message per delta.** Every `Watch` stream now gathers streamed text
+  for 16 ms, as the browser's did (`docs/specs/web.md`).
+- **Serial resume.** Opening a journal loads it while the session is built,
+  from the header the catalog already has.
+- A session switch's name reaches the window title; `GetModelInfo` asks its
+  lookups together; an idle conversation no longer polls its browsers every
+  two seconds; the interactive start no longer builds an MCP connector an
+  embedded host does not use.
+
+### Measurements
+
+`crates/cli/tests/embedded_performance.rs`, release build, the scripted
+model, this repository's development machine (24 cores, shared with other
+work), the two paths interleaved run by run. At the head of the stage-1 PR,
+load average 18 to 27:
+
+| | in process | embedded host | difference | threshold |
+|:-|-:|-:|-:|:-|
+| first frame, resuming a 10,000-entry journal (median of 7) | 158 ms | 152 ms | −4 % | within 10 %: passes |
+| keystroke to frame while streaming (median of 90; p90) | 1.15 ms (2.73) | 1.37 ms (2.53) | +0.22 ms | within 2 ms: passes |
+| CPU for a streamed turn, ~2,000 deltas in 12.5 s (median of 5) | 880 ms | 920 ms | +4.5 % | within 10 %: passes |
+
+The same probes on the way there (each a separate build, so the machine's
+load differs between rows; compare within a row):
+
+| build | first frame | CPU, streamed turn |
+|:-|:-|:-|
+| first stage-1 build (load 14 → 9) | 100 / 122 ms (+22 %) | 860 / 1,130 ms (+31 %) |
+| Watch gathers deltas for terminals | — | 790 / 730 ms (−8 %) |
+| journal load beside the session build | 122 / 113 ms (−8 %) | — |
+| all of it (load 47 → 69) | 247 / 212 ms (−14 %) | 1,230 / 1,280 ms (+4 %) |
+
+**Where the time went.** This machine allows unprivileged users no call
+graphs, so the profiles are flat (`perf record` of the whole process;
+`profile_a_streamed_turn` and `profile_the_first_frame` take them).
+
+- *Streamed turn:* the embedded host took 813 samples more than in process
+  (4,658 against 3,845): 418 in the transport (h2 frame scheduling, hyper,
+  connectrpc decoding, buffa encoding), 83 in the host's view and
+  conversions, 72 in the attach adapter, 69 in Tokio wakeups and 30 in lock
+  contention. All of it is per message, and the terminal got one message
+  per delta. Gathering deltas for 16 ms, as the browser's stream already
+  did, cut the messages by an order of magnitude; it also hands the
+  terminal fewer, larger deltas to lay out, which is why the embedded host
+  then used less CPU than core's handles.
+- *First frame:* startup marks put the embedded host's extra time in
+  series: the journal loaded (60 ms) and only then the session was built
+  (65 ms); then session messaging (18 ms) and the host's view of the
+  conversation (14 ms). The flat profile also showed the system's TLS roots
+  parsed twice, for an MCP connector the interactive start built and the
+  embedded host never used. Loading the journal beside the build (from the
+  catalog's copy of its header) and not building the unused connector
+  removed both.
+
+## Specs to change
+
+- RFC 0028's table and its statement that the local terminal has no
+  serialization round trip; this RFC supersedes them.
+- `docs/specs/daemon.md` § Processes: without a daemon, `bruh` hosts the
+  conversation in process behind `BruhService`, not "runs the terminal and
+  agent in process" on core's handles; § Protocol: "core handles and types
+  remain normal Rust values in process" holds for core, not for the terminal.
+- `docs/specs/web.md` § Protocol: the protocol is every interactive
+  frontend's, not the browser's with a terminal adapter.
+- `AGENTS.md`: frontends are clients of `BruhService`; a new thing a frontend
+  shows is a core value and a protocol message, nothing in between. That
+  holds once the terminal renders protocol types (stage 3); it changes then.
+
+Stage 1 changed RFC 0028, `daemon.md`, `web.md`, `lifecycle.md` and
+`docs/TODO.md`.
+
+## Alternatives
+
+- **Keep both paths.** Every new kind of extracted information keeps costing
+  a conversion back into core and a parity test; the paths keep drifting.
+- **Protobuf as core's own types.** Core would depend on generated wire types,
+  and the journal, `Item` and `Event` would follow field numbers. RFC 0028
+  rejected coupling core to the wire; so does this.
+- **Always run a daemon.** RFC 0028 rejected spawning one implicitly; an
+  embedded host keeps one process and the same lifetime the human expects.
+- **An in-memory channel without encoding, from the start.** Faster, but a
+  second transport with its own behaviour under backpressure and
+  cancellation. Kept as an optimization if § Performance fails.
+
+## Not done
+
+- The plain line reader and one-shot `-p` as clients.
+- Letting a browser join an embedded host (it has no listener; start
+  `bruh daemon` for that).

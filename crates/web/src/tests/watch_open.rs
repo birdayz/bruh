@@ -101,11 +101,23 @@ fn assert_setup_dropped(server: &Server, factory: &OpeningFactory, id: &str, per
     assert!(server.hub.live(id).is_none());
     assert_eq!(server.watchers.available_permits(), permits);
     // The request owned the loaded writer too, not just the factory waiter.
-    let (writer, _) = server
-        .store
-        .open_and_load(&server.path(id).unwrap())
-        .unwrap();
-    drop(writer);
+    // The journal loads while the session is built, and a read already under
+    // way finishes before its lease goes, so it may take that long.
+    let path = server.path(id).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match server.store.open_and_load(&path) {
+            Ok((writer, _)) => break drop(writer),
+            Err(error) if std::time::Instant::now() < deadline => {
+                assert!(
+                    error.chain().any(|e| e.is::<bruh_core::session::InUse>()),
+                    "{error:#}"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("the cancelled open kept its lease: {error:#}"),
+        }
+    }
 }
 
 #[tokio::test]
