@@ -400,7 +400,10 @@ mod tests {
         let log = Memory::default();
         log.append(&[call(0), call(1), call(2)]).unwrap();
         let page = execution_page(&log, "x", None, 1, 10, Some(3)).unwrap();
-        assert_eq!(page.calls.iter().map(|c| c.ordinal).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(
+            page.calls.iter().map(|c| c.ordinal).collect::<Vec<_>>(),
+            [1, 2]
+        );
         assert!(execution_page(&log, "x", None, 0, 10, None).is_ok());
         assert!(matches!(
             execution_page(&log, "x", None, 0, 10, Some(4)),

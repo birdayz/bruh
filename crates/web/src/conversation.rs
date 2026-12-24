@@ -633,7 +633,8 @@ impl AgentView {
                 status = true;
             }
             Event::SettingsChanged(settings) => {
-                self.status.provider = pb::ProviderIdentity::from(&settings.provider).into();
+                self.status.provider =
+                    crate::provider_identity::to_proto(&settings.provider).into();
                 self.status.model = settings.model.clone();
                 self.status.effort = settings.effort.clone().unwrap_or_default();
                 status = true;
@@ -1471,7 +1472,10 @@ fn saved_options<'de, D: serde::Deserializer<'de>>(
                         Profile::Browser => pb::ConversationProfile::Browser,
                     }
                     .into(),
-                    provider: provider.as_ref().map(pb::ProviderIdentity::from).into(),
+                    provider: provider
+                        .as_ref()
+                        .map(crate::provider_identity::to_proto)
+                        .into(),
                     model: old.model.unwrap_or_default(),
                     effort: old.effort.unwrap_or_default(),
                     no_context_files: old.no_context_files,
@@ -1706,8 +1710,10 @@ impl Conversation {
             }
         };
         let mut pending = journal.then(|| Box::pin(load));
-        let mut loaded: Option<(Option<Box<dyn bruh_core::session::SessionWriter>>, bruh_core::session::Loaded)> =
-            forked.map(|forked| (Some(forked.writer), forked.loaded));
+        let mut loaded: Option<(
+            Option<Box<dyn bruh_core::session::SessionWriter>>,
+            bruh_core::session::Loaded,
+        )> = forked.map(|forked| (Some(forked.writer), forked.loaded));
         if head.is_none()
             && let Some(load) = pending.take()
         {
@@ -1783,7 +1789,8 @@ impl Conversation {
         let mut session = match pending {
             None => build(cwd.clone(), resume_meta.clone()).await?,
             Some(load) => {
-                let (session, journal) = tokio::join!(build(cwd.clone(), resume_meta.clone()), load);
+                let (session, journal) =
+                    tokio::join!(build(cwd.clone(), resume_meta.clone()), load);
                 let mut session = match (session, journal) {
                     (Ok(session), Ok(journal)) => {
                         loaded = Some(journal);
@@ -2006,7 +2013,8 @@ impl Conversation {
         );
         root.cost = session.agent.cost();
         root.measured = session.agent.last_input_tokens().is_some();
-        root.status.provider = pb::ProviderIdentity::from(&session.agent.provider_id()).into();
+        root.status.provider =
+            crate::provider_identity::to_proto(&session.agent.provider_id()).into();
         root.status.model = session.agent.model().into();
         root.status.effort = session.agent.effort().unwrap_or_default().into();
         root.status.cwd = cwd.display().to_string();
@@ -2713,7 +2721,7 @@ impl Conversation {
                 _ => pb::Phase::PHASE_IDLE,
             }
             .into();
-            status.provider = pb::ProviderIdentity::from(&entry.provider).into();
+            status.provider = crate::provider_identity::to_proto(&entry.provider).into();
             status.model = entry.model.clone();
             status.effort = entry.effort.clone().unwrap_or_default();
             status.activity = match &entry.activity {
@@ -3012,10 +3020,12 @@ impl Conversation {
             view.agents
                 .iter()
                 .filter_map(|a| {
-                    a.status
-                        .provider
-                        .as_option()
-                        .map(|id| (ProviderId::from(id), a.status.model.clone()))
+                    a.status.provider.as_option().map(|id| {
+                        (
+                            crate::provider_identity::from_proto(id),
+                            a.status.model.clone(),
+                        )
+                    })
                 })
                 .filter(|key| !key.1.is_empty() && !view.windows.contains_key(key))
                 .collect::<HashSet<_>>()
@@ -3042,7 +3052,12 @@ impl Conversation {
                 .status
                 .provider
                 .as_option()
-                .and_then(|id| windows.get(&(ProviderId::from(id), agent.status.model.clone())))
+                .and_then(|id| {
+                    windows.get(&(
+                        crate::provider_identity::from_proto(id),
+                        agent.status.model.clone(),
+                    ))
+                })
                 .copied()
                 .flatten();
             if agent.status.context_window != window {

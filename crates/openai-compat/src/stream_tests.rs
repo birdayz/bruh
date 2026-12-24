@@ -478,7 +478,10 @@ async fn a_refused_catalog_reports_why_until_a_load_succeeds() {
                 "401 Unauthorized",
                 include_str!("../tests/fixtures/catalog_401.json"),
             ),
-            ("200 OK", r#"{"data":[{"id":"listed","context_window":4096}]}"#),
+            (
+                "200 OK",
+                r#"{"data":[{"id":"listed","context_window":4096}]}"#,
+            ),
         ] {
             let (mut sock, _) = listener.accept().await.unwrap();
             let mut buf = [0_u8; 4096];

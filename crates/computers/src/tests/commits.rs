@@ -211,7 +211,11 @@ async fn a_quiet_remote_commit_and_its_push_come_from_the_snapshots() {
                 false,
             ),
             // The ref's reflog: this push, from where it was before.
-            answer(&format!("F\t{new}\tupdate by push\nF\t{old}\tupdate by push\nE\n"), 0, false),
+            answer(
+                &format!("F\t{new}\tupdate by push\nF\t{old}\tupdate by push\nE\n"),
+                0,
+                false,
+            ),
             answer(&format!("K\t1\nC\t{new}\nE\n"), 0, false),
         ]),
         requests: Mutex::new(Vec::new()),

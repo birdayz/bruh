@@ -144,7 +144,10 @@ fn detail(
             out.push(Line::default());
             let lines = text.lines().count();
             out.push(Line::styled(
-                format!("T.{name} · {lines} line{}", if lines == 1 { "" } else { "s" }),
+                format!(
+                    "T.{name} · {lines} line{}",
+                    if lines == 1 { "" } else { "s" }
+                ),
                 panel::title(),
             ));
             out.extend(literal(text, 4, Style::default()));
@@ -743,7 +746,12 @@ mod tests {
         assert_eq!(logged_under("script", "c1"), "c1");
         assert_eq!(logged_under("tasks", "c2"), "");
         // Through the transcript's outputs, as Ctrl-O lists them.
-        let report = output("x", "y", 1, 3).script.as_ref().unwrap().report.clone();
+        let report = output("x", "y", 1, 3)
+            .script
+            .as_ref()
+            .unwrap()
+            .report
+            .clone();
         let presentation = bruh_core::tool::ToolPresentation::CodeExecution(Box::new(report));
         let items: Vec<bruh_core::Item> = [("s", "script"), ("t", "tasks")]
             .into_iter()

@@ -6,8 +6,8 @@
 //! with no real daemon or terminal involved.
 
 use super::*;
+use bruh_proto::service::{BruhService, BruhServiceExt as _};
 use bruh_tui::link::{AgentTable as _, CommandSource as _, Connection as _, Queue as _};
-use bruh_web::connect::bruh::web::v1::{BruhService, BruhServiceExt as _};
 use connectrpc::{RequestContext, Response, ServiceRequest, ServiceResult, ServiceStream};
 use futures_util::StreamExt as _;
 use std::collections::VecDeque;
@@ -408,7 +408,7 @@ fn snapshot(
                 cwd: "/project".into(),
                 model: "remembered-model".into(),
                 effort: "high".into(),
-                provider: pb::ProviderIdentity::from(&ProviderId::default_instance(
+                provider: bruh_web::provider_identity::to_proto(&ProviderId::default_instance(
                     "openai-compat",
                 ))
                 .into(),

@@ -378,7 +378,10 @@ mod tests {
     use super::*;
     use bruh_core::provider::ToolSpec;
 
-    const TEXT: Shape = Shape { vision: false, max_output: None };
+    const TEXT: Shape = Shape {
+        vision: false,
+        max_output: None,
+    };
 
     #[test]
     fn window_refusals_are_told_apart() {
@@ -517,7 +520,16 @@ mod tests {
                 .contains("1 image(s) omitted")
         );
 
-        let vision = messages("", &items, "deepseek-flash", true, Shape { vision: true, max_output: None });
+        let vision = messages(
+            "",
+            &items,
+            "deepseek-flash",
+            true,
+            Shape {
+                vision: true,
+                max_output: None,
+            },
+        );
         assert_eq!(vision[1]["content"], "shot");
         assert_eq!(vision[2]["role"], "user");
         assert_eq!(vision[2]["content"][1]["type"], "image_url");
@@ -576,7 +588,9 @@ mod tests {
         )
         .unwrap();
         let err = acc.finish().unwrap_err();
-        let failure = err.downcast_ref::<ResponseFailure>().expect("a ResponseFailure");
+        let failure = err
+            .downcast_ref::<ResponseFailure>()
+            .expect("a ResponseFailure");
         assert!(failure.is_resample() && !failure.is_silent());
 
         let mut acc = Accumulator::new("m", Instant::now());

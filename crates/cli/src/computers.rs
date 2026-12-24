@@ -14,10 +14,8 @@ impl Execution {
     }
 }
 impl bruh_web::Computers for Execution {
-    fn targets(
-        &self,
-    ) -> std::collections::HashMap<String, bruh_web::proto::bruh::web::v1::ExecutionTarget> {
-        use bruh_web::proto::bruh::web::v1::{ExecutionTarget, execution_target::Connection};
+    fn targets(&self) -> std::collections::HashMap<String, bruh_proto::pb::ExecutionTarget> {
+        use bruh_proto::pb::{ExecutionTarget, execution_target::Connection};
         let mut targets = std::collections::HashMap::new();
         for entry in self.catalog.session() {
             if entry.id == "local" {
@@ -1834,7 +1832,7 @@ mod tests {
     }
     #[tokio::test]
     async fn watchers_are_told_each_remote_agents_computer_and_never_local() {
-        use bruh_web::proto::bruh::web::v1::execution_target::Connection;
+        use bruh_proto::pb::execution_target::Connection;
         struct Here;
         #[async_trait::async_trait]
         impl bruh_computers::Connector for Here {

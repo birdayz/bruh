@@ -7,10 +7,7 @@ use bruh_compute::Provider;
 use bruh_core::{
     computer::{Computer, ExecRequest},
     plugin::MachineToolRouter,
-    tool::{
-        Definitions, Done, Registry, Tool, ToolCtx, ToolDef, ToolOut, ToolRenderer,
-        ToolSet,
-    },
+    tool::{Definitions, Done, Registry, Tool, ToolCtx, ToolDef, ToolOut, ToolRenderer, ToolSet},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1610,7 +1607,6 @@ impl bruh_core::fs_op::FileSystem for Routed {
         fs.run(request, &ctx, files).await
     }
 }
-
 
 async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) -> ToolOut {
     #[derive(serde::Deserialize)]

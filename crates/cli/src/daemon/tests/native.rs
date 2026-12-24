@@ -144,7 +144,7 @@ async fn native_options_reach_real_factory_selection_and_construction_flags() {
     let (factory, daemon, named) = factory(&hub, startup);
     let profile = directory.path().join("terminal-profile");
     let mut requested = options(pb::ConversationProfile::Terminal);
-    requested.provider = Some(pb::ProviderIdentity::from(&named_id("terminal"))).into();
+    requested.provider = Some(bruh_web::provider_identity::to_proto(&named_id("terminal"))).into();
     requested.model = "terminal-selected-model".into();
     requested.effort = "high".into();
     requested.project_skills = true;
@@ -231,8 +231,8 @@ async fn native_profiles_preserve_real_browser_and_terminal_prompts_and_registra
         config.tools.mode = bruh_config::ToolMode::Standard;
         config
     }))
-        .await
-        .unwrap();
+    .await
+    .unwrap();
     let (factory, provider, _named) = factory(&hub, web_browser_opts(crate::Command::Daemon));
     for profile in [
         pb::ConversationProfile::Terminal,
@@ -326,8 +326,8 @@ async fn native_flags_control_real_project_context_and_skills_registration() {
         config.tools.mode = bruh_config::ToolMode::Standard;
         config
     }))
-        .await
-        .unwrap();
+    .await
+    .unwrap();
     let (factory, provider, _named) = factory(&hub, web_browser_opts(crate::Command::Daemon));
     for profile in [
         pb::ConversationProfile::Terminal,

@@ -215,7 +215,7 @@ async fn socket_creation_rejects_malformed_options_and_cwd_before_construction()
     factory.script.lock().unwrap()["efforts"] = json!([effort]);
     let boundary_options = pb::ConversationOptions {
         profile: pb::ConversationProfile::Terminal.into(),
-        provider: pb::ProviderIdentity::from(&ProviderId::default_instance("mock")).into(),
+        provider: crate::provider_identity::to_proto(&ProviderId::default_instance("mock")).into(),
         model,
         effort,
         browser_profile: "é".repeat(2048),
@@ -248,7 +248,7 @@ async fn socket_creation_rejects_malformed_options_and_cwd_before_construction()
 
 fn effort_observation() -> pb::ObservedEffortOptions {
     pb::ObservedEffortOptions {
-        provider: pb::ProviderIdentity::from(&ProviderId::default_instance("mock")).into(),
+        provider: crate::provider_identity::to_proto(&ProviderId::default_instance("mock")).into(),
         model: "mock-1".into(),
         levels: vec!["observed-default".into(), "observed-next".into()],
         default_effort: Some("observed-default".into()),

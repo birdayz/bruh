@@ -12,7 +12,7 @@ use std::{
 };
 
 use bruh_core::Item;
-use bruh_web::proto::bruh::web::v1 as pb;
+use bruh_proto::pb;
 use fixture::*;
 use pb::__buffa::oneof::{agent_update::Change, watch_response::Update};
 use serde_json::{Value, json};
@@ -276,7 +276,7 @@ async fn daemon_conversation(
     })
     .await
     .expect("the daemon did not listen");
-    let client = bruh_web::socket::Channel::unix(&socket).client();
+    let client = bruh_proto::client::Channel::unix(&socket).client();
     let result = tokio::time::timeout(TIMEOUT, async {
         let mut create = pb::CreateConversationRequest::default();
         match saved {

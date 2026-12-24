@@ -541,7 +541,11 @@ pub(crate) fn pushed_from(output: &str, before: Option<&String>) -> Option<Optio
             _ => {}
         }
     }
-    if !ended || entries.first().is_none_or(|(_, message)| *message != "update by push") {
+    if !ended
+        || entries
+            .first()
+            .is_none_or(|(_, message)| *message != "update by push")
+    {
         return None;
     }
     let mut pushed = 0;
@@ -938,7 +942,10 @@ mod tests {
             })
         );
         // The snapshots go where the commits are, whichever git came first.
-        for command in ["git -C a push && git -C b commit -m x", "git -C b commit -m x && git -C a push"] {
+        for command in [
+            "git -C a push && git -C b commit -m x",
+            "git -C b commit -m x && git -C a push",
+        ] {
             assert_eq!(
                 git_run(command),
                 Some(GitRun {
@@ -950,7 +957,10 @@ mod tests {
                 "{command}"
             );
         }
-        assert_eq!(git_run("git -C a push").and_then(|run| run.dir), Some("a".into()));
+        assert_eq!(
+            git_run("git -C a push").and_then(|run| run.dir),
+            Some("a".into())
+        );
         assert_eq!(
             git_run("git commit -qm x && git push"),
             Some(GitRun {
@@ -1331,7 +1341,12 @@ when input is empty\" -m 'Body.'"
 
     #[test]
     fn a_push_starts_where_the_commands_own_pushes_did() {
-        let (x, u, l, m) = ("x".repeat(40), "u".repeat(40), "l".repeat(40), "m".repeat(40));
+        let (x, u, l, m) = (
+            "x".repeat(40),
+            "u".repeat(40),
+            "l".repeat(40),
+            "m".repeat(40),
+        );
         let log = |entries: &[(&str, &str)]| {
             entries
                 .iter()
@@ -1344,17 +1359,34 @@ when input is empty\" -m 'Body.'"
         assert_eq!(pushed_from(&plain, Some(&x)), Some(Some(x.clone())));
         // A fetch first (`git pull --rebase && git push`): from where the fetch
         // left it, so the fetched commits are not the push's.
-        let fetched = log(&[(&l, "update by push"), (&u, "fetch origin: fast-forward"), (&x, "update by push")]);
+        let fetched = log(&[
+            (&l, "update by push"),
+            (&u, "fetch origin: fast-forward"),
+            (&x, "update by push"),
+        ]);
         assert_eq!(pushed_from(&fetched, Some(&x)), Some(Some(u.clone())));
         // Two pushes in one command: from before the first.
-        let twice = log(&[(&m, "update by push"), (&l, "update by push"), (&x, "update by push")]);
+        let twice = log(&[
+            (&m, "update by push"),
+            (&l, "update by push"),
+            (&x, "update by push"),
+        ]);
         assert_eq!(pushed_from(&twice, Some(&x)), Some(Some(x.clone())));
         // A new branch: the push created the ref.
-        assert_eq!(pushed_from(&log(&[(&l, "update by push")]), None), Some(None));
+        assert_eq!(
+            pushed_from(&log(&[(&l, "update by push")]), None),
+            Some(None)
+        );
         // An existing branch whose older entries expired: from where it was.
-        assert_eq!(pushed_from(&log(&[(&l, "update by push")]), Some(&x)), Some(Some(x.clone())));
+        assert_eq!(
+            pushed_from(&log(&[(&l, "update by push")]), Some(&x)),
+            Some(Some(x.clone()))
+        );
         // Moved by a fetch alone, or with no reflog: no push.
-        assert_eq!(pushed_from(&log(&[(&u, "fetch origin: fast-forward")]), Some(&x)), None);
+        assert_eq!(
+            pushed_from(&log(&[(&u, "fetch origin: fast-forward")]), Some(&x)),
+            None
+        );
         assert_eq!(pushed_from("E\n", Some(&x)), None);
         assert_eq!(pushed_from(&plain.replace("E\n", ""), Some(&x)), None);
     }
@@ -1363,7 +1395,14 @@ when input is empty\" -m 'Body.'"
     fn a_push_lists_the_newest_commits_and_counts_the_rest() {
         let from = "a".repeat(40);
         let to = "b".repeat(40);
-        let push = parse_pushed("K\t300\nC\tc1\nC\tc2\nE\n", "origin", "main", Some(from.clone()), &to).unwrap();
+        let push = parse_pushed(
+            "K\t300\nC\tc1\nC\tc2\nE\n",
+            "origin",
+            "main",
+            Some(from.clone()),
+            &to,
+        )
+        .unwrap();
         assert_eq!(push.commits, ["c1", "c2"]);
         assert_eq!(push.commits_omitted, 298);
         assert_eq!(push.from.as_deref(), Some(from.as_str()));
@@ -1568,7 +1607,10 @@ when input is empty\" -m 'Body.'"
         let ([made], [push]) = (&topic.commits[..], &topic.pushes[..]) else {
             panic!("{topic:?}")
         };
-        assert_eq!((push.branch.as_str(), push.from.as_deref()), ("topic", None));
+        assert_eq!(
+            (push.branch.as_str(), push.from.as_deref()),
+            ("topic", None)
+        );
         assert_eq!(push.commits, std::slice::from_ref(&made.hash));
 
         // Someone else pushed; this command fetches it, replays its commit on
@@ -1576,7 +1618,9 @@ when input is empty\" -m 'Body.'"
         sh(&format!(
             "git clone -q -b main remote.git other && cd other && printf u > u.txt && git add u.txt && {ada} commit -qm Upstream && git push -q"
         ));
-        sh(&format!("cd work && git checkout -q main && printf l > l.txt && git add l.txt && {ada} commit -qm Local"));
+        sh(&format!(
+            "cd work && git checkout -q main && printf l > l.txt && git add l.txt && {ada} commit -qm Local"
+        ));
         let upstream = sh("git -C other rev-parse HEAD").trim().to_owned();
         let synced = step(format!("{ada} pull -q --rebase && git push -q")).await;
         let ([replayed], [push]) = (&synced.commits[..], &synced.pushes[..]) else {
@@ -1596,7 +1640,10 @@ when input is empty\" -m 'Body.'"
         let subjects: Vec<_> = rebased.commits.iter().map(|c| c.subject.as_str()).collect();
         assert_eq!(subjects, ["F1", "F2"]);
         let f1 = rebased.commits[0].hash.clone();
-        let picked = step(format!("git checkout -q topic && {ada} cherry-pick {f1} >/dev/null")).await;
+        let picked = step(format!(
+            "git checkout -q topic && {ada} cherry-pick {f1} >/dev/null"
+        ))
+        .await;
         let [pick] = &picked.commits[..] else {
             panic!("{picked:?}")
         };
@@ -1625,11 +1672,17 @@ when input is empty\" -m 'Body.'"
         let [merge] = &merged.commits[..] else {
             panic!("{merged:?}")
         };
-        assert!(merge.subject.starts_with("Merge branch 'main'"), "{merge:?}");
+        assert!(
+            merge.subject.starts_with("Merge branch 'main'"),
+            "{merge:?}"
+        );
 
         // A repository the command made inside this one: all of it is new.
         sh("mkdir work/sub");
-        let nested = step(format!("cd sub && git init -q -b main && {ada} commit -q --allow-empty -m Nested")).await;
+        let nested = step(format!(
+            "cd sub && git init -q -b main && {ada} commit -q --allow-empty -m Nested"
+        ))
+        .await;
         let [inner] = &nested.commits[..] else {
             panic!("{nested:?}")
         };
@@ -1652,16 +1705,22 @@ when input is empty\" -m 'Body.'"
                 .env("GIT_CONFIG_SYSTEM", "/dev/null")
                 .output()
                 .unwrap();
-            assert!(out.status.success(), "{command}: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "{command}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
         };
         // SSH signing, verified against an allowed-signers file, so git
         // prints "Good signature" lines on stdout for each signed entry.
-        sh("ssh-keygen -q -t ed25519 -N '' -C ada -f key && printf 'ada@example.com %s\\n' \"$(cat key.pub)\" > allowed && \
+        sh(
+            "ssh-keygen -q -t ed25519 -N '' -C ada -f key && printf 'ada@example.com %s\\n' \"$(cat key.pub)\" > allowed && \
             git init -q -b main repo && cd repo && \
             git config user.name Ada && git config user.email ada@example.com && git config gpg.format ssh && \
             git config user.signingkey ../key && git config gpg.ssh.allowedSignersFile ../allowed && \
             git config commit.gpgsign true && git config log.showSignature true && \
-            for n in 1 2 3; do git commit -q --allow-empty -m \"Old $n\"; done");
+            for n in 1 2 3; do git commit -q --allow-empty -m \"Old $n\"; done",
+        );
         let repo = root.join("repo");
         let shows = std::process::Command::new("git")
             .args(["reflog", "show", "--format=%h", "HEAD"])
@@ -1669,10 +1728,19 @@ when input is empty\" -m 'Body.'"
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .output()
             .unwrap();
-        assert!(String::from_utf8_lossy(&shows.stdout).contains("Good"), "signatures are shown");
+        assert!(
+            String::from_utf8_lossy(&shows.stdout).contains("Good"),
+            "signatures are shown"
+        );
         let command = "git commit -q --allow-empty -m New".to_owned();
         let watch = watch(&command, runner(repo.clone())).await;
-        assert_eq!(watch.as_ref().and_then(|w| w.before.as_ref()).map(|b| b.reflog), Some(3));
+        assert_eq!(
+            watch
+                .as_ref()
+                .and_then(|w| w.before.as_ref())
+                .map(|b| b.reflog),
+            Some(3)
+        );
         sh("cd repo && git commit -q --allow-empty -m New");
         let made = describe(watch, &command, "", runner(repo)).await;
         let subjects: Vec<_> = made.commits.iter().map(|c| c.subject.as_str()).collect();
@@ -1681,9 +1749,11 @@ when input is empty\" -m 'Body.'"
 
     #[tokio::test(start_paused = true)]
     async fn a_snapshot_that_never_answers_is_none_after_its_timeout() {
-        let watch = watch("git commit -qm x", |_, _| std::future::pending::<Option<String>>())
-            .await
-            .unwrap();
+        let watch = watch("git commit -qm x", |_, _| {
+            std::future::pending::<Option<String>>()
+        })
+        .await
+        .unwrap();
         assert!(watch.run.commits);
         assert!(watch.before.is_none());
     }

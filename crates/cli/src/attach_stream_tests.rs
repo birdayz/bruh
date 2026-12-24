@@ -4,7 +4,7 @@ use super::*;
 
 #[path = "attach_switch_tests.rs"]
 mod switch_tests;
-use bruh_web::connect::bruh::web::v1::{BruhService, BruhServiceExt as _};
+use bruh_proto::service::{BruhService, BruhServiceExt as _};
 use buffa::Message as _;
 use connectrpc::{
     ConnectError, RequestContext, Response, ServiceRequest, ServiceResult, ServiceStream,
@@ -1065,7 +1065,7 @@ async fn real_producer_usage_precedes_dispatch_and_connection_loss_does_not_canc
     let (cut, cut_rx) = oneshot::channel();
     let proxy = tokio::spawn(async move {
         let (mut frontend, _) = proxy_listener.accept().await.unwrap();
-        let mut backend = bruh_web::socket::connect(&backend_path).await.unwrap();
+        let mut backend = bruh_proto::client::connect(&backend_path).await.unwrap();
         tokio::select! {
             _ = tokio::io::copy_bidirectional(&mut frontend, &mut backend) => {}
             _ = cut_rx => {}
@@ -1288,7 +1288,10 @@ async fn child_status_before_first_entry_exposes_remote_cache_and_tracks_replace
         parent: bruh_agents::ROOT.into(),
         depth: 1,
         state: pb::AgentState::AGENT_STATE_RUNNING.into(),
-        provider: pb::ProviderIdentity::from(&ProviderId::default_instance("attach-script")).into(),
+        provider: bruh_web::provider_identity::to_proto(&ProviderId::default_instance(
+            "attach-script",
+        ))
+        .into(),
         model: "child-model".into(),
         effort: "deep".into(),
         cwd: "/daemon-only/project".into(),

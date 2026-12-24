@@ -128,7 +128,7 @@ pub(crate) fn summaries(server: &Server) -> anyhow::Result<Vec<pb::ConversationS
                 activity: entry.activity,
                 revision: entry.revision,
                 cwd: entry.meta.cwd,
-                provider: pb::ProviderIdentity::from(&entry.meta.provider).into(),
+                provider: crate::provider_identity::to_proto(&entry.meta.provider).into(),
                 path: Some(entry.path.display().to_string()),
                 ..Default::default()
             });

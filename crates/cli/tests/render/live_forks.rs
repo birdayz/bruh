@@ -19,10 +19,18 @@ fn pid(root: &Path, owner: &str) -> i32 {
     let path = root.join(format!("{owner}.pid"));
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
-        if let Ok(pid) = std::fs::read_to_string(&path).unwrap_or_default().trim().parse() {
+        if let Ok(pid) = std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .trim()
+            .parse()
+        {
             return pid;
         }
-        assert!(std::time::Instant::now() < deadline, "no pid in {}", path.display());
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no pid in {}",
+            path.display()
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }

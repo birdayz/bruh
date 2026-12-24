@@ -30,11 +30,11 @@ use bruh_core::session_store::{
     SessionCursor, SessionInfo, SessionPage, SessionQuery, SessionStore,
 };
 use bruh_core::state::Phase;
+use bruh_proto::client::{Channel, ConnectError, ErrorCode, Transport, WatchStream};
+use bruh_proto::pb;
+use bruh_proto::service::BruhServiceClient;
 use bruh_tui::link::{ConnectionState, Reconnected};
-use bruh_web::connect::bruh::web::v1::BruhServiceClient;
-use bruh_web::proto::bruh::web::v1 as pb;
 use bruh_web::proto_conv;
-use bruh_web::socket::{Channel, ConnectError, ErrorCode, Transport, WatchStream};
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 #[cfg(test)]
@@ -136,7 +136,7 @@ pub(crate) async fn daemon_available(socket: &Path) -> bool {
     const CONNECT: Duration = Duration::from_millis(500);
     const ANSWER: Duration = Duration::from_secs(5);
     if !matches!(
-        tokio::time::timeout(CONNECT, bruh_web::socket::connect(socket)).await,
+        tokio::time::timeout(CONNECT, bruh_proto::client::connect(socket)).await,
         Ok(Ok(_))
     ) {
         return false;
@@ -464,10 +464,10 @@ impl Views {
             .context("snapshot contains no root agent")?;
         let items = transcript_items(root_agent);
         let root_status = root_agent.status.as_option().cloned().unwrap_or_default();
-        let provider = root_status
-            .provider
-            .as_option()
-            .map_or_else(|| self.provider.clone(), ProviderId::from);
+        let provider = root_status.provider.as_option().map_or_else(
+            || self.provider.clone(),
+            bruh_web::provider_identity::from_proto,
+        );
         let model = root_status.model.clone();
         let effort = (!root_status.effort.is_empty()).then(|| root_status.effort.clone());
         let cwd = if root_status.cwd.is_empty() {
@@ -772,7 +772,7 @@ fn conversation_options(opts: &Opts) -> pb::ConversationOptions {
         profile: pb::ConversationProfile::Terminal.into(),
         provider: opts
             .provider_explicit
-            .then(|| pb::ProviderIdentity::from(&opts.provider))
+            .then(|| bruh_web::provider_identity::to_proto(&opts.provider))
             .into(),
         model: opts
             .model_explicit
@@ -835,9 +835,9 @@ async fn hydrate_or_refresh(
             Ok(()) => return Ok((stream, snapshot)),
             Err(error)
                 if error
-                    .downcast_ref::<bruh_web::socket::ConnectError>()
+                    .downcast_ref::<bruh_proto::client::ConnectError>()
                     .is_some_and(|error| {
-                        error.code == bruh_web::socket::ErrorCode::FailedPrecondition
+                        error.code == bruh_proto::client::ErrorCode::FailedPrecondition
                     }) =>
             {
                 // The root is healthy; this snapshot no longer names a stable
@@ -1160,7 +1160,7 @@ impl State {
                 provider: status
                     .provider
                     .as_option()
-                    .map(ProviderId::from)
+                    .map(bruh_web::provider_identity::from_proto)
                     .unwrap_or_else(|| Self::default().settings.provider),
                 model: status.model.clone(),
                 effort: (!status.effort.is_empty()).then(|| status.effort.clone()),
@@ -1344,7 +1344,7 @@ struct DaemonDictation {
 
 impl bruh_speech::Dictate for DaemonDictation {
     fn dictate(&self) -> bruh_speech::Dictation {
-        use bruh_web::proto::bruh::web::v1::__buffa::oneof::{
+        use bruh_proto::pb::__buffa::oneof::{
             dictate_request::Input as Up, dictate_response::Event as Down,
         };
         let (dictation, mut far) = bruh_speech::Dictation::channel();
@@ -2174,7 +2174,11 @@ impl Link {
                             }
                         });
                     }
-                    if let Some(provider) = status.provider.as_option().map(ProviderId::from) {
+                    if let Some(provider) = status
+                        .provider
+                        .as_option()
+                        .map(bruh_web::provider_identity::from_proto)
+                    {
                         let next_settings = Settings {
                             provider,
                             model: status.model.clone(),
@@ -2821,7 +2825,7 @@ impl Link {
             }
             Err(error) if !saved && rpc_code(&error) == Some(ErrorCode::NotFound) => {
                 let options = pb::ConversationOptions {
-                    provider: pb::ProviderIdentity::from(&settings.provider).into(),
+                    provider: bruh_web::provider_identity::to_proto(&settings.provider).into(),
                     model: settings.model,
                     effort: settings.effort.unwrap_or_default(),
                     ..options.unwrap_or_else(|| pb::ConversationOptions {
@@ -3134,7 +3138,7 @@ impl bruh_tui::link::Queue for Link {
             self.client.run_action(pb::RunActionRequest {
                 conversation_id: id.clone(),
                 observe_effort_options: pb::ObservedEffortOptions {
-                    provider: pb::ProviderIdentity::from(provider).into(),
+                    provider: bruh_web::provider_identity::to_proto(provider).into(),
                     model: model.to_string(),
                     levels: options.levels,
                     default_effort: options.default,
@@ -3773,7 +3777,11 @@ fn providers(
     let mut registry = Providers::new();
     let mut remote = HashMap::new();
     for entry in list.providers {
-        let Some(id) = entry.id.as_option().map(ProviderId::from) else {
+        let Some(id) = entry
+            .id
+            .as_option()
+            .map(bruh_web::provider_identity::from_proto)
+        else {
             continue;
         };
         let available = Arc::new(AtomicBool::new(entry.available));
@@ -3825,7 +3833,12 @@ async fn refresh_provider_readiness(
     let available: HashMap<_, _> = list
         .providers
         .into_iter()
-        .filter_map(|entry| Some((ProviderId::from(entry.id.as_option()?), entry.available)))
+        .filter_map(|entry| {
+            Some((
+                bruh_web::provider_identity::from_proto(entry.id.as_option()?),
+                entry.available,
+            ))
+        })
         .collect();
     for (id, provider) in providers {
         provider.available.store(
@@ -3864,7 +3877,7 @@ impl ProviderLogin for RemoteLogin {
         let link = self.link.clone();
         let supported = self.supports(provider);
         let providers = self.providers.clone();
-        let provider = pb::ProviderIdentity::from(provider);
+        let provider = bruh_web::provider_identity::to_proto(provider);
         Box::pin(async move {
             anyhow::ensure!(
                 supported,
@@ -3929,7 +3942,7 @@ impl RemoteProvider {
         // A cold catalog can be network work on the daemon: bounded by the
         // attempt's allowance, not a quick call's.
         let request = self.link.client.get_model_info(pb::GetModelInfoRequest {
-            provider: pb::ProviderIdentity::from(&self.id).into(),
+            provider: bruh_web::provider_identity::to_proto(&self.id).into(),
             model: model.to_string(),
             ..Default::default()
         });
@@ -3961,7 +3974,7 @@ impl Provider for RemoteProvider {
             .link
             .client
             .get_provider_quota(pb::GetProviderQuotaRequest {
-                provider: pb::ProviderIdentity::from(&self.id).into(),
+                provider: bruh_web::provider_identity::to_proto(&self.id).into(),
                 refresh,
                 ..Default::default()
             });
@@ -4098,7 +4111,7 @@ impl RemoteStore {
     fn summary_to_info(s: pb::ConversationSummary) -> SessionInfo {
         let provider = s.provider.as_option().map_or_else(
             || ProviderId::default_instance("anthropic"),
-            ProviderId::from,
+            bruh_web::provider_identity::from_proto,
         );
         SessionInfo {
             path: PathBuf::from(s.path.unwrap_or_default()),

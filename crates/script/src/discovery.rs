@@ -209,10 +209,7 @@ pub(crate) fn nested_pointer(operations: &[Operation]) -> String {
             }
         }
         let shown: Vec<&str> = groups.iter().copied().take(16).collect();
-        sections.push(format!(
-            "More SDK namespaces: {}.",
-            shown.join(", ")
-        ));
+        sections.push(format!("More SDK namespaces: {}.", shown.join(", ")));
     }
     sections.join("\n\n")
 }

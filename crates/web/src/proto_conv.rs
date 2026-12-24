@@ -191,7 +191,7 @@ pub fn entry_to_item(entry: &pb::Entry) -> Option<Item> {
 
 pub fn settings_to_proto(settings: &Settings) -> pb::SettingsInfo {
     pb::SettingsInfo {
-        provider: pb::ProviderIdentity::from(&settings.provider).into(),
+        provider: crate::provider_identity::to_proto(&settings.provider).into(),
         model: settings.model.clone(),
         effort: settings.effort.clone(),
         ..Default::default()
@@ -199,7 +199,10 @@ pub fn settings_to_proto(settings: &Settings) -> pb::SettingsInfo {
 }
 
 pub fn settings_from_proto(proto: &pb::SettingsInfo) -> Option<Settings> {
-    let provider = proto.provider.as_option().map(ProviderId::from)?;
+    let provider = proto
+        .provider
+        .as_option()
+        .map(crate::provider_identity::from_proto)?;
     Some(Settings {
         provider,
         model: proto.model.clone(),
@@ -220,7 +223,7 @@ pub fn action_to_proto(action: &Action) -> pb::ActionSpec {
             model,
             effort,
         } => ActionKind::Select(Box::new(pb::ActionSelect {
-            provider: pb::ProviderIdentity::from(provider).into(),
+            provider: crate::provider_identity::to_proto(provider).into(),
             model: model.clone(),
             effort: effort.clone(),
             ..Default::default()
@@ -243,7 +246,10 @@ pub fn action_from_proto(spec: &pb::ActionSpec) -> Option<Action> {
         ActionKind::GenerateName(_) => Action::GenerateName,
         ActionKind::Compact(_) => Action::Compact,
         ActionKind::Select(select) => Action::Select {
-            provider: select.provider.as_option().map(ProviderId::from)?,
+            provider: select
+                .provider
+                .as_option()
+                .map(crate::provider_identity::from_proto)?,
             model: select.model.clone(),
             effort: select.effort.clone(),
         },
@@ -972,7 +978,7 @@ pub fn agent_entry_from_proto(status: &pb::AgentStatus) -> bruh_agents::Entry {
     };
     let provider = status.provider.as_option().map_or_else(
         || ProviderId::default_instance("anthropic"),
-        ProviderId::from,
+        crate::provider_identity::from_proto,
     );
     let activity = status
         .activity
@@ -1047,7 +1053,7 @@ pub fn deleted_agent_to_proto(spec: &bruh_agents::Spec) -> pb::DeletedAgent {
     pb::DeletedAgent {
         name: spec.name.clone(),
         parent: spec.parent.clone(),
-        provider: pb::ProviderIdentity::from(&spec.provider).into(),
+        provider: crate::provider_identity::to_proto(&spec.provider).into(),
         model: spec.model.clone(),
         effort: spec.effort.clone().unwrap_or_default(),
         cwd: spec.cwd.display().to_string(),
@@ -1069,7 +1075,7 @@ pub fn deleted_agent_from_proto(proto: &pb::DeletedAgent) -> bruh_agents::Spec {
         parent: proto.parent.clone(),
         provider: proto.provider.as_option().map_or_else(
             || ProviderId::default_instance("anthropic"),
-            ProviderId::from,
+            crate::provider_identity::from_proto,
         ),
         model: proto.model.clone(),
         effort: (!proto.effort.is_empty()).then(|| proto.effort.clone()),

@@ -48,7 +48,11 @@ pub use configuration::providers::{LoginFlow, ProviderKind};
 /// made from (`BRUH_BUILD_COMMIT`, set by the release workflow).
 fn version_line() -> String {
     match option_env!("BRUH_BUILD_COMMIT").filter(|c| !c.is_empty()) {
-        Some(commit) => format!("bruh {} ({})", env!("CARGO_PKG_VERSION"), &commit[..commit.len().min(12)]),
+        Some(commit) => format!(
+            "bruh {} ({})",
+            env!("CARGO_PKG_VERSION"),
+            &commit[..commit.len().min(12)]
+        ),
         None => format!("bruh {}", env!("CARGO_PKG_VERSION")),
     }
 }

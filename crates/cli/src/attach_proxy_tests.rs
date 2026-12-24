@@ -1440,8 +1440,8 @@ async fn observed_effort_catalog_changes_queued_cycle_intent_not_just_publicatio
 // diagnostic metadata which is hard to arrange via a live agent deterministically.
 mod projections {
     use super::*;
+    use bruh_proto::service::{BruhService, BruhServiceExt as _};
     use bruh_tui::link::AgentTable as _;
-    use bruh_web::connect::bruh::web::v1::{BruhService, BruhServiceExt as _};
     use connectrpc::{
         ConnectError, RequestContext, Response, ServiceRequest, ServiceResult, ServiceStream,
     };
@@ -1939,8 +1939,11 @@ mod projections {
             depth: 3,
             state: pb::AgentState::Paused.into(),
             paused_reason: "needs approval from the human".into(),
-            provider: pb::ProviderIdentity::from(&ProviderId::new("proxy-fixture", "remote-work"))
-                .into(),
+            provider: bruh_web::provider_identity::to_proto(&ProviderId::new(
+                "proxy-fixture",
+                "remote-work",
+            ))
+            .into(),
             model: "rich-model".into(),
             effort: "deliberate".into(),
             cwd: "/daemon/project".into(),
@@ -2330,7 +2333,7 @@ async fn conversation_options_cross_generated_create_into_the_native_constructor
         Some(pb::ConversationProfile::Terminal)
     );
     assert_eq!(
-        ProviderId::from(options.provider.as_option().unwrap()),
+        bruh_web::provider_identity::from_proto(options.provider.as_option().unwrap()),
         opts.provider
     );
     assert_eq!(options.model, "model-a");

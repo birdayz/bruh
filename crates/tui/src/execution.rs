@@ -316,7 +316,10 @@ fn logs_row(logs: &[String]) -> Option<Line<'static>> {
         Some(line) if lines == 1 && line.chars().count() <= COMPACT_VALUE => {
             format!("  ⎿ Logged {line}")
         }
-        _ => format!("  ⎿ Logged {lines} line{}", if lines == 1 { "" } else { "s" }),
+        _ => format!(
+            "  ⎿ Logged {lines} line{}",
+            if lines == 1 { "" } else { "s" }
+        ),
     };
     Some(clip_line(Line::styled(row, dim()), WIDTH))
 }

@@ -134,11 +134,13 @@ impl Tool for SecretToolWrapper {
                     .inspect_output(&agent, &tool_name, &resolved, done)
                     .await,
             ),
-            ToolOut::Deferred(pending) => ToolOut::Deferred(pending.withhold_output().map(move |done| async move {
-                broker
-                    .inspect_output(&agent, &tool_name, &resolved, done)
-                    .await
-            })),
+            ToolOut::Deferred(pending) => {
+                ToolOut::Deferred(pending.withhold_output().map(move |done| async move {
+                    broker
+                        .inspect_output(&agent, &tool_name, &resolved, done)
+                        .await
+                }))
+            }
         }
     }
 }
@@ -433,7 +435,9 @@ mod tests {
             broker.clone(),
             "root",
         );
-        let ctx = ToolCtx { cwd: std::env::temp_dir() };
+        let ctx = ToolCtx {
+            cwd: std::env::temp_dir(),
+        };
         let finish = |out: ToolOut| async move {
             match out {
                 ToolOut::Done(done) => done,
@@ -443,7 +447,13 @@ mod tests {
 
         let plain = bruh_core::task::output::Output::new();
         let done = plain
-            .scope(async { finish(tool.run(json!({"command": "echo visible; echo too >&2"}), &ctx).await).await })
+            .scope(async {
+                finish(
+                    tool.run(json!({"command": "echo visible; echo too >&2"}), &ctx)
+                        .await,
+                )
+                .await
+            })
             .await;
         assert!(!done.is_error, "{}", done.text);
         assert_eq!(plain.read(0).end, "visible\ntoo\n".len() as u64);
@@ -451,7 +461,8 @@ mod tests {
         let live = bruh_core::task::output::Output::new();
         let mut rx = broker.subscribe();
         let command = format!("echo {pass_ref}; echo also {pass_ref} >&2");
-        let run = live.scope(async { finish(tool.run(json!({ "command": command }), &ctx).await).await });
+        let run =
+            live.scope(async { finish(tool.run(json!({ "command": command }), &ctx).await).await });
         let approve = async {
             loop {
                 if let Some(req) = broker.state().await.pending_requests.first() {
@@ -464,7 +475,11 @@ mod tests {
             }
         };
         let (done, ()) = tokio::join!(run, approve);
-        assert!(done.is_error && done.text.contains("blocked"), "{}", done.text);
+        assert!(
+            done.is_error && done.text.contains("blocked"),
+            "{}",
+            done.text
+        );
         assert!(!done.text.contains("s3cr3t_token_val"));
         let read = live.read(0);
         assert_eq!(read.end, 0);

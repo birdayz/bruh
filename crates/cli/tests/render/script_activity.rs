@@ -135,7 +135,10 @@ fn rows_in_order(frame: &str, rows: &[&str]) {
         .min()
         .unwrap_or(rest.len());
     let script = &rest[..end];
-    assert!(!script.contains(" │ "), "no source in the transcript:\n{frame}");
+    assert!(
+        !script.contains(" │ "),
+        "no source in the transcript:\n{frame}"
+    );
 }
 
 /// Keep a frame for a human to look at when `BRUH_FRAMES` says where.
@@ -174,7 +177,9 @@ fn an_exploring_script_is_its_explored_row() {
     );
     // Ranges take the scheme's number colour, patterns its string colour.
     let styled_after = |text: &str| {
-        let at = styled.find(text).unwrap_or_else(|| panic!("no {text}: {styled}"));
+        let at = styled
+            .find(text)
+            .unwrap_or_else(|| panic!("no {text}: {styled}"));
         styled[..at].ends_with('⟧')
     };
     assert!(styled_after(":1-20"), "{styled}");
@@ -205,7 +210,13 @@ fn a_fix_that_fails_its_tests_keeps_the_failures_in_view() {
     pty.send(key::CTRL_O);
     pty.until(|vt| vt.screen().contains("Script detail"));
     keep("fix.detail", &pty.vt.screen());
-    for expected in ["Source", "1 │ await edit('src/lib.rs'", "What it did · 4 calls", "arguments", "\"path\": \"src/lib.rs\""] {
+    for expected in [
+        "Source",
+        "1 │ await edit('src/lib.rs'",
+        "What it did · 4 calls",
+        "arguments",
+        "\"path\": \"src/lib.rs\"",
+    ] {
         assert!(pty.vt.screen().contains(expected), "missing {expected}");
     }
 }

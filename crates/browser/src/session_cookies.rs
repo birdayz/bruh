@@ -558,7 +558,11 @@ mod tests {
         let cookie = saved("auth.example.test", "session", "/", "fixture-secret");
         write_saved(profile.path(), std::slice::from_ref(&cookie));
         assert_eq!(load_at(profile.path(), now()).unwrap(), vec![cookie]);
-        assert!(std::fs::read(profile.path().join("cookies.sqlite")).unwrap().is_empty());
+        assert!(
+            std::fs::read(profile.path().join("cookies.sqlite"))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

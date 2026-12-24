@@ -201,14 +201,9 @@ fn cd_moves(root: Node, src: &[u8]) -> Vec<(usize, Option<String>)> {
         let Elem::Run { node, redirects } = elem else {
             continue;
         };
-        let piped =
-            |at: Option<&Elem>| matches!(at, Some(Elem::Op(Op::Pipe | Op::Background)));
-        let alone =
-            !piped(i.checked_sub(1).and_then(|j| elems.get(j))) && !piped(elems.get(i + 1));
-        if !alone
-            || node.kind() != "command"
-            || command_name(*node, src).as_deref() != Some("cd")
-        {
+        let piped = |at: Option<&Elem>| matches!(at, Some(Elem::Op(Op::Pipe | Op::Background)));
+        let alone = !piped(i.checked_sub(1).and_then(|j| elems.get(j))) && !piped(elems.get(i + 1));
+        if !alone || node.kind() != "command" || command_name(*node, src).as_deref() != Some("cd") {
             continue;
         }
         let target = redirects
