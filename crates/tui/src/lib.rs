@@ -1859,10 +1859,6 @@ impl Ui {
                 }
                 Action::Fork => self.fork(),
                 Action::Live => self.pick_live(screen, keys).await?,
-                Action::Control(control) => self.inbox.push_control(control),
-                Action::Plugin(input) => {
-                    self.inbox.push_plugin(input);
-                }
                 Action::Submit(line) if self.switch_ui.is_some() => {
                     self.keep_draft(&line);
                     self.message = Some("switching sessions…".into());
@@ -1958,21 +1954,15 @@ impl Ui {
     fn submit_line(&mut self, line: String, block: &str, width: usize) -> Result<bool> {
         match self.commands.prepare(&line) {
             Ok(Some(output)) => {
-                if !output.message.is_empty() {
+                if let Some(message) = output.message.filter(|message| !message.is_empty()) {
                     self.fold(
                         Change::Notice(Box::new(pb::Notice {
                             source: Some("command".into()),
-                            text: output.message,
+                            text: message,
                             ..Default::default()
                         })),
                         width,
                     )?;
-                }
-                if let Some(input) = output.input {
-                    self.inbox.push_plugin(input);
-                }
-                if let Some(control) = output.control {
-                    self.inbox.push_control(control);
                 }
             }
             Ok(None) => {
@@ -2778,8 +2768,6 @@ enum Action {
     Redraw,
     Rebuild,
     Submit(String),
-    Plugin(bruh_core::plugin::PluginInput),
-    Control(bruh_core::plugin::PluginControl),
     /// Show (`None`) or select (`Some`) a model's reasoning effort.
     Effort(Option<String>),
     Compact,
@@ -3820,19 +3808,20 @@ impl Ui {
                 if refresh {
                     updates.borrow_and_update();
                     let table = match self.commands.prepare(":skills all") {
-                        Ok(Some(output)) => {
-                            output.table.unwrap_or(bruh_core::plugin::CommandTable {
+                        Ok(Some(output)) => match output.table.into_option() {
+                            Some(table) => table,
+                            None => bruh_proto::pb::CommandTableInfo {
                                 title: "Skills".into(),
-                                notice: output.message,
+                                notice: output.message.unwrap_or_default(),
                                 ..Default::default()
-                            })
-                        }
-                        Ok(None) => bruh_core::plugin::CommandTable {
+                            },
+                        },
+                        Ok(None) => bruh_proto::pb::CommandTableInfo {
                             title: "Skills".into(),
                             notice: "The skills plugin is disabled.".into(),
                             ..Default::default()
                         },
-                        Err(error) => bruh_core::plugin::CommandTable {
+                        Err(error) => bruh_proto::pb::CommandTableInfo {
                             title: "Skills".into(),
                             notice: format!("Could not list skills: {error:#}"),
                             ..Default::default()
@@ -4553,16 +4542,7 @@ impl Ui {
                             return Action::Skills;
                         }
                         match self.commands.prepare(&line) {
-                            Ok(Some(output)) => {
-                                if let Some(control) = output.control {
-                                    Action::Control(control)
-                                } else if let Some(input) = output.input {
-                                    self.message = Some(output.message);
-                                    Action::Plugin(input)
-                                } else {
-                                    Action::Message(output.message)
-                                }
-                            }
+                            Ok(Some(output)) => Action::Message(output.message.unwrap_or_default()),
                             Ok(None) => Self::command(&line),
                             Err(error) => {
                                 self.keep_draft(&line);
@@ -6173,7 +6153,7 @@ mod tests {
             },
             context_measured: false,
             inbox,
-            commands: Arc::new(bruh_core::plugin::Commands::default()),
+            commands: Arc::new(link::FixedCommands::default()),
             tasks: Arc::new(bruh_core::task::Tasks::new()),
             task_news: event::channel().1,
             recoveries: None,
@@ -6575,7 +6555,7 @@ mod tests {
             places: view::Places::default(),
             previous_dir: None,
             inbox: Arc::new(fake::Queue::new()),
-            commands: Arc::new(bruh_core::plugin::Commands::default()),
+            commands: Arc::new(link::FixedCommands::default()),
             dirty: false,
             painted: Instant::now(),
             pwd: "~/projects/bruh".into(),
@@ -9479,7 +9459,7 @@ mod tests {
         fn names(&self) -> Vec<String> {
             Vec::new()
         }
-        fn prepare(&self, _: &str) -> Result<Option<bruh_core::plugin::CommandOutput>> {
+        fn prepare(&self, _: &str) -> Result<Option<bruh_proto::pb::SendResponse>> {
             Ok(None)
         }
         fn statuses(&self) -> Vec<bruh_proto::pb::PluginStatusInfo> {
@@ -10478,10 +10458,10 @@ mod tests {
                 "  ⇢ child request #4: count them",
             ),
         ] {
-            let ui = ui(false);
-            let mut input = bruh_core::plugin::PluginInput::new(message, vec![]);
-            input.origin = Some(bruh_core::item::MessageOrigin::Agent);
-            ui.inbox.push_plugin(input);
+            let mut ui = ui(false);
+            let queue = Arc::new(fake::Queue::new());
+            ui.inbox = queue.clone();
+            queue.push_message(message);
             let rows = region(&ui, 80);
             assert_eq!(
                 rows.iter().find(|row| row.starts_with("  ⇢ ")),
@@ -10914,24 +10894,11 @@ mod tests {
 
     #[test]
     fn command_catalog_includes_plugins_and_deduplicates_frontend_names() {
-        // A plugin registering a command of its own and one the terminal has.
-        struct Fixture;
-        impl link::CommandSource for Fixture {
-            fn names(&self) -> Vec<String> {
-                vec!["fixture-command".into(), "skills".into()]
-            }
-            fn prepare(&self, _: &str) -> Result<Option<bruh_core::plugin::CommandOutput>> {
-                Ok(None)
-            }
-            fn statuses(&self) -> Vec<pb::PluginStatusInfo> {
-                Vec::new()
-            }
-            fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
-                tokio::sync::watch::channel(0).1
-            }
-        }
         let mut ui = ui(false);
-        ui.commands = Arc::new(Fixture);
+        ui.commands = Arc::new(link::FixedCommands(bruh_proto::pb::CommandCatalog {
+            names: vec!["fixture-command".into(), "skills".into()],
+            ..Default::default()
+        }));
         let names = ui.command_names();
         assert!(names.iter().any(|name| name == "fixture-command"));
         assert_eq!(names.iter().filter(|name| *name == "skills").count(), 1);

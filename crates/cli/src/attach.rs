@@ -18,7 +18,6 @@ use anyhow::{Context as _, Result, bail};
 use bruh_core::action::Settings;
 use bruh_core::delivery;
 use bruh_core::event::EventTx;
-use bruh_core::plugin::{CommandOutput, PluginControl, PluginInput};
 use bruh_core::provider::ProviderId;
 use bruh_proto::client::{Channel, ConnectError, ErrorCode, Transport, WatchStream};
 use bruh_proto::pb;
@@ -2807,12 +2806,6 @@ impl bruh_tui::link::Queue for Link {
             }
         }
     }
-    fn push_plugin(&self, _input: PluginInput) {
-        self.notice("plugin input is applied by the daemon".into());
-    }
-    fn push_control(&self, _control: PluginControl) {
-        self.notice("plugin control is applied by the daemon".into());
-    }
     fn push_action(&self, action: pb::ActionSpec) {
         if let Some(ActionKind::Resume(path)) = action.kind {
             let generation = self.state.lock().unwrap().inbox.generation;
@@ -2958,7 +2951,7 @@ impl bruh_tui::link::CommandSource for Link {
     fn names(&self) -> Vec<String> {
         self.state.lock().unwrap().commands.names.clone()
     }
-    fn prepare(&self, line: &str) -> Result<Option<CommandOutput>> {
+    fn prepare(&self, line: &str) -> Result<Option<pb::SendResponse>> {
         let named = !line.contains(['\n', '\r'])
             && line.strip_prefix(':').is_some_and(|rest| {
                 let name = rest.split_whitespace().next().unwrap_or_default();
@@ -2989,15 +2982,7 @@ impl bruh_tui::link::CommandSource for Link {
             }
         };
         self.caught_up(&id, resp.watch_seq, true);
-        Ok(Some(CommandOutput {
-            message: resp.message.unwrap_or_default(),
-            input: None,
-            control: None,
-            table: resp
-                .table
-                .as_option()
-                .map(proto_conv::command_table_from_proto),
-        }))
+        Ok(Some(resp))
     }
     fn statuses(&self) -> Vec<pb::PluginStatusInfo> {
         self.state.lock().unwrap().commands.statuses.clone()

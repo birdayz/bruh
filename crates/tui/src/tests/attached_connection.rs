@@ -67,12 +67,6 @@ impl link::Queue for Remote {
         self.sent.lock().unwrap().push(text);
         Ok(())
     }
-    fn push_plugin(&self, input: bruh_core::plugin::PluginInput) {
-        link::Queue::push_plugin(&self.inbox, input);
-    }
-    fn push_control(&self, control: bruh_core::plugin::PluginControl) {
-        link::Queue::push_control(&self.inbox, control);
-    }
     fn push_action(&self, action: pb::ActionSpec) {
         link::Queue::push_action(&self.inbox, action);
     }
@@ -94,7 +88,7 @@ impl link::CommandSource for RemoteCommands {
     fn names(&self) -> Vec<String> {
         vec!["goal".into()]
     }
-    fn prepare(&self, line: &str) -> Result<Option<bruh_core::plugin::CommandOutput>> {
+    fn prepare(&self, line: &str) -> Result<Option<bruh_proto::pb::SendResponse>> {
         if line.starts_with(":goal") {
             anyhow::bail!("not connected to the daemon");
         }

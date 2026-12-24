@@ -1,8 +1,9 @@
 //! Consumer contracts exercised against the real hosted service and generated client.
 
 use super::*;
-use bruh_core::event::Event;
 use async_trait::async_trait;
+use bruh_core::event::Event;
+use bruh_core::plugin::{CommandOutput, PluginControl, PluginInput};
 use bruh_core::provider::quota as q;
 use bruh_core::provider::quota_test_support::report_scenarios;
 use bruh_core::provider::{EffortOptions, Provider, ProviderLogin, Providers};
@@ -869,9 +870,11 @@ async fn remote_commands_return_tables_only_to_the_caller_and_publish_committed_
     assert_eq!(observer.link.names(), ["probe"]);
     assert!(caller.link.statuses().is_empty());
     let output = caller.link.prepare(":probe table").unwrap().unwrap();
-    assert_eq!(output.message, "private reply");
-    assert_eq!(output.table, Some(table()));
-    assert!(output.input.is_none() && output.control.is_none());
+    assert_eq!(output.message.as_deref(), Some("private reply"));
+    assert_eq!(
+        output.table.as_option(),
+        Some(&proto_conv::command_table_to_proto(&table()))
+    );
     assert!(caller.link.prepare(":not-a-plugin").unwrap().is_none());
     assert!(
         caller
@@ -912,8 +915,9 @@ async fn remote_commands_return_tables_only_to_the_caller_and_publish_committed_
             .prepare(":probe input")
             .unwrap()
             .unwrap()
-            .message,
-        "input accepted"
+            .message
+            .as_deref(),
+        Some("input accepted")
     );
     caller
         .until(|link| {
@@ -930,8 +934,9 @@ async fn remote_commands_return_tables_only_to_the_caller_and_publish_committed_
             .prepare(":probe control")
             .unwrap()
             .unwrap()
-            .message,
-        "control accepted"
+            .message
+            .as_deref(),
+        Some("control accepted")
     );
     caller
         .until(|link| {

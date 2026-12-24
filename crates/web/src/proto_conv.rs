@@ -9,7 +9,7 @@ use bruh_core::action::{
 use bruh_core::compaction::Outcome as CompactionOutcome;
 use bruh_core::inbox::PendingInput;
 use bruh_core::item::{Cost, Image, Item, MessageOrigin};
-use bruh_core::plugin::{CommandRow, CommandTable, Commands, PluginStatus, PluginStatusState};
+use bruh_core::plugin::{CommandTable, Commands, PluginStatusState};
 use bruh_core::provider::{EffortOptions, ProviderId};
 use bruh_core::state::Phase;
 use bruh_core::stop::StopOutcome;
@@ -516,25 +516,6 @@ pub fn commands_to_proto(commands: &Commands) -> pb::CommandCatalog {
     }
 }
 
-pub fn commands_from_proto(proto: &pb::CommandCatalog) -> (Vec<String>, Vec<PluginStatus>) {
-    let statuses = proto
-        .statuses
-        .iter()
-        .map(|s| PluginStatus {
-            label: s.label.clone(),
-            description: s.description.clone(),
-            state: match s.state.as_known() {
-                Some(pb::PluginStateKind::Completed) => PluginStatusState::Completed,
-                Some(pb::PluginStateKind::Blocked) => PluginStatusState::Blocked,
-                Some(pb::PluginStateKind::Paused) => PluginStatusState::Paused,
-                Some(pb::PluginStateKind::Failed) => PluginStatusState::Failed,
-                _ => PluginStatusState::Working,
-            },
-        })
-        .collect();
-    (proto.names.clone(), statuses)
-}
-
 pub fn command_table_to_proto(table: &CommandTable) -> pb::CommandTableInfo {
     pb::CommandTableInfo {
         title: table.title.clone(),
@@ -560,28 +541,6 @@ pub fn command_table_to_proto(table: &CommandTable) -> pb::CommandTableInfo {
             .collect(),
         notice: table.notice.clone(),
         ..Default::default()
-    }
-}
-
-pub fn command_table_from_proto(proto: &pb::CommandTableInfo) -> CommandTable {
-    CommandTable {
-        title: proto.title.clone(),
-        subtitle: proto.subtitle.clone(),
-        columns: proto.columns.clone(),
-        rows: proto
-            .rows
-            .iter()
-            .map(|row| CommandRow {
-                id: row.id.clone(),
-                cells: row.cells.clone(),
-                details: row
-                    .details
-                    .iter()
-                    .map(|d| (d.key.clone(), d.value.clone()))
-                    .collect(),
-            })
-            .collect(),
-        notice: proto.notice.clone(),
     }
 }
 

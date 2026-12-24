@@ -67,6 +67,12 @@ impl Queue {
             .collect()
     }
 
+    /// A message queued by something other than the human (another agent,
+    /// a plugin): listed by its text, as the host lists it.
+    pub fn push_message(&self, text: &str) {
+        self.push(PendingKind::Message(text.to_owned()));
+    }
+
     fn push(&self, kind: PendingKind) {
         let mut inbox = self.inbox.lock().unwrap();
         inbox.pending.push(pb::PendingInputItem {
@@ -89,13 +95,6 @@ impl link::Queue for Queue {
         self.push(PendingKind::Message(text));
         Ok(())
     }
-    /// Listed by its text, as the host lists plugin input.
-    fn push_plugin(&self, input: bruh_core::plugin::PluginInput) {
-        if let Some(text) = input.text {
-            self.push(PendingKind::Message(text));
-        }
-    }
-    fn push_control(&self, _control: bruh_core::plugin::PluginControl) {}
     fn push_action(&self, action: pb::ActionSpec) {
         let generation = self.inbox.lock().unwrap().generation;
         self.push_action_for(generation, action);

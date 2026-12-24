@@ -2131,7 +2131,7 @@ impl bruh_web::Factory for ErrorFactory {
                     "reject-control",
                     |_: &str, _: &[bruh_core::session::SessionRecord]| {
                         Ok(bruh_core::plugin::CommandOutput {
-                            control: Some(PluginControl::new(
+                            control: Some(bruh_core::plugin::PluginControl::new(
                                 vec![bruh_core::plugin::PluginRecord::new(
                                     "diagnostic",
                                     1,

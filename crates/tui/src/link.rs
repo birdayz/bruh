@@ -16,7 +16,6 @@ use std::time::Duration;
 
 use anyhow::Result;
 use bruh_core::delivery;
-use bruh_core::plugin::{CommandOutput, PluginControl, PluginInput};
 use bruh_core::provider::ProviderId;
 use bruh_proto::pb;
 use futures_util::future::BoxFuture;
@@ -54,10 +53,6 @@ pub trait Queue: Send + Sync {
     /// Refused when the message did not reach the queue (over a connection
     /// that is down, say): the caller still has the text.
     fn push_user(&self, text: String) -> Result<()>;
-    /// Prepared plugin input. Only a command registry in this process (this
-    /// crate's tests) prepares one; a host applies its commands' input itself.
-    fn push_plugin(&self, input: PluginInput);
-    fn push_control(&self, control: PluginControl);
     fn push_action(&self, action: pb::ActionSpec);
     /// `None` when the session has moved on from `generation`.
     fn push_action_for(&self, generation: u64, action: pb::ActionSpec) -> Option<u64>;
@@ -172,46 +167,33 @@ pub trait Sessions: Send + Sync {
 /// The root's plugin commands: their names, what they report, and running one.
 pub trait CommandSource: Send + Sync {
     fn names(&self) -> Vec<String>;
-    /// Run `line` if it names a command; `None` when it is a message. Over a
-    /// connection the command's input and control are applied where it ran,
-    /// and only its message and table come back.
-    fn prepare(&self, line: &str) -> Result<Option<CommandOutput>>;
+    /// Run `line` if it names a command; `None` when it is a message. The
+    /// command runs where the conversation is hosted, which applies its input
+    /// and control: only its message and table come back.
+    fn prepare(&self, line: &str) -> Result<Option<pb::SendResponse>>;
     fn statuses(&self) -> Vec<pb::PluginStatusInfo>;
     /// Bumped whenever statuses or what a command would show may have changed.
     fn subscribe(&self) -> watch::Receiver<u64>;
 }
 
+/// A fixed command catalog that runs nothing: this crate's tests.
 #[cfg(test)]
-impl CommandSource for bruh_core::plugin::Commands {
+#[derive(Default)]
+pub struct FixedCommands(pub pb::CommandCatalog);
+
+#[cfg(test)]
+impl CommandSource for FixedCommands {
     fn names(&self) -> Vec<String> {
-        bruh_core::plugin::Commands::names(self)
-            .map(str::to_owned)
-            .collect()
+        self.0.names.clone()
     }
-    fn prepare(&self, line: &str) -> Result<Option<CommandOutput>> {
-        bruh_core::plugin::Commands::prepare(self, line)
+    fn prepare(&self, _line: &str) -> Result<Option<pb::SendResponse>> {
+        Ok(None)
     }
     fn statuses(&self) -> Vec<pb::PluginStatusInfo> {
-        use bruh_core::plugin::PluginStatusState as State;
-        bruh_core::plugin::Commands::statuses(self)
-            .into_iter()
-            .map(|status| pb::PluginStatusInfo {
-                label: status.label,
-                description: status.description,
-                state: match status.state {
-                    State::Working => pb::PluginStateKind::Working,
-                    State::Completed => pb::PluginStateKind::Completed,
-                    State::Blocked => pb::PluginStateKind::Blocked,
-                    State::Paused => pb::PluginStateKind::Paused,
-                    State::Failed => pb::PluginStateKind::Failed,
-                }
-                .into(),
-                ..Default::default()
-            })
-            .collect()
+        self.0.statuses.clone()
     }
     fn subscribe(&self) -> watch::Receiver<u64> {
-        bruh_core::plugin::Commands::subscribe(self)
+        watch::channel(0).1
     }
 }
 
