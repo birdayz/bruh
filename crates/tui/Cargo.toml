@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 bruh-core.workspace = true
+# The protocol the terminal renders (RFC 0037).
+bruh-proto.workspace = true
 bruh-md.workspace = true
 bruh-agents.workspace = true
 bruh-secrets.workspace = true

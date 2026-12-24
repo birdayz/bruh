@@ -1187,6 +1187,7 @@ dependencies = [
  "bruh-browser",
  "bruh-core",
  "bruh-md",
+ "bruh-proto",
  "bruh-secrets",
  "bruh-session-store",
  "bruh-speech",
