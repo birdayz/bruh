@@ -6,6 +6,8 @@
 //! with no real daemon or terminal involved.
 
 use super::*;
+use async_trait::async_trait;
+use bruh_core::provider::Provider;
 use bruh_proto::service::{BruhService, BruhServiceExt as _};
 use bruh_tui::link::{
     ActionKind, AgentTable as _, CommandSource as _, Connection as _, Queue as _, action,

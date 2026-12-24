@@ -79,8 +79,8 @@ impl link::Queue for Remote {
     fn push_action_for(&self, generation: u64, action: pb::ActionSpec) -> Option<u64> {
         link::Queue::push_action_for(&self.inbox, generation, action)
     }
-    fn observe_effort_options(&self, provider: &ProviderId, model: &str, options: EffortOptions) {
-        link::Queue::observe_effort_options(&self.inbox, provider, model, options);
+    fn observe_effort_options(&self, options: pb::ObservedEffortOptions) {
+        link::Queue::observe_effort_options(&self.inbox, options);
     }
     fn is_empty(&self) -> bool {
         link::Queue::is_empty(&self.inbox)

@@ -5877,8 +5877,10 @@ mod picker_tests {
             &id("provider"),
             vec![crate::picker::ModelChoice {
                 id: "opaque-id".into(),
-                display_name: Some("Friendly [Preview]".into()),
-                effort: Default::default(),
+                info: bruh_proto::pb::GetModelInfoResponse {
+                    display_name: Some("Friendly [Preview]".into()),
+                    ..Default::default()
+                },
             }],
             Vec::new(),
         );
@@ -5925,12 +5927,15 @@ mod picker_tests {
             &id("kimi-code"),
             vec![crate::picker::ModelChoice {
                 id: "gemini-3.8-flash-tiered".into(),
-                display_name: None,
-                effort: Default::default(),
+                info: bruh_proto::pb::GetModelInfoResponse {
+                    display_name: None,
+                    ..Default::default()
+                },
             }],
-            vec![bruh_core::provider::UnavailableModel {
+            vec![bruh_proto::pb::UnavailableModel {
                 name: "Gemini 4 Argon".into(),
                 reason: "Ultra plan only.".into(),
+                ..Default::default()
             }],
         );
         p.key(crossterm::event::KeyCode::Enter);

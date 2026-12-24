@@ -1,19 +1,23 @@
 //! Subscription-quota presentation and owned on-demand reads. Nothing here
 //! changes catalogs, login, selection, or inference state.
 
-use bruh_core::provider::{ProviderId, Providers, quota::*};
+use std::sync::Arc;
+
+use bruh_core::provider::ProviderId;
+use bruh_core::provider::quota::{MAX_METERS, MAX_MODEL_IDS, MAX_SCOPE_LABELS, MAX_TEXT_BYTES};
+use bruh_proto::pb;
 use crossterm::event::KeyCode;
 use futures_util::future::BoxFuture;
+use pb::__buffa::oneof::{quota_applicability, quota_measure, quota_source_severity};
 use ratatui::{
     Frame,
     style::{Color, Style},
     text::Line,
     widgets::Paragraph,
 };
-use std::{
-    collections::HashMap,
-    time::{Duration, SystemTime},
-};
+use std::{collections::HashMap, time::Duration};
+
+use crate::link::{Providers, provider_id};
 use tokio::time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -23,14 +27,14 @@ struct Focus {
 }
 
 struct Observation {
-    report: QuotaReport,
+    report: pb::QuotaReport,
     received: Instant,
 }
 
 pub(crate) struct Completion {
     epoch: u64,
     provider: ProviderId,
-    report: QuotaReport,
+    report: pb::QuotaReport,
 }
 
 #[derive(Default)]
@@ -55,13 +59,14 @@ impl Pane {
         self.pending.is_some()
     }
 
-    pub(crate) fn open(&mut self, providers: &Providers, provider: ProviderId) {
+    pub(crate) fn open(&mut self, providers: &Arc<dyn Providers>, provider: ProviderId) {
         self.close();
         self.focus = Some(Focus { provider });
-        self.start(providers, QuotaRefresh::IfStale);
+        self.start(providers, false);
     }
 
-    fn start(&mut self, providers: &Providers, refresh: QuotaRefresh) {
+    /// `refresh` bypasses the provider's freshness, not its cooldown.
+    fn start(&mut self, providers: &Arc<dyn Providers>, refresh: bool) {
         // Repeated refresh while loading is not a second request or waiter.
         if self.pending.is_some() {
             return;
@@ -69,9 +74,15 @@ impl Pane {
         let Some(focus) = &self.focus else {
             return;
         };
-        let Some(source) = providers.get(&focus.provider).cloned() else {
+        if !providers
+            .list()
+            .providers
+            .iter()
+            .any(|p| p.id.as_option().map(provider_id).as_ref() == Some(&focus.provider))
+        {
             return;
-        };
+        }
+        let source = providers.clone();
         self.epoch = self.epoch.wrapping_add(1);
         let epoch = self.epoch;
         let provider = focus.provider.clone();
@@ -79,7 +90,14 @@ impl Pane {
         // previous receipt while its identity check/source read is pending.
         self.reports.remove(&provider);
         self.pending = Some(Box::pin(async move {
-            let report = source.quota(refresh).await;
+            let report = match source.quota(&provider, refresh).await {
+                Ok(response) => response
+                    .report
+                    .as_option()
+                    .cloned()
+                    .unwrap_or_else(unsupported),
+                Err(_) => failed(pb::QuotaErrorKind::Transport),
+            };
             Completion {
                 epoch,
                 provider,
@@ -106,10 +124,10 @@ impl Pane {
         }
         self.pending = None;
         // Bad optional metadata must not poison selection or produce misleading UI.
-        let report = if completion.report.validate().is_ok() {
+        let report = if valid(&completion.report) {
             completion.report
         } else {
-            QuotaReport::failed(QuotaError::new(QuotaErrorKind::InvalidResponse), None)
+            failed(pb::QuotaErrorKind::InvalidResponse)
         };
         self.reports.insert(
             completion.provider,
@@ -130,14 +148,14 @@ impl Pane {
         self.scroll = 0;
     }
 
-    pub(crate) fn key(&mut self, code: KeyCode, providers: &Providers) -> Outcome {
+    pub(crate) fn key(&mut self, code: KeyCode, providers: &Arc<dyn Providers>) -> Outcome {
         match code {
             KeyCode::Char('q') => {
                 self.close();
                 return Outcome::ClosePicker;
             }
             KeyCode::Esc | KeyCode::Left | KeyCode::Char('h' | 'u') => self.close(),
-            KeyCode::Char('r') => self.start(providers, QuotaRefresh::Refresh),
+            KeyCode::Char('r') => self.start(providers, true),
             KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => self.scroll = self.scroll.saturating_add(1),
             KeyCode::PageDown => self.scroll = self.scroll.saturating_add(10),
@@ -204,28 +222,45 @@ impl Pane {
             return wrap(out, width);
         };
         let report = &observation.report;
-        match &report.status {
-            QuotaStatus::Unsupported => out.push("Not supported by this provider".into()),
-            QuotaStatus::Unavailable(error) => {
+        let error = report.error.as_option();
+        let status = report.status.as_known();
+        match status {
+            Some(pb::QuotaStatus::Unsupported) => out.push("Not supported by this provider".into()),
+            Some(pb::QuotaStatus::Unavailable) => {
                 out.push(format!("Quota unavailable: {}", error_label(error)))
             }
-            QuotaStatus::Failed(error) => out.styled(
+            Some(pb::QuotaStatus::Ready) => {}
+            // A status this terminal does not know is a failure.
+            _ => out.styled(
                 format!("Refresh failed: {}", error_label(error)),
                 Style::default().fg(Color::Red),
             ),
-            QuotaStatus::Ready => {}
         }
-        if let QuotaStatus::Unavailable(error) | QuotaStatus::Failed(error) = &report.status
-            && let Some(retry) = error.retry_at
+        if !matches!(
+            status,
+            Some(pb::QuotaStatus::Ready | pb::QuotaStatus::Unsupported)
+        ) && let Some(retry) = error
+            .and_then(|error| error.retry_at.as_deref())
+            .and_then(timestamp)
         {
-            out.push(format!("Retry after: {}", timestamp(retry)));
+            out.push(format!("Retry after: {retry}"));
         }
-        let Some(snapshot) = &report.snapshot else {
+        let Some(snapshot) = report.snapshot.as_option() else {
             return wrap(out, width);
         };
         let elapsed = now.saturating_duration_since(observation.received);
-        let age = report.age.unwrap_or_default().saturating_add(elapsed);
-        let fresh = report.fresh_for.unwrap_or_default().saturating_sub(elapsed);
+        let age = report
+            .age
+            .as_option()
+            .map(duration)
+            .unwrap_or_default()
+            .saturating_add(elapsed);
+        let fresh = report
+            .fresh_for
+            .as_option()
+            .map(duration)
+            .unwrap_or_default()
+            .saturating_sub(elapsed);
         out.styled(
             format!(
                 "{} · age {}s{}",
@@ -243,7 +278,11 @@ impl Pane {
                 Style::default()
             },
         );
-        out.push(format!("Observed at: {}", timestamp(snapshot.observed_at)));
+        out.push(format!(
+            "Observed at: {}",
+            timestamp(&snapshot.observed_at)
+                .unwrap_or_else(|| "timestamp outside display range".into())
+        ));
         if snapshot.meters.is_empty() {
             out.push("No reported meters".into());
             return wrap(out, width);
@@ -267,7 +306,7 @@ impl Rows {
     }
 }
 
-fn meter_lines(out: &mut Rows, meter: &QuotaMeter, index: usize) {
+fn meter_lines(out: &mut Rows, meter: &pb::QuotaMeter, index: usize) {
     let status_only = is_status_only(meter);
     out.push(String::new());
     let source_label = meter
@@ -287,7 +326,7 @@ fn meter_lines(out: &mut Rows, meter: &QuotaMeter, index: usize) {
                 if status_only {
                     "Allowance status".into()
                 } else {
-                    meter.duration.map_or_else(
+                    meter.duration.as_option().map(duration).map_or_else(
                         || format!("Allowance {}", index + 1),
                         |duration| format!("{} window", duration_label(duration)),
                     )
@@ -306,8 +345,8 @@ fn meter_lines(out: &mut Rows, meter: &QuotaMeter, index: usize) {
         }
     }
     if !status_only {
-        out.push(match &meter.measure {
-            QuotaMeasure::UsedFraction(value) => {
+        out.push(match measure(meter) {
+            Some(quota_measure::Kind::UsedFraction(value)) => {
                 let remaining = (1.0 - value).max(0.0);
                 let n = (remaining.min(1.0) * 12.0).round() as usize;
                 let mut measure = format!("{}% remaining", percentage(remaining));
@@ -320,12 +359,12 @@ fn meter_lines(out: &mut Rows, meter: &QuotaMeter, index: usize) {
                     format!("  [{}{}] {measure}", "█".repeat(n), "░".repeat(12 - n))
                 }
             }
-            QuotaMeasure::RemainingAmount { value, unit } => match unit {
-                Some(unit) => format!("  {value} {} remaining", literal(unit)),
-                None => format!("  {value} remaining (unit not supplied)"),
+            Some(quota_measure::Kind::RemainingAmount(amount)) => match &amount.unit {
+                Some(unit) => format!("  {} {} remaining", amount.value, literal(unit)),
+                None => format!("  {} remaining (unit not supplied)", amount.value),
             },
-            QuotaMeasure::Unlimited => "  explicitly unlimited".into(),
-            QuotaMeasure::Unknown => "  usage unknown".into(),
+            Some(quota_measure::Kind::Unlimited(_)) => "  explicitly unlimited".into(),
+            Some(quota_measure::Kind::Unknown(_)) | None => "  usage unknown".into(),
         });
     }
     let mut flags = Vec::new();
@@ -354,28 +393,46 @@ fn meter_lines(out: &mut Rows, meter: &QuotaMeter, index: usize) {
     {
         out.push(format!("  window: {}", literal(window)));
     }
-    if let Some(duration) = meter.duration {
-        out.push(format!("  duration: {}", duration_label(duration)));
+    if let Some(length) = meter.duration.as_option().map(duration) {
+        out.push(format!("  duration: {}", duration_label(length)));
     }
-    if let Some(reset) = meter.resets_at {
-        out.push(format!("  resets at: {}", timestamp(reset)));
+    if let Some(reset) = resets_at(meter) {
+        out.push(format!("  resets at: {reset}"));
     }
-    if let Some(severity) = &meter.source_severity {
-        let text = match severity {
-            QuotaSourceSeverity::Normal => None,
-            QuotaSourceSeverity::Warning => Some("warning".into()),
-            QuotaSourceSeverity::Critical => Some("critical".into()),
-            QuotaSourceSeverity::Other(text) => (!text.trim().is_empty()).then(|| literal(text)),
-        };
-        if let Some(text) = text {
-            out.push(format!("  Status: {text}"));
+    let text = match meter
+        .source_severity
+        .as_option()
+        .and_then(|severity| severity.kind.as_ref())
+    {
+        Some(quota_source_severity::Kind::Known(known)) => match known.as_known() {
+            Some(pb::quota_source_severity::Known::Warning) => Some("warning".into()),
+            Some(pb::quota_source_severity::Known::Critical) => Some("critical".into()),
+            _ => None,
+        },
+        Some(quota_source_severity::Kind::Other(text)) => {
+            (!text.trim().is_empty()).then(|| literal(text))
         }
+        None => None,
+    };
+    if let Some(text) = text {
+        out.push(format!("  Status: {text}"));
     }
 }
 
+/// The meter's measure; `None` (absent, or a kind this terminal does not
+/// know) reads as unknown.
+fn measure(meter: &pb::QuotaMeter) -> Option<&quota_measure::Kind> {
+    meter.measure.as_option()?.kind.as_ref()
+}
+
+/// When the meter resets, for display; `None` when absent or unreadable.
+fn resets_at(meter: &pb::QuotaMeter) -> Option<String> {
+    meter.resets_at.as_deref().and_then(timestamp)
+}
+
 /// A parent permission/status observation is not a missing quantitative window.
-fn is_status_only(meter: &QuotaMeter) -> bool {
-    matches!(meter.measure, QuotaMeasure::Unknown)
+fn is_status_only(meter: &pb::QuotaMeter) -> bool {
+    matches!(measure(meter), Some(quota_measure::Kind::Unknown(_)) | None)
         && (meter.allowed.is_some()
             || meter.limit_reached.is_some()
             || meter.disabled == Some(true))
@@ -383,8 +440,8 @@ fn is_status_only(meter: &QuotaMeter) -> bool {
             .source_window_label
             .as_deref()
             .is_none_or(|window| window.trim().is_empty())
-        && meter.duration.is_none()
-        && meter.resets_at.is_none()
+        && meter.duration.as_option().is_none()
+        && resets_at(meter).is_none()
 }
 
 fn percentage(fraction: f64) -> String {
@@ -422,36 +479,168 @@ fn duration_label(duration: Duration) -> String {
     out
 }
 
-fn error_label(error: &QuotaError) -> &'static str {
+fn error_label(error: Option<&pb::QuotaError>) -> &'static str {
     // Do not print arbitrary upstream diagnostics or banners as UI instructions.
-    match error.kind {
-        QuotaErrorKind::AuthenticationRequired => "authentication required (quota only)",
-        QuotaErrorKind::PermissionDenied => "permission denied (quota only)",
-        QuotaErrorKind::NoData => "No quota data available",
-        QuotaErrorKind::RateLimited => "rate limited",
-        QuotaErrorKind::Timeout => "timed out",
-        QuotaErrorKind::Transport => "source could not be reached",
-        QuotaErrorKind::InvalidResponse => "invalid source response",
+    match error.and_then(|error| error.kind.as_known()) {
+        Some(pb::QuotaErrorKind::AuthenticationRequired) => "authentication required (quota only)",
+        Some(pb::QuotaErrorKind::PermissionDenied) => "permission denied (quota only)",
+        Some(pb::QuotaErrorKind::NoData) => "No quota data available",
+        Some(pb::QuotaErrorKind::RateLimited) => "rate limited",
+        Some(pb::QuotaErrorKind::Timeout) => "timed out",
+        Some(pb::QuotaErrorKind::Transport) => "source could not be reached",
+        _ => "invalid source response",
     }
 }
 
-fn timestamp(time: SystemTime) -> String {
-    let (seconds, nanos) = match time.duration_since(SystemTime::UNIX_EPOCH) {
-        Ok(delta) => (i64::try_from(delta.as_secs()).ok(), delta.subsec_nanos()),
-        Err(error) => {
-            let delta = error.duration();
-            let nanos = delta.subsec_nanos();
-            let seconds = i64::try_from(delta.as_secs())
-                .ok()
-                .and_then(|seconds| seconds.checked_neg())
-                .and_then(|seconds| seconds.checked_sub(i64::from(nanos != 0)));
-            (seconds, if nanos == 0 { 0 } else { 1_000_000_000 - nanos })
+/// A protocol timestamp (RFC 3339) as UTC with its whole precision; `None`
+/// when it is not one.
+fn timestamp(value: &str) -> Option<String> {
+    let time = chrono::DateTime::parse_from_rfc3339(value).ok()?;
+    Some(
+        time.with_timezone(&chrono::Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+    )
+}
+
+/// A protocol duration; [`valid`] has checked its nanoseconds.
+fn duration(value: &pb::QuotaDuration) -> Duration {
+    Duration::new(value.seconds, value.nanos.min(999_999_999))
+}
+
+fn unsupported() -> pb::QuotaReport {
+    pb::QuotaReport {
+        status: pb::QuotaStatus::Unsupported.into(),
+        ..Default::default()
+    }
+}
+
+fn failed(kind: pb::QuotaErrorKind) -> pb::QuotaReport {
+    pb::QuotaReport {
+        status: pb::QuotaStatus::Failed.into(),
+        error: pb::QuotaError {
+            kind: kind.into(),
+            ..Default::default()
         }
-    };
-    seconds
-        .and_then(|seconds| chrono::DateTime::<chrono::Utc>::from_timestamp(seconds, nanos))
-        .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
-        .unwrap_or_else(|| "timestamp outside display range".into())
+        .into(),
+        ..Default::default()
+    }
+}
+
+/// The structural and size invariants every provider's report keeps
+/// (`bruh_core::provider::quota`), checked again on what the host sent: a
+/// report that breaks them is shown as an invalid response, not in part.
+fn valid(report: &pb::QuotaReport) -> bool {
+    let snapshot = report.snapshot.as_option();
+    let present = snapshot.is_some();
+    let age = report.age.as_option();
+    let fresh_for = report.fresh_for.as_option();
+    if present != age.is_some() || present != fresh_for.is_some() {
+        return false;
+    }
+    if [age, fresh_for]
+        .into_iter()
+        .flatten()
+        .any(|value| value.nanos >= 1_000_000_000)
+    {
+        return false;
+    }
+    let status = report.status.as_known();
+    match status {
+        Some(pb::QuotaStatus::Ready) if !present => return false,
+        Some(pb::QuotaStatus::Unsupported | pb::QuotaStatus::Unavailable) if present => {
+            return false;
+        }
+        Some(
+            pb::QuotaStatus::Ready | pb::QuotaStatus::Unsupported | pb::QuotaStatus::Unavailable,
+        ) => {}
+        // Failed, or a status read as failed.
+        _ if present && fresh_for.is_some_and(|fresh| fresh.seconds != 0 || fresh.nanos != 0) => {
+            return false;
+        }
+        _ => {}
+    }
+    if !matches!(
+        status,
+        Some(pb::QuotaStatus::Ready | pb::QuotaStatus::Unsupported)
+    ) && let Some(error) = report.error.as_option()
+    {
+        if too_long(error.detail.as_deref()) {
+            return false;
+        }
+        if present
+            && matches!(
+                error.kind.as_known(),
+                Some(
+                    pb::QuotaErrorKind::AuthenticationRequired
+                        | pb::QuotaErrorKind::PermissionDenied
+                )
+            )
+        {
+            return false;
+        }
+    }
+    snapshot.is_none_or(|snapshot| {
+        timestamp(&snapshot.observed_at).is_some()
+            && snapshot.meters.len() <= MAX_METERS
+            && snapshot.meters.iter().all(valid_meter)
+    })
+}
+
+fn valid_meter(meter: &pb::QuotaMeter) -> bool {
+    if [
+        &meter.id,
+        &meter.source_label,
+        &meter.source_group_label,
+        &meter.source_window_label,
+    ]
+    .into_iter()
+    .any(|value| too_long(value.as_deref()))
+    {
+        return false;
+    }
+    if meter.source_scope_labels.len() > MAX_SCOPE_LABELS
+        || meter
+            .source_scope_labels
+            .iter()
+            .any(|label| label.len() > MAX_TEXT_BYTES)
+        || meter.id.as_ref().is_some_and(String::is_empty)
+        || meter
+            .duration
+            .as_option()
+            .is_some_and(|value| value.nanos >= 1_000_000_000)
+    {
+        return false;
+    }
+    if let Some(quota_applicability::Kind::Models(models)) = meter
+        .applicability
+        .as_option()
+        .and_then(|applicability| applicability.kind.as_ref())
+        && (models.ids.is_empty()
+            || models.ids.len() > MAX_MODEL_IDS
+            || models
+                .ids
+                .iter()
+                .any(|id| id.is_empty() || id.len() > MAX_TEXT_BYTES))
+    {
+        return false;
+    }
+    match measure(meter) {
+        Some(quota_measure::Kind::UsedFraction(value)) if !value.is_finite() || *value < 0.0 => {
+            return false;
+        }
+        Some(quota_measure::Kind::RemainingAmount(amount)) if too_long(amount.unit.as_deref()) => {
+            return false;
+        }
+        _ => {}
+    }
+    !matches!(
+        meter.source_severity.as_option().and_then(|severity| severity.kind.as_ref()),
+        Some(quota_source_severity::Kind::Other(value)) if value.len() > MAX_TEXT_BYTES
+    )
+}
+
+fn too_long(value: Option<&str>) -> bool {
+    value.is_some_and(|value| value.len() > MAX_TEXT_BYTES)
 }
 
 fn literal(text: &str) -> String {
@@ -491,43 +680,290 @@ fn wrap(lines: Rows, width: u16) -> Vec<(String, Style)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bruh_core::provider::quota::{QuotaMeter, QuotaSnapshot};
     use ratatui::{Terminal, backend::TestBackend};
-    use std::{
-        future::Future,
-        time::{Duration, UNIX_EPOCH},
-    };
+    use std::future::Future;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn report() -> QuotaReport {
-        let mut shared = QuotaMeter::unknown();
+    const EPOCH: &str = "1970-01-01T00:00:00Z";
+
+    fn meter() -> pb::QuotaMeter {
+        pb::QuotaMeter {
+            measure: pb::QuotaMeasure {
+                kind: Some(quota_measure::Kind::Unknown(Box::default())),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }
+    }
+
+    fn fraction(used: f64) -> pb::QuotaMeasure {
+        pb::QuotaMeasure {
+            kind: Some(quota_measure::Kind::UsedFraction(used)),
+            ..Default::default()
+        }
+    }
+
+    fn seconds(seconds: u64) -> pb::QuotaDuration {
+        pb::QuotaDuration {
+            seconds,
+            ..Default::default()
+        }
+    }
+
+    fn known(known: pb::quota_source_severity::Known) -> pb::QuotaSourceSeverity {
+        pb::QuotaSourceSeverity {
+            kind: Some(quota_source_severity::Kind::Known(known.into())),
+            ..Default::default()
+        }
+    }
+
+    fn other(text: &str) -> pb::QuotaSourceSeverity {
+        pb::QuotaSourceSeverity {
+            kind: Some(quota_source_severity::Kind::Other(text.into())),
+            ..Default::default()
+        }
+    }
+
+    fn models(ids: &[&str]) -> pb::QuotaApplicability {
+        pb::QuotaApplicability {
+            kind: Some(quota_applicability::Kind::Models(Box::new(
+                pb::QuotaModelIds {
+                    ids: ids.iter().map(|id| id.to_string()).collect(),
+                    ..Default::default()
+                },
+            ))),
+            ..Default::default()
+        }
+    }
+
+    fn all_models() -> pb::QuotaApplicability {
+        pb::QuotaApplicability {
+            kind: Some(quota_applicability::Kind::AllModels(Box::default())),
+            ..Default::default()
+        }
+    }
+
+    fn ready(meters: Vec<pb::QuotaMeter>, age: u64, fresh_for: u64) -> pb::QuotaReport {
+        pb::QuotaReport {
+            status: pb::QuotaStatus::Ready.into(),
+            snapshot: pb::QuotaSnapshot {
+                observed_at: EPOCH.into(),
+                meters,
+                ..Default::default()
+            }
+            .into(),
+            age: seconds(age).into(),
+            fresh_for: seconds(fresh_for).into(),
+            ..Default::default()
+        }
+    }
+
+    fn unavailable(kind: pb::QuotaErrorKind) -> pb::QuotaReport {
+        pb::QuotaReport {
+            status: pb::QuotaStatus::Unavailable.into(),
+            error: pb::QuotaError {
+                kind: kind.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }
+    }
+
+    fn report() -> pb::QuotaReport {
+        let mut shared = meter();
         shared.source_label = Some("Shared allowance".into());
         shared.source_scope_labels = vec!["model-a family".into()];
         shared.source_window_label = Some("arbitrary window".into());
-        shared.measure = QuotaMeasure::UsedFraction(0.25);
-        shared.duration = Some(Duration::from_secs(301));
-        shared.resets_at = Some(UNIX_EPOCH + Duration::from_secs(1_800_000_000));
-        let mut exact = QuotaMeter::unknown();
+        shared.measure = fraction(0.25).into();
+        shared.duration = seconds(301).into();
+        shared.resets_at = Some("2027-01-15T08:00:00Z".into());
+        let mut exact = meter();
         exact.source_label = Some("Exact allowance".into());
-        exact.applicability = QuotaApplicability::Models(vec!["model-a".into()]);
-        exact.measure = QuotaMeasure::RemainingAmount {
-            value: 9_007_199_254_740_993,
-            unit: None,
-        };
-        let mut status = QuotaMeter::unknown();
+        exact.applicability = models(&["model-a"]).into();
+        exact.measure = pb::QuotaMeasure {
+            kind: Some(quota_measure::Kind::RemainingAmount(Box::new(
+                pb::QuotaRemainingAmount {
+                    value: 9_007_199_254_740_993,
+                    unit: None,
+                    ..Default::default()
+                },
+            ))),
+            ..Default::default()
+        }
+        .into();
+        let mut status = meter();
         status.allowed = Some(false);
         status.limit_reached = Some(true);
         status.disabled = Some(true);
-        QuotaReport::ready(
-            QuotaSnapshot {
-                observed_at: UNIX_EPOCH,
-                meters: vec![shared, exact, status],
-            },
-            Duration::from_secs(9),
-            Duration::from_secs(2),
-        )
+        ready(vec![shared, exact, status], 9, 2)
     }
 
-    fn pane_with(report: QuotaReport) -> Pane {
+    /// One provider's scripted quota reads, counted.
+    #[derive(Default)]
+    struct Source {
+        replies: Mutex<std::collections::VecDeque<Reply>>,
+        calls: AtomicUsize,
+        active: Arc<AtomicUsize>,
+        cancelled: Arc<AtomicUsize>,
+    }
+
+    enum Reply {
+        Now(pb::QuotaReport),
+        Held(tokio::sync::oneshot::Receiver<pb::QuotaReport>),
+    }
+
+    /// Ends a held read; `false` when its reader already gave up.
+    struct Held(tokio::sync::oneshot::Sender<pb::QuotaReport>);
+
+    impl Held {
+        fn complete(self, report: pb::QuotaReport) -> bool {
+            self.0.send(report).is_ok()
+        }
+    }
+
+    impl Source {
+        fn push(&self, report: pb::QuotaReport) {
+            self.replies.lock().unwrap().push_back(Reply::Now(report));
+        }
+        fn push_held(&self) -> Held {
+            let (complete, wait) = tokio::sync::oneshot::channel();
+            self.replies.lock().unwrap().push_back(Reply::Held(wait));
+            Held(complete)
+        }
+        fn call_count(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+        fn active_count(&self) -> usize {
+            self.active.load(Ordering::SeqCst)
+        }
+        /// Reads dropped before they completed.
+        fn drop_count(&self) -> usize {
+            self.cancelled.load(Ordering::SeqCst)
+        }
+    }
+
+    struct Guard {
+        active: Arc<AtomicUsize>,
+        cancelled: Arc<AtomicUsize>,
+        completed: bool,
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            if !self.completed {
+                self.cancelled.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// The host's providers, each with its scripted quota.
+    struct Fake(Vec<(ProviderId, Arc<Source>)>);
+
+    fn fake(sources: &[(&ProviderId, &Arc<Source>)]) -> Arc<dyn Providers> {
+        Arc::new(Fake(
+            sources
+                .iter()
+                .map(|(id, source)| ((*id).clone(), (*source).clone()))
+                .collect(),
+        ))
+    }
+
+    fn fake_of(source: &Arc<Source>) -> Arc<dyn Providers> {
+        fake(&[(&scripted(), source)])
+    }
+
+    fn scripted() -> ProviderId {
+        ProviderId::new("scripted-quota", "default")
+    }
+
+    impl Providers for Fake {
+        fn list(&self) -> pb::ListProvidersResponse {
+            pb::ListProvidersResponse {
+                providers: self
+                    .0
+                    .iter()
+                    .map(|(id, _)| pb::Provider {
+                        id: pb::ProviderIdentity {
+                            r#type: id.kind.clone(),
+                            name: id.name.clone(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        available: true,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }
+        }
+        fn refresh(&self) -> BoxFuture<'static, anyhow::Result<pb::ListProvidersResponse>> {
+            let list = self.list();
+            Box::pin(async move { Ok(list) })
+        }
+        fn model_info(
+            &self,
+            _: &ProviderId,
+            _: &str,
+        ) -> BoxFuture<'static, anyhow::Result<pb::GetModelInfoResponse>> {
+            Box::pin(async { anyhow::bail!("no catalog here") })
+        }
+        fn quota(
+            &self,
+            provider: &ProviderId,
+            _: bool,
+        ) -> BoxFuture<'static, anyhow::Result<pb::GetProviderQuotaResponse>> {
+            let source = self
+                .0
+                .iter()
+                .find(|(id, _)| id == provider)
+                .map(|(_, source)| source.clone())
+                .expect("a listed provider");
+            source.calls.fetch_add(1, Ordering::SeqCst);
+            source.active.fetch_add(1, Ordering::SeqCst);
+            let guard = Guard {
+                active: source.active.clone(),
+                cancelled: source.cancelled.clone(),
+                completed: false,
+            };
+            let reply = source.replies.lock().unwrap().pop_front();
+            Box::pin(async move {
+                // The whole guard, not only its flag: dropping the read drops it.
+                let mut guard = guard;
+                let report = match reply {
+                    Some(Reply::Now(report)) => report,
+                    Some(Reply::Held(wait)) => wait
+                        .await
+                        .unwrap_or_else(|_| unavailable(pb::QuotaErrorKind::NoData)),
+                    None => unavailable(pb::QuotaErrorKind::NoData),
+                };
+                guard.completed = true;
+                Ok(pb::GetProviderQuotaResponse {
+                    report: report.into(),
+                    ..Default::default()
+                })
+            })
+        }
+        fn start_login(
+            &self,
+            _: &ProviderId,
+        ) -> futures_util::stream::BoxStream<'static, anyhow::Result<pb::StartProviderLoginResponse>>
+        {
+            Box::pin(futures_util::stream::empty())
+        }
+        fn submit_login(
+            &self,
+            _: String,
+            _: String,
+        ) -> BoxFuture<'static, anyhow::Result<pb::SubmitProviderLoginResponse>> {
+            Box::pin(async { anyhow::bail!("no sign-in here") })
+        }
+    }
+
+    fn pane_with(report: pb::QuotaReport) -> Pane {
         let mut pane = Pane {
             focus: Some(Focus {
                 provider: ProviderId::new("fake", "default"),
@@ -606,7 +1042,7 @@ mod tests {
         pane.reports.insert(
             personal.clone(),
             Observation {
-                report: QuotaReport::unsupported(),
+                report: unsupported(),
                 received: Instant::now(),
             },
         );
@@ -677,30 +1113,23 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let mut meter = QuotaMeter::unknown();
+            let mut meter = meter();
             meter.source_label = Some(label.into());
             meter.source_group_label = Some("Shared provider group".into());
             meter.source_scope_labels = vec!["Chat allowance".into()];
-            meter.measure = QuotaMeasure::UsedFraction(used);
+            meter.measure = fraction(used).into();
             meter.disabled = Some(false);
             meter.source_primary = Some(index == 0);
-            meter.source_severity = Some(QuotaSourceSeverity::Normal);
+            meter.source_severity = known(pb::quota_source_severity::Known::Normal).into();
             if index == 1 {
-                meter.applicability = QuotaApplicability::Models(vec!["model-a".into()]);
+                meter.applicability = models(&["model-a"]).into();
             }
             if index == 2 {
-                meter.applicability = QuotaApplicability::AllModels;
+                meter.applicability = all_models().into();
             }
             meters.push(meter);
         }
-        let pane = pane_with(QuotaReport::ready(
-            QuotaSnapshot {
-                observed_at: UNIX_EPOCH,
-                meters,
-            },
-            Duration::ZERO,
-            Duration::from_secs(60),
-        ));
+        let pane = pane_with(ready(meters, 0, 60));
         let text = screen(&pane, 120, 50);
         assert!(text.contains("[█████████░░░] 74.7% remaining"));
         assert!(text.contains("[███████████░] 89.7% remaining"));
@@ -732,13 +1161,13 @@ mod tests {
 
     #[test]
     fn useful_source_labels_and_exceptional_status_replace_debug_metadata() {
-        let mut meter = QuotaMeter::unknown();
+        let mut meter = meter();
         meter.source_label = Some("  ".into());
         meter.source_window_label = Some("seven_day_window".into());
         meter.source_group_label = Some("seven_day_window".into());
-        meter.duration = Some(Duration::from_secs(301));
+        meter.duration = seconds(301).into();
         meter.source_primary = Some(true);
-        meter.source_severity = Some(QuotaSourceSeverity::Warning);
+        meter.source_severity = known(pb::quota_source_severity::Known::Warning).into();
         let mut rows = Rows::default();
         meter_lines(&mut rows, &meter, 0);
         let text = wrap(rows, 120)
@@ -754,7 +1183,7 @@ mod tests {
         meter.source_label = Some("Reported allowance".into());
         meter.source_window_label = Some("Reported allowance".into());
         meter.source_group_label = Some("Reported allowance".into());
-        meter.source_severity = Some(QuotaSourceSeverity::Other("<b>odd</b>\u{1b}[31m".into()));
+        meter.source_severity = other("<b>odd</b>\u{1b}[31m".into()).into();
         let mut rows = Rows::default();
         meter_lines(&mut rows, &meter, 0);
         let text = wrap(rows, 120)
@@ -770,7 +1199,7 @@ mod tests {
     #[test]
     fn status_only_rows_keep_independent_flags_without_fake_unknown_quantities() {
         for (allowed, reached) in [(true, false), (false, true), (true, true), (false, false)] {
-            let mut meter = QuotaMeter::unknown();
+            let mut meter = meter();
             meter.allowed = Some(allowed);
             meter.limit_reached = Some(reached);
             meter.source_window_label = Some(" \t ".into());
@@ -800,20 +1229,13 @@ mod tests {
             meter_lines(&mut rows, &meter, 0);
             assert_eq!(rows.0[1].0, "Reported permission");
         }
-        let mut parent = QuotaMeter::unknown();
+        let mut parent = meter();
         parent.allowed = Some(true);
         parent.limit_reached = Some(false);
-        let mut window = QuotaMeter::unknown();
-        window.duration = Some(Duration::from_secs(604_800));
-        window.measure = QuotaMeasure::UsedFraction(0.0);
-        let pane = pane_with(QuotaReport::ready(
-            QuotaSnapshot {
-                observed_at: UNIX_EPOCH,
-                meters: vec![parent, window],
-            },
-            Duration::ZERO,
-            Duration::from_secs(60),
-        ));
+        let mut window = meter();
+        window.duration = seconds(604_800).into();
+        window.measure = fraction(0.0).into();
+        let pane = pane_with(ready(vec![parent, window], 0, 60));
         let text = screen(&pane, 120, 24);
         assert!(text.find("Allowance status").unwrap() < text.find("7d window").unwrap());
         assert!(text.contains("[████████████] 100% remaining"));
@@ -823,7 +1245,7 @@ mod tests {
     #[test]
     fn unknown_windows_and_unclassified_rows_still_show_unknown_quantities() {
         for variant in 0..7 {
-            let mut meter = QuotaMeter::unknown();
+            let mut meter = meter();
             match variant {
                 0 => {
                     meter.allowed = Some(false);
@@ -831,11 +1253,11 @@ mod tests {
                 }
                 1 => {
                     meter.limit_reached = Some(true);
-                    meter.duration = Some(Duration::from_secs(1));
+                    meter.duration = seconds(1).into();
                 }
                 2 => {
                     meter.disabled = Some(true);
-                    meter.resets_at = Some(UNIX_EPOCH);
+                    meter.resets_at = Some(EPOCH.into());
                 }
                 3 => {
                     meter.disabled = Some(false);
@@ -844,7 +1266,7 @@ mod tests {
                     meter.source_primary = Some(true);
                 }
                 5 => {
-                    meter.source_severity = Some(QuotaSourceSeverity::Normal);
+                    meter.source_severity = known(pb::quota_source_severity::Known::Normal).into();
                 }
                 _ => {}
             }
@@ -858,7 +1280,7 @@ mod tests {
             assert!(text.contains("usage unknown"), "variant {variant}");
             assert!(!text.contains("Allowance status"), "variant {variant}");
         }
-        let mut inactive = QuotaMeter::unknown();
+        let mut inactive = meter();
         inactive.disabled = Some(true);
         let mut rows = Rows::default();
         meter_lines(&mut rows, &inactive, 0);
@@ -874,7 +1296,7 @@ mod tests {
 
     #[test]
     fn blank_context_is_omitted_but_nonblank_scopes_remain_separate_even_when_identical() {
-        let mut meter = QuotaMeter::unknown();
+        let mut meter = meter();
         meter.source_label = Some("Same label".into());
         meter.source_group_label = Some(" \t\n ".into());
         meter.source_scope_labels = vec![
@@ -900,13 +1322,13 @@ mod tests {
     #[test]
     fn source_controls_and_markup_are_inert_in_every_detail_field() {
         let mut report = report();
-        let meter = &mut report.snapshot.as_mut().unwrap().meters[0];
+        let meter = &mut report.snapshot.as_option_mut().unwrap().meters[0];
         let hostile = "<b>literal</b>\u{1b}[2J\r\n\t\u{7}\u{202e}host";
         meter.source_label = Some(hostile.into());
         meter.source_group_label = Some(hostile.into());
         meter.source_scope_labels = vec![hostile.into(), "another scope".into()];
         meter.source_window_label = Some(hostile.into());
-        meter.source_severity = Some(QuotaSourceSeverity::Other(hostile.into()));
+        meter.source_severity = other(hostile.into()).into();
         let pane = pane_with(report);
         let lines = pane.lines(120, Instant::now());
         let text = lines.join("\n");
@@ -926,7 +1348,7 @@ mod tests {
             "Other provider scopes source label",
         ] {
             let mut report = report();
-            report.snapshot.as_mut().unwrap().meters[0].source_label = Some(source.into());
+            report.snapshot.as_option_mut().unwrap().meters[0].source_label = Some(source.into());
             let pane = pane_with(report);
             for width in [20, 120] {
                 let rows = pane.rows(width, Instant::now());
@@ -946,8 +1368,8 @@ mod tests {
 
     #[test]
     fn disabled_fraction_keeps_factual_percentage_without_bar_and_overage_is_not_clamped() {
-        let mut meter = QuotaMeter::unknown();
-        meter.measure = QuotaMeasure::UsedFraction(1.25);
+        let mut meter = meter();
+        meter.measure = fraction(1.25).into();
         meter.disabled = Some(true);
         let mut rows = Rows::default();
         meter_lines(&mut rows, &meter, 0);
@@ -984,14 +1406,11 @@ mod tests {
 
     #[tokio::test]
     async fn held_read_keeps_keys_responsive_and_close_cancels_without_selection_effects() {
-        use bruh_core::provider::quota_test_support::ScriptedQuotaProvider;
-        use std::sync::Arc;
-        let fake = Arc::new(ScriptedQuotaProvider::new());
+        let fake = Arc::new(Source::default());
         let held = fake.push_held();
-        let mut providers = Providers::new();
-        providers.register(fake.clone());
+        let providers = fake_of(&fake);
         let mut pane = Pane::default();
-        let provider = ProviderId::new("scripted-quota", "default");
+        let provider = scripted();
         let mut picker = crate::picker::Picker::new(vec![provider.clone()], &provider);
         picker.set_models(&provider, vec!["model-a".into(), "model-b".into()]);
         let (provider, _) = picker.quota_focus().unwrap();
@@ -1039,21 +1458,32 @@ mod tests {
 
     #[tokio::test]
     async fn explicit_refresh_replaces_entire_snapshot_and_redraws_do_not_fetch() {
-        use bruh_core::provider::quota_test_support::{
-            ScriptedQuotaProvider, assert_report_contract, report_scenarios,
-        };
-        use std::sync::Arc;
-        let fake = Arc::new(ScriptedQuotaProvider::new());
-        let mut providers = Providers::new();
-        providers.register(fake.clone());
+        let fake = Arc::new(Source::default());
+        let providers = fake_of(&fake);
         let mut pane = Pane::default();
-        for report in report_scenarios() {
-            assert_report_contract(&report);
+        let mut retained = report();
+        retained.status = pb::QuotaStatus::Failed.into();
+        retained.error = pb::QuotaError {
+            kind: pb::QuotaErrorKind::RateLimited.into(),
+            retry_at: Some("2027-01-15T08:00:00Z".into()),
+            ..Default::default()
+        }
+        .into();
+        retained.fresh_for = seconds(0).into();
+        for report in [
+            report(),
+            unsupported(),
+            unavailable(pb::QuotaErrorKind::NoData),
+            unavailable(pb::QuotaErrorKind::AuthenticationRequired),
+            failed(pb::QuotaErrorKind::Timeout),
+            retained,
+        ] {
+            assert!(valid(&report));
             fake.push(report);
             if pane.is_open() {
                 pane.key(KeyCode::Char('r'), &providers);
             } else {
-                pane.open(&providers, ProviderId::new("scripted-quota", "default"));
+                pane.open(&providers, scripted());
             }
             let result = pane.next().await;
             pane.accept(result);
@@ -1065,14 +1495,7 @@ mod tests {
             }
             assert_eq!(fake.call_count(), count);
         }
-        fake.push(QuotaReport::ready(
-            QuotaSnapshot {
-                observed_at: UNIX_EPOCH,
-                meters: vec![],
-            },
-            Duration::ZERO,
-            Duration::from_secs(60),
-        ));
+        fake.push(ready(vec![], 0, 60));
         pane.key(KeyCode::Char('r'), &providers);
         let completion = pane.next().await;
         pane.accept(completion);
@@ -1086,14 +1509,11 @@ mod tests {
 
     #[tokio::test]
     async fn provider_switch_and_old_completion_cannot_overwrite_focus() {
-        use bruh_core::provider::quota_test_support::ScriptedQuotaProvider;
-        use std::sync::Arc;
-        let fake = Arc::new(ScriptedQuotaProvider::new());
+        let fake = Arc::new(Source::default());
         let held = fake.push_held();
-        let mut providers = Providers::new();
-        providers.register(fake.clone());
+        let providers = fake_of(&fake);
         let mut pane = Pane::default();
-        pane.open(&providers, ProviderId::new("scripted-quota", "default"));
+        pane.open(&providers, scripted());
         {
             let mut next = Box::pin(pane.next());
             assert!(
@@ -1108,7 +1528,7 @@ mod tests {
         assert!(!held.complete(report()));
         pane.accept(Completion {
             epoch: old_epoch,
-            provider: ProviderId::new("scripted-quota", "default"),
+            provider: scripted(),
             report: report(),
         });
         assert!(pane.reports.is_empty());
@@ -1117,43 +1537,27 @@ mod tests {
             ProviderId::new("other-provider", "default")
         );
         fake.push(report());
-        pane.open(&providers, ProviderId::new("scripted-quota", "default"));
+        pane.open(&providers, scripted());
         let completed = pane.next().await;
         pane.accept(completed);
-        let current = pane.reports[&ProviderId::new("scripted-quota", "default")]
-            .report
-            .clone();
+        let current = pane.reports[&scripted()].report.clone();
         pane.accept(Completion {
             epoch: old_epoch,
-            provider: ProviderId::new("scripted-quota", "default"),
-            report: QuotaReport::unsupported(),
+            provider: scripted(),
+            report: unsupported(),
         });
-        assert_eq!(
-            pane.reports[&ProviderId::new("scripted-quota", "default")].report,
-            current
-        );
+        assert_eq!(pane.reports[&scripted()].report, current);
     }
 
     #[tokio::test]
     async fn same_kind_instance_reads_and_completions_stay_scoped_to_the_selected_instance() {
-        use bruh_core::provider::{Instance, quota_test_support::ScriptedQuotaProvider};
-        use std::sync::Arc;
-
         let personal = ProviderId::new("scripted-quota", "personal");
         let work = ProviderId::new("scripted-quota", "work");
-        let personal_source = Arc::new(ScriptedQuotaProvider::new());
-        let work_source = Arc::new(ScriptedQuotaProvider::new());
+        let personal_source = Arc::new(Source::default());
+        let work_source = Arc::new(Source::default());
         personal_source.push(report());
         let held = work_source.push_held();
-        let mut providers = Providers::new();
-        providers.register(Arc::new(Instance::new(
-            personal.name.clone(),
-            personal_source.clone(),
-        )));
-        providers.register(Arc::new(Instance::new(
-            work.name.clone(),
-            work_source.clone(),
-        )));
+        let providers = fake(&[(&personal, &personal_source), (&work, &work_source)]);
         let mut picker =
             crate::picker::Picker::new(vec![personal.clone(), work.clone()], &personal);
         picker.set_models(&personal, vec!["model-a".into()]);
@@ -1203,9 +1607,7 @@ mod tests {
         assert!(text.contains("Loading quota"));
         assert!(!text.contains("Shared allowance"));
 
-        assert!(held.complete(QuotaReport::unavailable(QuotaError::new(
-            QuotaErrorKind::PermissionDenied
-        ))));
+        assert!(held.complete(unavailable(pb::QuotaErrorKind::PermissionDenied)));
         let completion = pane.next().await;
         assert_eq!(completion.provider, work);
         pane.accept(completion);
@@ -1219,15 +1621,12 @@ mod tests {
 
     #[tokio::test]
     async fn reopen_and_refresh_hide_previous_account_data_until_provider_reverifies() {
-        use bruh_core::provider::quota_test_support::ScriptedQuotaProvider;
-        use std::sync::Arc;
-        let fake = Arc::new(ScriptedQuotaProvider::new());
-        let mut providers = Providers::new();
-        providers.register(fake.clone());
+        let fake = Arc::new(Source::default());
+        let providers = fake_of(&fake);
         let mut pane = Pane::default();
         for reopen in [false, true] {
             fake.push(report());
-            pane.open(&providers, ProviderId::new("scripted-quota", "default"));
+            pane.open(&providers, scripted());
             let completion = pane.next().await;
             pane.accept(completion);
             assert!(
@@ -1238,7 +1637,7 @@ mod tests {
             let held = fake.push_held();
             if reopen {
                 pane.key(KeyCode::Esc, &providers);
-                pane.open(&providers, ProviderId::new("scripted-quota", "default"));
+                pane.open(&providers, scripted());
             } else {
                 pane.key(KeyCode::Char('r'), &providers);
             }
@@ -1261,14 +1660,11 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_picker_state_cancels_last_owned_read() {
-        use bruh_core::provider::quota_test_support::ScriptedQuotaProvider;
-        use std::sync::Arc;
-        let fake = Arc::new(ScriptedQuotaProvider::new());
+        let fake = Arc::new(Source::default());
         let _held = fake.push_held();
-        let mut providers = Providers::new();
-        providers.register(fake.clone());
+        let providers = fake_of(&fake);
         let mut pane = Pane::default();
-        pane.open(&providers, ProviderId::new("scripted-quota", "default"));
+        pane.open(&providers, scripted());
         {
             let mut next = Box::pin(pane.next());
             assert!(
@@ -1295,8 +1691,8 @@ mod tests {
         ] {
             assert_eq!(duration_label(duration), expected);
         }
-        let mut meter = QuotaMeter::unknown();
-        meter.duration = Some(Duration::from_secs(604_800));
+        let mut meter = meter();
+        meter.duration = seconds(604_800).into();
         let mut rows = Rows::default();
         meter_lines(&mut rows, &meter, 0);
         let text = wrap(rows, 120)
@@ -1320,25 +1716,24 @@ mod tests {
     #[test]
     fn timestamps_preserve_absolute_utc_subsecond_and_pre_epoch_values() {
         assert_eq!(
-            timestamp(UNIX_EPOCH + Duration::new(1_800_000_000, 123_456_789)),
-            "2027-01-15T08:00:00.123456789Z"
+            timestamp("2027-01-15T08:00:00.123456789Z").as_deref(),
+            Some("2027-01-15T08:00:00.123456789Z")
         );
         assert_eq!(
-            timestamp(UNIX_EPOCH - Duration::new(1, 250_000_000)),
-            "1969-12-31T23:59:58.750Z"
+            timestamp("1969-12-31T23:59:58.750Z").as_deref(),
+            Some("1969-12-31T23:59:58.750Z")
         );
+        assert_eq!(
+            timestamp("2027-01-15T09:00:00+01:00").as_deref(),
+            Some("2027-01-15T08:00:00Z"),
+            "shown in UTC"
+        );
+        assert_eq!(timestamp("yesterday"), None);
     }
 
     #[test]
     fn known_empty_unsupported_no_data_and_failed_last_good_stay_distinct() {
-        let empty = QuotaReport::ready(
-            QuotaSnapshot {
-                observed_at: UNIX_EPOCH,
-                meters: vec![],
-            },
-            Duration::ZERO,
-            Duration::from_secs(60),
-        );
+        let empty = ready(vec![], 0, 60);
         assert!(
             pane_with(empty)
                 .lines(120, Instant::now())
@@ -1346,12 +1741,12 @@ mod tests {
                 .contains("No reported meters")
         );
         assert!(
-            pane_with(QuotaReport::unsupported())
+            pane_with(unsupported())
                 .lines(120, Instant::now())
                 .join("\n")
                 .contains("Not supported")
         );
-        let no_data = QuotaReport::unavailable(QuotaError::new(QuotaErrorKind::NoData));
+        let no_data = unavailable(pb::QuotaErrorKind::NoData);
         assert!(
             pane_with(no_data)
                 .lines(120, Instant::now())
@@ -1359,8 +1754,13 @@ mod tests {
                 .contains("No quota data available")
         );
         let mut failed = report();
-        failed.status = QuotaStatus::Failed(QuotaError::new(QuotaErrorKind::Timeout));
-        failed.fresh_for = Some(Duration::ZERO);
+        failed.status = pb::QuotaStatus::Failed.into();
+        failed.error = pb::QuotaError {
+            kind: pb::QuotaErrorKind::Timeout.into(),
+            ..Default::default()
+        }
+        .into();
+        failed.fresh_for = seconds(0).into();
         let text = pane_with(failed).lines(120, Instant::now()).join("\n");
         assert!(text.contains("Refresh failed: timed out"));
         assert!(text.contains("stale · age 9s"));

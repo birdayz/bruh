@@ -59,7 +59,9 @@ impl Drop for Ended {
 
 fn options(provider: Arc<Mock>) -> Options {
     let mut options = crate::tests::ui(false).opts;
-    options.providers.register(provider);
+    let mut registry = bruh_core::provider::Providers::new();
+    registry.register(provider);
+    options.providers = crate::tests::LocalProviders::of(&registry);
     options
 }
 

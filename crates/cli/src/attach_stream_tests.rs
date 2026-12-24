@@ -1,6 +1,8 @@
 //! Regression tests at the generated-service/Unix-transport/attached-pump seam.
 
 use super::*;
+use async_trait::async_trait;
+use bruh_core::provider::Provider;
 
 #[path = "attach_switch_tests.rs"]
 mod switch_tests;

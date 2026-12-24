@@ -77,7 +77,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use bruh_core::event::{self, Event};
 use bruh_core::fmt;
-use bruh_core::provider::{EffortOptions, ProviderId, Providers};
+use bruh_core::provider::ProviderId;
 use bruh_proto::pb;
 use crossterm::event::{
     DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
@@ -966,8 +966,6 @@ impl ProviderPanel for TerminalProviderPanel {
 
 pub type SaveSelection = dyn Fn(&ProviderId, &str, Option<&str>) -> Result<()> + Send + Sync;
 
-pub use bruh_core::provider::ProviderLogin;
-
 pub use browser_profiles::BrowserProfile;
 pub use browser_view::BrowserView;
 
@@ -1014,12 +1012,11 @@ impl Default for Scrollback {
 }
 
 pub struct Options {
-    /// Everything this build can talk to, so a keypress can cycle.
-    pub providers: Providers,
+    /// The host's providers: Ctrl-P's picker, the status bar's model metadata
+    /// and sign-in. `None` offers none.
+    pub providers: Option<Arc<dyn link::Providers>>,
     /// Pluggable catalog/journal storage for Ctrl-S, :sessions and :name.
     pub sessions: Option<Arc<dyn bruh_core::session_store::SessionStore>>,
-    /// Browser authentication offered from Ctrl-P when a provider is unready.
-    pub provider_login: Option<std::sync::Arc<dyn ProviderLogin>>,
     /// Frontend-owned persistence for an interactive provider/model/effort pick.
     pub save_selection: Option<std::sync::Arc<SaveSelection>>,
     pub show_reasoning: bool,
@@ -1343,8 +1340,8 @@ impl Ui {
         let effort = start.effort.as_deref().unwrap_or("default").to_string();
         let metadata = metadata::Load::start(
             opts.providers
-                .get(&start.provider)
-                .cloned()
+                .clone()
+                .filter(|providers| listed(&providers.list(), &start.provider).is_some())
                 .ok_or_else(|| anyhow::anyhow!("startup provider is not registered"))?,
             start.inbox.generation(),
             bruh_core::action::Settings {
@@ -2197,12 +2194,14 @@ impl Ui {
             ..Status::new(settings.provider.clone(), &settings.model).with_cost(&self.cost)
         };
         // A prior connection's metadata must not overwrite recovered settings.
-        self.metadata = self.opts.providers.get(&settings.provider).map_or_else(
-            metadata::Load::default,
-            |provider| {
-                metadata::Load::start(provider.clone(), self.inbox.generation(), settings.clone())
-            },
-        );
+        self.metadata = self
+            .opts
+            .providers
+            .clone()
+            .filter(|providers| listed(&providers.list(), &settings.provider).is_some())
+            .map_or_else(metadata::Load::default, |providers| {
+                metadata::Load::start(providers, self.inbox.generation(), settings.clone())
+            });
         self.emit(view::startup(
             &settings.model,
             &cwd,
@@ -2428,19 +2427,101 @@ fn cancels_inflight(key: &KeyEvent) -> bool {
 }
 
 enum CatalogLoad {
-    Ready(
-        Vec<picker::ModelChoice>,
-        Vec<bruh_core::provider::UnavailableModel>,
-    ),
+    Ready(Vec<picker::ModelChoice>, Vec<pb::UnavailableModel>),
     Login,
     Unavailable(String),
 }
 
+/// The provider `id` names in `list`, if the host has it.
+fn listed<'a>(list: &'a pb::ListProvidersResponse, id: &ProviderId) -> Option<&'a pb::Provider> {
+    list.providers
+        .iter()
+        .find(|provider| provider.id.as_option().map(link::provider_id).as_ref() == Some(id))
+}
+
+/// The host's providers, in the order the picker lists them.
+fn provider_names(list: &pb::ListProvidersResponse) -> Vec<ProviderId> {
+    let mut names: Vec<ProviderId> = list
+        .providers
+        .iter()
+        .filter_map(|provider| provider.id.as_option().map(link::provider_id))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// Whether `provider` says only a login can make it usable again.
-fn needs_login(providers: &Providers, provider: &ProviderId) -> bool {
-    providers
-        .get(provider)
-        .is_some_and(|provider| provider.ready().is_err())
+fn needs_login(list: &pb::ListProvidersResponse, provider: &ProviderId) -> bool {
+    listed(list, provider).is_some_and(|provider| !provider.available)
+}
+
+/// Whether the host can sign in to `provider` interactively.
+fn supports_login(list: &pb::ListProvidersResponse, provider: &ProviderId) -> bool {
+    listed(list, provider).is_some_and(|provider| provider.interactive_login)
+}
+
+/// One interactive sign-in over the host: the authorization URL goes to
+/// `url` when the host has one, a pasted redirect or code comes back on
+/// `manual`, and readiness is listed again once it completes.
+fn login(
+    providers: Arc<dyn link::Providers>,
+    provider: ProviderId,
+    url: tokio::sync::oneshot::Sender<String>,
+    manual: tokio::sync::oneshot::Receiver<String>,
+) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+    use anyhow::Context as _;
+    use futures_util::StreamExt as _;
+    use pb::__buffa::oneof::start_provider_login_response::Update;
+
+    let supported = supports_login(&providers.list(), &provider);
+    Box::pin(async move {
+        anyhow::ensure!(
+            supported,
+            "This provider does not support interactive sign-in"
+        );
+        // Cancelling the panel drops this future, and with it the host's
+        // response stream. There is no background sign-in to rejoin.
+        tokio::time::timeout(Duration::from_secs(310), async {
+            let mut stream = providers.start_login(&provider);
+            let first = stream
+                .next()
+                .await
+                .transpose()?
+                .and_then(|frame| frame.update);
+            let last = if let Some(Update::Authorization(auth)) = first {
+                url.send(auth.url)
+                    .map_err(|_| anyhow::anyhow!("Provider sign-in panel closed"))?;
+                let input_handle = auth.input_handle;
+                let submit = async {
+                    let Ok(value) = manual.await else {
+                        return std::future::pending().await;
+                    };
+                    providers.submit_login(input_handle, value).await
+                };
+                // A callback through the browser may complete even while the
+                // terminal's optional submission is in flight.
+                let frame = tokio::select! {
+                    biased;
+                    frame = stream.next() => frame,
+                    sent = submit => {
+                        sent?;
+                        stream.next().await
+                    }
+                };
+                frame.transpose()?.and_then(|frame| frame.update)
+            } else {
+                first
+            };
+            anyhow::ensure!(
+                matches!(last, Some(Update::Completed(_))),
+                "The daemon ended provider sign-in without a result"
+            );
+            providers.refresh().await.map(|_| ())
+        })
+        .await
+        .context("Provider sign-in timed out")?
+    })
 }
 
 /// Run one provider's browser login on a full-screen panel. The second factor
@@ -2451,7 +2532,7 @@ fn needs_login(providers: &Providers, provider: &ProviderId) -> bool {
 async fn sign_in(
     panel: &mut impl ProviderPanel,
     keys: &mut Keys,
-    login: &dyn ProviderLogin,
+    providers: &Arc<dyn link::Providers>,
     provider: &ProviderId,
 ) -> Result<Option<Result<()>>> {
     let (url_tx, mut url_rx) = tokio::sync::oneshot::channel();
@@ -2460,9 +2541,11 @@ async fn sign_in(
     let mut manual_tx = Some(manual_tx);
     let mut authorization_url: Option<String> = None;
     let mut authorization = Input::new();
-    let mut authenticating = login.login(provider, url_tx, manual_rx);
+    let mut authenticating = login(providers.clone(), provider.clone(), url_tx, manual_rx);
     let title = format!("Sign in to {}", provider.label());
-    let notice = login.notice(provider);
+    let notice = listed(&providers.list(), provider)
+        .filter(|entry| entry.interactive_login)
+        .and_then(|entry| entry.login_notice.clone());
     let mut clipboard = None;
     let completed = loop {
         panel.draw(|f| {
@@ -2607,28 +2690,34 @@ async fn sign_in(
     Ok(completed)
 }
 
+/// What the picker offers for provider `name`, as `entry` (its listing, when
+/// the host has it) and the host's catalog say.
 async fn load_catalog(
-    providers: Providers,
-    login: Option<Arc<dyn ProviderLogin>>,
+    providers: Arc<dyn link::Providers>,
+    entry: Option<pb::Provider>,
     name: ProviderId,
 ) -> (ProviderId, CatalogLoad) {
-    let Some(provider) = providers.get(&name).cloned() else {
+    let Some(entry) = entry else {
         return (
             name,
             CatalogLoad::Unavailable("provider disappeared".into()),
         );
     };
-    if let Err(error) = provider.ready() {
-        let load = if login.as_ref().is_some_and(|login| login.supports(&name)) {
+    if !entry.available {
+        let load = if entry.interactive_login {
             CatalogLoad::Login
         } else {
-            CatalogLoad::Unavailable(error.to_string())
+            CatalogLoad::Unavailable(format!("provider `{name}` is not ready on the daemon"))
         };
         return (name, load);
     }
-    let models = provider.models().await;
+    // A catalog the host could not give still offers the configured default.
+    let (models, unavailable) = match providers.model_info(&name, "").await {
+        Ok(info) => (info.models, info.unavailable_models),
+        Err(_) => (vec![entry.default_model.clone()], Vec::new()),
+    };
     if models.is_empty() {
-        let load = if login.as_ref().is_some_and(|login| login.supports(&name)) {
+        let load = if entry.interactive_login {
             CatalogLoad::Login
         } else {
             CatalogLoad::Unavailable("provider returned no models".into())
@@ -2636,19 +2725,15 @@ async fn load_catalog(
         return (name, load);
     }
     let catalog = futures_util::future::join_all(models.into_iter().map(|model| {
-        let provider = provider.clone();
+        let info = providers.model_info(&name, &model);
         async move {
-            let effort = provider.effort_options(&model).await;
-            let display_name = provider.model_display_name(&model).await;
             picker::ModelChoice {
                 id: model,
-                display_name,
-                effort,
+                info: info.await.unwrap_or_default(),
             }
         }
     }))
     .await;
-    let unavailable = provider.unavailable_models().await;
     (name, CatalogLoad::Ready(catalog, unavailable))
 }
 
@@ -3974,7 +4059,12 @@ impl Ui {
     ) -> Result<()> {
         // The provider list is local, so the picker opens on the keystroke. The
         // catalogs are fetched underneath it and fill in as they land.
-        let names: Vec<ProviderId> = self.opts.providers.names().into_iter().cloned().collect();
+        let names = self
+            .opts
+            .providers
+            .as_ref()
+            .map(|providers| provider_names(&providers.list()))
+            .unwrap_or_default();
 
         let snapshot = self.inbox.snapshot();
         let provider = snapshot
@@ -4025,16 +4115,12 @@ impl Ui {
         panel: &mut impl ProviderPanel,
         keys: &mut Keys,
     ) -> Result<Option<(ProviderId, String, Option<String>)>> {
-        let providers = self.opts.providers.clone();
-        let login = self.opts.provider_login.clone();
-        // Attached readiness is a cache. Refresh it before choosing which
-        // providers need catalogs or sign-in, without holding up picker input.
-        let refresh = async {
-            match &login {
-                Some(login) => login.refresh().await,
-                None => Ok(()),
-            }
+        let Some(providers) = self.opts.providers.clone() else {
+            return Ok(None);
         };
+        // Readiness is as last listed. List it again before choosing which
+        // providers need catalogs or sign-in, without holding up picker input.
+        let refresh = providers.refresh();
         tokio::pin!(refresh);
         let mut refreshing = true;
         let mut fetch = futures_util::stream::FuturesUnordered::new();
@@ -4079,8 +4165,9 @@ impl Ui {
                     match result {
                         // Load independent catalogs concurrently, so a held
                         // lookup never keeps the others on "loading…".
-                        Ok(()) => fetch.extend(names.iter().cloned().map(|name| {
-                            load_catalog(providers.clone(), login.clone(), name)
+                        Ok(list) => fetch.extend(names.iter().cloned().map(|name| {
+                            let entry = listed(&list, &name).cloned();
+                            load_catalog(providers.clone(), entry, name)
                         })),
                         Err(error) => {
                             for name in names {
@@ -4096,9 +4183,18 @@ impl Ui {
                         match catalog {
                             CatalogLoad::Ready(catalog, unavailable) => {
                                 for choice in &catalog {
-                                    self.inbox.observe_effort_options(
-                                        &name, &choice.id, choice.effort.clone(),
-                                    );
+                                    self.inbox.observe_effort_options(pb::ObservedEffortOptions {
+                                        provider: pb::ProviderIdentity {
+                                            r#type: name.kind.clone(),
+                                            name: name.name.clone(),
+                                            ..Default::default()
+                                        }
+                                        .into(),
+                                        model: choice.id.clone(),
+                                        levels: choice.info.efforts.clone(),
+                                        default_effort: choice.info.default_effort.clone(),
+                                        ..Default::default()
+                                    });
                                 }
                                 picker.set_catalog(&name, catalog, unavailable);
                             },
@@ -4142,20 +4238,13 @@ impl Ui {
                     effort,
                 } => return Ok(Some((provider, model, effort))),
                 picker::Outcome::Login { provider } => {
-                    let Some(login) = self.opts.provider_login.clone() else {
-                        picker.set_unavailable(&provider, "this frontend cannot log in".into());
-                        continue;
-                    };
                     picker.set_authenticating(&provider);
                     panel.draw(|frame| view::picker_panel(frame, picker))?;
-                    match sign_in(panel, keys, login.as_ref(), &provider).await? {
+                    match sign_in(panel, keys, &providers, &provider).await? {
                         Some(Ok(())) => {
                             picker.set_loading(&provider);
-                            fetch.push(load_catalog(
-                                providers.clone(),
-                                self.opts.provider_login.clone(),
-                                provider,
-                            ));
+                            let entry = listed(&providers.list(), &provider).cloned();
+                            fetch.push(load_catalog(providers.clone(), entry, provider));
                         }
                         Some(Err(error)) => picker.set_login(&provider, Some(error.to_string())),
                         None => picker.set_login(&provider, None),
@@ -4180,28 +4269,31 @@ impl Ui {
         open: impl FnOnce(&mut dyn Screen) -> Result<P>,
     ) -> Result<()> {
         let provider = self.status.provider.clone();
-        let Some(login) = self
+        let Some(providers) = self
             .opts
-            .provider_login
+            .providers
             .clone()
-            .filter(|login| login.supports(&provider))
+            .filter(|providers| supports_login(&providers.list(), &provider))
         else {
             return Ok(());
         };
-        if let Err(error) = login.refresh().await {
-            self.diagnostic(
-                Severity::Warning,
-                "login",
-                format!("could not check provider readiness: {error:#}"),
-            );
-            return self.draw_now(screen);
-        }
-        if !needs_login(&self.opts.providers, &provider) {
+        let list = match providers.refresh().await {
+            Ok(list) => list,
+            Err(error) => {
+                self.diagnostic(
+                    Severity::Warning,
+                    "login",
+                    format!("could not check provider readiness: {error:#}"),
+                );
+                return self.draw_now(screen);
+            }
+        };
+        if !needs_login(&list, &provider) {
             return Ok(());
         }
         let completed = {
             let mut panel = open(screen)?;
-            sign_in(&mut panel, keys, login.as_ref(), &provider).await?
+            sign_in(&mut panel, keys, &providers, &provider).await?
         };
         self.refit_with_keys(screen, keys).await?;
         let provider = provider.label();
@@ -6191,6 +6283,8 @@ mod tests {
     mod automatic_names;
     pub(crate) mod fake;
     mod hyperlinks;
+    mod local_providers;
+    pub(crate) use local_providers::LocalProviders;
     mod provider_dispatch;
     mod restored_history;
     mod terminal_loss;
@@ -6527,8 +6621,7 @@ mod tests {
             opts: Options {
                 browser_profile: None,
                 browser: None,
-                providers: Providers::new(),
-                provider_login: None,
+                providers: None,
                 sessions: None,
                 save_selection: None,
                 show_reasoning,
@@ -9878,7 +9971,7 @@ mod tests {
 
     #[tokio::test]
     async fn picker_metadata_keeps_catalog_labels_separate_from_choice_ids() {
-        let mut providers = Providers::new();
+        let mut providers = bruh_core::provider::Providers::new();
         providers.register(Arc::new(bruh_core::mock::Mock::new(
             serde_json::from_str(
                 r#"{
@@ -9892,16 +9985,21 @@ mod tests {
             )
             .unwrap(),
         )));
-        let (name, loaded) =
-            load_catalog(providers, None, ProviderId::default_instance("mock")).await;
+        let local = LocalProviders(providers);
+        let name = ProviderId::default_instance("mock");
+        let entry = listed(&link::Providers::list(&local), &name).cloned();
+        let (name, loaded) = load_catalog(Arc::new(local), entry, name).await;
         let CatalogLoad::Ready(choices, unavailable) = loaded else {
             panic!("mock catalog was not ready");
         };
         assert_eq!(choices[0].id, "opaque-id");
-        assert_eq!(choices[0].display_name.as_deref(), Some("Friendly name"));
-        assert_eq!(choices[0].effort.levels, ["low", "high"]);
+        assert_eq!(
+            choices[0].info.display_name.as_deref(),
+            Some("Friendly name")
+        );
+        assert_eq!(choices[0].info.efforts, ["low", "high"]);
         assert_eq!(choices[1].id, "unnamed-id");
-        assert!(choices[1].display_name.is_none());
+        assert!(choices[1].info.display_name.is_none());
         let mut picker = picker::Picker::new(vec![name.clone()], &name);
         picker.set_catalog(&name, choices, unavailable);
         picker.key(KeyCode::Enter);
@@ -9937,12 +10035,13 @@ mod tests {
                 anyhow::bail!("not called")
             }
         }
-        let mut providers = Providers::new();
+        let mut providers = bruh_core::provider::Providers::new();
         providers.register(Arc::new(Refused));
         providers.register(Arc::new(bruh_core::mock::Mock::new(
             serde_json::from_str(r#"{"steps":[]}"#).unwrap(),
         )));
 
+        let providers = link::Providers::list(&LocalProviders(providers));
         assert!(needs_login(
             &providers,
             &ProviderId::default_instance("refused")

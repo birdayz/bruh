@@ -2,7 +2,11 @@
 
 use super::*;
 use async_trait::async_trait;
-use bruh_core::provider::{Instance, Provider, Request, Response, UnavailableModel};
+use bruh_core::provider::{
+    EffortOptions, Instance, Provider, Providers, Request, Response, UnavailableModel,
+};
+use futures_util::future::BoxFuture;
+use futures_util::stream::BoxStream;
 use ratatui::backend::TestBackend;
 use std::sync::{
     Mutex,
@@ -48,16 +52,6 @@ impl Leaf {
 
     fn take_calls(&self) -> Vec<LeafCall> {
         std::mem::take(&mut *self.calls.lock().unwrap())
-    }
-
-    fn catalog_calls(&self) -> Vec<LeafCall> {
-        vec![
-            LeafCall::Ready,
-            LeafCall::Models,
-            LeafCall::Effort(self.model.clone()),
-            LeafCall::Label(self.model.clone()),
-            LeafCall::Unavailable,
-        ]
     }
 }
 
@@ -138,80 +132,198 @@ impl Provider for Leaf {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum LoginCall {
-    Supports(ProviderId),
-    Authenticate(ProviderId),
+/// What the terminal asked the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HostCall {
+    List,
+    ModelInfo(ProviderId, String),
+    Login(ProviderId),
+    Submit,
 }
 
-struct RecordingLogin {
+/// The host's view of the fixture's accounts, in the protocol's terms: it
+/// reads each account's state without asking the account anything.
+struct Host {
+    leaves: Vec<(ProviderId, Arc<Leaf>)>,
+    /// The one account the host can sign in to.
     supported: ProviderId,
-    leaf: Arc<Leaf>,
-    calls: Mutex<Vec<LoginCall>>,
+    calls: Mutex<Vec<HostCall>>,
+    /// Readiness the account has by the next listing: another viewer signed
+    /// in meanwhile, say.
     refresh_to: Mutex<Option<bool>>,
 }
 
-impl ProviderLogin for RecordingLogin {
-    fn supports(&self, provider: &ProviderId) -> bool {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(LoginCall::Supports(provider.clone()));
-        provider == &self.supported
+impl Host {
+    fn take_calls(&self) -> Vec<HostCall> {
+        std::mem::take(&mut *self.calls.lock().unwrap())
     }
 
-    fn refresh(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
-        Box::pin(async move {
-            if let Some(ready) = self.refresh_to.lock().unwrap().take() {
-                self.leaf.ready.store(ready, Ordering::SeqCst);
-            }
-            Ok(())
-        })
+    fn record(&self, call: HostCall) {
+        self.calls.lock().unwrap().push(call);
     }
 
-    fn login(
+    fn leaf(&self, id: &ProviderId) -> Option<Arc<Leaf>> {
+        self.leaves
+            .iter()
+            .find(|(leaf, _)| leaf == id)
+            .map(|(_, leaf)| leaf.clone())
+    }
+}
+
+fn identity(id: &ProviderId) -> pb::ProviderIdentity {
+    pb::ProviderIdentity {
+        r#type: id.kind.clone(),
+        name: id.name.clone(),
+        ..Default::default()
+    }
+}
+
+impl link::Providers for Host {
+    fn list(&self) -> pb::ListProvidersResponse {
+        pb::ListProvidersResponse {
+            providers: self
+                .leaves
+                .iter()
+                .map(|(id, leaf)| pb::Provider {
+                    id: identity(id).into(),
+                    available: leaf.ready.load(Ordering::SeqCst),
+                    default_model: leaf.model.clone(),
+                    interactive_login: *id == self.supported,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn refresh(&self) -> BoxFuture<'static, Result<pb::ListProvidersResponse>> {
+        self.record(HostCall::List);
+        if let Some(ready) = self.refresh_to.lock().unwrap().take()
+            && let Some(leaf) = self.leaf(&self.supported)
+        {
+            leaf.ready.store(ready, Ordering::SeqCst);
+        }
+        let list = self.list();
+        Box::pin(async move { Ok(list) })
+    }
+
+    fn model_info(
         &self,
         provider: &ProviderId,
-        url: tokio::sync::oneshot::Sender<String>,
-        _manual: tokio::sync::oneshot::Receiver<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(LoginCall::Authenticate(provider.clone()));
-        let _ = url.send(format!("https://login.invalid/{provider}"));
+        model: &str,
+    ) -> BoxFuture<'static, Result<pb::GetModelInfoResponse>> {
+        self.record(HostCall::ModelInfo(provider.clone(), model.into()));
+        let leaf = self.leaf(provider);
+        let model = model.to_string();
+        Box::pin(async move {
+            let leaf = leaf.ok_or_else(|| anyhow::anyhow!("no such provider"))?;
+            if model.is_empty() {
+                return Ok(pb::GetModelInfoResponse {
+                    default_model: leaf.model.clone(),
+                    models: if leaf.empty_catalog.load(Ordering::SeqCst) {
+                        Vec::new()
+                    } else {
+                        vec![leaf.model.clone()]
+                    },
+                    unavailable_models: vec![pb::UnavailableModel {
+                        name: format!("{}-locked", leaf.model),
+                        reason: format!("{} account only", leaf.label),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                });
+            }
+            Ok(pb::GetModelInfoResponse {
+                default_model: leaf.model.clone(),
+                context_window: Some(leaf.window),
+                efforts: vec![leaf.effort.clone()],
+                default_effort: Some(leaf.effort.clone()),
+                display_name: Some(leaf.label.clone()),
+                ..Default::default()
+            })
+        })
+    }
+
+    fn quota(
+        &self,
+        _: &ProviderId,
+        _: bool,
+    ) -> BoxFuture<'static, Result<pb::GetProviderQuotaResponse>> {
+        Box::pin(async { anyhow::bail!("no quota here") })
+    }
+
+    fn start_login(
+        &self,
+        provider: &ProviderId,
+    ) -> BoxStream<'static, Result<pb::StartProviderLoginResponse>> {
+        use pb::__buffa::oneof::start_provider_login_response::Update;
+        self.record(HostCall::Login(provider.clone()));
+        let authorization = pb::StartProviderLoginResponse {
+            update: Some(Update::Authorization(Box::new(
+                pb::ProviderLoginAuthorization {
+                    url: format!("https://login.invalid/{provider}"),
+                    input_handle: "handle".into(),
+                    ..Default::default()
+                },
+            ))),
+            ..Default::default()
+        };
         let provider = provider.clone();
         let supported = self.supported.clone();
-        let leaf = self.leaf.clone();
-        Box::pin(async move {
-            anyhow::ensure!(
-                provider == supported,
-                "wrong account authenticated: {provider}"
-            );
-            leaf.ready.store(true, Ordering::SeqCst);
-            Ok(())
-        })
+        let leaf = self.leaf(&provider);
+        Box::pin(
+            futures_util::stream::once(async move { Ok(authorization) }).chain(
+                futures_util::stream::once(async move {
+                    anyhow::ensure!(
+                        provider == supported,
+                        "wrong account authenticated: {provider}"
+                    );
+                    if let Some(leaf) = leaf {
+                        leaf.ready.store(true, Ordering::SeqCst);
+                    }
+                    Ok(pb::StartProviderLoginResponse {
+                        update: Some(Update::Completed(Box::default())),
+                        ..Default::default()
+                    })
+                }),
+            ),
+        )
+    }
+
+    fn submit_login(
+        &self,
+        _: String,
+        _: String,
+    ) -> BoxFuture<'static, Result<pb::SubmitProviderLoginResponse>> {
+        self.record(HostCall::Submit);
+        Box::pin(async { Ok(pb::SubmitProviderLoginResponse::default()) })
     }
 }
 
 struct Fixture {
+    /// The agent's providers.
     providers: Providers,
     default: Arc<Leaf>,
     work: Arc<Leaf>,
+    default_id: ProviderId,
     work_id: ProviderId,
-    login: Arc<RecordingLogin>,
+    host: Arc<Host>,
 }
 
 fn fixture(work_ready: bool) -> Fixture {
     let default = Arc::new(Leaf::new("default", true, 23_000));
     let work = Arc::new(Leaf::new("work", work_ready, 123_000));
+    let default_id = ProviderId::new("dispatch", "default");
     let work_id = ProviderId::new("dispatch", "work");
     let mut providers = Providers::new();
     providers.register(Arc::new(Instance::new("default".into(), default.clone())));
     providers.register(Arc::new(Instance::new("work".into(), work.clone())));
-    let login = Arc::new(RecordingLogin {
+    let host = Arc::new(Host {
+        leaves: vec![
+            (default_id.clone(), default.clone()),
+            (work_id.clone(), work.clone()),
+        ],
         supported: work_id.clone(),
-        leaf: work.clone(),
         calls: Mutex::new(Vec::new()),
         refresh_to: Mutex::new(None),
     });
@@ -219,8 +331,90 @@ fn fixture(work_ready: bool) -> Fixture {
         providers,
         default,
         work,
+        default_id,
         work_id,
-        login,
+        host,
+    }
+}
+
+impl Fixture {
+    fn shown(&self) -> Option<Arc<dyn link::Providers>> {
+        Some(self.host.clone())
+    }
+}
+
+/// A host whose one provider signs in when the test says: with an
+/// authorization URL first, or none.
+struct LoginOnly {
+    url: Option<&'static str>,
+    completion: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+}
+
+impl link::Providers for LoginOnly {
+    fn list(&self) -> pb::ListProvidersResponse {
+        pb::ListProvidersResponse {
+            providers: vec![pb::Provider {
+                id: identity(&ProviderId::new("dispatch", "work")).into(),
+                interactive_login: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+    fn refresh(&self) -> BoxFuture<'static, Result<pb::ListProvidersResponse>> {
+        let list = self.list();
+        Box::pin(async move { Ok(list) })
+    }
+    fn model_info(
+        &self,
+        _: &ProviderId,
+        _: &str,
+    ) -> BoxFuture<'static, Result<pb::GetModelInfoResponse>> {
+        Box::pin(async { anyhow::bail!("no catalog here") })
+    }
+    fn quota(
+        &self,
+        _: &ProviderId,
+        _: bool,
+    ) -> BoxFuture<'static, Result<pb::GetProviderQuotaResponse>> {
+        Box::pin(async { anyhow::bail!("no quota here") })
+    }
+    fn start_login(
+        &self,
+        _: &ProviderId,
+    ) -> BoxStream<'static, Result<pb::StartProviderLoginResponse>> {
+        use pb::__buffa::oneof::start_provider_login_response::Update;
+        let authorization = self.url.map(|url| {
+            Ok(pb::StartProviderLoginResponse {
+                update: Some(Update::Authorization(Box::new(
+                    pb::ProviderLoginAuthorization {
+                        url: url.into(),
+                        input_handle: "handle".into(),
+                        ..Default::default()
+                    },
+                ))),
+                ..Default::default()
+            })
+        });
+        let completion = self.completion.lock().unwrap().take().unwrap();
+        Box::pin(
+            futures_util::stream::iter(authorization).chain(futures_util::stream::once(
+                async move {
+                    completion.await?;
+                    Ok(pb::StartProviderLoginResponse {
+                        update: Some(Update::Completed(Box::default())),
+                        ..Default::default()
+                    })
+                },
+            )),
+        )
+    }
+    fn submit_login(
+        &self,
+        _: String,
+        _: String,
+    ) -> BoxFuture<'static, Result<pb::SubmitProviderLoginResponse>> {
+        Box::pin(async { Ok(pb::SubmitProviderLoginResponse::default()) })
     }
 }
 
@@ -283,12 +477,16 @@ async fn initialization_loads_metadata_and_status_from_the_selected_named_instan
     for include_default in [true, false] {
         let fixture = fixture(true);
         let selected = fixture.providers.get(&fixture.work_id).unwrap().clone();
-        let mut providers = Providers::new();
-        if include_default {
-            providers = fixture.providers.clone();
-        } else {
-            providers.register(selected.clone());
-        }
+        let host = Arc::new(Host {
+            leaves: if include_default {
+                fixture.host.leaves.clone()
+            } else {
+                vec![(fixture.work_id.clone(), fixture.work.clone())]
+            },
+            supported: fixture.work_id.clone(),
+            calls: Mutex::new(Vec::new()),
+            refresh_to: Mutex::new(None),
+        });
         let settings = bruh_core::action::Settings {
             provider: selected.id(),
             model: selected.default_model().into(),
@@ -299,8 +497,7 @@ async fn initialization_loads_metadata_and_status_from_the_selected_named_instan
             Some(bruh_web::proto_conv::settings_to_proto(&settings)),
         ));
         let mut options = ui(false).opts;
-        options.providers = providers;
-        options.provider_login = Some(fixture.login.clone());
+        options.providers = Some(host.clone());
         let start = link_start(&[], settings.provider, &settings.model, queue);
         let mut ui = Ui::new(start, options, 160).await.unwrap();
         assert_eq!(ui.status.provider, fixture.work_id);
@@ -322,14 +519,14 @@ async fn initialization_loads_metadata_and_status_from_the_selected_named_instan
         assert!(status.contains("dispatch/work/work-model"), "{status}");
         assert!(status.contains("work-effort"), "{status}");
         assert_eq!(
-            fixture.work.take_calls(),
-            [
-                LeafCall::Effort("work-model".into()),
-                LeafCall::Window("work-model".into()),
-            ]
+            host.take_calls(),
+            [HostCall::ModelInfo(
+                fixture.work_id.clone(),
+                "work-model".into()
+            )]
         );
+        assert!(fixture.work.take_calls().is_empty());
         assert!(fixture.default.take_calls().is_empty());
-        assert!(fixture.login.calls.lock().unwrap().is_empty());
         assert!(ui.selection_saves.rx.try_recv().is_err());
     }
 }
@@ -337,44 +534,44 @@ async fn initialization_loads_metadata_and_status_from_the_selected_named_instan
 #[tokio::test]
 async fn catalog_queries_only_the_requested_full_pair_and_retains_its_metadata() {
     let fixture = fixture(true);
-    let (id, loaded) = load_catalog(
-        fixture.providers.clone(),
-        Some(fixture.login.clone()),
-        fixture.work_id.clone(),
-    )
-    .await;
+    let providers = fixture.shown().unwrap();
+    let entry = listed(&providers.list(), &fixture.work_id).cloned();
+    let (id, loaded) = load_catalog(providers.clone(), entry, fixture.work_id.clone()).await;
     assert_eq!(id, fixture.work_id);
     let CatalogLoad::Ready(choices, unavailable) = loaded else {
         panic!("named account catalog was not ready");
     };
     assert_eq!(choices.len(), 1);
     assert_eq!(choices[0].id, fixture.work.model);
-    assert_eq!(choices[0].display_name.as_ref(), Some(&fixture.work.label));
     assert_eq!(
-        choices[0].effort.levels.as_slice(),
+        choices[0].info.display_name.as_ref(),
+        Some(&fixture.work.label)
+    );
+    assert_eq!(
+        choices[0].info.efforts.as_slice(),
         std::slice::from_ref(&fixture.work.effort)
     );
     assert_eq!(
-        choices[0].effort.default.as_ref(),
+        choices[0].info.default_effort.as_ref(),
         Some(&fixture.work.effort)
     );
     assert_eq!(unavailable[0].name, "work-model-locked");
-    assert_eq!(fixture.work.take_calls(), fixture.work.catalog_calls());
-    assert!(fixture.default.take_calls().is_empty());
-    assert!(fixture.login.calls.lock().unwrap().is_empty());
+    assert_eq!(
+        fixture.host.take_calls(),
+        [
+            HostCall::ModelInfo(fixture.work_id.clone(), String::new()),
+            HostCall::ModelInfo(fixture.work_id.clone(), fixture.work.model.clone()),
+        ]
+    );
 
     let missing = ProviderId::new("dispatch", "removed");
-    let (id, loaded) = load_catalog(
-        fixture.providers,
-        Some(fixture.login.clone()),
-        missing.clone(),
-    )
-    .await;
+    let entry = listed(&providers.list(), &missing).cloned();
+    let (id, loaded) = load_catalog(providers, entry, missing.clone()).await;
     assert_eq!(id, missing);
     assert!(matches!(loaded, CatalogLoad::Unavailable(_)));
+    assert!(fixture.host.take_calls().is_empty());
     assert!(fixture.work.take_calls().is_empty());
     assert!(fixture.default.take_calls().is_empty());
-    assert!(fixture.login.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -385,27 +582,27 @@ async fn catalog_login_support_is_checked_for_the_exact_unready_or_empty_instanc
             .work
             .empty_catalog
             .store(empty_catalog, Ordering::SeqCst);
-        let (id, loaded) = load_catalog(
-            fixture.providers,
-            Some(fixture.login.clone()),
-            fixture.work_id.clone(),
-        )
-        .await;
+        let providers = fixture.shown().unwrap();
+        let entry = listed(&providers.list(), &fixture.work_id).cloned();
+        let (id, loaded) = load_catalog(providers, entry, fixture.work_id.clone()).await;
         assert_eq!(id, fixture.work_id);
         assert!(matches!(loaded, CatalogLoad::Login));
         assert_eq!(
-            fixture.work.take_calls(),
+            fixture.host.take_calls(),
             if empty_catalog {
-                vec![LeafCall::Ready, LeafCall::Models]
+                vec![HostCall::ModelInfo(fixture.work_id.clone(), String::new())]
             } else {
-                vec![LeafCall::Ready]
+                vec![]
             }
         );
+        // An unready sibling the host cannot sign in to is unavailable, not a login.
+        fixture.default.ready.store(false, Ordering::SeqCst);
+        let providers = fixture.shown().unwrap();
+        let entry = listed(&providers.list(), &fixture.default_id).cloned();
+        let (_, loaded) = load_catalog(providers, entry, fixture.default_id.clone()).await;
+        assert!(matches!(loaded, CatalogLoad::Unavailable(_)));
+        assert!(fixture.work.take_calls().is_empty());
         assert!(fixture.default.take_calls().is_empty());
-        assert_eq!(
-            *fixture.login.calls.lock().unwrap(),
-            [LoginCall::Supports(fixture.work_id)]
-        );
     }
 }
 
@@ -414,8 +611,7 @@ async fn ctrl_p_authenticates_and_reloads_only_the_selected_instance() {
     let fixture = fixture(false);
     let mut ui = ui(false);
     ui.status = Status::new(fixture.work_id.clone(), &fixture.work.model);
-    ui.opts.providers = fixture.providers.clone();
-    ui.opts.provider_login = Some(fixture.login.clone());
+    ui.opts.providers = fixture.shown();
     assert!(matches!(
         ui.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL)),
         Action::Pick
@@ -465,22 +661,41 @@ async fn ctrl_p_authenticates_and_reloads_only_the_selected_instance() {
             }
         ))
     );
+    let calls = fixture.host.take_calls();
+    let about = |id: &ProviderId| -> Vec<HostCall> {
+        calls
+            .iter()
+            .filter(
+                |call| matches!(call, HostCall::ModelInfo(of, _) | HostCall::Login(of) if of == id),
+            )
+            .cloned()
+            .collect()
+    };
+    // Opening Ctrl-P lists readiness and loads every ready catalog once;
+    // only the authenticated account is loaded after its sign-in, which
+    // lists readiness again.
     assert_eq!(
-        *fixture.login.calls.lock().unwrap(),
+        about(&fixture.work_id),
         [
-            LoginCall::Supports(fixture.work_id.clone()),
-            LoginCall::Authenticate(fixture.work_id),
+            HostCall::Login(fixture.work_id.clone()),
+            HostCall::ModelInfo(fixture.work_id.clone(), String::new()),
+            HostCall::ModelInfo(fixture.work_id.clone(), fixture.work.model.clone()),
         ]
     );
-    let mut expected = vec![LeafCall::Ready];
-    expected.extend(fixture.work.catalog_calls());
-    assert_eq!(fixture.work.take_calls(), expected);
-    // Opening Ctrl-P loads every catalog once; only the authenticated account
-    // gets a second readiness/catalog query after login.
     assert_eq!(
-        fixture.default.take_calls(),
-        fixture.default.catalog_calls()
+        about(&fixture.default_id),
+        [
+            HostCall::ModelInfo(fixture.default_id.clone(), String::new()),
+            HostCall::ModelInfo(fixture.default_id.clone(), fixture.default.model.clone()),
+        ]
     );
+    assert_eq!(
+        calls.iter().filter(|call| **call == HostCall::List).count(),
+        2
+    );
+    assert!(!calls.contains(&HostCall::Submit));
+    assert!(fixture.work.take_calls().is_empty());
+    assert!(fixture.default.take_calls().is_empty());
 }
 
 #[tokio::test]
@@ -488,8 +703,7 @@ async fn request_failure_authenticates_the_failed_instance_not_its_ready_sibling
     let fixture = fixture(true);
     let mut ui = ui(false);
     ui.status = Status::new(fixture.work_id.clone(), &fixture.work.model);
-    ui.opts.providers = fixture.providers;
-    ui.opts.provider_login = Some(fixture.login.clone());
+    ui.opts.providers = fixture.shown();
     let (root, mut news) = scripted();
     ui.root = Some(root);
     ui.inbox
@@ -518,7 +732,7 @@ async fn request_failure_authenticates_the_failed_instance_not_its_ready_sibling
         "request failure did not offer authentication"
     );
     assert!(fixture.default.take_calls().is_empty());
-    assert!(fixture.login.calls.lock().unwrap().is_empty());
+    assert!(fixture.host.take_calls().is_empty());
     assert!(!fixture.work.ready.load(Ordering::SeqCst));
     assert!(fixture.default.ready.load(Ordering::SeqCst));
 
@@ -537,13 +751,14 @@ async fn request_failure_authenticates_the_failed_instance_not_its_ready_sibling
             .await
             .expect("failure recovery sign-in did not finish");
     result.unwrap();
-    assert_eq!(fixture.work.take_calls(), [LeafCall::Ready]);
+    assert!(fixture.work.take_calls().is_empty());
     assert!(fixture.default.take_calls().is_empty());
     assert_eq!(
-        *fixture.login.calls.lock().unwrap(),
+        fixture.host.take_calls(),
         [
-            LoginCall::Supports(fixture.work_id.clone()),
-            LoginCall::Authenticate(fixture.work_id),
+            HostCall::List,
+            HostCall::Login(fixture.work_id.clone()),
+            HostCall::List,
         ]
     );
     assert!(fixture.work.ready.load(Ordering::SeqCst));
@@ -552,41 +767,12 @@ async fn request_failure_authenticates_the_failed_instance_not_its_ready_sibling
 
 #[tokio::test]
 async fn sign_in_consumes_the_url_receiver_once_on_success_or_sender_closure() {
-    struct HeldLogin {
-        url: Option<&'static str>,
-        completion: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
-    }
-
-    impl ProviderLogin for HeldLogin {
-        fn supports(&self, _: &ProviderId) -> bool {
-            true
-        }
-
-        fn login(
-            &self,
-            _: &ProviderId,
-            url: tokio::sync::oneshot::Sender<String>,
-            _manual: tokio::sync::oneshot::Receiver<String>,
-        ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
-            if let Some(value) = self.url {
-                url.send(value.into()).unwrap();
-            } else {
-                drop(url);
-            }
-            let completion = self.completion.lock().unwrap().take().unwrap();
-            Box::pin(async move {
-                completion.await?;
-                Ok(())
-            })
-        }
-    }
-
     for fixture_url in [None, Some("https://login.invalid/dispatch/work")] {
         let (complete, completion) = tokio::sync::oneshot::channel();
-        let login = HeldLogin {
+        let login: Arc<dyn link::Providers> = Arc::new(LoginOnly {
             url: fixture_url,
             completion: Mutex::new(Some(completion)),
-        };
+        });
         let (mut panel, mut frames) = RecordingPanel::new();
         let (mut keys, keyboard) = Keys::scripted();
         let provider = ProviderId::new("dispatch", "work");
@@ -600,9 +786,10 @@ async fn sign_in_consumes_the_url_receiver_once_on_success_or_sender_closure() {
             };
             // A second frame acknowledges consumption of the URL result while
             // authentication remains held. An extra key forces another select
-            // iteration before completion, including when no URL was sent.
-            let frame = frame_containing(&mut frames, after_url).await;
+            // iteration before completion, including when no URL was sent:
+            // then the sender closes only as authentication completes.
             if let Some(url) = fixture_url {
+                let frame = frame_containing(&mut frames, after_url).await;
                 assert!(frame.contains(url), "{frame}");
             }
             press(&keyboard, KeyCode::Left);
@@ -625,27 +812,12 @@ async fn sign_in_consumes_the_url_receiver_once_on_success_or_sender_closure() {
 
 #[tokio::test]
 async fn completed_sign_in_consumes_queued_and_late_pastes_before_releasing_input() {
-    struct BrowserCallback(Mutex<Option<tokio::sync::oneshot::Receiver<()>>>);
-    impl ProviderLogin for BrowserCallback {
-        fn supports(&self, _: &ProviderId) -> bool {
-            true
-        }
-
-        fn login(
-            &self,
-            _: &ProviderId,
-            url: tokio::sync::oneshot::Sender<String>,
-            _manual: tokio::sync::oneshot::Receiver<String>,
-        ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
-            url.send("https://login.invalid/authorize".into()).unwrap();
-            let callback = self.0.lock().unwrap().take().unwrap();
-            Box::pin(async move { Ok(callback.await?) })
-        }
-    }
-
     const SENTINEL: &str = "never-send-this-provider-callback-to-chat";
     let (callback, completion) = tokio::sync::oneshot::channel();
-    let login = BrowserCallback(Mutex::new(Some(completion)));
+    let login: Arc<dyn link::Providers> = Arc::new(LoginOnly {
+        url: Some("https://login.invalid/authorize"),
+        completion: Mutex::new(Some(completion)),
+    });
     let (mut panel, mut frames) = RecordingPanel::new();
     let (mut keys, keyboard) = Keys::scripted();
     let provider = ProviderId::new("dispatch", "work");
@@ -703,11 +875,10 @@ fn root_entry_preserves_unset_effort_instead_of_its_resolved_display_label() {
 #[tokio::test]
 async fn request_failure_refreshes_readiness_before_offering_sign_in() {
     let fixture = fixture(false);
-    *fixture.login.refresh_to.lock().unwrap() = Some(true);
+    *fixture.host.refresh_to.lock().unwrap() = Some(true);
     let mut ui = ui(false);
     ui.status = Status::new(fixture.work_id.clone(), &fixture.work.model);
-    ui.opts.providers = fixture.providers;
-    ui.opts.provider_login = Some(fixture.login.clone());
+    ui.opts.providers = fixture.shown();
     let (mut keys, _keyboard) = Keys::scripted();
     let mut screen = Recorder::new(120);
     ui.offer_sign_in_with(&mut screen, &mut keys, |_| -> Result<RecordingPanel> {
@@ -715,10 +886,7 @@ async fn request_failure_refreshes_readiness_before_offering_sign_in() {
     })
     .await
     .unwrap();
-    assert_eq!(fixture.work.take_calls(), [LeafCall::Ready]);
+    assert_eq!(fixture.host.take_calls(), [HostCall::List]);
+    assert!(fixture.work.take_calls().is_empty());
     assert!(fixture.default.take_calls().is_empty());
-    assert_eq!(
-        *fixture.login.calls.lock().unwrap(),
-        [LoginCall::Supports(fixture.work_id)]
-    );
 }

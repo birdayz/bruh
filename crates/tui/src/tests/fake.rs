@@ -5,7 +5,6 @@ use std::sync::Mutex;
 
 use anyhow::Result;
 use bruh_core::delivery;
-use bruh_core::provider::{EffortOptions, ProviderId};
 use bruh_proto::pb;
 
 use crate::link::{self, PendingKind};
@@ -14,7 +13,7 @@ use crate::link::{self, PendingKind};
 pub(crate) struct Queue {
     pub inbox: Mutex<pb::InboxSnapshot>,
     /// Effort options the terminal reported, in order.
-    pub observed: Mutex<Vec<(ProviderId, String, EffortOptions)>>,
+    pub observed: Mutex<Vec<pb::ObservedEffortOptions>>,
     next_action: Mutex<u64>,
     /// What the host's delivery records say of the messages pushed.
     delivered: bruh_core::Inbox,
@@ -121,11 +120,8 @@ impl link::Queue for Queue {
         self.push(PendingKind::Action(Box::new(pending)));
         Some(id)
     }
-    fn observe_effort_options(&self, provider: &ProviderId, model: &str, options: EffortOptions) {
-        self.observed
-            .lock()
-            .unwrap()
-            .push((provider.clone(), model.to_owned(), options));
+    fn observe_effort_options(&self, options: pb::ObservedEffortOptions) {
+        self.observed.lock().unwrap().push(options);
     }
     fn is_empty(&self) -> bool {
         self.inbox.lock().unwrap().empty

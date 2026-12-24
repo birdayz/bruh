@@ -5,7 +5,8 @@
 //! the lesson from two render bugs that shipped because the code could only be
 //! reached through a real terminal.
 
-use bruh_core::provider::{EffortOptions, ProviderId, UnavailableModel};
+use bruh_core::provider::ProviderId;
+use bruh_proto::pb;
 use crossterm::event::KeyCode;
 
 /// What a keypress did.
@@ -34,17 +35,18 @@ enum Catalog {
     Unavailable(String),
 }
 
-/// One selectable catalog entry. Labels never replace the id being chosen.
+/// One selectable catalog entry: a model id and what `GetModelInfo` said
+/// about it. Labels never replace the id being chosen.
 #[derive(Clone)]
 pub struct ModelChoice {
     pub id: String,
-    pub display_name: Option<String>,
-    pub effort: EffortOptions,
+    pub info: pb::GetModelInfoResponse,
 }
 
 impl ModelChoice {
     fn named(&self) -> Option<&str> {
-        self.display_name
+        self.info
+            .display_name
             .as_deref()
             .filter(|name| !name.trim().is_empty() && *name != self.id)
     }
@@ -106,7 +108,7 @@ impl Picker {
         &mut self,
         provider: &ProviderId,
         models: Vec<ModelChoice>,
-        unavailable: Vec<UnavailableModel>,
+        unavailable: Vec<pb::UnavailableModel>,
     ) {
         if let Some((_, slot)) = self.providers.iter_mut().find(|(n, _)| n == provider) {
             *slot = Catalog::Ready(
@@ -119,8 +121,7 @@ impl Picker {
                     .chain(unavailable.into_iter().map(|model| Model {
                         choice: ModelChoice {
                             id: model.name,
-                            display_name: None,
-                            effort: EffortOptions::default(),
+                            info: pb::GetModelInfoResponse::default(),
                         },
                         unavailable: Some(model.reason),
                     }))
@@ -163,8 +164,7 @@ impl Picker {
                 .into_iter()
                 .map(|id| ModelChoice {
                     id,
-                    display_name: None,
-                    effort: EffortOptions::default(),
+                    info: pb::GetModelInfoResponse::default(),
                 })
                 .collect(),
             Vec::new(),
@@ -398,7 +398,7 @@ impl Picker {
                 let effort = if self.cursor == 0 {
                     None
                 } else {
-                    choice.choice.effort.levels.get(self.cursor - 1).cloned()
+                    choice.choice.info.efforts.get(self.cursor - 1).cloned()
                 };
                 if self.cursor > 0 && effort.is_none() {
                     return Outcome::Stay;
@@ -430,12 +430,12 @@ impl Picker {
 }
 
 fn effort_rows(model: &ModelChoice) -> Vec<String> {
-    let default = model.effort.default.as_deref().map_or_else(
+    let default = model.info.default_effort.as_deref().map_or_else(
         || "default".to_string(),
         |level| format!("default ({level})"),
     );
     std::iter::once(default)
-        .chain(model.effort.levels.iter().cloned())
+        .chain(model.info.efforts.iter().cloned())
         .collect()
 }
 
@@ -630,12 +630,15 @@ mod tests {
             &id("kimi-code"),
             vec![ModelChoice {
                 id: "gemini-3.8-flash-tiered".into(),
-                display_name: None,
-                effort: EffortOptions::default(),
+                info: pb::GetModelInfoResponse {
+                    display_name: None,
+                    ..Default::default()
+                },
             }],
-            vec![UnavailableModel {
+            vec![pb::UnavailableModel {
                 name: "Gemini 4 Argon".into(),
                 reason: "Gemini 4 Argon is currently available to Ultra plan subscribers.".into(),
+                ..Default::default()
             }],
         );
         p.key(KeyCode::Enter);
@@ -669,10 +672,11 @@ mod tests {
             &id("kimi-code"),
             vec![ModelChoice {
                 id: "gemini-4-argon-medium".into(),
-                display_name: Some("Gemini 4 Argon".into()),
-                effort: EffortOptions {
-                    levels: vec!["low".into(), "medium".into(), "high".into()],
-                    default: Some("medium".into()),
+                info: pb::GetModelInfoResponse {
+                    display_name: Some("Gemini 4 Argon".into()),
+                    efforts: vec!["low".into(), "medium".into(), "high".into()],
+                    default_effort: Some("medium".into()),
+                    ..Default::default()
                 },
             }],
             Vec::new(),
@@ -714,8 +718,10 @@ mod tests {
                 &id("provider"),
                 vec![ModelChoice {
                     id: "opaque-id".into(),
-                    display_name: name.map(String::from),
-                    effort: EffortOptions::default(),
+                    info: pb::GetModelInfoResponse {
+                        display_name: name.map(String::from),
+                        ..Default::default()
+                    },
                 }],
                 Vec::new(),
             );
@@ -754,10 +760,11 @@ mod tests {
             &id("openai-compat"),
             vec![ModelChoice {
                 id: "gpt-5.6-sol".into(),
-                display_name: None,
-                effort: EffortOptions {
-                    levels: vec!["low".into(), "medium".into(), "high".into()],
-                    default: Some("medium".into()),
+                info: pb::GetModelInfoResponse {
+                    display_name: None,
+                    efforts: vec!["low".into(), "medium".into(), "high".into()],
+                    default_effort: Some("medium".into()),
+                    ..Default::default()
                 },
             }],
             Vec::new(),

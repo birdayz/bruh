@@ -1,12 +1,13 @@
 use super::*;
 use bruh_core::action::Settings;
-use bruh_core::provider::Provider;
+use bruh_proto::pb;
 
 pub(super) struct Loaded {
     generation: u64,
     settings: Settings,
-    window: Option<u64>,
-    options: EffortOptions,
+    /// What `GetModelInfo` said of the model: its context window and effort
+    /// levels. Empty when it could not be asked.
+    info: pb::GetModelInfoResponse,
 }
 
 pub(super) struct Load {
@@ -26,16 +27,17 @@ impl Default for Load {
 }
 
 impl Load {
-    pub fn start(provider: Arc<dyn Provider>, generation: u64, settings: Settings) -> Self {
+    pub fn start(providers: Arc<dyn link::Providers>, generation: u64, settings: Settings) -> Self {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let task = tokio::spawn(async move {
-            let options = provider.effort_options(&settings.model).await;
-            let window = provider.context_window(&settings.model).await;
+            let info = providers
+                .model_info(&settings.provider, &settings.model)
+                .await
+                .unwrap_or_default();
             let _ = tx.send(Loaded {
                 generation,
                 settings,
-                window,
-                options,
+                info,
             });
         });
         Self {
@@ -54,7 +56,7 @@ impl Load {
     pub fn default_effort(&self, snapshot: &bruh_proto::pb::InboxSnapshot) -> Option<&str> {
         let loaded = self.loaded.as_ref()?;
         current(loaded, snapshot)?;
-        loaded.options.default.as_deref()
+        loaded.info.default_effort.as_deref()
     }
 }
 
@@ -84,16 +86,18 @@ impl Ui {
         let Some(settings) = current(&loaded, &snapshot) else {
             return;
         };
-        self.inbox.observe_effort_options(
-            &loaded.settings.provider,
-            &loaded.settings.model,
-            loaded.options.clone(),
-        );
-        self.status.window = loaded.window;
+        self.inbox.observe_effort_options(pb::ObservedEffortOptions {
+            provider: settings.provider.clone(),
+            model: settings.model.clone(),
+            levels: loaded.info.efforts.clone(),
+            default_effort: loaded.info.default_effort.clone(),
+            ..Default::default()
+        });
+        self.status.window = loaded.info.context_window;
         self.status.effort = settings
             .effort
             .clone()
-            .or_else(|| loaded.options.default.clone())
+            .or_else(|| loaded.info.default_effort.clone())
             .unwrap_or_else(|| "default".into());
         self.metadata.loaded = Some(loaded);
         self.dirty = true;
@@ -108,10 +112,11 @@ mod tests {
         Loaded {
             generation,
             settings,
-            window: Some(123_000),
-            options: EffortOptions {
-                levels: vec!["low".into(), "high".into()],
-                default: Some("low".into()),
+            info: pb::GetModelInfoResponse {
+                context_window: Some(123_000),
+                efforts: vec!["low".into(), "high".into()],
+                default_effort: Some("low".into()),
+                ..Default::default()
             },
         }
     }
@@ -197,6 +202,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_the_loader_cancels_its_provider_future() {
+        use bruh_core::provider::Provider as _;
         let provider = Arc::new(bruh_core::mock::Mock::new(
             serde_json::from_str(r#"{"steps":[],"metadata_delay_ms":10000}"#).unwrap(),
         ));
@@ -205,7 +211,13 @@ mod tests {
             model: provider.default_model().into(),
             effort: None,
         };
-        let load = Load::start(provider, 0, settings);
+        let mut providers = bruh_core::provider::Providers::new();
+        providers.register(provider);
+        let load = Load::start(
+            Arc::new(crate::tests::LocalProviders(providers)),
+            0,
+            settings,
+        );
         let aborted = load.task.as_ref().unwrap().abort_handle();
         drop(load);
         tokio::task::yield_now().await;

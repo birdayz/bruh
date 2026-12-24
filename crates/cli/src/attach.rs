@@ -11,17 +11,15 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
-use async_trait::async_trait;
 use bruh_core::action::Settings;
 use bruh_core::delivery;
 use bruh_core::event::EventTx;
 use bruh_core::plugin::{CommandOutput, PluginControl, PluginInput, PluginStatus};
-use bruh_core::provider::{EffortOptions, Provider, ProviderId, ProviderLogin, Providers};
+use bruh_core::provider::ProviderId;
 use bruh_core::session::{Loaded, Meta, SessionWriter};
 use bruh_core::session_store::{
     SessionCursor, SessionInfo, SessionPage, SessionQuery, SessionStore,
@@ -33,10 +31,11 @@ use bruh_tui::link::{ActionKind, ConnectionState, Elsewhere, News, Reconnected, 
 use bruh_web::proto_conv;
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
+use futures_util::stream::BoxStream;
 #[cfg(test)]
 use pb::__buffa::oneof::entry::Kind as EntryKind;
 use pb::__buffa::oneof::{agent_update::Change, watch_response::Update};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, watch};
 
 use crate::Opts;
 
@@ -506,7 +505,8 @@ impl Views {
             )
             .reopening(reopen)
             .timed(self.timing)
-            .owning(self.owned),
+            .owning(self.owned)
+            .with_providers(self.providers.clone()),
         );
         let (earlier, backfill) = backfill(&snapshot);
         // A running snapshot needs the same replacement path as lag recovery:
@@ -577,13 +577,11 @@ impl Views {
     /// are the caller's to add.
     fn options(self: &Arc<Self>, view: &View) -> bruh_tui::Options {
         let link = &view.link;
-        let (providers, provider_login) = providers(link, self.providers.clone());
         bruh_tui::Options {
-            providers,
+            providers: Some(link.clone()),
             sessions: self
                 .catalog
                 .then(|| Arc::new(RemoteStore(link.clone())) as Arc<dyn SessionStore>),
-            provider_login,
             save_selection: self.save_selection.clone(),
             show_reasoning: self.think,
             scrollback: self.scrollback.clone(),
@@ -1448,6 +1446,8 @@ struct Link {
     /// The terminal owns the host (RFC 0037): a session it picks is the
     /// host's to switch to.
     owned: bool,
+    /// The host's providers as `ListProviders` last said.
+    providers: Arc<Mutex<pb::ListProvidersResponse>>,
 }
 
 /// How a snapshot replaces what the terminal shows.
@@ -1506,6 +1506,7 @@ impl Link {
             timing: Timing::default(),
             replaced: std::sync::atomic::AtomicU64::new(0),
             owned: false,
+            providers: Arc::default(),
         }
     }
 
@@ -1578,6 +1579,12 @@ impl Link {
 
     fn owning(mut self, owned: bool) -> Self {
         self.owned = owned;
+        self
+    }
+
+    /// The host's providers, as listed when the terminal attached.
+    fn with_providers(self, providers: pb::ListProvidersResponse) -> Self {
+        *self.providers.lock().unwrap() = providers;
         self
     }
 
@@ -2881,7 +2888,7 @@ impl bruh_tui::link::Queue for Link {
             }
         }
     }
-    fn observe_effort_options(&self, provider: &ProviderId, model: &str, options: EffortOptions) {
+    fn observe_effort_options(&self, options: pb::ObservedEffortOptions) {
         // What a catalog said, not something the human asked for: the next
         // catalog after reconnecting says it again.
         if self.online().is_err() {
@@ -2889,20 +2896,11 @@ impl bruh_tui::link::Queue for Link {
         }
         let id = self.id();
         self.requesting();
-        let res = self.call(
-            self.client.run_action(pb::RunActionRequest {
-                conversation_id: id.clone(),
-                observe_effort_options: pb::ObservedEffortOptions {
-                    provider: bruh_web::provider_identity::to_proto(provider).into(),
-                    model: model.to_string(),
-                    levels: options.levels,
-                    default_effort: options.default,
-                    ..Default::default()
-                }
-                .into(),
-                ..Default::default()
-            }),
-        );
+        let res = self.call(self.client.run_action(pb::RunActionRequest {
+            conversation_id: id.clone(),
+            observe_effort_options: options.into(),
+            ..Default::default()
+        }));
         match res {
             Ok(response) => self.caught_up(&id, response.into_owned().watch_seq, false),
             Err(error) => {
@@ -3426,282 +3424,143 @@ async fn list_providers(
         .into_owned())
 }
 
-/// The daemon's provider instances. Nothing here asks a provider for its
-/// catalog: on a cold daemon that is network work per provider, and the
-/// terminal must not wait for it to start.
-fn providers(
-    link: &Arc<Link>,
-    list: pb::ListProvidersResponse,
-) -> (Providers, Option<Arc<dyn ProviderLogin>>) {
-    let mut registry = Providers::new();
-    let mut remote = HashMap::new();
-    for entry in list.providers {
-        let Some(id) = entry
-            .id
-            .as_option()
-            .map(bruh_web::provider_identity::from_proto)
-        else {
-            continue;
-        };
-        let available = Arc::new(AtomicBool::new(entry.available));
-        remote.insert(
-            id.clone(),
-            LoginProvider {
-                available: available.clone(),
-                interactive: entry.interactive_login,
-                notice: entry.login_notice,
-            },
-        );
-        registry.register(Arc::new(RemoteProvider {
-            link: link.clone(),
-            kind: id.kind.to_string(),
-            id,
-            available,
-            default_model: entry.default_model,
-        }));
+/// The host's providers: Ctrl-P's picker and quota pane, the status bar's
+/// model metadata, and sign-in. Nothing here asks a provider for its catalog
+/// before the terminal does: on a cold host that is network work per
+/// provider, and the terminal must not wait for it to start.
+impl bruh_tui::link::Providers for Link {
+    fn list(&self) -> pb::ListProvidersResponse {
+        self.providers.lock().unwrap().clone()
     }
-    let login = (!remote.is_empty()).then(|| {
-        Arc::new(RemoteLogin {
-            link: link.clone(),
-            providers: Arc::new(remote),
-        }) as Arc<dyn ProviderLogin>
-    });
-    (registry, login)
-}
 
-struct LoginProvider {
-    available: Arc<AtomicBool>,
-    interactive: bool,
-    notice: Option<String>,
-}
-
-struct RemoteLogin {
-    link: Arc<Link>,
-    providers: Arc<HashMap<ProviderId, LoginProvider>>,
-}
-
-async fn refresh_provider_readiness(
-    link: &Link,
-    providers: &HashMap<ProviderId, LoginProvider>,
-) -> Result<()> {
-    link.online()?;
-    let request = link
-        .client
-        .list_providers(pb::ListProvidersRequest::default());
-    let list = link.answer(request).await?.into_owned();
-    let available: HashMap<_, _> = list
-        .providers
-        .into_iter()
-        .filter_map(|entry| {
-            Some((
-                bruh_web::provider_identity::from_proto(entry.id.as_option()?),
-                entry.available,
-            ))
+    fn refresh(&self) -> BoxFuture<'static, Result<pb::ListProvidersResponse>> {
+        let client = self.client.clone();
+        let listing = self.later(async move {
+            client
+                .list_providers(pb::ListProvidersRequest::default())
+                .await
+                .map(|response| response.into_owned())
+        });
+        let providers = self.providers.clone();
+        Box::pin(async move {
+            let list = listing.await?;
+            *providers.lock().unwrap() = list.clone();
+            Ok(list)
         })
-        .collect();
-    for (id, provider) in providers {
-        provider.available.store(
-            available.get(id).copied().unwrap_or(false),
-            Ordering::Relaxed,
-        );
-    }
-    Ok(())
-}
-
-impl ProviderLogin for RemoteLogin {
-    fn supports(&self, provider: &ProviderId) -> bool {
-        self.providers.get(provider).is_some_and(|p| p.interactive)
     }
 
-    fn refresh(&self) -> BoxFuture<'_, Result<()>> {
-        Box::pin(refresh_provider_readiness(&self.link, &self.providers))
-    }
-
-    fn notice(&self, provider: &ProviderId) -> Option<String> {
-        self.providers
-            .get(provider)
-            .filter(|p| p.interactive)?
-            .notice
-            .clone()
-    }
-
-    fn login(
+    fn model_info(
         &self,
         provider: &ProviderId,
-        url: oneshot::Sender<String>,
-        manual: oneshot::Receiver<String>,
-    ) -> BoxFuture<'static, Result<()>> {
-        use pb::__buffa::oneof::start_provider_login_response::Update;
+        model: &str,
+    ) -> BoxFuture<'static, Result<pb::GetModelInfoResponse>> {
+        let client = self.client.clone();
+        let request = pb::GetModelInfoRequest {
+            provider: bruh_web::provider_identity::to_proto(provider).into(),
+            model: model.to_string(),
+            ..Default::default()
+        };
+        // A cold catalog can be network work on the host: bounded by the
+        // attempt's allowance, not a quick call's.
+        attempt(self.timing.attempt, async move {
+            client
+                .get_model_info(request)
+                .await
+                .map(|response| response.into_owned())
+        })
+    }
 
-        let link = self.link.clone();
-        let supported = self.supports(provider);
-        let providers = self.providers.clone();
-        let provider = bruh_web::provider_identity::to_proto(provider);
+    fn quota(
+        &self,
+        provider: &ProviderId,
+        refresh: bool,
+    ) -> BoxFuture<'static, Result<pb::GetProviderQuotaResponse>> {
+        let client = self.client.clone();
+        let request = pb::GetProviderQuotaRequest {
+            provider: bruh_web::provider_identity::to_proto(provider).into(),
+            refresh,
+            ..Default::default()
+        };
+        attempt(self.timing.attempt, async move {
+            client
+                .get_provider_quota(request)
+                .await
+                .map(|response| response.into_owned())
+        })
+    }
+
+    fn start_login(
+        &self,
+        provider: &ProviderId,
+    ) -> BoxStream<'static, Result<pb::StartProviderLoginResponse>> {
+        use futures_util::StreamExt as _;
+        let client = self.client.clone();
+        let request = pb::StartProviderLoginRequest {
+            provider: bruh_web::provider_identity::to_proto(provider).into(),
+            ..Default::default()
+        };
+        let opened = self.later(async move { client.start_provider_login(request).await });
+        futures_util::stream::once(opened)
+            .flat_map(|opened| match opened {
+                Ok(stream) => futures_util::stream::unfold(Some(stream), |stream| async move {
+                    let mut stream = stream?;
+                    match stream.message().await {
+                        Ok(Some(frame)) => Some((Ok(frame.to_owned_message()), Some(stream))),
+                        Ok(None) => None,
+                        Err(error) => Some((Err(rpc_err(error)), None)),
+                    }
+                })
+                .boxed(),
+                Err(error) => futures_util::stream::once(async move { Err(error) }).boxed(),
+            })
+            .boxed()
+    }
+
+    fn submit_login(
+        &self,
+        input_handle: String,
+        value: String,
+    ) -> BoxFuture<'static, Result<pb::SubmitProviderLoginResponse>> {
+        let client = self.client.clone();
+        let limit = self.timing.call;
         Box::pin(async move {
-            anyhow::ensure!(
-                supported,
-                "This provider does not support interactive sign-in"
-            );
-            link.online()?;
-            // Canceling the TUI panel drops this future, and therefore the
-            // daemon response body. There is no background login to rejoin.
-            tokio::time::timeout(Duration::from_secs(310), async {
-                let mut stream = link.answer(link.client.start_provider_login(
-                    pb::StartProviderLoginRequest { provider: provider.into(), ..Default::default() },
-                )).await?;
-                let first = stream.message().await.map_err(rpc_err)?
-                    .and_then(|frame| frame.to_owned_message().update);
-                let final_update = if let Some(Update::Authorization(auth)) = first {
-                    let input_handle = auth.input_handle;
-                    url.send(auth.url).map_err(|_| anyhow::anyhow!("Provider sign-in panel closed"))?;
-                    let submit = async {
-                        let Ok(value) = manual.await else { return std::future::pending().await };
-                        link.answer(link.client.submit_provider_login(pb::SubmitProviderLoginRequest {
-                            input_handle,
-                            value,
-                            ..Default::default()
-                        })).await
-                    };
-                    // A callback through the browser may complete even while
-                    // the terminal's optional submission is in flight.
-                    let frame = tokio::select! {
-                        biased;
-                        frame = stream.message() => frame,
-                        sent = submit => {
-                            if let Err(error) = sent
-                                && !error.downcast_ref::<RpcError>().is_some_and(|err| err.0.code == ErrorCode::NotFound)
-                            {
-                                return Err(error);
-                            }
-                            stream.message().await
-                        }
-                    }.map_err(rpc_err)?;
-                    frame.and_then(|frame| frame.to_owned_message().update)
-                } else {
-                    first
-                };
-                anyhow::ensure!(matches!(final_update, Some(Update::Completed(_))),
-                    "The daemon ended provider sign-in without a result");
-                refresh_provider_readiness(&link, &providers).await
-            }).await.context("Provider sign-in timed out")?
+            let request = client.submit_provider_login(pb::SubmitProviderLoginRequest {
+                input_handle,
+                value,
+                ..Default::default()
+            });
+            match tokio::time::timeout(limit, request).await {
+                Ok(Ok(response)) => Ok(response.into_owned()),
+                // The attempt is gone: the browser's callback completed it.
+                Ok(Err(error)) if error.code == ErrorCode::NotFound => {
+                    Ok(pb::SubmitProviderLoginResponse::default())
+                }
+                Ok(Err(error)) => Err(rpc_err(error)),
+                Err(_) => bail!(
+                    "the daemon did not answer within {}",
+                    bruh_core::fmt::duration(limit)
+                ),
+            }
         })
     }
 }
 
-struct RemoteProvider {
-    link: Arc<Link>,
-    kind: String,
-    id: ProviderId,
-    available: Arc<AtomicBool>,
-    default_model: String,
-}
-
-impl RemoteProvider {
-    async fn model_info(&self, model: &str) -> Option<pb::GetModelInfoResponse> {
-        // A cold catalog can be network work on the daemon: bounded by the
-        // attempt's allowance, not a quick call's.
-        let request = self.link.client.get_model_info(pb::GetModelInfoRequest {
-            provider: bruh_web::provider_identity::to_proto(&self.id).into(),
-            model: model.to_string(),
-            ..Default::default()
-        });
-        tokio::time::timeout(self.link.timing.attempt, request)
-            .await
-            .ok()?
-            .ok()
-            .map(|r| r.into_owned())
-    }
-}
-
-#[async_trait]
-impl Provider for RemoteProvider {
-    fn name(&self) -> &str {
-        &self.kind
-    }
-    fn id(&self) -> ProviderId {
-        self.id.clone()
-    }
-    fn default_model(&self) -> &str {
-        &self.default_model
-    }
-    async fn quota(
-        &self,
-        refresh: bruh_core::provider::quota::QuotaRefresh,
-    ) -> bruh_core::provider::quota::QuotaReport {
-        let refresh = refresh == bruh_core::provider::quota::QuotaRefresh::Refresh;
-        let request = self
-            .link
-            .client
-            .get_provider_quota(pb::GetProviderQuotaRequest {
-                provider: bruh_web::provider_identity::to_proto(&self.id).into(),
-                refresh,
-                ..Default::default()
-            });
-        match tokio::time::timeout(self.link.timing.attempt, request)
-            .await
-            .unwrap_or_else(|_| Err(ConnectError::deadline_exceeded("quota")))
-        {
-            Ok(resp) => resp.into_owned().report.as_option().map_or_else(
-                bruh_core::provider::quota::QuotaReport::unsupported,
-                bruh_web::quota::from_proto,
-            ),
-            Err(_) => bruh_core::provider::quota::QuotaReport::failed(
-                bruh_core::provider::quota::QuotaError::new(
-                    bruh_core::provider::quota::QuotaErrorKind::Transport,
-                ),
-                None,
+/// `request`, bounded by `limit` whether or not the connection is up: a
+/// provider's catalog and quota are asked for, not something the human
+/// waits to have sent.
+fn attempt<T: Send + 'static>(
+    limit: Duration,
+    request: impl std::future::Future<Output = Result<T, ConnectError>> + Send + 'static,
+) -> BoxFuture<'static, Result<T>> {
+    Box::pin(async move {
+        match tokio::time::timeout(limit, request).await {
+            Ok(answer) => answer.map_err(rpc_err),
+            Err(_) => bail!(
+                "the daemon did not answer within {}",
+                bruh_core::fmt::duration(limit)
             ),
         }
-    }
-    async fn models(&self) -> Vec<String> {
-        self.model_info("")
-            .await
-            .map(|info| info.models)
-            .unwrap_or_else(|| vec![self.default_model.clone()])
-    }
-    async fn model_display_name(&self, model: &str) -> Option<String> {
-        self.model_info(model).await?.display_name
-    }
-    async fn unavailable_models(&self) -> Vec<bruh_core::provider::UnavailableModel> {
-        self.model_info("")
-            .await
-            .map(|info| {
-                info.unavailable_models
-                    .into_iter()
-                    .map(|u| bruh_core::provider::UnavailableModel {
-                        name: u.name,
-                        reason: u.reason,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-    async fn context_window(&self, model: &str) -> Option<u64> {
-        self.model_info(model).await?.context_window
-    }
-    async fn effort_options(&self, model: &str) -> EffortOptions {
-        match self.model_info(model).await {
-            Some(info) => EffortOptions {
-                levels: info.efforts,
-                default: info.default_effort,
-            },
-            None => EffortOptions::default(),
-        }
-    }
-    fn ready(&self) -> Result<()> {
-        if self.available.load(Ordering::Relaxed) {
-            Ok(())
-        } else {
-            bail!("provider `{}` is not ready on the daemon", self.id)
-        }
-    }
-    async fn stream(
-        &self,
-        _request: bruh_core::provider::Request<'_>,
-        _tx: &EventTx,
-    ) -> Result<bruh_core::provider::Response> {
-        bail!("an attached terminal makes no requests; the daemon does")
-    }
+    })
 }
 
 /// A script's calls past its itemized ones, paged from the host's call log

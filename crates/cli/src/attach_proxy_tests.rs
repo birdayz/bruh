@@ -2,12 +2,14 @@
 
 use super::*;
 use bruh_core::event::Event;
+use async_trait::async_trait;
 use bruh_core::provider::quota as q;
 use bruh_core::provider::quota_test_support::report_scenarios;
+use bruh_core::provider::{EffortOptions, Provider, ProviderLogin, Providers};
 use bruh_core::{Agent, Item, ToolCtx};
-use bruh_tui::link::{ActionKind, CommandSource as _, Queue as _, TaskView as _, action};
+use bruh_tui::link::{ActionKind, CommandSource as _, Providers as _, Queue as _, TaskView as _, action};
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::UNIX_EPOCH;
 use tokio::sync::{Notify, Semaphore, oneshot};
 
@@ -372,53 +374,56 @@ async fn attached_sign_in_submits_a_code_refreshes_readiness_and_cancels_on_drop
     }));
     let id = fixture.create(fixture.dir.path(), None).await;
     let attached = fixture.attach(&id).await;
-    let list = list_providers(&fixture.client).await.unwrap();
-    let (registry, login) = providers(&attached.link, list);
-    let login = login.unwrap();
+    let link = &attached.link;
     let provider = source.id();
-    assert!(login.supports(&provider));
-    assert_eq!(
-        login.notice(&provider).as_deref(),
-        Some("Provider guidance")
-    );
-    let remote = registry.get(&provider).unwrap();
-    assert!(remote.ready().is_err());
+    let entry = |list: pb::ListProvidersResponse| {
+        list.providers
+            .into_iter()
+            .find(|p| p.id.as_option().map(bruh_tui::link::provider_id).as_ref() == Some(&provider))
+            .expect("the provider is listed")
+    };
+    let listed = entry(link.refresh().await.unwrap());
+    assert!(listed.interactive_login);
+    assert_eq!(listed.login_notice.as_deref(), Some("Provider guidance"));
+    assert!(!listed.available);
 
     // Another viewer signs in, then the host's credentials expire. The
     // existing attachment must observe both changes without reconnecting.
     source.ready.store(true, Ordering::Relaxed);
-    login.refresh().await.unwrap();
-    assert!(remote.ready().is_ok());
+    link.refresh().await.unwrap();
+    assert!(entry(link.list()).available);
     source.ready.store(false, Ordering::Relaxed);
-    login.refresh().await.unwrap();
-    assert!(remote.ready().is_err());
+    link.refresh().await.unwrap();
+    assert!(!entry(link.list()).available);
 
     tokio::time::timeout(Duration::from_secs(3), async {
-        let (url, received_url) = oneshot::channel();
-        let (_input, manual) = oneshot::channel();
-        let task = tokio::spawn(login.login(&provider, url, manual));
-        assert_eq!(
-            received_url.await.unwrap(),
-            "https://identity.example/authorize"
-        );
-        task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
+        use futures_util::StreamExt as _;
+        use pb::__buffa::oneof::start_provider_login_response::Update as Login;
+        // Dropping the stream cancels the attempt on the host.
+        let mut stream = link.start_login(&provider);
+        let first = stream.next().await.unwrap().unwrap();
+        let Some(Login::Authorization(auth)) = first.update else {
+            panic!("no authorization first: {first:?}");
+        };
+        assert_eq!(auth.url, "https://identity.example/authorize");
+        drop(stream);
         dropped.acquire().await.unwrap().forget();
-        assert!(registry.get(&provider).unwrap().ready().is_err());
+        assert!(!entry(link.refresh().await.unwrap()).available);
 
-        let (url, received_url) = oneshot::channel();
-        let (input, manual) = oneshot::channel();
-        let task = tokio::spawn(login.login(&provider, url, manual));
-        assert_eq!(
-            received_url.await.unwrap(),
-            "https://identity.example/authorize"
-        );
-        input.send("callback-code".into()).unwrap();
-        task.await.unwrap().unwrap();
+        let mut stream = link.start_login(&provider);
+        let first = stream.next().await.unwrap().unwrap();
+        let Some(Login::Authorization(auth)) = first.update else {
+            panic!("no authorization first: {first:?}");
+        };
+        link.submit_login(auth.input_handle, "callback-code".into())
+            .await
+            .unwrap();
+        let last = stream.next().await.unwrap().unwrap();
+        assert!(matches!(last.update, Some(Login::Completed(_))), "{last:?}");
     })
     .await
     .unwrap();
-    assert!(registry.get(&provider).unwrap().ready().is_ok());
+    assert!(entry(link.refresh().await.unwrap()).available);
     fixture.close().await;
 }
 
@@ -560,34 +565,34 @@ async fn remote_provider_uses_named_instance_metadata_and_exact_quota_facts() {
     let fixture = Fixture::new(json!([{ "text": "unused" }]), None).await;
     let id = fixture.create(fixture.dir.path(), None).await;
     let attached = fixture.attach(&id).await;
-    let list = list_providers(&attached.link.client).await.unwrap();
-    let (registry, login) = providers(&attached.link, list);
+    let link = &attached.link;
     let source = &fixture.factory.source;
-    assert!(!login.unwrap().supports(&source.id()));
-    let remote = registry.get(&source.id()).unwrap();
-    assert_eq!(remote.id(), ProviderId::new("proxy-fixture", "work"));
-    assert_eq!(remote.name(), "proxy-fixture");
-    assert_eq!(remote.default_model(), "model-b");
-    assert_eq!(remote.models().await, ["model-a", "model-b"]);
-    assert_eq!(
-        remote.model_display_name("model-a").await.as_deref(),
-        Some("Model A (work)")
-    );
-    assert_eq!(remote.model_display_name("model-b").await, None);
-    assert_eq!(remote.context_window("model-a").await, Some(123_456));
-    assert_eq!(remote.context_window("model-b").await, Some(234_567));
-    assert_eq!(
-        remote.effort_options("model-a").await,
-        EffortOptions {
-            levels: vec!["low".into(), "high".into()],
-            default: Some("high".into())
-        }
-    );
-    let unavailable = remote.unavailable_models().await;
-    assert_eq!(unavailable.len(), 1);
-    assert_eq!(unavailable[0].name, "model-retired");
-    assert_eq!(unavailable[0].reason, "work policy");
-    remote.ready().unwrap();
+    let provider = source.id();
+    assert_eq!(provider, ProviderId::new("proxy-fixture", "work"));
+    let listed = link
+        .refresh()
+        .await
+        .unwrap()
+        .providers
+        .into_iter()
+        .find(|p| p.id.as_option().map(bruh_tui::link::provider_id).as_ref() == Some(&provider))
+        .expect("the provider is listed");
+    assert!(!listed.interactive_login);
+    assert!(listed.available);
+    assert_eq!(listed.default_model, "model-b");
+    let catalog = link.model_info(&provider, "").await.unwrap();
+    assert_eq!(catalog.models, ["model-a", "model-b"]);
+    assert_eq!(catalog.unavailable_models.len(), 1);
+    assert_eq!(catalog.unavailable_models[0].name, "model-retired");
+    assert_eq!(catalog.unavailable_models[0].reason, "work policy");
+    let a = link.model_info(&provider, "model-a").await.unwrap();
+    assert_eq!(a.display_name.as_deref(), Some("Model A (work)"));
+    assert_eq!(a.context_window, Some(123_456));
+    assert_eq!(a.efforts, ["low", "high"]);
+    assert_eq!(a.default_effort.as_deref(), Some("high"));
+    let b = link.model_info(&provider, "model-b").await.unwrap();
+    assert_eq!(b.display_name, None);
+    assert_eq!(b.context_window, Some(234_567));
     assert!(
         source.quota_calls.lock().unwrap().is_empty(),
         "metadata must not fetch quota"
@@ -627,37 +632,32 @@ async fn remote_provider_uses_named_instance_metadata_and_exact_quota_facts() {
     for (index, expected) in scenarios.iter().enumerate() {
         expected.validate().unwrap();
         *source.report.lock().unwrap() = expected.clone();
-        let refresh = if index % 2 == 0 {
-            q::QuotaRefresh::IfStale
-        } else {
-            q::QuotaRefresh::Refresh
-        };
+        let refresh = index % 2 == 1;
+        // What the terminal gets is what the host projected, exactly.
         assert_eq!(
-            remote.quota(refresh).await,
-            *expected,
+            link.quota(&provider, refresh).await.unwrap().report,
+            bruh_web::quota::response(expected.clone()).report,
             "quota scenario {index}"
         );
-        assert_eq!(source.quota_calls.lock().unwrap()[index], refresh);
+        assert_eq!(
+            source.quota_calls.lock().unwrap()[index],
+            if refresh {
+                q::QuotaRefresh::Refresh
+            } else {
+                q::QuotaRefresh::IfStale
+            }
+        );
     }
     assert_eq!(source.streams.load(Ordering::SeqCst), 0);
     fixture.serving.abort();
-    let failed = tokio::time::timeout(
-        Duration::from_secs(60),
-        remote.quota(q::QuotaRefresh::Refresh),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        failed,
-        q::QuotaReport::failed(q::QuotaError::new(q::QuotaErrorKind::Transport), None)
-    );
-    assert_eq!(remote.models().await, ["model-b"]);
-    assert_eq!(remote.model_display_name("model-a").await, None);
-    assert_eq!(remote.context_window("model-a").await, None);
-    assert_eq!(
-        remote.effort_options("model-a").await,
-        EffortOptions::default()
-    );
+    // A host that went away is an error the terminal shows as a failed read
+    // and a catalog of the configured default.
+    let failed = tokio::time::timeout(Duration::from_secs(60), link.quota(&provider, true))
+        .await
+        .unwrap();
+    assert!(failed.is_err());
+    assert!(link.model_info(&provider, "").await.is_err());
+    assert!(link.model_info(&provider, "model-a").await.is_err());
     fixture.close().await;
 }
 
@@ -1391,18 +1391,19 @@ async fn observed_effort_catalog_changes_queued_cycle_intent_not_just_publicatio
     let generation = attached.link.snapshot().generation;
     let provider = fixture.factory.source.id();
     let identity = bruh_web::provider_identity::to_proto(&provider);
-    attached.link.observe_effort_options(
-        &provider,
-        "model-b",
-        EffortOptions {
+    attached
+        .link
+        .observe_effort_options(pb::ObservedEffortOptions {
+            provider: identity.clone().into(),
+            model: "model-b".into(),
             levels: vec![
                 "project-light".into(),
                 "project-balanced".into(),
                 "project-heavy".into(),
             ],
-            default: Some("project-balanced".into()),
-        },
-    );
+            default_effort: Some("project-balanced".into()),
+            ..Default::default()
+        });
     attached
         .until(|link| {
             link.snapshot()
@@ -1455,14 +1456,15 @@ async fn observed_effort_catalog_changes_queued_cycle_intent_not_just_publicatio
     );
 
     // Re-observing the same model must reproject its already queued cycle.
-    attached.link.observe_effort_options(
-        &provider,
-        "model-b",
-        EffortOptions {
+    attached
+        .link
+        .observe_effort_options(pb::ObservedEffortOptions {
+            provider: bruh_web::provider_identity::to_proto(&provider).into(),
+            model: "model-b".into(),
             levels: vec!["replacement-zero".into(), "replacement-one".into()],
-            default: Some("replacement-zero".into()),
-        },
-    );
+            default_effort: Some("replacement-zero".into()),
+            ..Default::default()
+        });
     attached
         .until(|link| {
             link.snapshot()

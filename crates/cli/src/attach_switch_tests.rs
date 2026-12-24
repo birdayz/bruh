@@ -171,11 +171,12 @@ async fn rebind_keeps_old_watch_live_then_commits_route_and_waits_for_recovery_b
         link.push_action_for(generation, action(ActionKind::Name("current".into()))),
         Some(17)
     );
-    link.observe_effort_options(
-        &ProviderId::default_instance("test"),
-        "m",
-        EffortOptions::default(),
-    );
+    link.observe_effort_options(pb::ObservedEffortOptions {
+        provider: bruh_web::provider_identity::to_proto(&ProviderId::default_instance("test"))
+            .into(),
+        model: "m".into(),
+        ..Default::default()
+    });
     link.push_user("root input".into()).unwrap();
     link.prepare(":probe").unwrap();
     link.tell("worker", "child input").unwrap();

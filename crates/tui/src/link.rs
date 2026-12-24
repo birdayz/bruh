@@ -17,9 +17,10 @@ use std::time::Duration;
 use anyhow::Result;
 use bruh_core::delivery;
 use bruh_core::plugin::{CommandOutput, PluginControl, PluginInput, PluginStatus};
-use bruh_core::provider::{EffortOptions, ProviderId};
+use bruh_core::provider::ProviderId;
 use bruh_proto::pb;
 use futures_util::future::BoxFuture;
+use futures_util::stream::BoxStream;
 use tokio::sync::{mpsc, watch};
 
 /// What an action asks of the root, as `RunAction` carries it.
@@ -60,7 +61,9 @@ pub trait Queue: Send + Sync {
     fn push_action(&self, action: pb::ActionSpec);
     /// `None` when the session has moved on from `generation`.
     fn push_action_for(&self, generation: u64, action: pb::ActionSpec) -> Option<u64>;
-    fn observe_effort_options(&self, provider: &ProviderId, model: &str, options: EffortOptions);
+    /// What a catalog said a model's effort levels are, for the host to
+    /// validate effort selections against.
+    fn observe_effort_options(&self, options: pb::ObservedEffortOptions);
     /// Nothing queued, running or waiting to settle.
     fn is_empty(&self) -> bool;
     /// The terminal drew a frame, or is about to wait on the terminal itself.
@@ -102,6 +105,68 @@ pub enum Selected {
     Done,
     /// What to say on the line under the status bar.
     Said(String),
+}
+
+/// The host's model providers, in the protocol's terms: what Ctrl-P's picker
+/// lists and loads, its quota pane, the status bar's context window and
+/// default effort, and interactive sign-in (`ListProviders`, `GetModelInfo`,
+/// `GetProviderQuota`, `StartProviderLogin`, `SubmitProviderLogin`).
+pub trait Providers: Send + Sync {
+    /// The providers as last listed, without asking: the picker opens on them
+    /// at once. Their readiness is as of that listing; [`Self::refresh`]
+    /// renews it.
+    fn list(&self) -> pb::ListProvidersResponse;
+    /// List them again, and keep that listing for [`Self::list`].
+    fn refresh(&self) -> BoxFuture<'static, Result<pb::ListProvidersResponse>>;
+    /// A provider's models (`model` empty), or one model's context window,
+    /// effort levels and display name. A cold catalog is network work on the
+    /// host: this may take a while.
+    fn model_info(
+        &self,
+        provider: &ProviderId,
+        model: &str,
+    ) -> BoxFuture<'static, Result<pb::GetModelInfoResponse>>;
+    /// The provider's subscription quota; `refresh` bypasses its freshness.
+    fn quota(
+        &self,
+        provider: &ProviderId,
+        refresh: bool,
+    ) -> BoxFuture<'static, Result<pb::GetProviderQuotaResponse>>;
+    /// Start an interactive sign-in: its updates, in order. Dropping the
+    /// stream cancels the attempt.
+    fn start_login(
+        &self,
+        provider: &ProviderId,
+    ) -> BoxStream<'static, Result<pb::StartProviderLoginResponse>>;
+    /// The redirect URL or authorization code pasted for the attempt
+    /// `input_handle` names. An attempt that already finished (the browser's
+    /// callback completed it meanwhile) is not an error.
+    fn submit_login(
+        &self,
+        input_handle: String,
+        value: String,
+    ) -> BoxFuture<'static, Result<pb::SubmitProviderLoginResponse>>;
+}
+
+/// The provider `id` names, as the terminal passes providers around.
+pub fn provider_id(id: &pb::ProviderIdentity) -> ProviderId {
+    ProviderId::new(&id.r#type, &id.name)
+}
+
+/// The host's saved conversations, in the protocol's terms: what the session
+/// picker (Ctrl-S, `:sessions`) lists and `:name` renames
+/// (`ListConversations`, `RenameConversation`).
+pub trait Sessions: Send + Sync {
+    /// Every saved conversation, most recent activity first.
+    fn list(&self) -> BoxFuture<'static, Result<pb::ListConversationsResponse>>;
+    /// The conversation this connection shows, as its `Watch` reports it:
+    /// a new conversation's journal is written only once there is something
+    /// to save, so the catalog may not list it yet.
+    fn shown(&self) -> Option<pb::ConversationSummary>;
+    fn rename(
+        &self,
+        request: pb::RenameConversationRequest,
+    ) -> BoxFuture<'static, Result<pb::RenameConversationResponse>>;
 }
 
 /// The root's plugin commands: their names, what they report, and running one.
