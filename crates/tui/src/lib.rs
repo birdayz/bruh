@@ -1584,6 +1584,7 @@ impl Ui {
             .map(|secrets| secrets.subscribe());
         let mut tasks_watch = self.tasks.subscribe_tally();
         let mut tally = self.tasks.tally();
+        let mut plugins_watch = self.commands.subscribe();
         let mut connection_watch = self.connection.as_ref().map(|c| c.subscribe());
         let mut computers_watch = self.computers_watch();
         let mut exit_watch = self.opts.exit.clone();
@@ -1823,6 +1824,17 @@ impl Ui {
                         self.dirty = true;
                         self.draw_if_due(screen, Instant::now())?;
                     }
+                    continue;
+                }
+                // A plugin's status changed (a goal paused, say) with no
+                // event of its own to repaint: the status bar shows the new
+                // one rather than whatever was drawn last. Interrupting a goal
+                // check once the turn had ended paused the goal and published
+                // it, and the bar kept "goal working" until something else
+                // happened to repaint it.
+                Ok(()) = plugins_watch.changed() => {
+                    self.dirty = true;
+                    self.draw_if_due(screen, Instant::now())?;
                     continue;
                 }
                 Some(()) = secret_news(&mut secrets_watch) => {
