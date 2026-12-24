@@ -1058,24 +1058,22 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
             let log = store.call_log(&journal).ok_or_else(|| {
                 ConnectError::not_found("This conversation's store keeps no call log")
             })?;
-            let page = log
-                .page(&call_id, filter.as_ref(), offset, limit)
-                .map_err(failed)?
-                .ok_or_else(|| {
-                    ConnectError::not_found(
-                        "The call log has no calls of this script: it ran before calls were logged, or its log is gone",
-                    )
-                })?;
             // A call id can repeat: a log that knows of a different number of
             // calls under it is another script's, or not all of this one's.
-            if let Some(expected) = expected_total
-                && page.recorded + page.unrecorded != u64::from(expected)
-            {
-                return Err(ConnectError::failed_precondition(
-                    "The call log holds another execution with this call id, or not all of this script's calls",
-                ));
-            }
-            Ok(page)
+            use bruh_core::call_log::PageError;
+            bruh_core::call_log::execution_page(
+                log.as_ref(),
+                &call_id,
+                filter.as_ref(),
+                offset,
+                limit,
+                expected_total.map(u64::from),
+            )
+            .map_err(|error| match error {
+                PageError::Missing => ConnectError::not_found(error.to_string()),
+                PageError::Mismatch => ConnectError::failed_precondition(error.to_string()),
+                PageError::Failed(error) => failed(error),
+            })
         })
         .await
         .map_err(internal)??;

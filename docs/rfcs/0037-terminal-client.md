@@ -92,7 +92,8 @@ removed, each of these has an RPC or is shown not to need one:
 - forks hosted beside the root (`live::Host`);
 - session switching with full teardown (`HostedSession`, `sessions.switch`);
 - the inbox a resumed session's agents table attaches to (`Queue::local`);
-- the full call detail Ctrl-R shows, and RFC 0036's `ListExecutionCalls`;
+- the full call detail Ctrl-R shows, and RFC 0036's `ListExecutionCalls`
+  (now paged by the terminal's script detail, Ctrl-O);
 - anything else the parity suite turns up in stage 1.
 
 MCP control, secrets, the browser view, dictation, quotas and the session
@@ -251,8 +252,9 @@ Checked and not gaps:
 - **The inbox a resumed agents table attaches to** (`Queue::local`): the
   agents table, notes and replies come from `Watch` (the `agents` and
   `agent_notes_and_replies` parity cases).
-- **Ctrl-R detail**: both terminals draw it from transcript entries;
-  neither calls `ListExecutionCalls`.
+- **Ctrl-R detail**: both terminals draw it from transcript entries. The
+  script detail (Ctrl-O, RFC 0036) pages `ListExecutionCalls` on a host,
+  embedded or a daemon, and the store's call log in process.
 - **Selection saving**: an embedded terminal saves the picker's selection
   as in process (an attached one does not).
 

@@ -801,6 +801,11 @@ impl ToolTranscript {
         started.elapsed()
     }
 
+    /// Where the session is, as its calls are drawn now.
+    pub(crate) fn places(&self) -> &Places {
+        &self.places
+    }
+
     /// The session moved. Calls already shown keep the rows they were drawn
     /// with; later ones are shown relative to the new directory.
     pub fn set_places(&mut self, places: Places) {
@@ -840,6 +845,12 @@ impl ToolTranscript {
                         args: args.to_owned(),
                         text: output.clone(),
                         is_error: *is_error,
+                        script: crate::scripts::run(
+                            crate::scripts::logged_under(name, id),
+                            presentation.as_ref(),
+                            *elapsed,
+                            *is_error,
+                        ),
                     }));
                 let Some(at) = at else {
                     // A result with no call to pair it with. Show it on its
@@ -1133,6 +1144,8 @@ pub(crate) fn tool_outputs(items: &[Item]) -> Vec<std::sync::Arc<crate::outputs:
                 id,
                 output,
                 is_error,
+                presentation,
+                elapsed,
                 ..
             } => {
                 let (name, args) = match calls.iter().position(|(call, ..)| call == id) {
@@ -1147,6 +1160,12 @@ pub(crate) fn tool_outputs(items: &[Item]) -> Vec<std::sync::Arc<crate::outputs:
                     args: args.to_owned(),
                     text: output.clone(),
                     is_error: *is_error,
+                    script: crate::scripts::run(
+                        crate::scripts::logged_under(name, id),
+                        presentation.as_ref(),
+                        *elapsed,
+                        *is_error,
+                    ),
                 }));
             }
             _ => {}
@@ -1183,53 +1202,20 @@ pub fn tool_exchange_lines(
                 .map(Into::into)
                 .collect()
         } else {
-            let mut out: Vec<OutputRow> = tool_finished(name, args, done.is_error, places, syntax)
-                .into_iter()
-                .map(Into::into)
-                .collect();
-            if let Some(ToolPresentation::CodeExecution(report)) = &done.presentation {
-                if let Some(heading) = out.first_mut()
-                    && !report.files.is_empty()
-                {
-                    let total_added: usize = report.files.iter().map(|d| d.added).sum();
-                    let total_removed: usize = report.files.iter().map(|d| d.removed).sum();
-                    let (added_style, removed_style) = crate::execution::diff_stat_styles(syntax);
-                    let count = report.files.len();
-                    heading.line.spans.extend([
-                        Span::styled(" · ", dim()),
-                        Span::styled("✎ ", Style::default().fg(TOOL)),
-                        Span::styled(
-                            format!("{count} file{}", if count == 1 { "" } else { "s" }),
-                            dim(),
-                        ),
-                        Span::styled(format!(" +{total_added}"), added_style),
-                        Span::styled(format!(" -{total_removed}"), removed_style),
-                    ]);
+            let mut out: Vec<OutputRow> = match &done.presentation {
+                // A script reads as what it did, not as its source: the
+                // source is one key away (Ctrl-O, RFC 0036 § The terminal).
+                Some(ToolPresentation::CodeExecution(report)) if name != "tasks" => {
+                    vec![crate::execution::heading(report, done.is_error).into()]
                 }
-                if name != "tasks" {
-                    let max_lines =
-                        if !report.files.is_empty() && report.error.is_none() && !done.is_error {
-                            crate::execution::SOURCE_LINES_WITH_FILES
-                        } else {
-                            12
-                        };
-                    out.extend(
-                        crate::execution::source_bounded(
-                            &report.source,
-                            &report.language,
-                            max_lines,
-                            syntax,
-                        )
-                        .into_iter()
-                        .map(OutputRow::from),
-                    );
-                    out.extend(
-                        crate::execution::text_blocks_from_args(name, args)
-                            .into_iter()
-                            .map(OutputRow::from),
-                    );
-                }
-            } else if let Some(source) = crate::execution::source_from_args(name, args) {
+                _ => tool_finished(name, args, done.is_error, places, syntax)
+                    .into_iter()
+                    .map(Into::into)
+                    .collect(),
+            };
+            if !matches!(done.presentation, Some(ToolPresentation::CodeExecution(_)))
+                && let Some(source) = crate::execution::source_from_args(name, args)
+            {
                 out.extend(
                     crate::execution::source(&source, "typescript", syntax)
                         .into_iter()
@@ -1651,7 +1637,7 @@ fn settled_glyph(name: &str) -> &'static str {
 }
 
 /// The audit's marker for a call still running when its script ended.
-const UNSETTLED: &str = "[uncertain:";
+pub(crate) const UNSETTLED: &str = "[uncertain:";
 
 /// One operation a script performed, drawn as the transcript draws a call —
 /// the same glyph, duration, computer and argument summary — one level in.
@@ -1751,7 +1737,7 @@ pub(crate) fn call_run_lines(
 
 /// A failure's message. Traces recorded before failures were thrown hold the
 /// whole `{text, is_error}` envelope.
-fn failure_text(result: &str) -> String {
+pub(crate) fn failure_text(result: &str) -> String {
     serde_json::from_str::<serde_json::Value>(result)
         .ok()
         .and_then(|value| {

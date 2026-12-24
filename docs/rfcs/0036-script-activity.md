@@ -1,9 +1,10 @@
 # RFC 0036 — What a script did, at a glance
 
-**Status:** built, except merges, direct calls and the terminal
-(docs/TODO.md). Core computes, journals and restores
-the activity, the web boundary carries it as the `ScriptActivity` effect, and
-the web draws every script as its activity card (the per-call tabs are gone).
+**Status:** built, except merges and direct calls (docs/TODO.md). Core
+computes, journals and restores the activity, the web boundary carries it as
+the `ScriptActivity` effect, the web draws every script as its activity card
+(the per-call tabs are gone), and the terminal draws it as rows with the whole
+trace in its Ctrl-O view.
 Every call is recorded in the call log and the host serves
 `ListExecutionCalls` from it. [Scripting § Presentation](../specs/scripting.md#presentation)
 and [§ The call log](../specs/scripting.md#the-call-log) describe it as built;
@@ -68,7 +69,7 @@ Grouping by kind rather than by time keeps a script with forty calls to a
 handful of rows, and a script is one step of the model's: the order inside it
 matters less than what it amounted to. The order is still there one click
 away: a group lists its calls in order, and the source and full trace stay
-where they are (the web's `script` tab, the terminal's Ctrl-R).
+where they are (the web's `script` tab, the terminal's Ctrl-O).
 
 ### Kinds
 
@@ -252,7 +253,7 @@ So every call is recorded, in two tiers:
   Writing is buffered and flushed at agent boundaries like the audit; a crash
   loses at most the unflushed tail, which the activity's counts still cover.
 - **Drill-down pages it.** The web asks for a range of one execution's calls,
-  optionally of one activity group; the terminal's Ctrl-R pages the same
+  optionally of one activity group; the terminal's Ctrl-O pages the same
   file. Itemized calls come from the journal as now; the rest from the log.
   A group's itemized calls are its first ones (the prefix is the script's
   first calls), so a row pages from `offset = itemized.length`.
@@ -351,22 +352,75 @@ While the script runs the rows grow, with present-tense verbs (`Exploring`,
 
 ### The terminal
 
-The settled script shows the rows in place of its eight call rows, glyph,
-verb column, summary:
+A settled script is its heading and one row per group, nothing of its source:
 
 ```
-❯ 2.4s script
-    Explored   4 files, 2 searches
-    Edited     2 files  +18 −3
-  ✘ Ran        cargo build · exit 101
-               error[E0425]: cannot find value `x` in this scope
-    Tested     cargo test · 412 passed
+• 837ms script · 4 calls
+    Edited    2 files +5 -1
+  ✘ Ran       sh build.sh · exit 101
+              error[E0425]: cannot find value `x` in this scope
+  ✘ Tested    cargo test · 2 passed, 1 failed
+              tests::one_is_one · assertion `left == right` failed
+⎿ ✎ src/lib.rs +1 -1
+  1 - pub fn one() -> u32 { 1 }
+  1 + pub fn one() -> u32 { 2 }
 ```
 
-Diffs follow the rows as they do now. An `explore` row lists up to four of
-its actions under it (the `Explored` style of direct commands), then `+N
-more`. The running block keeps its live call rows; only the settled exchange
-changes. Ctrl-R keeps the source and every call.
+- **Heading**: the status glyph (`•`, or `✘` for a script that failed), its
+  duration and computer where every tool puts them, `script` and how many
+  calls it made, every call counted.
+- **Rows**: a status column (blank for success, `✘` when any of the group's
+  calls failed, `⏹` when one was cut off by the script's end), the verb in a
+  ten-column verb column, then the summary. A row of several calls with
+  failures says `· N failed`.
+- **Summaries** read as the web's do, in the `Explored` vocabulary of a
+  direct command (core-tools § Shell commands): paths relative to the
+  session, line ranges in the scheme's `@number` colour, patterns in its
+  `@string` colour, commands coloured as bash without a `cd` into the
+  session's directory. One exploring action is the row's summary (`Read
+  src/a.rs:1-20`); several are counted (`4 files, 1 search, 1 listing`) and
+  the first four listed under the summary column, the verb once for a run,
+  neighbouring reads of a file merged into the fewest ranges (at most three,
+  `+N ranges`), then `… N more actions`. One command is its summary (`sh
+  build.sh · exit 101`); several are counted and four listed, failed ones
+  first in line, each with its exit status. `Tested` names the runners and
+  the totals and lists up to four failed tests with their message's telling
+  line. `Committed` is the hash and subject of one commit, or `N commits on
+  main` above four of them; `Pushed` says how many commits went where and,
+  for one push, its range. `Messaged` names the receivers, `Spawned` the
+  agents (from the spawning calls' arguments), `Loaded` the skills,
+  `Scheduled` the change, `Browsed` the pages and their hosts, `Called` the
+  tool and `×N`.
+- **Failures** stay in view: under a failed row, the line of the first
+  failed call's output that names an error or a failure (else a panic, else
+  its first line), prefixed with which call it was when the group has
+  several, unless the row already listed what failed.
+- **Below the rows**: changed files as diffs, as always; the logs and the
+  returned value as a row each, whole when they fit on it (`⎿ Returned {
+  "ok": true }`), else how many lines they have; the error that ended the
+  script whole, bounded as before.
+
+Ctrl-O (`:scripts`) opens the latest script's whole trace on the alternate
+screen; ←/→ go to earlier and later scripts of the viewed transcript. It
+holds the source and its text blocks, then every row opened to its itemized
+calls (each with its arguments, pretty-printed, and its result or error
+whole), then the calls past the itemized prefix, paged in from the call log
+by `m` 200 at a time (`ListExecutionCalls` for a terminal on a host, embedded
+or a daemon; the session store's call log for `BRUH_IN_PROCESS=1`), then the
+diffs, logs, returned value and error. A page that cannot be loaded says why
+where the calls would be. Ctrl-R keeps every tool's literal output.
+
+Why a view and not the transcript expanded in place: scrollback is
+append-only (markdown § append-only); a settled row is the terminal's, not
+bruh's, once it has scrolled. Expanding in place would mean rewriting the
+whole scrollback (as Ctrl-L does) on every toggle, losing the reader's place
+in it, and a 200-call script's trace would bury the conversation. The
+alternate screen pages any amount of detail and gives the transcript back
+unchanged.
+
+The running block keeps its live call rows: activity is computed for the
+finished presentation (§ As built, *Not live*), and the terminal does not
+classify. The settled exchange replaces the block.
 
 ## As built
 

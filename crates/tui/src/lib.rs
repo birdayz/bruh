@@ -9,6 +9,7 @@
 //! This crate consumes the same `Event` stream the plain renderer does. Nothing
 //! in `bruh-core` knows either of them exists.
 
+mod activity;
 mod agents;
 mod backend;
 mod browser_profiles;
@@ -43,6 +44,7 @@ mod panel;
 mod picker;
 mod quota;
 mod resize;
+mod scripts;
 mod secrets;
 mod selection;
 mod sessions;
@@ -1080,6 +1082,9 @@ pub struct Options {
     pub daemon: Option<Arc<DaemonProbe>>,
     /// The host asking the terminal to end now, for a signal. See [`exit_channel`].
     pub exit: Option<tokio::sync::watch::Receiver<Option<ExitRequest>>>,
+    /// Where a script's calls past its itemized ones are paged from (Ctrl-O).
+    /// `None` reads `sessions`' call log in this process.
+    pub execution_calls: Option<Arc<dyn link::ExecutionCalls>>,
 }
 
 /// Whether a bruh daemon answers; checked when the human quits mid-turn.
@@ -1992,6 +1997,7 @@ impl Ui {
                 | Action::Delivery
                 | Action::Diagnostics
                 | Action::Outputs
+                | Action::Scripts
                 | Action::Tasks
                 | Action::Help
                 | Action::Browser
@@ -2732,6 +2738,7 @@ const COLON_COMMANDS: &[&str] = &[
     "skills",
     "diagnostics",
     "outputs",
+    "scripts",
     "tasks",
 ];
 
@@ -2772,6 +2779,8 @@ enum Action {
     Delivery,
     Diagnostics,
     Outputs,
+    /// The latest script's whole trace (Ctrl-O).
+    Scripts,
     /// Open the root's background tasks.
     Tasks,
     Help,
@@ -3112,6 +3121,12 @@ impl Ui {
                 args: String::new(),
                 text: out.text.clone(),
                 is_error: out.is_error,
+                script: crate::scripts::run(
+                    String::new(),
+                    out.presentation.as_ref(),
+                    out.elapsed,
+                    out.is_error,
+                ),
             }));
             if matches!(
                 out.presentation,
@@ -4308,6 +4323,7 @@ impl Ui {
             Action::Delivery => self.show_delivery(screen, keys).await,
             Action::Diagnostics => self.show_diagnostics(screen, keys).await,
             Action::Outputs => self.show_outputs(screen, keys).await,
+            Action::Scripts => self.show_scripts(screen, keys).await,
             Action::Tasks => self.show_tasks(screen, keys).await,
             Action::Help => self.show_help(screen, keys).await,
             Action::Skills => self.show_skills(screen, keys).await,
@@ -4343,6 +4359,7 @@ impl Ui {
             ("delivery", None | Some("")) => Action::Delivery,
             ("diagnostics", None | Some("")) => Action::Diagnostics,
             ("outputs", None | Some("")) => Action::Outputs,
+            ("scripts", None | Some("")) => Action::Scripts,
             ("tasks", None | Some("")) => Action::Tasks,
             ("agents", None | Some("")) => Action::Agents,
             ("agent", Some(name)) if !name.is_empty() => Action::View(name.to_string()),
@@ -4482,7 +4499,8 @@ impl Ui {
             KeyCode::Char('k') if ctrl => return Action::Skills,
             KeyCode::Char('s') if ctrl => return Action::Sessions,
             KeyCode::Char('f') if ctrl => return Action::Fork,
-            KeyCode::Char('o') if ctrl => return Action::Live,
+            KeyCode::Char('g') if ctrl => return Action::Live,
+            KeyCode::Char('o') if ctrl => return Action::Scripts,
             KeyCode::Char('m') if ctrl => return Action::Mcps,
             KeyCode::Char('h') if ctrl => return Action::Computers,
             KeyCode::Char('t') if ctrl => return Action::Agents,
@@ -6354,6 +6372,7 @@ mod tests {
                 speech: None,
                 daemon: None,
                 exit: None,
+                execution_calls: None,
             },
             dictation: None,
             message: None,

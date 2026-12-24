@@ -366,6 +366,95 @@ fn explored(
     Some((Line::from(heading), rows, done.is_error && !no_match))
 }
 
+/// A script's exploring actions (RFC 0036), as rows of verb and what it
+/// acted on: the verb once for a run of the same verb, neighbouring reads of
+/// one file and searches for one pattern merged, paths relative to the
+/// session. Core has already joined each path to its command's `cd`.
+pub(crate) fn action_rows(
+    actions: &[Action],
+    places: &Places,
+    syntax: &SyntaxPalette,
+) -> Vec<(&'static str, Vec<Span<'static>>)> {
+    let path = |p: &str| shorten(&places.path(p), PATH);
+    let mut previous = None;
+    let mut merged = merge(actions);
+    for action in &mut merged {
+        if let Action::Read {
+            lines: Some(ranges),
+            ..
+        } = action
+        {
+            *ranges = tidy_ranges(ranges);
+        }
+    }
+    merged
+        .iter()
+        .map(|action| {
+            let (verb, spans) = describe(action, &path, None, syntax);
+            let shown = if previous == Some(verb) { "" } else { verb };
+            previous = Some(verb);
+            (shown, spans)
+        })
+        .collect()
+}
+
+/// Most line ranges of one file a script's row spells out.
+const RANGES: usize = 3;
+
+/// Ranges of one file as few as they are: a loop reading `1-1,2-2,3-3`
+/// read `1-3`. Past [`RANGES`] the rest are counted. Anything that is not
+/// a list of `N` and `N-M` is left as written.
+fn tidy_ranges(ranges: &str) -> String {
+    let mut parsed: Vec<(usize, usize)> = Vec::new();
+    for part in ranges.split(',') {
+        let (from, to) = part.split_once('-').unwrap_or((part, part));
+        match (from.trim().parse::<usize>(), to.trim().parse::<usize>()) {
+            (Ok(from), Ok(to)) if from <= to => parsed.push((from, to)),
+            _ => return ranges.to_string(),
+        }
+    }
+    parsed.sort_unstable();
+    let mut joined: Vec<(usize, usize)> = Vec::new();
+    for (from, to) in parsed {
+        match joined.last_mut() {
+            Some(last) if from <= last.1 + 1 => last.1 = last.1.max(to),
+            _ => joined.push((from, to)),
+        }
+    }
+    let shown: Vec<String> = joined
+        .iter()
+        .take(RANGES)
+        .map(|&(from, to)| {
+            if from == to {
+                from.to_string()
+            } else {
+                format!("{from}-{to}")
+            }
+        })
+        .collect();
+    let mut out = shown.join(",");
+    if joined.len() > RANGES {
+        out.push_str(&format!(" +{} ranges", joined.len() - RANGES));
+    }
+    out
+}
+
+/// A command a script ran, as the transcript shows a command line: without
+/// a `cd` into the session's directory, coloured as bash, on one row, and
+/// where it ran when that was elsewhere.
+pub(crate) fn command_line(
+    command: &str,
+    places: &Places,
+    syntax: &SyntaxPalette,
+) -> Vec<Span<'static>> {
+    let (rest, elsewhere) = summary(&bruh_core::shell::describe(command), places);
+    let mut spans = command_inline(&rest, syntax);
+    if let Some(dir) = elsewhere {
+        spans.push(Span::styled(format!(" · in {dir}"), dim()));
+    }
+    spans
+}
+
 /// Longest a path or pattern is shown in a compact exploration summary.
 const PATH: usize = 72;
 const PATTERN: usize = 60;
@@ -816,6 +905,14 @@ mod tests {
                 glob: None,
             }]
         );
+    }
+
+    #[test]
+    fn a_scripts_line_ranges_are_as_few_as_they_are() {
+        assert_eq!(tidy_ranges("1-1,2-2,3-3,7-9"), "1-3,7-9");
+        assert_eq!(tidy_ranges("5,1-2,3"), "1-3,5");
+        assert_eq!(tidy_ranges("1,3,5,7,9"), "1,3,5 +2 ranges");
+        assert_eq!(tidy_ranges("1-5,$"), "1-5,$");
     }
 
     #[test]

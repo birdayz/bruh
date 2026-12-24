@@ -135,12 +135,12 @@ fn fork_shortcuts_preserve_drafts_stop_only_selected_tool_and_quit_reaps_the_sou
     assert!(stopped(), "Stop did not terminate the selected fork's tool");
     assert!(alive(source), "Stop escaped the selected session");
     pty.type_text("branch unsent draft");
-    pty.send(b"\x0f"); // Ctrl-O opens the live picker without consuming a draft.
+    pty.send(key::CTRL_G); // Opens the live picker without consuming a draft.
     pty.until_volatile(|vt| vt.screen().contains("Live sessions"));
     pty.send(key::DOWN);
     pty.send(key::ENTER);
     pty.until_volatile(|vt| vt.typed() == "source unsent draft" && vt.status().contains("TOOLCLL"));
-    pty.send(b"\x0f");
+    pty.send(key::CTRL_G);
     pty.until_volatile(|vt| vt.screen().contains("Live sessions"));
     pty.send(key::DOWN);
     pty.send(key::ENTER);

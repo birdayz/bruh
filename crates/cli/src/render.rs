@@ -606,7 +606,8 @@ fn read_range(read: &bruh_core::tool::ReadMetadata) -> String {
 }
 
 /// Code execution as it happened: the calls it made, its logs, then its
-/// outcome. The same order and bounds as the terminal UI.
+/// outcome. Plain output keeps the call list on purpose: it has no detail
+/// view to open, so it prints what the terminal UI keeps behind Ctrl-O.
 fn execution_result(report: &CodeExecution) -> String {
     let mut sections = Vec::new();
     let section = |heading: String, text: String| {

@@ -646,6 +646,43 @@ fn a_script_with_nested_calls() {
     });
 }
 
+/// A script drawn as its activity rows, then its whole trace in Ctrl-O with
+/// the calls past the itemized prefix paged in from the call log: through
+/// the store in process, `ListExecutionCalls` on a host (RFC 0036).
+#[test]
+fn a_script_as_its_activity_and_its_detail() {
+    let source = "await write('src/lib.rs', 'pub fn one() -> u32 { 1 }\\n');\nawait write('build.sh', \"echo 'error[E0425]: cannot find value' >&2; exit 101\\n\");\nawait bash`ls src`;\nawait bash`sh build.sh`;\nfor (let i = 0; i < 140; i++) await read('src/lib.rs');\nreturn { ok: true };";
+    let script = serde_json::json!({"window":200000, "steps": [
+        {"calls": [{"id":"s", "name":"script", "args": serde_json::json!({"source": source}).to_string()}]},
+        {"text":"Script done."}
+    ]})
+    .to_string();
+    Case::new(&script)
+        .journal(Vec::new())
+        .size(100, 40)
+        .same(|pty| {
+            submit(pty, "run a script");
+            until_shown(pty, "Script done.");
+            until_idle(pty);
+            press(pty, key::CTRL_O);
+            pty.until_within(Duration::from_secs(30), |vt| {
+                vt.screen().contains("Script detail")
+            });
+            pty.look("detail");
+            press(pty, b"m");
+            pty.until_within(Duration::from_secs(30), |vt| {
+                !vt.screen().contains("more calls")
+            });
+            press(pty, b"G");
+            pty.until_within(Duration::from_secs(30), |vt| vt.screen().contains("· #144"));
+            pty.look("paged");
+            press(pty, key::ESC);
+            pty.until_within(Duration::from_secs(30), |vt| {
+                !vt.screen().contains("Script detail")
+            });
+        });
+}
+
 #[test]
 fn local_commands() {
     Case::new(&harness::says("Named.")).same(|pty| {

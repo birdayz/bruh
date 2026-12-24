@@ -165,7 +165,9 @@ Keys (interactive):
   enter, mid-turn       queue the message behind the one running
   ctrl-p                provider/model/effort picker
   ctrl-f                fork the live session without clearing its draft
-  ctrl-o                switch live sessions without clearing the draft
+  ctrl-g                switch live sessions without clearing the draft
+  ctrl-o                a script's whole trace: source, every call with its
+                        arguments and result, logs, returned value (:scripts)
   ctrl-k                show available and loaded skills
   ctrl-s                switch to another saved session (:sessions)
   ctrl-h                computers in use: disconnect, local on/off (:computers fallback)
@@ -2169,6 +2171,7 @@ async fn app(extensions: Extensions) -> Result<()> {
                     Box::pin(async move { attach::daemon_available(&socket).await })
                 })),
                 exit: Some(exit_rx),
+                execution_calls: None,
             },
             resources: Box::new(PrimaryResources {
                 messaging,

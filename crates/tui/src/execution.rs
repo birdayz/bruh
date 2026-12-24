@@ -9,7 +9,6 @@ use crate::syntax::SyntaxPalette;
 use crate::view::{TOOL, clip_line, dim};
 
 const SOURCE_LINES: usize = 12;
-pub(crate) const SOURCE_LINES_WITH_FILES: usize = 4;
 const RESULT_LINES: usize = 12;
 /// Call rows shown, at most this many of them failures.
 const CALLS: usize = 8;
@@ -135,6 +134,29 @@ fn titled(
     out
 }
 
+/// A finished script's heading: `• script · 14 calls`, the
+/// glyph `✘` when it failed. Its duration and computer are added after the
+/// glyph, as for every tool.
+pub(crate) fn heading(report: &CodeExecution, is_error: bool) -> Line<'static> {
+    let (glyph, colour) = if is_error {
+        ("✘", crate::view::ERROR)
+    } else {
+        ("•", TOOL)
+    };
+    let mut spans = vec![
+        Span::styled(format!("  {glyph} "), Style::default().fg(colour)),
+        Span::styled("script", dim()),
+    ];
+    let total = report.calls.len() + report.omitted.calls;
+    if total > 0 {
+        spans.push(Span::styled(
+            format!(" · {total} call{}", if total == 1 { "" } else { "s" }),
+            dim(),
+        ));
+    }
+    Line::from(spans)
+}
+
 /// Widest value shown on one row instead of pretty-printed.
 const COMPACT_VALUE: usize = 72;
 
@@ -165,34 +187,6 @@ fn compact_json(value: &serde_json::Value) -> String {
         ),
         scalar => scalar.to_string(),
     }
-}
-
-/// What the script returned: text as it is, anything else as highlighted JSON.
-/// A script that returned nothing shows nothing.
-fn value(value: &serde_json::Value, syntax: &SyntaxPalette) -> Vec<Line<'static>> {
-    let heading = Line::styled("  ⎿ Return value", dim());
-    let rows = match value {
-        serde_json::Value::Null => return Vec::new(),
-        serde_json::Value::String(text) => text
-            .lines()
-            .map(|line| vec![Span::raw(line.to_owned())])
-            .collect(),
-        value => {
-            // A small value reads best on one row, as it would be written.
-            let compact = compact_json(value);
-            let json = if compact.chars().count() <= COMPACT_VALUE {
-                compact
-            } else {
-                serde_json::to_string_pretty(value).unwrap_or_default()
-            };
-            crate::highlight::lines("value.json", &json, syntax).unwrap_or_else(|| {
-                json.lines()
-                    .map(|line| vec![Span::raw(line.to_owned())])
-                    .collect()
-            })
-        }
-    };
-    titled(heading, rows, dim())
 }
 
 /// The calls a script made, in order: failures first in line for the rows
@@ -273,7 +267,13 @@ pub(crate) fn result_with_syntax(
     places: &Places,
     syntax: &SyntaxPalette,
 ) -> Vec<Line<'static>> {
-    let mut out = calls(report, places);
+    // What its calls amounted to, one row per kind (RFC 0036); a report
+    // without activity (none is made or restored without it now) lists
+    // its calls.
+    let mut out = match &report.activity {
+        Some(_) => crate::activity::rows(report, places, syntax),
+        None => calls(report, places),
+    };
     let (added_style, removed_style) = diff_stat_styles(syntax);
     // What it did to files, one diff per file, as an edit shows its change.
     for diff in &report.files {
@@ -289,16 +289,71 @@ pub(crate) fn result_with_syntax(
         ]));
         out.extend(crate::view::presentation_lines(diff, syntax));
     }
-    if !report.logs.is_empty() {
-        out.extend(section("Logs", &report.logs.join("\n"), false));
-    }
+    // Logs and the returned value are the model's to read: a row each,
+    // whole when they fit on it, the rest in Ctrl-O. The error that ended
+    // the script is the reader's too.
+    out.extend(logs_row(&report.logs));
     if let Some(returned) = &report.value {
-        out.extend(value(returned, syntax));
+        out.extend(value_row(returned, syntax));
     }
     if let Some(error) = &report.error {
         out.extend(section("Error", error, true));
     }
     out
+}
+
+/// `⎿ Logged text` when it is one short line, else how many lines.
+fn logs_row(logs: &[String]) -> Option<Line<'static>> {
+    if logs.is_empty() {
+        return None;
+    }
+    let text = logs.join("\n");
+    let lines = text.lines().count();
+    if lines == 0 {
+        return None;
+    }
+    let row = match text.lines().next() {
+        Some(line) if lines == 1 && line.chars().count() <= COMPACT_VALUE => {
+            format!("  ⎿ Logged {line}")
+        }
+        _ => format!("  ⎿ Logged {lines} line{}", if lines == 1 { "" } else { "s" }),
+    };
+    Some(clip_line(Line::styled(row, dim()), WIDTH))
+}
+
+/// `⎿ Returned { "ok": true }` when it fits on a row, else how many lines
+/// it has. A script that returned nothing shows nothing.
+fn value_row(value: &serde_json::Value, syntax: &SyntaxPalette) -> Option<Line<'static>> {
+    let mut row = vec![Span::styled("  ⎿ Returned ", dim())];
+    match value {
+        serde_json::Value::Null => return None,
+        serde_json::Value::String(text) => match text.lines().count() {
+            0 => row.push(Span::styled("\"\"", dim())),
+            1 if text.chars().count() <= COMPACT_VALUE => row.push(Span::raw(text.clone())),
+            lines => row.push(Span::styled(
+                format!("{lines} line{} of text", if lines == 1 { "" } else { "s" }),
+                dim(),
+            )),
+        },
+        value => {
+            let compact = compact_json(value);
+            if compact.chars().count() <= COMPACT_VALUE {
+                match crate::highlight::lines("value.json", &compact, syntax)
+                    .and_then(|rows| rows.into_iter().next())
+                {
+                    Some(spans) => row.extend(spans),
+                    None => row.push(Span::raw(compact)),
+                }
+            } else {
+                let lines = serde_json::to_string_pretty(value)
+                    .unwrap_or_default()
+                    .lines()
+                    .count();
+                row.push(Span::styled(format!("{lines} lines of JSON"), dim()));
+            }
+        }
+    }
+    Some(clip_line(Line::from(row), WIDTH))
 }
 
 #[cfg(test)]
@@ -377,21 +432,22 @@ mod tests {
             ],
             path: Some("a.ts".into()),
         }];
+        let mut edit = bruh_core::tool::ActivityGroup::new(bruh_core::tool::ActivityKind::Edit);
+        edit.calls = 1;
+        edit.itemized = vec![0];
+        report.activity = Some(bruh_core::tool::ScriptActivity { groups: vec![edit] });
         let lines = text(&report);
         let at = lines
             .iter()
-            .position(|l| l.contains("a.ts +1 -1"))
+            .position(|l| l.contains("✎ a.ts +1 -1"))
             .expect("a file header");
-        assert!(lines[at].contains("✎ a.ts +1 -1"), "{lines:#?}");
-        assert!(
-            lines[..at].iter().any(|l| l.contains("fs.open")),
-            "{lines:#?}"
-        );
+        assert_eq!(lines[0], "    Edited    a.ts +1 -1", "{lines:#?}");
+        assert!(at > 0, "{lines:#?}");
         assert!(lines[at..].iter().any(|l| l.contains("old")), "{lines:#?}");
         assert!(lines[at..].iter().any(|l| l.contains("new")), "{lines:#?}");
 
-        // Full exchange: script heading summarizes changed files, inline source is
-        // bounded tightly to keep diffs prominent, and diff rows carry DiffAdd/DiffDelete tints.
+        // Full exchange: a heading counting the calls, no source (it is in
+        // Ctrl-O), and diff rows carry DiffAdd/DiffDelete tints.
         report.source = (1..=10)
             .map(|n| format!("const line{n} = {n};"))
             .collect::<Vec<_>>()
@@ -408,17 +464,18 @@ mod tests {
             &Places::default(),
         );
         let heading = exchange[0].line.to_string();
-        assert!(heading.contains("· ✎ 1 file +1 -1"), "{heading}");
+        assert_eq!(heading, "  • script · 1 call", "{heading}");
         assert!(
-            exchange
+            !exchange
                 .iter()
-                .any(|r| r.line.to_string().contains("… 6 more lines"))
+                .any(|r| r.line.to_string().contains("const line"))
         );
         assert!(exchange.iter().any(|r| r.line.style.bg.is_some()));
     }
 
-    /// Text blocks are one row each under the source, not their text: what
-    /// the script wrote from them shows as diffs.
+    /// A script with a presentation is its heading and what it did: its
+    /// source and text blocks are in Ctrl-O. One without (an old result read
+    /// back as text) still shows its source, its text blocks one row each.
     #[test]
     fn text_blocks_are_one_row_each_under_the_source() {
         let args = serde_json::json!({
@@ -426,6 +483,18 @@ mod tests {
             "text": {"doc": "# Title\n\nRun `make`.\n", "one": "x"},
         })
         .to_string();
+        let rows = |done: &bruh_core::tool::Done| -> Vec<String> {
+            crate::view::tool_exchange_lines(
+                "script",
+                &args,
+                done,
+                &SyntaxPalette::default(),
+                &Places::default(),
+            )
+            .iter()
+            .map(|row| row.line.to_string())
+            .collect()
+        };
         let mut done = bruh_core::tool::Done::ok("{}");
         done.presentation = Some(bruh_core::tool::ToolPresentation::CodeExecution(Box::new(
             CodeExecution {
@@ -433,32 +502,22 @@ mod tests {
                 ..report(Vec::new())
             },
         )));
-        for done in [done, bruh_core::tool::Done::ok("{}")] {
-            let rows: Vec<String> = crate::view::tool_exchange_lines(
-                "script",
-                &args,
-                &done,
-                &SyntaxPalette::default(),
-                &Places::default(),
-            )
+        assert_eq!(rows(&done), ["  • script"]);
+        let rows = rows(&bruh_core::tool::Done::ok("{}"));
+        let source = rows
             .iter()
-            .map(|row| row.line.to_string())
-            .collect();
-            let source = rows
-                .iter()
-                .position(|row| row.contains("await write"))
-                .expect("the source");
-            let doc = rows
-                .iter()
-                .position(|row| row.contains("T.doc · 3 lines"))
-                .unwrap_or_else(|| panic!("{rows:#?}"));
-            assert!(source < doc, "{rows:#?}");
-            assert!(
-                rows.iter().any(|row| row.contains("T.one · 1 line")),
-                "{rows:#?}"
-            );
-            assert!(!rows.iter().any(|row| row.contains("# Title")), "{rows:#?}");
-        }
+            .position(|row| row.contains("await write"))
+            .expect("the source");
+        let doc = rows
+            .iter()
+            .position(|row| row.contains("T.doc · 3 lines"))
+            .unwrap_or_else(|| panic!("{rows:#?}"));
+        assert!(source < doc, "{rows:#?}");
+        assert!(
+            rows.iter().any(|row| row.contains("T.one · 1 line")),
+            "{rows:#?}"
+        );
+        assert!(!rows.iter().any(|row| row.contains("# Title")), "{rows:#?}");
         assert!(text_blocks_from_args("bash", &args).is_empty());
     }
 
@@ -556,10 +615,10 @@ mod tests {
                 .position(|line| line.contains(needle))
                 .unwrap_or_else(|| panic!("missing {needle}: {lines:#?}"))
         };
-        assert!(at("1 tool call · 1 failed") < at("⎿ Logs"));
-        assert!(at("⎿ Logs") < at("⎿ Return value"));
-        assert!(at("⎿ Return value") < at("⎿ Error"));
-        for expected in ["missing file", "│ hello", "\"answer\": 42", "script.ts:2:4"] {
+        assert!(at("1 tool call · 1 failed") < at("⎿ Logged hello"));
+        assert!(at("⎿ Logged hello") < at("⎿ Returned"));
+        assert!(at("⎿ Returned") < at("⎿ Error"));
+        for expected in ["missing file", "{ \"answer\": 42 }", "script.ts:2:4"] {
             at(expected);
         }
         // JSON is highlighted; a returned null is not shown at all.
@@ -571,11 +630,7 @@ mod tests {
         assert!(answer.spans.iter().any(|span| span.style.fg.is_some()));
         report.value = Some(serde_json::Value::Null);
         report.error = None;
-        assert!(
-            !text(&report)
-                .iter()
-                .any(|line| line.contains("Return value"))
-        );
+        assert!(!text(&report).iter().any(|line| line.contains("Returned")));
     }
 
     #[test]
@@ -644,13 +699,26 @@ mod tests {
         small.value = Some(serde_json::json!({"crates": [1, 2], "none": {}, "ok": true}));
         assert_eq!(
             text(&small),
-            vec![
-                "  ⎿ Return value",
-                r#"    │ { "crates": [1, 2], "none": {}, "ok": true }"#
-            ]
+            vec![r#"  ⎿ Returned { "crates": [1, 2], "none": {}, "ok": true }"#]
         );
         let mut large = report(Vec::new());
         large.value = Some(serde_json::json!({"text": "x".repeat(80)}));
-        assert_eq!(text(&large)[1], "    │ {");
+        assert_eq!(text(&large), ["  ⎿ Returned 3 lines of JSON"]);
+        large.value = Some(serde_json::json!("one\ntwo"));
+        large.logs = vec!["a".into(), "b".into()];
+        assert_eq!(
+            text(&large),
+            ["  ⎿ Logged 2 lines", "  ⎿ Returned 2 lines of text"]
+        );
+        let long = "x".repeat(COMPACT_VALUE + 1);
+        large.value = Some(serde_json::Value::String(long.clone()));
+        large.logs = vec![long];
+        assert_eq!(
+            text(&large),
+            ["  ⎿ Logged 1 line", "  ⎿ Returned 1 line of text"]
+        );
+        large.logs = vec![String::new()];
+        large.value = None;
+        assert!(text(&large).is_empty());
     }
 }

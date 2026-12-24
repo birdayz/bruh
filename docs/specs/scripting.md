@@ -860,9 +860,8 @@ their per-call diff to `files` as well (up to the 64-file cap). Whatever the
 source, a diff line is clipped at 1 KiB and the whole of `files` carries at most
 256 KiB of line text, later lines becoming an omitted count, the same bound every
 diff presentation has ([core tools](core-tools.md#presentation)). The terminal
-summarizes changed files on the settled script heading, bounds inline source
-more tightly when file diffs are present without an uncaught error, and draws
-each file diff after the calls with `✎` and the same syntax-highlighted,
+counts changed files and their +/- on the script's `Edited` activity row and
+draws each file diff after the rows with `✎` and the same syntax-highlighted,
 row-tinted diff presentation as `edit` and `write`. The web renders both direct
 `Diff` presentations and `CodeExecution.files` with the same colored,
 syntax-highlighted diff cards: a script's under its `edit` activity row (§
@@ -1170,13 +1169,16 @@ exposes the current optional `scratchpad` path ([scratchpad](scratchpad.md)).
 
 ## Presentation
 
-The tool is labelled Script / TypeScript. Invocation source is readable,
-syntax-highlighted and bounded in the terminal; the web can expand it. Results
-follow the execution: the calls it made, its console logs, then its outcome — the
-returned value (omitted when null) or the error that ended it. A failed script's
-logs stay under Logs, apart from its error; the model still reads them as one
-text, logs first. A returned value that fits on one row (72 columns) is shown
-compact, `{ "ok": true, "n": 4 }`; a larger one pretty-printed. Source locations
+The tool is labelled Script / TypeScript. A settled script is drawn as what it
+did, not as its source: its activity (below), then its diffs, its console logs,
+then its outcome — the returned value (omitted when null) or the error that
+ended it. The source is readable, syntax-highlighted and whole in the terminal's
+script detail (Ctrl-O) and the web's `script` tab; the terminal shows it,
+bounded, only while the script runs and for a result with no presentation.
+A failed script's logs stay apart from its error; the model still reads them as
+one text, logs first. A returned value that fits on one row (72 columns) is
+shown compact, `{ "ok": true, "n": 4 }`; a larger one pretty-printed (in the
+terminal's transcript: `⎿ Returned 12 lines of JSON`, whole in Ctrl-O). Source locations
 refer to the authored TypeScript where the compiler supplies mapping; error stacks
 keep only authored frames when there are any, not the SDK's own.
 
@@ -1202,8 +1204,23 @@ their own timer, settled ones as they will read in the result; the count says ho
 many are running when more than one is. The block may take up to fourteen live
 rows. Short of them it gives up its source first, then its earlier calls, down to
 the latest one; only what still does not fit is cropped, keeping its heading and
-the latest rows. When the script ends, the settled exchange replaces it; changed
-files always show as diffs there. The full source and output stay in Ctrl-R.
+the latest rows. The running block lists calls, not activity groups: the
+activity is computed for the finished presentation, and the terminal does not
+classify calls itself. When the script ends, the settled exchange replaces it:
+its heading (`• 2.4s script · 14 calls`, `✘` when it failed) and one row per
+activity group, as RFC 0036 § The terminal lays out — a status column (`✘`
+for a group with failures, `⏹` for a call the script's end cut off), the verb
+(`Explored`, `Edited`, `Ran`, `Tested`, `Committed`, `Pushed`, `Merged`,
+`Messaged`, `Spawned`, `Loaded`, `Scheduled`, `Browsed`, `Called`) and a
+summary in the `Explored` vocabulary of a direct command (core-tools § Shell
+commands), with up to four of a group's actions, commands, commits or failed
+tests under it and the line that says what failed under a failed row. Changed
+files always show as diffs after the rows; the logs and the returned value are
+a row each. Ctrl-O (`:scripts`) opens the latest script's whole trace on the
+alternate screen, ←/→ for earlier ones: source and text blocks, each group
+opened to its calls with their arguments and results, the calls past the
+itemized prefix paged in from the call log (§ The call log), diffs, logs,
+value and error. Ctrl-R keeps every tool's literal output.
 An attached terminal receives the same reports over `Watch`. The web draws a
 script as one card: a heading (status, `script`, call count, elapsed) whose
 chevron opens the `script` tab, and under it, open or not, one row per
@@ -1213,8 +1230,9 @@ paged from the call log), logs, the outcome and the images the calls attached.
 A script that made no calls is its heading alone, its source and returned value
 in the tab. A collapsed script shows the first nonblank line of an uncaught
 error, or `Script failed` for a whitespace-only diagnostic. `Show error` opens
-the script tab with the original diagnostic available to read and copy. The
-terminal shows eight call rows.
+the script tab with the original diagnostic available to read and copy. A
+terminal result without activity (none is made or restored without one now)
+lists up to eight call rows instead.
 
 A script's presentation carries its *activity* (`CodeExecution.activity`,
 [RFC 0036](../rfcs/0036-script-activity.md)): what its nested calls amounted
@@ -1248,7 +1266,7 @@ before it finished) gets one derived from its itemized calls when it is
 bounded, where arguments that were clipped make a command, never guessed
 exploration, and its counted calls become one `tool` group without a name.
 On the web wire it is the `ScriptActivity` effect (web § Protocol). The web
-draws the groups as rows; the terminal does not yet.
+and the terminal draw the groups as rows.
 
 ### The call log
 
@@ -1288,7 +1306,10 @@ sizes), past twice that only counted, and a page says how many were only
 counted (`unrecorded`). A fork copies the log of the executions in its
 copied prefix; compaction never touches it; `remove_calls` removes it with
 its journal. `SessionStore::call_log` reads it without the lease; a page holds
-at most 200 calls. The web serves it as `ListExecutionCalls` (web § Protocol).
+at most 200 calls. The web serves it as `ListExecutionCalls` (web § Protocol),
+which the terminal's script detail pages too when it runs on a host (embedded
+or a daemon); an in-process terminal (`BRUH_IN_PROCESS=1`) reads the store's
+call log itself, with the same check of the script's call count.
 
 Generic `CodeExecution` presentation metadata carries code and result sections;
 core does not render terminal escape sequences or depend on a specific language.

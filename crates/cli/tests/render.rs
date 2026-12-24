@@ -16,6 +16,8 @@ mod automatic_names;
 mod harness;
 #[path = "render/live_forks.rs"]
 mod live_forks;
+#[path = "render/script_activity.rs"]
+mod script_activity;
 
 use harness::{Session, key, mask_timings, says};
 use std::time::Duration;
@@ -107,37 +109,25 @@ fn script_execution_shows_typescript_return_logs_and_grouped_failed_activity() {
     });
     let transcript = pty.vt.transcript().join("\n");
     println!("--- actual script execution ---\n{transcript}");
+    // What it did, not how it was typed (RFC 0036): the source is in Ctrl-O.
     for expected in [
-        "script TypeScript · 5 lines",
-        "1 │ import { tools }",
-        "⎿ 2 tool calls · 1 failed",
-        "❯ ",
-        "bash printf chain-token",
-        "✘ ",
-        "read missing-script-file",
-        "⎿ Logs",
-        "│ chain log",
-        "⎿ Return value",
-        "\"failedRead\": true",
+        "script · 2 calls",
+        "    Ran       printf chain-token",
+        "  ✘ Explored  Read missing-script-file",
+        "missing-script-file: No such file or directory",
+        "⎿ Logged chain log",
+        "⎿ Returned { \"failedRead\": true }",
     ] {
         assert!(
             transcript.contains(expected),
             "missing {expected}: {transcript}"
         );
     }
-    assert_eq!(
-        transcript.matches("⎿ Return value").count(),
-        1,
-        "{transcript}"
-    );
-    assert_eq!(
-        transcript.matches("2 tool calls").count(),
-        1,
-        "{transcript}"
-    );
-    // Calls, then logs, then the outcome.
+    assert!(!transcript.contains("1 │ import"), "{transcript}");
+    assert_eq!(transcript.matches("⎿ Returned").count(), 1, "{transcript}");
+    // What it did, then logs, then the outcome.
     let at = |needle: &str| transcript.find(needle).unwrap();
-    assert!(at("2 tool calls") < at("⎿ Logs") && at("⎿ Logs") < at("⎿ Return value"));
+    assert!(at("Ran ") < at("⎿ Logged") && at("⎿ Logged") < at("⎿ Returned"));
     assert!(!transcript.contains("✓"), "{transcript}");
     assert!(
         !transcript.contains("\\\"source\\\":"),
@@ -150,7 +140,7 @@ fn script_execution_shows_typescript_return_logs_and_grouped_failed_activity() {
 }
 
 #[test]
-fn script_failure_keeps_diagnostics_and_bounds_long_source() {
+fn script_failure_keeps_diagnostics_and_leaves_its_source_to_the_detail_view() {
     let source = format!(
         "{}throw new Error('execution exploded');\nexport default null;",
         "// context line\n".repeat(16)
@@ -169,9 +159,13 @@ fn script_failure_keeps_diagnostics_and_bounds_long_source() {
     });
     let transcript = pty.vt.transcript().join("\n");
     println!("--- script diagnostic ---\n{transcript}");
+    assert!(
+        !transcript.contains("// context line"),
+        "the source is in Ctrl-O: {transcript}"
+    );
     for expected in [
-        "script TypeScript · 18 lines",
-        "6 more lines",
+        "✘ ",
+        "ms script",
         "⎿ Error",
         "execution exploded",
         "script.ts:",
@@ -222,27 +216,23 @@ fn background_script_completion_has_a_summary_then_one_collected_report() {
     assert_eq!(local, "1");
     for expected in [
         "Code execution report ready",
-        "⎿ Return value",
-        "\"finished\": true",
-        "⎿ 1 tool call",
+        "    Ran       sleep 1.5; printf completed",
+        "⎿ Logged background log",
+        "⎿ Returned { \"finished\": true }",
     ] {
         assert!(
             transcript.contains(expected),
             "missing {expected}: {transcript}"
         );
     }
-    assert_eq!(
-        transcript.matches("⎿ Return value").count(),
-        1,
-        "{transcript}"
-    );
+    assert_eq!(transcript.matches("⎿ Returned").count(), 1, "{transcript}");
     assert_eq!(
         transcript.matches("1 │ import { tools }").count(),
         1,
         "{transcript}"
     );
     assert_eq!(
-        transcript.matches("│ background log").count(),
+        transcript.matches("⎿ Logged background log").count(),
         1,
         "{transcript}"
     );
