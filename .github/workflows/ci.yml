@@ -108,7 +108,7 @@ jobs:
         with:
           save-if: ${{ env.SAVE_CACHE }}
           cache-on-failure: true
-      - run: cargo hack clippy --each-package --keep-going --all-targets --locked -- -D warnings
+      - run: cargo hack clippy --workspace --keep-going --all-targets --locked -- -D warnings
 
   static:
     runs-on: ubuntu-24.04
