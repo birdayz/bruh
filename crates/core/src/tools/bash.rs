@@ -2738,7 +2738,10 @@ mod tests {
         assert!(!out.is_error, "{}", out.text);
         assert!(out.text.starts_with("starting\nstarted"), "{}", out.text);
         assert!(out.text.contains("it was left running"), "{}", out.text);
-        assert!(started.elapsed() < Duration::from_secs(120), "waited for it");
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "waited for it"
+        );
         let pid: i32 = std::fs::read_to_string(&pidfile)
             .unwrap()
             .trim()

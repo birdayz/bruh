@@ -81,7 +81,6 @@ pub fn stale_unix_socket(path: &Path) {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

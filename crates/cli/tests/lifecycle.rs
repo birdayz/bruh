@@ -200,8 +200,14 @@ fn a_repeated_hangup_does_not_cut_the_teardown_short() {
     run.signal(libc::SIGHUP);
     let status = run.exit();
     assert_eq!(status.code(), Some(128 + libc::SIGHUP), "{status:?}");
-    assert!(!group_exists(run.pgid), "the background command outlived bruh");
-    assert!(run.termed(), "the second hangup killed it without its grace");
+    assert!(
+        !group_exists(run.pgid),
+        "the background command outlived bruh"
+    );
+    assert!(
+        run.termed(),
+        "the second hangup killed it without its grace"
+    );
 }
 
 #[test]
