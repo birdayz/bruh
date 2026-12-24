@@ -449,6 +449,24 @@ class HarborProviders(unittest.TestCase):
                 argv = shlex.split(command.split("{", 1)[1].split("2>&1")[0])
                 self.assertEqual(argv[argv.index("--provider") + 1], selector)
 
+    def test_task_skills_reach_bruh(self):
+        # Harbor refuses a task with skills_dir for an agent without the capability.
+        self.assertTrue(harbor.Bruh.capabilities.skills)
+        for skills_dir, expected in ((None, None), ("/app/my site/.agents/skills", "/app/my site/.agents/skills")):
+            with self.subTest(skills_dir=skills_dir):
+                agent = self.agent(env={"ANTHROPIC_API_KEY": "test-key"}, skills_dir=skills_dir)
+                agent._guest_home = mock.AsyncMock(return_value="/home/agent")
+                agent.exec_as_agent = mock.AsyncMock()
+                agent._upload_config_text = mock.AsyncMock()
+                asyncio.run(agent.run("do the task", object(), types.SimpleNamespace()))
+                command = agent.exec_as_agent.call_args.kwargs["command"]
+                argv = shlex.split(command.split("{", 1)[1].split("2>&1")[0])
+                if expected is None:
+                    self.assertNotIn("--skills-dir", argv)
+                else:
+                    self.assertEqual(argv[argv.index("--skills-dir") + 1], expected)
+                    self.assertLess(argv.index("--skills-dir"), argv.index("--session"))
+
     def test_context_metadata_reads_a_v3_journal(self):
         agent = self.agent(env={"BRUH_PROVIDER": "openai-compat/work"})
         session = agent.logs_dir / "bruh" / "session.jsonl"
