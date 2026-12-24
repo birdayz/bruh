@@ -632,14 +632,16 @@ owning its documentation, its arguments and its result and error text
 ([tools](tools.md#strategies)); a reload applies at the next model step.
 
 - `exact-feedback` (default): the [result](#result) shows the changed lines,
-  a miss names the nearest match ([errors](#errors)), an ambiguous match lists
-  the lines of its matches, and `patch` is accepted.
+  text that is not in the file may still match with its indentation shifted
+  ([matching](#matching)), a miss names the nearest match ([errors](#errors)),
+  an ambiguous match lists the lines of its matches, and `patch` is accepted.
 - `exact`: what `edit` was before the feedback: the result is the summary line
   alone, a miss is `` `old` not found ``, an ambiguous match gives only the count,
   and there is no `patch`.
 
-Matching is the same exact substring matching in both. They are kept side by
-side to be compared per model and benchmark arm, not for compatibility.
+Matching is the same exact substring matching in both; only `exact-feedback`
+adds the indentation-shifted layer. They are kept side by side to be compared
+per model and benchmark arm, not for compatibility.
 
 ### Patches
 
@@ -672,8 +674,9 @@ excerpt and the errors are those of `edits`.
   `<<<<<<< SEARCH`, the exact lines, `=======`, the new lines,
   `>>>>>>> REPLACE`. A name applies to the blocks after it. Each SEARCH text
   is an exact substring that must occur once in the file as it was read (not
-  in the result of the previous block, unlike aider); a LF block matches a
-  CRLF file with CRLF. An empty SEARCH creates a missing file or appends.
+  in the result of the previous block, unlike aider), or, found nowhere
+  exactly, may match once with its indentation shifted, as `old` may
+  ([matching](#matching)); a LF block matches a CRLF file with CRLF. An empty SEARCH creates a missing file or appends.
 
 One call may touch several files. Every file is read and every hunk resolved
 before anything is written; any failure changes nothing and names the file and
@@ -689,18 +692,55 @@ summary (`… from 2 hunks, at lines 4, 17`) with its excerpt, `created …`, or
 Layered. Each layer only runs if the one above found nothing.
 
 1. **Exact.** Byte-for-byte substring of the file. **implemented**
-2. **Normalized.** Retry with both sides put through the same normalization:
+2. **Indentation shifted** (`exact-feedback` only, not with `replace_all`).
+   **implemented.** `old` matches a run of whole file lines once their common
+   leading whitespace is removed from both: every non-blank line differs from
+   the file by the same leading whitespace (a uniform offset), and the
+   relative indentation is identical, character for character. Blank lines
+   match blank lines. As with an exact `old`, a first line without
+   indentation may start mid-line and a last line may end mid-line. The
+   offset may change the kind of whitespace (`old`'s 4 spaces where the file
+   has a tab), but relative indentation is never converted between tabs and
+   spaces: that would be a guess about tab width.
+   `new` is re-indented the same way: `old`'s common indentation becomes the
+   file's on every non-blank line, so its relative indentation is kept. That
+   requires every non-blank line of `new` to start with `old`'s common
+   indentation. If one is shallower (a line at column 0 included, whichever
+   way the offset goes), it cannot be shifted consistently with the rest:
+   kept in place it would detach the lines after it from their block, moved
+   by part of the offset it would change the structure. Then nothing is
+   applied, and the miss is reported as usual, its first sentence adding that
+   the shifted match exists and that `new` has a line shallower than old's
+   indentation. There is no special rule for column 0. Lines compare without their line endings, so a
+   SEARCH block put into a CRLF file's endings matches too, and a CRLF file
+   gets CRLF lines. The offset is reported in spaces only when both
+   indentations are all spaces; otherwise the note names both.
+   Exactly one such region is applied, and the result says so on the line
+   after the summary: `` `old` matched with its indentation shifted by -2
+   spaces: the file has 8 spaces where it has 10 spaces; `new` was re-indented
+   the same way ``. Two or more regions apply nothing: the error names the
+   count and their lines.
+   Measured on recorded benchmark sessions (DeepSeek-V4.1-Flash, gpt-6.2-sol,
+   Sonnet 5.6), 132 misses were exactly this, almost all with `old` 2 or 4
+   spaces deeper than the file, as copied from a script result that renders
+   file text indented inside a YAML-like block. The nearest-match error
+   already named the offset and models corrected `old` (124 of 132), but at
+   the cost of a model step each, and in `script` the miss aborts the rest of
+   the script. A uniform offset with identical relative indentation leaves no
+   doubt about which text was meant; a non-uniform one is still a miss.
+3. **Normalized.** Retry with both sides put through the same normalization:
    NFKC, trailing whitespace stripped per line, smart quotes → `'` and `"`,
    the unicode dash family → `-`, non-breaking and typographic spaces → space.
    These are the characters a model silently "corrects" while reproducing text.
    **intended**
 
-Matching is substring, not line-anchored: `old` need not start at a line
-boundary, and a partial indent matches the tail of a deeper one. This surprises
-people; it is `str::replace` with a uniqueness check, and the test named
+Exact matching (layer 1) is substring, not line-anchored: `old` need not start
+at a line boundary, and a partial indent matches the tail of a deeper one. This
+surprises people; it is `str::replace` with a uniqueness check, and the test named
 `matching_is_substring_not_line_anchored` pins it.
 
-If layer 2 matched, say so in the result — `matched after normalizing unicode`.
+If layer 2 or 3 matched, say so in the result — `matched with its indentation
+shifted …`, `matched after normalizing unicode`.
 A fuzzy match that reports itself as exact is how a file quietly loses its
 typography.
 
@@ -776,8 +816,12 @@ src/main.rs (1 replacement at line 42)`, see [presentation](#presentation)),
 then the changed regions of the file as it now is, numbered in `cat -n` style
 (`<line>\t<text>`, numbers right-aligned): every line a replacement produced
 plus three unchanged lines either side, overlapping regions merged, `…` where
-lines are skipped. A replacement of more than twelve lines shows its first six
-and last three; the excerpt shows at most 60 lines (then `… (N more lines not
+lines are skipped. An edit that matched only with its indentation shifted
+([matching](#matching)) adds one line after the summary, before the excerpt:
+`` `old` matched with its indentation shifted by -2 spaces: … `new` was
+re-indented the same way `` (in a batch prefixed `edits[1]: `, for a SEARCH
+block `SEARCH/REPLACE block 1: the SEARCH text …`). A replacement of more
+than twelve lines shows its first six and last three; the excerpt shows at most 60 lines (then `… (N more lines not
 shown)`), each clipped at 200 characters.
 
 Measured on Terminal-Bench, models read a file back after a quarter to a third
@@ -805,10 +849,12 @@ Tool failure is data. Every message says what was wrong and what would fix it:
   ten lines), so `old` can be corrected from the error without a re-read. When
   no window scores at least half, the error says nothing in the file is
   similar (the wrong file, or text that was never there). The search is
-  skipped beyond four million line comparisons. It only reports: matching
-  stays exact, nothing is applied from a near match.
+  skipped beyond four million line comparisons. It only reports: nothing
+  is applied from the nearest match; only layer 2's uniform shift applies.
 - ambiguous → the occurrence count, with `exact-feedback` the lines of the
-  matches (the first ten), and that more context or `replace_all` resolves it
+  matches (the first ten), and that more context or `replace_all` resolves it;
+  for an `old` found only with its indentation shifted, the count and lines of
+  those regions, and that the file's indentation and more context resolve it
 - batch failures → which index, `edits[2]`, not "an edit"
 
 ### Rejected: hash-addressed lines
