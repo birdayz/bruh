@@ -203,7 +203,8 @@ terminal still lacks them.
   which are the host's. Needs an RPC only for a remote daemon.
 
 Behaviour differences (no bridge; the render cases named run on core's
-handles until stage 2 decides):
+handles). Each needs the terminal's side of the adapter to change, not only
+the host, so each is a stage-2 item:
 
 - **Switching sessions mid-turn** (`sessions.switch` teardown,
   `HostedSession`): the embedded terminal switches at once, as an attached
@@ -211,8 +212,8 @@ handles until stage 2 decides):
   the terminal quits and stops it. In process the switch waits for the turn
   and tears the old session down.
   `session_picker_queues_the_switch_until_the_current_tool_loop_finishes`.
-  Stage 2: an owner policy that closes a conversation the terminal leaves,
-  or the switch job for picker switches too.
+  Stage 2: the adapter defers a picker switch to the turn's end as the
+  in-process queue does, and the owner closes the conversation it leaves.
 - **Re-selecting the session already shown** is a no-op; in process it
   reloads the journal and prints its `session` line.
   `ctrl_s_opens_the_session_resume_picker_and_switches`,
@@ -227,15 +228,13 @@ handles until stage 2 decides):
   call(s)".
 - **Live palette and scrollback settings** are read once at start, as
   attached; in process they follow configuration edits.
-- **A row lost while narrowing during a burst** (open, not understood
-  yet): `narrowing_during_streaming_preserves_the_visible_transcript`
-  streams 1,000 rows one character at a time and narrows the terminal
-  mid-stream. On the embedded host it passes alone but, with the machine
-  loaded (22 busy loops), loses one row from scrollback in about a third of
-  runs; in process it never did (0 of 4 under the same load). It is not the
-  lag-snapshot path (instrumented: no lag in the failing runs). The case runs
-  on core's handles; `narrowing_during_streaming_on_an_embedded_host`
-  (ignored) reproduces it. To be found before stage 2 removes the old path.
+- **Streamed code highlighting** depends on how much of a fenced block had
+  arrived when its rows were laid out, on either path: streamed delta by
+  delta, the terminal on core's handles colours a block from a parse of its
+  unfinished text (`main` in `fn main() {` stays plain), where frames of
+  gathered text give the embedded and attached terminals the whole line.
+  The parity `markdown` case now streams its answer in one delta; laying a
+  block out again once it closes is a terminal fix for both paths.
 - **Idle after startup**: the host finishes setting the conversation up
   behind the first frame and wakes once about 1.6 s after it
   (`an_idle_session_sleeps` now lets startup settle before measuring).
@@ -254,10 +253,24 @@ Checked and not gaps:
 - **Selection saving**: an embedded terminal saves the picker's selection
   as in process (an attached one does not).
 
-Found and fixed on the way, for attached terminals too: a session switch's
-name now reaches the window title; `GetModelInfo` asks its lookups
-together, so a slow catalog costs the slowest lookup rather than their sum;
-an idle conversation no longer polls its browsers every two seconds.
+Found and fixed on the way, for attached terminals and browsers too:
+
+- **Rows lost from a fast stream.** `Watch` read its backlog with a
+  non-blocking read first and took a lag there for an empty queue, so the
+  next read continued past the updates the channel had dropped: a watcher
+  that fell behind lost streamed text with no replacement snapshot. On an
+  embedded host under load that was a run of rows never written while
+  narrowing (`narrowing_during_streaming_on_an_embedded_host`, now run).
+  A lag is a lag whichever read finds it; a test stalls a watcher behind
+  200,000 deltas over the embedded channel (6 of 6 failed before).
+- **One message per delta.** Every `Watch` stream now gathers streamed text
+  for 16 ms, as the browser's did (`docs/specs/web.md`).
+- **Serial resume.** Opening a journal loads it while the session is built,
+  from the header the catalog already has.
+- A session switch's name reaches the window title; `GetModelInfo` asks its
+  lookups together; an idle conversation no longer polls its browsers every
+  two seconds; the interactive start no longer builds an MCP connector an
+  embedded host does not use.
 
 ### Measurements
 

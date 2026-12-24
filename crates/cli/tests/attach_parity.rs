@@ -495,7 +495,16 @@ fn a_plain_answer() {
 #[test]
 fn markdown() {
     let text = "# Heading\n\nSome **bold**, *italic* and `code`, with [a link](https://example.com).\n\n- one\n- two\n  - nested\n\n1. first\n2. second\n\n> quoted\n\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nDone.";
-    Case::new(&harness::says(text)).same(|pty| {
+    // In one delta. How a code block is highlighted depends on how much of it
+    // had arrived when its rows were laid out, and `Watch` gathers streamed
+    // text into frames where core's handles deliver every delta: streamed in
+    // small pieces, the terminal on core's handles colours `main` from a
+    // parse of the unfinished block. Streaming itself is compared below.
+    let script = serde_json::json!({"window": 200000, "steps": [{
+        "text": text, "chunk": text.len(), "usage": {"input": 100, "output": 10}
+    }]})
+    .to_string();
+    Case::new(&script).same(|pty| {
         submit(pty, "format something");
         until_shown(pty, "Done.");
         until_idle(pty);

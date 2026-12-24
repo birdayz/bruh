@@ -1636,16 +1636,22 @@ impl Conversation {
         // loaded while its session is built: the build needs only the
         // journal's header, which the catalog knows (RFC 0037 measured the
         // two in series at a third of resuming a long conversation). Without
-        // a catalog entry it is loaded first, as before.
+        // a catalog entry, or with another writer holding it, it is loaded
+        // first, as before: a journal in use is refused before anything is
+        // set up for it.
         let journal = create.is_none() && forked.is_none();
         let head = if journal {
             let store = server.store.clone();
             let path = path.clone();
-            tokio::task::spawn_blocking(move || store.metadata(&path))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .map(|info| info.meta)
+            tokio::task::spawn_blocking(move || {
+                if bruh_session_store::leased(&path) {
+                    return None;
+                }
+                store.metadata(&path).ok().map(|info| info.meta)
+            })
+            .await
+            .ok()
+            .flatten()
         } else {
             None
         };

@@ -133,7 +133,7 @@ async fn stall_and_resume(
         if matches!(message.update, Some(Update::Snapshot(_))) {
             snapshots += 1;
         }
-        if let Some(settled) = shown(&mut seen, &message, &text) {
+        if let Some(settled) = shown(&mut seen, &message, text) {
             assert_eq!(
                 settled, text,
                 "streamed text lost or repeated across the lag"
