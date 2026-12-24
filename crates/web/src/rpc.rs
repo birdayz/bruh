@@ -890,35 +890,45 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
                     }
                     return Some((Ok(first), state));
                 }
+                // Too far behind to catch up: start again from now. A lag
+                // that a non-blocking read finds is the same lag, not an
+                // empty queue: reading on past it would skip the updates the
+                // channel dropped (streamed text, say) without a snapshot.
+                let resync = |updates: &mut Updates, done: &mut bool| {
+                    let (snapshot, fresh) = conversation.watch();
+                    *updates = fresh;
+                    if snapshot.session_switch.as_option().is_some_and(|sw| {
+                        sw.state.as_known()
+                            == Some(pb::SessionSwitchState::SESSION_SWITCH_STATE_SWITCHED)
+                    }) {
+                        *done = true;
+                    }
+                    Some(pb::WatchResponse {
+                        update: Some(Update::Snapshot(Box::new(snapshot))),
+                        ..Default::default()
+                    })
+                };
                 let next = if let Some(held) = held.take() {
                     Some(held)
-                } else if let Ok(buffered) = updates.try_recv() {
-                    Some((*buffered).clone())
-                } else if conversation.is_closing() {
-                    None
                 } else {
-                    tokio::select! {
-                        biased;
-                        recv = updates.recv() => match recv {
-                            Ok(update) => Some((*update).clone()),
-                            // Too far behind to catch up: start again from now.
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                                let (snapshot, fresh) = conversation.watch();
-                                *updates = fresh;
-                                if snapshot.session_switch.as_option().is_some_and(|sw| {
-                                    sw.state.as_known() == Some(pb::SessionSwitchState::SESSION_SWITCH_STATE_SWITCHED)
-                                }) {
-                                    *done = true;
+                    match updates.try_recv() {
+                        Ok(buffered) => Some((*buffered).clone()),
+                        Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
+                            resync(updates, done)
+                        }
+                        Err(_) if conversation.is_closing() => None,
+                        Err(_) => tokio::select! {
+                            biased;
+                            recv = updates.recv() => match recv {
+                                Ok(update) => Some((*update).clone()),
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                    resync(updates, done)
                                 }
-                                Some(pb::WatchResponse {
-                                    update: Some(Update::Snapshot(Box::new(snapshot))),
-                                    ..Default::default()
-                                })
-                            }
-                            // The conversation closed.
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
+                                // The conversation closed.
+                                Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
+                            },
+                            _ = conversation.closing_cancelled() => None,
                         },
-                        _ = conversation.closing_cancelled() => None,
                     }
                 };
                 if next.as_ref().is_some_and(|msg| {

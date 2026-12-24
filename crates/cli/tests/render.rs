@@ -4122,17 +4122,15 @@ fn resizing_while_a_large_markdown_stream_starves_terminal_input_loses_nothing()
 /// path while SIGWINCH is still waiting behind the event stream.
 #[test]
 fn narrowing_during_streaming_preserves_the_visible_transcript() {
-    // On core's handles: on an embedded host, under CPU contention, a row of
-    // the burst can go missing from scrollback (RFC 0037's gap list, open).
-    // The twin below runs it there.
+    // On core's handles; the twin below runs it on an embedded host.
     narrowing_during_streaming(true);
 }
 
 /// [`narrowing_during_streaming_preserves_the_visible_transcript`] on an
-/// embedded host: passes alone, loses a row in about a third of runs on a
-/// loaded machine (not a lag snapshot). Open in RFC 0037's gap list.
+/// embedded host. On a loaded machine its watcher falls behind the burst,
+/// and `Watch` used to read on past the lag, skipping the dropped deltas
+/// (rows never written) instead of sending a snapshot.
 #[test]
-#[ignore]
 fn narrowing_during_streaming_on_an_embedded_host() {
     narrowing_during_streaming(false);
 }
