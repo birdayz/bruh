@@ -1791,9 +1791,9 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
         let profiles = tokio::task::spawn_blocking(|| {
             crate::browser_profiles::list(&crate::browser_profiles::home()?)
         })
-            .await
-            .map_err(failed)?
-            .map_err(failed)?;
+        .await
+        .map_err(failed)?
+        .map_err(failed)?;
         Response::ok(pb::ListBrowserProfilesResponse {
             profiles: profiles
                 .into_iter()

@@ -546,12 +546,11 @@ the same conversation draw the same scrollback, live region, styles, cursor
 and title, apart from the journal's name and what is listed under *what
 differs* below. The startup banner's `host` row names the daemon's socket
 it is attached through (`daemon unix:/run/user/1000/bruh/daemon.sock`); on the
-embedded host it reads `embedded (this process)`. Two things keep the terminal's picture
-what core's own handles would draw. A call that queues something returns only
-once its own updates have been applied from `Watch`, as a queue in the same
-process holds them the moment it returns; until the terminal next draws or
-waits on the terminal, later updates wait too (at most 250 ms), as the
-agent's reaction would race the terminal's next frame. And the terminal has no
+embedded host it reads `embedded (this process)`. Two things keep what the
+terminal draws in the order it happened. A call that queues something returns
+only once its own updates have been applied from `Watch`; until the terminal
+next draws or waits on the terminal, later updates wait too (at most 250 ms),
+so what was queued is drawn before what the host did about it. And the terminal has no
 secrets control when the host says the conversation has no password manager.
 
 Attaching should take well under half a second, so its startup path makes no

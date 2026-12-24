@@ -2838,6 +2838,55 @@ mod tests {
 
     mod agent_messages;
 
+    /// What was attached to a message (an upload from the browser) is drawn
+    /// after its text, one row each, sized as the host reported it.
+    #[test]
+    fn a_messages_attachments_follow_its_text() {
+        let attachment = |name: &str, media_type: &str, size: u64| pb::Attachment {
+            name: name.into(),
+            media_type: media_type.into(),
+            size,
+            ..Default::default()
+        };
+        let message = |text: &str| pb::Entry {
+            kind: Some(Kind::Message(Box::new(pb::Message {
+                role: pb::message::Role::User.into(),
+                text: text.into(),
+                attachments: vec![
+                    attachment("a.png", "image/png", 3),
+                    attachment("notes & plan.txt", "text/plain", 1),
+                ],
+                ..Default::default()
+            }))),
+            ..Default::default()
+        };
+        let rows = |entry: &pb::Entry| -> Vec<String> {
+            item_lines(entry, false, 80)
+                .iter()
+                .map(|row| row.line.to_string().trim_end().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            rows(&message("see these")),
+            [
+                "",
+                "> see these",
+                "  ",
+                "  Attachment: a.png (image/png, 3 bytes)",
+                "  Attachment: notes & plan.txt (text/plain, 1 byte)",
+            ]
+            .map(|row| row.trim_end().to_owned())
+        );
+        assert_eq!(
+            rows(&message("")),
+            [
+                "",
+                "> Attachment: a.png (image/png, 3 bytes)",
+                "  Attachment: notes & plan.txt (text/plain, 1 byte)",
+            ]
+        );
+    }
+
     #[test]
     fn scoped_task_handles_remain_visible_in_requests_and_receipts() {
         let id = "481466ae-69b4-4b04-91be-ce3f962578c0:1";

@@ -6046,21 +6046,13 @@ mod tests {
         bruh_web::proto_conv::item_to_entry(item)
     }
 
-    /// Core's usage of one request, as the protocol carries it.
-    pub(crate) fn step(usage: Usage) -> pb::StepUsage {
-        pb::StepUsage {
-            input: usage.input,
-            cached_input: usage.cached_input,
-            cache_write: usage.cache_write,
-            output: usage.output,
-            reasoning: usage.reasoning,
-            ..Default::default()
+    /// The cost of these main requests, as the host sends it.
+    pub(crate) fn cost_of(usages: &[Usage]) -> pb::Cost {
+        let mut cost = bruh_core::Cost::default();
+        for usage in usages {
+            cost.record(*usage);
         }
-    }
-
-    /// Add one main request to a protocol cost, as the terminal does.
-    pub(crate) fn record(cost: &mut pb::Cost, usage: Usage) {
-        crate::tokens::record(cost, &step(usage));
+        bruh_web::cost_to_proto(&cost)
     }
 
     /// What the root's news says of core's `ev`: the changes the host's own
@@ -7023,6 +7015,62 @@ mod tests {
             text.find("⇣ task 1 bash finished · 1m30s").unwrap() < text.find("Verified.").unwrap(),
             "{text}"
         );
+        assert_eq!(rec.count("⇣ task 1 "), 1, "{text}");
+    }
+
+    /// Task news held back by streamed text lands once the step's usage has
+    /// ended that text, before the calls the same status starts: not only at
+    /// the root's next change.
+    #[test]
+    fn task_news_behind_streamed_text_lands_with_the_step_that_ends_it() {
+        let mut ui = ui(false);
+        let mut rec = Recorder::new(80);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        ui.task_rx = rx;
+        ui.event(Event::TextDelta("Checking the build".into()), &mut rec)
+            .unwrap();
+        tx.send(bruh_proto::pb::TaskUpdate {
+            id: 1,
+            tool: "bash".into(),
+            state: bruh_proto::pb::TaskStateKind::Finished.into(),
+            elapsed_ms: Some(2_000),
+            has_result: true,
+            result: crate::result::sent(&bruh_core::tool::Done::ok("built")).into(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(!ui.task_news_ready());
+        // One status: the step's usage, and the call it starts.
+        ui.fold(
+            Change::Status(Box::new(pb::AgentStatus {
+                phase: pb::Phase::RunningTools.into(),
+                last_step_usage: pb::StepUsage {
+                    input: 1_000,
+                    output: 10,
+                    elapsed_ms: 500,
+                    ..Default::default()
+                }
+                .into(),
+                activity: pb::Call {
+                    tool: "bash".into(),
+                    args: r#"{"command":"cargo test"}"#.into(),
+                    id: Some("c1".into()),
+                    of: Some(1),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            })),
+            80,
+        )
+        .unwrap();
+        ui.draw_now(&mut rec).unwrap();
+        let text = rec.text();
+        let step = text.find("step · ").expect("the step's line");
+        let task = text
+            .find("⇣ task 1 bash finished")
+            .expect("the task's line");
+        assert!(step < task, "{text}");
         assert_eq!(rec.count("⇣ task 1 "), 1, "{text}");
     }
 
@@ -9112,15 +9160,11 @@ mod tests {
     }
 
     pub(super) fn recovery(items: Vec<Item>) -> link::Recovery {
-        let mut cost = pb::Cost::default();
-        record(
-            &mut cost,
-            Usage {
-                input: 1200,
-                output: 30,
-                ..Default::default()
-            },
-        );
+        let cost = cost_of(&[Usage {
+            input: 1200,
+            output: 30,
+            ..Default::default()
+        }]);
         let settings = bruh_web::proto_conv::settings_to_proto(&bruh_core::action::Settings {
             provider: ProviderId::default_instance("openai-compat"),
             model: "recovered-model".into(),
@@ -9236,16 +9280,13 @@ mod tests {
     fn a_failed_session_selection_is_visible_without_failing_the_current_turn() {
         let mut ui = ui(false);
         ui.running_turn = Some(4);
-        record(
-            &mut ui.cost,
-            Usage {
-                input: 512,
-                cached_input: 13,
-                cache_write: 5,
-                output: 8,
-                reasoning: 0,
-            },
-        );
+        ui.cost = cost_of(&[Usage {
+            input: 512,
+            cached_input: 13,
+            cache_write: 5,
+            output: 8,
+            reasoning: 0,
+        }]);
         ui.input.insert_str("current sessions draft");
         ui.input.left();
         let cursor = ui.input.cursor();

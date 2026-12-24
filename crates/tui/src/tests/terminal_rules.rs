@@ -4,17 +4,9 @@
 
 use super::*;
 
-/// Core's cost, as the protocol carries it.
+/// Core's cost, as the host sends it.
 fn cost(cost: bruh_core::Cost) -> pb::Cost {
-    pb::Cost {
-        context: cost.context,
-        output: cost.output,
-        steps: cost.steps,
-        fresh_input: cost.fresh_input,
-        cached_input: cost.cached_input,
-        cache_write: cost.cache_write,
-        ..Default::default()
-    }
+    bruh_web::cost_to_proto(&cost)
 }
 
 /// A stopped turn's repair for a call it left without a result settles in

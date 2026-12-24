@@ -58,6 +58,8 @@ pub use auth::{Options, token_from_file};
 #[doc(hidden)]
 pub use conversation::Projection;
 #[doc(hidden)]
+pub use conversation::cost as cost_to_proto;
+#[doc(hidden)]
 pub use conversation::delivery as delivery_to_proto;
 pub use runtime::{ModelInfo, SessionAgent};
 use uploads::Uploads;

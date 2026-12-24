@@ -8,16 +8,6 @@ use std::time::Duration;
 use bruh_core::fmt::{abbrev, duration, tokens_per_second};
 use bruh_proto::pb;
 
-/// The fresh part of a prompt: what was neither read from nor written to
-/// the cache.
-#[cfg(test)]
-fn fresh_input(usage: &pb::StepUsage) -> u64 {
-    usage
-        .input
-        .saturating_sub(usage.cached_input)
-        .saturating_sub(usage.cache_write)
-}
-
 /// What `now` added to `base`: a turn's cost, from the session's before and
 /// during it. The context is a level, so it is `now`'s.
 pub fn since(now: &pb::Cost, base: &pb::Cost) -> pb::Cost {
@@ -30,27 +20,6 @@ pub fn since(now: &pb::Cost, base: &pb::Cost) -> pb::Cost {
         context: now.context,
         ..Default::default()
     }
-}
-
-/// Add one main request, as core's `Cost::record` does: tests build the
-/// host's sums with it.
-#[cfg(test)]
-pub fn record(cost: &mut pb::Cost, usage: &pb::StepUsage) {
-    cost.steps += 1;
-    cost.fresh_input = cost.fresh_input.saturating_add(fresh_input(usage));
-    cost.cached_input = cost.cached_input.saturating_add(usage.cached_input);
-    cost.cache_write = cost.cache_write.saturating_add(usage.cache_write);
-    cost.output = cost.output.saturating_add(usage.output);
-    cost.context = usage.input;
-}
-
-/// Add interceptor-owned work without replacing the conversation's context
-/// level with the auxiliary prompt's unrelated size.
-#[cfg(test)]
-pub fn record_auxiliary(cost: &mut pb::Cost, usage: &pb::StepUsage) {
-    let context = cost.context;
-    record(cost, usage);
-    cost.context = context;
 }
 
 /// Every whole prompt sent, cached and cache-write portions included.
@@ -129,8 +98,8 @@ mod tests {
         }
     }
 
-    /// The same sums and the same words as core's, which the plain renderer
-    /// uses: the two must not drift.
+    /// The same words as core's, which the plain renderer uses, read from the
+    /// costs the host sends; a turn's is what the session's grew by.
     #[test]
     fn steps_and_turns_read_as_cores() {
         let cases = [
@@ -138,8 +107,14 @@ mod tests {
             usage(65_432, 60_000, 1_200, 4_321, 1_000),
             usage(1, 0, 1, 0, 0),
         ];
-        let mut ours = pb::Cost::default();
-        let mut cores = bruh_core::Cost::default();
+        let mut session = bruh_core::Cost::default();
+        session.record(bruh_core::Usage {
+            input: 5_000,
+            output: 50,
+            ..Default::default()
+        });
+        let base = bruh_web::cost_to_proto(&session);
+        let mut turn_only = bruh_core::Cost::default();
         for u in &cases {
             let core = bruh_core::Usage {
                 input: u.input,
@@ -154,22 +129,13 @@ mod tests {
                 step(u, elapsed, ttft),
                 bruh_core::fmt::step(&core, elapsed, ttft)
             );
-            record(&mut ours, u);
-            cores.record(core);
-            assert_eq!(turn(&ours), bruh_core::fmt::turn(&cores));
-            assert_eq!(input(&ours), cores.input());
-            assert_eq!(ours.context, cores.context);
+            session.record(core);
+            turn_only.record(core);
+            let now = bruh_web::cost_to_proto(&session);
+            assert_eq!(input(&now), session.input());
+            assert_eq!(turn(&since(&now, &base)), bruh_core::fmt::turn(&turn_only));
+            assert_eq!(since(&now, &base).context, session.context);
         }
-        record_auxiliary(&mut ours, &cases[0]);
-        cores.record_auxiliary(bruh_core::Usage {
-            input: 12_000,
-            cached_input: 0,
-            cache_write: 0,
-            output: 300,
-            reasoning: 0,
-        });
-        assert_eq!(ours.context, cores.context);
-        assert_eq!(turn(&ours), bruh_core::fmt::turn(&cores));
     }
 
     /// An older host times a step in milliseconds only: those are read when

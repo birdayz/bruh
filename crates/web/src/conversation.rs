@@ -937,7 +937,9 @@ fn metadata_json(metadata: &bruh_core::tool::ResultMetadata) -> Option<String> {
     }
 }
 
-fn cost(cost: &Cost) -> pb::Cost {
+/// A cost as the protocol carries it: public for frontends' tests.
+#[doc(hidden)]
+pub fn cost(cost: &Cost) -> pb::Cost {
     pb::Cost {
         context: cost.context,
         output: cost.output,
