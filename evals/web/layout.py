@@ -158,14 +158,19 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
         section = box(error + " .script-section")
         assert section["width"] >= box(error)["width"] - 18, section
         expect(page.locator(error + " pre").first).to_have_css("padding-left", "10px")
-        expect(page.locator(".script-tab-edits .script-tab-target")).to_have_css("display", "none")
-        edits = box(".script-workbench")
-        code = box(".diff-code")
-        # 8px frame and 64px line numbers/sign on the left, 16px on the right.
-        assert code["left"] - edits["left"] <= 73 and code["width"] >= edits["width"] - 89, code
-    page.locator(".script-tab").last.click()
-    page.locator(".script-call-panel").wait_for()
-    column(".script-workbench")
+    # A script's one tab holds its source, calls and edits. On a phone the diff,
+    # not padding, line numbers or a repeated filename, takes the width.
+    workbench = ".script-workbench"
+    page.locator(workbench + " .script-tab").click()
+    page.locator(workbench + " .script-calls").wait_for()
+    column(workbench)
+    if width <= 540:
+        expect(page.locator(workbench + " .script-tab")).to_have_text(["script"])
+        edits = box(workbench)
+        code = box(workbench + " .diff-code")
+        # 1px border, 8px panel and 1px diff frame, then 64px line numbers and
+        # sign on the left; the same frame and 8px row padding on the right.
+        assert code["left"] - edits["left"] <= 75 and code["width"] >= edits["width"] - 93, code
 
     # Schedule cards: one row closed where it fits, wrapping without a leading
     # separator where it does not, never wider than the transcript.
@@ -202,13 +207,14 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
         assert all(x == x and x <= row["clipLeft"] for x in row["separators"]), row
     if width <= 390:
         assert any(len(row["starts"]) > 1 for row in rows), rows
-    if width >= 1000:
+    # A desktop column, not the window: the session panel can narrow it.
+    if box(".schedule-card")["width"] >= 600:
         short = [row for row in rows if "Schedule created" in row["text"] and len(row["text"]) < 90]
         assert short and all(len(row["starts"]) == 1 for row in short), rows
     diff = page.locator(".schedule-card-diff").first
     assert diff.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
 
-    visit("/c/agents?phones&pending&noEffort", ".agents-heading")
+    visit("/c/agents?phones&pending&noEffort", ".transcript-scroll")
     expect(page.locator(".effort-button")).to_have_accessible_name(re.compile(r"^Model settings: "))
     expect(page.locator(".model-pending")).to_be_visible()
     if box(".composer")["width"] < 460:
@@ -236,11 +242,22 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     expect(page.locator(".phone-control")).to_be_in_viewport(ratio=1)
     page.get_by_label("Close phone", exact=True).click()
     page.locator(".browser-pane").wait_for(state="detached")
-    heading = page.locator(".agents-heading")
-    if heading.get_attribute("aria-expanded") == "false":
-        heading.click()
-    column(".agents-list", ".composer")
-    assert box(".agents-list")["bottom"] + 4 <= box(".transcript-scroll")["top"]
+    # The agents live in the session panel: a drawer on a phone, beside the
+    # page on a desktop. It stays on screen and a long name stays on its row.
+    toggle = page.locator(".side-panel-toggle")
+    if toggle.get_attribute("aria-label") == "Open panel":
+        toggle.click()
+    expect(page.locator(".side-panel .sp-agents")).to_be_in_viewport()
+    panel = box(".side-panel")
+    assert panel["left"] >= -1 and panel["right"] <= width + 1, panel
+    page.locator(".sp-agent-name").nth(1).evaluate('el => el.textContent = "investigate-mobile-navigation"')
+    for selector in (".side-panel .sp-scroll", ".sp-agent-main"):
+        for element in page.locator(selector).all():
+            assert element.evaluate("el => el.scrollWidth <= el.clientWidth + 1"), selector
+    if page.locator(".side-panel-scrim").count():
+        page.locator(".sp-head").get_by_label("Close panel", exact=True).click()
+        expect(toggle).to_have_attribute("aria-label", "Open panel")
+    column(".composer")
     page.locator(".context-trigger").click()
     inset(".context-popover")
     page.locator(".context-close").click()
@@ -249,8 +266,6 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     page.locator(".project-pill span, .computer-pill-name").evaluate_all(
         'items => items.forEach(el => el.textContent = "long-name-".repeat(8))'
     )
-    page.locator(".agent-name").nth(1).evaluate('el => el.textContent = "investigate-mobile-navigation"')
-    assert page.locator(".agent-select").nth(1).evaluate("el => el.scrollWidth <= el.clientWidth + 1")
     meta, actions = box(".topbar-meta"), box(".topbar-actions")
     assert meta["top"] >= actions["bottom"] or meta["right"] <= actions["left"], (meta, actions)
     assert page.locator(".topbar-meta").evaluate("el => el.scrollWidth <= el.clientWidth + 1"), (
@@ -265,7 +280,7 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
         expect(page.locator(".draft-file")).to_have_count(2)
         height = min(330 if width == 320 else 360, height)
         page.set_viewport_size({"width": width, "height": height})
-        column(".agents-list", ".composer")
+        column(".composer")
         transcript, composer = box(".transcript-scroll"), box(".composer")
         assert transcript["height"] >= 24 and transcript["bottom"] + 4 <= composer["top"], transcript
         assert composer["bottom"] <= height - 5, composer
