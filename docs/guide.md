@@ -597,10 +597,12 @@ skipping this assertion.
 
 macOS's `TMPDIR` lies under `/var`, a symlink to `/private/var`. bruh reports
 canonical paths, and many tests compare them with the temporary paths they
-created, so run the suite with a canonical temporary directory, as CI does:
+created. It is also long: a test's sockets would overflow the 104 bytes a Unix
+socket path may have, and its terminal banner would wrap. Run the suite with a
+short canonical temporary directory, as CI does:
 
 ```sh
-TMPDIR="$(realpath "$TMPDIR")/" cargo test --workspace
+TMPDIR=/private/tmp/ cargo test --workspace
 ```
 
 Tests of Linux-only features (docs/specs/platforms.md) are compiled only on
