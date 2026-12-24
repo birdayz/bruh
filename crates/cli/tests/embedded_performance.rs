@@ -80,10 +80,10 @@ fn quit(pty: &mut harness::Pty) {
 #[ignore]
 fn first_frame_resuming_a_10000_entry_journal() {
     let journal = big_journal(10_000);
-    let mut results = vec![];
-    for in_process in [true, false] {
-        let mut samples = vec![];
-        for _ in 0..RUNS {
+    // Interleaved, so a machine whose load drifts biases neither path.
+    let mut samples = [vec![], vec![]];
+    for _ in 0..RUNS {
+        for (slot, in_process) in [(0, true), (1, false)] {
             let started = Instant::now();
             let mut pty = Session::new(r#"{"steps":[]}"#)
                 .size(100, 30)
@@ -93,13 +93,14 @@ fn first_frame_resuming_a_10000_entry_journal() {
                 .in_process(in_process)
                 .start_unready();
             pty.until_volatile_within(Duration::from_secs(60), |vt| vt.prompt().is_some());
-            samples.push(started.elapsed());
+            samples[slot].push(started.elapsed());
             pty.settle();
             quit(&mut pty);
         }
-        results.push((label(in_process), median(samples)));
     }
-    for (label, median) in &results {
+    for (slot, in_process) in [(0, true), (1, false)] {
+        let label = label(in_process);
+        let median = median(samples[slot].clone());
         println!("first frame, 10,000 entries, {label}: median {median:?} of {RUNS}");
     }
 }
@@ -117,10 +118,9 @@ fn streaming_script() -> String {
 #[ignore]
 fn keystroke_to_frame_while_streaming() {
     let script = streaming_script();
-    let mut results = vec![];
-    for in_process in [true, false] {
-        let mut samples = vec![];
-        for _ in 0..3 {
+    let mut samples = [vec![], vec![]];
+    for _ in 0..3 {
+        for (slot, in_process) in [(0, true), (1, false)] {
             let mut pty = Session::new(&script)
                 .size(100, 30)
                 .in_process(in_process)
@@ -138,7 +138,7 @@ fn keystroke_to_frame_while_streaming() {
                     assert!(sent.elapsed() < Duration::from_secs(10), "keystroke lost");
                     pty.pump(Duration::from_millis(1));
                 }
-                samples.push(sent.elapsed());
+                samples[slot].push(sent.elapsed());
                 pty.pump_for(Duration::from_millis(80));
             }
             // Still streaming throughout, or the numbers say nothing.
@@ -147,15 +147,15 @@ fn keystroke_to_frame_while_streaming() {
                 "the turn ended before the keystrokes did"
             );
             pty.until_within(Duration::from_secs(60), |vt| vt.screen().contains("done ·"));
+            // Ctrl-D quits from an empty prompt only.
+            pty.send(key::CTRL_U);
             quit(&mut pty);
         }
-        results.push((
-            label(in_process),
-            median(samples.clone()),
-            percentile(samples, 0.9),
-        ));
     }
-    for (label, median, p90) in &results {
+    for (slot, in_process) in [(0, true), (1, false)] {
+        let label = label(in_process);
+        let median = median(samples[slot].clone());
+        let p90 = percentile(samples[slot].clone(), 0.9);
         println!(
             "keystroke to frame while streaming, {label}: median {median:?}, p90 {p90:?} (90 keys)"
         );
@@ -168,11 +168,9 @@ fn keystroke_to_frame_while_streaming() {
 #[ignore]
 fn cpu_for_a_streamed_turn() {
     let script = streaming_script();
-    let mut results = vec![];
-    for in_process in [true, false] {
-        let mut samples = vec![];
-        let mut walls = vec![];
-        for _ in 0..5 {
+    let (mut samples, mut walls) = ([vec![], vec![]], [vec![], vec![]]);
+    for _ in 0..5 {
+        for (slot, in_process) in [(0, true), (1, false)] {
             let mut pty = Session::new(&script)
                 .size(100, 30)
                 .in_process(in_process)
@@ -183,13 +181,15 @@ fn cpu_for_a_streamed_turn() {
             pty.type_text("stream please");
             pty.send(key::ENTER);
             pty.until_within(Duration::from_secs(60), |vt| vt.screen().contains("done ·"));
-            walls.push(started.elapsed());
-            samples.push(pty.cpu_time() - before);
+            walls[slot].push(started.elapsed());
+            samples[slot].push(pty.cpu_time() - before);
             quit(&mut pty);
         }
-        results.push((label(in_process), median(samples), median(walls)));
     }
-    for (label, cpu, wall) in &results {
+    for (slot, in_process) in [(0, true), (1, false)] {
+        let label = label(in_process);
+        let cpu = median(samples[slot].clone());
+        let wall = median(walls[slot].clone());
         println!("CPU for a streamed turn, {label}: median {cpu:?} over {wall:?} (5 runs)");
     }
 }

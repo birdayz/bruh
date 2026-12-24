@@ -261,7 +261,27 @@ an idle conversation no longer polls its browsers every two seconds.
 
 ### Measurements
 
-See the PR; recorded here once merged.
+`crates/cli/tests/embedded_performance.rs`, release build, the scripted
+model, this repository's development machine (24 cores, shared: load average
+14 falling to 9 during the run), the two paths interleaved run by run:
+
+| | in process | embedded host | difference | threshold |
+|:-|-:|-:|-:|:-|
+| first frame, resuming a 10,000-entry journal (median of 7) | 100 ms | 122 ms | +22 % | within 10 % — **fails** |
+| keystroke to frame while streaming (median of 90; p90) | 0.93 ms (1.20) | 0.95 ms (1.28) | +0.02 ms | within 2 ms — passes |
+| CPU for a streamed turn, ~2,000 deltas in 12.5 s (median of 5) | 860 ms | 1,130 ms | +31 % | within 10 % — **fails** |
+
+An earlier run, not interleaved, under heavier load: 116 / 132 ms (+14 %)
+and 840 / 1,130 ms (+35 %). Two thresholds fail; per the RFC this stage
+reports them rather than tuning blindly. Stage 1 therefore does not meet the
+bar for removing the in-process path, which stays behind
+`BRUH_IN_PROCESS=1`. Not yet separated: how much of the CPU is transport
+(about 130 µs per delta: Protobuf, HTTP/2 framing and the conversions both
+ways, since terminal streams get one message per delta) and how much is the
+host's own view of the conversation, which the in-process terminal does not
+keep. A profile of the streamed turn decides between the encoding-free
+channel (§ Alternatives) and making the host's view cheaper; the first frame
+pays building the host and a `Watch` snapshot before it.
 
 ## Specs to change
 
