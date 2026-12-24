@@ -54,6 +54,11 @@ pub enum Fact {
     RequestAccepted { from: String, id: String },
     /// The reply to request `id` is in the requester's durable inbox.
     Replied { id: String },
+    /// A turn that would have answered request `id` ended waiting on the
+    /// background task `task` (its `future_id`): the request is answered by
+    /// a later turn, once that task is no longer outstanding. Written after
+    /// that turn ended; cleared by `Replied`.
+    RequestHeld { id: String, task: String },
     /// A background task was handed a receipt. Committed in the same batch as
     /// the result that names it, so a journaled receipt always has its task.
     TaskStarted(StartedTask),
@@ -104,6 +109,8 @@ pub struct Durable {
     pub last: Option<Outcome>,
     /// Requests accepted and not yet replied to: id → requesting agent.
     pub owed: std::collections::BTreeMap<String, String>,
+    /// Owed requests held for a background task: id → the task's `future_id`.
+    pub held: std::collections::BTreeMap<String, String>,
     /// Background tasks recorded and not settled, by `future_id`, oldest first.
     pub tasks: Vec<OpenTask>,
     /// Every recorded task, settled or not, by `future_id`.
@@ -148,6 +155,12 @@ impl Durable {
                 }
                 Fact::Replied { id } => {
                     self.owed.remove(id);
+                    self.held.remove(id);
+                }
+                Fact::RequestHeld { id, task } => {
+                    if self.owed.contains_key(id) {
+                        self.held.insert(id.clone(), task.clone());
+                    }
                 }
                 Fact::TaskStarted(task) => {
                     self.issued.insert(task.id.clone(), task.clone());

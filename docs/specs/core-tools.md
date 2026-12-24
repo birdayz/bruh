@@ -512,6 +512,14 @@ notice rather than asking the model to start a wait for every receipt. The model
 can continue independent work or wait for that notice before collecting; use
 `tasks status` to inspect work without consuming its result.
 
+In a child agent holding requests, ending the turn is its answer, so the receipt
+and a not-ready collect say so instead: the receipt says the answer to request
+`#N` is sent when the turn ends and to collect the task first (a collect that
+finds it still running keeps the request open); a not-ready collect says the
+request stays open while the task runs, so the agent may end its turn and
+answer after the notice ([agents](agents.md#a-request-waits-for-the-task-its-turn-waits-on)).
+The root and human turns keep the wording above.
+
 A blocking `tasks collect` waits for the named task's final result by default.
 An optional nonnegative `wait_ms` limits only how long it observes, not how long
 the work may run. `now: true` is immediate (also when `wait_ms` is supplied), as

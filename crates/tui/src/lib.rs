@@ -3228,6 +3228,7 @@ impl Ui {
             turns: self.conversation.turn as u32,
             cost: self.cost,
             waiting: Vec::new(),
+            held: None,
             colour: 0,
             journal: self.inbox.snapshot().session_path,
         }

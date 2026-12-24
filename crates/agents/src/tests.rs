@@ -6,6 +6,7 @@ mod awaits;
 mod diagnostics;
 mod durable;
 mod exposure_policy;
+mod held;
 mod instances;
 mod joining_input;
 mod journal;

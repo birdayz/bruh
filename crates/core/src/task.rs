@@ -94,6 +94,10 @@ pub struct Task {
     /// The agent's call whose result holds this task's receipt: its own, or
     /// the coordinator call (a script) whose host call started it.
     receipt_call: Option<String>,
+    /// Waited on: a collect of it came back not ready, and nothing has
+    /// collected it since. A request the turn serves waits for it
+    /// (`docs/specs/agents.md`, "A request waits for the task its turn waits on").
+    awaited: bool,
 }
 
 impl Task {
@@ -245,6 +249,9 @@ struct Inner {
     aliases: std::collections::HashMap<String, u64>,
     /// Every handle this session's journal recorded, kept or not.
     issued: std::collections::BTreeSet<String>,
+    /// The requests the owning agent owes answers to, by number, which its
+    /// receipts and not-ready collects name: ending its turn answers them.
+    requests: Vec<u64>,
 }
 
 impl Inner {
@@ -353,6 +360,38 @@ impl Activity {
             .tasks
             .get(&id)?
             .elapsed
+    }
+
+    /// Name the requests the owning agent owes answers to, so its receipts and
+    /// not-ready collects can say that ending its turn answers them. Empty for
+    /// an agent that answers nobody (the root): the ordinary wording.
+    pub fn set_requests(&self, requests: Vec<u64>) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.lock().unwrap().requests = requests;
+        }
+    }
+
+    /// Forget which tasks were waited on: a turn that starts with no request
+    /// held for a task does not inherit an earlier turn's waits.
+    pub fn forget_waits(&self) {
+        if let Some(inner) = self.inner.upgrade() {
+            for task in inner.lock().unwrap().tasks.values_mut() {
+                task.awaited = false;
+            }
+        }
+    }
+
+    /// The `future_id` of a task that is waited on (a collect of it came back
+    /// not ready, and nothing collected it since) and still outstanding: open,
+    /// or finished with its completion notice not yet delivered, which will
+    /// start another turn. The oldest such task; none once the table is gone.
+    pub fn waited_on(&self) -> Option<String> {
+        let inner = self.inner.upgrade()?;
+        let g = inner.lock().unwrap();
+        g.tasks
+            .values()
+            .find(|task| task.awaited && Tasks::outstanding(task))
+            .map(|task| task.public_id.clone())
     }
 
     /// Executing/queued work or a result which has not been collected. Hidden
@@ -502,6 +541,13 @@ struct Origin {
     receipt_call: Option<String>,
 }
 
+/// `request #7`, or `requests #7, #8`.
+pub fn requests_named(ids: &[u64]) -> String {
+    let list: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
+    let noun = if ids.len() == 1 { "request" } else { "requests" };
+    format!("{noun} {}", list.join(", "))
+}
+
 /// Outstanding work, whether or not it has started.
 fn is_open(s: State) -> bool {
     matches!(s, State::Queued | State::Running)
@@ -607,6 +653,7 @@ impl Tasks {
                 started: Vec::new(),
                 aliases: Default::default(),
                 issued: Default::default(),
+                requests: Vec::new(),
             })),
             owner: uuid::Uuid::new_v4(),
             inbox,
@@ -803,6 +850,7 @@ impl Tasks {
                     open_in_journal: true,
                     lost: !open.notified,
                     receipt_call: None,
+                    awaited: false,
                 },
             );
             g.aliases.insert(open.task.id.clone(), id);
@@ -968,6 +1016,7 @@ impl Tasks {
                         .receipt_call
                         .clone()
                         .or_else(|| journal.call().map(str::to_owned)),
+                    awaited: false,
                 },
             );
             forget_old_outputs(&mut g);
@@ -1138,6 +1187,9 @@ impl Tasks {
             let mut g = self.inner.lock().unwrap();
             let task = g.tasks.get_mut(&id)?;
             let done = task.result.take();
+            if done.is_some() {
+                task.awaited = false;
+            }
             if task.visible && done.is_some() {
                 task.collected = done.clone();
                 g.settle(id);
@@ -1189,6 +1241,7 @@ impl Tasks {
             if is_open(task.state) {
                 return Err(task.state);
             }
+            task.awaited = false;
             let visible = task.visible;
             let done = match task.result.take() {
                 Some(done) => {
@@ -1219,6 +1272,14 @@ impl Tasks {
         match self.result_or_state(id) {
             Ok(done) => done,
             Err(state) => {
+                // A collect that finds it still running makes it waited on.
+                let requests = {
+                    let mut g = self.inner.lock().unwrap();
+                    if let Some(task) = g.tasks.get_mut(&id) {
+                        task.awaited = true;
+                    }
+                    g.requests.clone()
+                };
                 let mut value = serde_json::json!({
                     "id": self.public_id(id),
                     "state": state.to_string(),
@@ -1227,6 +1288,13 @@ impl Tasks {
                 if foreground_limited {
                     value["reason"] = "foreground_window".into();
                     value["hint"] = "Work continues under this ID. Wait for its completion notice, then collect this same ID.".into();
+                }
+                if !requests.is_empty() {
+                    value["hint"] = format!(
+                        "Work continues under this ID. Your answer to {} waits for it: you may end your turn; its completion notice wakes you to collect this same ID and answer.",
+                        requests_named(&requests)
+                    )
+                    .into();
                 }
                 Done::json(value)
             }
@@ -1268,14 +1336,24 @@ impl Tasks {
         }
     }
 
-    fn pending_receipt(task: &Task) -> Done {
+    fn pending_receipt(task: &Task, requests: &[u64]) -> Done {
+        let hint = if requests.is_empty() {
+            "This is not the result. Continue independent work or wait for the completion notice, then collect using this future_id. No polling is needed.".to_owned()
+        } else {
+            // Ending a turn answers the requests it serves: say so, or an
+            // agent that ends its turn to wait answers with its waiting.
+            format!(
+                "This is not the result. Your answer to {} is sent when your turn ends: collect this task before answering (a collect that finds it still running keeps the request open until it finishes).",
+                requests_named(requests)
+            )
+        };
         Done::ok(
             serde_json::json!({
                 "future_id": task.public_id,
                 "status": task.state.to_string(),
                 "reason": "background",
                 "notification": "You will receive a user message when this task finishes.",
-                "hint": "This is not the result. Continue independent work or wait for the completion notice, then collect using this future_id. No polling is needed.",
+                "hint": hint,
             })
             .to_string(),
         )
@@ -1287,6 +1365,7 @@ impl Tasks {
     pub(crate) fn promote(&self, id: u64) -> Done {
         let (done, notify) = {
             let mut g = self.inner.lock().unwrap();
+            let requests = g.requests.clone();
             let owner = self.owner;
             let Some(task) = g.tasks.get_mut(&id) else {
                 return Done::err(format!("no task {owner}:{id}"));
@@ -1299,7 +1378,7 @@ impl Tasks {
                 task.visible = true;
                 Self::announce(&self.tx, id, &task.tool, task.state, task.result.as_ref());
             }
-            let receipt = Self::pending_receipt(task);
+            let receipt = Self::pending_receipt(task, &requests);
             // The receipt is about to be a result in the journal: the task
             // goes with it, so a later executor can take it back.
             let mut fact = None;
@@ -1327,6 +1406,26 @@ impl Tasks {
         }
         self.changed();
         done
+    }
+
+    /// Waited on still: open, or finished with its notice not yet delivered.
+    fn outstanding(task: &Task) -> bool {
+        task.visible && (is_open(task.state) || (task.result.is_some() && !task.notified))
+    }
+
+    /// Mark the task issued as `handle` waited on, as a not-ready collect does:
+    /// a restored agent's held request keeps waiting for it.
+    pub fn mark_waited_on(&self, handle: &str) {
+        let mut g = self.inner.lock().unwrap();
+        let id = g.aliases.get(handle).copied().or_else(|| {
+            g.tasks
+                .values()
+                .find(|task| task.public_id == handle)
+                .map(|task| task.id)
+        });
+        if let Some(task) = id.and_then(|id| g.tasks.get_mut(&id)) {
+            task.awaited = true;
+        }
     }
 
     fn eligible(task: &Task) -> bool {

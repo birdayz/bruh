@@ -322,6 +322,9 @@ pub(crate) fn list(agents: &Agents, me: &str) -> String {
         if !entry.waiting.is_empty() {
             out.push_str(&format!(" · answering {}", entry.waiting.join(", ")));
         }
+        if let Some(held) = &entry.held {
+            out.push_str(&format!(" · {held}"));
+        }
         if let Some(reply) = &entry.last_reply {
             let first = reply.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
             let first: String = first.chars().take(100).collect();

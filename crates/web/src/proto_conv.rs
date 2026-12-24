@@ -1026,6 +1026,14 @@ pub fn agent_entry_from_proto(status: &pb::AgentStatus) -> bruh_agents::Entry {
         turns: status.turns.unwrap_or(0),
         cost: cost_from_proto(status.cost.as_option()),
         waiting: status.answering.clone(),
+        held: status
+            .held_task
+            .clone()
+            .filter(|task| !task.is_empty())
+            .map(|task| bruh_agents::Held {
+                task,
+                requests: status.held_requests.clone(),
+            }),
         colour: status.colour.unwrap_or(0) as usize,
         journal: status
             .journal

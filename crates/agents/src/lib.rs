@@ -363,9 +363,33 @@ pub struct Entry {
     pub cost: Cost,
     /// Distinct requesters owed a reply, not suspended tool calls.
     pub waiting: Vec<String>,
+    /// Requests whose answer waits for a background task their turn waits on.
+    pub held: Option<Held>,
     /// Stable for the agent's life: an index into a frontend's palette.
     pub colour: usize,
     pub journal: Option<PathBuf>,
+}
+
+/// Requests held for a background task ([`Entry::held`]): the turn that
+/// would have answered them ended waiting on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    /// The task's `future_id`.
+    pub task: String,
+    /// The held requests, by number.
+    pub requests: Vec<u64>,
+}
+
+impl std::fmt::Display for Held {
+    /// `waiting on task <id> for request #7` (`requests #7, #8`).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "waiting on task {} for {}",
+            self.task,
+            bruh_core::task::requests_named(&self.requests)
+        )
+    }
 }
 
 /// The session's agents. Cheap to clone; every clone is the same table.
@@ -630,6 +654,9 @@ struct Slot {
     /// Its accepted history, read without its journal.
     snapshots: bruh_core::snapshot::SnapshotHandle,
     colour: usize,
+    /// What the turn that held its requests for a task said last, for a stop
+    /// that answers them while it is idle.
+    held_said: Option<String>,
 }
 
 impl Slot {
@@ -673,6 +700,11 @@ struct Request {
     /// Accepted into history by an earlier life of this agent (RFC 0035): the
     /// turn it cut off, continued, answers it, though this life never read it.
     carried: bool,
+    /// Held for the background task with this `future_id`: a turn that would
+    /// have answered it ended waiting on that task, so the next turn to end
+    /// with no waited-on task outstanding answers it (`docs/specs/agents.md`,
+    /// "A request waits for the task its turn waits on").
+    held: Option<String>,
 }
 
 /// A host shutdown that leaves running turns running (RFC 0035): the driver
@@ -1256,6 +1288,7 @@ impl Agents {
                 input,
                 waiter: None,
                 carried: false,
+                held: None,
             });
         }
         let accepted: Vec<(u64, String)> = fold
@@ -1266,6 +1299,20 @@ impl Agents {
         for (id, _) in &accepted {
             owed.highest = owed.highest.max(*id);
         }
+        // A request held for a task its journal still has open, its notice
+        // not delivered, keeps waiting for it: that task, restored, still
+        // ends with a notice (lost, or its reattached completion) that wakes
+        // this agent to answer.
+        let held_for = |id: u64| -> Option<String> {
+            let task = fold.held.get(&id.to_string())?;
+            fold.tasks
+                .iter()
+                .any(|open| open.task.id == *task && !open.notified)
+                .then(|| task.clone())
+        };
+        for task in accepted.iter().filter_map(|(id, _)| held_for(*id)) {
+            agent.tasks().mark_waited_on(&task);
+        }
         if agent.is_working() {
             owed.pending
                 .extend(accepted.into_iter().map(|(id, from)| Request {
@@ -1274,9 +1321,22 @@ impl Agents {
                     input: None,
                     waiter: None,
                     carried: true,
+                    held: held_for(id),
                 }));
             return Ok(owed);
         }
+        let (held, accepted): (Vec<_>, Vec<_>) = accepted
+            .into_iter()
+            .partition(|(id, _)| held_for(*id).is_some());
+        owed.pending
+            .extend(held.into_iter().map(|(id, from)| Request {
+                id,
+                from,
+                input: None,
+                waiter: None,
+                carried: false,
+                held: held_for(id),
+            }));
         if accepted.is_empty() {
             return Ok(owed);
         }
@@ -1625,6 +1685,7 @@ impl Agents {
             scope,
             snapshots,
             colour,
+            held_said: None,
         });
         drop(table);
         self.touch();
@@ -1867,7 +1928,9 @@ impl Agents {
                 input,
                 waiter: awaited.map(|cell| answer::Waiter::new(cell, to)),
                 carried: false,
+                held: None,
             });
+            publish_requests(slot);
             Sent::Request { id }
         } else {
             deliver(
@@ -2373,6 +2436,19 @@ fn entry(slot: &Slot) -> Entry {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect(),
+        held: slot
+            .pending
+            .iter()
+            .find_map(|request| request.held.clone())
+            .map(|task| Held {
+                task,
+                requests: slot
+                    .pending
+                    .iter()
+                    .filter(|request| request.held.is_some())
+                    .map(|request| request.id)
+                    .collect(),
+            }),
         colour: slot.colour,
         journal: spec.journal,
     }
@@ -2462,12 +2538,20 @@ fn deliver(
 /// not read yet leave its queue, so an answered request can never run later.
 fn cancel_requests(slot: &mut Slot, reason: &str) -> Vec<Request> {
     let requests = std::mem::take(&mut slot.pending);
+    publish_requests(slot);
     let queued: Vec<u64> = requests
         .iter()
         .filter_map(|request| request.input)
         .collect();
     slot.inbox.withdraw(&queued, reason);
     requests
+}
+
+/// Tell the agent's task table which requests it owes, for its hints: ending
+/// its turn answers them.
+fn publish_requests(slot: &Slot) {
+    slot.operations
+        .set_requests(slot.pending.iter().map(|request| request.id).collect());
 }
 
 /// Stop running `name` until the human speaks, answering its requests and
@@ -2506,6 +2590,17 @@ fn pause(table: &mut Table, name: &str, reason: String) -> Vec<u64> {
 fn record_replied(agent: &mut Agent, ids: &[u64]) {
     for id in ids {
         let _ = agent.record_fact(bruh_core::durable::Fact::Replied { id: id.to_string() });
+    }
+}
+
+/// Record that the requests `ids` wait for background task `task`, so a
+/// restart keeps them held instead of answering them from this turn.
+fn record_held(agent: &mut Agent, ids: &[u64], task: &str) {
+    for id in ids {
+        let _ = agent.record_fact(bruh_core::durable::Fact::RequestHeld {
+            id: id.to_string(),
+            task: task.to_owned(),
+        });
     }
 }
 
@@ -2914,6 +3009,15 @@ fn request_id(text: &str) -> Option<u64> {
     rest[..end].parse().ok()
 }
 
+/// An outcome answering requests, with the last thing the agent said before
+/// it, so partial work still reaches the requester.
+fn with_last(outcome: String, last: Option<&str>) -> String {
+    match last {
+        Some(last) => format!("{outcome}\n\nIts last message before that:\n{last}"),
+        None => outcome,
+    }
+}
+
 /// A turn's event watcher must not outlive an aborted driver.
 struct Watcher(tokio::task::JoinHandle<TurnReply>);
 
@@ -2984,6 +3088,41 @@ async fn drive(
             tokio::select! {
                 _ = notified => {}
                 _ = requested(&mut suspended) => {}
+                // Stopped while idle holding requests for a task: answer them
+                // now, not when the task's notice next starts a turn.
+                _ = stop.notified() => {
+                    let answered = 'stop: {
+                        let mut table = shared.table.lock().unwrap();
+                        if table.generation != generation {
+                            break 'stop None;
+                        }
+                        let Some(slot) = slot_mut(&mut table, &name) else {
+                            break 'stop None;
+                        };
+                        if slot.life != life.serial || slot.inbox.delivery().owner != owner {
+                            break 'stop None;
+                        }
+                        // A permit stored for input that just arrived belongs
+                        // to the turn that input starts: hand it back.
+                        if !slot.pending.iter().any(|request| request.held.is_some()) {
+                            if !slot.inbox.is_empty() {
+                                slot.stop.notify_one();
+                            }
+                            break 'stop Some(Vec::new());
+                        }
+                        let text =
+                            with_last(format!("{name} was stopped"), slot.held_said.take().as_deref());
+                        let requests = cancel_requests(slot, &text);
+                        let answered: Vec<u64> = requests.iter().map(|request| request.id).collect();
+                        reply_to(&table, &name, requests, Err(&text));
+                        Some(answered)
+                    };
+                    let Some(answered) = answered else {
+                        retired().await
+                    };
+                    record_replied(&mut agent, &answered);
+                    agents.touch();
+                }
             }
             continue;
         }
@@ -3016,6 +3155,12 @@ async fn drive(
                 );
                 Some(true)
             } else {
+                // A turn holding no request for a task does not inherit an
+                // earlier turn's waits.
+                if !slot.pending.iter().any(|request| request.held.is_some()) {
+                    slot.operations.forget_waits();
+                }
+                publish_requests(slot);
                 let now = Instant::now();
                 slot.state = State::Running;
                 slot.turn = Some((now, 0));
@@ -3304,10 +3449,7 @@ async fn drive(
         let ids = std::mem::take(&mut turn_reply.ids);
         let sources = std::mem::take(&mut turn_reply.sources);
         // Work done before a stop or failure still reaches the requester.
-        let partial = |outcome: String| match turn_reply.last() {
-            Some(last) => format!("{outcome}\n\nIts last message before that:\n{last}"),
-            None => outcome,
-        };
+        let partial = |outcome: String| with_last(outcome, turn_reply.last());
         // A failed repair is caught by the readiness check before the next turn.
         let (reply, failure) = match outcome {
             Some(Ok(_)) => (Ok(turn_reply.reply()), None),
@@ -3336,21 +3478,51 @@ async fn drive(
             // after its last step waits for the next turn. A stopped or failed
             // turn answers everything it was asked, and what it had not read
             // yet leaves its queue: an answered request never runs later.
+            //
+            // A turn that ends waiting on a background task answers nothing:
+            // what it would have answered stays held for that task, and the
+            // turn its completion notice starts serves it again.
+            let mut held: Option<(String, Vec<u64>)> = None;
             let answer = match &reply {
                 Ok(_) => {
-                    let (answer, keep): (Vec<_>, Vec<_>) = slot
-                        .pending
-                        .drain(..)
-                        .partition(|request| request.carried || ids.contains(&request.id));
-                    slot.pending = keep;
-                    answer
+                    let (answer, keep): (Vec<_>, Vec<_>) =
+                        slot.pending.drain(..).partition(|request| {
+                            request.carried || request.held.is_some() || ids.contains(&request.id)
+                        });
+                    match (!answer.is_empty())
+                        .then(|| slot.operations.waited_on())
+                        .flatten()
+                    {
+                        Some(task) => {
+                            let ids = answer.iter().map(|request| request.id).collect();
+                            slot.pending = answer
+                                .into_iter()
+                                .map(|mut request| {
+                                    request.held = Some(task.clone());
+                                    request
+                                })
+                                .chain(keep)
+                                .collect();
+                            held = Some((task, ids));
+                            Vec::new()
+                        }
+                        None => {
+                            slot.pending = keep;
+                            answer
+                        }
+                    }
                 }
                 Err(text) => cancel_requests(slot, text),
             };
+            publish_requests(slot);
+            slot.held_said = held
+                .as_ref()
+                .and_then(|_| turn_reply.last().map(str::to_owned));
             // Silence answers a reply or note; there is nothing to show or pass on.
             let said_nothing = reply.is_ok() && turn_reply.final_reply().is_none();
             if let Ok(text) = &reply
                 && !said_nothing
+                && held.is_none()
             {
                 slot.last_reply = Some(text.clone());
             }
@@ -3377,6 +3549,7 @@ async fn drive(
             let retry = !slot.inbox.is_empty();
             let mut answered: Vec<u64> = answer.iter().map(|request| request.id).collect();
             if answer.is_empty()
+                && held.is_none()
                 && !said_nothing
                 && sources
                     .iter()
@@ -3396,12 +3569,15 @@ async fn drive(
             {
                 answered.extend(pause(&mut table, &name, format!("a failure: {error}")));
             }
-            Some(answered)
+            Some((answered, held))
         };
-        let Some(answered) = current else {
+        let Some((answered, held)) = current else {
             retired().await
         };
         record_replied(&mut agent, &answered);
+        if let Some((task, ids)) = held {
+            record_held(&mut agent, &ids, &task);
+        }
         agents.touch();
         // Let the frontend and other agents breathe between turns.
         tokio::time::sleep(Duration::from_millis(1)).await;

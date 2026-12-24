@@ -1,0 +1,400 @@
+//! A request waits for the background task its turn is waiting on
+//! (`docs/specs/agents.md`, "A request waits for the task its turn waits on").
+use super::*;
+use bruh_core::durable::Durable;
+use bruh_core::tool::{Async, Tool, ToolOut};
+
+/// A build that runs until the test lets it finish.
+struct Build(tokio::sync::watch::Sender<bool>);
+
+#[async_trait]
+impl Tool for Build {
+    async fn run(&self, _: serde_json::Value, _: &ToolCtx) -> ToolOut {
+        let mut finished = self.0.subscribe();
+        ToolOut::deferred(async move {
+            let _ = finished.wait_for(|finished| *finished).await;
+            bruh_core::tool::Done::ok("built 34 files")
+        })
+    }
+}
+
+/// A registry with `build`, and the switch that finishes it.
+fn builds() -> (Registry, tokio::sync::watch::Sender<bool>) {
+    let finish = tokio::sync::watch::channel(false).0;
+    let registry = Registry::new();
+    registry
+        .register(
+            Arc::new(Build(finish.clone())),
+            bruh_core::ToolDef {
+                name: "build".into(),
+                description: "Builds in the background".into(),
+                parameters: serde_json::json!({"type":"object"}),
+                asyncness: Async::Always,
+                concurrency: bruh_core::tool::Concurrency::Exclusive,
+            },
+        )
+        .unwrap();
+    (registry, finish)
+}
+
+fn start_build() -> serde_json::Value {
+    serde_json::json!({ "agent": "worker", "calls": [
+        { "id": "build", "name": "build", "args": "{}" }
+    ] })
+}
+
+/// `tasks collect` of the build: `now` checks once, as a bounded wait that
+/// ran out does.
+fn collect(id: &str, now: bool) -> serde_json::Value {
+    serde_json::json!({ "agent": "worker", "calls": [{
+        "id": id, "name": "tasks",
+        "args": serde_json::json!({ "action": "collect", "now": now }).to_string(),
+        "future_id_from": "build"
+    }] })
+}
+
+const FILLER: &str = "I'll wait for the completion notice.";
+
+/// Poll until `condition`; only a hang becomes a failure.
+async fn until(what: &str, mut condition: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !condition() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("never happened: {what}"));
+}
+
+/// Until `name` is idle with its requests held for a task.
+async fn held(agents: &Agents, name: &str) -> Held {
+    until("the request is held", || {
+        agents
+            .entry(name)
+            .is_some_and(|entry| entry.state == State::Idle && entry.held.is_some())
+    })
+    .await;
+    agents.entry(name).unwrap().held.unwrap()
+}
+
+/// The output of `name`'s tool call `id`, from its history.
+fn result_of(agents: &Agents, name: &str, id: &str) -> String {
+    agents
+        .records(name)
+        .unwrap()
+        .iter()
+        .find_map(|record| match record {
+            SessionRecord::Item(Item::ToolResult {
+                id: call, output, ..
+            }) if call == id => Some(output.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no result for {id}"))
+}
+
+fn fold(agents: &Agents, name: &str) -> Durable {
+    let journal = agents.entry(name).unwrap().journal.unwrap();
+    Durable::fold(&bruh_session_store::load(&journal).unwrap().records)
+}
+
+#[tokio::test]
+async fn a_turn_that_ends_waiting_on_its_build_does_not_answer_until_the_build_is_in() {
+    let (registry, finish) = builds();
+    let s = session_with_registry(
+        script(serde_json::json!([
+            start_build(),
+            collect("wait", true),
+            { "agent": "worker", "text": FILLER },
+            collect("collect", false),
+            { "agent": "worker", "text": "Built and committed 34 files." },
+        ])),
+        registry,
+    );
+    s.agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
+    let Sent::Request { id } = s.agents.send(ROOT, "worker", "build it").unwrap() else {
+        panic!("a message to a child is a request");
+    };
+
+    let held = held(&s.agents, "worker").await;
+    assert_eq!(held.requests, [id]);
+    assert!(
+        s.root.inbox().pending_users().is_empty(),
+        "the filler is not the answer: {:?}",
+        s.root.inbox().pending_users()
+    );
+    let entry = s.agents.entry("worker").unwrap();
+    assert_eq!(entry.waiting, [ROOT]);
+    assert_ne!(entry.last_reply.as_deref(), Some(FILLER));
+    let listed = crate::tool::list(&s.agents, ROOT);
+    assert!(
+        listed.contains(&format!("waiting on task {} for request #{id}", held.task)),
+        "{listed}"
+    );
+    // The hints said what ending the turn would mean.
+    let receipt = result_of(&s.agents, "worker", "build");
+    assert!(
+        receipt.contains("Your answer to request #1 is sent when your turn ends"),
+        "{receipt}"
+    );
+    assert!(receipt.contains(&held.task), "{receipt}");
+    let pending = result_of(&s.agents, "worker", "wait");
+    assert!(pending.contains("\"ready\":false"), "{pending}");
+    assert!(
+        pending.contains("Your answer to request #1 waits for it"),
+        "{pending}"
+    );
+    let journaled = fold(&s.agents, "worker");
+    assert_eq!(journaled.held.get("1"), Some(&held.task));
+
+    finish.send_replace(true);
+    idle(&s.agents).await;
+    assert_eq!(
+        s.root.inbox().pending_users(),
+        ["[reply from worker to #1]\nBuilt and committed 34 files."]
+    );
+    let entry = s.agents.entry("worker").unwrap();
+    assert!(entry.held.is_none());
+    assert!(entry.waiting.is_empty());
+    assert_eq!(
+        entry.last_reply.as_deref(),
+        Some("Built and committed 34 files.")
+    );
+    let journaled = fold(&s.agents, "worker");
+    assert!(journaled.owed.is_empty() && journaled.held.is_empty());
+}
+
+#[tokio::test]
+async fn a_task_never_collected_does_not_hold_the_request() {
+    let (registry, finish) = builds();
+    let s = session_with_registry(
+        script(serde_json::json!([
+            start_build(),
+            { "agent": "worker", "text": "Started the dev server." },
+            { "agent": "worker", "text": "(it stopped)" },
+        ])),
+        registry,
+    );
+    s.agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
+    s.agents.send(ROOT, "worker", "start the server").unwrap();
+    idle(&s.agents).await;
+    assert_eq!(
+        s.root.inbox().pending_users(),
+        ["[reply from worker to #1]\nStarted the dev server."]
+    );
+    assert!(s.agents.entry("worker").unwrap().held.is_none());
+    // Its notice later starts a turn that answers nobody.
+    finish.send_replace(true);
+    until("the notice's turn ran", || {
+        s.agents.entry("worker").unwrap().turns == 2
+    })
+    .await;
+    idle(&s.agents).await;
+    assert_eq!(s.root.inbox().pending_users().len(), 1);
+}
+
+#[tokio::test]
+async fn stopping_an_agent_holding_a_request_answers_it_once_at_once() {
+    let (registry, finish) = builds();
+    let s = session_with_registry(
+        script(serde_json::json!([
+            start_build(),
+            collect("wait", true),
+            { "agent": "worker", "text": FILLER },
+            { "agent": "worker", "text": "too late" },
+        ])),
+        registry,
+    );
+    s.agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
+    s.agents.send(ROOT, "worker", "build it").unwrap();
+    held(&s.agents, "worker").await;
+    s.agents.stop(Some(ROOT), "worker").unwrap();
+    until("the stop is answered", || {
+        !s.root.inbox().pending_users().is_empty()
+    })
+    .await;
+    assert_eq!(
+        s.root.inbox().pending_users(),
+        [format!(
+            "[reply from worker to #1]\nworker was stopped\n\nIts last message before that:\n{FILLER}"
+        )]
+    );
+    let entry = s.agents.entry("worker").unwrap();
+    assert!(entry.held.is_none() && entry.waiting.is_empty());
+    until("the stop is recorded", || {
+        fold(&s.agents, "worker").owed.is_empty()
+    })
+    .await;
+    // The build's notice still runs a turn, which answers nobody.
+    finish.send_replace(true);
+    until("the notice's turn ran", || {
+        s.agents.entry("worker").unwrap().turns == 2
+    })
+    .await;
+    idle(&s.agents).await;
+    assert_eq!(s.root.inbox().pending_users().len(), 1);
+}
+
+#[tokio::test]
+async fn a_new_request_after_a_stop_does_not_inherit_the_stopped_turns_wait() {
+    let (registry, finish) = builds();
+    let s = session_with_registry(
+        script(serde_json::json!([
+            start_build(),
+            collect("wait", true),
+            { "agent": "worker", "text": FILLER },
+            { "agent": "worker", "text": "The docs are fine." },
+            { "agent": "worker", "text": "(build done)" },
+        ])),
+        registry,
+    );
+    s.agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
+    s.agents.send(ROOT, "worker", "build it").unwrap();
+    held(&s.agents, "worker").await;
+    s.agents.stop(Some(ROOT), "worker").unwrap();
+    until("the stop is answered", || {
+        s.root.inbox().pending_users().len() == 1
+    })
+    .await;
+    // The build is still running, waited on by the stopped turn; a request
+    // whose turn never touches it is answered when that turn ends.
+    s.agents.send(ROOT, "worker", "check the docs").unwrap();
+    until("the second request is answered", || {
+        s.root.inbox().pending_users().len() == 2
+    })
+    .await;
+    assert_eq!(
+        s.root.inbox().pending_users()[1],
+        "[reply from worker to #2]\nThe docs are fine."
+    );
+    assert!(s.agents.entry("worker").unwrap().held.is_none());
+    finish.send_replace(true);
+    until("the notice's turn ran", || {
+        s.agents.entry("worker").unwrap().turns == 3
+    })
+    .await;
+    idle(&s.agents).await;
+    assert_eq!(s.root.inbox().pending_users().len(), 2);
+}
+
+#[tokio::test]
+async fn a_request_arriving_while_one_is_held_is_held_with_it() {
+    let (registry, finish) = builds();
+    let s = session_with_registry(
+        script(serde_json::json!([
+            start_build(),
+            collect("wait", true),
+            { "agent": "worker", "text": FILLER },
+            { "agent": "worker", "text": "Noted; still building." },
+            collect("collect", false),
+            { "agent": "worker", "text": "Both done." },
+        ])),
+        registry,
+    );
+    s.agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
+    s.agents.send(ROOT, "worker", "build it").unwrap();
+    let first = held(&s.agents, "worker").await;
+    s.agents
+        .send(ROOT, "worker", "and run the tests after")
+        .unwrap();
+    until("the second request is held too", || {
+        let entry = s.agents.entry("worker").unwrap();
+        entry.state == State::Idle
+            && entry.turns == 2
+            && entry
+                .held
+                .as_ref()
+                .is_some_and(|held| held.requests.len() == 2)
+    })
+    .await;
+    let both = s.agents.entry("worker").unwrap().held.unwrap();
+    assert_eq!(both.task, first.task);
+    assert_eq!(both.requests, [1, 2]);
+    assert!(s.root.inbox().pending_users().is_empty());
+
+    finish.send_replace(true);
+    idle(&s.agents).await;
+    assert_eq!(
+        s.root.inbox().pending_users(),
+        ["[reply from worker to #1, #2]\nBoth done."]
+    );
+}
+
+#[tokio::test]
+async fn a_held_request_stays_held_across_a_restart_and_the_lost_task_wakes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("sessions").join("root.jsonl");
+    // A root with a model, whose inbox is where replies arrive.
+    let root_agent = Agent::new(
+        script(serde_json::json!([])),
+        Registry::new(),
+        ToolCtx {
+            cwd: std::env::temp_dir(),
+        },
+    );
+    let root = root_agent.inbox();
+    let (registry, _finish) = builds();
+    let first = Agents::new(
+        Arc::new(Fixture {
+            provider: script(serde_json::json!([
+                start_build(),
+                collect("wait", true),
+                { "agent": "worker", "text": FILLER },
+            ])),
+        }),
+        registry,
+        Vec::new(),
+        Limits::default(),
+    );
+    first.attach_root(root.clone(), Some(&journal));
+    first.create(ROOT, create_request("worker")).await.unwrap();
+    first.send(ROOT, "worker", "build it").unwrap();
+    let held_before = held(&first, "worker").await;
+    until("the hold is journaled", || {
+        fold(&first, "worker").held.contains_key("1")
+    })
+    .await;
+    first.suspend(Duration::from_secs(5)).await;
+    assert!(root.pending_users().is_empty());
+
+    let (registry, _finish) = builds();
+    let second = Agents::new(
+        Arc::new(Fixture {
+            provider: script(serde_json::json!([
+                { "agent": "worker", "text": "The build was lost in a restart; rerun it." },
+            ])),
+        }),
+        registry,
+        Vec::new(),
+        Limits::default(),
+    );
+    second.attach_root(root.clone(), Some(&journal));
+    let (restored, failed) = second.restore().await;
+    assert_eq!(restored, ["worker"], "{failed:?}");
+    idle(&second).await;
+    assert_eq!(
+        root.pending_users(),
+        ["[reply from worker to #1]\nThe build was lost in a restart; rerun it."],
+        "answered once, by the turn the lost task's notice started (held for {})",
+        held_before.task
+    );
+    until("the reply is recorded", || {
+        let fold = fold(&second, "worker");
+        fold.owed.is_empty() && fold.held.is_empty()
+    })
+    .await;
+}

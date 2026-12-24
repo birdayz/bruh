@@ -2590,6 +2590,12 @@ impl Conversation {
                 (entry.bg_tasks > 0).then(|| u32::try_from(entry.bg_tasks).unwrap_or(u32::MAX));
             status.last_error = entry.last_error.clone().unwrap_or_default();
             status.answering = entry.waiting.clone();
+            status.held_task = entry.held.as_ref().map(|held| held.task.clone());
+            status.held_requests = entry
+                .held
+                .as_ref()
+                .map(|held| held.requests.clone())
+                .unwrap_or_default();
             status.cwd = entry.cwd.display().to_string();
             status.tools = entry.tools.clone().unwrap_or_default();
             status.context_window = windows

@@ -28,7 +28,7 @@ standalone `agents` tool is retired. Operations:
 | `spawn` | `name` (lowercase letters, digits, `-`, `_`), optional `task`, `wait`, `provider`, `model`, `effort`, `computer`, `cwd`, `tools`. Creates the agent and queues the first request like `send`, then settles: `await agents.spawn(...)` returns the creation summary and `Request #N queued for NAME. Its final reply will arrive in your inbox.`, and the answer arrives in the inbox. It never waits for the task, so a long task cannot hold a script past its wall time. `wait: true` (with a task, in a script) instead awaits the answer, as `ask` does. This is the only creation operation; there is no `agents.create` alias. |
 | `ask` | `name`, `message`. Sends a request to a descendant and resolves to its answer. |
 | `send` | `to`, `message`. A request or a note, by direction (below). |
-| `list` | every live agent in tree order: state, model, turns, who it is answering, the first line of its last reply; then names still being created and saved agents that could not be reopened, with why. |
+| `list` | every live agent in tree order: state, model, turns, who it is answering (and the task a held request waits for, [below](#a-request-waits-for-the-task-its-turn-waits-on)), the first line of its last reply; then names still being created and saved agents that could not be reopened, with why. |
 | `models` | what agents can run on: every provider (ready, or why not), its default model, and each model's context window and effort levels, marking the caller's own; optional `provider` narrows it to one and lists all its models (otherwise 40 per provider). |
 | `stop` | cancels the agent's current turn and the calls attached to it; it keeps its conversation and every operation already handed off (background tasks keep running). |
 | `delete` | removes the agent and every agent below it at once, then ends them gracefully: their processes get `SIGTERM` and a grace, then `SIGKILL`, then their drivers stop ([lifecycle](lifecycle.md)); their journals stay. |
@@ -105,7 +105,8 @@ other narrow workers rarely load skills.
 
 - To one of the sender's **descendants**: a **request**. The target's inbox gets
   `[request #N from SENDER]` and the body; the final assistant message of the
-  turn that consumes it is the answer. A blank final message answers
+  turn that consumes it is the answer, unless that turn ends waiting on a
+  background task ([below](#a-request-waits-for-the-task-its-turn-waits-on)). A blank final message answers
   `(no reply)`; earlier commentary in the turn is never promoted to the answer. Request numbers are unique within a
   session and continue past every restored journal's highest.
 - To **anyone else** — the creator, a sibling, the root: a **note**,
@@ -161,6 +162,53 @@ compacted history. Old-generation replies cannot enter a replacement conversatio
 A child's `agents` tool acts only while that agent is live: once it is deleted
 or its session replaced, every action through it is refused, even if a new agent
 has taken the same name. The check and the action share one critical section.
+
+### A request waits for the task its turn waits on
+
+**implemented.** Ending a turn is how a child answers, so a turn that ends to
+wait for its own background work must not answer with its waiting message
+(seen live: "I'll wait for the completion notice." answered a request while the
+work sat unfinished, and the real result, in a later turn with no requester,
+reached nobody).
+
+A background task is **waited on** when, during the turns serving the agent's
+requests, a collect of it came back not ready (`ready: false`: still pending,
+or a foreground handoff) and nothing has collected it since. It is
+**outstanding** while it runs, and after it ends until its completion notice is
+delivered. A turn that ends normally while a task it waits on is outstanding
+answers nothing: the requests it would have answered stay **held** for that
+task. The task's completion notice wakes the agent, and the turn it starts
+serves the same held requests, with the same requesters and reply header. The
+answer is the final message of the first turn that ends with no waited-on task
+outstanding; such a turn may wait on further tasks the same way.
+
+Only an attempted collect counts, not a task merely started in the turn: a
+service (`bash.bg` dev server, a watcher) started while serving a request must
+not hold it forever. A turn that starts with no held request forgets earlier
+waits, so a collect in a turn that served no request holds no later one.
+Cancelling the task ends the wait (a cancelled task is not outstanding), and an
+agent whose task table is gone was deleted, which answers anyway.
+
+Held requests are pending like any other and are answered at once by a stop
+(`NAME was stopped` with the held turn's last assistant message), a failure (as
+above), a deletion (`NAME was deleted`) or a pause (`NAME paused after …`).
+A request, reply or note arriving while requests are held starts a turn as it
+would for an idle agent; that turn serves the held requests too, and holds
+them all again if the task is still outstanding when it ends, so each
+requester still gets one reply.
+
+`list` says `waiting on task <future_id> for request #N`, and the terminal's
+agents panel and the web's agents pane show the same, so a parent sees what
+the child waits for and can stop it. In an agent holding requests, the
+background receipt and a not-ready collect say what ending the turn means
+([core tools](core-tools.md#completion-delivery)); the root keeps the ordinary
+wording.
+
+Tests cover the live scenario (a pending collect, a filler final, no reply,
+the notice's turn answering once under the original header), a background task
+never collected not holding a request, stop of a held agent answering once and
+its wait not holding a later request, a
+second request joining held ones, and a restart keeping a held request.
 
 The table is owned by the frontend's `Agents` handle, not by the drivers and
 tools that reference it: when the last owning handle drops, every agent is
@@ -423,6 +471,14 @@ reply and `Replied` delivers it again on restore.
   stop or pause records `Replied` for what it answered.
 - Awaiting an `Answer` is in-process only. After a restart an owed reply goes to
   the requester's inbox, as if its `Answer` had been released.
+- **Held requests** ([above](#a-request-waits-for-the-task-its-turn-waits-on))
+  record `RequestHeld{id, task}` after the turn that holds them ends. On
+  restore, a child that is not working keeps an owed request held for a task
+  its journal still has open with no delivered notice, rather than answering it
+  from its last turn; that task is restored as waited on, and its notice (lost
+  in the restart, or a reattached task's completion) starts the turn that
+  answers. A host exit between the turn's end and the fact answers from the
+  last turn, like any owed request (**Owed after the turn ended**, above).
 
 
 ## Terminal

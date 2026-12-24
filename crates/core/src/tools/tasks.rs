@@ -332,6 +332,62 @@ mod tests {
         );
     }
 
+    /// A collect that finds a task still running makes it waited on until it
+    /// is collected, and names the requests its agent owes, if any: ending
+    /// that agent's turn answers them (docs/specs/agents.md).
+    #[tokio::test]
+    async fn a_pending_collect_marks_the_task_waited_on_and_names_held_requests() {
+        let tasks = Tasks::new();
+        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+        let id = tasks.spawn("bash", "{}", async {
+            let _ = finished.await;
+            Done::ok("built")
+        });
+        let activity = tasks.activity();
+        let t = TasksTool(tasks.clone());
+        let collect_now = json!({ "action": "collect", "id": tasks.public_id(id), "now": true });
+
+        assert_eq!(activity.waited_on(), None, "starting it is not waiting on it");
+        let out = call(&t, collect_now.clone()).await;
+        assert!(!out.text.contains("hint"), "the root's wording: {}", out.text);
+        assert_eq!(activity.waited_on(), Some(tasks.public_id(id)));
+
+        activity.set_requests(vec![7]);
+        let out = call(&t, collect_now.clone()).await;
+        assert!(
+            out.text.contains("Your answer to request #7 waits for it"),
+            "{}",
+            out.text
+        );
+        activity.forget_waits();
+        assert_eq!(activity.waited_on(), None);
+        call(&t, collect_now).await;
+
+        finish.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while matches!(
+                tasks.state(id),
+                Some(crate::task::State::Queued | crate::task::State::Running)
+            ) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            activity.waited_on(),
+            Some(tasks.public_id(id)),
+            "finished, its notice not delivered: still outstanding"
+        );
+        let out = call(
+            &t,
+            json!({ "action": "collect", "id": tasks.public_id(id) }),
+        )
+        .await;
+        assert!(out.text.starts_with("built"), "{}", out.text);
+        assert_eq!(activity.waited_on(), None, "collected");
+    }
+
     /// A failed task collects as an error, so the model reacts to it rather
     /// than reading a failure as prose.
     #[tokio::test]
