@@ -977,9 +977,12 @@ login shell's `PATH` rather than trusting user-writable directories as root.
   output pipes for writing: what is left is only bruh's own pumps copying what
   it wrote, or the reading catching up, on a busy machine. That is part of the
   result, not something left running; the wait ends as soon as the copying
-  does, and the command's deadline does not stop it. The pipe is still read,
-  into nothing, so its writes do not fail. A finished command's process group
-  is released, not killed: what it started on purpose outlives the call.
+  does. While only that copying is left, from the shell's end on (the 2 s
+  drain included), the command's deadline does not stop it or call it timed
+  out; something left running that holds the output does not hold the
+  deadline off. The pipe is still read, into nothing, so its writes do not
+  fail. A finished command's process group is released, not killed: what it
+  started on purpose outlives the call.
 - With `timeout_ms`, that is the command's deadline and nothing moves to the
   background. A command past its deadline is an error, not a hang: its process
   group is killed, and the error carries the output captured until then,

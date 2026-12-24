@@ -3470,6 +3470,8 @@ mod tests {
     struct LateOutput {
         data: &'static [u8],
         sent: bool,
+        /// What `still_copying` says: false as for output a leftover holds.
+        copying: bool,
         sleep: std::pin::Pin<Box<tokio::time::Sleep>>,
     }
 
@@ -3479,8 +3481,15 @@ mod tests {
             LateOutput {
                 data,
                 sent: false,
+                copying: true,
                 sleep: Box::pin(tokio::time::sleep_until(at)),
             }
+        }
+
+        /// Held by something the command left running, not bruh's copying.
+        fn held_by_a_leftover(mut self) -> Self {
+            self.copying = false;
+            self
         }
     }
 
@@ -3503,8 +3512,10 @@ mod tests {
 
     impl Reader for LateOutput {
         fn still_copying(&self) -> Option<Arc<dyn Fn() -> bool + Send + Sync>> {
-            // As a real spool whose pumps hold the pipes only read-only.
-            Some(Arc::new(|| true))
+            // As a real spool whose pumps hold the pipes only read-only, or
+            // one a leftover holds for writing.
+            let copying = self.copying;
+            Some(Arc::new(move || copying))
         }
     }
 
@@ -3559,6 +3570,35 @@ mod tests {
         )
         .await;
         assert_eq!(done.text, "copied late\n");
+    }
+
+    /// The hold-off is only for bruh's copying: a deadline in the exit drain
+    /// while something the command left running holds the output still stops
+    /// the group and says the command timed out.
+    #[tokio::test]
+    async fn a_deadline_in_the_exit_drain_still_stops_what_holds_the_output() {
+        let mut cmd = tokio::process::Command::new("true");
+        crate::process::isolate(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let group = crate::process::Group::adopt(child.id());
+        child.wait().await.unwrap();
+        let done = run_bounded(
+            Waiter::Child(child),
+            group,
+            Some(LateOutput::after(Duration::from_secs(1), b"written late\n").held_by_a_leftover()),
+            Some(LateOutput::after(Duration::ZERO, b"").held_by_a_leftover()),
+            Some(Duration::from_millis(300)),
+            None,
+            super::super::spill::MAX_SPILL_BYTES,
+            None,
+        )
+        .await;
+        assert!(
+            done.text
+                .contains("(timed out after 300ms and was stopped)"),
+            "{}",
+            done.text
+        );
     }
 
     /// What tells bruh's pumps apart from what a command left running: a pump
