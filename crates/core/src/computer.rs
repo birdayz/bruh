@@ -679,6 +679,10 @@ mod tests {
         use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
         let dir = tempfile::tempdir().unwrap();
+        // New files take the directory's group where BSD semantics apply
+        // (macOS's /private/tmp is wheel's), and only a member of a file's
+        // group may set its setgid bit. Ours makes the bits below settable.
+        std::os::unix::fs::chown(dir.path(), None, Some(unsafe { libc::getegid() })).unwrap();
         let real = dir.path().join("real.txt");
         let link = dir.path().join("link.txt");
         std::fs::write(&real, "original").unwrap();
