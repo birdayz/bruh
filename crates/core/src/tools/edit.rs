@@ -72,8 +72,10 @@ pub enum EditStrategy {
     /// miss.
     Exact,
     /// Exact substring replacement, or a Codex patch or SEARCH/REPLACE
-    /// blocks; the result shows the changed lines with context, and a miss
-    /// names the nearest match.
+    /// blocks; text found nowhere exactly may still match with its
+    /// indentation shifted by one uniform offset, `new` re-indented alike;
+    /// the result shows the changed lines with context, and a miss names the
+    /// nearest match.
     #[default]
     ExactFeedback,
 }
@@ -210,9 +212,11 @@ impl Style for ExactFeedback {
             "`old` must appear exactly once unless replace_all is set; add just enough \
              surrounding text to make it unique and no more, and keep `new` identical to `old` apart \
              from the part you actually mean to change. Several changes to one file belong in one call \
-             via `edits`, each applied exactly as given and independently of the others. Changes to \
+             via `edits`, each applied as given and independently of the others. Changes to \
              several files are one call per file, all in the same response, or one `patch`. ",
-            "A miss names the most similar lines in the file and what differs. `patch` instead takes \
+            "Text found nowhere exactly but once with every line's indentation shifted by the same \
+             amount still matches; `new` is then re-indented by that amount and the result says so. \
+             A miss names the most similar lines in the file and what differs. `patch` instead takes \
              a Codex apply_patch body or aider SEARCH/REPLACE blocks."
         )
     }
@@ -224,8 +228,9 @@ impl Style for ExactFeedback {
              then `*** End Patch`; any number of files), or aider SEARCH/REPLACE blocks (a file \
              name line, `<<<<<<< SEARCH`, exact lines, `=======`, new lines, `>>>>>>> REPLACE`). \
              Each hunk's context and '-' lines, and each SEARCH text, must match exactly once \
-             (a hunk after the previous one and after its `@@ <line>`, if given). All files land \
-             or none do.",
+             (a hunk after the previous one and after its `@@ <line>`, if given); a SEARCH text \
+             may also match once with its indentation uniformly shifted, as `old` may. All files \
+             land or none do.",
         )
     }
     fn edited(&self, summary: String, updated: &str, changed: &[(usize, usize)]) -> String {
@@ -1655,6 +1660,13 @@ fn shifted(content: &str, old: &str, new: &str) -> Shift {
         want.pop();
     }
     let k = want.len();
+    // Lines are compared without their line ending: a SEARCH block put into
+    // a CRLF file's line endings ends its lines in `\r`, as the file does.
+    for (i, line) in want.iter_mut().enumerate() {
+        if i + 1 < k || whole_lines {
+            *line = line.strip_suffix('\r').unwrap_or(line);
+        }
+    }
     // Starts mid-line: `old` begins at text, not at indentation.
     let fragment = k > 1 && !blank(want[0]) && lead(want[0]).is_empty();
     let body = usize::from(fragment);
@@ -1729,18 +1741,26 @@ fn shifted(content: &str, old: &str, new: &str) -> Shift {
     } else {
         starts[last] + theirs.len() + want[k - 1].len() - ours.len()
     };
-    // `new`'s lines move by the same offset. A line indented less than
-    // `old`'s common indentation moves by the offset's width when all three
-    // are spaces (or all tabs), stopping at the margin (a preprocessor line
-    // stays there); otherwise there is no faithful re-indentation.
+    // `new`'s lines move by the same offset. A line at the margin stays
+    // there (a preprocessor line, a heredoc's end), whichever way the offset
+    // goes. Another line indented less than `old`'s common indentation moves
+    // by the offset's width when all three are spaces (or all tabs),
+    // stopping at the margin; otherwise there is no faithful re-indentation.
     let unit = |s: &str| -> Option<char> {
         let c = s.chars().next()?;
         s.chars().all(|x| x == c).then_some(c)
     };
     let alike = |s: &str, c: char| s.chars().all(|x| x == c);
     let mut lines_new = Vec::new();
-    for (n, line) in new.split('\n').enumerate() {
-        if (n == 0 && fragment) || blank(line) {
+    let pieces: Vec<&str> = new.split('\n').collect();
+    for (n, line) in pieces.iter().enumerate() {
+        // Every line takes the file's line ending at the join below.
+        let line = if n + 1 < pieces.len() {
+            line.strip_suffix('\r').unwrap_or(line)
+        } else {
+            line
+        };
+        if (n == 0 && fragment) || blank(line) || (!ours.is_empty() && lead(line).is_empty()) {
             lines_new.push(line.to_string());
         } else if let Some(rest) = line.strip_prefix(ours) {
             lines_new.push(format!("{theirs}{rest}"));
@@ -1757,12 +1777,10 @@ fn shifted(content: &str, old: &str, new: &str) -> Shift {
             ));
         }
     }
-    let eol = if raw[j].ends_with('\r') && !new.contains('\r') {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let spaces = |s: &str| unit(s).is_none_or(|c| c == ' ');
+    let eol = if raw[j].ends_with('\r') { "\r\n" } else { "\n" };
+    // A count of spaces only when both are spaces; a mixed indentation's
+    // byte difference is no number of spaces.
+    let spaces = |s: &str| s.bytes().all(|b| b == b' ');
     let note = if spaces(ours) && spaces(theirs) {
         format!(
             "matched with its indentation shifted by {:+} spaces: the file has {} where it has \
@@ -2834,9 +2852,10 @@ mod tests {
         write(&ctx, "m.rs", SRC);
 
         // Right text, wrong whitespace. A fuzzy matcher would "helpfully"
-        // accept this and silently reindent the file.
+        // accept this and silently reindent the file. The exact strategy
+        // refuses it; the default takes it as a uniform shift only out loud.
         let out = run(
-            &Edit::default(),
+            &exact(),
             &ctx,
             json!({ "path": "m.rs", "old": "\tprintln!(\"a\");", "new": "x" }),
         )
@@ -2844,6 +2863,21 @@ mod tests {
 
         assert!(out.is_error);
         assert_eq!(read(&ctx, "m.rs"), SRC);
+
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "m.rs", "old": "\tprintln!(\"a\");", "new": "\tprintln!(\"z\");" }),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.text);
+        assert!(
+            out.text
+                .contains("shifted: the file has 4 spaces where it has 1 tab"),
+            "{}",
+            out.text
+        );
+        assert_eq!(read(&ctx, "m.rs"), SRC.replace("\"a\"", "\"z\""));
     }
 
     #[tokio::test]
@@ -3111,6 +3145,139 @@ mod tests {
         assert!(
             out.text
                 .contains("SEARCH/REPLACE block 1: the SEARCH text matched with its indentation shifted by -4 spaces"),
+            "{}",
+            out.text
+        );
+
+        // A CRLF file: the block is put into CRLF before it is matched.
+        write(
+            &ctx,
+            "w.py",
+            "def f():\r\n    a = 1\r\n\r\n    return a\r\n",
+        );
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "w.py",
+                "patch": "<<<<<<< SEARCH\n        a = 1\n\n        return a\n=======\n        a = 2\n\n        return a\n>>>>>>> REPLACE\n" }),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(
+            read(&ctx, "w.py"),
+            "def f():\r\n    a = 2\r\n\r\n    return a\r\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn replace_all_is_not_shifted() {
+        let (_d, ctx) = fixture();
+        let src = "def f():\n    return 1\n";
+        write(&ctx, "m.py", src);
+
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "m.py", "old": "      return 1", "new": "      return 2", "replace_all": true }),
+        )
+        .await;
+
+        assert!(out.is_error, "{}", out.text);
+        assert!(out.text.contains("`old` not found"), "{}", out.text);
+        assert_eq!(read(&ctx, "m.py"), src);
+    }
+
+    #[tokio::test]
+    async fn a_shifted_edit_in_a_batch_lands_beside_an_exact_one() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.py", "import os\n\ndef f():\n    return 1\n");
+
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "m.py", "edits": [
+                { "old": "import os", "new": "import sys" },
+                { "old": "      return 1", "new": "      return 2" },
+            ]}),
+        )
+        .await;
+
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(read(&ctx, "m.py"), "import sys\n\ndef f():\n    return 2\n");
+        assert_eq!(
+            out.text.lines().nth(1).unwrap(),
+            "edits[1]: `old` matched with its indentation shifted by -2 spaces: the file has 4 \
+             spaces where it has 6 spaces; `new` was re-indented the same way"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_that_cannot_be_reindented_applies_nothing() {
+        let (_d, ctx) = fixture();
+        let src = "func f() {\n\tif ok {\n\t\treturn 1\n\t}\n}\n";
+        write(&ctx, "m.go", src);
+
+        // `old` shifts the file's tab to 4 spaces, but a line of `new` is
+        // indented 2 spaces: less than `old`'s, in spaces where the file
+        // has tabs. No width of tabs stands for it.
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "m.go",
+                "old": "    if ok {\n    \treturn 1\n    }",
+                "new": "    if ok {\n    \treturn 1\n    }\n  done()" }),
+        )
+        .await;
+
+        assert!(out.is_error, "{}", out.text);
+        assert!(
+            out.text.contains("The most similar text is at lines 2-4"),
+            "{}",
+            out.text
+        );
+        assert_eq!(read(&ctx, "m.go"), src);
+    }
+
+    #[tokio::test]
+    async fn a_margin_line_stays_when_the_file_is_deeper() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.c", "void f() {\n    a();\n    b();\n}\n");
+
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "m.c",
+                "old": "  a();\n  b();",
+                "new": "#ifdef X\n  a();\n#endif\n  b();" }),
+        )
+        .await;
+
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(
+            read(&ctx, "m.c"),
+            "void f() {\n#ifdef X\n    a();\n#endif\n    b();\n}\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mixed_indentation_is_not_reported_as_spaces() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.c", "int f() {\n\t    return 1;\n}\n");
+
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "m.c", "old": "        return 1;", "new": "        return 2;" }),
+        )
+        .await;
+
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(read(&ctx, "m.c"), "int f() {\n\t    return 2;\n}\n");
+        assert!(
+            out.text.contains(
+                "matched with its indentation shifted: the file has 1 tab and 4 spaces where it \
+                 has 8 spaces"
+            ),
             "{}",
             out.text
         );

@@ -674,8 +674,9 @@ excerpt and the errors are those of `edits`.
   `<<<<<<< SEARCH`, the exact lines, `=======`, the new lines,
   `>>>>>>> REPLACE`. A name applies to the blocks after it. Each SEARCH text
   is an exact substring that must occur once in the file as it was read (not
-  in the result of the previous block, unlike aider); a LF block matches a
-  CRLF file with CRLF. An empty SEARCH creates a missing file or appends.
+  in the result of the previous block, unlike aider), or, found nowhere
+  exactly, may match once with its indentation shifted, as `old` may
+  ([matching](#matching)); a LF block matches a CRLF file with CRLF. An empty SEARCH creates a missing file or appends.
 
 One call may touch several files. Every file is read and every hunk resolved
 before anything is written; any failure changes nothing and names the file and
@@ -702,11 +703,15 @@ Layered. Each layer only runs if the one above found nothing.
    has a tab), but relative indentation is never converted between tabs and
    spaces: that would be a guess about tab width.
    `new` is re-indented the same way: `old`'s common indentation becomes the
-   file's on every line that starts with it. A line indented less moves by
-   the offset's width when `old`'s, the file's and its own indentation are
-   all spaces (or all tabs), stopping at the margin, so a preprocessor line
-   stays there; otherwise nothing is applied and the miss is reported as
-   usual. A CRLF file gets CRLF lines.
+   file's on every line that starts with it. A line of `new` at the margin
+   stays there whichever way the offset goes, so a preprocessor line keeps
+   column 0. Another line indented less moves by the offset's width when
+   `old`'s, the file's and its own indentation are all spaces (or all tabs),
+   stopping at the margin; otherwise nothing is applied and the miss is
+   reported as usual. Lines compare without their line endings, so a
+   SEARCH block put into a CRLF file's endings matches too, and a CRLF file
+   gets CRLF lines. The offset is reported in spaces only when both
+   indentations are all spaces; otherwise the note names both.
    Exactly one such region is applied, and the result says so on the line
    after the summary: `` `old` matched with its indentation shifted by -2
    spaces: the file has 8 spaces where it has 10 spaces; `new` was re-indented
@@ -726,9 +731,9 @@ Layered. Each layer only runs if the one above found nothing.
    These are the characters a model silently "corrects" while reproducing text.
    **intended**
 
-Matching is substring, not line-anchored: `old` need not start at a line
-boundary, and a partial indent matches the tail of a deeper one. This surprises
-people; it is `str::replace` with a uniqueness check, and the test named
+Exact matching (layer 1) is substring, not line-anchored: `old` need not start
+at a line boundary, and a partial indent matches the tail of a deeper one. This
+surprises people; it is `str::replace` with a uniqueness check, and the test named
 `matching_is_substring_not_line_anchored` pins it.
 
 If layer 2 or 3 matched, say so in the result — `matched with its indentation
@@ -837,8 +842,8 @@ Tool failure is data. Every message says what was wrong and what would fix it:
   ten lines), so `old` can be corrected from the error without a re-read. When
   no window scores at least half, the error says nothing in the file is
   similar (the wrong file, or text that was never there). The search is
-  skipped beyond four million line comparisons. It only reports: matching
-  stays exact, nothing is applied from a near match.
+  skipped beyond four million line comparisons. It only reports: nothing
+  is applied from the nearest match; only layer 2's uniform shift applies.
 - ambiguous → the occurrence count, with `exact-feedback` the lines of the
   matches (the first ten), and that more context or `replace_all` resolves it;
   for an `old` found only with its indentation shifted, the count and lines of
