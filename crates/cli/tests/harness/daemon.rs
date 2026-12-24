@@ -107,6 +107,11 @@ impl Daemon {
         }
     }
 
+    /// The daemon's process id, for diagnostics.
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     /// Freeze the daemon (`SIGSTOP`) or let it go on (`SIGCONT`): a daemon
     /// that is there but slow to answer, as on a loaded machine.
     pub fn pause(&self, paused: bool) {

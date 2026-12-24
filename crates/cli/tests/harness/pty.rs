@@ -228,6 +228,11 @@ impl Pty {
     /// The reply half is not optional: an inline viewport is built from a
     /// cursor-position report, so a harness that only reads is a harness the
     /// frontend refuses to start under.
+    /// Whether the program has exited (without waiting).
+    pub fn try_exited(&mut self) -> bool {
+        self.child.try_wait().ok().flatten().is_some()
+    }
+
     pub fn pump(&mut self, wait: Duration) -> bool {
         let mut any = false;
         let mut next = self.next_output(wait);

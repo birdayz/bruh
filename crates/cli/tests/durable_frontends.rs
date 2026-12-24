@@ -26,6 +26,118 @@ fn hanging() -> String {
     .to_string()
 }
 
+/// `hanging`, and the command records which process runs it: its ancestry
+/// up to the bruh that started it, in `who`.
+fn hanging_traced() -> String {
+    let command = "p=$$; for i in 1 2 3 4 5; do ps -o pid=,ppid=,command= -p $p >> who 2>&1; \
+                   p=$(ps -o ppid= -p $p | tr -d ' '); [ -n \"$p\" ] || break; done; \
+                   touch started; sleep 300";
+    serde_json::json!({ "steps": [
+        { "calls": [{ "id": "h1", "name": "bash",
+            "args": serde_json::json!({ "command": command }).to_string() }] },
+        { "text": "all done" },
+    ]})
+    .to_string()
+}
+
+/// Everything that says who ran the turn and who holds what, printed when a
+/// quit beside a daemon did not ask (macOS CI: the TUI showed its input still
+/// queued and quit without asking, although the command had started).
+fn explain_beside_a_daemon(daemon: &Daemon, pty: &Pty) -> String {
+    let dir = &daemon.dir;
+    let mut out = format!(
+        "--- TUI pid {}, daemon pid {} ---\n",
+        pty.pid(),
+        daemon.pid()
+    );
+    out += &format!(
+        "--- who ran the command ---\n{}\n",
+        std::fs::read_to_string(dir.join("who")).unwrap_or_else(|e| format!("(no who: {e})"))
+    );
+    let sessions = dir.join(".bruh/sessions");
+    out += "--- sessions directory ---\n";
+    for entry in walk(&sessions) {
+        let meta = std::fs::metadata(&entry);
+        out += &format!("{} {:?}\n", entry.display(), meta.map(|m| m.len()).ok());
+        if entry.file_name().is_some_and(|n| n == ".working")
+            || entry.extension().is_some_and(|x| x == "json")
+        {
+            out += &format!(
+                "  {}\n",
+                std::fs::read_to_string(&entry)
+                    .unwrap_or_default()
+                    .replace('\n', "\n  ")
+            );
+        }
+        if entry.extension().is_some_and(|x| x == "jsonl") {
+            out += &format!(
+                "  leased by another writer: {}\n",
+                bruh_session_store::leased(&entry)
+            );
+            match bruh_session_store::load_inactive(&entry) {
+                Ok(loaded) => {
+                    let fold = Durable::fold(&loaded.records);
+                    out += &format!("  working {} last {:?}\n", fold.working, fold.last);
+                    for record in &loaded.records {
+                        let text = format!("{record:?}");
+                        out += &format!("  · {}\n", text.chars().take(160).collect::<String>());
+                    }
+                }
+                Err(error) => {
+                    out += &format!("  (not loadable while held: {error:#}); raw:\n");
+                    for line in std::fs::read_to_string(&entry).unwrap_or_default().lines() {
+                        out += &format!("  · {}\n", line.chars().take(200).collect::<String>());
+                    }
+                }
+            }
+        }
+    }
+    out += &format!("--- store working index: {:?} ---\n", store(dir).working());
+    let ps = Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid=,pgid=,stat=,command="])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let ours: Vec<&str> = ps
+        .lines()
+        .filter(|line| line.contains(&dir.display().to_string()) || line.contains("sleep 300"))
+        .collect();
+    out += &format!("--- processes ---\n{}\n", ours.join("\n"));
+    out
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(walk(&path));
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Wait for the quit question, or fail with `explain_beside_a_daemon`.
+fn until_asked_beside(pty: &mut Pty, daemon: &Daemon) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !pty.vt.screen().contains(ASKED) {
+        if Instant::now() > deadline || pty.try_exited() {
+            let explained = explain_beside_a_daemon(daemon, pty);
+            panic!(
+                "never asked\n--- screen ---\n{}\n{explained}--- bytes ---\n{}",
+                pty.vt.screen(),
+                pty.written().escape_debug()
+            );
+        }
+        pty.pump(Duration::from_millis(20));
+    }
+}
+
 /// What a resumed run answers when it takes up the cut-off turn.
 fn recovered() -> String {
     serde_json::json!({ "steps": [{ "text": "recovered after restart" }] }).to_string()
@@ -232,11 +344,11 @@ const ASKED: &str = "A turn is still running";
 
 #[test]
 fn quitting_mid_turn_beside_a_daemon_asks_and_background_leaves_it_running() {
-    let daemon = Daemon::start(&hanging());
+    let daemon = Daemon::start(&hanging_traced());
     let mut pty = beside_a_daemon(&daemon);
     go(&mut pty, &daemon.dir);
     pty.send(key::CTRL_D);
-    pty.until_volatile(|vt| vt.screen().contains(ASKED));
+    until_asked_beside(&mut pty, &daemon);
 
     // Cancel: the turn keeps running and so does the terminal.
     pty.send(b"c");
@@ -254,11 +366,11 @@ fn quitting_mid_turn_beside_a_daemon_asks_and_background_leaves_it_running() {
 
 #[test]
 fn quitting_mid_turn_beside_a_daemon_can_still_stop_it() {
-    let daemon = Daemon::start(&hanging());
+    let daemon = Daemon::start(&hanging_traced());
     let mut pty = beside_a_daemon(&daemon);
     go(&mut pty, &daemon.dir);
     pty.send(key::CTRL_D);
-    pty.until_volatile(|vt| vt.screen().contains(ASKED));
+    until_asked_beside(&mut pty, &daemon);
     pty.send(b"s");
     pty.wait_for_exit(Duration::from_secs(30));
     assert_stopped(&daemon.dir, &journal(&daemon.dir));

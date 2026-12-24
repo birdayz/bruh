@@ -105,9 +105,11 @@ async fn real_terminal_fork_has_independent_messaging_and_native_grant_until_fro
         view.screen().contains("source seed answer") && view.status().contains("WAITING")
     });
     terminal_command(&mut terminal, ":name source-root");
+    let mut last_listed = Vec::new();
     let source_entry = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let entries = listed(&mut terminal, home.path()).await;
+            last_listed = entries.clone();
             if let Some(entry) = entries
                 .into_iter()
                 .find(|entry| entry["name"] == "source-root" && entry["online"] == true)
@@ -118,7 +120,29 @@ async fn real_terminal_fork_has_independent_messaging_and_native_grant_until_fro
         }
     })
     .await
-    .expect("source root did not register its named session");
+    .unwrap_or_else(|_| {
+        // What the catalog, the owner registry and the terminal said, so a
+        // failure (macOS CI) says which half was missing: the name or the owner.
+        let sessions = home.path().join(".bruh/sessions");
+        let mut owners = String::new();
+        for entry in std::fs::read_dir(sessions.join(".messaging/owners")).into_iter().flatten().flatten() {
+            owners += &format!(
+                "{}: {}\n",
+                entry.path().display(),
+                std::fs::read_to_string(entry.path()).unwrap_or_default()
+            );
+        }
+        let files: Vec<_> = std::fs::read_dir(&sessions)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path().display().to_string())
+            .collect();
+        panic!(
+            "source root did not register its named session\n--- last listed ---\n{last_listed:#?}\n--- owners ---\n{owners}--- sessions ---\n{files:#?}\n--- screen ---\n{}",
+            terminal.vt.screen()
+        )
+    });
     let source_id = source_entry["id"].as_str().unwrap().to_owned();
     terminal_command(&mut terminal, ":fork");
     terminal.until_within(Duration::from_secs(20), |view| {
