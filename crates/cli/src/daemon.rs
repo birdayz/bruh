@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use bruh_core::{Agent, SYSTEM_PROMPT, provider::Provider, tool::ToolCtx, tools};
 
 use crate::configuration::plugins::session::SessionPlugins;
-use sys::{remove_owned_socket, socket_identity};
 use crate::{Opts, classifier, configured_mcp_name, default_sessions_dir};
+use sys::{remove_owned_socket, socket_identity};
 
 /// Owned outside-core resources (e.g. MCP subprocesses), closed after a session.
 #[async_trait]
@@ -254,9 +254,8 @@ pub(crate) type Notice = Arc<dyn Fn(String) + Send + Sync>;
 pub(crate) struct TerminalSession {
     pub session: SessionAgent,
     pub agents: Option<bruh_agents::Agents>,
-    /// The browsers a conversation's viewers can watch: a daemon
-    /// conversation's, or an interactive in-process terminal's (frames only);
-    /// `None` when nobody can show them.
+    /// The browsers a conversation's viewers can watch; `None` when nobody
+    /// can show them.
     pub browsers: Option<bruh_browser::BrowserCatalog>,
     pub secrets: Option<Arc<bruh_secrets::SecretBroker>>,
     pub mcp: bruh_mcp::RuntimeHandle,
@@ -337,16 +336,8 @@ impl CliFactory {
         }
     }
 
-    pub(crate) fn with_provider_login(
-        mut self,
-        login: Option<Arc<dyn bruh_core::provider::ProviderLogin>>,
-    ) -> Self {
-        self.provider_login = login;
-        self
-    }
-
-    /// An in-process terminal's fork or switched session. `browsers`: the
-    /// frames-only catalog its browser view (Ctrl-N) reads, when it has one.
+    /// A session the plain line reader switches to. `browsers`: the
+    /// frames-only catalog a browser view reads, when it has one.
     pub(crate) async fn terminal_fork(
         &self,
         cwd: PathBuf,
@@ -556,8 +547,8 @@ impl CliFactory {
     /// `browsers`: the catalog a viewer finds the browser in (RFC 0026). A
     /// streaming one for every conversation the daemon hosts, whichever
     /// profile built it, since the web UI may watch it; a frames-only one for
-    /// an interactive in-process terminal's, whose own view only takes
-    /// frames; none for a browser nobody can show.
+    /// an embedded host's, whose terminal only takes frames; none for a
+    /// browser nobody can show.
     async fn build_session(
         &self,
         cwd: PathBuf,

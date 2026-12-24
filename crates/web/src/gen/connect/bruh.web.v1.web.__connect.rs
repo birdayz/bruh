@@ -190,6 +190,14 @@ pub type OwnedForceSwitchRequestView = ::buffa::view::OwnedView<
 pub type OwnedForceSwitchResponseView = ::buffa::view::OwnedView<
     crate::proto::bruh::web::v1::__buffa::view::ForceSwitchResponseView<'static>,
 >;
+///Shorthand for `OwnedView<SwitchSessionRequestView<'static>>`.
+pub type OwnedSwitchSessionRequestView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::SwitchSessionRequestView<'static>,
+>;
+///Shorthand for `OwnedView<SwitchSessionResponseView<'static>>`.
+pub type OwnedSwitchSessionResponseView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::SwitchSessionResponseView<'static>,
+>;
 ///Shorthand for `OwnedView<ResolveSecretRequestRequestView<'static>>`.
 pub type OwnedResolveSecretRequestRequestView = ::buffa::view::OwnedView<
     crate::proto::bruh::web::v1::__buffa::view::ResolveSecretRequestRequestView<'static>,
@@ -325,6 +333,22 @@ pub type OwnedGetBrowserFrameRequestView = ::buffa::view::OwnedView<
 ///Shorthand for `OwnedView<GetBrowserFrameResponseView<'static>>`.
 pub type OwnedGetBrowserFrameResponseView = ::buffa::view::OwnedView<
     crate::proto::bruh::web::v1::__buffa::view::GetBrowserFrameResponseView<'static>,
+>;
+///Shorthand for `OwnedView<ListBrowserProfilesRequestView<'static>>`.
+pub type OwnedListBrowserProfilesRequestView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::ListBrowserProfilesRequestView<'static>,
+>;
+///Shorthand for `OwnedView<ListBrowserProfilesResponseView<'static>>`.
+pub type OwnedListBrowserProfilesResponseView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::ListBrowserProfilesResponseView<'static>,
+>;
+///Shorthand for `OwnedView<SetBrowserProfileRequestView<'static>>`.
+pub type OwnedSetBrowserProfileRequestView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::SetBrowserProfileRequestView<'static>,
+>;
+///Shorthand for `OwnedView<SetBrowserProfileResponseView<'static>>`.
+pub type OwnedSetBrowserProfileResponseView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::SetBrowserProfileResponseView<'static>,
 >;
 ///Shorthand for `OwnedView<SendSessionMessageRequestView<'static>>`.
 pub type OwnedSendSessionMessageRequestView = ::buffa::view::OwnedView<
@@ -1190,6 +1214,40 @@ for ::buffa::view::OwnedView<
         )
     }
 }
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::SwitchSessionResponse>
+for crate::proto::bruh::web::v1::__buffa::view::SwitchSessionResponseView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::SwitchSessionResponse>
+for ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::SwitchSessionResponseView<'static>,
+> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
 impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::ResolveSecretRequestResponse>
 for crate::proto::bruh::web::v1::__buffa::view::ResolveSecretRequestResponseView<'_> {
     fn encode(
@@ -1768,6 +1826,74 @@ for ::buffa::view::OwnedView<
         )
     }
 }
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::ListBrowserProfilesResponse>
+for crate::proto::bruh::web::v1::__buffa::view::ListBrowserProfilesResponseView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::ListBrowserProfilesResponse>
+for ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::ListBrowserProfilesResponseView<'static>,
+> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::SetBrowserProfileResponse>
+for crate::proto::bruh::web::v1::__buffa::view::SetBrowserProfileResponseView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::SetBrowserProfileResponse>
+for ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::SetBrowserProfileResponseView<'static>,
+> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
 impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::SendSessionMessageResponse>
 for crate::proto::bruh::web::v1::__buffa::view::SendSessionMessageResponseView<'_> {
     fn encode(
@@ -2098,6 +2224,12 @@ pub const BRUH_SERVICE_FORCE_SWITCH_SPEC: ::connectrpc::Spec = ::connectrpc::Spe
         ::connectrpc::StreamType::Unary,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `SwitchSession` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const BRUH_SERVICE_SWITCH_SESSION_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/bruh.web.v1.BruhService/SwitchSession",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
 /// Static [`Spec`](::connectrpc::Spec) for the `ResolveSecretRequest` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
 pub const BRUH_SERVICE_RESOLVE_SECRET_REQUEST_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
         "/bruh.web.v1.BruhService/ResolveSecretRequest",
@@ -2197,6 +2329,18 @@ pub const BRUH_SERVICE_BROWSER_INPUT_SPEC: ::connectrpc::Spec = ::connectrpc::Sp
 /// Static [`Spec`](::connectrpc::Spec) for the `GetBrowserFrame` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
 pub const BRUH_SERVICE_GET_BROWSER_FRAME_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
         "/bruh.web.v1.BruhService/GetBrowserFrame",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `ListBrowserProfiles` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const BRUH_SERVICE_LIST_BROWSER_PROFILES_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/bruh.web.v1.BruhService/ListBrowserProfiles",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `SetBrowserProfile` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const BRUH_SERVICE_SET_BROWSER_PROFILE_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/bruh.web.v1.BruhService/SetBrowserProfile",
         ::connectrpc::StreamType::Unary,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
@@ -2853,6 +2997,32 @@ pub trait BruhService: Send + Sync + 'static {
             > + Send + use<'a, Self>,
         >,
     > + Send;
+    /// Socket only: queue the server-owned session switch `sessions.switch`
+    /// runs (docs/specs/daemon.md § Agent-initiated switching) for the human, at
+    /// the conversation's next idle boundary: the terminal that owns its host
+    /// picking another saved session. Watchers follow it to the target.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn switch_session<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<
+            '_,
+            crate::proto::bruh::web::v1::SwitchSessionRequest,
+        >,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                crate::proto::bruh::web::v1::SwitchSessionResponse,
+            > + Send + use<'a, Self>,
+        >,
+    > + Send;
     /// Password manager / secret broker approvals, vault unlocks, and leases (RFC 0029).
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -3254,6 +3424,56 @@ pub trait BruhService: Send + Sync + 'static {
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 crate::proto::bruh::web::v1::GetBrowserFrameResponse,
+            > + Send + use<'a, Self>,
+        >,
+    > + Send;
+    /// Socket only: the host's Firefox profiles a conversation's browser could
+    /// take its credentials from (the terminal's `:browser-profile`). Discovery
+    /// only: nothing is imported or chosen.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn list_browser_profiles<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<
+            '_,
+            crate::proto::bruh::web::v1::ListBrowserProfilesRequest,
+        >,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                crate::proto::bruh::web::v1::ListBrowserProfilesResponse,
+            > + Send + use<'a, Self>,
+        >,
+    > + Send;
+    /// Socket only: authorize fresh snapshots of one profile on every future
+    /// launch of the conversation's browser, or revoke that. Open browsers are
+    /// unchanged.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn set_browser_profile<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<
+            '_,
+            crate::proto::bruh::web::v1::SetBrowserProfileRequest,
+        >,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                crate::proto::bruh::web::v1::SetBrowserProfileResponse,
             > + Send + use<'a, Self>,
         >,
     > + Send;
@@ -4093,6 +4313,35 @@ impl<S: BruhService> BruhServiceExt for S {
             .with_spec(BRUH_SERVICE_FORCE_SWITCH_SPEC)
             .route_view(
                 BRUH_SERVICE_SERVICE_NAME,
+                "SwitchSession",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            crate::proto::bruh::web::v1::__buffa::view::SwitchSessionRequestView<
+                                'static,
+                            >,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                crate::proto::bruh::web::v1::SwitchSessionRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.switch_session(ctx, sreq)
+                                .await?
+                                .encode::<
+                                    crate::proto::bruh::web::v1::SwitchSessionResponse,
+                                >(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(BRUH_SERVICE_SWITCH_SESSION_SPEC)
+            .route_view(
+                BRUH_SERVICE_SERVICE_NAME,
                 "ResolveSecretRequest",
                 {
                     let svc = ::std::sync::Arc::clone(&self);
@@ -4586,6 +4835,64 @@ impl<S: BruhService> BruhServiceExt for S {
             .with_spec(BRUH_SERVICE_GET_BROWSER_FRAME_SPEC)
             .route_view(
                 BRUH_SERVICE_SERVICE_NAME,
+                "ListBrowserProfiles",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            crate::proto::bruh::web::v1::__buffa::view::ListBrowserProfilesRequestView<
+                                'static,
+                            >,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                crate::proto::bruh::web::v1::ListBrowserProfilesRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.list_browser_profiles(ctx, sreq)
+                                .await?
+                                .encode::<
+                                    crate::proto::bruh::web::v1::ListBrowserProfilesResponse,
+                                >(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(BRUH_SERVICE_LIST_BROWSER_PROFILES_SPEC)
+            .route_view(
+                BRUH_SERVICE_SERVICE_NAME,
+                "SetBrowserProfile",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            crate::proto::bruh::web::v1::__buffa::view::SetBrowserProfileRequestView<
+                                'static,
+                            >,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                crate::proto::bruh::web::v1::SetBrowserProfileRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.set_browser_profile(ctx, sreq)
+                                .await?
+                                .encode::<
+                                    crate::proto::bruh::web::v1::SetBrowserProfileResponse,
+                                >(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(BRUH_SERVICE_SET_BROWSER_PROFILE_SPEC)
+            .route_view(
+                BRUH_SERVICE_SERVICE_NAME,
                 "SendSessionMessage",
                 {
                     let svc = ::std::sync::Arc::clone(&self);
@@ -4919,6 +5226,12 @@ impl<T: BruhService> ::connectrpc::Dispatcher for BruhServiceServer<T> {
                         .with_spec(BRUH_SERVICE_FORCE_SWITCH_SPEC),
                 )
             }
+            "SwitchSession" => {
+                Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(BRUH_SERVICE_SWITCH_SESSION_SPEC),
+                )
+            }
             "ResolveSecretRequest" => {
                 Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
@@ -5019,6 +5332,18 @@ impl<T: BruhService> ::connectrpc::Dispatcher for BruhServiceServer<T> {
                 Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(BRUH_SERVICE_GET_BROWSER_FRAME_SPEC),
+                )
+            }
+            "ListBrowserProfiles" => {
+                Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(BRUH_SERVICE_LIST_BROWSER_PROFILES_SPEC),
+                )
+            }
+            "SetBrowserProfile" => {
+                Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(BRUH_SERVICE_SET_BROWSER_PROFILE_SPEC),
                 )
             }
             "SendSessionMessage" => {
@@ -5474,6 +5799,28 @@ impl<T: BruhService> ::connectrpc::Dispatcher for BruhServiceServer<T> {
                         >(format)
                 })
             }
+            "SwitchSession" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        crate::proto::bruh::web::v1::SwitchSessionRequest,
+                    >(request.encoded()?, format)?;
+                    let req: crate::proto::bruh::web::v1::__buffa::view::SwitchSessionRequestView<
+                        '_,
+                    > = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        crate::proto::bruh::web::v1::SwitchSessionRequest,
+                    >::from_parts(&req, &body);
+                    svc.switch_session(ctx, req)
+                        .await?
+                        .encode::<
+                            crate::proto::bruh::web::v1::SwitchSessionResponse,
+                        >(format)
+                })
+            }
             "ResolveSecretRequest" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
                 Box::pin(async move {
@@ -5841,6 +6188,50 @@ impl<T: BruhService> ::connectrpc::Dispatcher for BruhServiceServer<T> {
                         .await?
                         .encode::<
                             crate::proto::bruh::web::v1::GetBrowserFrameResponse,
+                        >(format)
+                })
+            }
+            "ListBrowserProfiles" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        crate::proto::bruh::web::v1::ListBrowserProfilesRequest,
+                    >(request.encoded()?, format)?;
+                    let req: crate::proto::bruh::web::v1::__buffa::view::ListBrowserProfilesRequestView<
+                        '_,
+                    > = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        crate::proto::bruh::web::v1::ListBrowserProfilesRequest,
+                    >::from_parts(&req, &body);
+                    svc.list_browser_profiles(ctx, req)
+                        .await?
+                        .encode::<
+                            crate::proto::bruh::web::v1::ListBrowserProfilesResponse,
+                        >(format)
+                })
+            }
+            "SetBrowserProfile" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        crate::proto::bruh::web::v1::SetBrowserProfileRequest,
+                    >(request.encoded()?, format)?;
+                    let req: crate::proto::bruh::web::v1::__buffa::view::SetBrowserProfileRequestView<
+                        '_,
+                    > = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        crate::proto::bruh::web::v1::SetBrowserProfileRequest,
+                    >::from_parts(&req, &body);
+                    svc.set_browser_profile(ctx, req)
+                        .await?
+                        .encode::<
+                            crate::proto::bruh::web::v1::SetBrowserProfileResponse,
                         >(format)
                 })
             }
@@ -7241,6 +7632,51 @@ where
             )
             .await
     }
+    /// Call the SwitchSession RPC. Sends a request to /bruh.web.v1.BruhService/SwitchSession.
+    pub async fn switch_session(
+        &self,
+        request: crate::proto::bruh::web::v1::SwitchSessionRequest,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::SwitchSessionResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.switch_session_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the SwitchSession RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn switch_session_with_options(
+        &self,
+        request: crate::proto::bruh::web::v1::SwitchSessionRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::SwitchSessionResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                BRUH_SERVICE_SWITCH_SESSION_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
     /// Call the ResolveSecretRequest RPC. Sends a request to /bruh.web.v1.BruhService/ResolveSecretRequest.
     pub async fn resolve_secret_request(
         &self,
@@ -8000,6 +8436,96 @@ where
                 &self.transport,
                 &self.config,
                 BRUH_SERVICE_GET_BROWSER_FRAME_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the ListBrowserProfiles RPC. Sends a request to /bruh.web.v1.BruhService/ListBrowserProfiles.
+    pub async fn list_browser_profiles(
+        &self,
+        request: crate::proto::bruh::web::v1::ListBrowserProfilesRequest,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::ListBrowserProfilesResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.list_browser_profiles_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the ListBrowserProfiles RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn list_browser_profiles_with_options(
+        &self,
+        request: crate::proto::bruh::web::v1::ListBrowserProfilesRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::ListBrowserProfilesResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                BRUH_SERVICE_LIST_BROWSER_PROFILES_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the SetBrowserProfile RPC. Sends a request to /bruh.web.v1.BruhService/SetBrowserProfile.
+    pub async fn set_browser_profile(
+        &self,
+        request: crate::proto::bruh::web::v1::SetBrowserProfileRequest,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::SetBrowserProfileResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.set_browser_profile_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the SetBrowserProfile RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn set_browser_profile_with_options(
+        &self,
+        request: crate::proto::bruh::web::v1::SetBrowserProfileRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::SetBrowserProfileResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                BRUH_SERVICE_SET_BROWSER_PROFILE_SPEC
                     .with_origin(::connectrpc::SpecOrigin::Client),
                 request,
                 options,

@@ -16,8 +16,6 @@ pub struct Components {
     pub agent_limits: Managed<bruh_agents::Limits>,
     pub script_limits: Managed<bruh_script::Limits>,
     pub tool_exposure: Managed<bruh_core::tool::ToolSettings>,
-    pub palette: tokio::sync::watch::Receiver<bruh_tui::Palette>,
-    pub scrollback: tokio::sync::watch::Receiver<bruh_tui::Scrollback>,
     /// `featureflags.tools_mcp_only`, live, for the MCP reconciler.
     pub mcp_exposure: tokio::sync::watch::Receiver<bruh_core::Exposure>,
     /// Live `secrets` configuration section.
@@ -85,13 +83,15 @@ impl Components {
                 }),
             )
             .await?;
-        let palette = runtime.project("palette", |c| c.palette.clone(), |p| crate::palette(&p))?;
+        // The terminal's own sections: the host's terminal reads them when it
+        // starts, and a running one keeps what it read.
+        runtime.project("palette", |c| c.palette.clone(), |p| crate::palette(&p))?;
         let mcp_exposure = runtime.project(
             "featureflags",
             |c| c.featureflags.tools_mcp_only,
             bruh_mcp::exposure,
         )?;
-        let scrollback = runtime.project("tui", |c| c.tui.clone(), |tui| scrollback(&tui))?;
+        runtime.project("tui", |c| c.tui.clone(), |tui| scrollback(&tui))?;
         let speech = runtime.project("speech", |c| c.speech.clone(), |s| speech(&s))?;
         runtime.restart_required(
             "version",
@@ -129,8 +129,6 @@ impl Components {
             agent_limits,
             script_limits,
             tool_exposure,
-            palette,
-            scrollback,
             mcp_exposure,
             secrets,
             computer_providers,

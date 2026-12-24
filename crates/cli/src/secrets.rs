@@ -1,25 +1,20 @@
-//! Password manager wiring, startup `BW_SESSION` stripping, TUI control, and
+//! Password manager wiring, startup `BW_SESSION` stripping, and
 //! non-interactive fail-closed handling (RFC 0029).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use anyhow::Result;
 use bruh_config::{
     DEFAULT_SECRETS_TTL_SECS, ExposeUsernamesMode, MAX_SECRETS_TTL_SECS, SecretsSettings,
     VaultSettings,
 };
 use bruh_secrets::{
     ApprovalDecision, BitwardenConfig, BitwardenVault, DEFAULT_LEASE_TTL_SECS, ExposeUsernames,
-    MAX_LEASE_TTL_SECS, SecretBroker, SecretState, SecretToolWrapper, VaultHub, VaultProvider,
+    MAX_LEASE_TTL_SECS, SecretBroker, SecretToolWrapper, VaultHub, VaultProvider,
 };
 
 const _: () = assert!(DEFAULT_SECRETS_TTL_SECS == DEFAULT_LEASE_TTL_SECS);
 const _: () = assert!(MAX_SECRETS_TTL_SECS == MAX_LEASE_TTL_SECS);
-use futures_util::future::BoxFuture;
-use tokio::sync::watch;
-use zeroize::Zeroizing;
 
 static STARTUP_WEB_TOKEN: std::sync::OnceLock<std::result::Result<String, std::env::VarError>> =
     std::sync::OnceLock::new();
@@ -213,143 +208,6 @@ pub fn spawn_config_reconciler(
     })
 }
 
-/// Non-blocking [`bruh_tui::SecretControl`] backed by a local [`SecretBroker`].
-pub struct LocalSecretControl {
-    broker: Arc<SecretBroker>,
-    cached: Arc<Mutex<SecretState>>,
-    tx: watch::Sender<u64>,
-    watcher: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for LocalSecretControl {
-    fn drop(&mut self) {
-        self.watcher.abort();
-    }
-}
-
-impl LocalSecretControl {
-    pub async fn new(broker: Arc<SecretBroker>) -> Arc<Self> {
-        let mut sub = broker.subscribe();
-        let initial = broker.state().await;
-        let cached = Arc::new(Mutex::new(initial));
-        let (tx, _) = watch::channel(0u64);
-
-        let bg_broker = broker.clone();
-        let bg_cached = cached.clone();
-        let bg_tx = tx.clone();
-        let watcher = tokio::spawn(async move {
-            loop {
-                let has_leases = !bg_cached.lock().unwrap().active_leases.is_empty();
-                if has_leases {
-                    tokio::select! {
-                        changed = sub.changed() => {
-                            if changed.is_err() {
-                                break;
-                            }
-                        }
-                        _ = tokio::time::sleep(Duration::from_secs(2)) => {}
-                    }
-                } else if sub.changed().await.is_err() {
-                    break;
-                }
-                let next = bg_broker.state().await;
-                *bg_cached.lock().unwrap() = next;
-                bg_tx.send_modify(|v| *v += 1);
-            }
-        });
-
-        Arc::new(Self {
-            broker,
-            cached,
-            tx,
-            watcher,
-        })
-    }
-}
-
-impl bruh_tui::SecretControl for LocalSecretControl {
-    fn state(&self) -> SecretState {
-        self.cached.lock().unwrap().clone()
-    }
-
-    fn subscribe(&self) -> watch::Receiver<u64> {
-        self.tx.subscribe()
-    }
-
-    fn resolve(
-        &self,
-        request_id: &str,
-        decision: ApprovalDecision,
-    ) -> BoxFuture<'static, Result<()>> {
-        let broker = self.broker.clone();
-        let cached = self.cached.clone();
-        let tx = self.tx.clone();
-        let request_id = request_id.to_string();
-        Box::pin(async move {
-            let res = broker.resolve_request(&request_id, decision);
-            *cached.lock().unwrap() = broker.state().await;
-            tx.send_modify(|v| *v += 1);
-            res
-        })
-    }
-
-    fn unlock(
-        &self,
-        vault: &str,
-        password: Option<Zeroizing<String>>,
-    ) -> BoxFuture<'static, Result<()>> {
-        let broker = self.broker.clone();
-        let cached = self.cached.clone();
-        let tx = self.tx.clone();
-        let vault = vault.to_string();
-        Box::pin(async move {
-            let res = broker.unlock_vault(&vault, password).await;
-            *cached.lock().unwrap() = broker.state().await;
-            tx.send_modify(|v| *v += 1);
-            res
-        })
-    }
-
-    fn lock(&self, vault: &str) -> BoxFuture<'static, Result<()>> {
-        let broker = self.broker.clone();
-        let cached = self.cached.clone();
-        let tx = self.tx.clone();
-        let vault = vault.to_string();
-        Box::pin(async move {
-            let res = broker.lock_vault(&vault).await;
-            *cached.lock().unwrap() = broker.state().await;
-            tx.send_modify(|v| *v += 1);
-            res
-        })
-    }
-
-    fn sync(&self, vault: &str) -> BoxFuture<'static, Result<()>> {
-        let broker = self.broker.clone();
-        let cached = self.cached.clone();
-        let tx = self.tx.clone();
-        let vault = vault.to_string();
-        Box::pin(async move {
-            let res = broker.sync_vault(&vault).await;
-            *cached.lock().unwrap() = broker.state().await;
-            tx.send_modify(|v| *v += 1);
-            res
-        })
-    }
-
-    fn revoke(&self, lease_id: Option<&str>) -> BoxFuture<'static, Result<()>> {
-        let broker = self.broker.clone();
-        let cached = self.cached.clone();
-        let tx = self.tx.clone();
-        let lease_id = lease_id.map(str::to_string);
-        Box::pin(async move {
-            broker.revoke_by_ref(lease_id.as_deref());
-            *cached.lock().unwrap() = broker.state().await;
-            tx.send_modify(|v| *v += 1);
-            Ok(())
-        })
-    }
-}
-
 /// Immediately deny any secret approval or unlock request in non-interactive
 /// modes so `secrets.list` stays available while secret injection/unlock fails
 /// closed instead of hanging.
@@ -380,8 +238,8 @@ pub fn spawn_non_interactive_denier(
 mod tests {
     use super::*;
     use bruh_config::BitwardenVaultSettings;
-    use bruh_secrets::{ListFilter, MemoryVault, SecretTarget, VaultStatus};
-    use bruh_tui::SecretControl as _;
+    use bruh_secrets::{ListFilter, MemoryVault, SecretTarget};
+    use std::time::Duration;
 
     #[test]
     fn build_vault_hub_respects_no_secrets_and_enabled_flags() {
@@ -495,93 +353,6 @@ mod tests {
         off.enabled = false;
         reconcile_vault_hub(&hub, &next, &off, false);
         assert!(hub.is_empty());
-    }
-
-    #[tokio::test]
-    async fn local_secret_control_tracks_state_delegates_actions_and_stops_on_drop() {
-        let vault = Arc::new(MemoryVault::locked("bw", "master"));
-        vault.insert_login(
-            "gh",
-            "GitHub",
-            ["https://github.com"],
-            "alice@example.com",
-            "secret-pw",
-            None,
-        );
-        let hub = Arc::new(VaultHub::new());
-        hub.register(vault);
-        let broker = Arc::new(SecretBroker::with_default_ttl(
-            hub,
-            Duration::from_secs(600),
-        ));
-
-        let control = LocalSecretControl::new(broker.clone()).await;
-        assert_eq!(control.state().default_ttl_secs, Some(600));
-        assert_eq!(control.state().vaults.len(), 1);
-        assert!(matches!(
-            control.state().vaults[0].status,
-            VaultStatus::Locked { .. }
-        ));
-
-        let mut sub = control.subscribe();
-        control
-            .unlock("bw", Some(Zeroizing::new("master".into())))
-            .await
-            .unwrap();
-        assert_eq!(control.state().vaults[0].status, VaultStatus::Unlocked);
-        assert!(sub.has_changed().unwrap());
-        sub.borrow_and_update();
-
-        let listed = broker.list(None, &ListFilter::default()).await.unwrap();
-        let pw = listed.items[0].fields["password"].clone();
-        let b2 = broker.clone();
-        let task = tokio::spawn(async move {
-            b2.authorize_and_resolve(
-                "root",
-                SecretTarget::Tool {
-                    name: "bash".into(),
-                    summary: "curl".into(),
-                },
-                &[pw],
-            )
-            .await
-        });
-
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while control.state().pending_requests.is_empty() {
-                sub.changed().await.unwrap();
-            }
-        })
-        .await
-        .unwrap();
-
-        let req_id = control.state().pending_requests[0].id.clone();
-        control
-            .resolve(
-                &req_id,
-                ApprovalDecision::ApproveLease { ttl_secs: Some(60) },
-            )
-            .await
-            .unwrap();
-        let resolved = task.await.unwrap().unwrap();
-        assert_eq!(*resolved[0].value, "secret-pw");
-        assert_eq!(control.state().active_leases.len(), 1);
-
-        let lease_id = control.state().active_leases[0].id.clone();
-        control.revoke(Some(&lease_id)).await.unwrap();
-        assert!(control.state().active_leases.is_empty());
-
-        control.sync("bw").await.unwrap();
-        control.lock("bw").await.unwrap();
-        assert!(matches!(
-            control.state().vaults[0].status,
-            VaultStatus::Locked { .. }
-        ));
-
-        // Dropping the last Arc aborts the background watcher task cleanly.
-        let weak = Arc::downgrade(&control);
-        drop(control);
-        assert!(weak.upgrade().is_none());
     }
 
     #[tokio::test]

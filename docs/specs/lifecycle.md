@@ -102,8 +102,8 @@ before. Without the flag, teardown kills detached groups like any other.
 Only the daemon (and `bruh web`) sets it, when a signal ends it: its successor
 adopts the suspended turns ([daemon](daemon.md#continuing-work-after-a-restart)),
 and its service unit uses `KillMode=process` so systemd leaves them alone. The
-in-process frontends never set it: a TUI that suspends its turn still ends the
-commands it started, and `--resume` finds them cut off or finished.
+frontends that own their work never set it: a TUI that suspends its turn still
+ends the commands it started, and `--resume` finds them cut off or finished.
 
 An explicit kill (a timeout, an output cap) is not teardown and still happens.
 A scope that is closing still kills a group adopted into it at once, a reattach
@@ -164,8 +164,8 @@ settled or notified: a delivered notice leaves only the model's collect, which
 needs no executor, and opening the session later still takes the task back.
 
 Whether a reattached command was still running depends on how the last process
-ended: a daemon's suspend leaves it running, so it is adopted; an in-process
-frontend stops it on exit, so `--resume` reports the task cut off. Either way
+ended: a daemon's suspend leaves it running, so it is adopted; a frontend that
+owns its work stops it on exit, so `--resume` reports the task cut off. Either way
 the model hears about every task it was waiting for.
 
 ## Stop is not delete
@@ -346,10 +346,10 @@ remains.
 
 | Frontend | Normal end | Signal | `SIGKILL`/crash |
 |---|---|---|---|
-| in-process TUI, plain, one-shot | graceful teardown, bounded. Quitting the TUI mid-turn, beside a running daemon, asks *(b)ackground / (s)top / (c)ancel*: background suspends the turn for the daemon to adopt; without a daemon it stops, as before | graceful teardown, bounded; exit `128+n`; a hangup or `SIGTERM` suspends the turn (TUI, plain) rather than stopping it | reaper; the turn stays running in its journal, and `--resume` continues it |
+| plain, one-shot | graceful teardown, bounded | graceful teardown, bounded; exit `128+n`; a hangup or `SIGTERM` suspends the turn (plain) rather than stopping it | reaper; the turn stays running in its journal, and `--resume` continues it |
 | web, daemon | each conversation closes gracefully (also when idle-reaped, which happens only with no running work and no attachment) | graceful server close, exit 0; a running turn is suspended, not stopped, and the next daemon continues it | reaper; the journal says the turn is running and the next daemon continues it |
 | attached terminal ([daemon](daemon.md)) | a running turn is stopped by number, then it detaches; the daemon keeps the conversation | detaches; nothing is stopped | nothing to reap: it owns no work |
-| TUI on an embedded host ([daemon](daemon.md#the-embedded-host), RFC 0037) | as the in-process TUI: quitting stops a running turn by number and waits for its end, or offers *(b)ackground* beside a running daemon; the host then closes every conversation, stopped (or suspended, after *background*) | as the in-process TUI: the terminal suspends (hangup, `SIGTERM`) or stops (`SIGINT`) its turns, then the host closes its conversations the same way | as the in-process TUI: it is one process |
+| TUI on its embedded host ([daemon](daemon.md#the-embedded-host), RFC 0037) | graceful teardown, bounded. Quitting mid-turn stops a running turn by number and waits for its end; beside a running daemon it asks *(b)ackground / (s)top / (c)ancel*, and background suspends the turn for the daemon to adopt. The host then closes every conversation, live forks included, stopped (or suspended, after *background*) | the terminal suspends (hangup, `SIGTERM`) or stops (`SIGINT`) its turns, then the host closes its conversations the same way; exit `128+n` | reaper; it is one process: the turn stays running in its journal, and `--resume` continues it |
 
 The plain CLI’s turn-scoped renderer stops accepting events when the core
 returns from that turn, then flushes the events it already buffered. It does
@@ -382,12 +382,14 @@ and do not wait for background tasks.
 A user-requested local service that must outlive the invocation may use Bash's
 explicit `detach: true`, outside this ownership tree.
 
-### Durable turns in the in-process frontends
+### Durable turns in the frontends that own their work
 
-The in-process frontends are executors only while the human is there (RFC 0035):
+The interactive terminal on its embedded host, the plain line reader and
+one-shot runs are executors only while the human is there (RFC 0035):
 
 - **Opening a journal to continue it** (`--resume`, the session picker, a script
-  or plain-mode session switch) uses `Agent::recover`, so a turn cut off by a
+  or plain-mode session switch; on an embedded host, the host's open) uses
+  `Agent::recover`, so a turn cut off by a
   crash continues once the frontend is up: calls that are safe to repeat run
   again, effectful ones are answered as lost, and a runtime note tells the model.
   A fork copies the journal and never continues the source's turn; a one-shot run
@@ -408,9 +410,8 @@ The in-process frontends are executors only while the human is there (RFC 0035):
   resumes nothing. Stale entries are dropped from the index.
 
 Interactive `bruh` attaches to a daemon when one answers on the socket (or with
-`--attach`); otherwise it retains in-process ownership, whether its terminal
-drives core's handles (`BRUH_IN_PROCESS=1`) or, by default, an embedded host in
-the same process (RFC 0037). Browser and attached terminal watch the same daemon-owned conversation
+`--attach`); otherwise it owns its work through an embedded host in the same
+process (RFC 0037). Browser and attached terminal watch the same daemon-owned conversation
 through `BruhService.Watch`; neither connection owns its work. Replacing the
 binary does not transfer that work, and restarting the daemon still closes its
 conversations, but a running turn is suspended and continued by the next daemon

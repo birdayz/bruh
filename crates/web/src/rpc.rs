@@ -428,6 +428,78 @@ impl Api {
             .ok_or_else(|| failed("Secrets are not enabled for this conversation"))
     }
 
+    /// A new conversation whose journal is written at `journal`, which must
+    /// not exist yet; with `copy`, starting as a copy of that journal's
+    /// records (a terminal's `--session`, with `--resume`).
+    async fn create_journal(
+        &self,
+        journal: &std::path::Path,
+        copy: Option<&std::path::Path>,
+        cwd: &str,
+        options: pb::ConversationOptions,
+    ) -> ServiceResult<pb::CreateConversationResponse> {
+        if journal.exists() {
+            return Err(failed(format!("{} already exists", journal.display())));
+        }
+        let cwd = if cwd.is_empty() {
+            self.0.options.cwd.clone()
+        } else {
+            let dir = std::path::PathBuf::from(cwd);
+            if !dir.is_absolute() || !dir.is_dir() {
+                return Err(failed(format!("{} is not a directory", dir.display())));
+            }
+            dir
+        };
+        let id = self.0.id_for_any(journal).map_err(invalid)?;
+        let Some(source) = copy else {
+            self.0
+                .hub
+                .create_native_at(&self.0, id.clone(), cwd, options)
+                .await
+                .map_err(failed)?;
+            return Response::ok(pb::CreateConversationResponse {
+                id,
+                ..Default::default()
+            });
+        };
+        let store = self.0.store.clone();
+        let (source, journal) = (source.to_path_buf(), journal.to_path_buf());
+        tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            let loaded = store.load(&source).map_err(|error| {
+                if error
+                    .chain()
+                    .any(|cause| cause.is::<bruh_core::session::InUse>())
+                {
+                    anyhow::anyhow!("it is open in another bruh process")
+                } else {
+                    error
+                }
+            })?;
+            let meta = bruh_core::session::Meta {
+                cwd: cwd.display().to_string(),
+                ..loaded.meta
+            };
+            // The complete log, plugin facts and superseded history
+            // included, not just what is shown.
+            let mut writer = store.create(&journal, &meta)?;
+            writer.append_records(&loaded.records)?;
+            Ok(())
+        })
+        .await
+        .map_err(failed)?
+        .map_err(failed)?;
+        self.0.mark_copy(&id);
+        self.0
+            .hub
+            .get_native(&self.0, &id, options)
+            .await
+            .map_err(failed)?;
+        Response::ok(pb::CreateConversationResponse {
+            id,
+            ..Default::default()
+        })
+    }
+
     async fn conversation(
         &self,
         id: &str,
@@ -685,16 +757,25 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
         bounded(request.cwd, 4096, "cwd")?;
         let req_path = request.path.unwrap_or_default();
         bounded(req_path, 4096, "path")?;
-        if !self.1 && (request.path.is_some() || request.options.is_set()) {
+        let journal = request.journal.unwrap_or_default();
+        bounded(journal, 4096, "journal")?;
+        if !self.1
+            && (request.path.is_some() || request.journal.is_some() || request.options.is_set())
+        {
             return Err(invalid(
                 "Journal paths and construction options require a local socket client",
             ));
         }
         if self.1 {
-            if request.path.is_some() && (req_path.is_empty() || !request.cwd.is_empty()) {
+            if request.path.is_some()
+                && (req_path.is_empty() || (request.journal.is_none() && !request.cwd.is_empty()))
+            {
                 return Err(invalid(
                     "Choose either a journal path or a working directory",
                 ));
+            }
+            if request.journal.is_some() && journal.is_empty() {
+                return Err(invalid("The new journal needs a path"));
             }
             if let Some(options) = request.options.as_option() {
                 provider_id(options.provider.as_option())?;
@@ -712,10 +793,20 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
                 .transpose()
                 .map_err(invalid)?
                 .unwrap_or_default();
+            if !journal.is_empty() {
+                return self
+                    .create_journal(
+                        std::path::Path::new(journal),
+                        (!req_path.is_empty()).then(|| std::path::Path::new(req_path)),
+                        request.cwd,
+                        options,
+                    )
+                    .await;
+            }
             if !req_path.is_empty() {
                 let id = self
                     .0
-                    .id_for(std::path::Path::new(req_path))
+                    .id_for_any(std::path::Path::new(req_path))
                     .map_err(invalid)?;
                 self.0
                     .hub
@@ -1650,6 +1741,99 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
             conversation.force_switch();
         }
         Response::ok(pb::ForceSwitchResponse::default())
+    }
+
+    async fn switch_session(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, pb::SwitchSessionRequest>,
+    ) -> ServiceResult<pb::SwitchSessionResponse> {
+        if !self.1 {
+            return Err(invalid("Switching sessions requires a local socket client"));
+        }
+        bounded(request.path, 4096, "path")?;
+        let path = std::path::PathBuf::from(request.path);
+        if !path.is_absolute() {
+            return Err(invalid("The session's journal must be an absolute path"));
+        }
+        let conversation = self.conversation(request.conversation_id).await?;
+        let conversation = conversation.conversation();
+        let target = self.0.id_for_any(&path).map_err(invalid)?;
+        if target == conversation.id {
+            return Err(invalid("That is this conversation's own journal"));
+        }
+        let target_label = conversation
+            .queue_human_switch(&self.0, request.generation, &path)
+            .await
+            .map_err(failed)?;
+        Response::ok(pb::SwitchSessionResponse {
+            target_label,
+            ..Default::default()
+        })
+    }
+
+    async fn list_browser_profiles(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, pb::ListBrowserProfilesRequest>,
+    ) -> ServiceResult<pb::ListBrowserProfilesResponse> {
+        if !self.1 {
+            return Err(invalid("Browser profiles require a local socket client"));
+        }
+        // Named so a conversation that is not this host's is refused alike.
+        self.conversation(request.conversation_id).await?;
+        let profiles = tokio::task::spawn_blocking(crate::browser_profiles::list)
+            .await
+            .map_err(failed)?
+            .map_err(failed)?;
+        Response::ok(pb::ListBrowserProfilesResponse {
+            profiles: profiles
+                .into_iter()
+                .map(|profile| pb::BrowserProfile {
+                    name: profile.name,
+                    path: profile.path,
+                    in_use: profile.in_use,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        })
+    }
+
+    async fn set_browser_profile(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, pb::SetBrowserProfileRequest>,
+    ) -> ServiceResult<pb::SetBrowserProfileResponse> {
+        use pb::__buffa::view::oneof::set_browser_profile_request::Change;
+        if !self.1 {
+            return Err(invalid("Browser profiles require a local socket client"));
+        }
+        let change = match &request.change {
+            Some(Change::Source(source)) => {
+                bounded(source, 4096, "source")?;
+                Some(source.to_string())
+            }
+            Some(Change::Unlink(true)) => None,
+            _ => return Err(invalid("Choose a profile or unlink")),
+        };
+        let base = self
+            .conversation(request.conversation_id)
+            .await?
+            .conversation()
+            .browser_profile();
+        // A profile import completes before another choice can replace it.
+        let message = tokio::task::spawn_blocking(move || match change {
+            Some(source) => crate::browser_profiles::select(&base, &source),
+            None => crate::browser_profiles::unlink(&base),
+        })
+        .await
+        .map_err(failed)?
+        .map_err(failed)?;
+        Response::ok(pb::SetBrowserProfileResponse {
+            message,
+            ..Default::default()
+        })
     }
 
     async fn resolve_secret_request(

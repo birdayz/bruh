@@ -32,14 +32,14 @@ fn fork_startup_defaults_override_global_selection_but_not_explicit_cli_flags() 
     global.model = Some("global-model".into());
     global.effort = Some("global-effort".into());
     let mut restored = global.clone();
-    crate::forks::restore_startup(&mut restored, &metadata(Some("high")));
+    crate::restore_fork_startup(&mut restored, &metadata(Some("high")));
     assert_eq!(
         restored.provider,
         bruh_core::provider::ProviderId::new("captured-provider", "account-2")
     );
     assert_eq!(restored.model.as_deref(), Some("captured-model"));
     assert_eq!(restored.effort.as_deref(), Some("high"));
-    crate::forks::restore_startup(&mut restored, &metadata(None));
+    crate::restore_fork_startup(&mut restored, &metadata(None));
     assert_eq!(
         restored.effort, None,
         "global effort must not leak into a fork"
@@ -47,13 +47,13 @@ fn fork_startup_defaults_override_global_selection_but_not_explicit_cli_flags() 
 
     let mut explicit = global.clone();
     explicit.effort_explicit = true;
-    crate::forks::restore_startup(&mut explicit, &metadata(Some("high")));
+    crate::restore_fork_startup(&mut explicit, &metadata(Some("high")));
     assert_eq!(explicit.model.as_deref(), Some("captured-model"));
     assert_eq!(explicit.effort.as_deref(), Some("global-effort"));
 
     let mut explicit = global.clone();
     explicit.model_explicit = true;
-    crate::forks::restore_startup(&mut explicit, &metadata(Some("high")));
+    crate::restore_fork_startup(&mut explicit, &metadata(Some("high")));
     assert_eq!(
         explicit.provider,
         bruh_core::provider::ProviderId::new("captured-provider", "account-2")
@@ -62,7 +62,7 @@ fn fork_startup_defaults_override_global_selection_but_not_explicit_cli_flags() 
     assert_eq!(explicit.effort.as_deref(), Some("global-effort"));
 
     global.provider_explicit = true;
-    crate::forks::restore_startup(&mut global, &metadata(Some("high")));
+    crate::restore_fork_startup(&mut global, &metadata(Some("high")));
     assert_eq!(
         global.provider,
         bruh_core::provider::ProviderId::new("captured-provider", "account-1")

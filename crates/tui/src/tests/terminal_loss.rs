@@ -56,7 +56,7 @@ async fn attached_terminal_eof_and_error_detach_without_stopping_before_root_dro
 
 #[tokio::test]
 async fn explicit_quit_stops_the_numbered_turn_and_waits_for_its_end_in_both_modes() {
-    for location in [RootLocation::Local, RootLocation::Attached] {
+    for location in [RootLocation::Embedded, RootLocation::Attached] {
         let mut ui = ui(false);
         let (root, mut remote) = bruh_core::driver::Root::elsewhere();
         ui.root = Some(root);

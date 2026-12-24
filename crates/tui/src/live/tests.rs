@@ -2,11 +2,8 @@ use super::*;
 use async_trait::async_trait;
 use bruh_core::item::{Role, Usage};
 use bruh_core::provider::{Provider, Request, Response};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use tokio::sync::{Semaphore, mpsc};
-
-mod saved_picker;
-mod shutdown;
 
 struct Held {
     source: Arc<Semaphore>,
@@ -53,23 +50,27 @@ impl Provider for Held {
     }
 }
 
-struct Resources(Arc<AtomicUsize>);
-impl SessionResources for Resources {
-    fn shutdown(self: Box<Self>) -> BoxFuture<'static, ()> {
-        Box::pin(async move { drop(self) })
-    }
-}
-impl Drop for Resources {
-    fn drop(&mut self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
-    }
-}
-
+/// The host's side of a fork, in process: the source's committed history
+/// captured when asked, a new root built from it, its loop on a task.
 struct Factory {
     provider: Arc<Held>,
-    closed: Arc<AtomicUsize>,
+    source: bruh_core::snapshot::SnapshotHandle,
     gate: Option<Arc<Semaphore>>,
     begun: mpsc::UnboundedSender<()>,
+    /// Each fork's loop, which ends once its view lets go of the root.
+    drivers: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<Agent>>>>,
+}
+
+impl Factory {
+    async fn joined(&self) {
+        let drivers: Vec<_> = std::mem::take(&mut *self.drivers.lock().unwrap());
+        for driver in drivers {
+            tokio::time::timeout(Duration::from_secs(5), driver)
+                .await
+                .expect("a fork's loop ends with its view")
+                .unwrap();
+        }
+    }
 }
 
 fn options(provider: Arc<Held>) -> Options {
@@ -79,12 +80,15 @@ fn options(provider: Arc<Held>) -> Options {
 }
 
 impl ForkFactory for Factory {
-    fn create(&self, snapshot: SessionSnapshot) -> BoxFuture<'static, Result<HostedSession>> {
+    fn fork(&self) -> BoxFuture<'static, Result<Opened>> {
+        // Captured when asked, before any setup, as `ForkConversation` does.
+        let snapshot = self.source.capture();
         let provider = self.provider.clone();
-        let resources = Resources(self.closed.clone());
         let gate = self.gate.clone();
         let begun = self.begun.clone();
+        let drivers = self.drivers.clone();
         Box::pin(async move {
+            let snapshot = snapshot?;
             begun.send(()).unwrap();
             if let Some(gate) = gate {
                 gate.acquire().await.unwrap().forget();
@@ -95,13 +99,32 @@ impl ForkFactory for Factory {
                 bruh_core::ToolCtx { cwd: snapshot.cwd },
             );
             agent.resume((*snapshot.records).clone())?;
-            Ok(HostedSession {
-                agent,
-                options: options(provider),
-                resources: Box::new(resources),
+            let options = options(provider);
+            let start = link::Start::local(&mut agent, None, options.providers.clone());
+            let (root, driver) = bruh_core::driver::start_owned(agent);
+            drivers.lock().unwrap().push(tokio::spawn(driver));
+            Ok(Opened {
+                start,
+                root,
+                options,
             })
         })
     }
+}
+
+fn factory(
+    provider: &Arc<Held>,
+    source: &Agent,
+    gate: Option<Arc<Semaphore>>,
+    begun: mpsc::UnboundedSender<()>,
+) -> Arc<Factory> {
+    Arc::new(Factory {
+        provider: provider.clone(),
+        source: source.snapshots(),
+        gate,
+        begun,
+        drivers: Arc::default(),
+    })
 }
 
 async fn receive<T>(rx: &mut mpsc::UnboundedReceiver<T>) -> T {
@@ -132,7 +155,6 @@ async fn adopt_fork(ui: &mut Ui) {
                 ui.fork_ready(*result, 80).await.unwrap();
                 return;
             }
-            _ => {}
         }
     }
 }
@@ -159,15 +181,7 @@ async fn fork_responds_before_borrowed_source_is_released_and_views_keep_drafts_
         branch: Arc::new(Semaphore::new(0)),
         requests,
     });
-    let closed = Arc::new(AtomicUsize::new(0));
     let (begun, _began) = mpsc::unbounded_channel();
-    let mut opts = options(provider.clone());
-    opts.forks = Some(Arc::new(Factory {
-        provider: provider.clone(),
-        closed: closed.clone(),
-        gate: None,
-        begun,
-    }));
     let mut agent = Agent::new(
         provider.clone(),
         bruh_core::Registry::new(),
@@ -175,6 +189,9 @@ async fn fork_responds_before_borrowed_source_is_released_and_views_keep_drafts_
             cwd: std::env::temp_dir(),
         },
     );
+    let forks = factory(&provider, &agent, None, begun);
+    let mut opts = options(provider.clone());
+    opts.forks = Some(forks.clone());
     let mut ui = Ui::local(&mut agent, opts, 80).await.unwrap();
     ui.live = Some(Box::new(Host::default()));
     let (root, driver) = bruh_core::driver::start(&mut agent);
@@ -193,11 +210,7 @@ async fn fork_responds_before_borrowed_source_is_released_and_views_keep_drafts_
             ui.inbox.is_empty(),
             "fork must not automatically continue the copied question"
         );
-        let snapshot = (ui.snapshots.as_ref().unwrap())()
-            .unwrap()
-            .capture()
-            .unwrap();
-        assert!(!format!("{:?}", snapshot.records).contains("finished "));
+        assert!(!transcript(&mut ui).contains("finished "));
         assert!(received.try_recv().is_err());
         ui.input.insert_str("branch draft");
         ui.submit("branch".into(), 80).unwrap();
@@ -227,7 +240,7 @@ async fn fork_responds_before_borrowed_source_is_released_and_views_keep_drafts_
         ui.select_live(0);
         assert_eq!(ui.input.text(), "branch draft");
         ui.shutdown_live().await;
-        assert_eq!(closed.load(Ordering::SeqCst), 1);
+        forks.joined().await;
     };
     tokio::join!(test, driver);
     assert!(
@@ -252,15 +265,7 @@ async fn stopping_selected_fork_does_not_stop_source_and_quit_joins_both() {
         branch: Arc::new(Semaphore::new(0)),
         requests,
     });
-    let closed = Arc::new(AtomicUsize::new(0));
     let (begun, _began) = mpsc::unbounded_channel();
-    let mut opts = options(provider.clone());
-    opts.forks = Some(Arc::new(Factory {
-        provider: provider.clone(),
-        closed: closed.clone(),
-        gate: None,
-        begun,
-    }));
     let mut agent = Agent::new(
         provider.clone(),
         bruh_core::Registry::new(),
@@ -268,6 +273,9 @@ async fn stopping_selected_fork_does_not_stop_source_and_quit_joins_both() {
             cwd: std::env::temp_dir(),
         },
     );
+    let forks = factory(&provider, &agent, None, begun);
+    let mut opts = options(provider.clone());
+    opts.forks = Some(forks.clone());
     let mut ui = Ui::local(&mut agent, opts, 80).await.unwrap();
     ui.live = Some(Box::new(Host::default()));
     let (root, driver) = bruh_core::driver::start(&mut agent);
@@ -291,7 +299,7 @@ async fn stopping_selected_fork_does_not_stop_source_and_quit_joins_both() {
         tokio::time::timeout(Duration::from_secs(5), ui.shutdown_live())
             .await
             .unwrap();
-        assert_eq!(closed.load(Ordering::SeqCst), 1);
+        forks.joined().await;
     };
     tokio::join!(test, driver);
     assert_eq!(agent.phase(), bruh_core::state::Phase::Idle);
@@ -305,28 +313,20 @@ async fn quit_cancels_pending_factory_and_preserves_the_source() {
         branch: Arc::new(Semaphore::new(0)),
         requests,
     });
-    let closed = Arc::new(AtomicUsize::new(0));
     let (begun, mut began) = mpsc::unbounded_channel();
-    let mut opts = options(provider.clone());
-    opts.forks = Some(Arc::new(Factory {
-        provider: provider.clone(),
-        closed: closed.clone(),
-        gate: Some(Arc::new(Semaphore::new(0))),
-        begun,
-    }));
     let mut agent = Agent::new(
-        provider,
+        provider.clone(),
         bruh_core::Registry::new(),
         bruh_core::ToolCtx {
             cwd: std::env::temp_dir(),
         },
     );
+    let forks = factory(&provider, &agent, Some(Arc::new(Semaphore::new(0))), begun);
+    let mut opts = options(provider);
+    opts.forks = Some(forks.clone());
     let mut ui = Ui::local(&mut agent, opts, 80).await.unwrap();
     ui.live = Some(Box::new(Host::default()));
-    let original = (ui.snapshots.as_ref().unwrap())()
-        .unwrap()
-        .capture()
-        .unwrap();
+    let original = agent.snapshots().capture().unwrap();
     ui.fork();
     receive(&mut began).await;
     ui.fork();
@@ -335,7 +335,10 @@ async fn quit_cancels_pending_factory_and_preserves_the_source() {
         Some("a fork is already initializing")
     );
     ui.shutdown_live().await;
-    assert_eq!(closed.load(Ordering::SeqCst), 1);
+    assert!(
+        forks.drivers.lock().unwrap().is_empty(),
+        "an aborted fork built nothing"
+    );
     let after = agent.snapshots().capture().unwrap();
     assert_eq!(original.publication, after.publication);
     assert_eq!(original.incarnation, after.incarnation);
@@ -350,16 +353,8 @@ async fn source_can_finish_during_setup_without_moving_the_captured_cutoff() {
         branch: Arc::new(Semaphore::new(0)),
         requests,
     });
-    let closed = Arc::new(AtomicUsize::new(0));
     let (begun, mut began) = mpsc::unbounded_channel();
     let gate = Arc::new(Semaphore::new(0));
-    let mut opts = options(provider.clone());
-    opts.forks = Some(Arc::new(Factory {
-        provider: provider.clone(),
-        closed: closed.clone(),
-        gate: Some(gate.clone()),
-        begun,
-    }));
     let mut agent = Agent::new(
         provider.clone(),
         bruh_core::Registry::new(),
@@ -367,6 +362,9 @@ async fn source_can_finish_during_setup_without_moving_the_captured_cutoff() {
             cwd: std::env::temp_dir(),
         },
     );
+    let forks = factory(&provider, &agent, Some(gate.clone()), begun);
+    let mut opts = options(provider.clone());
+    opts.forks = Some(forks.clone());
     let mut ui = Ui::local(&mut agent, opts, 80).await.unwrap();
     ui.live = Some(Box::new(Host::default()));
     let (root, driver) = bruh_core::driver::start(&mut agent);
@@ -383,14 +381,10 @@ async fn source_can_finish_during_setup_without_moving_the_captured_cutoff() {
         assert!(ui.live.as_ref().unwrap().pending.is_some());
         gate.add_permits(1);
         adopt_fork(&mut ui).await;
-        let copied = (ui.snapshots.as_ref().unwrap())()
-            .unwrap()
-            .capture()
-            .unwrap();
-        assert!(!format!("{:?}", copied.records).contains("finished source"));
+        assert!(!transcript(&mut ui).contains("finished source"));
         assert_eq!(ui.live_id, 1);
         ui.shutdown_live().await;
-        assert_eq!(closed.load(Ordering::SeqCst), 1);
+        forks.joined().await;
     };
     tokio::join!(test, driver);
 }
@@ -441,7 +435,7 @@ async fn saved_picker_focuses_other_live_roots_but_current_journal_still_resumes
     ui.live = Some(Box::new(host));
     assert!(
         !ui.focus_live_path(&source_path),
-        "same-session selection must execute ordinary Resume and refresh metadata"
+        "same-session selection is the connection's to reload"
     );
     assert_eq!(ui.live_id, 0);
     assert!(ui.focus_live_path(&branch_path));
@@ -479,4 +473,51 @@ fn fork_and_live_are_frontend_commands_not_queued_resume_actions() {
         Ui::command(":fork unsent thought"),
         Action::Message(_)
     ));
+}
+
+#[tokio::test]
+async fn terminal_eof_and_error_suspend_selected_and_background_roots() {
+    for error in [false, true] {
+        let mut ui = crate::tests::ui(false);
+        let (root, selected) = bruh_core::driver::Root::elsewhere();
+        let selected_suspended = root.suspender();
+        ui.root = Some(root);
+        ui.running_turn = Some(17);
+        let mut background = crate::tests::ui(false);
+        let (root, other) = bruh_core::driver::Root::elsewhere();
+        let other_suspended = root.suspender();
+        background.root = Some(root);
+        background.running_turn = Some(23);
+        let mut host = Host::default();
+        host.views.push(background);
+        ui.live = Some(Box::new(host));
+        let (mut keys, keyboard) = Keys::scripted();
+        if error {
+            keyboard
+                .send(Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "terminal closed",
+                )))
+                .unwrap();
+        }
+        drop(keyboard);
+        let mut screen = crate::tests::Recorder::new(100);
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            ui.interact(&mut screen, &mut keys, RootLocation::Embedded),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        // The human did not ask to stop: the turns are suspended for the next
+        // executor, not stopped (RFC 0035).
+        assert_eq!(*selected.stop.borrow(), 0);
+        assert_eq!(*other.stop.borrow(), 0);
+        assert!(selected_suspended.load(Ordering::SeqCst));
+        assert!(other_suspended.load(Ordering::SeqCst));
+        assert!(ui.final_session().suspended);
+        ui.shutdown_live().await;
+        assert!(selected.dropped.has_changed().is_err());
+        assert!(other.dropped.has_changed().is_err());
+    }
 }

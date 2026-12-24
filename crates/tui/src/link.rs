@@ -1,17 +1,16 @@
 //! What the terminal holds of the conversation it shows.
 //!
-//! In-process, these are core's own handles: the root's inbox, its command
-//! registry, its operation table and the agents table. Attached to a daemon
-//! (RFC 0028), the same traits are implemented over RPC by whoever attached,
-//! keeping a copy of what the terminal reads at draw time. Nothing here knows
-//! which; the terminal only ever asks.
+//! The terminal is always a client of `BruhService` (RFC 0037): these traits
+//! are implemented over RPC by whoever connected it, to a daemon or to the
+//! host in its own process, keeping a copy of what the terminal reads at draw
+//! time. The terminal only ever asks. Core's own handles implement them too,
+//! for this crate's tests only.
 //!
 //! Every method is synchronous because the terminal calls them from its key
 //! handler and its draw path. An implementation over a connection keeps the
 //! state that is read here up to date from its stream, and makes the calls that
 //! change something in order.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,8 +33,8 @@ pub trait Queue: Send + Sync {
     /// Refused when the message did not reach the queue (over a connection
     /// that is down, say): the caller still has the text.
     fn push_user(&self, text: String) -> Result<()>;
-    /// Prepared plugin input. Only an in-process command registry prepares
-    /// one; a daemon applies its commands' input itself.
+    /// Prepared plugin input. Only a command registry in this process (this
+    /// crate's tests) prepares one; a host applies its commands' input itself.
     fn push_plugin(&self, input: PluginInput);
     fn push_control(&self, control: PluginControl);
     fn push_action(&self, action: Action);
@@ -51,15 +50,30 @@ pub trait Queue: Send + Sync {
     /// back until this, so what was queued is shown the same way.
     fn frame_boundary(&self) {}
     /// Request immediate SIGKILL escalation during an active session switch
-    /// teardown (attached terminal delegates to the daemon).
+    /// teardown (the host runs the switch).
     fn force_switch(&self) {}
-    /// The core inbox itself, when it is in this process: the agents table of
-    /// a resumed session is attached to it.
-    fn local(&self) -> Option<bruh_core::Inbox> {
-        None
+    /// The saved session the human picked (Ctrl-S) in `generation`: the
+    /// connection opens it, switches to it, or reloads the one shown.
+    fn select_session(&self, generation: u64, path: std::path::PathBuf) -> Selected {
+        match self.push_action_for(generation, Action::Resume(path)) {
+            Some(_) => Selected::Done,
+            None => Selected::Changed,
+        }
     }
 }
 
+/// What became of a picked saved session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Selected {
+    /// The session moved on while the picker was open: nothing happened.
+    Changed,
+    /// Handled; anything to say about it arrives as news.
+    Done,
+    /// What to say on the line under the status bar.
+    Said(String),
+}
+
+#[cfg(test)]
 impl Queue for bruh_core::Inbox {
     fn snapshot(&self) -> Snapshot {
         bruh_core::Inbox::snapshot(self)
@@ -92,9 +106,6 @@ impl Queue for bruh_core::Inbox {
     fn is_empty(&self) -> bool {
         bruh_core::Inbox::is_empty(self)
     }
-    fn local(&self) -> Option<bruh_core::Inbox> {
-        Some(self.clone())
-    }
 }
 
 /// The root's plugin commands: their names, what they report, and running one.
@@ -109,6 +120,7 @@ pub trait CommandSource: Send + Sync {
     fn subscribe(&self) -> watch::Receiver<u64>;
 }
 
+#[cfg(test)]
 impl CommandSource for bruh_core::plugin::Commands {
     fn names(&self) -> Vec<String> {
         bruh_core::plugin::Commands::names(self)
@@ -142,6 +154,7 @@ pub trait TaskView: Send + Sync {
     fn subscribe_tally(&self) -> watch::Receiver<()>;
 }
 
+#[cfg(test)]
 impl TaskView for bruh_core::task::Tasks {
     fn tally(&self) -> bruh_core::task::Tally {
         bruh_core::task::Tasks::tally(self)
@@ -176,8 +189,7 @@ pub trait AgentTable: Send + Sync {
         None
     }
     /// The remote computer `name`, the root included, is attached to, as a
-    /// connection reports it. In process the computer catalog says instead
-    /// ([`crate::computers::Control`]).
+    /// connection reports it.
     fn computer(&self, _name: &str) -> Option<crate::computers::Attached> {
         None
     }
@@ -191,15 +203,11 @@ pub trait AgentTable: Send + Sync {
     fn tell(&self, name: &str, text: &str) -> Result<()>;
     /// The human spoke: agents paused for want of them may go on.
     fn human_input(&self);
-    /// The table itself, when it is in this process: a session switch hands
-    /// it the new root and restores that session's agents.
-    fn local(&self) -> Option<&bruh_agents::Agents> {
-        None
-    }
     /// End every agent, gracefully within `grace`.
     fn shutdown(&self, grace: Duration) -> BoxFuture<'static, ()>;
 }
 
+#[cfg(test)]
 impl AgentTable for bruh_agents::Agents {
     fn entries(&self) -> Vec<bruh_agents::Entry> {
         bruh_agents::Agents::entries(self)
@@ -227,9 +235,6 @@ impl AgentTable for bruh_agents::Agents {
     }
     fn human_input(&self) {
         bruh_agents::Agents::human_input(self);
-    }
-    fn local(&self) -> Option<&bruh_agents::Agents> {
-        Some(self)
     }
     fn shutdown(&self, grace: Duration) -> BoxFuture<'static, ()> {
         let agents = self.clone();
@@ -263,9 +268,12 @@ pub trait ExecutionCalls: Send + Sync {
     ) -> BoxFuture<'static, Result<bruh_core::call_log::CallPage>>;
 }
 
-/// The call log of a session store this process reads itself.
+/// The call log of a session store this process reads itself: this crate's
+/// tests, on core's handles.
+#[cfg(test)]
 pub struct StoreCalls(pub Arc<dyn bruh_core::session_store::SessionStore>);
 
+#[cfg(test)]
 impl ExecutionCalls for StoreCalls {
     fn page(
         &self,
@@ -326,6 +334,13 @@ pub struct Recovery {
     /// A client-local session switch: stash this session's editor and show the
     /// target's root. `None` resynchronizes the same session without navigation.
     pub switch_from: Option<std::path::PathBuf>,
+    /// A switch the host ran (`SessionSwitch`), named as its progress named
+    /// the target: the editor's draft goes along to the target, as a session
+    /// switch always took it.
+    pub switched_to: Option<String>,
+    /// The session shown, opened again because the human picked it: said as
+    /// a resumed session is.
+    pub reloaded: bool,
     pub items: Vec<bruh_core::Item>,
     pub human_turns: usize,
     pub settings: bruh_core::action::Settings,
@@ -366,8 +381,9 @@ pub struct Earlier {
 /// where the human looks, not only among diagnostics.
 pub const CONNECTION: &str = "connection";
 
-/// Where an attached terminal's connection to its conversation's host stands.
-/// In process there is no connection and nothing to show.
+/// Where the terminal's connection to its conversation's host stands: a
+/// daemon's can be lost and restored; the host in the terminal's own process
+/// goes only with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionState {
     /// Watching the conversation: what the terminal shows is current.
@@ -425,9 +441,6 @@ pub trait Connection: Send + Sync {
     fn retry(&self);
 }
 
-/// Where a live fork's source snapshot comes from, asked when the human forks.
-pub type Snapshots = Arc<dyn Fn() -> Option<bruh_core::snapshot::SnapshotHandle> + Send + Sync>;
-
 /// What the terminal needs of a conversation to start showing it: its history
 /// and settings as they are now, and the handles above.
 pub struct Start {
@@ -450,22 +463,22 @@ pub struct Start {
     pub tasks: Arc<dyn TaskView>,
     /// Background task transitions, for the whole session.
     pub task_news: bruh_core::event::EventRx,
-    /// Committed snapshots of the selected session's root, for live forks:
-    /// an in-process agent's, or (RFC 0037) an embedded host's for the
-    /// conversation the terminal shows now.
-    pub snapshots: Option<Snapshots>,
-    /// Replacement remote snapshots; local roots keep their event-only path.
+    /// Replacement snapshots: after falling behind, reconnecting or a
+    /// session switch.
     pub recoveries: Option<mpsc::UnboundedReceiver<Recovery>>,
-    /// The connection to the conversation's host; `None` in process.
+    /// The connection to the conversation's host; `None` only in tests.
     pub connection: Option<Arc<dyn Connection>>,
-    /// The daemon's socket the connection goes through; `None` in process.
+    /// The daemon's socket the connection goes through; `None` for the
+    /// host in this process.
     pub daemon: Option<std::path::PathBuf>,
     /// History before `items`, still being loaded.
     pub earlier: Option<Earlier>,
 }
 
+#[cfg(test)]
 impl Start {
-    /// An in-process agent, wired to report to the terminal.
+    /// An in-process agent, wired to report to the terminal: this crate's
+    /// tests drive the terminal on core's handles.
     pub fn local(
         agent: &mut bruh_core::Agent,
         sessions: Option<Arc<dyn bruh_core::session_store::SessionStore>>,
@@ -485,7 +498,7 @@ impl Start {
             home: std::env::var_os("HOME")
                 .or_else(|| std::env::var_os("USERPROFILE"))
                 .map(std::path::PathBuf::from),
-            session_path: agent.session_path().map(Path::to_path_buf),
+            session_path: agent.session_path().map(std::path::Path::to_path_buf),
             context_files: agent.context_files().to_vec(),
             cost: agent.cost(),
             context_measured: agent.last_input_tokens().is_some(),
@@ -493,10 +506,6 @@ impl Start {
             commands: Arc::new(agent.commands()),
             tasks: Arc::new(agent.tasks().clone()),
             task_news,
-            snapshots: Some({
-                let snapshots = agent.snapshots();
-                Arc::new(move || Some(snapshots.clone())) as Snapshots
-            }),
             recoveries: None,
             connection: None,
             daemon: None,

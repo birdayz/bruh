@@ -1,6 +1,6 @@
 # Terminal panels
 
-Ctrl-P (provider/model/effort), Ctrl-S (sessions), Ctrl-K (available and loaded skills), Ctrl-M (MCP management), Ctrl-H (computers), Ctrl-W (diagnostics), Ctrl-R (tool outputs), Ctrl-O (script detail), Ctrl-G (live sessions), Ctrl-B (background tasks), and Ctrl-N (the live browser view, see [browser](browser.md#in-the-terminal))
+Ctrl-P (provider/model/effort), Ctrl-S (sessions), Ctrl-K (available and loaded skills), Ctrl-M (MCP management), Ctrl-W (diagnostics), Ctrl-R (tool outputs), Ctrl-O (script detail), Ctrl-G (live sessions), Ctrl-B (background tasks), and Ctrl-N (the live browser view, see [browser](browser.md#in-the-terminal))
 share one frontend-owned visual language. Their colon-command equivalents use
 the same views. None of this presentation belongs in core.
 
@@ -43,18 +43,23 @@ column into unreadable fragments. Text is ellipsized on grapheme/display-column
 boundaries. A selected-session preview shows its journal path and provider/model
 without changing the catalog or loading the conversation.
 
-In an in-process terminal (`BRUH_IN_PROCESS=1`; default `bruh` on an embedded
-host words it as an attached terminal does), selecting a session that another
-bruh process holds open leaves the current conversation in place and says so on
-the command line
-("can't resume …: it is open in another bruh process"). One held by another live
-root in this process is focused instead.
+Default `bruh`, on its [embedded host](daemon.md#the-embedded-host), asks the
+host to switch: at the next idle boundary, after the current tool loop, the
+host tears the current session down and opens the selected one, and the draft
+goes along. Selecting a session that another bruh process holds open leaves
+the current conversation in place and says so on the command line ("switch to
+… failed: it is open in another bruh process"). One shown in another live view
+is focused instead. Selecting the current session reloads it: its history is
+shown again under a `session  <journal>` line.
 
 An [attached terminal](daemon.md#the-attached-terminal) joins a session already
 hosted by the same daemon, preserving its agents, queued input and running work.
 Only this terminal's selection changes; the previous session continues unchanged.
-Selecting the current session is a no-op. A session held by a separate process
-or another server is still refused without leaving the current session.
+Selecting the current session reloads it, as above. A session held by a separate
+process or another server is still refused without leaving the current session.
+
+The catalog lists the host's session directory; a journal elsewhere is opened
+with `--resume`.
 
 The catalog's page number and selected position are visible. Existing arrow/j/k,
 PgUp/PgDn, refresh, and Enter bindings retain their meanings. Ctrl-S closes its
@@ -85,30 +90,31 @@ idle naming maintenance, without changing the draft or stopping another root.
 
 ## Live sessions and forks
 
-These live-root hosting rules apply to in-process terminals, and to the forks
-default `bruh` hosts beside its [embedded host](daemon.md#the-embedded-host)'s
-root. Attached terminals use the client-local session selection described
-[above](#sessions).
+A live fork is a conversation of the terminal's host, made by
+[`ForkConversation`](web.md#live-forks) as the browser makes one, and shown in
+a live view of its own: its own `Watch`, composer and display state. The same
+holds on an [embedded host](daemon.md#the-embedded-host) and attached to a
+daemon.
 
-`:fork` (Ctrl-F, preserving a draft) captures the selected root's committed publication even while that root
-is generating or running tools. The frontend builds a new root through its
-application factory, with fresh task, agent and resource owners, then opens its
-empty composer. It does not submit the source's last question again. The source
+`:fork` (Ctrl-F, preserving a draft) asks the host to fork the selected view's
+conversation. The host captures its committed publication when asked, even while
+that root is generating or running tools, and builds the new root with fresh
+task, agent and resource owners; the terminal then opens it with an empty
+composer. It does not submit the source's last question again. The source
 continues unchanged; its draft, queued input and unfinished output stay with it.
-Only one fork construction runs at a time, with visible pending/failure feedback;
-the terminal host admits at most sixteen live roots.
+Only one fork runs at a time, with visible pending/failure feedback; the terminal
+shows at most sixteen live views.
 
-`:live` (Ctrl-G, preserving a draft) opens the live-session selector. Selecting a row changes only the view
-and input target, preserving every session's composer and display state. The
-existing Ctrl-S / `:sessions` catalog remains saved-session resume, not the live
-selector. Choosing a journal owned by another hosted root focuses that live view
-instead of replaying its active writer. Choosing the currently selected journal
-retains ordinary same-session resume, including metadata refresh. All runners
-continue behind either panel. Escape stops only the
-selected root's current turn; quitting closes every hosted root and its owned
-resources, including a pending construction job, before giving back the terminal.
-Hosted shutdown runs concurrently, with bounded driver and resource-close graces
-and a ten-second overall host deadline; emergency Drop revokes remaining owners.
+`:live` (Ctrl-G, preserving a draft) opens the live-session selector: the root
+and the forks this terminal opened, each its own conversation on the host.
+Selecting a row changes only the view and input target, preserving every view's
+composer and display state; views not shown keep following their conversations.
+The existing Ctrl-S / `:sessions` catalog remains saved-session resume, not the
+live selector. Choosing a journal another live view shows focuses that view.
+Escape stops only the selected view's current turn. Quitting lets go of every
+view, abandoning a fork still being made; an embedded host then closes every
+conversation as the terminal ended (stopped, or suspended), and a daemon keeps
+them.
 
 ## Script detail
 

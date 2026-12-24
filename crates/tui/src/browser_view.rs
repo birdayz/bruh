@@ -17,8 +17,8 @@ use std::io::Write as _;
 #[cfg(test)]
 mod tests;
 
-/// What the terminal needs of a conversation's browsers. In process this is
-/// the `BrowserCatalog` itself; an attached terminal would proxy it.
+/// What the terminal needs of a conversation's browsers, over its host's
+/// RPCs (RFC 0037).
 pub trait BrowserView: Send + Sync {
     /// Agents with a browser, in the order they were created.
     fn agents(&self) -> Vec<String>;

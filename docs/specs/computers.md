@@ -60,8 +60,8 @@ Attachment lives in the session's process. Nothing about it is persisted: nothin
 connects at startup or on resume, and session history never authorizes a
 connection.
 
-A computer is revoked when its sandbox is deleted, when its SSH provider changes or
-is removed, or when it is disconnected in the Computers panel. Revocation refuses
+A computer is revoked when its sandbox is deleted, or when its SSH provider changes
+or is removed. Revocation refuses
 new calls, including calls from an older request snapshot; already accepted calls
 and background tasks remain on their original target. An agent attached to a
 revoked computer stays attached to it: its calls are refused, never run locally,
@@ -119,19 +119,9 @@ directory (`name · ⌁devbox:/workspace`), and a viewed agent's in the row abov
 the prompt (`⇄ viewing tests ⌁devbox (idle) · …`). The web UI shows the viewed
 agent's, the root's included, in its top bar as a server icon and the
 computer's name, with its endpoint and working directory on hover. A daemon publishes each agent's on the `Watch`
-stream (`AgentStatus.execution`, absent for `local`), so an attached terminal
-and a browser show what an in-process terminal does. The catalog bumps a change
+stream (`AgentStatus.execution`, absent for `local`), which the terminal and
+the browser both read. The catalog bumps a change
 counter on every attachment and connection change; a frontend rereads it then.
-
-## Computers panel
-
-The Computers panel (Ctrl-H, or `:computers` where Ctrl-H is Backspace) uses the
-same panel furniture as MCP. It shows what this session uses: `local` and every
-computer an agent is attached to or connecting to, with its working directory,
-capabilities and attached agents. Enter/Space on a remote computer disconnects it
-for every agent (a revocation, above); the panel never connects anything, agents
-attach. On `local` it disables or re-enables local execution for the whole
-session. No panel change is persisted.
 
 ## SSH
 

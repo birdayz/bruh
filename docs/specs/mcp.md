@@ -37,7 +37,8 @@ conversation. The daemon (`bruh web`, `bruh daemon`) starts one reconciler with
 the server, before it accepts a client, and closes it only after every
 conversation it hosts has closed. Each configured server therefore has one
 generation, one connection and, for stdio, one process group, however many
-conversations are open. An in-process terminal is its own host.
+conversations are open. An interactive terminal's embedded host gives each
+conversation its own servers; plain and one-shot runs are their own host.
 
 A conversation mounts the host's sources into its own registry. The mount
 publishes every server's current catalog at once and follows later

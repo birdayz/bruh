@@ -1,14 +1,18 @@
 //! RFC 0037's performance thresholds, measured: the terminal on an embedded
-//! host against the in-process terminal on core's handles, on this machine
-//! with the scripted model. Ignored by default (they take a minute and
-//! measure the machine as much as the code); run them in release:
+//! host, on this machine with the scripted model. Ignored by default (they
+//! take a minute and measure the machine as much as the code); run them in
+//! release:
 //!
 //! ```sh
 //! cargo test --release --test embedded_performance -- --ignored --nocapture --test-threads=1
 //! ```
 //!
-//! Each prints its medians for both paths. They assert only that both ran;
-//! the thresholds are judged in the PR that records the numbers.
+//! The in-process terminal they were judged against is gone (RFC 0037, stage
+//! 2). `BRUH_BASELINE` names another bruh binary to measure beside this
+//! build, interleaved run by run: a stage-1 build, whose terminal ran on
+//! core's handles with `BRUH_IN_PROCESS=1`, which the baseline is given.
+//! Each probe prints its medians for every bruh it ran. They assert only that
+//! each ran; the thresholds are judged in the PR that records the numbers.
 
 #![cfg(unix)]
 
@@ -29,11 +33,25 @@ fn percentile(mut samples: Vec<Duration>, p: f64) -> Duration {
     samples[((samples.len() - 1) as f64 * p).round() as usize]
 }
 
-fn label(in_process: bool) -> &'static str {
-    if in_process {
-        "in process (BRUH_IN_PROCESS=1)"
-    } else {
-        "embedded host"
+/// The bruh binaries to measure: this build's (`None`), and the baseline
+/// `BRUH_BASELINE` names, if any, first.
+fn subjects() -> Vec<Option<std::path::PathBuf>> {
+    let baseline = std::env::var_os("BRUH_BASELINE").map(std::path::PathBuf::from);
+    baseline.map(Some).into_iter().chain([None]).collect()
+}
+
+fn label(subject: &Option<std::path::PathBuf>) -> &'static str {
+    match subject {
+        Some(_) => "baseline (BRUH_IN_PROCESS=1)",
+        None => "embedded host",
+    }
+}
+
+/// `session`, run by `subject`.
+fn run_by(session: Session, subject: &Option<std::path::PathBuf>) -> Session {
+    match subject {
+        Some(baseline) => session.program(baseline, &[("BRUH_IN_PROCESS", "1")]),
+        None => session,
     }
 }
 
@@ -81,25 +99,25 @@ fn quit(pty: &mut harness::Pty) {
 fn first_frame_resuming_a_10000_entry_journal() {
     let journal = big_journal(10_000);
     // Interleaved, so a machine whose load drifts biases neither path.
-    let mut samples = [vec![], vec![]];
+    let subjects = subjects();
+    let mut samples = vec![vec![]; subjects.len()];
     for _ in 0..RUNS {
-        for (slot, in_process) in [(0, true), (1, false)] {
+        for (slot, subject) in subjects.iter().enumerate() {
             let started = Instant::now();
-            let mut pty = Session::new(r#"{"steps":[]}"#)
+            let session = Session::new(r#"{"steps":[]}"#)
                 .size(100, 30)
                 .session()
                 .config("tui:\n  scrollback-items: 30\n")
-                .resume_path(journal.clone())
-                .in_process(in_process)
-                .start_unready();
+                .resume_path(journal.clone());
+            let mut pty = run_by(session, subject).start_unready();
             pty.until_volatile_within(Duration::from_secs(60), |vt| vt.prompt().is_some());
             samples[slot].push(started.elapsed());
             pty.settle();
             quit(&mut pty);
         }
     }
-    for (slot, in_process) in [(0, true), (1, false)] {
-        let label = label(in_process);
+    for (slot, subject) in subjects.iter().enumerate() {
+        let label = label(subject);
         let median = median(samples[slot].clone());
         println!("first frame, 10,000 entries, {label}: median {median:?} of {RUNS}");
     }
@@ -118,13 +136,11 @@ fn streaming_script() -> String {
 #[ignore]
 fn keystroke_to_frame_while_streaming() {
     let script = streaming_script();
-    let mut samples = [vec![], vec![]];
+    let subjects = subjects();
+    let mut samples = vec![vec![]; subjects.len()];
     for _ in 0..3 {
-        for (slot, in_process) in [(0, true), (1, false)] {
-            let mut pty = Session::new(&script)
-                .size(100, 30)
-                .in_process(in_process)
-                .start();
+        for (slot, subject) in subjects.iter().enumerate() {
+            let mut pty = run_by(Session::new(&script).size(100, 30), subject).start();
             pty.type_text("stream please");
             pty.send(key::ENTER);
             pty.until_volatile(|vt| vt.screen().contains("Line 20 of"));
@@ -152,8 +168,8 @@ fn keystroke_to_frame_while_streaming() {
             quit(&mut pty);
         }
     }
-    for (slot, in_process) in [(0, true), (1, false)] {
-        let label = label(in_process);
+    for (slot, subject) in subjects.iter().enumerate() {
+        let label = label(subject);
         let median = median(samples[slot].clone());
         let p90 = percentile(samples[slot].clone(), 0.9);
         println!(
@@ -168,13 +184,11 @@ fn keystroke_to_frame_while_streaming() {
 #[ignore]
 fn cpu_for_a_streamed_turn() {
     let script = streaming_script();
-    let (mut samples, mut walls) = ([vec![], vec![]], [vec![], vec![]]);
+    let subjects = subjects();
+    let (mut samples, mut walls) = (vec![vec![]; subjects.len()], vec![vec![]; subjects.len()]);
     for _ in 0..5 {
-        for (slot, in_process) in [(0, true), (1, false)] {
-            let mut pty = Session::new(&script)
-                .size(100, 30)
-                .in_process(in_process)
-                .start();
+        for (slot, subject) in subjects.iter().enumerate() {
+            let mut pty = run_by(Session::new(&script).size(100, 30), subject).start();
             pty.settle();
             let before = pty.cpu_time();
             let started = Instant::now();
@@ -186,8 +200,8 @@ fn cpu_for_a_streamed_turn() {
             quit(&mut pty);
         }
     }
-    for (slot, in_process) in [(0, true), (1, false)] {
-        let label = label(in_process);
+    for (slot, subject) in subjects.iter().enumerate() {
+        let label = label(subject);
         let cpu = median(samples[slot].clone());
         let wall = median(walls[slot].clone());
         println!("CPU for a streamed turn, {label}: median {cpu:?} over {wall:?} (5 runs)");
@@ -195,8 +209,8 @@ fn cpu_for_a_streamed_turn() {
 }
 
 /// One streamed turn under `perf record` (flat: this machine allows no call
-/// graphs to unprivileged users), for each path:
-/// `BRUH_PERF_OUT` names a directory for `in-process.data` and
+/// graphs to unprivileged users), for each bruh measured:
+/// `BRUH_PERF_OUT` names a directory for `baseline.data` and
 /// `embedded.data`. Startup and quitting are in the profile too.
 #[test]
 #[ignore]
@@ -207,14 +221,18 @@ fn profile_a_streamed_turn() {
     };
     std::fs::create_dir_all(&out).unwrap();
     let script = streaming_script();
-    for (name, in_process) in [("in-process", true), ("embedded", false)] {
+    for subject in subjects() {
+        let name = if subject.is_some() {
+            "baseline"
+        } else {
+            "embedded"
+        };
         let data = out.join(format!("{name}.data"));
         let data = data.to_str().unwrap();
-        let mut pty = Session::new(&script)
+        let session = Session::new(&script)
             .size(100, 30)
-            .in_process(in_process)
-            .wrapped(&["perf", "record", "-q", "-F", "2999", "-o", data, "--"])
-            .start();
+            .wrapped(&["perf", "record", "-q", "-F", "2999", "-o", data, "--"]);
+        let mut pty = run_by(session, &subject).start();
         pty.settle();
         pty.type_text("stream please");
         pty.send(key::ENTER);
@@ -226,7 +244,7 @@ fn profile_a_streamed_turn() {
 }
 
 /// Resuming the 10,000-entry journal to its first frame, under `perf record`
-/// as [`profile_a_streamed_turn`] is: `first-in-process.data` and
+/// as [`profile_a_streamed_turn`] is: `first-baseline.data` and
 /// `first-embedded.data` in `BRUH_PERF_OUT`.
 #[test]
 #[ignore]
@@ -237,17 +255,21 @@ fn profile_the_first_frame() {
     };
     std::fs::create_dir_all(&out).unwrap();
     let journal = big_journal(10_000);
-    for (name, in_process) in [("first-in-process", true), ("first-embedded", false)] {
+    for subject in subjects() {
+        let name = if subject.is_some() {
+            "first-baseline"
+        } else {
+            "first-embedded"
+        };
         let data = out.join(format!("{name}.data"));
         let data = data.to_str().unwrap();
-        let mut pty = Session::new(r#"{"steps":[]}"#)
+        let session = Session::new(r#"{"steps":[]}"#)
             .size(100, 30)
             .session()
             .config("tui:\n  scrollback-items: 30\n")
             .resume_path(journal.clone())
-            .in_process(in_process)
-            .wrapped(&["perf", "record", "-q", "-F", "9999", "-o", data, "--"])
-            .start_unready();
+            .wrapped(&["perf", "record", "-q", "-F", "9999", "-o", data, "--"]);
+        let mut pty = run_by(session, &subject).start_unready();
         pty.until_volatile_within(Duration::from_secs(60), |vt| vt.prompt().is_some());
         // Quit at once: what follows the first frame is not its cost.
         quit(&mut pty);

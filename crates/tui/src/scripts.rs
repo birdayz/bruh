@@ -450,6 +450,11 @@ impl Ui {
         }
         let calls: Arc<dyn link::ExecutionCalls> = match &self.opts.execution_calls {
             Some(calls) => calls.clone(),
+            // The terminal's connection always pages them; this crate's tests
+            // on core's handles read the store.
+            #[cfg(not(test))]
+            None => return Err("this terminal pages no calls"),
+            #[cfg(test)]
             None => Arc::new(link::StoreCalls(
                 self.opts
                     .sessions

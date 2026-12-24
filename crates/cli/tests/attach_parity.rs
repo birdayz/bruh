@@ -1,14 +1,12 @@
-//! The terminal must look the same whichever process runs the agent.
+//! The terminal must look the same whichever process hosts the agent.
 //!
-//! `BRUH_IN_PROCESS=1 bruh` runs the agent in process on core's handles;
 //! `bruh` hosts it in process behind `BruhService` and attaches to that
 //! (RFC 0037); `bruh --attach` runs the same terminal on a daemon
-//! conversation, fed by the `Watch` stream and RPCs instead of core's own
-//! handles (RFC 0028). Each case here drives one scripted conversation all
-//! three ways with the same keys and compares everything a person could see,
-//! the embedded host's and the daemon's against core's handles: every row
-//! that scrolled away and the screen, with colour, weight, background and
-//! hyperlinks, the cursor, and the window title.
+//! conversation (RFC 0028). Each case here drives one scripted conversation
+//! both ways with the same keys and compares everything a person could see,
+//! the daemon's against the embedded host's: every row that scrolled away
+//! and the screen, with colour, weight, background and hyperlinks, the
+//! cursor, and the window title.
 //!
 //! Masked, because two runs of either kind disagree about them: elapsed times
 //! and rates, random UUIDs (task owners, delivery owners), and the journal's
@@ -77,26 +75,22 @@ impl<'a> Case<'a> {
         self
     }
 
-    /// Run `drive` in process, on an embedded host and attached to a daemon,
-    /// and require the same picture at every checkpoint it records and once
-    /// it is done.
+    /// Run `drive` on an embedded host and attached to a daemon, and require
+    /// the same picture at every checkpoint it records and once it is done.
     fn same(self, drive: impl Fn(&mut Run)) {
-        let local = self.in_process(&drive, true);
-        let embedded = self.in_process(&drive, false);
+        let embedded = self.embedded(&drive);
         let attached = self.attached(&drive);
         let labels = |seen: &[(String, Seen)]| -> Vec<String> {
             seen.iter().map(|(label, _)| label.clone()).collect()
         };
         let mut report = String::new();
-        for (kind, other) in [("embedded", &embedded), ("attached", &attached)] {
-            assert_eq!(labels(&local), labels(other), "{kind} checkpoints");
-            for ((label, local), (_, other)) in local.iter().zip(other) {
-                if local != other {
-                    report += &format!(
-                        "=== {label}: {kind} differs from in process ===\n{}",
-                        difference(local, other)
-                    );
-                }
+        assert_eq!(labels(&embedded), labels(&attached), "attached checkpoints");
+        for ((label, embedded), (_, attached)) in embedded.iter().zip(&attached) {
+            if embedded != attached {
+                report += &format!(
+                    "=== {label}: attached differs from embedded ===\n{}",
+                    difference(embedded, attached)
+                );
             }
         }
         assert!(report.is_empty(), "{report}");
@@ -123,13 +117,11 @@ impl<'a> Case<'a> {
         Some(path)
     }
 
-    /// The terminal in process: on core's handles, or (`core: false`) on an
-    /// embedded host.
-    fn in_process(&self, drive: &impl Fn(&mut Run), core: bool) -> Vec<(String, Seen)> {
+    /// The terminal on the host in its own process.
+    fn embedded(&self, drive: &impl Fn(&mut Run)) -> Vec<(String, Seen)> {
         let _ = std::fs::remove_dir_all(Session::directory());
         let mut session = Session::new(self.script)
             .size(self.cols, self.rows)
-            .in_process(core)
             .session();
         if let Some(path) = self.place_journal() {
             session = session.resume_path(path);
@@ -345,7 +337,7 @@ fn nested_call(row: &str) -> bool {
 }
 
 /// The banner's `daemon` row, which names the socket attached and says
-/// `none` in process: the one row that differs by design. A socket path
+/// `none` on the embedded host: the one row that differs by design. A socket path
 /// wider than a narrow terminal wraps, so its continuation rows go with it.
 fn mask_daemon(rows: &mut Vec<String>) {
     const LABEL: &str = "⟦dim⟧daemon";
@@ -415,27 +407,27 @@ fn mask_uuids(row: &str) -> String {
 }
 
 /// Both pictures, row against row, marking the rows that differ.
-fn difference(local: &Seen, attached: &Seen) -> String {
+fn difference(embedded: &Seen, attached: &Seen) -> String {
     let mut out = String::new();
-    if local.cursor != attached.cursor {
+    if embedded.cursor != attached.cursor {
         out += &format!(
-            "cursor: in process {:?}, attached {:?}\n",
-            local.cursor, attached.cursor
+            "cursor: embedded {:?}, attached {:?}\n",
+            embedded.cursor, attached.cursor
         );
     }
-    if local.title != attached.title {
+    if embedded.title != attached.title {
         out += &format!(
-            "title: in process {:?}, attached {:?}\n",
-            local.title, attached.title
+            "title: embedded {:?}, attached {:?}\n",
+            embedded.title, attached.title
         );
     }
-    for (at, line) in diff(&local.rows, &attached.rows) {
+    for (at, line) in diff(&embedded.rows, &attached.rows) {
         out += &format!("{at}{line}\n");
     }
     out
 }
 
-/// A line diff: `' '` both, `'-'` only in process, `'+'` only attached.
+/// A line diff: `' '` both, `'-'` only embedded, `'+'` only attached.
 fn diff<'a>(a: &'a [String], b: &'a [String]) -> Vec<(char, &'a str)> {
     let mut lcs = vec![vec![0usize; b.len() + 1]; a.len() + 1];
     for i in (0..a.len()).rev() {
@@ -565,10 +557,8 @@ fn a_plain_answer() {
 fn markdown() {
     let text = "# Heading\n\nSome **bold**, *italic* and `code`, with [a link](https://example.com).\n\n- one\n- two\n  - nested\n\n1. first\n2. second\n\n> quoted\n\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nDone.";
     // In one delta. How a code block is highlighted depends on how much of it
-    // had arrived when its rows were laid out, and `Watch` gathers streamed
-    // text into frames where core's handles deliver every delta: streamed in
-    // small pieces, the terminal on core's handles colours `main` from a
-    // parse of the unfinished block. Streaming itself is compared below.
+    // had arrived when its rows were laid out, which frame boundaries decide.
+    // Streaming itself is compared below.
     let script = serde_json::json!({"window": 200000, "steps": [{
         "text": text, "chunk": text.len(), "usage": {"input": 100, "output": 10}
     }]})
@@ -1002,13 +992,12 @@ fn panels() {
     });
 }
 
-/// Known difference, not yet decided: in process, every settings change is
-/// saved as the next startup selection, and the configuration runtime then
-/// warns that `selection` needs a restart (the ⚠ badge). Attached saves
-/// nothing and has no configuration diagnostics (`docs/specs/daemon.md`);
-/// a running daemon reads `selection` only at startup.
+/// Known difference, not yet decided: on the embedded host every settings
+/// change is saved as the next startup selection. Attached saves nothing
+/// (`docs/specs/daemon.md`); a running daemon reads `selection` only at
+/// startup.
 #[test]
-#[ignore = "known difference: selection saving and configuration diagnostics are in-process only"]
+#[ignore = "known difference: an embedded terminal saves the selection, an attached one does not"]
 fn choosing_a_model_and_effort() {
     let script = r#"{"window":200000,"models":["mock-2"],"efforts":["low","high"],"steps":[
         {"text":"On the new model.","usage":{"input":100,"output":10}}

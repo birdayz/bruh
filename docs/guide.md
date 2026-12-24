@@ -696,10 +696,7 @@ return inventory;
 
 Attachment is per agent and lasts for the session; nothing falls back to the
 controller, and browser and desktop are refused while a remote computer is
-attached. Ctrl-H opens the Computers panel (or `:computers` if your terminal
-reports Ctrl-H as Backspace): it shows what this session uses, and Enter or Space
-on a remote computer disconnects it for every agent. See
-[the computer spec](specs/computers.md).
+attached. See [the computer spec](specs/computers.md).
 
 Provider setup, mounts, forwards, snapshots and deletion are also `compute.*`
 methods, not direct tools. Discover them with `tools.search('compute')` and inspect

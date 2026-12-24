@@ -498,8 +498,9 @@ async fn web_can_open_a_signed_out_instance_but_no_model_attempt_reaches_it() {
     opts.no_browser = true;
     opts.no_desktop = true;
     opts.no_skills = true;
-    let factory = CliFactory::for_forks(provider.clone(), providers, config, hub.handle(), opts)
-        .with_provider_login(Some(login.clone()));
+    let mut factory =
+        CliFactory::for_forks(provider.clone(), providers, config, hub.handle(), opts);
+    factory.provider_login = Some(login.clone());
     let directory = tempfile::tempdir().unwrap();
     let mut web = bruh_web::Factory::create(&factory, directory.path().into())
         .await

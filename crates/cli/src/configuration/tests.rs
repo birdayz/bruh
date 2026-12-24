@@ -709,6 +709,8 @@ async fn a_running_multirequest_compaction_pins_its_engine_until_the_next_operat
 
 #[tokio::test]
 async fn palette_edits_keep_the_existing_compactor_instance() {
+    // The palette is the terminal's, read when it starts; an edit must not
+    // rebuild what the conversation runs on.
     let config = Config::default();
     let loader = MemoryLoader::new(config.clone());
     let hub = ConfigHub::start(loader.clone()).await.unwrap();
@@ -721,8 +723,6 @@ async fn palette_edits_keep_the_existing_compactor_instance() {
     loader.publish(next);
     hub.handle().settle().await.unwrap();
     components.runtime.settle(&hub.handle()).await.unwrap();
-    timeout(components.palette.changed()).await.unwrap();
-    assert_eq!(components.palette.borrow().status.background, [1, 2, 3]);
     assert!(std::ptr::eq(&*old, &*components.compactor.pin().unwrap()));
     drop(old);
     components.runtime.close().await;

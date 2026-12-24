@@ -16,6 +16,12 @@ Both must be clean before anything is done.
 ## Rules
 
 - The core never prints. It emits `Event`s; frontends decide what they look like.
+- The interactive frontends are clients of `BruhService` (RFC 0037): the
+  terminal reaches its conversation's host only through it, a daemon's or the
+  one in its own process. Something new the terminal does with a conversation
+  is an RPC first (spec in `docs/specs/web.md` or `daemon.md`), never a
+  handle passed around it. The plain line reader and one-shot `-p` still drive
+  core directly.
 - A GUI frontend is planned. Nothing in core may assume a terminal, a keypress,
   or an escape code — `bruh_core::fmt` returns plain `String` for that reason.
 - Provider-specific names stay inside that provider's crate. Everything crossing

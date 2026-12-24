@@ -2812,13 +2812,7 @@ fn skills_table_updates_open_without_losing_the_draft() {
 
 #[test]
 fn ctrl_s_opens_the_session_resume_picker_and_switches() {
-    let mut pty = Session::new(&says("noted"))
-        .size(80, 12)
-        .session()
-        // On core's handles: re-selecting the session already shown reloads
-        // it only in process (RFC 0037's gap list).
-        .in_process(true)
-        .start();
+    let mut pty = Session::new(&says("noted")).size(80, 12).session().start();
     // A fresh session is saved from its first conversation, not at launch.
     pty.type_text("hello");
     pty.send(key::ENTER);
@@ -4125,7 +4119,6 @@ fn resizing_while_a_large_markdown_stream_starves_terminal_input_loses_nothing()
 #[test]
 fn an_unsaved_session_on_an_embedded_host_writes_nothing() {
     let mut pty = Session::new(&says("answered"))
-        .in_process(false)
         .resume(vec![
             bruh_core::Item::user("old question"),
             bruh_core::Item::assistant("old answer"),
@@ -4135,9 +4128,7 @@ fn an_unsaved_session_on_an_embedded_host_writes_nothing() {
     let before = std::fs::read(&journal).unwrap();
     pty.type_text("new question");
     pty.send(key::ENTER);
-    pty.until(|vt| {
-        vt.transcript().iter().any(|row| row == "answered") && vt.prompt().is_some()
-    });
+    pty.until(|vt| vt.transcript().iter().any(|row| row == "answered") && vt.prompt().is_some());
     pty.send(key::CTRL_D);
     pty.wait_for_exit(Duration::from_secs(60));
     assert_eq!(
@@ -4154,7 +4145,7 @@ fn an_unsaved_session_on_an_embedded_host_writes_nothing() {
     assert!(saved.is_empty(), "saved: {saved:?}");
 
     // A fresh one, too, after a turn.
-    let mut pty = Session::new(&says("fresh answer")).in_process(false).start();
+    let mut pty = Session::new(&says("fresh answer")).start();
     pty.type_text("fresh question");
     pty.send(key::ENTER);
     pty.until(|vt| {
@@ -4171,22 +4162,11 @@ fn an_unsaved_session_on_an_embedded_host_writes_nothing() {
     assert!(saved.is_empty(), "a fresh unsaved session saved: {saved:?}");
 }
 
+/// On a loaded machine the watcher falls behind the burst, and `Watch` used
+/// to read on past the lag, skipping the dropped deltas (rows never written)
+/// instead of sending a snapshot.
 #[test]
 fn narrowing_during_streaming_preserves_the_visible_transcript() {
-    // On core's handles; the twin below runs it on an embedded host.
-    narrowing_during_streaming(true);
-}
-
-/// [`narrowing_during_streaming_preserves_the_visible_transcript`] on an
-/// embedded host. On a loaded machine its watcher falls behind the burst,
-/// and `Watch` used to read on past the lag, skipping the dropped deltas
-/// (rows never written) instead of sending a snapshot.
-#[test]
-fn narrowing_during_streaming_on_an_embedded_host() {
-    narrowing_during_streaming(false);
-}
-
-fn narrowing_during_streaming(in_process: bool) {
     let answer = (0..1000)
         .map(|i| format!("checkpoint-{i:04}"))
         .collect::<Vec<_>>()
@@ -4196,10 +4176,7 @@ fn narrowing_during_streaming(in_process: bool) {
         serde_json::to_string(&answer).unwrap()
     );
     for (cols, rows) in [(31, 20), (31, 12), (90, 28)] {
-        let mut pty = Session::new(&script)
-            .size(70, 20)
-            .in_process(in_process)
-            .start();
+        let mut pty = Session::new(&script).size(70, 20).start();
         pty.type_text("go");
         pty.send(key::ENTER);
         pty.until_volatile(|vt| vt.transcript().iter().any(|row| row == "checkpoint-0200"));
@@ -6150,9 +6127,6 @@ fn a_lone_key_arriving_with_a_resize_never_needs_a_second_key_to_wake_it() {
 fn panel_vim_and_arrow_navigation_and_q_work_through_the_real_keyboard() {
     let mut pty = Session::new(&says("unused"))
         .size(120, 24).session().kitty()
-        // On core's handles: re-selecting the session already shown reloads
-        // it only in process (RFC 0037's gap list).
-        .in_process(true)
         .config("version: 1\nmcp:\n  docs:\n    enabled: false\n    stdio:\n      command: offline-fixture\n  weather:\n    enabled: false\n    stdio:\n      command: offline-fixture\n")
         .start();
     // Something to resume at the end: a fresh session is saved from its first
@@ -6663,9 +6637,6 @@ fn session_picker_queues_the_switch_until_the_current_tool_loop_finishes() {
     let mut pty = Session::new(script)
         .session()
         .size(110, 22)
-        // On core's handles: an embedded host switches at once and keeps the
-        // old session's turn running beside it (RFC 0037's gap list).
-        .in_process(true)
         .resume(vec![
             bruh_core::Item::user("old question"),
             bruh_core::Item::assistant("old answer"),
@@ -6675,7 +6646,8 @@ fn session_picker_queues_the_switch_until_the_current_tool_loop_finishes() {
     pty.send(key::ENTER);
     pty.until_volatile(|vt| vt.status().contains("TOOLCLL"));
     let store = bruh_session_store::LocalStore::new(&root.join(".bruh")).unwrap();
-    let target = root.join("target.jsonl");
+    // In the session directory, which is what the host's picker lists.
+    let target = root.join(".bruh/sessions/target.jsonl");
     let mut writer = store
         .create(
             &target,
@@ -7149,9 +7121,6 @@ fn ctrl_s_says_why_a_session_open_elsewhere_cannot_be_resumed() {
     let mut pty = Session::new(&says("current session still usable"))
         .size(120, 16)
         .session()
-        // On core's handles: an embedded host words the refusal as the daemon
-        // does (RFC 0037's gap list).
-        .in_process(true)
         .start();
     pty.type_text("draft kept");
     pty.send(key::CTRL_S);
@@ -7242,4 +7211,96 @@ fn height_changes_keep_scrollback_and_rebuilds_write_only_the_newest_entries() {
     pty.resize(90, 24);
     pty.until(|vt| vt.history_clears > clears && vt.status().contains("WAITING"));
     assert!(newest_only(&pty.vt), "{}", numbered(&pty.vt.transcript()));
+}
+
+/// A journal outside the session directory, `--resume`d or named by
+/// `--session`, is the host's to open (RFC 0037): continued, created where
+/// it says, or written as a copy that leaves the original alone.
+#[test]
+fn journals_outside_the_session_directory_open_on_the_embedded_host() {
+    use bruh_core::session_store::SessionStore;
+    let dir = Session::directory();
+    let _ = std::fs::remove_dir_all(&dir);
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let store = bruh_session_store::LocalStore::new(&dir.join(".bruh")).unwrap();
+    let old = elsewhere.join("old.jsonl");
+    let meta = bruh_core::session::Meta {
+        provider: bruh_core::provider::ProviderId::default_instance("mock"),
+        model: "mock-1".into(),
+        cwd: dir.display().to_string(),
+    };
+    let mut writer = store.create(&old, &meta).unwrap();
+    writer
+        .append(&bruh_core::Item::user("old question"))
+        .unwrap();
+    writer
+        .append(&bruh_core::Item::assistant("old answer"))
+        .unwrap();
+    drop(writer);
+    let ask = |pty: &mut harness::Pty, question: &str, answer: &str| {
+        pty.type_text(question);
+        pty.send(key::ENTER);
+        pty.until(|vt| vt.transcript().iter().any(|row| row == answer) && vt.prompt().is_some());
+        pty.send(key::CTRL_D);
+        pty.wait_for_exit(Duration::from_secs(60));
+    };
+    let texts = |path: &std::path::Path| -> Vec<String> {
+        store
+            .load(path)
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                bruh_core::Item::Message { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Continued where it is.
+    let mut pty = Session::new(&says("continued answer"))
+        .session()
+        .resume_path(old.clone())
+        .start();
+    pty.until(|vt| vt.transcript().iter().any(|row| row == "old answer"));
+    ask(&mut pty, "continue here", "continued answer");
+    assert_eq!(
+        texts(&old),
+        [
+            "old question",
+            "old answer",
+            "continue here",
+            "continued answer"
+        ]
+    );
+
+    // A new journal where `--session` says.
+    let fresh = elsewhere.join("fresh.jsonl");
+    let mut pty = Session::new(&says("fresh answer"))
+        .journal(fresh.clone())
+        .start();
+    ask(&mut pty, "fresh question", "fresh answer");
+    assert_eq!(texts(&fresh), ["fresh question", "fresh answer"]);
+
+    // A copy: the original is only read.
+    let copy = elsewhere.join("copy.jsonl");
+    let mut pty = Session::new(&says("copied answer"))
+        .resume_path(old.clone())
+        .journal(copy.clone())
+        .start();
+    pty.until(|vt| vt.transcript().iter().any(|row| row == "continued answer"));
+    ask(&mut pty, "in the copy", "copied answer");
+    assert_eq!(
+        texts(&copy),
+        [
+            "old question",
+            "old answer",
+            "continue here",
+            "continued answer",
+            "in the copy",
+            "copied answer"
+        ]
+    );
+    assert_eq!(texts(&old).len(), 4, "the original changed");
 }

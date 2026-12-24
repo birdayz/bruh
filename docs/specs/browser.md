@@ -1830,15 +1830,13 @@ is refused are restored ahead of any recorded since.
 [RFC 0034](../rfcs/0034-terminal-browser-view.md)). Ctrl-N or `:browser` opens
 the shown agent's browser full screen in the alternate screen (the root's when
 the shown agent has none). The terminal reaches browsers through
-`bruh_tui::BrowserView`: on core's handles (`BRUH_IN_PROCESS=1`) the
-`BrowserCatalog` itself, attached or on an [embedded host](daemon.md#the-embedded-host)
-(default `bruh`) the host's RPCs ([daemon](daemon.md#the-attached-terminal)); an
-embedded host's catalogs are frames-only too. In process its
-catalog is `BrowserCatalog::frames_only()`: browsers are
-watchable and recorded exactly as `bruh web`'s, but launch without system
-access, because the terminal never streams; `start_stream` is refused and
-`status.webrtc` is false. Only an interactive terminal registers one: a prompt
-run has nobody to watch. Attached, the browser is the daemon's, in its
+`bruh_tui::BrowserView`, implemented over the host's RPCs, attached or on an
+[embedded host](daemon.md#the-embedded-host) (default `bruh`;
+[daemon](daemon.md#the-attached-terminal)). An embedded host's catalogs are
+`BrowserCatalog::frames_only()`: browsers are watchable and recorded exactly
+as `bruh web`'s, but launch without system access, because the terminal
+never streams; `start_stream` is refused and `status.webrtc` is false. A
+prompt or plain run registers none: it has nobody to watch. Attached, the browser is the daemon's, in its
 streaming catalog, since the web UI may watch the same conversation; the
 terminal asks only for frames, over `GetBrowserFrame`.
 

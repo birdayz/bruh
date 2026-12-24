@@ -352,6 +352,7 @@ async fn run(
     let publication = PublicationGate::default();
     let gate = publication.0.clone();
     let source = snapshot.session_path.clone();
+    let diagnostics = server.clone();
     let forked = tokio::task::spawn_blocking(move || {
         let forked = bruh_session_store::fork_with_prepublication(
             store.as_ref(),
@@ -367,7 +368,10 @@ async fn run(
             && let Err(error) =
                 bruh_session_store::copy_calls(&source, forked.writer.path(), &snapshot.records)
         {
-            eprintln!("fork {}: {error:#}", forked.writer.path().display());
+            diagnostics.diagnostic(format!(
+                "fork {}: {error:#}",
+                forked.writer.path().display()
+            ));
         }
         anyhow::Ok(forked)
     })

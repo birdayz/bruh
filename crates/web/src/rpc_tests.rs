@@ -2659,3 +2659,77 @@ fn task_output_messages_are_bounded_and_end_only_with_the_last_piece() {
     });
     assert_eq!(one.chunks.len(), 1);
 }
+
+/// `CreateConversation.journal` writes a socket client's conversation where it
+/// says, outside the session directory; `path` opens it again as the same
+/// conversation; `SwitchSession` leaves the conversation's own journal to the
+/// client (RFC 0037, stage 2).
+#[tokio::test]
+async fn socket_clients_write_and_open_journals_outside_the_session_directory() {
+    let (dir, server, factory) = fixture();
+    factory.script.lock().unwrap()["steps"] = json!([{"text":"written elsewhere"}]);
+    let hosted = Hosted::start(&server, &dir.path().join("run/journals.sock"));
+    let client = &hosted.client;
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let journal = elsewhere.join("mine.jsonl");
+    let create = pb::CreateConversationRequest {
+        journal: Some(journal.display().to_string()),
+        cwd: dir.path().display().to_string(),
+        ..Default::default()
+    };
+    let id = client
+        .create_conversation(create.clone())
+        .await
+        .unwrap()
+        .into_owned()
+        .id;
+    assert!(id.starts_with("file-mine-"), "{id}");
+    let mut watch = client
+        .watch(pb::WatchRequest {
+            conversation_id: id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    next_snapshot(&mut watch).await;
+    client
+        .send(pb::SendRequest {
+            conversation_id: id.clone(),
+            text: "write it".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    seen(&mut watch, |message| ended(message).is_some()).await;
+    let written = std::fs::read_to_string(&journal).unwrap();
+    assert!(written.contains("written elsewhere"), "{written}");
+
+    // Named again, it is the same conversation; created again, refused.
+    let again = client
+        .create_conversation(pb::CreateConversationRequest {
+            path: Some(journal.display().to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_owned()
+        .id;
+    assert_eq!(again, id);
+    let refused = client.create_conversation(create).await.unwrap_err();
+    assert!(
+        refused.message.as_deref().unwrap_or_default().contains("already exists"),
+        "{refused:?}"
+    );
+    let own = client
+        .switch_session(pb::SwitchSessionRequest {
+            conversation_id: id.clone(),
+            path: journal.display().to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(own.code, crate::socket::ErrorCode::InvalidArgument, "{own:?}");
+    drop(watch);
+    hosted.finish(&server).await;
+}

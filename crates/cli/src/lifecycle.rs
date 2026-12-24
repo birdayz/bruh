@@ -136,7 +136,7 @@ impl Signals {
     }
 
     /// [`arm_hard_exit`](Self::arm_hard_exit) for the terminal frontends (the
-    /// TUI, in process or on its embedded host, plain and one-shot modes),
+    /// TUI on its embedded host, plain and one-shot modes),
     /// whose teardown may have begun because their terminal closed.
     ///
     /// A hangup that arrives while no signal has ended bruh yet is that closed

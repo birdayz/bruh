@@ -1,6 +1,7 @@
 //! Embedded browser frontend. No HTTP, RPC protocol or browser state enters core.
 mod adopt;
 mod auth;
+pub mod browser_profiles;
 mod catalog;
 mod compress;
 mod conversation;
@@ -123,12 +124,6 @@ pub trait Computers: Send + Sync {
     /// Bumped whenever any agent's target or a computer's connection may
     /// have changed.
     fn subscribe(&self) -> tokio::sync::watch::Receiver<u64>;
-    /// The application's own value behind this, for an embedded host's
-    /// terminal in the same process (RFC 0037, stage 1: until the protocol
-    /// manages computers).
-    fn host(&self) -> Option<&(dyn std::any::Any + Send + Sync)> {
-        None
-    }
 }
 
 /// Graceful asynchronous cleanup. Owners must also revoke their work in Drop:
@@ -297,6 +292,13 @@ pub struct Server {
     diagnostics: std::sync::OnceLock<Diagnostics>,
     /// Served in process by [`Server::embedded`] (RFC 0037).
     embedded: std::sync::atomic::AtomicBool,
+    /// Journals outside the session directory a socket client opened or
+    /// created (a terminal's `--resume` or `--session` path), by the id
+    /// each is live under.
+    external: Mutex<std::collections::HashMap<String, std::path::PathBuf>>,
+    /// Journals a socket client made as copies of another, whose first open
+    /// replays their history without continuing a turn it was running.
+    copies: Mutex<std::collections::HashSet<String>>,
 }
 
 /// An embedded host's `Watch` heartbeat: never, in practice.
@@ -348,6 +350,8 @@ impl Server {
             speech_slots: Arc::new(Semaphore::new(speech::SLOTS)),
             diagnostics: std::sync::OnceLock::new(),
             embedded: std::sync::atomic::AtomicBool::new(false),
+            external: Mutex::default(),
+            copies: Mutex::default(),
         })
     }
     /// How often a `Watch` stream says it is alive. An embedded host's peer
@@ -360,23 +364,9 @@ impl Server {
             interval
         }
     }
-    /// Stage-1 bridges for an embedded host's terminal (RFC 0037): what the
-    /// in-process terminal reads from core's handles and the protocol cannot
-    /// carry yet. The root's committed snapshots, for live forks beside it.
-    pub fn conversation_snapshots(&self, id: &str) -> Option<bruh_core::snapshot::SnapshotHandle> {
-        self.hub
-            .live(id)
-            .map(|conversation| conversation.snapshots())
-    }
-    /// Where a conversation's agents run their machine tools, for the
-    /// computers panel; see [`Server::conversation_snapshots`].
-    pub fn conversation_computers(&self, id: &str) -> Option<Arc<dyn Computers>> {
-        self.hub
-            .live(id)
-            .and_then(|conversation| conversation.computers())
-    }
     /// Send the host's diagnostics to `sink` rather than standard error.
     pub fn set_diagnostics(&self, sink: Diagnostics) {
+        let _ = session_messaging::DIAGNOSTICS.set(sink.clone());
         let _ = self.diagnostics.set(sink);
     }
     /// One line of host diagnostics.
@@ -620,8 +610,18 @@ impl Server {
         }
     }
     /// The conversation id of the journal at `path`, which must be in this
-    /// server's session directory.
+    /// server's session directory, or a journal elsewhere a socket client
+    /// already named ([`Server::id_for_any`]).
     fn id_for(&self, path: &std::path::Path) -> Result<String> {
+        if let Some((id, _)) = self
+            .external
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, known)| known.as_path() == path)
+        {
+            return Ok(id.clone());
+        }
         anyhow::ensure!(
             path.parent() == Some(self.options.directory.as_path()),
             "{} is not in {}",
@@ -643,8 +643,58 @@ impl Server {
         }
         Ok(id.to_string())
     }
+    /// [`Server::id_for`] for a socket client, which may name a journal
+    /// anywhere on the host: one outside the session directory is live under
+    /// an id made from its name and where it is (`file-<name>-<hash>`), the
+    /// same for the same path for the life of the server.
+    pub(crate) fn id_for_any(&self, path: &std::path::Path) -> Result<String> {
+        anyhow::ensure!(path.is_absolute(), "{} is not absolute", path.display());
+        if path.parent() == Some(self.options.directory.as_path()) {
+            return self.id_for(path);
+        }
+        let mut external = self.external.lock().unwrap();
+        if let Some((id, _)) = external.iter().find(|(_, known)| known.as_path() == path) {
+            return Ok(id.clone());
+        }
+        let name: String = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy())
+            .unwrap_or_default()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || "-._".contains(c) {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .take(64)
+            .collect();
+        let hash = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            path.hash(&mut hasher);
+            hasher.finish()
+        };
+        let id = format!("file-{name}-{hash:016x}");
+        valid_id(&id)?;
+        external.insert(id.clone(), path.to_path_buf());
+        Ok(id)
+    }
+    /// Note that the journal of conversation `id` is a copy whose first open
+    /// must not continue a turn: see [`Server::copies`].
+    pub(crate) fn mark_copy(&self, id: &str) {
+        self.copies.lock().unwrap().insert(id.to_string());
+    }
+    /// Whether conversation `id` is opening a copy: asked once.
+    pub(crate) fn take_copy(&self, id: &str) -> bool {
+        self.copies.lock().unwrap().remove(id)
+    }
     fn path(&self, id: &str) -> Result<std::path::PathBuf> {
         valid_id(id)?;
+        if let Some(path) = self.external.lock().unwrap().get(id) {
+            return Ok(path.clone());
+        }
         let direct = self.options.directory.join(format!("{id}.jsonl"));
         if direct.exists() {
             return Ok(direct);
