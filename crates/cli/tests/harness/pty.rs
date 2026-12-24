@@ -236,8 +236,9 @@ impl Pty {
                 self.vt.feed(&got);
             }
             any = true;
-            // One read at a time from the master itself, as before: tests
-            // that resize mid-stream depend on that pace.
+            // A draining terminal takes everything queued; reading the master
+            // directly stays one read per pump, a pace the mid-stream resize
+            // tests rely on.
             if self.output.is_some() {
                 next = self.next_output(Duration::ZERO);
             }
@@ -526,7 +527,14 @@ impl Pty {
 fn read_output(fd: RawFd, sender: &mpsc::Sender<Vec<u8>>, stop: &AtomicBool) {
     let mut buf = [0u8; 8192];
     while !stop.load(Ordering::Relaxed) {
-        if !poll_in(fd, Duration::from_millis(20)) {
+        let mut p = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // A hang-up counts too: the read then ends the loop with EIO or 0.
+        // Waiting for POLLIN alone would spin on a closed slave's POLLHUP.
+        if unsafe { libc::poll(&mut p, 1, 20) } <= 0 || p.revents == 0 {
             continue;
         }
         let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
