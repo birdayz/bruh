@@ -419,6 +419,14 @@ cd ../../..
 cargo build
 ```
 
+The UI keeps npm, which ships with Node. TypeScript 7 (`tsgo`), Vite 8
+(Rolldown) and Vitest already do the heavy work; pnpm and bun only install
+faster. `package-lock.json` and the hoisted `node_modules` it produces also
+feed the third-party notices: `licenses/collect-notices.mjs` reads the lock,
+the notices record license paths under `node_modules/<package>`, and the
+build refuses to run when the recorded lock hashes are stale. CI and release
+builds never run Node; they embed the checked-in `dist`.
+
 The UI uses the current Vercel AI Elements registry, installed with shadcn, including
 Context, Conversation, Message, Reasoning, Tool, PromptInput, ModelSelector,
 Commit, TestResults and Agent. Exact versions,
