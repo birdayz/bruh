@@ -182,8 +182,8 @@ async fn chart_prompts_are_web_only_for_roots_children_resumes_and_forks() {
         config.tools.mode = bruh_config::ToolMode::Standard;
         config
     }))
-    .await
-    .unwrap();
+        .await
+        .unwrap();
     for interface in [
         "web",
         "web-fork",

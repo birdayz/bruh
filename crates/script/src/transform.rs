@@ -1469,7 +1469,10 @@ mod source_map_tests {
     #[test]
     fn parse_diagnostics_distinguish_incomplete_and_mismatched_literals() {
         let cases = [
-            ("return await bash`printf '%s' café", "no closing backtick"),
+            (
+                "return await bash`printf '%s' café",
+                "no closing backtick",
+            ),
             (
                 "const x = 1;\nreturn `x = ${x} units",
                 "no closing backtick",

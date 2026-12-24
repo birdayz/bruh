@@ -257,13 +257,7 @@ impl<'a> Renderer<'a> {
         if separator == " & " {
             let wrapped: Vec<String> = parts
                 .into_iter()
-                .map(|p| {
-                    if p.contains(" | ") {
-                        format!("({p})")
-                    } else {
-                        p
-                    }
-                })
+                .map(|p| if p.contains(" | ") { format!("({p})") } else { p })
                 .collect();
             return wrapped.join(separator);
         }
@@ -422,11 +416,7 @@ impl<'a> Renderer<'a> {
                         .get("properties")
                         .and_then(Value::as_object)
                         .is_none_or(|p| p.is_empty());
-                    return if empty {
-                        "object".into()
-                    } else {
-                        "{…}".into()
-                    };
+                    return if empty { "object".into() } else { "{…}".into() };
                 }
                 self.nesting += 1;
                 let ty = self.object(schema, depth);
@@ -476,10 +466,7 @@ impl<'a> Renderer<'a> {
                         quoted(key)
                     };
                     let end = if self.compact { "" } else { ";" };
-                    fields.push(format!(
-                        "{name}{}: {ty}{end}",
-                        if optional { "?" } else { "" }
-                    ));
+                    fields.push(format!("{name}{}: {ty}{end}", if optional { "?" } else { "" }));
                 }
                 match schema.get("additionalProperties") {
                     Some(Value::Bool(false)) => {}
@@ -503,11 +490,7 @@ impl<'a> Renderer<'a> {
                     None => fields.push("[key: string]: unknown;".into()),
                 }
                 if fields.is_empty() {
-                    if self.compact {
-                        "{}".into()
-                    } else {
-                        "Record<string, never>".into()
-                    }
+                    if self.compact { "{}".into() } else { "Record<string, never>".into() }
                 } else if self.compact {
                     format!("{{ {} }}", fields.join("; "))
                 } else {

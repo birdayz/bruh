@@ -680,10 +680,7 @@ mod tests {
         assert_eq!(options.default.as_deref(), Some("max"));
         assert_eq!(provider.context_window("deepseek-v4-pro").await, Some(1000));
         assert!(!provider.shape("deepseek-v4-pro").await.vision);
-        assert_eq!(
-            provider.shape("deepseek-v4-pro").await.max_output,
-            Some(4096)
-        );
+        assert_eq!(provider.shape("deepseek-v4-pro").await.max_output, Some(4096));
         assert_eq!(provider.shape("deepseek-flash").await.max_output, None);
         // Not in the catalog: only Flash is known to take images.
         assert!(provider.shape("deepseek-flash").await.vision);

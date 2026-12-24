@@ -6900,11 +6900,7 @@ fn a_retired_computers_section_is_ignored_at_startup_and_on_reload() {
     .unwrap();
     pty.pump_for(Duration::from_millis(500));
     for name in ["first", "second", "third"] {
-        assert!(
-            !pty.vt.screen().contains(name),
-            "{name}: {}",
-            pty.vt.screen()
-        );
+        assert!(!pty.vt.screen().contains(name), "{name}: {}", pty.vt.screen());
     }
     assert_eq!(pty.vt.typed(), "retired draft");
 }

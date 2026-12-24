@@ -345,7 +345,10 @@ async fn script_only_mode_exposes_one_tool_and_runs_builtins_tasks_and_diffs_nat
             _ => None,
         })
         .unwrap();
-    assert!(result_text.contains("bgOut: bg-done"), "{result_text}");
+    assert!(
+        result_text.contains("bgOut: bg-done"),
+        "{result_text}"
+    );
     agent.tasks().shutdown(bruh_core::process::GRACE).await;
 }
 
@@ -444,10 +447,7 @@ async fn bash_resolves_the_exit_status_and_both_streams() {
     assert_eq!(value["bigOut"], json!([5, true, "tail\n"]));
     assert_eq!(value["bigErr"], json!([0, "small\n", true]));
     assert!(
-        value["timeout"]
-            .as_str()
-            .unwrap()
-            .contains("timed out after 100ms"),
+        value["timeout"].as_str().unwrap().contains("timed out after 100ms"),
         "{value}"
     );
     assert!(
@@ -479,8 +479,7 @@ async fn a_returned_bash_result_reads_as_its_three_fields() {
 #[tokio::test]
 async fn the_old_bash_helpers_are_gone() {
     for helper in ["nothrow", "text", "json"] {
-        let (output, is_error) =
-            script_result(&format!("return await bash.{helper}('true');")).await;
+        let (output, is_error) = script_result(&format!("return await bash.{helper}('true');")).await;
         assert!(is_error, "{helper}: {output}");
         assert!(
             output.contains("{exitCode, stdout, stderr}"),
@@ -1056,10 +1055,7 @@ async fn commits_a_scripts_commands_made_reach_its_presentation() {
     let [push] = exec.pushes.as_slice() else {
         panic!("one push: {:?}", exec.pushes)
     };
-    assert_eq!(
-        (push.remote.as_str(), push.branch.as_str()),
-        ("origin", "main")
-    );
+    assert_eq!((push.remote.as_str(), push.branch.as_str()), ("origin", "main"));
     assert_eq!(push.commits, std::slice::from_ref(&exec.commits[0].hash));
 }
 

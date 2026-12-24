@@ -1,6 +1,6 @@
 //! Ephemeral TypeScript execution. This in-process interpreter is not an OS sandbox.
-use bruh_core::execution::CallError;
 pub use bruh_core::execution::{Host, Operation};
+use bruh_core::execution::CallError;
 use serde_json::Value;
 use std::{
     sync::{
@@ -2126,8 +2126,6 @@ pub fn catalog_revision(operations: &[Operation]) -> String {
 }
 
 #[cfg(test)]
-mod describe_tests;
-#[cfg(test)]
 mod friction_tests;
 #[cfg(test)]
 mod handoff_tests;
@@ -2135,6 +2133,8 @@ mod handoff_tests;
 mod module_tests;
 #[cfg(test)]
 mod native_sdk_tests;
+#[cfg(test)]
+mod describe_tests;
 #[cfg(test)]
 mod node_tests;
 #[cfg(test)]

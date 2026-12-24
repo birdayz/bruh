@@ -10,8 +10,8 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use crate::tool::{
-    Async, Command, Concurrency, Done, Tool, ToolCtx, ToolDef, ToolOut, ToolPresentation,
-    ToolRenderer,
+    Async, Command, Concurrency, Done, Tool, ToolCtx, ToolDef, ToolOut,
+    ToolPresentation, ToolRenderer,
 };
 
 const MAX_BYTES: usize = 60_000;
@@ -2099,12 +2099,7 @@ mod tests {
             Ok(json!({"exitCode": 3, "stdout": "out\n", "stderr": "err\n"}))
         );
 
-        let out = run(
-            &Bash::default(),
-            &ctx,
-            json!({ "command": "printf '{\"a\":1}'" }),
-        )
-        .await;
+        let out = run(&Bash::default(), &ctx, json!({ "command": "printf '{\"a\":1}'" })).await;
         assert!(!out.is_error);
         assert_eq!(
             out.code_value(false),
@@ -2534,11 +2529,7 @@ mod tests {
         let out = stream(Stream::Stdout);
         // stdout's first bytes are in the head and its last in the tail:
         // stderr is too small to push either out.
-        assert!(
-            out.starts_with("out 000001\nout 000002\n"),
-            "{}",
-            &out[..40]
-        );
+        assert!(out.starts_with("out 000001\nout 000002\n"), "{}", &out[..40]);
         assert!(out.ends_with("out 200000\n"), "{}", &out[out.len() - 40..]);
         // Exactly one gap, after the head.
         let gaps: Vec<usize> = read
@@ -2568,14 +2559,8 @@ mod tests {
         for (stream, prefix, step) in [(Stream::Stdout, "out ", 1), (Stream::Stderr, "err ", 100)] {
             let (before, after) = (lines(head, stream, prefix), lines(tail, stream, prefix));
             for kept in [&before, &after] {
-                assert!(
-                    kept.windows(2).all(|w| w[1] == w[0] + step),
-                    "{prefix}{kept:?}"
-                );
-                assert!(
-                    kept.iter().all(|n| n % step == 0 && *n <= 200_000),
-                    "{prefix}{kept:?}"
-                );
+                assert!(kept.windows(2).all(|w| w[1] == w[0] + step), "{prefix}{kept:?}");
+                assert!(kept.iter().all(|n| n % step == 0 && *n <= 200_000), "{prefix}{kept:?}");
             }
             if let (Some(last), Some(first)) = (before.last(), after.first()) {
                 assert!(last < first, "{prefix}{last} then {first}");
@@ -3384,10 +3369,7 @@ mod tests {
         }
         std::fs::write(&go, "").unwrap();
         eventually("the command never ended", || spool.join("exit").exists()).await;
-        assert!(
-            started.elapsed() < timeout,
-            "the command ended too late to test"
-        );
+        assert!(started.elapsed() < timeout, "the command ended too late to test");
         let cont = (tokio::time::Instant::now() + EXIT_DRAIN + Duration::from_secs(1))
             .max(started + timeout + Duration::from_secs(1));
         tokio::time::sleep_until(cont).await;

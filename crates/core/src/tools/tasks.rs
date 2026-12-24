@@ -347,17 +347,9 @@ mod tests {
         let t = TasksTool(tasks.clone());
         let collect_now = json!({ "action": "collect", "id": tasks.public_id(id), "now": true });
 
-        assert_eq!(
-            activity.waited_on(),
-            None,
-            "starting it is not waiting on it"
-        );
+        assert_eq!(activity.waited_on(), None, "starting it is not waiting on it");
         let out = call(&t, collect_now.clone()).await;
-        assert!(
-            !out.text.contains("hint"),
-            "the root's wording: {}",
-            out.text
-        );
+        assert!(!out.text.contains("hint"), "the root's wording: {}", out.text);
         assert_eq!(activity.waited_on(), Some(tasks.public_id(id)));
 
         activity.set_requests(vec![7]);

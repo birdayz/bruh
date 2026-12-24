@@ -55,19 +55,15 @@ impl Carried {
     }
 
     /// Run `fut` where this was taken, as far as live output goes.
-    pub fn scope<F>(
-        self,
-        fut: F,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send>>
+    pub fn scope<F>(self, fut: F) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send>>
     where
         F: std::future::Future + Send + 'static,
     {
-        let fut: std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send>> =
-            if self.withheld {
-                Box::pin(withhold(fut))
-            } else {
-                Box::pin(fut)
-            };
+        let fut: std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send>> = if self.withheld {
+            Box::pin(withhold(fut))
+        } else {
+            Box::pin(fut)
+        };
         match self.output {
             Some(output) => Box::pin(CURRENT.scope(output, fut)),
             None => fut,
@@ -158,10 +154,7 @@ impl Log {
         // next, from a char boundary.
         while self.tail_bytes > TAIL {
             let excess = self.tail_bytes - TAIL;
-            let front = self
-                .tail
-                .front_mut()
-                .expect("bytes over the bound are in a chunk");
+            let front = self.tail.front_mut().expect("bytes over the bound are in a chunk");
             if front.text.len() <= excess {
                 self.tail_bytes -= front.text.len();
                 self.tail.pop_front();
@@ -179,11 +172,7 @@ impl Log {
 
     fn append(chunks: &mut Vec<Chunk>, offset: u64, stream: Stream, text: &str) {
         match chunks.last_mut() {
-            Some(last)
-                if last.stream == stream
-                    && last.end() == offset
-                    && last.text.len() + text.len() <= JOIN =>
-            {
+            Some(last) if last.stream == stream && last.end() == offset && last.text.len() + text.len() <= JOIN => {
                 last.text.push_str(text)
             }
             _ => chunks.push(Chunk {
@@ -196,11 +185,7 @@ impl Log {
 
     fn append_tail(chunks: &mut VecDeque<Chunk>, offset: u64, stream: Stream, text: &str) {
         match chunks.back_mut() {
-            Some(last)
-                if last.stream == stream
-                    && last.end() == offset
-                    && last.text.len() + text.len() <= JOIN =>
-            {
+            Some(last) if last.stream == stream && last.end() == offset && last.text.len() + text.len() <= JOIN => {
                 last.text.push_str(text)
             }
             _ => chunks.push_back(Chunk {
@@ -369,10 +354,7 @@ mod tests {
     use super::*;
 
     fn text(read: &Read) -> String {
-        read.chunks
-            .iter()
-            .map(|chunk| chunk.text.as_str())
-            .collect()
+        read.chunks.iter().map(|chunk| chunk.text.as_str()).collect()
     }
 
     #[test]
@@ -484,8 +466,7 @@ mod tests {
     #[test]
     fn a_child_does_not_keep_its_parent_alive() {
         let parent = Output::new();
-        let child =
-            futures_util::FutureExt::now_or_never(parent.scope(async { Output::new() })).unwrap();
+        let child = futures_util::FutureExt::now_or_never(parent.scope(async { Output::new() })).unwrap();
         let weak = Arc::downgrade(&parent);
         drop(parent);
         assert!(weak.upgrade().is_none());

@@ -1762,19 +1762,13 @@ impl Host for RealBash {
         // Admitted here, where the call runs: the operation's own output gets
         // its parent, and its withholding, from what is current here.
         let id = self.1.spawn("bash", args.to_string(), async move {
-            let ctx = bruh_core::ToolCtx {
-                cwd: std::env::temp_dir(),
-            };
+            let ctx = bruh_core::ToolCtx { cwd: std::env::temp_dir() };
             match bruh_core::tools::Bash::default().run(args, &ctx).await {
                 ToolOut::Done(done) => done,
                 ToolOut::Deferred(pending) => pending.await,
             }
         });
-        let own = self
-            .1
-            .activity()
-            .output(id)
-            .expect("a visible task's output");
+        let own = self.1.activity().output(id).expect("a visible task's output");
         let mut changes = own.subscribe();
         while !own.read(0).ended {
             changes.changed().await.unwrap();
@@ -1791,8 +1785,7 @@ impl Host for RealBash {
 #[tokio::test]
 async fn a_script_s_live_output_is_what_its_commands_printed() {
     use bruh_core::task::output::{Output, Stream, withhold};
-    let source =
-        "await bash({command: 'echo out; echo err >&2'}); await bash({command: 'echo again'});";
+    let source = "await bash({command: 'echo out; echo err >&2'}); await bash({command: 'echo again'});";
     let host = std::sync::Arc::new(RealBash::default());
     let live = Output::new();
     live.scope(execute(source, host.clone(), Limits::default()))

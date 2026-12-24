@@ -66,11 +66,7 @@ pub fn load_inactive(path: &Path) -> Result<Loaded> {
 /// lease: the answer may be stale by the time it is used, so it may decide how
 /// to go about opening a journal, never whether writing it is safe.
 pub fn leased(path: &Path) -> bool {
-    let Ok(file) = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)
-    else {
+    let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(path) else {
         return false;
     };
     match lease(&file) {

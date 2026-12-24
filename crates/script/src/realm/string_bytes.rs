@@ -280,18 +280,13 @@ enum Units<'a> {
 
 /// Calls `f` with the units of `value` (converted with `ToString` when it is
 /// not a string) without copying them onto the guest heap.
-fn with_units<'js, T>(
-    ctx: &Ctx<'js>,
-    value: &Value<'js>,
-    f: impl FnOnce(Units<'_>) -> T,
-) -> Result<T> {
+fn with_units<'js, T>(ctx: &Ctx<'js>, value: &Value<'js>, f: impl FnOnce(Units<'_>) -> T) -> Result<T> {
     let context = ctx.as_raw().as_ptr();
     let mut data: *const std::ffi::c_void = std::ptr::null();
     let mut len: qjs::size_t = 0;
     let mut wide = false;
     unsafe {
-        let string =
-            qjs::JS_bruh_StringView(context, value.as_raw(), &mut data, &mut len, &mut wide);
+        let string = qjs::JS_bruh_StringView(context, value.as_raw(), &mut data, &mut len, &mut wide);
         if qjs::JS_IsException(string) {
             return Err(Error::Exception);
         }

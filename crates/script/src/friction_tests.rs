@@ -220,8 +220,7 @@ async fn a_wrong_name_says_what_exists() {
         "{value}"
     );
     assert!(
-        text("bashMember").contains("bash.bg")
-            && text("bashMember").contains("{exitCode, stdout, stderr}"),
+        text("bashMember").contains("bash.bg") && text("bashMember").contains("{exitCode, stdout, stderr}"),
         "{value}"
     );
     assert!(
@@ -260,21 +259,11 @@ async fn a_failure_without_an_exit_status_rejects_unchanged() {
         };
     "#).await;
     for key in ["grep", "remote", "tagged", "raw"] {
-        assert_eq!(
-            value[key],
-            json!({"error": "(exit 1, no output)", "own": []}),
-            "{key}: {value}"
-        );
+        assert_eq!(value[key], json!({"error": "(exit 1, no output)", "own": []}), "{key}: {value}");
     }
-    assert_eq!(
-        value["refused"]["error"], "tool call blocked: (exit 1, no output)",
-        "{value}"
-    );
+    assert_eq!(value["refused"]["error"], "tool call blocked: (exit 1, no output)", "{value}");
     assert!(
-        value["misuse"]["error"]
-            .as_str()
-            .unwrap()
-            .contains("expected"),
+        value["misuse"]["error"].as_str().unwrap().contains("expected"),
         "{value}"
     );
 }

@@ -171,8 +171,8 @@ async fn frontend_factories_advertise_current_browser_catalog_after_resume() {
         config.tools.mode = bruh_config::ToolMode::Standard;
         config
     }))
-    .await
-    .unwrap();
+        .await
+        .unwrap();
     // Exercise the real frontend factory path, not just registration in isolation.
     for disabled in [false, true] {
         let provider = Arc::new(BrowserCatalogProvider::default());
