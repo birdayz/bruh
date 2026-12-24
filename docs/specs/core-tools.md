@@ -972,9 +972,14 @@ login shell's `PATH` rather than trusting user-writable directories as root.
 - A command is done when its shell exits. If something it started (a server, a
   daemon, a `&` job) still holds stdout or stderr, the call waits 2 s more for
   output, then returns what it has with a line saying the rest is not shown
-  and that process was left running. The pipe is still read, into nothing, so
-  its writes do not fail. A finished command's process group is released, not
-  killed: what it started on purpose outlives the call.
+  and that process was left running. On Linux, a supervised command (below)
+  that ended on its own keeps waiting, up to 60 s more, while nothing holds its
+  output pipes for writing: what is left is only bruh's own pumps copying what
+  it wrote, or the reading catching up, on a busy machine. That is part of the
+  result, not something left running; the wait ends as soon as the copying
+  does, and the command's deadline does not stop it. The pipe is still read,
+  into nothing, so its writes do not fail. A finished command's process group
+  is released, not killed: what it started on purpose outlives the call.
 - With `timeout_ms`, that is the command's deadline and nothing moves to the
   background. A command past its deadline is an error, not a hang: its process
   group is killed, and the error carries the output captured until then,

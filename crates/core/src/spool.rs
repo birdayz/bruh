@@ -318,6 +318,92 @@ fn held(_paths: &[PathBuf]) -> bool {
     false
 }
 
+/// Who holds the spool at `dir`'s output open: the pids of its output pumps
+/// (`cat`s reading a pipe into a file, which open the pipe read-only), and
+/// whether anything holds a pipe for writing (the command, or what it left
+/// running with its output). Without the pipes (the supervisor fell back to
+/// writing the files directly) whoever holds a file is a writer.
+#[cfg(target_os = "linux")]
+fn holders(dir: &Path) -> (Vec<i32>, bool) {
+    let fifos = [dir.join("out"), dir.join("err")];
+    let files = [dir.join("stdout"), dir.join("stderr")];
+    let piped = fifos.iter().all(|fifo| fifo.exists());
+    let me = std::process::id();
+    let (mut pumps, mut writer) = (Vec::new(), false);
+    let Ok(procs) = std::fs::read_dir("/proc") else {
+        return (pumps, writer);
+    };
+    for process in procs.flatten() {
+        let Some(pid) = process
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+            .filter(|pid| *pid != me)
+        else {
+            continue;
+        };
+        let Ok(fds) = std::fs::read_dir(process.path().join("fd")) else {
+            continue;
+        };
+        let mut pump = false;
+        for fd in fds.flatten() {
+            let Ok(target) = std::fs::read_link(fd.path()) else {
+                continue;
+            };
+            if fifos.contains(&target) {
+                // O_ACCMODE of the descriptor: 0 is read-only.
+                let flags =
+                    std::fs::read_to_string(process.path().join("fdinfo").join(fd.file_name()))
+                        .ok()
+                        .and_then(|info| {
+                            info.lines()
+                                .find_map(|line| line.strip_prefix("flags:"))
+                                .and_then(|flags| u32::from_str_radix(flags.trim(), 8).ok())
+                        });
+                match flags {
+                    Some(flags) if flags & 3 == 0 => pump = true,
+                    Some(_) => writer = true,
+                    // Closed between the link and its fdinfo: a pump that
+                    // finished, not a writer.
+                    None => {}
+                }
+            } else if files.contains(&target) {
+                if piped {
+                    pump = true;
+                } else {
+                    writer = true;
+                }
+            }
+        }
+        if pump {
+            pumps.push(pid as i32);
+        }
+    }
+    (pumps, writer)
+}
+
+/// Whether nothing the command left running holds the spool at `dir`'s
+/// output: at most its own output pumps, still copying what it wrote, or
+/// nothing at all and only the reading has yet to catch up. Something left
+/// running holds a pipe for writing. Only Linux can tell; elsewhere this
+/// says no, and a slow drain counts as something left running, as before.
+#[cfg(target_os = "linux")]
+pub(crate) fn nothing_left_running(dir: &Path) -> bool {
+    !holders(dir).1
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn nothing_left_running(_dir: &Path) -> bool {
+    false
+}
+
+/// The output pumps of the spool at `dir`, for tests to wait until they are
+/// attached and to stop them as a busy machine would.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn pump_pids(dir: &Path) -> Vec<i32> {
+    holders(dir).0
+}
+
 /// One of a supervised command's output files, read as it grows: the
 /// counterpart of a pipe, which ends when the command has ended and nothing it
 /// started still holds the output open. The same end here, so a command that
@@ -336,6 +422,11 @@ pub(crate) struct Tail {
 }
 
 impl Tail {
+    /// The spool this file is in.
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// Whether the command that writes this file has ended and nothing holds
     /// it open any more.
     fn finished(&mut self) -> bool {
