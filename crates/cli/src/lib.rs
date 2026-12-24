@@ -844,16 +844,17 @@ impl BrowserProfiles {
     }
 }
 
-fn profile_entry(profile: bruh_web::browser_profiles::Profile) -> bruh_tui::BrowserProfileEntry {
-    bruh_tui::BrowserProfileEntry {
+fn profile_entry(profile: bruh_web::browser_profiles::Profile) -> bruh_proto::pb::BrowserProfile {
+    bruh_proto::pb::BrowserProfile {
         name: profile.name,
         path: profile.path,
         in_use: profile.in_use,
+        ..Default::default()
     }
 }
 
 impl bruh_tui::BrowserProfile for BrowserProfiles {
-    fn list(&self) -> Result<Vec<bruh_tui::BrowserProfileEntry>> {
+    fn list(&self) -> Result<Vec<bruh_proto::pb::BrowserProfile>> {
         Ok(bruh_web::browser_profiles::list(self.home()?)?
             .into_iter()
             .map(profile_entry)
@@ -2729,9 +2730,9 @@ mod browser_profile_tests {
 
     struct Control(Mutex<Vec<String>>);
     impl BrowserProfile for Control {
-        fn list(&self) -> Result<Vec<bruh_tui::BrowserProfileEntry>> {
+        fn list(&self) -> Result<Vec<bruh_proto::pb::BrowserProfile>> {
             self.0.lock().unwrap().push("list".into());
-            Ok(vec![bruh_tui::BrowserProfileEntry {
+            Ok(vec![bruh_proto::pb::BrowserProfile {
                 name: "example".into(),
                 path: "/fixture/profile with spaces".into(),
                 in_use: true,

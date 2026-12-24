@@ -968,7 +968,7 @@ pub type SaveSelection = dyn Fn(&ProviderId, &str, Option<&str>) -> Result<()> +
 
 pub use bruh_core::provider::ProviderLogin;
 
-pub use browser_profiles::{BrowserProfile, BrowserProfileEntry};
+pub use browser_profiles::BrowserProfile;
 pub use browser_view::BrowserView;
 
 /// Frontend-neutral projection of one configured MCP server's current runtime.

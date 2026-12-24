@@ -670,7 +670,7 @@ impl bruh_tui::ForkFactory for Forks {
 struct BrowserProfiles(Arc<Link>);
 
 impl bruh_tui::BrowserProfile for BrowserProfiles {
-    fn list(&self) -> Result<Vec<bruh_tui::BrowserProfileEntry>> {
+    fn list(&self) -> Result<Vec<pb::BrowserProfile>> {
         let link = &self.0;
         let list = link.call(link.client.list_browser_profiles(
             pb::ListBrowserProfilesRequest {
@@ -678,16 +678,7 @@ impl bruh_tui::BrowserProfile for BrowserProfiles {
                 ..Default::default()
             },
         ))?;
-        Ok(list
-            .into_owned()
-            .profiles
-            .into_iter()
-            .map(|profile| bruh_tui::BrowserProfileEntry {
-                name: profile.name,
-                path: profile.path,
-                in_use: profile.in_use,
-            })
-            .collect())
+        Ok(list.into_owned().profiles)
     }
 
     fn select(&self, name_or_path: &str) -> Result<String> {
