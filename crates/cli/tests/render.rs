@@ -4153,6 +4153,23 @@ fn an_unsaved_session_on_an_embedded_host_writes_nothing() {
         .filter(|name| name.ends_with(".jsonl") || name.ends_with(".settings.json"))
         .collect();
     assert!(saved.is_empty(), "saved: {saved:?}");
+
+    // A fresh one, too, after a turn.
+    let mut pty = Session::new(&says("fresh answer")).in_process(false).start();
+    pty.type_text("fresh question");
+    pty.send(key::ENTER);
+    pty.until(|vt| {
+        vt.transcript().iter().any(|row| row == "fresh answer") && vt.prompt().is_some()
+    });
+    pty.send(key::CTRL_D);
+    pty.wait_for_exit(Duration::from_secs(60));
+    let saved: Vec<_> = std::fs::read_dir(journal.parent().unwrap())
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name != "resume.jsonl")
+        .filter(|name| name.ends_with(".jsonl") || name.ends_with(".settings.json"))
+        .collect();
+    assert!(saved.is_empty(), "a fresh unsaved session saved: {saved:?}");
 }
 
 #[test]

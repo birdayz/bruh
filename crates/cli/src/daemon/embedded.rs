@@ -96,11 +96,23 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
                 .join(", ")
         );
     };
+    let store = match store {
+        Some(store) => store,
+        // `--no-session`: the host still needs a catalog to open nothing from.
+        None => {
+            let root = default_sessions_dir()
+                .parent()
+                .expect("sessions has a parent")
+                .to_path_buf();
+            let storage = opts.storage;
+            tokio::task::spawn_blocking(move || storage.open(&root)).await??
+        }
+    };
     // The picker can recover an expired sign-in; anything else fails now. A
     // resumed journal runs on its own provider unless one was named, as in
     // process, so that is the one that has to be ready.
-    let resumed = match (&opts.resume, &store) {
-        (Some(path), Some(store)) if !opts.provider_explicit => {
+    let resumed = match &opts.resume {
+        Some(path) if !opts.provider_explicit => {
             store.metadata(path).ok().map(|info| info.meta.provider)
         }
         _ => None,
@@ -116,18 +128,6 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
     {
         ready.ready()?;
     }
-    let store = match store {
-        Some(store) => store,
-        // `--no-session`: the host still needs a catalog to open nothing from.
-        None => {
-            let root = default_sessions_dir()
-                .parent()
-                .expect("sessions has a parent")
-                .to_path_buf();
-            let storage = opts.storage;
-            tokio::task::spawn_blocking(move || storage.open(&root)).await??
-        }
-    };
     let cwd = std::env::current_dir()?;
     let mut options = bruh_web::Options::new(
         // Never bound: the host serves only the in-memory channel below.
