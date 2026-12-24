@@ -198,6 +198,13 @@ impl<'a> Run<'a> {
     /// Record the picture as it is now, while something animates: a spinner
     /// frame is not a difference, so every frame is the same glyph here.
     fn glance(&mut self, label: &str) {
+        // Between frames, as a terminal shows them: a read can end in the
+        // middle of a synchronized update, and a loaded machine makes that
+        // likely.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while self.pty.vt.sync_depth != 0 && std::time::Instant::now() < deadline {
+            self.pty.pump(Duration::from_millis(5));
+        }
         let mut seen = Seen::of(self.pty);
         for row in &mut seen.rows {
             let spinning = row.chars().any(|c| ('\u{2800}'..='\u{28ff}').contains(&c));
