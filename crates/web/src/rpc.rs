@@ -807,10 +807,13 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
                     .await;
             }
             if !req_path.is_empty() {
-                let id = self
-                    .0
-                    .id_for_any(std::path::Path::new(req_path))
-                    .map_err(invalid)?;
+                let path = std::path::Path::new(req_path);
+                // A journal elsewhere is opened, never made up: a new one is
+                // `journal`'s.
+                if path.parent() != Some(self.0.options.directory.as_path()) && !path.is_file() {
+                    return Err(invalid(format!("no journal at {}", path.display())));
+                }
+                let id = self.0.id_for_any(path).map_err(invalid)?;
                 self.0
                     .hub
                     .get_native(&self.0, &id, options)

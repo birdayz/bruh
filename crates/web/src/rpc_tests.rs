@@ -2317,6 +2317,7 @@ async fn typed_service_round_trips_unary_watch_errors_and_resume_over_unix() {
         .await
         .unwrap_err();
     assert_eq!(error.code, connectrpc::ErrorCode::InvalidArgument);
+    // A journal outside the session directory opens only if it is there.
     let error = client
         .create_conversation(pb::CreateConversationRequest {
             path: Some(dir.path().join("outside.jsonl").display().to_string()),

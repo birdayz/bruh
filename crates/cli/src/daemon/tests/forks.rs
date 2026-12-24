@@ -116,7 +116,7 @@ async fn switched_session_factory_has_fresh_authority_and_runs_while_source_prov
     opts.no_desktop = true;
     opts.model = Some("stale-startup-model".into());
     opts.effort = Some("stale-startup-effort".into());
-    let factory = CliFactory::for_forks(
+    let factory = CliFactory::for_switches(
         provider.clone(),
         providers,
         hub.handle().current().value.clone(),
@@ -255,7 +255,7 @@ async fn switched_session_factory_installs_goal_namespace_and_pauses_inherited_g
     let mut opts = web_browser_opts(crate::Command::Web);
     opts.no_browser = true;
     opts.no_desktop = true;
-    let factory = CliFactory::for_forks(
+    let factory = CliFactory::for_switches(
         provider,
         providers,
         hub.handle().current().value.clone(),

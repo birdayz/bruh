@@ -292,9 +292,10 @@ pub struct Server {
     diagnostics: std::sync::OnceLock<Diagnostics>,
     /// Served in process by [`Server::embedded`] (RFC 0037).
     embedded: std::sync::atomic::AtomicBool,
-    /// Journals outside the session directory a socket client opened or
-    /// created (a terminal's `--resume` or `--session` path), by the id
-    /// each is live under.
+    /// Journals a socket client named by path (a terminal's `--resume` or
+    /// `--session`), outside the session directory or, for one it created,
+    /// inside it too, by the id each is live under: `path` returns exactly
+    /// these.
     external: Mutex<std::collections::HashMap<String, std::path::PathBuf>>,
     /// Journals a socket client made as copies of another, whose first open
     /// replays their history without continuing a turn it was running.
@@ -609,8 +610,8 @@ impl Server {
         }
     }
     /// The conversation id of the journal at `path`, which must be in this
-    /// server's session directory, or a journal elsewhere a socket client
-    /// already named ([`Server::id_for_any`]).
+    /// server's session directory, or one a socket client already named by
+    /// path ([`Server::id_for_any`], [`Server::pin_journal`]).
     fn id_for(&self, path: &std::path::Path) -> Result<String> {
         if let Some((id, _)) = self
             .external

@@ -610,7 +610,7 @@ What differs on a daemon from the embedded host:
   for whichever agent the message goes to, the root's or a viewed child's,
   and puts them back when it is refused.
 - Not yet available attached: explicit `:detach` and configuration
-  diagnostics. The palette and scrollback settings are read once at attach.
+  diagnostics.
 - A model or effort chosen attached is not saved as the next startup
   `selection`. In process it is, and the configuration runtime then warns that
   `selection` needs a restart (a diagnostics badge attached terminals do not show).

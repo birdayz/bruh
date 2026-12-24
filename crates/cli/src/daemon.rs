@@ -287,7 +287,7 @@ impl CliFactory {
     }
 
     #[cfg(test)]
-    pub(crate) fn for_forks(
+    pub(crate) fn for_switches(
         provider: Arc<dyn Provider>,
         providers: bruh_core::provider::Providers,
         provider_config: Arc<bruh_config::Config>,

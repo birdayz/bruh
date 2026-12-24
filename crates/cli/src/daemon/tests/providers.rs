@@ -254,7 +254,7 @@ async fn resume_uses_saved_account_and_model_not_explicit_startup_selection() {
     opts.model_explicit = true;
     opts.effort = Some("startup-effort".into());
     opts.effort_explicit = true;
-    let factory = CliFactory::for_forks(
+    let factory = CliFactory::for_switches(
         first_instance,
         providers,
         hub.handle().current().value.clone(),
@@ -338,7 +338,7 @@ async fn factories_preflight_only_the_selected_account_before_constructing_resou
     opts.model_explicit = true;
     opts.effort = Some("unused-startup-effort".into());
     opts.effort_explicit = true;
-    let factory = CliFactory::for_forks(
+    let factory = CliFactory::for_switches(
         startup.clone(),
         providers,
         hub.handle().current().value.clone(),
@@ -499,7 +499,7 @@ async fn web_can_open_a_signed_out_instance_but_no_model_attempt_reaches_it() {
     opts.no_desktop = true;
     opts.no_skills = true;
     let mut factory =
-        CliFactory::for_forks(provider.clone(), providers, config, hub.handle(), opts);
+        CliFactory::for_switches(provider.clone(), providers, config, hub.handle(), opts);
     factory.provider_login = Some(login.clone());
     let directory = tempfile::tempdir().unwrap();
     let mut web = bruh_web::Factory::create(&factory, directory.path().into())

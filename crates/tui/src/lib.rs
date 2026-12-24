@@ -2141,7 +2141,8 @@ impl Ui {
                 {
                     self.session_inputs.insert(path, kept);
                 }
-            } else {
+            } else if !left.text().is_empty() || !self.session_inputs.contains_key(&previous) {
+                // An empty editor does not replace a draft kept for later.
                 self.session_inputs.insert(previous, left);
             }
             self.view_root();
@@ -10361,6 +10362,15 @@ mod tests {
             assert!(matches!(ui.key(KeyEvent::from(KeyCode::Enter)),
                 Action::Submit(ref line) if line == text));
         }
+    }
+
+    #[test]
+    fn ctrl_h_is_backspace() {
+        let mut ui = ui(false);
+        ui.input.insert_str("draft");
+        // As a terminal that disambiguates keys reports it, not as Backspace.
+        ui.key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL));
+        assert_eq!(ui.input.text(), "draf");
     }
 
     #[test]
