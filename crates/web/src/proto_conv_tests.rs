@@ -696,7 +696,7 @@ fn agent_entry_proto_round_trips_live_step_bg_tasks_and_last_error() {
 }
 
 #[test]
-fn secret_state_round_trips_losslessly_through_protobuf() {
+fn secret_state_reaches_the_wire_with_every_field() {
     use bruh_secrets::{
         ItemKind, OriginMatch, SecretApprovalInfo, SecretApprovalItemInfo, SecretLeaseInfo,
         SecretRequestInfo, SecretRequestKind, SecretState, SecretTarget, VaultStatus,
@@ -850,8 +850,169 @@ fn secret_state_round_trips_losslessly_through_protobuf() {
     };
 
     let proto = wire(&secret_state_to_proto(&original));
-    let restored = secret_state_from_proto(&proto);
-    assert_eq!(restored, original);
+
+    use pb::secret_request_info::Kind as Request;
+    use pb::secret_target_info::Kind as Target;
+    let vaults: Vec<_> = proto
+        .vaults
+        .iter()
+        .map(|v| {
+            (
+                v.id.as_str(),
+                v.kind.as_str(),
+                v.state.as_known(),
+                v.reason.as_str(),
+                v.can_unlock_interactive,
+            )
+        })
+        .collect();
+    assert_eq!(
+        vaults,
+        [
+            (
+                "bw",
+                "bitwarden",
+                Some(pb::VaultState::VAULT_STATE_UNLOCKED),
+                "",
+                false
+            ),
+            (
+                "rbw",
+                "rbw",
+                Some(pb::VaultState::VAULT_STATE_LOCKED),
+                "locked by user",
+                true
+            ),
+            (
+                "broken",
+                "bitwarden",
+                Some(pb::VaultState::VAULT_STATE_UNAVAILABLE),
+                "bw binary missing",
+                false
+            ),
+        ]
+    );
+
+    assert_eq!(
+        proto.pending_requests.len(),
+        original.pending_requests.len()
+    );
+    for (sent, request) in proto
+        .pending_requests
+        .iter()
+        .zip(&original.pending_requests)
+    {
+        assert_eq!(sent.id, request.id);
+        assert_eq!(sent.created_at_ms, request.created_at_ms);
+        match (sent.kind.as_ref().unwrap(), &request.request) {
+            (Request::Approval(sent), SecretRequestKind::Approval(info)) => {
+                assert_eq!(sent.agent, info.agent);
+                match (
+                    sent.target
+                        .as_option()
+                        .and_then(|t| t.kind.as_ref())
+                        .unwrap(),
+                    &info.target,
+                ) {
+                    (
+                        Target::Browser(sent),
+                        SecretTarget::Browser {
+                            origin,
+                            tls_verified,
+                        },
+                    ) => {
+                        assert_eq!(&sent.origin, origin);
+                        assert_eq!(&sent.tls_verified, tls_verified);
+                    }
+                    (Target::Tool(sent), SecretTarget::Tool { name, summary }) => {
+                        assert_eq!(&sent.name, name);
+                        assert_eq!(&sent.summary, summary);
+                    }
+                    (Target::Elicitation(sent), SecretTarget::Elicitation { server, message }) => {
+                        assert_eq!(&sent.server, server);
+                        assert_eq!(&sent.message, message);
+                    }
+                    (sent, target) => panic!("{target:?} went out as {sent:?}"),
+                }
+                assert_eq!(sent.items.len(), info.items.len());
+                for (sent, item) in sent.items.iter().zip(&info.items) {
+                    assert_eq!(sent.vault, item.vault);
+                    assert_eq!(sent.item_id, item.item_id);
+                    assert_eq!(sent.item_name, item.item_name);
+                    assert_eq!(
+                        sent.item_kind.as_known(),
+                        Some(match item.item_kind {
+                            ItemKind::Login => pb::SecretItemKind::SECRET_ITEM_KIND_LOGIN,
+                            ItemKind::Card => pb::SecretItemKind::SECRET_ITEM_KIND_CARD,
+                            ItemKind::Identity => pb::SecretItemKind::SECRET_ITEM_KIND_IDENTITY,
+                            ItemKind::Note => pb::SecretItemKind::SECRET_ITEM_KIND_NOTE,
+                            ItemKind::Other => pb::SecretItemKind::SECRET_ITEM_KIND_OTHER,
+                        })
+                    );
+                    assert_eq!(sent.folder, item.folder);
+                    assert_eq!(sent.username, item.username);
+                    assert_eq!(sent.hosts, item.hosts);
+                    assert_eq!(sent.fields, item.fields);
+                    use pb::SecretOriginMatch as M;
+                    assert_eq!(
+                        sent.origin_match.as_known(),
+                        Some(match item.origin_match {
+                            OriginMatch::Matches => M::SECRET_ORIGIN_MATCH_MATCHES,
+                            OriginMatch::Mismatch => M::SECRET_ORIGIN_MATCH_MISMATCH,
+                            OriginMatch::NoSavedUris => M::SECRET_ORIGIN_MATCH_NO_SAVED_URIS,
+                            OriginMatch::InsecureHttp => M::SECRET_ORIGIN_MATCH_INSECURE_HTTP,
+                            OriginMatch::ExternalTool => M::SECRET_ORIGIN_MATCH_EXTERNAL_TOOL,
+                        })
+                    );
+                    assert_eq!(sent.warnings, item.warnings);
+                }
+            }
+            (Request::Unlock(sent), SecretRequestKind::Unlock(info)) => {
+                assert_eq!(sent.agent, info.agent);
+                assert_eq!(sent.vault, info.vault);
+                assert_eq!(sent.reason, info.reason);
+            }
+            (sent, request) => panic!("{request:?} went out as {sent:?}"),
+        }
+    }
+    // Every kind of target and item, and both kinds of request, were sent.
+    assert!(
+        proto
+            .pending_requests
+            .iter()
+            .any(|r| matches!(r.kind, Some(Request::Unlock(_))))
+    );
+
+    let leases: Vec<_> = proto
+        .active_leases
+        .iter()
+        .map(|l| {
+            (
+                l.id.as_str(),
+                l.agent.as_str(),
+                l.vault.as_str(),
+                l.item_id.as_str(),
+                l.item_name.as_str(),
+                l.target_label.as_str(),
+                l.fields.clone(),
+                l.expires_in_secs,
+            )
+        })
+        .collect();
+    assert_eq!(
+        leases,
+        [(
+            "lease-1",
+            "root",
+            "bw",
+            "item-1",
+            "GitHub",
+            "Browser · https://github.com",
+            vec!["password".to_string(), "username".to_string()],
+            287
+        )]
+    );
+    assert_eq!(proto.default_ttl_secs, Some(600));
 }
 
 #[test]

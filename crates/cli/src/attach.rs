@@ -1070,7 +1070,7 @@ struct State {
     title: Option<String>,
     title_revision: u64,
     transcripts: HashMap<String, bruh_tui::link::AgentTranscript>,
-    secrets: bruh_secrets::SecretState,
+    secrets: pb::SecretState,
     /// The conversation's MCP servers, as Ctrl-M shows them.
     mcp: Arc<[pb::McpServer]>,
     /// The remote computer each agent, the root included, is attached to.
@@ -1122,7 +1122,7 @@ impl Default for State {
             title: None,
             title_revision: 0,
             transcripts: HashMap::new(),
-            secrets: bruh_secrets::SecretState::default(),
+            secrets: pb::SecretState::default(),
             mcp: Arc::new([]),
             computers: HashMap::new(),
             browsers: Vec::new(),
@@ -1196,11 +1196,7 @@ impl State {
                 .iter()
                 .map(proto_conv::deleted_agent_from_proto)
                 .collect(),
-            secrets: snapshot
-                .secrets
-                .as_option()
-                .map(proto_conv::secret_state_from_proto)
-                .unwrap_or_default(),
+            secrets: snapshot.secrets.as_option().cloned().unwrap_or_default(),
             mcp: snapshot
                 .mcp
                 .as_option()
@@ -1884,7 +1880,7 @@ impl Link {
                 self.tasks.send_replace(());
             }
             Update::Secrets(secrets) => {
-                self.state.lock().unwrap().secrets = proto_conv::secret_state_from_proto(&secrets);
+                self.state.lock().unwrap().secrets = *secrets;
                 self.secrets.send_modify(|v| *v += 1);
             }
             Update::Mcp(list) => {
@@ -3358,7 +3354,7 @@ fn attached_from_proto(status: &pb::AgentStatus) -> Option<bruh_tui::computers::
 }
 
 impl bruh_tui::SecretControl for Link {
-    fn state(&self) -> bruh_secrets::SecretState {
+    fn state(&self) -> pb::SecretState {
         self.state.lock().unwrap().secrets.clone()
     }
 
@@ -3366,44 +3362,13 @@ impl bruh_tui::SecretControl for Link {
         self.secrets.subscribe()
     }
 
-    fn resolve(
-        &self,
-        request_id: &str,
-        decision: bruh_secrets::ApprovalDecision,
-    ) -> BoxFuture<'static, Result<()>> {
+    fn resolve(&self, decision: pb::ResolveSecretRequestRequest) -> BoxFuture<'static, Result<()>> {
         let client = self.client.clone();
-        let conversation_id = self.id();
-        let request_id = request_id.to_string();
-        self.later(async move {
-            let (decision_enum, ttl_secs, deny_reason) = match decision {
-                bruh_secrets::ApprovalDecision::Deny { reason } => (
-                    pb::SecretDecision::SECRET_DECISION_DENY,
-                    None,
-                    reason.unwrap_or_default(),
-                ),
-                bruh_secrets::ApprovalDecision::ApproveOnce => (
-                    pb::SecretDecision::SECRET_DECISION_APPROVE_ONCE,
-                    None,
-                    String::new(),
-                ),
-                bruh_secrets::ApprovalDecision::ApproveLease { ttl_secs } => (
-                    pb::SecretDecision::SECRET_DECISION_APPROVE_LEASE,
-                    ttl_secs,
-                    String::new(),
-                ),
-            };
-            client
-                .resolve_secret_request(pb::ResolveSecretRequestRequest {
-                    conversation_id,
-                    request_id,
-                    decision: decision_enum.into(),
-                    ttl_secs,
-                    deny_reason,
-                    ..Default::default()
-                })
-                .await
-                .map(|_| ())
-        })
+        let request = pb::ResolveSecretRequestRequest {
+            conversation_id: self.id(),
+            ..decision
+        };
+        self.later(async move { client.resolve_secret_request(request).await.map(|_| ()) })
     }
 
     fn unlock(

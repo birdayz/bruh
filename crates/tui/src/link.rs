@@ -304,12 +304,12 @@ pub type Agents = Arc<dyn AgentTable>;
 /// Secret manager control: vault status, pending approval/unlock prompts,
 /// and active target-scoped leases.
 pub trait SecretControl: Send + Sync {
-    fn state(&self) -> bruh_secrets::SecretState;
+    fn state(&self) -> bruh_proto::pb::SecretState;
     fn subscribe(&self) -> watch::Receiver<u64>;
+    /// Answer a pending request. The connection fills in the conversation.
     fn resolve(
         &self,
-        request_id: &str,
-        decision: bruh_secrets::ApprovalDecision,
+        decision: bruh_proto::pb::ResolveSecretRequestRequest,
     ) -> BoxFuture<'static, Result<()>>;
     fn unlock(
         &self,

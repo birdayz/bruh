@@ -12,7 +12,6 @@ bruh-proto.workspace = true
 bruh-web.workspace = true
 bruh-md.workspace = true
 bruh-agents.workspace = true
-bruh-secrets.workspace = true
 bruh-speech.workspace = true
 # The browser view (Ctrl-N): live types, frames and the catalog it watches.
 bruh-browser.workspace = true

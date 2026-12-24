@@ -7,12 +7,10 @@
 use std::mem;
 
 use anyhow::Result;
-use bruh_secrets::{
-    ApprovalDecision, ItemKind, OriginMatch, SecretApprovalInfo, SecretLeaseInfo,
-    SecretRequestInfo, SecretRequestKind, SecretState, SecretTarget, VaultStatus, VaultStatusInfo,
-    VaultUnlockInfo,
-};
+use bruh_proto::pb;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use pb::secret_request_info::Kind as RequestKind;
+use pb::secret_target_info::Kind as TargetKind;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -27,10 +25,8 @@ use crate::{panel, view};
 pub(crate) enum PromptOutcome {
     Stay,
     DismissWithdrawn,
-    Resolve {
-        request_id: String,
-        decision: ApprovalDecision,
-    },
+    /// The connection names the conversation.
+    Resolve(pb::ResolveSecretRequestRequest),
     Unlock {
         request_id: String,
         vault: String,
@@ -44,7 +40,7 @@ enum ActiveKind {
     Unlock,
 }
 
-/// Interactive prompt for pending [`SecretRequestInfo`] items (approval or masked unlock).
+/// Interactive prompt for pending [`pb::SecretRequestInfo`] items (approval or masked unlock).
 pub(crate) struct RequestPrompt {
     active_id: Option<String>,
     active_kind: Option<ActiveKind>,
@@ -77,7 +73,7 @@ impl Default for RequestPrompt {
 
 impl RequestPrompt {
     #[cfg(test)]
-    pub fn sync(&mut self, requests: &[SecretRequestInfo]) -> bool {
+    pub fn sync(&mut self, requests: &[pb::SecretRequestInfo]) -> bool {
         self.sync_requests(requests, None, None)
     }
 
@@ -91,7 +87,7 @@ impl RequestPrompt {
     /// becomes active (requiring an input drain and arming delay).
     pub fn sync_requests(
         &mut self,
-        requests: &[SecretRequestInfo],
+        requests: &[pb::SecretRequestInfo],
         busy_id: Option<&str>,
         self_resolved_id: Option<&str>,
     ) -> bool {
@@ -102,7 +98,7 @@ impl RequestPrompt {
             if busy_id == Some(active.as_str()) {
                 return false;
             }
-            if let Some(req) = requests.iter().find(|r| &r.id == active) {
+            if let Some(req) = shown(requests).find(|r| &r.id == active) {
                 self.active_kind = Some(request_kind(req));
                 return false;
             }
@@ -120,7 +116,7 @@ impl RequestPrompt {
             self.withdrawn = true;
             return false;
         }
-        let next = requests.iter().min_by_key(|r| (r.created_at_ms, &r.id));
+        let next = shown(requests).min_by_key(|r| (r.created_at_ms, &r.id));
         let next_id = next.map(|r| r.id.clone());
         let next_kind = next.map(request_kind);
         let changed = next_id.is_some() && next_id != self.active_id;
@@ -144,20 +140,20 @@ impl RequestPrompt {
 
     fn active_request<'a>(
         &self,
-        requests: &'a [SecretRequestInfo],
-    ) -> Option<&'a SecretRequestInfo> {
+        requests: &'a [pb::SecretRequestInfo],
+    ) -> Option<&'a pb::SecretRequestInfo> {
         let id = self.active_id.as_deref()?;
-        requests.iter().find(|r| r.id == id)
+        shown(requests).find(|r| r.id == id)
     }
 
-    pub fn paste(&mut self, text: &str, requests: &[SecretRequestInfo]) {
+    pub fn paste(&mut self, text: &str, requests: &[pb::SecretRequestInfo]) {
         if self.withdrawn || !self.armed || self.busy {
             return;
         }
         let Some(req) = self.active_request(requests) else {
             return;
         };
-        if !matches!(req.request, SecretRequestKind::Unlock(_)) {
+        if !matches!(req.kind, Some(RequestKind::Unlock(_))) {
             return;
         }
         for ch in text.chars() {
@@ -167,7 +163,7 @@ impl RequestPrompt {
         }
     }
 
-    pub fn key(&mut self, key: KeyEvent, requests: &[SecretRequestInfo]) -> PromptOutcome {
+    pub fn key(&mut self, key: KeyEvent, requests: &[pb::SecretRequestInfo]) -> PromptOutcome {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         if self.withdrawn {
@@ -182,41 +178,40 @@ impl RequestPrompt {
         if !self.armed || self.busy {
             return PromptOutcome::Stay;
         }
-        match &req.request {
-            SecretRequestKind::Approval(_) => {
+        let resolve = |decision: pb::SecretDecision, deny_reason: &str| {
+            PromptOutcome::Resolve(pb::ResolveSecretRequestRequest {
+                request_id: req.id.clone(),
+                decision: decision.into(),
+                deny_reason: deny_reason.into(),
+                ..Default::default()
+            })
+        };
+        let deny = || resolve(pb::SecretDecision::SECRET_DECISION_DENY, "");
+        match &req.kind {
+            None => PromptOutcome::Stay,
+            Some(RequestKind::Approval(_)) => {
                 if ctrl && key.code == KeyCode::Char('c') {
-                    return PromptOutcome::Resolve {
-                        request_id: req.id.clone(),
-                        decision: ApprovalDecision::Deny { reason: None },
-                    };
+                    return deny();
                 }
                 if self.confirm_lease {
                     self.confirm_lease = false;
                     return match key.code {
-                        KeyCode::Char('a' | 'A') if !ctrl && !alt => PromptOutcome::Resolve {
-                            request_id: req.id.clone(),
-                            decision: ApprovalDecision::ApproveLease { ttl_secs: None },
-                        },
+                        KeyCode::Char('a' | 'A') if !ctrl && !alt => {
+                            resolve(pb::SecretDecision::SECRET_DECISION_APPROVE_LEASE, "")
+                        }
                         _ => PromptOutcome::Stay,
                     };
                 }
                 match key.code {
-                    KeyCode::Char('y' | 'Y') if !ctrl && !alt => PromptOutcome::Resolve {
-                        request_id: req.id.clone(),
-                        decision: ApprovalDecision::ApproveOnce,
-                    },
+                    KeyCode::Char('y' | 'Y') if !ctrl && !alt => {
+                        resolve(pb::SecretDecision::SECRET_DECISION_APPROVE_ONCE, "")
+                    }
                     KeyCode::Char('a' | 'A') if !ctrl && !alt => {
                         self.confirm_lease = true;
                         PromptOutcome::Stay
                     }
-                    KeyCode::Char('n' | 'N') if !ctrl && !alt => PromptOutcome::Resolve {
-                        request_id: req.id.clone(),
-                        decision: ApprovalDecision::Deny { reason: None },
-                    },
-                    KeyCode::Esc => PromptOutcome::Resolve {
-                        request_id: req.id.clone(),
-                        decision: ApprovalDecision::Deny { reason: None },
-                    },
+                    KeyCode::Char('n' | 'N') if !ctrl && !alt => deny(),
+                    KeyCode::Esc => deny(),
                     KeyCode::Up | KeyCode::Char('k') if !ctrl && !alt => {
                         self.scroll = self.scroll.saturating_sub(1);
                         PromptOutcome::Stay
@@ -244,23 +239,18 @@ impl RequestPrompt {
                     _ => PromptOutcome::Stay,
                 }
             }
-            SecretRequestKind::Unlock(info) => {
+            Some(RequestKind::Unlock(info)) => {
                 if ctrl && key.code == KeyCode::Char('c') {
                     self.password.zeroize();
-                    return PromptOutcome::Resolve {
-                        request_id: req.id.clone(),
-                        decision: ApprovalDecision::Deny { reason: None },
-                    };
+                    return deny();
                 }
                 match key.code {
                     KeyCode::Esc => {
                         self.password.zeroize();
-                        PromptOutcome::Resolve {
-                            request_id: req.id.clone(),
-                            decision: ApprovalDecision::Deny {
-                                reason: Some("vault unlock cancelled".into()),
-                            },
-                        }
+                        resolve(
+                            pb::SecretDecision::SECRET_DECISION_DENY,
+                            "vault unlock cancelled",
+                        )
                     }
                     KeyCode::Enter => {
                         let taken = mem::replace(&mut self.password, Zeroizing::new(String::new()));
@@ -290,7 +280,7 @@ impl RequestPrompt {
         }
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, requests: &[SecretRequestInfo]) {
+    pub fn draw(&mut self, frame: &mut Frame, requests: &[pb::SecretRequestInfo]) {
         if self.withdrawn {
             self.draw_withdrawn(frame);
             return;
@@ -310,9 +300,11 @@ impl RequestPrompt {
             );
             return;
         };
-        match &req.request {
-            SecretRequestKind::Approval(info) => self.draw_approval(frame, info, requests.len()),
-            SecretRequestKind::Unlock(info) => self.draw_unlock(frame, info, requests.len()),
+        let total = shown(requests).count();
+        match &req.kind {
+            Some(RequestKind::Approval(info)) => self.draw_approval(frame, info, total),
+            Some(RequestKind::Unlock(info)) => self.draw_unlock(frame, info, total),
+            None => {}
         }
     }
 
@@ -346,13 +338,14 @@ impl RequestPrompt {
         );
     }
 
-    fn draw_approval(&mut self, frame: &mut Frame, info: &SecretApprovalInfo, total: usize) {
+    fn draw_approval(&mut self, frame: &mut Frame, info: &pb::SecretApprovalInfo, total: usize) {
         let heading = if total > 1 {
             format!("Secret access approval ({total} pending)")
         } else {
             "Secret access approval".into()
         };
-        let target = target_label(&info.target);
+        let target_kind = info.target.as_option().and_then(|t| t.kind.as_ref());
+        let target = target_label(target_kind);
         let subtitle = Line::from(vec![
             Span::styled(format!("Agent {}", sanitize(&info.agent)), Style::default()),
             Span::styled(" · ", panel::muted()),
@@ -388,21 +381,18 @@ impl RequestPrompt {
             field("Agent", &info.agent, Style::default().fg(panel::ACCENT)),
             field("Target", &target, Style::default()),
         ];
-        match &info.target {
-            SecretTarget::Browser {
-                tls_verified: false,
-                ..
-            } => {
+        match target_kind {
+            Some(TargetKind::Browser(browser)) if !browser.tls_verified => {
                 rows.push(Line::styled(
                     "⚠ TLS verification disabled (ignore_https_errors)",
                     Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
                 ));
             }
-            SecretTarget::Tool { summary, .. } if !summary.is_empty() => {
-                rows.push(field("Summary", summary, panel::muted()));
+            Some(TargetKind::Tool(tool)) if !tool.summary.is_empty() => {
+                rows.push(field("Summary", &tool.summary, panel::muted()));
             }
-            SecretTarget::Elicitation { message, .. } if !message.is_empty() => {
-                rows.push(field("Message", message, panel::muted()));
+            Some(TargetKind::Elicitation(elicitation)) if !elicitation.message.is_empty() => {
+                rows.push(field("Message", &elicitation.message, panel::muted()));
             }
             _ => {}
         }
@@ -412,7 +402,11 @@ impl RequestPrompt {
             rows.push(field("Vault", &item.vault, Style::default()));
             rows.push(field(
                 "Item",
-                &format!("{} ({})", item.item_name, item_kind_label(item.item_kind)),
+                &format!(
+                    "{} ({})",
+                    item.item_name,
+                    item_kind_label(item.item_kind.as_known())
+                ),
                 Style::default().add_modifier(Modifier::BOLD),
             ));
             if let Some(folder) = &item.folder {
@@ -429,7 +423,7 @@ impl RequestPrompt {
             if !item.hosts.is_empty() {
                 rows.push(field("Saved URIs", &item.hosts.join(", "), panel::muted()));
             }
-            let (badge, badge_style) = origin_match_style(item.origin_match);
+            let (badge, badge_style) = origin_match_style(item.origin_match.as_known());
             rows.push(field("Origin", badge, badge_style));
             for warning in &item.warnings {
                 rows.push(Line::from(vec![
@@ -475,7 +469,7 @@ impl RequestPrompt {
         self.scroll = render_lines(frame, area, rows, self.scroll);
     }
 
-    fn draw_unlock(&self, frame: &mut Frame, info: &VaultUnlockInfo, total: usize) {
+    fn draw_unlock(&self, frame: &mut Frame, info: &pb::VaultUnlockInfo, total: usize) {
         let heading = if total > 1 {
             format!("Unlock vault ({total} pending)")
         } else {
@@ -524,11 +518,30 @@ impl RequestPrompt {
     }
 }
 
-fn request_kind(req: &SecretRequestInfo) -> ActiveKind {
-    match req.request {
-        SecretRequestKind::Approval(_) => ActiveKind::Approval,
-        SecretRequestKind::Unlock(_) => ActiveKind::Unlock,
+fn request_kind(req: &pb::SecretRequestInfo) -> ActiveKind {
+    match req.kind {
+        Some(RequestKind::Unlock(_)) => ActiveKind::Unlock,
+        _ => ActiveKind::Approval,
     }
+}
+
+/// The requests the prompt can show: one of a kind this terminal does not
+/// know is not among them.
+fn shown(requests: &[pb::SecretRequestInfo]) -> impl Iterator<Item = &pb::SecretRequestInfo> {
+    requests.iter().filter(|r| r.kind.is_some())
+}
+
+/// Something is waiting for the human to answer it.
+pub(crate) fn any_pending(state: &pb::SecretState) -> bool {
+    shown(&state.pending_requests).next().is_some()
+}
+
+fn vault_state(vault: &pb::VaultStatusInfo) -> Option<pb::VaultState> {
+    vault.state.as_known()
+}
+
+fn is_locked(vault: &pb::VaultStatusInfo) -> bool {
+    vault_state(vault) == Some(pb::VaultState::VAULT_STATE_LOCKED)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -579,7 +592,7 @@ pub(crate) struct Panel {
 }
 
 impl Panel {
-    pub fn sync(&mut self, state: &SecretState) {
+    pub fn sync(&mut self, state: &pb::SecretState) {
         let exists = match &self.selected {
             Some(SelectedItem::Vault(id)) => state.vaults.iter().any(|v| &v.id == id),
             Some(SelectedItem::Lease(id)) => state.active_leases.iter().any(|l| &l.id == id),
@@ -644,7 +657,7 @@ impl Panel {
         }
     }
 
-    pub fn key(&mut self, key: KeyEvent, state: &SecretState) -> PanelOutcome {
+    pub fn key(&mut self, key: KeyEvent, state: &pb::SecretState) -> PanelOutcome {
         if self.busy {
             return PanelOutcome::Stay;
         }
@@ -764,7 +777,7 @@ impl Panel {
                     _ => state
                         .vaults
                         .iter()
-                        .find(|v| matches!(v.status, VaultStatus::Locked { .. }))
+                        .find(|v| is_locked(v))
                         .or_else(|| state.vaults.first())
                         .map(|v| v.id.clone()),
                 };
@@ -833,22 +846,22 @@ impl Panel {
         }
     }
 
-    fn selected_actions(&self, state: &SecretState) -> Vec<(&'static str, DetailAction)> {
+    fn selected_actions(&self, state: &pb::SecretState) -> Vec<(&'static str, DetailAction)> {
         match &self.selected {
             Some(SelectedItem::Vault(id)) => {
                 let Some(vault) = state.vaults.iter().find(|v| &v.id == id) else {
                     return Vec::new();
                 };
-                match &vault.status {
-                    VaultStatus::Unlocked => vec![
+                match vault_state(vault) {
+                    Some(pb::VaultState::VAULT_STATE_UNLOCKED) => vec![
                         ("Lock vault", DetailAction::Lock),
                         ("Sync vault", DetailAction::Sync),
                     ],
-                    VaultStatus::Locked { .. } => vec![
+                    Some(pb::VaultState::VAULT_STATE_LOCKED) => vec![
                         ("Unlock vault", DetailAction::Unlock),
                         ("Sync vault", DetailAction::Sync),
                     ],
-                    VaultStatus::Unavailable { .. } => vec![
+                    _ => vec![
                         ("Unlock / retry", DetailAction::Unlock),
                         ("Sync vault", DetailAction::Sync),
                     ],
@@ -871,7 +884,7 @@ impl Panel {
         }
     }
 
-    pub fn draw(&self, frame: &mut Frame, state: &SecretState) {
+    pub fn draw(&self, frame: &mut Frame, state: &pb::SecretState) {
         match self.mode {
             PanelMode::UnlockInput => self.draw_unlock(frame),
             PanelMode::Detail => self.draw_detail(frame, state),
@@ -917,14 +930,14 @@ impl Panel {
         render_lines(frame, area, rows, 0);
     }
 
-    fn draw_detail(&self, frame: &mut Frame, state: &SecretState) {
+    fn draw_detail(&self, frame: &mut Frame, state: &pb::SecretState) {
         let (heading, subtitle, mut rows) = match &self.selected {
             Some(SelectedItem::Vault(id)) => {
                 let Some(v) = state.vaults.iter().find(|v| &v.id == id) else {
                     self.draw_overview(frame, state);
                     return;
                 };
-                let (st_text, st_style, detail_reason) = vault_status_display(&v.status);
+                let (st_text, st_style, detail_reason) = vault_status_display(v);
                 let mut rows = vec![
                     field(
                         "Vault",
@@ -1025,7 +1038,7 @@ impl Panel {
         }
     }
 
-    fn draw_overview(&self, frame: &mut Frame, state: &SecretState) {
+    fn draw_overview(&self, frame: &mut Frame, state: &pb::SecretState) {
         let subtitle = if state.pending_requests.is_empty() {
             format!(
                 "{} vaults · {} active leases",
@@ -1154,7 +1167,7 @@ impl Panel {
     }
 }
 
-fn item_order(state: &SecretState) -> Vec<SelectedItem> {
+fn item_order(state: &pb::SecretState) -> Vec<SelectedItem> {
     state
         .vaults
         .iter()
@@ -1211,19 +1224,16 @@ fn render_lines(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>, scroll
     offset
 }
 
-fn vault_status_display(status: &VaultStatus) -> (&'static str, Style, Option<&str>) {
-    match status {
-        VaultStatus::Unlocked => ("UNLOCKED", Style::default().fg(Color::Green), None),
-        VaultStatus::Locked { reason, .. } => (
-            "LOCKED",
-            Style::default().fg(Color::Yellow),
-            (!reason.is_empty()).then_some(reason.as_str()),
-        ),
-        VaultStatus::Unavailable { reason } => (
-            "UNAVAILABLE",
-            Style::default().fg(Color::Red),
-            (!reason.is_empty()).then_some(reason.as_str()),
-        ),
+fn vault_status_display(vault: &pb::VaultStatusInfo) -> (&'static str, Style, Option<&str>) {
+    let reason = (!vault.reason.is_empty()).then_some(vault.reason.as_str());
+    match vault_state(vault) {
+        Some(pb::VaultState::VAULT_STATE_UNLOCKED) => {
+            ("UNLOCKED", Style::default().fg(Color::Green), None)
+        }
+        Some(pb::VaultState::VAULT_STATE_LOCKED) => {
+            ("LOCKED", Style::default().fg(Color::Yellow), reason)
+        }
+        _ => ("UNAVAILABLE", Style::default().fg(Color::Red), reason),
     }
 }
 
@@ -1241,8 +1251,8 @@ fn vault_header(width: u16) -> Line<'static> {
     }
 }
 
-fn vault_row(vault: &VaultStatusInfo, width: u16) -> Line<'static> {
-    let (st_text, st_style, reason) = vault_status_display(&vault.status);
+fn vault_row(vault: &pb::VaultStatusInfo, width: u16) -> Line<'static> {
+    let (st_text, st_style, reason) = vault_status_display(vault);
     if width >= 54 {
         let id = pad_fit(&vault.id, 16);
         let kind = pad_fit(&vault.kind, 10);
@@ -1286,7 +1296,7 @@ fn lease_header(width: u16) -> Line<'static> {
     }
 }
 
-fn lease_row(lease: &SecretLeaseInfo, width: u16) -> Line<'static> {
+fn lease_row(lease: &pb::SecretLeaseInfo, width: u16) -> Line<'static> {
     let ttl = format_ttl(lease.expires_in_secs);
     if width >= 76 {
         let agent = pad_fit(&lease.agent, 10);
@@ -1350,47 +1360,54 @@ fn format_ttl(secs: u64) -> String {
     }
 }
 
-fn target_label(target: &SecretTarget) -> String {
+/// What a request is for; one the host did not name reads as a tool
+/// without a name.
+fn target_label(target: Option<&TargetKind>) -> String {
     match target {
-        SecretTarget::Browser { origin, .. } => format!("Browser · {origin}"),
-        SecretTarget::Tool { name, .. } => format!("Tool · {name}"),
-        SecretTarget::Elicitation { server, .. } => format!("MCP · {server}"),
+        Some(TargetKind::Browser(browser)) => format!("Browser · {}", browser.origin),
+        Some(TargetKind::Tool(tool)) => format!("Tool · {}", tool.name),
+        Some(TargetKind::Elicitation(elicitation)) => format!("MCP · {}", elicitation.server),
+        None => "Tool · ".into(),
     }
 }
 
-fn item_kind_label(kind: ItemKind) -> &'static str {
+fn item_kind_label(kind: Option<pb::SecretItemKind>) -> &'static str {
+    use pb::SecretItemKind as K;
     match kind {
-        ItemKind::Login => "login",
-        ItemKind::Card => "card",
-        ItemKind::Identity => "identity",
-        ItemKind::Note => "note",
-        ItemKind::Other => "other",
+        Some(K::SECRET_ITEM_KIND_LOGIN) => "login",
+        Some(K::SECRET_ITEM_KIND_CARD) => "card",
+        Some(K::SECRET_ITEM_KIND_IDENTITY) => "identity",
+        Some(K::SECRET_ITEM_KIND_NOTE) => "note",
+        _ => "other",
     }
 }
 
-fn origin_match_style(origin_match: OriginMatch) -> (&'static str, Style) {
+/// How an item's saved origins compare with the target; one the host did not
+/// name reads as an external tool's.
+fn origin_match_style(origin_match: Option<pb::SecretOriginMatch>) -> (&'static str, Style) {
+    use pb::SecretOriginMatch as M;
     match origin_match {
-        OriginMatch::Matches => (
+        Some(M::SECRET_ORIGIN_MATCH_MATCHES) => (
             "MATCHES",
             Style::default()
                 .fg(Color::Green)
                 .add_modifier(Modifier::BOLD),
         ),
-        OriginMatch::Mismatch => (
+        Some(M::SECRET_ORIGIN_MATCH_MISMATCH) => (
             "MISMATCH",
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
         ),
-        OriginMatch::NoSavedUris => (
+        Some(M::SECRET_ORIGIN_MATCH_NO_SAVED_URIS) => (
             "NO_SAVED_URIS",
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
         ),
-        OriginMatch::InsecureHttp => (
+        Some(M::SECRET_ORIGIN_MATCH_INSECURE_HTTP) => (
             "INSECURE_HTTP",
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
         ),
-        OriginMatch::ExternalTool => (
+        _ => (
             "EXTERNAL_TOOL",
             Style::default()
                 .fg(Color::Yellow)
@@ -1413,7 +1430,8 @@ fn field(label: &str, value: &str, style: Style) -> Line<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bruh_secrets::SecretApprovalItemInfo;
+    use pb::SecretDecision as D;
+    use pb::SecretOriginMatch as OriginMatch;
     use ratatui::{Terminal, backend::TestBackend};
 
     fn render_buffer(
@@ -1433,74 +1451,121 @@ mod tests {
         (text, buffer.content)
     }
 
-    fn approval_request(origin_match: OriginMatch, warnings: Vec<&str>) -> SecretRequestInfo {
-        SecretRequestInfo {
+    pub(super) fn target(kind: TargetKind) -> pb::SecretTargetInfo {
+        pb::SecretTargetInfo {
+            kind: Some(kind),
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn browser(origin: &str) -> TargetKind {
+        TargetKind::Browser(Box::new(pb::SecretBrowserTarget {
+            origin: origin.into(),
+            tls_verified: true,
+            ..Default::default()
+        }))
+    }
+
+    fn approval_request(origin_match: OriginMatch, warnings: Vec<&str>) -> pb::SecretRequestInfo {
+        pb::SecretRequestInfo {
             id: "req-1".into(),
             created_at_ms: 1,
-            request: SecretRequestKind::Approval(SecretApprovalInfo {
+            kind: Some(RequestKind::Approval(Box::new(pb::SecretApprovalInfo {
                 agent: "worker-1".into(),
-                target: SecretTarget::Browser {
-                    origin: "https://evil.example".into(),
-                    tls_verified: true,
-                },
-                items: vec![SecretApprovalItemInfo {
+                target: target(browser("https://evil.example")).into(),
+                items: vec![pb::SecretApprovalItemInfo {
                     vault: "bitwarden".into(),
                     item_id: "item-1".into(),
                     item_name: "GitHub (work)".into(),
-                    item_kind: ItemKind::Login,
+                    item_kind: pb::SecretItemKind::SECRET_ITEM_KIND_LOGIN.into(),
                     folder: Some("Engineering".into()),
                     username: Some("alice@example.com".into()),
                     hosts: vec!["https://github.com".into()],
                     fields: vec!["username".into(), "password".into(), "totp".into()],
-                    origin_match,
+                    origin_match: origin_match.into(),
                     warnings: warnings.into_iter().map(str::to_string).collect(),
+                    ..Default::default()
                 }],
-            }),
+                ..Default::default()
+            }))),
+            ..Default::default()
         }
     }
 
-    fn unlock_request() -> SecretRequestInfo {
-        SecretRequestInfo {
-            id: "unlock-1".into(),
+    pub(super) fn unlock(
+        id: &str,
+        agent: &str,
+        vault: &str,
+        reason: &str,
+    ) -> pb::SecretRequestInfo {
+        pb::SecretRequestInfo {
+            id: id.into(),
             created_at_ms: 1,
-            request: SecretRequestKind::Unlock(VaultUnlockInfo {
-                agent: "root".into(),
-                vault: "bitwarden".into(),
-                reason: "Sign in to GitHub".into(),
-            }),
+            kind: Some(RequestKind::Unlock(Box::new(pb::VaultUnlockInfo {
+                agent: agent.into(),
+                vault: vault.into(),
+                reason: reason.into(),
+                ..Default::default()
+            }))),
+            ..Default::default()
         }
     }
 
-    fn sample_state() -> SecretState {
-        SecretState {
+    fn unlock_request() -> pb::SecretRequestInfo {
+        unlock("unlock-1", "root", "bitwarden", "Sign in to GitHub")
+    }
+
+    pub(super) fn vault(
+        id: &str,
+        kind: &str,
+        state: pb::VaultState,
+        reason: &str,
+    ) -> pb::VaultStatusInfo {
+        pb::VaultStatusInfo {
+            id: id.into(),
+            kind: kind.into(),
+            state: state.into(),
+            reason: reason.into(),
+            can_unlock_interactive: state == pb::VaultState::VAULT_STATE_LOCKED,
+            ..Default::default()
+        }
+    }
+
+    /// The decision a prompt outcome sends: request, decision, lease and
+    /// reason.
+    fn decided(outcome: &PromptOutcome) -> Option<(&str, Option<D>, Option<u64>, &str)> {
+        match outcome {
+            PromptOutcome::Resolve(r) => Some((
+                r.request_id.as_str(),
+                r.decision.as_known(),
+                r.ttl_secs,
+                r.deny_reason.as_str(),
+            )),
+            _ => None,
+        }
+    }
+
+    fn sample_state() -> pb::SecretState {
+        use pb::VaultState as V;
+        pb::SecretState {
             vaults: vec![
-                VaultStatusInfo {
-                    id: "bitwarden".into(),
-                    kind: "bitwarden".into(),
-                    status: VaultStatus::Locked {
-                        reason: "vault is locked".into(),
-                        can_unlock_interactive: true,
-                    },
-                    second_factor: None,
-                },
-                VaultStatusInfo {
-                    id: "backup".into(),
-                    kind: "memory".into(),
-                    status: VaultStatus::Unlocked,
-                    second_factor: None,
-                },
-                VaultStatusInfo {
-                    id: "broken".into(),
-                    kind: "bw".into(),
-                    status: VaultStatus::Unavailable {
-                        reason: "bw binary missing".into(),
-                    },
-                    second_factor: None,
-                },
+                vault(
+                    "bitwarden",
+                    "bitwarden",
+                    V::VAULT_STATE_LOCKED,
+                    "vault is locked",
+                ),
+                vault("backup", "memory", V::VAULT_STATE_UNLOCKED, ""),
+                vault(
+                    "broken",
+                    "bw",
+                    V::VAULT_STATE_UNAVAILABLE,
+                    "bw binary missing",
+                ),
             ],
             pending_requests: Vec::new(),
             active_leases: vec![
-                SecretLeaseInfo {
+                pb::SecretLeaseInfo {
                     id: "lease-1".into(),
                     agent: "root".into(),
                     vault: "backup".into(),
@@ -1509,8 +1574,9 @@ mod tests {
                     target_label: "Browser · https://github.com".into(),
                     fields: vec!["password".into(), "username".into()],
                     expires_in_secs: 245,
+                    ..Default::default()
                 },
-                SecretLeaseInfo {
+                pb::SecretLeaseInfo {
                     id: "lease-2".into(),
                     agent: "worker".into(),
                     vault: "backup".into(),
@@ -1519,16 +1585,18 @@ mod tests {
                     target_label: "Tool · bash".into(),
                     fields: vec!["token".into()],
                     expires_in_secs: 30,
+                    ..Default::default()
                 },
             ],
             default_ttl_secs: None,
+            ..Default::default()
         }
     }
 
     #[test]
     fn approval_prompt_displays_origin_mismatch_warnings_and_dispatches_decisions() {
         let reqs = vec![approval_request(
-            OriginMatch::Mismatch,
+            OriginMatch::SECRET_ORIGIN_MATCH_MISMATCH,
             vec!["Requested origin does not match saved hosts."],
         )];
         let mut prompt = RequestPrompt::default();
@@ -1551,13 +1619,10 @@ mod tests {
             prompt.key(KeyEvent::from(KeyCode::Enter), &reqs),
             PromptOutcome::Stay
         ));
-        assert!(matches!(
-            prompt.key(KeyEvent::from(KeyCode::Char('y')), &reqs),
-            PromptOutcome::Resolve {
-                ref request_id,
-                decision: ApprovalDecision::ApproveOnce
-            } if request_id == "req-1"
-        ));
+        assert_eq!(
+            decided(&prompt.key(KeyEvent::from(KeyCode::Char('y')), &reqs)),
+            Some(("req-1", Some(D::SECRET_DECISION_APPROVE_ONCE), None, ""))
+        );
         // Lease approval ('a') requires a second confirmation ('a'), and any
         // other key cancels the pending confirmation without approving.
         assert!(matches!(
@@ -1572,42 +1637,34 @@ mod tests {
             prompt.key(KeyEvent::from(KeyCode::Char('a')), &reqs),
             PromptOutcome::Stay
         ));
-        assert!(matches!(
-            prompt.key(KeyEvent::from(KeyCode::Char('a')), &reqs),
-            PromptOutcome::Resolve {
-                decision: ApprovalDecision::ApproveLease { ttl_secs: None },
-                ..
-            }
-        ));
-        assert!(matches!(
-            prompt.key(KeyEvent::from(KeyCode::Char('n')), &reqs),
-            PromptOutcome::Resolve {
-                decision: ApprovalDecision::Deny { reason: None },
-                ..
-            }
-        ));
-        assert!(matches!(
-            prompt.key(KeyEvent::from(KeyCode::Esc), &reqs),
-            PromptOutcome::Resolve {
-                decision: ApprovalDecision::Deny { reason: None },
-                ..
-            }
-        ));
-        assert!(matches!(
-            prompt.key(
+        assert_eq!(
+            decided(&prompt.key(KeyEvent::from(KeyCode::Char('a')), &reqs)),
+            Some(("req-1", Some(D::SECRET_DECISION_APPROVE_LEASE), None, ""))
+        );
+        let deny = Some(("req-1", Some(D::SECRET_DECISION_DENY), None, ""));
+        assert_eq!(
+            decided(&prompt.key(KeyEvent::from(KeyCode::Char('n')), &reqs)),
+            deny
+        );
+        assert_eq!(
+            decided(&prompt.key(KeyEvent::from(KeyCode::Esc), &reqs)),
+            deny
+        );
+        assert_eq!(
+            decided(&prompt.key(
                 KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
                 &reqs
-            ),
-            PromptOutcome::Resolve {
-                decision: ApprovalDecision::Deny { reason: None },
-                ..
-            }
-        ));
+            )),
+            deny
+        );
     }
 
     #[test]
     fn approval_prompt_renders_configured_lease_ttl_without_hardcoding_5m() {
-        let reqs = vec![approval_request(OriginMatch::Matches, vec![])];
+        let reqs = vec![approval_request(
+            OriginMatch::SECRET_ORIGIN_MATCH_MATCHES,
+            vec![],
+        )];
 
         // Non-default 2-minute TTL renders 2m in both initial hint and confirmation step.
         let mut prompt = RequestPrompt {
@@ -1667,8 +1724,8 @@ mod tests {
 
     #[test]
     fn approval_prompt_clamps_scroll_after_end_and_overscroll() {
-        let mut req = approval_request(OriginMatch::Matches, vec![]);
-        if let SecretRequestKind::Approval(ref mut info) = req.request {
+        let mut req = approval_request(OriginMatch::SECRET_ORIGIN_MATCH_MATCHES, vec![]);
+        if let Some(RequestKind::Approval(ref mut info)) = req.kind {
             let base = info.items[0].clone();
             info.items = (0..12)
                 .map(|i| {
@@ -1709,7 +1766,7 @@ mod tests {
     fn newly_arrived_request_sorting_earlier_does_not_preempt_active_unlock() {
         let mut req_unlock = unlock_request();
         req_unlock.id = "zzz-unlock".into();
-        let mut req_approval = approval_request(OriginMatch::Matches, vec![]);
+        let mut req_approval = approval_request(OriginMatch::SECRET_ORIGIN_MATCH_MATCHES, vec![]);
         req_approval.id = "aaa-approval".into();
 
         let mut prompt = RequestPrompt::default();
@@ -1798,23 +1855,22 @@ mod tests {
         let _ = cells;
 
         // Esc denies with cancellation reason; Ctrl-C denies with None.
-        assert!(matches!(
-            prompt.key(KeyEvent::from(KeyCode::Esc), &reqs),
-            PromptOutcome::Resolve {
-                decision: ApprovalDecision::Deny { reason: Some(ref r) },
-                ..
-            } if r == "vault unlock cancelled"
-        ));
-        assert!(matches!(
-            prompt.key(
+        assert_eq!(
+            decided(&prompt.key(KeyEvent::from(KeyCode::Esc), &reqs)),
+            Some((
+                "unlock-1",
+                Some(D::SECRET_DECISION_DENY),
+                None,
+                "vault unlock cancelled"
+            ))
+        );
+        assert_eq!(
+            decided(&prompt.key(
                 KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
                 &reqs
-            ),
-            PromptOutcome::Resolve {
-                decision: ApprovalDecision::Deny { reason: None },
-                ..
-            }
-        ));
+            )),
+            Some(("unlock-1", Some(D::SECRET_DECISION_DENY), None, ""))
+        );
     }
 
     #[test]
@@ -1890,7 +1946,10 @@ mod tests {
         let mut panel = Panel::default();
         panel.sync(&state);
 
-        let approval_reqs = vec![approval_request(OriginMatch::NoSavedUris, vec!["no URIs"])];
+        let approval_reqs = vec![approval_request(
+            OriginMatch::SECRET_ORIGIN_MATCH_NO_SAVED_URIS,
+            vec!["no URIs"],
+        )];
         let mut approval_prompt = RequestPrompt::default();
         approval_prompt.sync(&approval_reqs);
 
@@ -1964,47 +2023,57 @@ mod tests {
     mod integration {
         use super::*;
         use crate::{ProviderPanel, SecretControl, keys::Keys, tests::Recorder};
-        use bruh_secrets::{ListFilter, MemoryVault, SecretBroker};
         use crossterm::event::Event as TermEvent;
         use futures_util::future::BoxFuture;
         use std::sync::{Arc, Mutex};
         use tokio::sync::{mpsc, watch};
 
-        struct BrokerControl {
-            broker: Arc<SecretBroker>,
-            cached: Arc<Mutex<SecretState>>,
+        /// A host's password manager as the terminal sees it: what it
+        /// reports changes only when a call (here or, in the tests, from
+        /// elsewhere) changes it.
+        struct FakeControl {
+            state: Mutex<pb::SecretState>,
             tx: watch::Sender<u64>,
+            /// What every vault unlocks with.
+            password: String,
+            /// Every decision the host accepted, in order.
+            resolved: Mutex<Vec<pb::ResolveSecretRequestRequest>>,
+            /// Vaults unlocked, in order.
+            unlocked: Mutex<Vec<String>>,
         }
 
-        impl BrokerControl {
-            async fn new(broker: Arc<SecretBroker>) -> Arc<Self> {
-                let initial = broker.state().await;
-                let (tx, _) = watch::channel(0u64);
-                let ctrl = Arc::new(Self {
-                    broker: broker.clone(),
-                    cached: Arc::new(Mutex::new(initial)),
-                    tx,
-                });
-                let mut sub = broker.subscribe();
-                let ctrl_bg = ctrl.clone();
-                tokio::spawn(async move {
-                    while sub.changed().await.is_ok() {
-                        ctrl_bg.refresh().await;
-                    }
-                });
-                ctrl
+        impl FakeControl {
+            fn new(state: pb::SecretState, password: &str) -> Arc<Self> {
+                Arc::new(Self {
+                    state: Mutex::new(state),
+                    tx: watch::channel(0u64).0,
+                    password: password.into(),
+                    resolved: Mutex::default(),
+                    unlocked: Mutex::default(),
+                })
             }
 
-            async fn refresh(&self) {
-                let state = self.broker.state().await;
-                *self.cached.lock().unwrap() = state;
+            fn change(&self, change: impl FnOnce(&mut pb::SecretState)) {
+                change(&mut self.state.lock().unwrap());
                 self.tx.send_modify(|v| *v += 1);
             }
+
+            fn set_vault(&self, id: &str, state: pb::VaultState) {
+                self.change(|secrets| {
+                    for vault in secrets.vaults.iter_mut().filter(|v| v.id == id) {
+                        vault.state = state.into();
+                    }
+                });
+            }
+
+            fn answered(&self, result: Result<()>) -> BoxFuture<'static, Result<()>> {
+                Box::pin(std::future::ready(result))
+            }
         }
 
-        impl SecretControl for BrokerControl {
-            fn state(&self) -> SecretState {
-                self.cached.lock().unwrap().clone()
+        impl SecretControl for FakeControl {
+            fn state(&self) -> pb::SecretState {
+                self.state.lock().unwrap().clone()
             }
 
             fn subscribe(&self) -> watch::Receiver<u64> {
@@ -2013,19 +2082,29 @@ mod tests {
 
             fn resolve(
                 &self,
-                request_id: &str,
-                decision: ApprovalDecision,
+                decision: pb::ResolveSecretRequestRequest,
             ) -> BoxFuture<'static, Result<()>> {
-                let broker = self.broker.clone();
-                let cached = self.cached.clone();
-                let tx = self.tx.clone();
-                let request_id = request_id.to_string();
-                Box::pin(async move {
-                    let res = broker.resolve_request(&request_id, decision);
-                    *cached.lock().unwrap() = broker.state().await;
-                    tx.send_modify(|v| *v += 1);
-                    res
-                })
+                let mut found = false;
+                self.change(|secrets| {
+                    let before = secrets.pending_requests.len();
+                    secrets
+                        .pending_requests
+                        .retain(|r| r.id != decision.request_id);
+                    found = secrets.pending_requests.len() != before;
+                    if found
+                        && decision.decision.as_known() == Some(D::SECRET_DECISION_APPROVE_LEASE)
+                    {
+                        secrets.active_leases.push(pb::SecretLeaseInfo {
+                            id: format!("lease-{}", decision.request_id),
+                            ..Default::default()
+                        });
+                    }
+                });
+                if !found {
+                    return self.answered(Err(anyhow::anyhow!("no such request")));
+                }
+                self.resolved.lock().unwrap().push(decision);
+                self.answered(Ok(()))
             }
 
             fn unlock(
@@ -2033,55 +2112,80 @@ mod tests {
                 vault: &str,
                 password: Option<Zeroizing<String>>,
             ) -> BoxFuture<'static, Result<()>> {
-                let broker = self.broker.clone();
-                let cached = self.cached.clone();
-                let tx = self.tx.clone();
-                let vault = vault.to_string();
-                Box::pin(async move {
-                    let res = broker.unlock_vault(&vault, password).await;
-                    *cached.lock().unwrap() = broker.state().await;
-                    tx.send_modify(|v| *v += 1);
-                    res
-                })
+                if password.as_deref().map(String::as_str) != Some(self.password.as_str()) {
+                    return self.answered(Err(anyhow::anyhow!("invalid master password")));
+                }
+                self.set_vault(vault, pb::VaultState::VAULT_STATE_UNLOCKED);
+                // Unlocking answers whoever waited for the vault.
+                self.change(|secrets| {
+                    secrets.pending_requests.retain(
+                        |r| !matches!(&r.kind, Some(RequestKind::Unlock(u)) if u.vault == vault),
+                    )
+                });
+                self.unlocked.lock().unwrap().push(vault.into());
+                self.answered(Ok(()))
             }
 
             fn lock(&self, vault: &str) -> BoxFuture<'static, Result<()>> {
-                let broker = self.broker.clone();
-                let cached = self.cached.clone();
-                let tx = self.tx.clone();
-                let vault = vault.to_string();
-                Box::pin(async move {
-                    let res = broker.lock_vault(&vault).await;
-                    *cached.lock().unwrap() = broker.state().await;
-                    tx.send_modify(|v| *v += 1);
-                    res
-                })
+                self.set_vault(vault, pb::VaultState::VAULT_STATE_LOCKED);
+                self.answered(Ok(()))
             }
 
-            fn sync(&self, vault: &str) -> BoxFuture<'static, Result<()>> {
-                let broker = self.broker.clone();
-                let cached = self.cached.clone();
-                let tx = self.tx.clone();
-                let vault = vault.to_string();
-                Box::pin(async move {
-                    let res = broker.sync_vault(&vault).await;
-                    *cached.lock().unwrap() = broker.state().await;
-                    tx.send_modify(|v| *v += 1);
-                    res
-                })
+            fn sync(&self, _vault: &str) -> BoxFuture<'static, Result<()>> {
+                self.change(|_| {});
+                self.answered(Ok(()))
             }
 
             fn revoke(&self, lease_id: Option<&str>) -> BoxFuture<'static, Result<()>> {
-                let broker = self.broker.clone();
-                let cached = self.cached.clone();
-                let tx = self.tx.clone();
-                let lease_id = lease_id.map(str::to_string);
-                Box::pin(async move {
-                    broker.revoke_by_ref(lease_id.as_deref());
-                    *cached.lock().unwrap() = broker.state().await;
-                    tx.send_modify(|v| *v += 1);
-                    Ok(())
-                })
+                self.change(|secrets| {
+                    secrets
+                        .active_leases
+                        .retain(|l| lease_id.is_some_and(|id| l.id != id))
+                });
+                self.answered(Ok(()))
+            }
+        }
+
+        /// A request for `agent`'s use of the GitHub login in vault `bw`.
+        fn github_request(
+            id: &str,
+            created_at_ms: u64,
+            agent: &str,
+            to: TargetKind,
+        ) -> pb::SecretRequestInfo {
+            pb::SecretRequestInfo {
+                id: id.into(),
+                created_at_ms,
+                kind: Some(RequestKind::Approval(Box::new(pb::SecretApprovalInfo {
+                    agent: agent.into(),
+                    target: target(to).into(),
+                    items: vec![pb::SecretApprovalItemInfo {
+                        vault: "bw".into(),
+                        item_id: "gh".into(),
+                        item_name: "GitHub".into(),
+                        item_kind: pb::SecretItemKind::SECRET_ITEM_KIND_LOGIN.into(),
+                        username: Some("alice@example.com".into()),
+                        hosts: vec!["https://github.com".into()],
+                        fields: vec!["password".into()],
+                        origin_match: OriginMatch::SECRET_ORIGIN_MATCH_MATCHES.into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }))),
+                ..Default::default()
+            }
+        }
+
+        fn manager(state: pb::VaultState, requests: Vec<pb::SecretRequestInfo>) -> pb::SecretState {
+            let reason = if state == pb::VaultState::VAULT_STATE_LOCKED {
+                "vault is locked"
+            } else {
+                ""
+            };
+            pb::SecretState {
+                vaults: vec![vault("bw", "memory", state, reason)],
+                pending_requests: requests,
+                ..Default::default()
             }
         }
 
@@ -2139,49 +2243,23 @@ mod tests {
 
         #[tokio::test]
         async fn request_prompt_auto_closes_when_resolved_externally_and_preserves_draft() {
-            let vault = Arc::new(MemoryVault::new("bw"));
-            vault.insert_login(
-                "gh",
-                "GitHub",
-                ["https://github.com"],
-                "alice@example.com",
+            let ctrl = FakeControl::new(
+                manager(
+                    pb::VaultState::VAULT_STATE_UNLOCKED,
+                    vec![github_request(
+                        "req-1",
+                        1,
+                        "root",
+                        browser("https://github.com"),
+                    )],
+                ),
                 "pw",
-                None,
             );
-            let hub = Arc::new(bruh_secrets::VaultHub::new());
-            hub.register(vault);
-            let broker = Arc::new(SecretBroker::new(hub));
-            let listed = broker.list(None, &ListFilter::default()).await.unwrap();
-            let pw_handle = listed.items[0].fields["password"].clone();
-
-            let ctrl = BrokerControl::new(broker.clone()).await;
             let mut ui = crate::tests::ui(false);
             ui.opts.secrets = Some(ctrl.clone());
             ui.input.insert_str("keep my draft");
             ui.input.left();
             let cursor = ui.input.cursor();
-
-            let broker_task = tokio::spawn({
-                let broker = broker.clone();
-                async move {
-                    broker
-                        .authorize_and_resolve(
-                            "root",
-                            SecretTarget::Browser {
-                                origin: "https://github.com".into(),
-                                tls_verified: true,
-                            },
-                            &[pw_handle],
-                        )
-                        .await
-                }
-            });
-
-            // Wait for pending request to surface in BrokerControl.
-            let mut sub = ctrl.subscribe();
-            while ctrl.state().pending_requests.is_empty() {
-                sub.changed().await.unwrap();
-            }
 
             let mut rec = Recorder::new(80);
             let (mut keys, _key_tx) = Keys::scripted();
@@ -2203,40 +2281,40 @@ mod tests {
                 }
                 // Resolve externally (e.g. from web UI): modal must close automatically.
                 let req_id = ctrl.state().pending_requests[0].id.clone();
-                ctrl.resolve(&req_id, ApprovalDecision::ApproveOnce)
-                    .await
-                    .unwrap();
+                ctrl.resolve(pb::ResolveSecretRequestRequest {
+                    request_id: req_id,
+                    decision: D::SECRET_DECISION_APPROVE_ONCE.into(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
             };
 
             let (alive_res, ()) = tokio::join!(ui_fut, resolver);
             assert!(alive_res.unwrap());
-            let resolved = broker_task.await.unwrap().unwrap();
-            assert_eq!(*resolved[0].value, "pw");
+            let resolved = ctrl.resolved.lock().unwrap();
+            assert_eq!(resolved.len(), 1);
+            assert_eq!(
+                resolved[0].decision.as_known(),
+                Some(D::SECRET_DECISION_APPROVE_ONCE)
+            );
             assert_eq!(ui.input.text(), "keep my draft");
             assert_eq!(ui.input.cursor(), cursor);
         }
 
         #[tokio::test]
         async fn unlock_prompt_retries_bad_password_and_unlocks_without_echoing_secret() {
-            let vault = Arc::new(MemoryVault::locked("bw", "qjk-secret"));
-            let hub = Arc::new(bruh_secrets::VaultHub::new());
-            hub.register(vault);
-            let broker = Arc::new(SecretBroker::new(hub));
-            let ctrl = BrokerControl::new(broker.clone()).await;
+            let ctrl = FakeControl::new(
+                manager(
+                    pb::VaultState::VAULT_STATE_LOCKED,
+                    vec![unlock("unlock-1", "root", "bw", "need creds")],
+                ),
+                "qjk-secret",
+            );
 
             let mut ui = crate::tests::ui(false);
             ui.opts.secrets = Some(ctrl.clone());
             ui.input.insert_str("untouched");
-
-            let unlock_req = tokio::spawn({
-                let broker = broker.clone();
-                async move { broker.request_unlock("root", "bw", "need creds").await }
-            });
-
-            let mut sub = ctrl.subscribe();
-            while ctrl.state().pending_requests.is_empty() {
-                sub.changed().await.unwrap();
-            }
 
             let mut rec = Recorder::new(80);
             let (mut keys, key_tx) = Keys::scripted();
@@ -2279,25 +2357,17 @@ mod tests {
 
             let (alive_res, ()) = tokio::join!(ui_fut, driver);
             assert!(alive_res.unwrap());
-            unlock_req.await.unwrap().unwrap();
+            assert_eq!(*ctrl.unlocked.lock().unwrap(), ["bw"]);
+            assert!(ctrl.state().pending_requests.is_empty());
             assert_eq!(ui.input.text(), "untouched");
         }
 
         #[tokio::test]
         async fn secrets_panel_unlocks_locks_syncs_and_revokes_leases_end_to_end() {
-            let vault = Arc::new(MemoryVault::locked("bw", "panel-pass"));
-            vault.insert_login(
-                "gh",
-                "GitHub",
-                ["https://github.com"],
-                "alice@example.com",
-                "pw",
-                None,
+            let ctrl = FakeControl::new(
+                manager(pb::VaultState::VAULT_STATE_LOCKED, Vec::new()),
+                "panel-pass",
             );
-            let hub = Arc::new(bruh_secrets::VaultHub::new());
-            hub.register(vault);
-            let broker = Arc::new(SecretBroker::new(hub));
-            let ctrl = BrokerControl::new(broker.clone()).await;
 
             let mut ui = crate::tests::ui(false);
             ui.opts.secrets = Some(ctrl.clone());
@@ -2308,7 +2378,7 @@ mod tests {
             let (panel, mut frames) = TestPanel::new();
 
             let ui_fut = ui.show_secrets_with(&mut rec, &mut keys, |_| Ok(panel));
-            // The panel ignores keys while an action runs, and a broker
+            // The panel ignores keys while an action runs, and a host
             // notification can redraw an earlier "Done". So each step waits
             // for its own "…ing" notice (always drawn once after the key is
             // handled) and then for that action's completion.
@@ -2359,61 +2429,27 @@ mod tests {
 
         #[tokio::test(start_paused = true)]
         async fn typeahead_and_arming_delay_do_not_approve_or_double_approve_requests() {
-            let vault = Arc::new(MemoryVault::new("bw"));
-            vault.insert_login(
-                "gh",
-                "GitHub",
-                ["https://github.com"],
-                "alice@example.com",
-                "pw",
-                None,
-            );
-            let hub = Arc::new(bruh_secrets::VaultHub::new());
-            hub.register(vault);
-            let broker = Arc::new(SecretBroker::new(hub));
-            let listed = broker.list(None, &ListFilter::default()).await.unwrap();
-            let pw1 = listed.items[0].fields["password"].clone();
-            let pw2 = pw1.clone();
-
-            let ctrl = BrokerControl::new(broker.clone()).await;
-            let mut ui = crate::tests::ui(false);
-            ui.opts.secrets = Some(ctrl.clone());
-
-            let task1 = tokio::spawn({
-                let broker = broker.clone();
-                async move {
-                    broker
-                        .authorize_and_resolve(
-                            "root",
-                            SecretTarget::Browser {
-                                origin: "https://github.com".into(),
-                                tls_verified: true,
-                            },
-                            &[pw1],
-                        )
-                        .await
-                }
-            });
-            let task2 = tokio::spawn({
-                let broker = broker.clone();
-                async move {
-                    broker
-                        .authorize_and_resolve(
+            let ctrl = FakeControl::new(
+                manager(
+                    pb::VaultState::VAULT_STATE_UNLOCKED,
+                    vec![
+                        github_request("req-1", 1, "root", browser("https://github.com")),
+                        github_request(
+                            "req-2",
+                            2,
                             "worker",
-                            SecretTarget::Tool {
+                            TargetKind::Tool(Box::new(pb::SecretToolTarget {
                                 name: "bash".into(),
                                 summary: "run curl".into(),
-                            },
-                            &[pw2],
-                        )
-                        .await
-                }
-            });
-
-            let mut sub = ctrl.subscribe();
-            while ctrl.state().pending_requests.len() < 2 {
-                sub.changed().await.unwrap();
-            }
+                                ..Default::default()
+                            })),
+                        ),
+                    ],
+                ),
+                "pw",
+            );
+            let mut ui = crate::tests::ui(false);
+            ui.opts.secrets = Some(ctrl.clone());
 
             let mut rec = Recorder::new(80);
             let (mut keys, key_tx) = Keys::scripted();
@@ -2473,33 +2509,36 @@ mod tests {
 
             let (alive_res, ()) = tokio::join!(ui_fut, driver);
             assert!(alive_res.unwrap());
-            let r1 = task1.await.unwrap();
-            let r2 = task2.await.unwrap();
             // One was approved once and one was denied (neither double-approved).
-            assert_ne!(r1.is_ok(), r2.is_ok());
+            let decisions: Vec<_> = ctrl
+                .resolved
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|r| (r.request_id.clone(), r.decision.as_known()))
+                .collect();
+            assert_eq!(
+                decisions,
+                [
+                    ("req-1".to_string(), Some(D::SECRET_DECISION_APPROVE_ONCE)),
+                    ("req-2".to_string(), Some(D::SECRET_DECISION_DENY)),
+                ]
+            );
         }
 
         #[tokio::test(start_paused = true)]
         async fn withdrawn_unlock_absorbs_password_tail_until_esc_without_leaking_to_composer() {
-            let vault = Arc::new(MemoryVault::locked("bw", "hunter2"));
-            let hub = Arc::new(bruh_secrets::VaultHub::new());
-            hub.register(vault);
-            let broker = Arc::new(SecretBroker::new(hub));
-            let ctrl = BrokerControl::new(broker.clone()).await;
+            let ctrl = FakeControl::new(
+                manager(
+                    pb::VaultState::VAULT_STATE_LOCKED,
+                    vec![unlock("unlock-1", "root", "bw", "need creds")],
+                ),
+                "hunter2",
+            );
 
             let mut ui = crate::tests::ui(false);
             ui.opts.secrets = Some(ctrl.clone());
             ui.input.insert_str("keep:");
-
-            let unlock_req = tokio::spawn({
-                let broker = broker.clone();
-                async move { broker.request_unlock("root", "bw", "need creds").await }
-            });
-
-            let mut sub = ctrl.subscribe();
-            while ctrl.state().pending_requests.is_empty() {
-                sub.changed().await.unwrap();
-            }
 
             let mut rec = Recorder::new(80);
             let (mut keys, key_tx) = Keys::scripted();
@@ -2543,7 +2582,9 @@ mod tests {
 
             let (alive_res, ()) = tokio::join!(ui_fut, driver);
             assert!(alive_res.unwrap());
-            unlock_req.await.unwrap().unwrap();
+            // Unlocked once, from elsewhere; nothing typed here reached the host.
+            assert_eq!(*ctrl.unlocked.lock().unwrap(), ["bw"]);
+            assert!(ctrl.resolved.lock().unwrap().is_empty());
             // Zero password characters leaked to composer or queued inbox.
             assert_eq!(ui.input.text(), "keep:");
             assert!(ui.inbox.is_empty());
@@ -2552,48 +2593,19 @@ mod tests {
 
         #[tokio::test]
         async fn approval_prompt_threads_default_ttl_from_secret_state() {
-            let vault = Arc::new(MemoryVault::new("bw"));
-            vault.insert_login(
-                "gh",
-                "GitHub",
-                ["https://github.com"],
-                "alice@example.com",
-                "pw",
-                None,
+            let mut state = manager(
+                pb::VaultState::VAULT_STATE_UNLOCKED,
+                vec![github_request(
+                    "req-1",
+                    1,
+                    "root",
+                    browser("https://github.com"),
+                )],
             );
-            let hub = Arc::new(bruh_secrets::VaultHub::new());
-            hub.register(vault);
-            let broker = Arc::new(SecretBroker::with_default_ttl(
-                hub,
-                std::time::Duration::from_secs(600),
-            ));
-            let listed = broker.list(None, &ListFilter::default()).await.unwrap();
-            let pw_handle = listed.items[0].fields["password"].clone();
-
-            let ctrl = BrokerControl::new(broker.clone()).await;
+            state.default_ttl_secs = Some(600);
+            let ctrl = FakeControl::new(state, "pw");
             let mut ui = crate::tests::ui(false);
             ui.opts.secrets = Some(ctrl.clone());
-
-            let broker_task = tokio::spawn({
-                let broker = broker.clone();
-                async move {
-                    broker
-                        .authorize_and_resolve(
-                            "root",
-                            SecretTarget::Browser {
-                                origin: "https://github.com".into(),
-                                tls_verified: true,
-                            },
-                            &[pw_handle],
-                        )
-                        .await
-                }
-            });
-
-            let mut sub = ctrl.subscribe();
-            while ctrl.state().pending_requests.is_empty() {
-                sub.changed().await.unwrap();
-            }
 
             let mut rec = Recorder::new(100);
             let (mut keys, key_tx) = Keys::scripted();
@@ -2627,9 +2639,15 @@ mod tests {
 
             let (alive_res, ()) = tokio::join!(ui_fut, driver);
             assert!(alive_res.unwrap());
-            let resolved = broker_task.await.unwrap().unwrap();
-            assert_eq!(*resolved[0].value, "pw");
-            assert_eq!(broker.state().await.active_leases.len(), 1);
+            // A lease of the host's default length: the terminal names none.
+            let resolved = ctrl.resolved.lock().unwrap();
+            assert_eq!(resolved.len(), 1);
+            assert_eq!(
+                resolved[0].decision.as_known(),
+                Some(D::SECRET_DECISION_APPROVE_LEASE)
+            );
+            assert_eq!(resolved[0].ttl_secs, None);
+            assert_eq!(ctrl.state().active_leases.len(), 1);
         }
     }
 }

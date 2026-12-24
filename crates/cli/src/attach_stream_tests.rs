@@ -2521,10 +2521,10 @@ async fn watch_secrets_updates_state_and_secret_control_forwards_rpcs() {
 
     assert_eq!(link.state().vaults.len(), 1);
     assert_eq!(link.state().default_ttl_secs, None);
-    assert!(matches!(
-        link.state().vaults[0].status,
-        bruh_secrets::VaultStatus::Locked { .. }
-    ));
+    assert_eq!(
+        link.state().vaults[0].state.as_known(),
+        Some(pb::VaultState::VAULT_STATE_LOCKED)
+    );
 
     let mut sub = link.subscribe();
     let (task_tx, _task_rx) = bruh_core::event::channel();
@@ -2594,17 +2594,22 @@ async fn watch_secrets_updates_state_and_secret_control_forwards_rpcs() {
     bounded(sub.changed()).await.unwrap();
     let state = link.state();
     assert_eq!(state.default_ttl_secs, Some(900));
-    assert_eq!(state.vaults[0].status, bruh_secrets::VaultStatus::Unlocked);
+    assert_eq!(
+        state.vaults[0].state.as_known(),
+        Some(pb::VaultState::VAULT_STATE_UNLOCKED)
+    );
     assert_eq!(state.pending_requests.len(), 1);
     assert_eq!(state.pending_requests[0].id, "req-1");
     assert_eq!(state.active_leases.len(), 1);
     assert_eq!(state.active_leases[0].id, "lease-1");
 
     // Verify all 5 SecretControl methods forward over gRPC!
-    link.resolve(
-        "req-1",
-        bruh_secrets::ApprovalDecision::ApproveLease { ttl_secs: Some(60) },
-    )
+    link.resolve(pb::ResolveSecretRequestRequest {
+        request_id: "req-1".into(),
+        decision: pb::SecretDecision::SECRET_DECISION_APPROVE_LEASE.into(),
+        ttl_secs: Some(60),
+        ..Default::default()
+    })
     .await
     .unwrap();
     link.unlock("bw", Some(zeroize::Zeroizing::new("master-pw".into())))
@@ -2659,10 +2664,10 @@ async fn watch_secrets_updates_state_and_secret_control_forwards_rpcs() {
     let mut rec = bounded(recoveries.recv()).await.unwrap();
     rec.applied.take().unwrap().send(()).unwrap();
     assert!(sub.has_changed().unwrap());
-    assert!(matches!(
-        link.state().vaults[0].status,
-        bruh_secrets::VaultStatus::Locked { .. }
-    ));
+    assert_eq!(
+        link.state().vaults[0].state.as_known(),
+        Some(pb::VaultState::VAULT_STATE_LOCKED)
+    );
 
     drop(watch_tx);
     drop(root);

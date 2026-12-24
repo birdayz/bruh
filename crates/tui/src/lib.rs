@@ -1532,7 +1532,7 @@ impl Ui {
                     .opts
                     .secrets
                     .as_ref()
-                    .is_some_and(|secrets| !secrets.state().pending_requests.is_empty())
+                    .is_some_and(|secrets| secrets::any_pending(&secrets.state()))
             {
                 let alive = self.show_secret_requests(screen, keys).await?;
                 if !alive {
@@ -1733,7 +1733,7 @@ impl Ui {
                             .opts
                             .secrets
                             .as_ref()
-                            .is_some_and(|secrets| !secrets.state().pending_requests.is_empty())
+                            .is_some_and(|secrets| secrets::any_pending(&secrets.state()))
                     {
                         let alive = self.show_secret_requests(screen, keys).await?;
                         if !alive {
@@ -3602,7 +3602,7 @@ impl Ui {
         let Some(control) = self.opts.secrets.clone() else {
             return Ok(true);
         };
-        if control.state().pending_requests.is_empty() {
+        if !secrets::any_pending(&control.state()) {
             return Ok(true);
         }
         let mut alive = true;
@@ -3625,9 +3625,7 @@ impl Ui {
                         pending_id.as_deref(),
                         self_resolved_id.as_deref(),
                     );
-                    if !prompt.is_withdrawn()
-                        && state.pending_requests.is_empty()
-                        && pending.is_none()
+                    if !prompt.is_withdrawn() && !secrets::any_pending(&state) && pending.is_none()
                     {
                         break;
                     }
@@ -3656,7 +3654,7 @@ impl Ui {
                         changed = changes.changed() => {
                             if changed.is_err()
                                 && !prompt.is_withdrawn()
-                                && control.state().pending_requests.is_empty()
+                                && !secrets::any_pending(&control.state())
                                 && pending.is_none()
                             {
                                 break;
@@ -3698,16 +3696,11 @@ impl Ui {
                                         break;
                                     }
                                 }
-                                secrets::PromptOutcome::Resolve {
-                                    request_id,
-                                    decision,
-                                } => {
+                                secrets::PromptOutcome::Resolve(decision) => {
                                     if pending.is_none() {
                                         prompt.busy = true;
-                                        pending_id = Some(request_id.clone());
-                                        pending = Some(tokio::spawn(
-                                            control.resolve(&request_id, decision),
-                                        ));
+                                        pending_id = Some(decision.request_id.clone());
+                                        pending = Some(tokio::spawn(control.resolve(decision)));
                                     }
                                 }
                                 secrets::PromptOutcome::Unlock {
