@@ -387,6 +387,20 @@ embedded host's. The TUI crate's live-view tests fork through a scripted
 `embedded_performance.rs` measures this build, beside `BRUH_BASELINE` (a
 stage-1 binary run with `BRUH_IN_PROCESS=1`) when given.
 
+**Measured.** `embedded_performance.rs` in release with the scripted
+model, interleaved run by run, `BRUH_BASELINE` a release build of the
+stage-1 merge base (`1e2963b8`) run with `BRUH_IN_PROCESS=1`, against this
+build's embedded host; load average 25 falling to 7 over the run:
+
+| | stage 1, in process | stage 2, embedded host | difference | threshold |
+|:-|-:|-:|-:|:-|
+| first frame, resuming a 10,000-entry journal (median of 7) | 149 ms | 135 ms | −9 % | within 10 %: passes |
+| keystroke to frame while streaming (median of 90; p90) | 0.84 ms (1.15) | 0.82 ms (1.08) | −0.02 ms | within 2 ms: passes |
+| CPU for a streamed turn, ~2,000 deltas in 12.4 s (median of 5) | 750 ms | 760 ms | +1.3 % | within 10 %: passes |
+
+The startup banner's `daemon` row became `host`: `daemon unix:<socket>`
+attached, `embedded (this process)` otherwise.
+
 **Differences that remain** (not gaps: decided or minor):
 
 - Recovery notices other than a give-up are not shown on resume.

@@ -539,9 +539,9 @@ and among diagnostics, and a refused message goes back into the editor.
 Rendering is the same on a daemon as on the embedded host: the same keys on
 the same conversation draw the same scrollback, live region, styles, cursor
 and title, apart from the journal's name and what is listed under *what
-differs* below. The startup banner's `daemon` row names the socket it is
-attached through (`unix:/run/user/1000/bruh/daemon.sock`); on the embedded
-host it reads `none (in process)`. Two things keep the terminal's picture
+differs* below. The startup banner's `host` row names the daemon's socket
+it is attached through (`daemon unix:/run/user/1000/bruh/daemon.sock`); on the
+embedded host it reads `embedded (this process)`. Two things keep the terminal's picture
 what core's own handles would draw. A call that queues something returns only
 once its own updates have been applied from `Watch`, as a queue in the same
 process holds them the moment it returns; until the terminal next draws or
@@ -653,7 +653,7 @@ in it reads the host except through `BruhService`.
   suspend; `SIGINT` stops. The host then closes every conversation, its live
   forks included, the same way: suspended, agents included, or stopped. On
   the way out it prints the resume line, not a reattach command; the
-  banner's `daemon` row reads `none (in process)`.
+  banner's `host` row reads `embedded (this process)`.
 - **Session switching** is the host's: a picked session is switched to at
   the next idle boundary with the source torn down
   ([`SwitchSession`](#agent-initiated-switching)); a daemon's attached

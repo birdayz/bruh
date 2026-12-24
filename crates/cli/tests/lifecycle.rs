@@ -473,10 +473,7 @@ fn a_hangup_after_the_frontend_ended_is_why_bruh_ended() {
     let script = background_script_trapping(&scratch, &slow_trap(&scratch));
     // Saved, so a resume hint would be printed; on the embedded host, where
     // the frontend returns before the teardown signals the command.
-    let mut pty = harness::Session::new(&script)
-        .session()
-        .in_process(false)
-        .start();
+    let mut pty = harness::Session::new(&script).session().start();
     pty.type_text("go");
     pty.send(harness::key::ENTER);
     let pgid = read_pgid(&scratch);

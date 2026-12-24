@@ -336,11 +336,11 @@ fn nested_call(row: &str) -> bool {
         .is_some_and(|glyph| "✎•❯✘".contains(glyph))
 }
 
-/// The banner's `daemon` row, which names the socket attached and says
-/// `none` on the embedded host: the one row that differs by design. A socket path
+/// The banner's `host` row, which names the daemon's socket attached and
+/// says `embedded` on the embedded host: the one row that differs by design. A socket path
 /// wider than a narrow terminal wraps, so its continuation rows go with it.
 fn mask_daemon(rows: &mut Vec<String>) {
-    const LABEL: &str = "⟦dim⟧daemon";
+    const LABEL: &str = "⟦dim⟧host";
     let Some(at) = rows.iter().position(|row| row.contains(LABEL)) else {
         return;
     };

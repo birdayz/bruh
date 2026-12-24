@@ -332,7 +332,7 @@ async fn run_on(
             Host::Embedded(embedded) => Some(embedded.save_selection.clone()),
         },
         provider: opts.provider.clone(),
-        // The banner's `daemon` row: an embedded host is not one.
+        // The banner's `host` row: a daemon's socket, or the embedded host.
         daemon: match &host {
             Host::Daemon(socket) => Some(std::path::absolute(socket)?),
             Host::Embedded(_) => None,
@@ -424,7 +424,7 @@ struct Views {
     save_selection: Option<Arc<bruh_tui::SaveSelection>>,
     /// The provider a status that names none falls back to.
     provider: ProviderId,
-    /// The banner's `daemon` row.
+    /// The daemon's socket for the banner's `host` row; `None` embedded.
     daemon: Option<PathBuf>,
 }
 
