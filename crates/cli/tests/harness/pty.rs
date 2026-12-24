@@ -262,9 +262,18 @@ impl Pty {
     }
 
     /// An uncatchable exit: unlike Ctrl-D, no terminal-mode guards can run.
+    ///
+    /// Reaped while the output is drained: macOS's exit waits for the
+    /// terminal's output queue to empty, so a parent that only waits never
+    /// sees it finish.
     pub fn kill(&mut self) -> std::process::ExitStatus {
         self.child.kill().expect("kill child");
-        let status = self.child.wait().expect("reap child");
+        let status = loop {
+            if let Some(status) = self.child.try_wait().expect("reap child") {
+                break status;
+            }
+            self.pump(Duration::from_millis(20));
+        };
         self.settle();
         status
     }
@@ -437,10 +446,13 @@ impl Drop for Pty {
             super::keep_scratch();
         }
         let _ = self.child.kill();
-        let _ = self.child.wait();
+        // Hang up before reaping: macOS's exit waits for the terminal's
+        // output queue to drain, which nobody reads any more.
         if self.master >= 0 {
             close(self.master);
+            self.master = -1;
         }
+        let _ = self.child.wait();
     }
 }
 
