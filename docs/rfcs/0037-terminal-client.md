@@ -105,8 +105,8 @@ transcript UI and keep driving core directly; they can follow later.
 
 ## Performance
 
-The attached terminal already decodes every update one by one (it gets no
-16 ms gathering), so the cost is known in kind. The hot path is streamed text:
+The attached terminal decoded every update one by one (before stage 1 it got
+no 16 ms gathering; every terminal stream gathers now), so the cost is known in kind. The hot path is streamed text:
 a few hundred deltas a second at most, each a small message whose encoding
 and decoding cost microseconds. Start-up adds building the host, which the
 in-process terminal does too, and a windowed transcript snapshot, which
@@ -153,8 +153,10 @@ is off for it.
 `CliFactory` and `Server` with the terminal's options and none of the
 daemon's jobs: no adoption of other journals, no project schedules, no idle
 reclamation, each conversation its own MCP servers as in process. Its
-diagnostics (construction, configuration, MCP, recovery, messaging) go to
-the terminal's diagnostics panel, not standard error. New journals are
+diagnostics (construction, configuration, MCP, recovery, messaging setup) go
+to the terminal's diagnostics panel, not standard error; two rare
+persistence failures in session messaging and a fork's call-log copy still
+write to standard error (stage 2). New journals are
 named `<seconds>-<pid>.jsonl` as in process, not `web-<uuid>`; with
 `--no-session` its conversations get no journal and a `--resume`d one is
 read, not continued, as in process.
@@ -329,7 +331,11 @@ graphs, so the profiles are flat (`perf record` of the whole process;
 - `docs/specs/web.md` § Protocol: the protocol is every interactive
   frontend's, not the browser's with a terminal adapter.
 - `AGENTS.md`: frontends are clients of `BruhService`; a new thing a frontend
-  shows is a core value and a protocol message, nothing in between.
+  shows is a core value and a protocol message, nothing in between. That
+  holds once the terminal renders protocol types (stage 3); it changes then.
+
+Stage 1 changed RFC 0028, `daemon.md`, `web.md`, `lifecycle.md` and
+`docs/TODO.md`.
 
 ## Alternatives
 

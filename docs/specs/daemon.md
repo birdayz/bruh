@@ -599,7 +599,9 @@ a host in its own process (RFC 0037, stage 1; `crates/cli/src/daemon/embedded.rs
 - **Host.** The daemon's factory with the terminal's options, and none of
   the daemon's jobs: it adopts no other journal, runs no project schedules
   and reclaims nothing idle. Each conversation runs its own MCP servers, as
-  in process. Host diagnostics go to the terminal's diagnostics panel. New
+  in process. Host diagnostics go to the terminal's diagnostics panel (two rare
+  session-messaging persistence failures and a fork's call-log copy still
+  write to standard error). New
   journals are named as in process (`<seconds>-<pid>.jsonl`). `--no-session`
   is honoured: a new conversation has no journal, and a `--resume`d one is
   read without being continued.

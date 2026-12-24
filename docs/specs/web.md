@@ -176,9 +176,11 @@ finishes, fails, is stopped or disconnects; they are not conversation items.
 
 The browser speaks [Connect](https://connectrpc.com) to one service,
 `bruh.web.v1.BruhService` (`proto/bruh/web/v1/web.proto`), mounted at
-`/rpc`. [Attached terminals](daemon.md) use the same typed Protobuf service and
-`Watch` stream over the daemon's owner-only Unix socket, with binary gRPC framing
-over h2c. There is no second daemon protocol or exact-build handshake. The proto
+`/rpc`. Terminals use the same typed Protobuf service and `Watch` stream with
+binary gRPC framing over h2c: [attached](daemon.md) ones over the daemon's
+owner-only Unix socket, and the default interactive terminal over an in-memory
+pipe to the host in its own process ([the embedded host](daemon.md#the-embedded-host),
+RFC 0037). The protocol is every interactive frontend's. There is no second daemon protocol or exact-build handshake. The proto
 is the contract and its comments are the reference; `buf` generates the Rust
 service/client and browser types (`just web-proto`: buffa and connect-rust for
 Rust, protobuf-es for the browser), and the output is checked in so `cargo build`
@@ -519,8 +521,9 @@ the home page.
 
 The same server serves attached terminals on its [daemon](daemon.md) socket,
 over the same conversations and `Watch` stream: a terminal and a browser on one
-conversation are two watchers of it, not two writers. Ordinary `bruh` remains
-in-process. `bruh daemon` binds only the socket unless `--web`, `--http` or
+conversation are two watchers of it, not two writers. Ordinary `bruh` without a
+daemon builds the same server in its own process, with no listener, and runs
+its terminal on it through the same service. `bruh daemon` binds only the socket unless `--web`, `--http` or
 `--listen` enables HTTP; `bruh web` enables HTTP and binds the socket best-effort.
 An attached terminal opening a new conversation can request a terminal profile;
 viewing a conversation through another frontend does not change its profile.

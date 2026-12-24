@@ -4120,6 +4120,41 @@ fn resizing_while_a_large_markdown_stream_starves_terminal_input_loses_nothing()
 /// A shrink is more dangerous than a grow: ratatui's automatic resize clears
 /// the entire screen when width decreases. Model output must not reach that
 /// path while SIGWINCH is still waiting behind the event stream.
+/// `--no-session` on an embedded host (the harness's default) saves nothing,
+/// as in process: no journal of its own, no settings beside one, and a
+/// resumed journal is read, not continued.
+#[test]
+fn an_unsaved_session_on_an_embedded_host_writes_nothing() {
+    let mut pty = Session::new(&says("answered"))
+        .in_process(false)
+        .resume(vec![
+            bruh_core::Item::user("old question"),
+            bruh_core::Item::assistant("old answer"),
+        ])
+        .start();
+    let journal = Session::resume_journal();
+    let before = std::fs::read(&journal).unwrap();
+    pty.type_text("new question");
+    pty.send(key::ENTER);
+    pty.until(|vt| {
+        vt.transcript().iter().any(|row| row == "answered") && vt.prompt().is_some()
+    });
+    pty.send(key::CTRL_D);
+    pty.wait_for_exit(Duration::from_secs(60));
+    assert_eq!(
+        std::fs::read(&journal).unwrap(),
+        before,
+        "the resumed journal changed"
+    );
+    let saved: Vec<_> = std::fs::read_dir(journal.parent().unwrap())
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name != "resume.jsonl")
+        .filter(|name| name.ends_with(".jsonl") || name.ends_with(".settings.json"))
+        .collect();
+    assert!(saved.is_empty(), "saved: {saved:?}");
+}
+
 #[test]
 fn narrowing_during_streaming_preserves_the_visible_transcript() {
     // On core's handles; the twin below runs it on an embedded host.

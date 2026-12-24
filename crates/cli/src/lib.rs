@@ -1408,7 +1408,7 @@ async fn app(extensions: Extensions) -> Result<()> {
     // Without a daemon, the interactive terminal hosts its conversation in
     // this process behind `BruhService` (RFC 0037), unless asked not to or
     // the host cannot serve this run yet.
-    let embedded = interactive && daemon::embedded::in_process_reason(&opts).is_none();
+    let embedded = interactive && daemon::embedded::hostable_run(&opts);
     // Its HTTP clients read the system's TLS roots, which takes long enough to
     // be worth doing while the session loads rather than before MCP starts.
     // An embedded host's conversations make their own.

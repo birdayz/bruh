@@ -10,7 +10,7 @@
 //!
 //! `BRUH_IN_PROCESS=1` keeps the in-process terminal on core's handles, for
 //! comparison while both paths exist; so do the cases the embedded host
-//! cannot serve yet ([`in_process_reason`], the gap list in RFC 0037).
+//! cannot serve yet ([`hostable_run`], the gap list in RFC 0037).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -27,24 +27,21 @@ use crate::{Opts, attach, default_sessions_dir, lifecycle};
 /// on core's handles in process instead of on an embedded host.
 pub(crate) const IN_PROCESS_ENV: &str = "BRUH_IN_PROCESS";
 
-/// Why this interactive run keeps the in-process terminal, or `None` when it
-/// runs on an embedded host.
-pub(crate) fn in_process_reason(opts: &Opts) -> Option<&'static str> {
-    if std::env::var_os(IN_PROCESS_ENV).is_some_and(|value| !value.is_empty() && value != "0") {
-        return Some("BRUH_IN_PROCESS is set");
-    }
-    // A path of the human's choosing: the host names its own journals.
-    if opts.session.is_some() {
-        return Some("--session names the journal");
-    }
-    // The host opens journals of its session directory only, by the id their
-    // file name gives them.
-    if let Some(resume) = &opts.resume
-        && !hostable(resume, &default_sessions_dir())
-    {
-        return Some("the journal is outside the session directory");
-    }
-    None
+/// Whether this interactive run can use an embedded host; otherwise it keeps
+/// the in-process terminal.
+pub(crate) fn hostable_run(opts: &Opts) -> bool {
+    // Asked not to.
+    let opted_out =
+        std::env::var_os(IN_PROCESS_ENV).is_some_and(|value| !value.is_empty() && value != "0");
+    // `--session`: a path of the human's choosing, where the host names its
+    // own journals. A `--resume` journal outside the session directory: the
+    // host opens journals of that directory only, by the id their name gives.
+    !opted_out
+        && opts.session.is_none()
+        && opts
+            .resume
+            .as_ref()
+            .is_none_or(|resume| hostable(resume, &default_sessions_dir()))
 }
 
 /// Whether the host can open `journal`: a `.jsonl` file directly in the
@@ -99,12 +96,25 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
                 .join(", ")
         );
     };
-    // The picker can recover an expired sign-in; anything else fails now.
+    // The picker can recover an expired sign-in; anything else fails now. A
+    // resumed journal runs on its own provider unless one was named, as in
+    // process, so that is the one that has to be ready.
+    let resumed = match (&opts.resume, &store) {
+        (Some(path), Some(store)) if !opts.provider_explicit => {
+            store.metadata(path).ok().map(|info| info.meta.provider)
+        }
+        _ => None,
+    };
+    let (ready_id, ready) =
+        match resumed.and_then(|id| providers.get(&id).cloned().map(|p| (id, p))) {
+            Some((id, provider)) => (id, provider),
+            None => (opts.provider.clone(), provider.clone()),
+        };
     if !provider_login
         .as_ref()
-        .is_some_and(|login| login.supports(&opts.provider))
+        .is_some_and(|login| login.supports(&ready_id))
     {
-        provider.ready()?;
+        ready.ready()?;
     }
     let store = match store {
         Some(store) => store,

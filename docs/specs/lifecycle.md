@@ -399,8 +399,8 @@ The in-process frontends are executors only while the human is there (RFC 0035):
   notice, "N sessions were interrupted; bruh --resume <path> continues one", and
   resumes nothing. Stale entries are dropped from the index.
 
-Attachment to a daemon is explicit (`bruh --attach`, or a daemon answering on
-the socket); ordinary `bruh` retains in-process ownership, whether its terminal
+Interactive `bruh` attaches to a daemon when one answers on the socket (or with
+`--attach`); otherwise it retains in-process ownership, whether its terminal
 drives core's handles (`BRUH_IN_PROCESS=1`) or, by default, an embedded host in
 the same process (RFC 0037). Browser and attached terminal watch the same daemon-owned conversation
 through `BruhService.Watch`; neither connection owns its work. Replacing the

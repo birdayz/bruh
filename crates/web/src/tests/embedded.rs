@@ -143,3 +143,79 @@ async fn stall_and_resume(
     }
     assert!(snapshots > 0, "the watcher never fell behind");
 }
+
+/// A terminal's stream gathers streamed text as a browser's does, and a
+/// gathered delta carries its last part's sequence: the terminal holds
+/// updates by sequence, so the next one numbers past every part.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_terminal_gets_streamed_text_gathered_under_its_last_parts_sequence() {
+    let text = "Streamed to a terminal one character at a time. ".repeat(10);
+    let (_dir, server, _) = fixture(json!([{ "text": text, "chunk": 1 }]));
+    let client = server.embedded().client();
+    let id = client
+        .create_conversation(pb::CreateConversationRequest::default())
+        .await
+        .unwrap()
+        .into_owned()
+        .id;
+    let mut stream = client
+        .watch(pb::WatchRequest {
+            conversation_id: id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let mut last = loop {
+        let message: pb::WatchResponse =
+            stream.message().await.unwrap().unwrap().to_owned_message();
+        if let Some(Update::Snapshot(snapshot)) = &message.update {
+            break snapshot.seq.unwrap_or_default();
+        }
+    };
+    client
+        .send(pb::SendRequest {
+            conversation_id: id.clone(),
+            text: "Say it".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let (mut seen, mut messages) = (String::new(), 0);
+    loop {
+        let message: pb::WatchResponse =
+            tokio::time::timeout(Duration::from_secs(30), stream.message())
+                .await
+                .expect("the stream went quiet")
+                .unwrap()
+                .expect("the stream ended")
+                .to_owned_message();
+        if message.seq == 0 {
+            continue;
+        }
+        if let Some(Update::Agent(agent)) = &message.update {
+            match &agent.change {
+                Some(Change::Delta(delta)) => {
+                    // One update per character, and the gathered one numbered
+                    // by the last of them.
+                    assert_eq!(
+                        message.seq - last,
+                        delta.text.chars().count() as u64,
+                        "a gathered delta's sequence is its last part's"
+                    );
+                    seen.push_str(&delta.text);
+                    messages += 1;
+                }
+                Some(Change::Entry(entry)) if said(entry).is_some() => break,
+                _ => {}
+            }
+        }
+        last = message.seq;
+    }
+    assert_eq!(seen, text, "nothing lost, reordered or repeated");
+    assert!(
+        messages < text.chars().count() / 4,
+        "{messages} messages for {} deltas",
+        text.chars().count()
+    );
+    server.close().await;
+}

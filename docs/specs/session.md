@@ -242,6 +242,10 @@ conversation on its daemon immediately. Its agents, queued input and running wor
 are not reopened or replaced, and the previous session continues unchanged.
 Selecting the current session is a no-op.
 
+Default `bruh`, which runs on an [embedded host](daemon.md#the-embedded-host),
+switches as an attached terminal does until RFC 0037's stage 2; the
+in-process behaviour above applies with `BRUH_IN_PROCESS=1`.
+
 An in-process resume installs the session only while the agent is idle. The
 selected log's provider and model metadata are restored before its items. A
 backend may also supply saved explicit effort through `SessionStore::saved_effort`;

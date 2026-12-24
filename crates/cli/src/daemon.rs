@@ -646,9 +646,14 @@ impl CliFactory {
         terminal_notice: Option<Notice>,
         fork: bool,
     ) -> Result<TerminalSession> {
-        let browsers = terminal_notice
-            .is_none()
-            .then(bruh_browser::BrowserCatalog::new);
+        // An embedded host's only viewer is its terminal, which takes frames.
+        let browsers = terminal_notice.is_none().then(|| {
+            if self.embedded.is_some() {
+                bruh_browser::BrowserCatalog::frames_only()
+            } else {
+                bruh_browser::BrowserCatalog::new()
+            }
+        });
         self.build_session(cwd, terminal_notice, fork, browsers)
             .await
     }
@@ -675,11 +680,15 @@ impl CliFactory {
             self.provider.ready()?;
         }
         let terminal = terminal_notice.is_some();
-        let notice: Notice = terminal_notice.unwrap_or_else(|| {
-            Arc::new(|message| {
-                eprintln!("{}", crate::render::diagnostic_text(&message));
-            })
-        });
+        // An embedded host shares its terminal's screen: every conversation
+        // it builds reports there, a browser-made journal's too.
+        let notice: Notice = terminal_notice
+            .or_else(|| self.embedded.clone())
+            .unwrap_or_else(|| {
+                Arc::new(|message| {
+                    eprintln!("{}", crate::render::diagnostic_text(&message));
+                })
+            });
         let opts = &self.opts;
         let initial = self.config.current();
         {

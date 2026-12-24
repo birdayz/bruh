@@ -76,10 +76,11 @@ fn task_output_message(
     (message, end, ended)
 }
 
-/// How long a browser's stream gathers streamed text before sending it as one
-/// update. A browser shows text at most once a frame, while a provider can
-/// stream hundreds of deltas a second, and every message costs the server an
-/// encoding and a compressor flush and the browser a decode and a render.
+/// How long a `Watch` stream, a browser's or a terminal's, gathers streamed
+/// text before sending it as one update. Either shows text at most once a
+/// frame, while a provider can stream hundreds of deltas a second, and every
+/// message costs the server an encoding (a browser's also a compressor flush)
+/// and the client a decode and a render.
 const COALESCE: Duration = Duration::from_millis(16);
 
 type Updates = tokio::sync::broadcast::Receiver<Arc<pb::WatchResponse>>;
@@ -141,18 +142,40 @@ async fn coalesce(
             }
             // Too far behind: the snapshot after this text replaces it.
             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                let (snapshot, fresh) = conversation.watch();
-                *updates = fresh;
-                *held = Some(pb::WatchResponse {
-                    update: Some(Update::Snapshot(Box::new(snapshot))),
-                    ..Default::default()
-                });
+                *held = Some(resync(conversation, updates));
                 break;
             }
             Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
         }
     }
     delta
+}
+
+/// A watcher too far behind starts again from now: a snapshot, and every
+/// update after it on `updates`.
+fn resync(
+    conversation: &Arc<crate::conversation::Conversation>,
+    updates: &mut Updates,
+) -> pb::WatchResponse {
+    let (snapshot, fresh) = conversation.watch();
+    *updates = fresh;
+    pb::WatchResponse {
+        update: Some(Update::Snapshot(Box::new(snapshot))),
+        ..Default::default()
+    }
+}
+
+/// Whether `message` ends a watch: the switch to another conversation, as
+/// an update or as the state a snapshot shows.
+fn switched(message: &pb::WatchResponse) -> bool {
+    let done = |sw: &pb::SessionSwitch| {
+        sw.state.as_known() == Some(pb::SessionSwitchState::SESSION_SWITCH_STATE_SWITCHED)
+    };
+    match &message.update {
+        Some(Update::SessionSwitch(sw)) => done(sw),
+        Some(Update::Snapshot(snapshot)) => snapshot.session_switch.as_option().is_some_and(done),
+        _ => false,
+    }
 }
 
 /// Why a conversation another process is writing cannot be opened here.
@@ -894,27 +917,13 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
                 // that a non-blocking read finds is the same lag, not an
                 // empty queue: reading on past it would skip the updates the
                 // channel dropped (streamed text, say) without a snapshot.
-                let resync = |updates: &mut Updates, done: &mut bool| {
-                    let (snapshot, fresh) = conversation.watch();
-                    *updates = fresh;
-                    if snapshot.session_switch.as_option().is_some_and(|sw| {
-                        sw.state.as_known()
-                            == Some(pb::SessionSwitchState::SESSION_SWITCH_STATE_SWITCHED)
-                    }) {
-                        *done = true;
-                    }
-                    Some(pb::WatchResponse {
-                        update: Some(Update::Snapshot(Box::new(snapshot))),
-                        ..Default::default()
-                    })
-                };
                 let next = if let Some(held) = held.take() {
                     Some(held)
                 } else {
                     match updates.try_recv() {
                         Ok(buffered) => Some((*buffered).clone()),
                         Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
-                            resync(updates, done)
+                            Some(resync(conversation, updates))
                         }
                         Err(_) if conversation.is_closing() => None,
                         Err(_) => tokio::select! {
@@ -922,7 +931,7 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
                             recv = updates.recv() => match recv {
                                 Ok(update) => Some((*update).clone()),
                                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                                    resync(updates, done)
+                                    Some(resync(conversation, updates))
                                 }
                                 // The conversation closed.
                                 Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
@@ -931,9 +940,7 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
                         },
                     }
                 };
-                if next.as_ref().is_some_and(|msg| {
-                    matches!(&msg.update, Some(Update::SessionSwitch(sw)) if sw.state.as_known() == Some(pb::SessionSwitchState::SESSION_SWITCH_STATE_SWITCHED))
-                }) {
+                if next.as_ref().is_some_and(switched) {
                     *done = true;
                 }
                 // Text goes out in frames, to a browser and a terminal alike
