@@ -24,6 +24,7 @@ mod forks;
 mod lifecycle;
 mod live_fake;
 mod names;
+mod notices;
 mod project_schedules;
 mod provider_resume;
 mod providers;

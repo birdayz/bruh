@@ -29,6 +29,12 @@ dependency, or component without legal text fails rather than substituting an
 SPDX identifier for an actual copyright/license notice. Do not merely update a
 lock hash to suppress that failure.
 
+`cargo test -p bruh-web` (`src/tests/notices.rs`) fails when the recorded
+`Cargo.lock` or `package-lock.json` digest, a checked-in notice source, or a
+`public`/`dist` mirror is stale. It needs no Node, so CI catches a dependency
+change that skipped the refresh; the installed-package sources are left to the
+UI build.
+
 The snapshot conservatively includes every registry/pinned-git entry in
 `Cargo.lock` (including build/optional/other-target packages) and every
 non-development UI npm lock entry. It also includes the separately vendored
