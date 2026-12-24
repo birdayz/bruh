@@ -826,14 +826,23 @@ impl Reader for crate::spool::Tail {
 
     fn still_copying(&self) -> Option<Arc<dyn Fn() -> bool + Send + Sync>> {
         let dir = self.dir().to_path_buf();
-        Some(Arc::new(move || crate::spool::nothing_left_running(&dir)))
+        // Only for a command that ended on its own and recorded its status:
+        // the tail finishes once it has caught up. Without `exit` (its shell
+        // was killed) the tail waits for the group, which something the
+        // command left running may keep alive with its output elsewhere.
+        Some(Arc::new(move || {
+            crate::spool::read_exit(&dir).is_some() && crate::spool::nothing_left_running(&dir)
+        }))
     }
 }
 
 /// How long, past EXIT_DRAIN, a call waits for output that nothing left
 /// running holds: its pumps still copying, or its reading still catching up,
-/// on a busy machine. Both finish; this only bounds one that cannot (a pump
-/// on a full disk, say).
+/// on a busy machine. The wait ends as soon as the copying does, so it is only
+/// long when the machine cannot schedule a `cat` for that long; cutting the
+/// output then would drop what the command already wrote, which is the
+/// result. The bound is for a pump that cannot finish (stopped, or writing to
+/// a full disk), not a guess at how busy a machine gets.
 const COPY_DRAIN: Duration = Duration::from_secs(60);
 
 /// The command whose end a call waits for: a child of this process, or the
@@ -1188,6 +1197,8 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
         .as_ref()
         .and_then(Reader::still_copying)
         .or_else(|| stderr.as_ref().and_then(Reader::still_copying));
+    // Set while the shell has ended and only bruh's copying is waited for.
+    let copying_only = AtomicBool::new(false);
     let cap_out = capture_pipe(
         stdout,
         scratchpad.clone(),
@@ -1240,8 +1251,10 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
                         && tokio::time::Instant::now() < copy_deadline
                         && copying.as_ref().is_some_and(|copying| copying())
                     {
+                        copying_only.store(true, Ordering::Release);
                         drained = tokio::time::timeout(Duration::from_millis(200), &mut captures).await;
                     }
+                    copying_only.store(false, Ordering::Release);
                     match drained {
                         Ok(parts) => (parts, status),
                         Err(_) => {
@@ -1258,6 +1271,11 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
             match timeout {
                 Some(timeout) => tokio::time::sleep(timeout).await,
                 None => std::future::pending().await,
+            }
+            // A command that ended in time is not stopped, nor reported timed
+            // out, while bruh is still copying its output.
+            while copying_only.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
         };
         tokio::select! {
@@ -3269,9 +3287,92 @@ mod tests {
         assert!(!spool_of(&journal, "x").parent().unwrap().exists());
     }
 
+    /// The real supervised path: the command ends while its pumps, stopped as
+    /// on a machine too busy to run them, still hold what it last wrote. The
+    /// call waits for them rather than calling them something left running.
+    ///
+    /// Process-wide state: run alone, in a fresh copy of the test binary that
+    /// is a child subreaper. Stopped pumps whose shell exits are otherwise in
+    /// an orphaned process group, and the kernel hangs them up (a pump that is
+    /// merely slow is not).
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_supervised_call_waits_for_its_pumps_still_copying() {
+        const HELPER: &str = "BRUH_TEST_SLOW_PUMPS";
+        if std::env::var_os(HELPER).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tools::bash::tests::a_supervised_call_waits_for_its_pumps_still_copying",
+                    "--test-threads=1",
+                ])
+                .env(HELPER, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        // SAFETY: a plain prctl on this process.
+        assert_eq!(
+            unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) },
+            0
+        );
+        let (dir, ctx) = fixture();
+        let journal = dir.path().join("session.jsonl");
+        let spool = spool_of(&journal, "slow-pumps");
+        let go = dir.path().join("go");
+        let command = format!(
+            "echo before; while [ ! -e '{}' ]; do sleep 0.05; done; echo after",
+            go.display()
+        );
+        let (ctx2, journal2) = (
+            ToolCtx {
+                cwd: ctx.cwd.clone(),
+            },
+            journal.clone(),
+        );
+        // The pumps are still stopped when the deadline passes: a command
+        // that ended in time is not stopped or reported timed out for them.
+        let timeout = Duration::from_secs(15);
+        let started = tokio::time::Instant::now();
+        let task = tokio::spawn(async move {
+            call(
+                &journal2,
+                "slow-pumps",
+                &ctx2,
+                json!({ "command": command, "timeout_ms": timeout.as_millis() as u64 }),
+            )
+            .await
+        });
+        eventually("the pumps never copied the first line", || {
+            std::fs::read_to_string(spool.join("stdout")).is_ok_and(|out| out == "before\n")
+                && crate::spool::pump_pids(&spool).len() == 2
+        })
+        .await;
+        let pumps = crate::spool::pump_pids(&spool);
+        for pump in &pumps {
+            unsafe { libc::kill(*pump, libc::SIGSTOP) };
+        }
+        std::fs::write(&go, "").unwrap();
+        eventually("the command never ended", || spool.join("exit").exists()).await;
+        assert!(started.elapsed() < timeout, "the command ended too late to test");
+        let cont = (tokio::time::Instant::now() + EXIT_DRAIN + Duration::from_secs(1))
+            .max(started + timeout + Duration::from_secs(1));
+        tokio::time::sleep_until(cont).await;
+        for pump in &pumps {
+            unsafe { libc::kill(*pump, libc::SIGCONT) };
+        }
+        let out = task.await.unwrap();
+        assert_eq!(out.text, "before\nafter\n");
+    }
+
     /// Output that arrives after the shell has ended, as from a pump still copying.
     struct LateOutput {
-        at: tokio::time::Instant,
         data: &'static [u8],
         sent: bool,
         sleep: std::pin::Pin<Box<tokio::time::Sleep>>,
@@ -3281,7 +3382,6 @@ mod tests {
         fn after(delay: Duration, data: &'static [u8]) -> Self {
             let at = tokio::time::Instant::now() + delay;
             LateOutput {
-                at,
                 data,
                 sent: false,
                 sleep: Box::pin(tokio::time::sleep_until(at)),
@@ -3308,8 +3408,8 @@ mod tests {
 
     impl Reader for LateOutput {
         fn still_copying(&self) -> Option<Arc<dyn Fn() -> bool + Send + Sync>> {
-            let at = self.at;
-            Some(Arc::new(move || tokio::time::Instant::now() < at))
+            // As a real spool whose pumps hold the pipes only read-only.
+            Some(Arc::new(|| true))
         }
     }
 

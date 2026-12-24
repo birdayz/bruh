@@ -362,7 +362,10 @@ fn holders(dir: &Path) -> (Vec<i32>, bool) {
                         });
                 match flags {
                     Some(flags) if flags & 3 == 0 => pump = true,
-                    _ => writer = true,
+                    Some(_) => writer = true,
+                    // Closed between the link and its fdinfo: a pump that
+                    // finished, not a writer.
+                    None => {}
                 }
             } else if files.contains(&target) {
                 if piped {
@@ -394,8 +397,8 @@ pub(crate) fn nothing_left_running(_dir: &Path) -> bool {
     false
 }
 
-/// The output pumps of the spool at `dir` (tests stop them to play a busy
-/// machine).
+/// The output pumps of the spool at `dir`, for tests to wait until they are
+/// attached and to stop them as a busy machine would.
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) fn pump_pids(dir: &Path) -> Vec<i32> {
     holders(dir).0
