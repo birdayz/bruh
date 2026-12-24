@@ -230,6 +230,29 @@ class Detail(unittest.TestCase):
         ])
         self.assertEqual((m["doubled_bs"], m["doubled_bs_failed"], m["doubled_bs_empty"]), (3, 1, 1))
 
+    def test_doubled_backslashes_past_here_strings_and_comments(self):
+        grep = r"grep -n 'a\\|b' f"
+        for before in ["x=$(cat <<< abc)\n", "x=$(cat <<<'lit')\n", "ls # don't\n", "# it's\n"]:
+            command = before + grep
+            self.assertEqual(journal.doubled_backslashes(command, f"bash(`{command}`)"), [r"\\|"], command)
+        # A # inside a word or ${#x} is not a comment.
+        self.assertEqual(journal._single_quoted("echo a#b 'x'; echo ${#v} 'y'"), ["x", "y"])
+
+    def test_bash_outcomes(self):
+        def outcome(result, is_error=False):
+            return journal._bash_outcome({"result": result, "is_error": is_error})
+        self.assertEqual(outcome(json.dumps("(no output)")), "empty")
+        self.assertEqual(outcome("(no output)"), "empty")
+        self.assertEqual(outcome("(exit 137, killed by SIGKILL)"), "empty")
+        self.assertEqual(outcome(json.dumps("a\n(exit 1)")), "ok")
+        self.assertEqual(outcome(json.dumps({"exitCode": 1, "stdout": "x", "stderr": ""})), "failed")
+        self.assertEqual(outcome(json.dumps({"exitCode": 0, "stdout": "", "stderr": ""})), "empty")
+        # Not process results: a background receipt, a detached launch, JSON output.
+        self.assertEqual(outcome(json.dumps({"future_id": "t:1", "status": "running"})), "ok")
+        self.assertEqual(outcome(json.dumps({"pgid": 42})), "ok")
+        self.assertEqual(outcome(json.dumps({"items": []})), "ok")
+
+
     def test_classes_are_counted_once(self):
         shape = "TypeError: edit: edits[0] must be { old, new } or [old, new]\n    at script.ts:2:1"
         m = self.count([

@@ -390,11 +390,15 @@ def _arguments(raw: Any) -> dict[str, Any]:
 # passes both on: grep 'a\\|b' searches for a backslash.
 _DOUBLED_BACKSLASH = re.compile(r'(?<!\\)\\\\(?!\\)[().|dDwWsSbBntr$"+?*\[\]{}^/<>1-9]')
 _HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][\w.-]*)\1")
+# What bash's result says when it printed nothing: "(no output)", or an ending
+# such as "(exit 1, no output)".
+_NO_OUTPUT = re.compile(rf"(\(no output\)|{_ENDING})\W*$")
 
 
 def _single_quoted(command: str) -> list[str]:
     """The shell's single-quoted strings in command, outside heredoc bodies
-    (whose text is another language's, where a doubled backslash can be meant)."""
+    (whose text is another language's, where a doubled backslash can be meant)
+    and comments (where an apostrophe opens nothing)."""
     out: list[str] = []
     heredocs: list[str] = []
     i, n = 0, len(command)
@@ -422,7 +426,12 @@ def _single_quoted(command: str) -> list[str]:
             while i < n and command[i] != '"':
                 i += 2 if command[i] == "\\" else 1
             i += 1
-        elif command.startswith("<<", i) and not command.startswith("<<<", i) and (m := _HEREDOC.match(command, i)):
+        elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|("):
+            end = command.find("\n", i)
+            i = n if end < 0 else end
+        elif command.startswith("<<<", i):
+            i += 3  # a here-string: its word is an ordinary word
+        elif command.startswith("<<", i) and (m := _HEREDOC.match(command, i)):
             heredocs.append(m.group(2))
             i = m.end()
         else:
@@ -440,7 +449,10 @@ def doubled_backslashes(command: str, source: str) -> list[str]:
 
 
 def _bash_outcome(call: dict[str, Any]) -> str:
-    """`failed` (an error or nonzero exit), `empty` (no output) or `ok`."""
+    """`failed` (an error or nonzero exit), `empty` (no output) or `ok`. A
+    dict is a process result only with exitCode, stdout or stderr; a
+    background receipt ({future_id, ...}), a detached {pgid} or a command's
+    JSON output parsed into a dict is `ok`."""
     result = call.get("result")
     if isinstance(result, str):
         try:
@@ -449,10 +461,12 @@ def _bash_outcome(call: dict[str, Any]) -> str:
             pass
     failed = bool(call.get("is_error"))
     if isinstance(result, dict):
+        if not {"exitCode", "stdout", "stderr"} & result.keys():
+            return "failed" if failed else "ok"
         failed = failed or result.get("exitCode", 0) not in (0, None)
         text = f"{result.get('stdout') or ''}{result.get('stderr') or ''}"
     else:
-        text = re.sub(r"\((exit -?\d+, )?no output\)$", "", str(result or "").strip())
+        text = _NO_OUTPUT.sub("", str(result or "").strip())
     return "failed" if failed else "empty" if not text.strip() else "ok"
 
 def mechanisms(path: Path) -> dict[str, int]:
