@@ -595,15 +595,15 @@ async fn promise_all_over_several_agents_and_asking_one_again() {
 
 #[tokio::test]
 async fn a_background_script_awaits_longer_than_the_foreground_wall_limit() {
-    // The foreground script's limit is its `timeout_ms`: without one, a
-    // foreground script gets the background limit too. That limit must
-    // outlast the spawn: it is wall-clock time from the script's start, and a
-    // spawn still building when it hits is cancelled with the script, so no
-    // agent is let go. A loaded machine can take seconds to start the
-    // interpreter, so the limit is far past any start-up.
+    // A foreground script's limit is `wall_time`, lowered by its `timeout_ms`;
+    // without `timeout_ms` it gets the background limit, so it has one. The
+    // limit must outlast the spawn: it is wall-clock time from the script's
+    // start, and a spawn still building when it hits is cancelled with the
+    // script, so no agent is let go. A loaded machine can take seconds to
+    // start the interpreter, so the limit is far past any start-up.
     let wall_time = Duration::from_secs(10);
     let limits = bruh_script::Limits {
-        wall_time: Duration::from_secs(2),
+        wall_time,
         background_wall_time: Duration::from_secs(60),
         ..Default::default()
     };
@@ -633,8 +633,13 @@ async fn a_background_script_awaits_longer_than_the_foreground_wall_limit() {
     );
     let mut s = scripted(provider.clone(), limits);
     let (tx, _rx) = bruh_core::event::channel();
+    let ran = std::time::Instant::now();
     s.root.run("go", &tx).await.unwrap();
-    // The foreground script hit its wall limit; its agent was let go.
+    // The foreground script ran its whole limit, no less, before hitting it;
+    // its agent was let go.
+    let foreground = ran.elapsed();
+    eprintln!("foreground script stopped after {foreground:?} (limit {wall_time:?})");
+    assert!(foreground >= wall_time, "{foreground:?}");
     let fg = result_of(&s.root, "fg");
     assert!(
         fg.as_str()
