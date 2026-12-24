@@ -595,22 +595,33 @@ async fn promise_all_over_several_agents_and_asking_one_again() {
 
 #[tokio::test]
 async fn a_background_script_awaits_longer_than_the_foreground_wall_limit() {
-    // The foreground limit must outlast the spawn: it is wall-clock time from
-    // the script's start, and a spawn still building when it hits is cancelled
-    // with the script, so no agent is let go. A loaded machine can take far
-    // longer than a few hundred milliseconds to start the interpreter: 2 s
-    // was exceeded at load 70-80. The limit is far past any start-up, and
-    // the test does not wait it out a second time (below).
-    let wall_time = Duration::from_secs(15);
+    // The foreground script's limit is its `timeout_ms`: without one, a
+    // foreground script gets the background limit too. That limit must
+    // outlast the spawn: it is wall-clock time from the script's start, and a
+    // spawn still building when it hits is cancelled with the script, so no
+    // agent is let go. A loaded machine can take seconds to start the
+    // interpreter, so the limit is far past any start-up.
+    let wall_time = Duration::from_secs(10);
     let limits = bruh_script::Limits {
-        wall_time,
+        wall_time: Duration::from_secs(2),
         background_wall_time: Duration::from_secs(60),
         ..Default::default()
     };
     let source = "return await agents.spawn({name: NAME, wait: true, task: 'Slowly.'});";
+    let fg = serde_json::json!({
+        "calls": [{
+            "id": "fg",
+            "name": "script",
+            "args": serde_json::json!({
+                "source": source.replace("NAME", "'quick'"),
+                "timeout_ms": wall_time.as_millis() as u64,
+            })
+            .to_string(),
+        }]
+    });
     let (provider, mut entered_rx) = Gated::new(
         serde_json::json!([
-            run_script("fg", &source.replace("NAME", "'quick'"), false),
+            fg,
             run_script("bg", &source.replace("NAME", "'slow'"), true),
             { "text": "Waiting." },
             { "agent": "quick", "text": "Too late for the script." },
@@ -630,10 +641,13 @@ async fn a_background_script_awaits_longer_than_the_foreground_wall_limit() {
             .is_some_and(|error| error.contains("wall time limit exceeded")),
         "{fg}"
     );
+    // The background script started after the foreground one ended, so
+    // before this moment. Once the foreground limit has passed since then,
+    // it has awaited longer than a foreground script may.
+    let started_by = std::time::Instant::now();
     let task = task_of(&s, "bg");
     entered(&mut entered_rx, "slow").await;
-    // Past the foreground limit: the background script started with the
-    // foreground one, which has already run its full limit.
+    tokio::time::sleep_until((started_by + wall_time + Duration::from_millis(500)).into()).await;
     assert_eq!(s.root.tasks().state(task), Some(TaskState::Running));
     provider.open("slow");
     provider.open("quick");
