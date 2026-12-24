@@ -870,12 +870,20 @@ fn no_drive_combines_discard_with_the_async_engine() {
     }
 }
 
+/// A scratch directory beside the test binary: on the filesystem the build
+/// uses (a real disk, unlike a tmpfs /tmp), wherever CARGO_TARGET_DIR puts it.
+/// `CARGO_MANIFEST_DIR/../../target` exists only with the default target
+/// directory, and both tests failed with NotFound under a shared one.
+fn on_the_build_filesystem() -> tempfile::TempDir {
+    let exe = std::env::current_exe().unwrap();
+    tempfile::tempdir_in(exe.parent().unwrap()).unwrap()
+}
+
 /// A fresh root disk is No_COW where the filesystem has the flag (the build
 /// directory on Btrfs); elsewhere the flag is refused and nothing fails.
 #[test]
 fn a_fresh_root_disk_is_marked_no_cow() {
-    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
-    let dir = tempfile::tempdir_in(&target).unwrap();
+    let dir = on_the_build_filesystem();
     let file = File::create(dir.path().join("disk")).unwrap();
     set_nocow(&file);
     let mut flags: libc::c_long = 0;
@@ -897,11 +905,7 @@ fn a_fresh_root_disk_is_marked_no_cow() {
 /// reflinks (the build directory on Btrfs); skipped elsewhere.
 #[test]
 fn saved_memory_merges_by_reflink() {
-    let target = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .canonicalize()
-        .unwrap();
-    let dir = tempfile::tempdir_in(&target).unwrap();
+    let dir = on_the_build_filesystem();
     let page = 4096;
     let base = dir.path().join("base");
     fs::write(&base, vec![b'a'; 16 * page]).unwrap();
