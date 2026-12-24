@@ -62,7 +62,20 @@ impl Execution {
         catalog.map(|catalog| Arc::new(Self { catalog }) as Arc<dyn bruh_web::Computers>)
     }
 }
+impl Execution {
+    /// The computers panel's control over the catalog behind `computers`,
+    /// when it is this process's (an embedded host's, RFC 0037).
+    pub(crate) fn management(computers: &dyn bruh_web::Computers) -> Option<Management> {
+        let execution = computers.host()?.downcast_ref::<Execution>()?;
+        Some(Management {
+            catalog: execution.catalog.clone(),
+        })
+    }
+}
 impl bruh_web::Computers for Execution {
+    fn host(&self) -> Option<&(dyn std::any::Any + Send + Sync)> {
+        Some(self)
+    }
     fn targets(
         &self,
     ) -> std::collections::HashMap<String, bruh_web::proto::bruh::web::v1::ExecutionTarget> {

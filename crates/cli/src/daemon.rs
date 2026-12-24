@@ -131,6 +131,7 @@ pub async fn run(
         opts,
         host_mcp: Some(host_mcp.clone()),
         desktop: Arc::default(),
+        embedded: None,
     });
     let result = async {
         // `bruh daemon` serves browsers when asked (`--web`, `--http` or `--listen`).
@@ -346,6 +347,11 @@ pub(crate) struct CliFactory {
     /// Each conversation forks its own look at the same screen. Not finding
     /// one is not remembered, so a desktop that appears later is found.
     desktop: Arc<tokio::sync::Mutex<Option<bruh_desktop::Desktop>>>,
+    /// Set for an embedded host (RFC 0037): where its terminal shows a
+    /// conversation's construction and runtime diagnostics, as the
+    /// in-process terminal shows its own. A daemon logs them to standard
+    /// error.
+    embedded: Option<Notice>,
 }
 
 pub(crate) type Notice = Arc<dyn Fn(String) + Send + Sync>;
@@ -432,6 +438,7 @@ impl CliFactory {
             opts,
             host_mcp: None,
             desktop: Arc::default(),
+            embedded: None,
         }
     }
 
@@ -532,19 +539,23 @@ impl CliFactory {
             return self.web_session(cwd, false).await;
         }
         // No terminal is attached while it is built; its diagnostics go to
-        // the daemon's log.
-        let notice: Notice = Arc::new(|message| {
-            eprintln!("{}", crate::render::diagnostic_text(&message));
+        // the daemon's log, or to the terminal an embedded host belongs to.
+        let notice: Notice = self.embedded.clone().unwrap_or_else(|| {
+            Arc::new(|message| {
+                eprintln!("{}", crate::render::diagnostic_text(&message));
+            })
         });
         // The daemon hosts it, so the web UI can watch it like any other of
-        // its conversations: its browser goes in the live pane's catalog.
+        // its conversations: its browser goes in the live pane's catalog. An
+        // embedded host's terminal is its only viewer, and it only takes
+        // frames, as the in-process terminal's does.
+        let catalog = if self.embedded.is_some() {
+            bruh_browser::BrowserCatalog::frames_only()
+        } else {
+            bruh_browser::BrowserCatalog::new()
+        };
         let built = self
-            .build_session(
-                cwd,
-                Some(notice),
-                false,
-                Some(bruh_browser::BrowserCatalog::new()),
-            )
+            .build_session(cwd, Some(notice), false, Some(catalog))
             .await?;
         let mcp = self.mcp_servers(built.mcp.clone());
         Ok(bruh_web::SessionAgent {
@@ -1489,6 +1500,7 @@ impl bruh_web::Resources for WebResources {
     }
 }
 
+pub(crate) mod embedded;
 mod host_mcp;
 #[cfg(test)]
 mod tests;

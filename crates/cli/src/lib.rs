@@ -1474,6 +1474,24 @@ async fn app(extensions: Extensions) -> Result<()> {
             notice(line);
         }
     }
+    // Without a daemon, the interactive terminal hosts its conversation in
+    // this process behind `BruhService` and talks to it as an attached
+    // terminal does (RFC 0037), unless asked not to or the host cannot serve
+    // this run yet.
+    if interactive && daemon::embedded::in_process_reason(&opts).is_none() {
+        return daemon::embedded::run(
+            opts,
+            &process,
+            daemon::embedded::Start {
+                config,
+                store: session_store,
+                notice: Arc::new(notice),
+                notices,
+                daemon_socket,
+            },
+        )
+        .await;
+    }
     let continue_resume = !opts.no_session
         && opts.resume.as_ref().is_some_and(|resume| {
             opts.session

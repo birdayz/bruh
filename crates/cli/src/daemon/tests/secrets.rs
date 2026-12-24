@@ -74,6 +74,7 @@ async fn cli_factory_shares_vault_hub_isolates_brokers_and_guards_tools() {
         opts: opts.clone(),
         host_mcp: None,
         desktop: Arc::default(),
+        embedded: None,
     };
 
     let mut built1 = factory
@@ -197,6 +198,7 @@ async fn cli_factory_shares_vault_hub_isolates_brokers_and_guards_tools() {
         opts,
         host_mcp: None,
         desktop: Arc::default(),
+        embedded: None,
     };
     let built3 = disabled_factory
         .build_scoped(dir.path().to_path_buf(), None, false)

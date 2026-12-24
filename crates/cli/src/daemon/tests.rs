@@ -194,6 +194,7 @@ async fn frontend_factories_advertise_current_browser_catalog_after_resume() {
             opts,
             host_mcp: None,
             desktop: Arc::default(),
+            embedded: None,
         };
         // The catalog the server shows browser panes from: the root's
         // browser, for a conversation and for a fork alike.
