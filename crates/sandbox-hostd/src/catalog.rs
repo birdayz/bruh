@@ -747,7 +747,6 @@ fn read_operation(db: &Connection, id: &str) -> Result<Option<Operation>> {
     .transpose()
 }
 
-#[cfg(unix)]
 mod private {
     use super::*;
     use std::{
@@ -889,23 +888,7 @@ mod private {
     }
 }
 
-#[cfg(not(unix))]
-mod private {
-    use super::*;
-    use std::path::PathBuf;
-
-    pub(super) fn prepare(_path: &Path) -> Result<PathBuf> {
-        anyhow::bail!("the runsc host catalog requires Unix file ownership and permissions")
-    }
-    pub(super) fn check_files(_path: &Path) -> Result<()> {
-        Ok(())
-    }
-    pub(super) fn sync_parent(_path: &Path) -> Result<()> {
-        Ok(())
-    }
-}
-
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde::{Deserialize, Serialize};

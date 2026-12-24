@@ -204,7 +204,7 @@ fn held_by_a_live_browser(profile: &Path) -> bool {
     };
     match tail.trim_start_matches('+').parse::<u32>() {
         Err(_) => false,
-        Ok(pid) => Path::new(&format!("/proc/{pid}")).exists(),
+        Ok(pid) => process_alive(pid),
     }
 }
 

@@ -288,7 +288,7 @@ fn credentials_read_ids_and_refuse_changes() {
           caught(() => c.setegid(c.getegid() === 0 ? 1 : 0)),
           caught(() => c.setgroups([c.getegid(), 'fhqwhgadshgnsdhjsdbkhsdabkfabkveyb'])),
           caught(() => c.setgroups([c.getegid()])),
-          caught(() => c.initgroups(4294967294, 0)),
+          caught(() => c.initgroups(4000000000, 0)),
           caught(() => c.initgroups('fhqwhgadshgnsdhjsdbkhsdabkfabkveyb', 0)),
           caught(() => c.initgroups(c.getuid(), 'fhqwhgadshgnsdhjsdbkhsdabkfabkveyb')),
           c.getuid(),
@@ -314,7 +314,8 @@ fn credentials_read_ids_and_refuse_changes() {
             refused("setegid"),
             2,
             refused("setgroups"),
-            // A uid is looked up; a user name is passed to initgroups as is.
+            // A uid is looked up (4000000000 is no user; macOS's nobody is
+            // 4294967294); a user name is passed to initgroups as is.
             1,
             refused("initgroups"),
             if uid_has_name { 2 } else { 1 },
@@ -402,7 +403,7 @@ fn cpu_models_are_read_as_libuv_reads_them() {
         processor\t: 1\nmodel name\t: Little Core\n\n\
         processor\t: 2\nvendor_id\t: X\n\n";
     let mut model_of = std::collections::BTreeMap::new();
-    let models = super::os::cpu_models(cpuinfo, 3, &mut model_of);
+    let models = super::sys::cpu_models(cpuinfo, 3, &mut model_of);
     let names: Vec<&str> = (0..3)
         .map(|cpu| models[model_of.get(&cpu).copied().unwrap_or(0)].as_str())
         .collect();

@@ -784,7 +784,8 @@ async fn streamed_source_bounds_apply_even_if_the_file_outgrows_fstat() {
     for total_bound in [false, true] {
         let mut host = LocalModules::new(None);
         Arc::get_mut(&mut host).unwrap().stat_override = Some(fs_op::Stat {
-            mode: libc::S_IFREG,
+            // mode_t is u16 on macOS.
+            mode: libc::S_IFREG as _,
             size: 0,
             ..Default::default()
         });
@@ -987,14 +988,18 @@ async fn expanded_and_canonical_urls_have_independent_byte_bounds() {
         host.requests.lock().unwrap().is_empty(),
         "expanded URL must be bounded before realpath"
     );
-    let directory = (0..20)
+    // About 800 bytes: the target's path stays within macOS's PATH_MAX (1024).
+    let directory = (0..8)
         .map(|n| format!("segment{n}{}", "x".repeat(90)))
         .collect::<Vec<_>>()
         .join("/");
     let target = format!("{directory}/target.ts");
     host.put(&target, "export default 42;");
     std::os::unix::fs::symlink(&target, host.cwd.path().join("alias.ts")).unwrap();
-    let value = run("try { await import('./alias.ts?' + 'x'.repeat(15000)); } catch(error) { return error.message.includes('resolved module URL byte limit'); }", host.clone()).await;
+    // The expanded URL stays 200 bytes inside the 16 KiB limit; the
+    // canonical one, the directory longer, exceeds it.
+    let query = 16 * 1024 - host.url("alias.ts?").len() - 200;
+    let value = run(&format!("try {{ await import('./alias.ts?' + 'x'.repeat({query})); }} catch(error) {{ return error.message.includes('resolved module URL byte limit'); }}"), host.clone()).await;
     assert_eq!(value, json!(true));
     let requests = host.requests.lock().unwrap();
     assert!(
@@ -1007,7 +1012,7 @@ async fn expanded_and_canonical_urls_have_independent_byte_bounds() {
 async fn a_nonregular_open_source_is_closed_without_trying_to_read_it() {
     let mut host = LocalModules::new(None);
     Arc::get_mut(&mut host).unwrap().stat_override = Some(fs_op::Stat {
-        mode: libc::S_IFIFO,
+        mode: libc::S_IFIFO as _,
         ..Default::default()
     });
     host.put("fifo.ts", "export default 1;");

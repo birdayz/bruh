@@ -282,6 +282,14 @@ mod tests {
         splits("make & make check &", &["make &", "make check &"]);
     }
 
+    // Linux only: the oracle is the system bash, and macOS ships bash 3.2,
+    // which has no `|&` (bash 4).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pipe_of_both_streams_stays_on_its_row() {
+        splits("a | b && c |& d", &["a | b &&", "c |& d"]);
+    }
+
     #[test]
     fn nothing_inside_a_command_is_split() {
         splits(
@@ -334,7 +342,6 @@ mod tests {
             "cd x && make 2>&1 | tail -5 && echo ok",
             &["cd x &&", "make 2>&1 | tail -5 &&", "echo ok"],
         );
-        splits("a | b && c |& d", &["a | b &&", "c |& d"]);
         splits(
             "find . -name '*.rs' -exec wc -l {} \\; ; echo done",
             &["find . -name '*.rs' -exec wc -l {} \\; ;", "echo done"],

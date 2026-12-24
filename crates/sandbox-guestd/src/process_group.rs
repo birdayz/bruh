@@ -259,6 +259,8 @@ mod tests {
         assert!(!live(id, false));
     }
 
+    // The guest runs on Linux; this reads /proc and needs setsid(1), which macOS lacks.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_session_drains_jobs_in_other_process_groups() {
         let dir = tempfile::tempdir().unwrap();

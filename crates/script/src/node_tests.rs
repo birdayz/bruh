@@ -956,16 +956,18 @@ async fn async_spawn_numeric_fds_share_stdout_stderr_and_parent_offset() {
 #[tokio::test]
 async fn async_spawn_numeric_fds_preserve_append_after_parent_close() {
     let host = processes(false);
+    // The parent's writes take no position: Linux appends a positioned write
+    // to an O_APPEND file, macOS writes it at the position.
     let value = run(r#"
         import { spawn } from 'node:child_process';
         import * as fs from 'node:fs';
         fs.writeFileSync('append', 'seed');
         const fd = fs.openSync('append', 'a');
-        fs.writeSync(fd, 'P', 0);
+        fs.writeSync(fd, 'P');
         const child = spawn('/bin/sh', ['-c',
             'IFS= read -r go; printf OO; printf EE >&2',
         ], { stdio: ['pipe', fd, fd] });
-        fs.writeSync(fd, 'Q', 0);
+        fs.writeSync(fd, 'Q');
         fs.closeSync(fd);
         child.stdin.end('go\n');
         export default await new Promise(resolve => child.on('close', (code, signal) => resolve([code, signal])));

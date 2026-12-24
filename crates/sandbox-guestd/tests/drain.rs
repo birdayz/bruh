@@ -1,6 +1,8 @@
 //! The installed binary: `Hold` waits for process-group cleanup, SIGTERM
 //! kills running work and removes the socket, and bad command lines start
 //! nothing. No network, root, or runtime namespace.
+//! The daemon binary runs only in a Linux guest (docs/specs/platforms.md).
+#![cfg(target_os = "linux")]
 use bruh_sandbox_api::{
     client::Channel,
     pb::{

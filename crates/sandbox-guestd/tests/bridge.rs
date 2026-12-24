@@ -1,3 +1,5 @@
+//! The daemon binary runs only in a Linux guest (docs/specs/platforms.md).
+#![cfg(target_os = "linux")]
 use std::{process::Stdio, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

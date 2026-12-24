@@ -97,9 +97,14 @@ async fn wait_for(path: &Path) {
 
 /// Gone or a zombie.
 fn dead(pid: i32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
-        stat.rsplit_once(") ").unwrap().1.as_bytes()[0] == b'Z'
-    })
+    // ps reads the state on Linux and macOS alike; no output means no process.
+    let out = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let state = String::from_utf8_lossy(&out.stdout);
+    let state = state.trim();
+    state.is_empty() || state.starts_with('Z')
 }
 
 /// Kills `pids` if the test fails, so it leaves nothing behind.

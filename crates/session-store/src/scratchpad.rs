@@ -277,14 +277,38 @@ mod unix {
     }
 
     fn regular(parent: &File, name: &CStr, create: bool) -> Result<File> {
-        let file = open_at(
-            parent,
-            name,
-            libc::O_RDWR | if create { libc::O_CREAT } else { 0 },
-            0o600,
-        )?;
+        let file = if create {
+            create_or_open(parent, name)?
+        } else {
+            open_at(parent, name, libc::O_RDWR, 0)?
+        };
         private_metadata(&file.metadata()?, false)?;
         Ok(file)
+    }
+
+    /// Open `name`, creating it if absent. Creation is exclusive and an
+    /// existing file is opened without `O_CREAT`: on macOS a plain `O_CREAT`
+    /// racing another thread's creation of the same name can fail with ENOENT.
+    /// A file that vanishes between the two attempts is created again.
+    fn create_or_open(parent: &File, name: &CStr) -> std::io::Result<File> {
+        let mut retries = 8;
+        loop {
+            match open_at(
+                parent,
+                name,
+                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
+                0o600,
+            ) {
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                created => return created,
+            }
+            match open_at(parent, name, libc::O_RDWR, 0) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound && retries > 0 => {
+                    retries -= 1;
+                }
+                opened => return opened,
+            }
+        }
     }
 
     fn directory(parent: &File, name: &CStr) -> Result<File> {

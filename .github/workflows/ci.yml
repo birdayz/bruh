@@ -35,10 +35,6 @@ jobs:
     name: check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
-    # macOS does not build yet: the platform-code split (docs/specs/platforms.md)
-    # is in progress. Reported, not blocking, until it is green
-    # (github.com/birdayz/bruh/issues/29).
-    continue-on-error: ${{ matrix.os == 'macos-15' }}
     strategy:
       fail-fast: false
       matrix:
@@ -64,6 +60,14 @@ jobs:
         # (docs/guide.md#linux-test-prerequisites).
         if: runner.os == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Use a short canonical temporary directory
+        # macOS's TMPDIR is long and under /var, a symlink to /private/var. The
+        # program reports canonical paths and the tests compare them with the
+        # temporary paths they made; a long one overflows a Unix socket's
+        # 104-byte path and wraps the terminal's banner
+        # (docs/guide.md#macos-test-prerequisites).
+        if: runner.os == 'macOS'
+        run: echo "TMPDIR=/private/tmp/" >> "$GITHUB_ENV"
       # Every failing test in one round, not only the first failing crate's.
       - run: cargo test --workspace --locked --no-fail-fast
       - name: The binary starts and reports its version

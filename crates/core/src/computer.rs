@@ -476,42 +476,7 @@ fn xattrs(file: &std::fs::File) -> std::io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
 
 /// The descriptor-based xattr calls. macOS takes an extra options argument
 /// (and a position for values), always 0 here.
-mod xattr_sys {
-    use libc::{c_char, c_int, c_void, size_t, ssize_t};
-
-    #[cfg(not(target_os = "macos"))]
-    pub unsafe fn list(fd: c_int, buf: *mut c_char, len: size_t) -> ssize_t {
-        unsafe { libc::flistxattr(fd, buf, len) }
-    }
-    #[cfg(target_os = "macos")]
-    pub unsafe fn list(fd: c_int, buf: *mut c_char, len: size_t) -> ssize_t {
-        unsafe { libc::flistxattr(fd, buf, len, 0) }
-    }
-    #[cfg(not(target_os = "macos"))]
-    pub unsafe fn get(fd: c_int, name: *const c_char, buf: *mut c_void, len: size_t) -> ssize_t {
-        unsafe { libc::fgetxattr(fd, name, buf, len) }
-    }
-    #[cfg(target_os = "macos")]
-    pub unsafe fn get(fd: c_int, name: *const c_char, buf: *mut c_void, len: size_t) -> ssize_t {
-        unsafe { libc::fgetxattr(fd, name, buf, len, 0, 0) }
-    }
-    #[cfg(not(target_os = "macos"))]
-    pub unsafe fn remove(fd: c_int, name: *const c_char) -> c_int {
-        unsafe { libc::fremovexattr(fd, name) }
-    }
-    #[cfg(target_os = "macos")]
-    pub unsafe fn remove(fd: c_int, name: *const c_char) -> c_int {
-        unsafe { libc::fremovexattr(fd, name, 0) }
-    }
-    #[cfg(not(target_os = "macos"))]
-    pub unsafe fn set(fd: c_int, name: *const c_char, value: *const c_void, len: size_t) -> c_int {
-        unsafe { libc::fsetxattr(fd, name, value, len, 0) }
-    }
-    #[cfg(target_os = "macos")]
-    pub unsafe fn set(fd: c_int, name: *const c_char, value: *const c_void, len: size_t) -> c_int {
-        unsafe { libc::fsetxattr(fd, name, value, len, 0, 0) }
-    }
-}
+mod xattr_sys;
 
 /// `xattrs` over its two syscalls: list the names, then read each value.
 fn xattrs_with(
@@ -714,6 +679,10 @@ mod tests {
         use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
         let dir = tempfile::tempdir().unwrap();
+        // New files take the directory's group where BSD semantics apply
+        // (macOS's /private/tmp is wheel's), and only a member of a file's
+        // group may set its setgid bit. Ours makes the bits below settable.
+        std::os::unix::fs::chown(dir.path(), None, Some(unsafe { libc::getegid() })).unwrap();
         let real = dir.path().join("real.txt");
         let link = dir.path().join("link.txt");
         std::fs::write(&real, "original").unwrap();
@@ -1029,12 +998,11 @@ mod tests {
         use std::os::fd::AsRawFd;
         // SAFETY: a valid descriptor, a NUL-terminated name and `value.len()` bytes.
         unsafe {
-            libc::fsetxattr(
+            xattr_sys::set(
                 file.as_raw_fd(),
                 name.as_ptr(),
                 value.as_ptr().cast(),
                 value.len(),
-                0,
             ) == 0
         }
     }
@@ -1097,118 +1065,124 @@ mod tests {
         );
     }
 
-    /// Read one attribute directly (not through `xattrs`); None when absent.
-    fn get_xattr(path: &Path, name: &std::ffi::CStr) -> Option<Vec<u8>> {
-        use std::os::fd::AsRawFd;
-        let file = std::fs::File::open(path).unwrap();
-        let mut buf = vec![0u8; 4096];
-        // SAFETY: a valid descriptor, a NUL-terminated name and a 4096-byte buffer.
-        let len = unsafe {
-            libc::fgetxattr(
-                file.as_raw_fd(),
-                name.as_ptr(),
-                buf.as_mut_ptr().cast(),
-                buf.len(),
-            )
-        };
-        (len >= 0).then(|| {
-            buf.truncate(len as usize);
-            buf
-        })
-    }
+    /// POSIX ACLs stored as `system.posix_acl_*` attributes are Linux's; macOS
+    /// has neither those names nor directory default ACLs that act on them.
+    #[cfg(target_os = "linux")]
+    mod posix_acl {
+        use super::*;
 
-    /// A POSIX ACL in the kernel's xattr form: version 2, then (tag, perm, id) entries.
-    fn posix_acl(entries: &[(u16, u16, u32)]) -> Vec<u8> {
-        let mut acl = 2u32.to_le_bytes().to_vec();
-        for (tag, perm, id) in entries {
-            acl.extend(tag.to_le_bytes());
-            acl.extend(perm.to_le_bytes());
-            acl.extend(id.to_le_bytes());
+        /// Read one attribute directly (not through `xattrs`); None when absent.
+        fn get_xattr(path: &Path, name: &std::ffi::CStr) -> Option<Vec<u8>> {
+            use std::os::fd::AsRawFd;
+            let file = std::fs::File::open(path).unwrap();
+            let mut buf = vec![0u8; 4096];
+            // SAFETY: a valid descriptor, a NUL-terminated name and a 4096-byte buffer.
+            let len = unsafe {
+                xattr_sys::get(
+                    file.as_raw_fd(),
+                    name.as_ptr(),
+                    buf.as_mut_ptr().cast(),
+                    buf.len(),
+                )
+            };
+            (len >= 0).then(|| {
+                buf.truncate(len as usize);
+                buf
+            })
         }
-        acl
-    }
 
-    #[tokio::test]
-    async fn local_write_keeps_a_real_acl_and_drops_an_inherited_one() {
-        use std::os::unix::fs::MetadataExt;
-        const ANY: u32 = u32::MAX;
-        // user::rw-, user:nobody:rw-, group::r--, mask::rw-, other::---
-        let acl = posix_acl(&[
-            (0x01, 6, ANY),
-            (0x02, 6, 65534),
-            (0x04, 4, ANY),
-            (0x10, 6, ANY),
-            (0x20, 0, ANY),
-        ]);
-
-        let dir = tempfile::tempdir().unwrap();
-        let shared = dir.path().join("shared.txt");
-        std::fs::write(&shared, "before").unwrap();
-        if !set_xattr(
-            &std::fs::File::open(&shared).unwrap(),
-            c"system.posix_acl_access",
-            &acl,
-        ) {
-            eprintln!("skipped: no POSIX ACLs on this filesystem");
-            return;
+        /// A POSIX ACL in the kernel's xattr form: version 2, then (tag, perm, id) entries.
+        fn posix_acl(entries: &[(u16, u16, u32)]) -> Vec<u8> {
+            let mut acl = 2u32.to_le_bytes().to_vec();
+            for (tag, perm, id) in entries {
+                acl.extend(tag.to_le_bytes());
+                acl.extend(perm.to_le_bytes());
+                acl.extend(id.to_le_bytes());
+            }
+            acl
         }
-        let before = identity(&std::fs::File::open(&shared).unwrap()).unwrap();
-        let ino = std::fs::metadata(&shared).unwrap().ino();
-        Local.write(&shared, b"after").await.unwrap();
-        assert_eq!(std::fs::read_to_string(&shared).unwrap(), "after");
-        assert_ne!(
-            std::fs::metadata(&shared).unwrap().ino(),
-            ino,
-            "the ACL was carried, not kept in place"
-        );
-        assert_eq!(
-            identity(&std::fs::File::open(&shared).unwrap()).unwrap(),
-            before,
-            "ACL or its mask changed"
-        );
-        assert_eq!(
-            get_xattr(&shared, c"system.posix_acl_access").as_deref(),
-            Some(acl.as_slice()),
-            "ACL itself"
-        );
 
-        // A directory default ACL gives the temp file an access ACL the target
-        // never had; the replacement must not carry it.
-        let inheriting = dir.path().join("inheriting");
-        std::fs::create_dir(&inheriting).unwrap();
-        let plain = inheriting.join("plain.txt");
-        std::fs::write(&plain, "before").unwrap();
-        let before = identity(&std::fs::File::open(&plain).unwrap()).unwrap();
-        let ino = std::fs::metadata(&plain).unwrap().ino();
-        assert!(set_xattr(
-            &std::fs::File::open(&inheriting).unwrap(),
-            c"system.posix_acl_default",
-            &acl
-        ));
-        Local.write(&plain, b"after").await.unwrap();
-        assert_eq!(std::fs::read_to_string(&plain).unwrap(), "after");
-        assert_ne!(
-            std::fs::metadata(&plain).unwrap().ino(),
-            ino,
-            "still replaced atomically"
-        );
-        assert_eq!(
-            identity(&std::fs::File::open(&plain).unwrap()).unwrap(),
-            before,
-            "inherited ACL kept"
-        );
-        assert_eq!(
-            get_xattr(&plain, c"system.posix_acl_access"),
-            None,
-            "inherited ACL kept"
-        );
+        #[tokio::test]
+        async fn local_write_keeps_a_real_acl_and_drops_an_inherited_one() {
+            use std::os::unix::fs::MetadataExt;
+            const ANY: u32 = u32::MAX;
+            // user::rw-, user:nobody:rw-, group::r--, mask::rw-, other::---
+            let acl = posix_acl(&[
+                (0x01, 6, ANY),
+                (0x02, 6, 65534),
+                (0x04, 4, ANY),
+                (0x10, 6, ANY),
+                (0x20, 0, ANY),
+            ]);
+
+            let dir = tempfile::tempdir().unwrap();
+            let shared = dir.path().join("shared.txt");
+            std::fs::write(&shared, "before").unwrap();
+            if !set_xattr(
+                &std::fs::File::open(&shared).unwrap(),
+                c"system.posix_acl_access",
+                &acl,
+            ) {
+                eprintln!("skipped: no POSIX ACLs on this filesystem");
+                return;
+            }
+            let before = identity(&std::fs::File::open(&shared).unwrap()).unwrap();
+            let ino = std::fs::metadata(&shared).unwrap().ino();
+            Local.write(&shared, b"after").await.unwrap();
+            assert_eq!(std::fs::read_to_string(&shared).unwrap(), "after");
+            assert_ne!(
+                std::fs::metadata(&shared).unwrap().ino(),
+                ino,
+                "the ACL was carried, not kept in place"
+            );
+            assert_eq!(
+                identity(&std::fs::File::open(&shared).unwrap()).unwrap(),
+                before,
+                "ACL or its mask changed"
+            );
+            assert_eq!(
+                get_xattr(&shared, c"system.posix_acl_access").as_deref(),
+                Some(acl.as_slice()),
+                "ACL itself"
+            );
+
+            // A directory default ACL gives the temp file an access ACL the target
+            // never had; the replacement must not carry it.
+            let inheriting = dir.path().join("inheriting");
+            std::fs::create_dir(&inheriting).unwrap();
+            let plain = inheriting.join("plain.txt");
+            std::fs::write(&plain, "before").unwrap();
+            let before = identity(&std::fs::File::open(&plain).unwrap()).unwrap();
+            let ino = std::fs::metadata(&plain).unwrap().ino();
+            assert!(set_xattr(
+                &std::fs::File::open(&inheriting).unwrap(),
+                c"system.posix_acl_default",
+                &acl
+            ));
+            Local.write(&plain, b"after").await.unwrap();
+            assert_eq!(std::fs::read_to_string(&plain).unwrap(), "after");
+            assert_ne!(
+                std::fs::metadata(&plain).unwrap().ino(),
+                ino,
+                "still replaced atomically"
+            );
+            assert_eq!(
+                identity(&std::fs::File::open(&plain).unwrap()).unwrap(),
+                before,
+                "inherited ACL kept"
+            );
+            assert_eq!(
+                get_xattr(&plain, c"system.posix_acl_access"),
+                None,
+                "inherited ACL kept"
+            );
+        }
     }
 
     #[test]
     fn attribute_listing_retries_a_grown_buffer_and_treats_unsupported_as_none() {
         fn fail(errno: i32) -> libc::ssize_t {
-            // SAFETY: __errno_location returns this thread's errno slot.
-            unsafe { *libc::__errno_location() = errno };
+            xattr_sys::set_errno(errno);
             -1
         }
         // The list grows between the size query and the read: ERANGE, then retry.

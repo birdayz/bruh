@@ -2091,6 +2091,8 @@ mod tests {
         assert_eq!(schema, tool.definition().parameters);
     }
 
+    // Its mount case needs workspace mounts, which are Linux-only.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn gce_discovery_and_guards_do_not_contact_the_network() {
         use serde_json::json;

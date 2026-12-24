@@ -27,6 +27,8 @@ fn absolute_session_directory_options_preserve_alias_spelling_and_missing_paths(
     assert!(!root.path().join("not-created").exists());
 }
 
+// Linux only: APFS refuses to create a non-UTF-8 name (EILSEQ).
+#[cfg(target_os = "linux")]
 #[test]
 fn non_utf8_session_directories_are_rejected_before_conversations() {
     use std::os::unix::ffi::OsStringExt as _;

@@ -391,7 +391,6 @@ fn lock(config: &Path, request: &str, kind: &str, shared: bool) -> Result<Lease>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::MetadataExt;
     #[test]
     fn access_leases_allow_mount_plus_forwards_but_exclude_deletion() {
         let dir = tempfile::tempdir().unwrap();
@@ -509,8 +508,11 @@ mod tests {
             "inherited fd retained deletion lock: {released_deletion:?}"
         );
     }
+    // Workspace mounts (SSHFS/FUSE, /proc/self/mountinfo) are Linux-only.
+    #[cfg(target_os = "linux")]
     #[test]
     fn safe_mountpoint_and_options() {
+        use std::os::unix::fs::MetadataExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mount");
         assert_eq!(prepare_directory(&path).unwrap(), path);

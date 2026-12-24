@@ -78,6 +78,11 @@ fn wait_until_socket_closed(path: &Path) {
     }
 }
 
+// Linux only: macOS answers a connection to a full Unix-socket backlog with
+// ECONNREFUSED, as it does when nothing listens, so there connect alone cannot
+// tell a busy owner from a stale socket and the probe reads it as stale
+// (github.com/birdayz/bruh/issues/67).
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn discovery_probe_is_nonblocking_when_the_current_thread_cannot_accept() {
     let temp = tempfile::tempdir().unwrap();
@@ -613,7 +618,8 @@ async fn connect_accepts_a_daemon_of_our_own_uid() {
     let path = temp.path().join("run/daemon.sock");
     let listener = bind(&path).unwrap();
     let accepted = tokio::spawn(async move { listener.accept().await.unwrap() });
-    connect(&path).await.unwrap();
+    // Keep our end open: macOS has no peer credentials once the peer closed.
+    let _client = connect(&path).await.unwrap();
     let (stream, _) = accepted.await.unwrap();
     assert_eq!(stream.peer_cred().unwrap().uid(), unsafe {
         libc::geteuid()

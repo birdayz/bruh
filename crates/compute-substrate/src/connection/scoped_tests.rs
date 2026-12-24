@@ -112,6 +112,16 @@ async fn started(dir: &Path) -> String {
     .await
     .unwrap()
 }
+/// Whether process `pid` exists: ps answers on Linux and macOS alike.
+fn running(pid: &str) -> bool {
+    std::process::Command::new("ps")
+        .args(["-p", pid])
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
 fn command(dir: &Path) -> ExecRequest {
     ExecRequest {
         command: "echo $$ > pid; while [ ! -f release ]; do sleep 0.01; done; printf survived"
@@ -147,7 +157,7 @@ async fn active_command_blocks_snapshot_without_losing_its_output() {
     let job = tokio::spawn(async move { runner.exec(request).await });
     let pid = started(dir.path()).await;
     assert_eq!(gate(&memory, "POST").await, StatusCode::CONFLICT);
-    assert!(Path::new(&format!("/proc/{pid}")).exists());
+    assert!(running(&pid));
     tokio::fs::write(dir.path().join("release"), b"")
         .await
         .unwrap();
@@ -172,7 +182,7 @@ async fn cancellation_drains_before_admission_and_does_not_revoke_logical_comput
     assert!(matches!(job.await, Err(error) if error.is_cancelled()));
     capture(&memory).await;
     tokio::time::timeout(Duration::from_secs(3), async {
-        while Path::new(&format!("/proc/{pid}")).exists() {
+        while running(&pid) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
