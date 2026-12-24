@@ -287,7 +287,13 @@ fn a_two_hundred_call_sweep_is_a_few_rows_counted_whole() {
     pty.send(b"G");
     pty.until(|vt| vt.screen().contains("· #200"));
     keep("sweep.detail.end", &pty.vt.screen());
-    assert!(pty.vt.screen().contains("✘ read missing.txt · #200"));
+    // The failed read is the last call, its duration whatever it took.
+    let screen = pty.vt.screen();
+    let last = screen
+        .lines()
+        .find(|row| row.contains("read missing.txt · #200"))
+        .unwrap_or_else(|| panic!("{screen}"));
+    assert!(last.trim_start().starts_with('✘'), "{screen}");
     pty.send(key::ESC);
     pty.until(|vt| vt.prompt().is_some() && !vt.screen().contains("Script detail"));
     assert_eq!(pty.vt.transcript().join("\n"), plain);
