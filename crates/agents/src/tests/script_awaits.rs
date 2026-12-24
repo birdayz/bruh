@@ -598,8 +598,10 @@ async fn a_background_script_awaits_longer_than_the_foreground_wall_limit() {
     // The foreground limit must outlast the spawn: it is wall-clock time from
     // the script's start, and a spawn still building when it hits is cancelled
     // with the script, so no agent is let go. A loaded machine can take far
-    // longer than a few hundred milliseconds to start the interpreter.
-    let wall_time = Duration::from_secs(2);
+    // longer than a few hundred milliseconds to start the interpreter: 2 s
+    // was exceeded at load 70-80. The limit is far past any start-up, and
+    // the test does not wait it out a second time (below).
+    let wall_time = Duration::from_secs(15);
     let limits = bruh_script::Limits {
         wall_time,
         background_wall_time: Duration::from_secs(60),
@@ -630,9 +632,8 @@ async fn a_background_script_awaits_longer_than_the_foreground_wall_limit() {
     );
     let task = task_of(&s, "bg");
     entered(&mut entered_rx, "slow").await;
-    // Well past the foreground limit: the background script started with the
+    // Past the foreground limit: the background script started with the
     // foreground one, which has already run its full limit.
-    tokio::time::sleep(wall_time).await;
     assert_eq!(s.root.tasks().state(task), Some(TaskState::Running));
     provider.open("slow");
     provider.open("quick");
