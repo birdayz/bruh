@@ -9,8 +9,8 @@ use crate::entry::{self, Kind, Origin, Role};
 pub use crate::syntax::SyntaxPalette;
 use crate::{OutputRow, output::LinkRange};
 use bruh_core::fmt::abbrev;
-use bruh_core::task::Tally;
 use bruh_core::tool::{Diff, PresentationKind, ToolPresentation};
+use bruh_proto::pb::TaskTally as Tally;
 use bruh_proto::pb::{self, Phase};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -2016,11 +2016,12 @@ fn with_duration(mut line: Line<'static>, elapsed: Option<Duration>) -> Line<'st
 pub fn task_end(
     id: u64,
     tool: &str,
-    state: bruh_core::task::State,
+    state: pb::TaskStateKind,
     is_error: bool,
     elapsed: Option<Duration>,
 ) -> Line<'static> {
     let colour = if is_error { ERROR } else { TOOL };
+    let state = task_state_word(state);
     with_duration(
         Line::from(vec![
             Span::styled("  ⇣ ", Style::default().fg(colour)),
@@ -2029,6 +2030,17 @@ pub fn task_end(
         ]),
         elapsed,
     )
+}
+
+/// `finished`, `cancelled`: a background task's state in a line about it.
+pub fn task_state_word(state: pb::TaskStateKind) -> &'static str {
+    match state {
+        pb::TaskStateKind::Queued => "queued",
+        pb::TaskStateKind::Running => "running",
+        pb::TaskStateKind::Finished => "finished",
+        pb::TaskStateKind::Cancelled => "cancelled",
+        _ => "failed",
+    }
 }
 
 pub fn task_report_ready() -> Line<'static> {
@@ -4466,15 +4478,15 @@ mod tests {
         assert_eq!(command.content, "false");
         assert_eq!(command.style, SyntaxPalette::default().get("@function"));
 
-        for (state, failed) in [
-            (bruh_core::task::State::Finished, false),
-            (bruh_core::task::State::Failed, true),
-            (bruh_core::task::State::Cancelled, false),
+        for (state, failed, word) in [
+            (pb::TaskStateKind::Finished, false, "finished"),
+            (pb::TaskStateKind::Failed, true, "failed"),
+            (pb::TaskStateKind::Cancelled, false, "cancelled"),
         ] {
             let line = task_end(7, "bash", state, failed, Some(Duration::from_secs(90)));
             assert_eq!(
                 text_of(std::slice::from_ref(&line)),
-                format!("  ⇣ task 7 bash {state} · 1m30s")
+                format!("  ⇣ task 7 bash {word} · 1m30s")
             );
             assert_eq!(line.spans.last().unwrap().style, dim());
         }
@@ -4992,6 +5004,7 @@ mod tests {
             Tally {
                 running: 2,
                 ready: 1,
+                ..Default::default()
             },
             (0, 0),
             "~/work",
@@ -5006,6 +5019,7 @@ mod tests {
             Tally {
                 running: 2,
                 ready: 0,
+                ..Default::default()
             },
             (0, 0),
             "~/work",

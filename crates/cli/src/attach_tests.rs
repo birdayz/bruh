@@ -398,7 +398,7 @@ async fn snapshot_replaces_child_history_and_exposes_a_recovery_barrier() {
         ],
         ..Default::default()
     };
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     let applied = link
         .apply(
             pb::WatchResponse {
@@ -426,7 +426,7 @@ async fn the_browser_view_shows_the_browsers_watch_lists() {
     let (link, _news, mut recoveries) = link();
     let mut changes = link.changes();
     assert!(link.agents().is_empty());
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     let list = |browsers: Vec<pb::BrowserStatus>| pb::BrowserList {
         browsers,
         ..Default::default()

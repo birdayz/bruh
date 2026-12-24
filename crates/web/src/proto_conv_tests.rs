@@ -429,6 +429,44 @@ fn malformed_optional_tool_annotations_do_not_discard_the_authoritative_output()
     );
 }
 
+/// The running and ready counts an update carries.
+fn tally(update: &pb::TaskUpdate) -> (u64, u64) {
+    let tally = update.tally.as_option().cloned().unwrap_or_default();
+    (tally.running, tally.ready)
+}
+
+/// The elapsed time a client records for the task: the update's own, else
+/// its result's.
+fn recorded(update: &pb::TaskUpdate) -> Option<u64> {
+    update
+        .elapsed_ms
+        .or_else(|| update.result.as_option().and_then(|r| r.elapsed_ms))
+}
+
+fn task_state(state: TaskState) -> pb::TaskStateKind {
+    match state {
+        TaskState::Queued => pb::TaskStateKind::Queued,
+        TaskState::Running => pb::TaskStateKind::Running,
+        TaskState::Finished => pb::TaskStateKind::Finished,
+        TaskState::Failed => pb::TaskStateKind::Failed,
+        TaskState::Cancelled => pb::TaskStateKind::Cancelled,
+    }
+}
+
+/// Whether `tasks` lists `listing`, field by field, arguments unclipped.
+fn listed(tasks: &[pb::TaskInfo], listing: &[bruh_core::task::Listing]) -> bool {
+    tasks.len() == listing.len()
+        && tasks.iter().zip(listing).all(|(task, expected)| {
+            task.id == expected.id
+                && task.tool == expected.tool
+                && task.args == expected.args
+                && !task.args_clipped
+                && task.state.as_known() == Some(task_state(expected.state))
+                && task.elapsed_ms == expected.elapsed.as_millis() as u64
+                && task.ready == expected.ready
+        })
+}
+
 #[tokio::test(start_paused = true)]
 async fn task_producer_results_keep_bodies_annotations_tallies_and_frozen_elapsed() {
     let mut success = Done::json(serde_json::json!({"stdout": "built successfully"}));
@@ -460,18 +498,13 @@ async fn task_producer_results_keep_bodies_annotations_tallies_and_frozen_elapse
             let update = wire(&task_update_to_proto(&event, &activity).unwrap());
             assert!(!update.has_result);
             assert!(!update.result.is_set());
-            let (event, tally, recorded) = task_update_from_proto(&update);
+            assert_eq!(tally(&update), (1, 0));
+            assert_eq!(recorded(&update), None);
             assert_eq!(
-                tally,
-                Tally {
-                    running: 1,
-                    ready: 0
-                }
+                (update.id, update.tool.as_str(), update.state.as_known()),
+                (id, "bash", Some(task_state(expected_state)))
             );
-            assert_eq!(recorded, None);
-            assert!(matches!(event, Event::Task {
-                id: actual_id, tool, state, result: None,
-            } if actual_id == id && tool == "bash" && state == expected_state));
+            assert_eq!(task_result_from_proto(&update), None);
         }
 
         tokio::time::advance(Duration::from_millis(456)).await;
@@ -486,30 +519,14 @@ async fn task_producer_results_keep_bodies_annotations_tallies_and_frozen_elapse
         } else {
             TaskState::Finished
         };
-        let (restored, tally, recorded) = task_update_from_proto(&update);
+        assert_eq!(tally(&update), (0, 1));
+        assert_eq!(recorded(&update), Some(456));
         assert_eq!(
-            tally,
-            Tally {
-                running: 0,
-                ready: 1
-            }
-        );
-        assert_eq!(recorded, Some((id, Duration::from_millis(456))));
-        let Event::Task {
-            id: actual_id,
-            tool,
-            state,
-            result: Some(done),
-        } = restored
-        else {
-            panic!("missing task result")
-        };
-        assert_eq!(
-            (actual_id, tool.as_str(), state),
-            (id, "bash", expected_state)
+            (update.id, update.tool.as_str(), update.state.as_known()),
+            (id, "bash", Some(task_state(expected_state)))
         );
         expected.elapsed = Some(Duration::from_millis(456));
-        assert_eq!(*done, expected);
+        assert_eq!(task_result_from_proto(&update), Some(expected.clone()));
 
         // A later projection uses the completed duration, not time since acceptance.
         tokio::time::advance(Duration::from_secs(30)).await;
@@ -543,13 +560,16 @@ fn task_updates_preserve_result_absence_separately_from_an_empty_result() {
             let update = wire(&task_update_to_proto(&event, &tasks.activity()).unwrap());
             assert_eq!(update.result.is_set(), has_result);
             assert_eq!(update.has_result, has_result);
-            let (event, tally, recorded) = task_update_from_proto(&update);
-            assert_eq!(tally, Tally::default());
-            assert_eq!(recorded, None);
-            assert!(matches!(event, Event::Task {
-                id: 12, tool, state: actual_state, result,
-            } if tool == "bash" && actual_state == state
-                && result == has_result.then(|| Box::new(Done::default()))));
+            assert_eq!(tally(&update), (0, 0));
+            assert_eq!(recorded(&update), None);
+            assert_eq!(
+                (update.id, update.tool.as_str(), update.state.as_known()),
+                (12, "bash", Some(task_state(state)))
+            );
+            assert_eq!(
+                task_result_from_proto(&update),
+                has_result.then(Done::default)
+            );
         }
     }
     assert_eq!(tally_from_proto(None), Tally::default());
@@ -574,24 +594,24 @@ fn task_lists_keep_the_newest_and_clip_long_arguments_on_a_char_boundary() {
     let few: Vec<_> = (1..=4)
         .map(|id| listing(id, format!("{{\"command\":\"job {id}\"}}")))
         .collect();
-    let (restored, omitted) = task_list_from_proto(&wire(&task_list_to_proto(&few)));
-    assert_eq!((restored, omitted), (few, 0));
+    let proto = wire(&task_list_to_proto(&few));
+    assert_eq!(proto.omitted, 0);
+    assert!(listed(&proto.tasks, &few));
 
     let many: Vec<_> = (1..=TASK_LIST_LIMIT as u64 + 5)
         .map(|id| listing(id, String::new()))
         .collect();
-    let (restored, omitted) = task_list_from_proto(&wire(&task_list_to_proto(&many)));
-    assert_eq!(omitted, 5);
-    assert_eq!(restored.first().map(|task| task.id), Some(6));
-    assert_eq!(restored.as_slice(), &many[5..]);
+    let proto = wire(&task_list_to_proto(&many));
+    assert_eq!(proto.omitted, 5);
+    assert_eq!(proto.tasks.first().map(|task| task.id), Some(6));
+    assert!(listed(&proto.tasks, &many[5..]));
 
     // A long script stays JSON, its source cut short and its options whole.
     let source = format!("{}é{}", "a".repeat(TASK_ARGS_LIMIT - 1), "b".repeat(10));
     let script = serde_json::json!({"source": source, "background": true}).to_string();
     let proto = task_list_to_proto(&[listing(1, script)]);
     assert!(proto.tasks[0].args_clipped);
-    let (restored, _) = task_list_from_proto(&wire(&proto));
-    let args: serde_json::Value = serde_json::from_str(&restored[0].args).unwrap();
+    let args: serde_json::Value = serde_json::from_str(&wire(&proto).tasks[0].args).unwrap();
     assert_eq!(args["background"], true);
     // A multi-byte character straddles the bound: it is left out whole.
     let clipped = args["source"].as_str().unwrap();
@@ -632,23 +652,19 @@ fn task_updates_use_legacy_fields_only_when_the_typed_result_is_absent() {
     update.is_error = false;
     update.presentation_json = Some("invalid legacy annotation".into());
     update.elapsed_ms = None;
-    let (event, _, recorded) = task_update_from_proto(&wire(&update));
-    assert_eq!(recorded, Some((12, Duration::from_millis(456))));
-    assert!(matches!(event, Event::Task { result: Some(done), .. } if *done == expected));
+    let update = wire(&update);
+    assert_eq!(recorded(&update), Some(456));
+    assert_eq!(task_result_from_proto(&update), Some(expected.clone()));
 
     let mut legacy = original;
     legacy.result = Default::default();
-    let (event, _, recorded) = task_update_from_proto(&wire(&legacy));
-    assert_eq!(recorded, Some((12, Duration::from_millis(456))));
+    assert_eq!(recorded(&wire(&legacy)), Some(456));
     let mut fallback = Done::err("");
     fallback.elapsed = expected.elapsed;
     fallback.presentation = expected.presentation;
-    assert!(matches!(event, Event::Task { result: Some(done), .. } if *done == fallback));
+    assert_eq!(task_result_from_proto(&wire(&legacy)), Some(fallback));
     legacy.has_result = false;
-    assert!(matches!(
-        task_update_from_proto(&wire(&legacy)).0,
-        Event::Task { result: None, .. }
-    ));
+    assert_eq!(task_result_from_proto(&wire(&legacy)), None);
 }
 
 #[test]
@@ -1282,8 +1298,8 @@ fn a_task_update_says_its_effects_once() {
         legacy.get("commits").is_none() && legacy.get("pushes").is_none(),
         "{legacy}"
     );
-    let (event, _, _) = task_update_from_proto(&update);
-    assert!(
-        matches!(event, Event::Task { result: Some(back), .. } if back.presentation == done.presentation)
+    assert_eq!(
+        task_result_from_proto(&update).unwrap().presentation,
+        done.presentation
     );
 }

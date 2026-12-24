@@ -74,7 +74,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use bruh_core::event::{self, Event};
+#[cfg(test)]
+use bruh_core::event;
+use bruh_core::event::Event;
 use bruh_core::fmt;
 use bruh_core::provider::ProviderId;
 use bruh_proto::pb;
@@ -2940,7 +2942,7 @@ struct Ui {
     /// and a count that lags it would be worse than none.
     tasks: Arc<dyn link::TaskView>,
     /// Display transitions have a session-long receiver, not an idle-only one.
-    task_rx: event::EventRx,
+    task_rx: tokio::sync::mpsc::UnboundedReceiver<link::TaskNews>,
     /// How much of this round trip's tool batch has come back. Reset when the
     /// round trip's usage lands, which is the event that arrives just before
     /// its tools run.
@@ -3131,22 +3133,18 @@ impl Ui {
     /// move the status bar and nothing else — fifty of them would bury the
     /// conversation in bookkeeping about work the user already knows they
     /// started.
-    fn task_news(&mut self, ev: Event, screen: &mut dyn Screen) -> Result<()> {
-        self.fold_task_news(ev, screen.width().max(1))
+    fn task_news(&mut self, news: link::TaskNews, screen: &mut dyn Screen) -> Result<()> {
+        self.fold_task_news(news, screen.width().max(1))
     }
 
-    fn fold_task_news(&mut self, ev: Event, _width: usize) -> Result<()> {
-        let Event::Task {
-            id,
-            tool,
+    fn fold_task_news(&mut self, news: link::TaskNews, width: usize) -> Result<()> {
+        let (update, result) = news;
+        let (id, tool) = (update.id, update.tool);
+        let state = tasks::state_kind(update.state.as_known());
+        if matches!(
             state,
-            result,
-        } = ev
-        else {
-            return Ok(());
-        };
-        use bruh_core::task::State;
-        if matches!(state, State::Queued | State::Running) {
+            bruh_proto::pb::TaskStateKind::Queued | bruh_proto::pb::TaskStateKind::Running
+        ) {
             return Ok(());
         }
         self.flush_streaming()?;
@@ -3158,7 +3156,6 @@ impl Ui {
             .or_else(|| self.tasks.elapsed(id));
         self.emit(vec![view::task_end(id, &tool, state, failed, elapsed)]);
         if let Some(out) = result {
-            let out = *out;
             let item = bruh_core::Item::ToolResult {
                 id: id.to_string(),
                 output: out.text,
@@ -3320,7 +3317,7 @@ impl Ui {
             activity: self.tool_transcript.running(),
             step,
             turn: self.turn_started.map(|started| (started, self.turn_tools)),
-            bg_tasks: self.tasks.tally().running,
+            bg_tasks: self.tasks.tally().running as usize,
             last_error: self.turn_failed.clone(),
             last_reply: None,
             turns: self.conversation.turn as u32,
@@ -6154,8 +6151,8 @@ mod tests {
             context_measured: false,
             inbox,
             commands: Arc::new(link::FixedCommands::default()),
-            tasks: Arc::new(bruh_core::task::Tasks::new()),
-            task_news: event::channel().1,
+            tasks: Arc::new(link::NoTasks::default()),
+            task_news: tokio::sync::mpsc::unbounded_channel().1,
             recoveries: None,
             connection: None,
             daemon: None,
@@ -6548,8 +6545,8 @@ mod tests {
             turn_failed: None,
             conversation: view::Conversation::default(),
             picker: None,
-            tasks: Arc::new(bruh_core::task::Tasks::new()),
-            task_rx: event::channel().1,
+            tasks: Arc::new(link::NoTasks::default()),
+            task_rx: tokio::sync::mpsc::unbounded_channel().1,
             tools: (0, 0),
             tool_transcript: view::ToolTranscript::default(),
             places: view::Places::default(),
@@ -6993,18 +6990,23 @@ mod tests {
     fn queued_task_news_precedes_a_final_answer_even_when_the_turn_already_ended() {
         let mut ui = ui(false);
         let mut rec = Recorder::new(80);
-        let (tx, rx) = event::channel();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         ui.task_rx = rx;
-        tx.send(Event::Task {
-            id: 1,
-            tool: "bash".into(),
-            state: bruh_core::task::State::Finished,
-            result: Some({
+        tx.send((
+            bruh_proto::pb::TaskUpdate {
+                id: 1,
+                tool: "bash".into(),
+                state: bruh_proto::pb::TaskStateKind::Finished.into(),
+                elapsed_ms: Some(90_000),
+                has_result: true,
+                ..Default::default()
+            },
+            Some({
                 let mut done = bruh_core::tool::Done::ok("built");
                 done.elapsed = Some(Duration::from_secs(90));
-                Box::new(done)
+                done
             }),
-        })
+        ))
         .unwrap();
 
         // The turn future can be ready before the renderer sees any of its
@@ -7026,7 +7028,7 @@ mod tests {
         for reasoning in [false, true] {
             let mut ui = ui(reasoning);
             let mut rec = Recorder::new(80);
-            let (tx, rx) = event::channel();
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             ui.task_rx = rx;
             let (first, last) = if reasoning {
                 ("checking the res", "ult")
@@ -7041,12 +7043,17 @@ mod tests {
                 }
             };
             ui.event(delta(first), &mut rec).unwrap();
-            tx.send(Event::Task {
-                id: 1,
-                tool: "bash".into(),
-                state: bruh_core::task::State::Failed,
-                result: Some(Box::new(bruh_core::tool::Done::err("exit 7"))),
-            })
+            tx.send((
+                bruh_proto::pb::TaskUpdate {
+                    id: 1,
+                    tool: "bash".into(),
+                    state: bruh_proto::pb::TaskStateKind::Failed.into(),
+                    has_result: true,
+                    is_error: true,
+                    ..Default::default()
+                },
+                Some(bruh_core::tool::Done::err("exit 7")),
+            ))
             .unwrap();
 
             assert!(!ui.task_news_ready());

@@ -396,10 +396,10 @@ async fn attached_sign_in_submits_a_code_refreshes_readiness_and_cancels_on_drop
     // existing attachment must observe both changes without reconnecting.
     source.ready.store(true, Ordering::Relaxed);
     link.refresh().await.unwrap();
-    assert!(entry(link.list()).available);
+    assert!(entry(bruh_tui::link::Providers::list(&**link)).available);
     source.ready.store(false, Ordering::Relaxed);
     link.refresh().await.unwrap();
-    assert!(!entry(link.list()).available);
+    assert!(!entry(bruh_tui::link::Providers::list(&**link)).available);
 
     tokio::time::timeout(Duration::from_secs(3), async {
         use futures_util::StreamExt as _;
@@ -436,8 +436,8 @@ struct Attached {
     link: Arc<Link>,
     stream: WatchStream,
     news: mpsc::UnboundedReceiver<News>,
-    tasks: EventTx,
-    task_rx: mpsc::UnboundedReceiver<Event>,
+    tasks: TaskTx,
+    task_rx: mpsc::UnboundedReceiver<bruh_tui::link::TaskNews>,
     recoveries: mpsc::UnboundedReceiver<bruh_tui::link::Recovery>,
     replayed: Vec<pb::Entry>,
 }
@@ -502,12 +502,15 @@ impl Attached {
         .await
         .expect("attached cache did not reach expected state");
     }
-    async fn task_event(&mut self, ready: impl Fn(&Event) -> bool) -> Event {
+    async fn task_event(
+        &mut self,
+        ready: impl Fn(&pb::TaskUpdate) -> bool,
+    ) -> bruh_tui::link::TaskNews {
         tokio::time::timeout(Duration::from_secs(60), async {
             loop {
-                while let Ok(event) = self.task_rx.try_recv() {
-                    if ready(&event) {
-                        return event;
+                while let Ok(news) = self.task_rx.try_recv() {
+                    if ready(&news.0) {
+                        return news;
                     }
                 }
                 self.next().await;
@@ -1040,52 +1043,38 @@ async fn background_task_lifecycle_reaches_task_view_with_full_results_and_froze
         tokio::time::timeout(Duration::from_secs(60), work.started.notified())
             .await
             .unwrap();
-        let queued = attached
-            .task_event(|event| {
-                matches!(
-                    event,
-                    Event::Task {
-                        state: TaskState::Queued,
-                        ..
-                    }
-                )
+        let (queued, result) = attached
+            .task_event(|update| update.state.as_known() == Some(pb::TaskStateKind::Queued))
+            .await;
+        assert!(result.is_none() && !queued.result.is_set());
+        assert_eq!(queued.tool, "held_work");
+        let task_id = queued.id;
+        assert_eq!(attached.link.tally().running, 1);
+        attached
+            .task_event(|update| {
+                update.id == task_id
+                    && update.state.as_known() == Some(pb::TaskStateKind::Running)
+                    && !update.result.is_set()
+                    && !update.has_result
             })
             .await;
-        let task_id = match queued {
-            Event::Task {
-                id,
-                tool,
-                result: None,
-                ..
-            } => {
-                assert_eq!(tool, "held_work");
-                id
-            }
-            other => panic!("unexpected queued event: {other:?}"),
-        };
-        assert_eq!(attached.link.tally().running, 1);
-        attached.task_event(|event| matches!(event, Event::Task { id, state: TaskState::Running, result: None, .. } if *id == task_id)).await;
         attached
             .change(|change| says(change, "root idle with work held"))
             .await;
         attached
             .until(|link| link.state.lock().unwrap().running_turn.is_none())
             .await;
-        assert_eq!(
-            attached.link.tally(),
-            bruh_core::task::Tally {
-                running: 1,
-                ready: 0
-            }
-        );
+        let tally = attached.link.tally();
+        assert_eq!((tally.running, tally.ready), (1, 0));
         attached
             .until(|link| {
-                link.listing()
+                bruh_tui::link::TaskView::list(&*link)
+                    .tasks
                     .first()
-                    .is_some_and(|task| task.state == TaskState::Running)
+                    .is_some_and(|task| task.state.as_known() == Some(pb::TaskStateKind::Running))
             })
             .await;
-        let listed = attached.link.listing();
+        let listed = bruh_tui::link::TaskView::list(&*attached.link).tasks;
         assert_eq!(listed.len(), 1, "{listed:?}");
         assert_eq!(
             (
@@ -1119,16 +1108,26 @@ async fn background_task_lifecycle_reaches_task_view_with_full_results_and_froze
                 TaskState::Finished
             }
         };
-        let completed = attached.task_event(|event| matches!(event, Event::Task { id, state, .. } if *id == task_id && *state == expected_state)).await;
+        let expected_kind = match expected_state {
+            TaskState::Cancelled => pb::TaskStateKind::Cancelled,
+            TaskState::Failed => pb::TaskStateKind::Failed,
+            _ => pb::TaskStateKind::Finished,
+        };
+        let completed = attached
+            .task_event(|update| {
+                update.id == task_id && update.state.as_known() == Some(expected_kind)
+            })
+            .await;
         attached
             .until(|link| {
-                link.listing()
+                bruh_tui::link::TaskView::list(&*link)
+                    .tasks
                     .first()
-                    .is_some_and(|task| task.state == expected_state)
+                    .is_some_and(|task| task.state.as_known() == Some(expected_kind))
             })
             .await;
         assert_eq!(
-            attached.link.listing()[0].ready,
+            bruh_tui::link::TaskView::list(&*attached.link).tasks[0].ready,
             expected_state != TaskState::Cancelled
         );
         let elapsed = attached
@@ -1136,7 +1135,8 @@ async fn background_task_lifecycle_reaches_task_view_with_full_results_and_froze
             .elapsed(task_id)
             .expect("terminal task has elapsed time");
         assert_eq!(attached.link.tally().running, 0);
-        if let Event::Task { result, .. } = completed {
+        {
+            let (_, result) = completed;
             if finish == "cancel" {
                 assert!(result.is_none());
             } else {

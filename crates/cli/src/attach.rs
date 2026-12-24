@@ -31,6 +31,9 @@ use futures_util::stream::BoxStream;
 use pb::__buffa::oneof::entry::Kind as EntryKind;
 use pb::__buffa::oneof::{agent_update::Change, watch_response::Update};
 use tokio::sync::{mpsc, watch};
+/// Where background task transitions go, for the terminal.
+type TaskTx = mpsc::UnboundedSender<bruh_tui::link::TaskNews>;
+
 
 use crate::Opts;
 
@@ -488,7 +491,7 @@ impl Views {
         };
 
         let (root, elsewhere) = Root::elsewhere();
-        let (task_tx, task_news) = bruh_core::event::channel();
+        let (task_tx, task_news) = mpsc::unbounded_channel();
         let (recoveries, recovery_rx) = mpsc::unbounded_channel();
         let link = Arc::new(
             Link::new(
@@ -978,7 +981,7 @@ fn transcripts(snapshot: &pb::Snapshot) -> HashMap<String, bruh_tui::link::Agent
 }
 
 #[cfg(test)]
-async fn pump(link: Arc<Link>, stream: WatchStream, elsewhere: Elsewhere, tasks: EventTx) {
+async fn pump(link: Arc<Link>, stream: WatchStream, elsewhere: Elsewhere, tasks: TaskTx) {
     let switches = link
         .switch_rx
         .lock()
@@ -992,7 +995,7 @@ async fn pump_with(
     link: Arc<Link>,
     mut stream: WatchStream,
     mut elsewhere: Elsewhere,
-    tasks: EventTx,
+    tasks: TaskTx,
     mut switches: mpsc::UnboundedReceiver<SwitchRequest>,
 ) {
     loop {
@@ -1051,11 +1054,11 @@ struct State {
     agents: Vec<bruh_agents::Entry>,
     deleted_agents: Vec<bruh_agents::Spec>,
     agent_deliveries: HashMap<String, delivery::Snapshot>,
-    tally: bruh_core::task::Tally,
+    tally: pb::TaskTally,
     elapsed: HashMap<u64, Duration>,
     /// The root's background tasks as last sent, and when: an open task's
     /// time is as of then.
-    task_list: (Vec<bruh_core::task::Listing>, usize, Instant),
+    task_list: (pb::TaskList, Instant),
     settings: Settings,
     cwd: PathBuf,
     running_turn: Option<u64>,
@@ -1100,9 +1103,9 @@ impl Default for State {
             agents: Vec::new(),
             deleted_agents: Vec::new(),
             agent_deliveries: HashMap::new(),
-            tally: bruh_core::task::Tally::default(),
+            tally: pb::TaskTally::default(),
             elapsed: HashMap::new(),
-            task_list: (Vec::new(), 0, Instant::now()),
+            task_list: (pb::TaskList::default(), Instant::now()),
             settings: Settings {
                 provider: ProviderId::default_instance("anthropic"),
                 model: String::new(),
@@ -1157,15 +1160,11 @@ impl State {
                 .delivery
                 .as_option()
                 .map(proto_conv::delivery_from_proto),
-            tally: proto_conv::tally_from_proto(snapshot.tasks.as_option()),
-            task_list: {
-                let (tasks, omitted) = snapshot
-                    .task_list
-                    .as_option()
-                    .map(proto_conv::task_list_from_proto)
-                    .unwrap_or_default();
-                (tasks, omitted, Instant::now())
-            },
+            tally: snapshot.tasks.as_option().cloned().unwrap_or_default(),
+            task_list: (
+                snapshot.task_list.as_option().cloned().unwrap_or_default(),
+                Instant::now(),
+            ),
             agents: snapshot
                 .agents
                 .iter()
@@ -1668,7 +1667,7 @@ impl Link {
     fn apply(
         &self,
         message: pb::WatchResponse,
-        tasks: &EventTx,
+        tasks: &TaskTx,
     ) -> Option<tokio::sync::oneshot::Receiver<()>> {
         let seq = message.seq;
         let applied = self.apply_update(message, tasks);
@@ -1789,7 +1788,7 @@ impl Link {
     fn apply_update(
         &self,
         message: pb::WatchResponse,
-        tasks: &EventTx,
+        tasks: &TaskTx,
     ) -> Option<tokio::sync::oneshot::Receiver<()>> {
         let update = message.update?;
         match update {
@@ -1855,24 +1854,27 @@ impl Link {
                 self.apply_session_switch(&sw);
             }
             Update::Task(task) => {
-                let (event, tally, elapsed) = proto_conv::task_update_from_proto(&task);
+                let elapsed = task
+                    .elapsed_ms
+                    .or_else(|| task.result.as_option().and_then(|r| r.elapsed_ms));
                 {
                     let mut state = self.state.lock().unwrap();
-                    state.tally = tally;
-                    if let Some((id, d)) = elapsed {
-                        state.elapsed.insert(id, d);
+                    state.tally = task.tally.as_option().cloned().unwrap_or_default();
+                    if let Some(ms) = elapsed {
+                        state.elapsed.insert(task.id, Duration::from_millis(ms));
                     }
                 }
                 self.tasks.send_replace(());
-                let _ = tasks.send(event);
+                // stage-3 bridge: the lead renders pb::ToolResult.
+                let done = proto_conv::task_result_from_proto(&task);
+                let _ = tasks.send((*task, done));
             }
             Update::TaskTally(tally) => {
-                self.state.lock().unwrap().tally = proto_conv::tally_from_proto(Some(&tally));
+                self.state.lock().unwrap().tally = *tally;
                 self.tasks.send_replace(());
             }
             Update::TaskList(list) => {
-                let (tasks, omitted) = proto_conv::task_list_from_proto(&list);
-                self.state.lock().unwrap().task_list = (tasks, omitted, Instant::now());
+                self.state.lock().unwrap().task_list = (*list, Instant::now());
                 self.tasks.send_replace(());
             }
             Update::Secrets(secrets) => {
@@ -2168,7 +2170,7 @@ impl Link {
         &self,
         mut stream: WatchStream,
         elsewhere: &mut Elsewhere,
-        tasks: &EventTx,
+        tasks: &TaskTx,
         switches: &mut mpsc::UnboundedReceiver<SwitchRequest>,
     ) -> Follow {
         let quiet = || tokio::time::Instant::now() + self.timing.stall;
@@ -2993,30 +2995,26 @@ impl bruh_tui::link::CommandSource for Link {
 }
 
 impl bruh_tui::link::TaskView for Link {
-    fn tally(&self) -> bruh_core::task::Tally {
-        self.state.lock().unwrap().tally
+    fn tally(&self) -> pb::TaskTally {
+        self.state.lock().unwrap().tally.clone()
     }
     fn elapsed(&self, id: u64) -> Option<Duration> {
         self.state.lock().unwrap().elapsed.get(&id).copied()
     }
-    fn listing(&self) -> Vec<bruh_core::task::Listing> {
-        use bruh_core::task::State;
+    fn list(&self) -> pb::TaskList {
         let state = self.state.lock().unwrap();
-        let (tasks, _, at) = &state.task_list;
-        let since = at.elapsed();
-        tasks
-            .iter()
-            .cloned()
-            .map(|mut task| {
-                if matches!(task.state, State::Queued | State::Running) {
-                    task.elapsed += since;
-                }
-                task
-            })
-            .collect()
-    }
-    fn omitted(&self) -> usize {
-        self.state.lock().unwrap().task_list.1
+        let (list, at) = &state.task_list;
+        let since = u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let mut list = list.clone();
+        for task in &mut list.tasks {
+            if matches!(
+                task.state.as_known(),
+                Some(pb::TaskStateKind::Queued | pb::TaskStateKind::Running)
+            ) {
+                task.elapsed_ms = task.elapsed_ms.saturating_add(since);
+            }
+        }
+        list
     }
     fn subscribe_tally(&self) -> watch::Receiver<()> {
         self.tasks.subscribe()

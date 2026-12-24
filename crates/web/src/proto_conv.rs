@@ -647,30 +647,6 @@ pub fn task_list_to_proto(listing: &[Listing]) -> pb::TaskList {
     }
 }
 
-/// A list as [`Listing`]s, with how many older tasks it left out. Clipped
-/// arguments are kept as sent: what was cut ends in `…`.
-pub fn task_list_from_proto(proto: &pb::TaskList) -> (Vec<Listing>, usize) {
-    let tasks = proto
-        .tasks
-        .iter()
-        .map(|task| Listing {
-            id: task.id,
-            tool: task.tool.clone(),
-            args: task.args.clone(),
-            state: match task.state.as_known() {
-                Some(pb::TaskStateKind::Queued) => TaskState::Queued,
-                Some(pb::TaskStateKind::Running) => TaskState::Running,
-                Some(pb::TaskStateKind::Finished) => TaskState::Finished,
-                Some(pb::TaskStateKind::Cancelled) => TaskState::Cancelled,
-                _ => TaskState::Failed,
-            },
-            elapsed: Duration::from_millis(task.elapsed_ms),
-            ready: task.ready,
-        })
-        .collect();
-    (tasks, usize::try_from(proto.omitted).unwrap_or(usize::MAX))
-}
-
 pub fn task_update_to_proto(
     event: &Event,
     activity: &bruh_core::task::Activity,
@@ -732,14 +708,11 @@ pub fn task_update_to_proto(
     })
 }
 
-pub fn task_update_from_proto(proto: &pb::TaskUpdate) -> (Event, Tally, Option<(u64, Duration)>) {
-    let state = match proto.state.as_known() {
-        Some(pb::TaskStateKind::Queued) => TaskState::Queued,
-        Some(pb::TaskStateKind::Running) => TaskState::Running,
-        Some(pb::TaskStateKind::Finished) => TaskState::Finished,
-        Some(pb::TaskStateKind::Cancelled) => TaskState::Cancelled,
-        _ => TaskState::Failed,
-    };
+/// A finished task's result as core's `Done`, for the terminal's transcript.
+///
+/// stage-3 bridge: the lead renders pb::ToolResult. Until the terminal renders
+/// the protocol's tool result, the adapter hands it this beside the update.
+pub fn task_result_from_proto(proto: &pb::TaskUpdate) -> Option<Done> {
     let elapsed = proto
         .elapsed_ms
         .or_else(|| {
@@ -749,13 +722,13 @@ pub fn task_update_from_proto(proto: &pb::TaskUpdate) -> (Event, Tally, Option<(
                 .and_then(|result| result.elapsed_ms)
         })
         .map(Duration::from_millis);
-    let result = proto
+    proto
         .result
         .as_option()
         .map(|result| {
             let mut done = tool_result_from_proto(result);
             done.elapsed = done.elapsed.or(elapsed);
-            Box::new(done)
+            done
         })
         .or_else(|| {
             // Older senders carry only result presence and presentation.
@@ -767,18 +740,9 @@ pub fn task_update_from_proto(proto: &pb::TaskUpdate) -> (Event, Tally, Option<(
                     .presentation_json
                     .as_deref()
                     .and_then(|json| serde_json::from_str(json).ok());
-                Box::new(done)
+                done
             })
-        });
-    let event = Event::Task {
-        id: proto.id,
-        tool: proto.tool.clone(),
-        state,
-        result,
-    };
-    let tally = tally_from_proto(proto.tally.as_option());
-    let recorded_elapsed = elapsed.map(|d| (proto.id, d));
-    (event, tally, recorded_elapsed)
+        })
 }
 
 pub fn delivery_from_proto(proto: &pb::Delivery) -> bruh_core::delivery::Snapshot {

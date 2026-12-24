@@ -504,7 +504,7 @@ impl Attached {
             }),
         );
         let connection = bruh_tui::link::Connection::subscribe(&*link);
-        let (tasks, _) = bruh_core::event::channel();
+        let (tasks, _) = mpsc::unbounded_channel();
         let pump = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
         let mut attached = Attached {
             link,

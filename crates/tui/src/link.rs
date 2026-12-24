@@ -197,35 +197,51 @@ impl CommandSource for FixedCommands {
     }
 }
 
+/// A background task's transition, as the connection reports it.
+///
+/// stage-3 bridge: the lead renders pb::ToolResult. Until the transcript
+/// renders the protocol's tool result, a finished task's result also comes as
+/// core's `Done`, converted by the adapter from the update's `result`.
+pub type TaskNews = (pb::TaskUpdate, Option<bruh_core::tool::Done>);
+
 /// The root's operation table, as far as the status bar and the tasks panel
 /// read it.
 pub trait TaskView: Send + Sync {
-    fn tally(&self) -> bruh_core::task::Tally;
+    fn tally(&self) -> pb::TaskTally;
     fn elapsed(&self, id: u64) -> Option<Duration>;
-    /// Every background task, oldest first.
-    fn listing(&self) -> Vec<bruh_core::task::Listing>;
-    /// Older tasks `listing` leaves out: a connection carries only the newest.
-    fn omitted(&self) -> usize {
-        0
-    }
+    /// Every background task, oldest first, and how many older ones a
+    /// connection left out: it carries only the newest. An open task's
+    /// `elapsed_ms` is as of now.
+    fn list(&self) -> pb::TaskList;
     /// Signalled whenever the tally or the listing may have changed, including
     /// when no task transitioned: a result collected, or delivered to the model.
     fn subscribe_tally(&self) -> watch::Receiver<()>;
 }
 
+/// No background tasks: this crate's tests.
 #[cfg(test)]
-impl TaskView for bruh_core::task::Tasks {
-    fn tally(&self) -> bruh_core::task::Tally {
-        bruh_core::task::Tasks::tally(self)
+pub struct NoTasks(watch::Sender<()>);
+
+#[cfg(test)]
+impl Default for NoTasks {
+    fn default() -> Self {
+        Self(watch::channel(()).0)
     }
-    fn elapsed(&self, id: u64) -> Option<Duration> {
-        bruh_core::task::Tasks::elapsed(self, id)
+}
+
+#[cfg(test)]
+impl TaskView for NoTasks {
+    fn tally(&self) -> pb::TaskTally {
+        pb::TaskTally::default()
     }
-    fn listing(&self) -> Vec<bruh_core::task::Listing> {
-        bruh_core::task::Tasks::listing(self)
+    fn elapsed(&self, _id: u64) -> Option<Duration> {
+        None
+    }
+    fn list(&self) -> pb::TaskList {
+        pb::TaskList::default()
     }
     fn subscribe_tally(&self) -> watch::Receiver<()> {
-        bruh_core::task::Tasks::subscribe_changes(self)
+        self.0.subscribe()
     }
 }
 
@@ -488,7 +504,7 @@ pub struct Start {
     pub commands: Arc<dyn CommandSource>,
     pub tasks: Arc<dyn TaskView>,
     /// Background task transitions, for the whole session.
-    pub task_news: bruh_core::event::EventRx,
+    pub task_news: mpsc::UnboundedReceiver<TaskNews>,
     /// Replacement snapshots: after falling behind, reconnecting or a
     /// session switch.
     pub recoveries: Option<mpsc::UnboundedReceiver<Recovery>>,

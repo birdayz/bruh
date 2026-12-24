@@ -753,7 +753,7 @@ async fn pump_waits_for_replacement_ack_before_delivering_immediately_following_
     let stream = open(&fixture.client, "conversation").await;
     let (link, mut root, elsewhere, mut recoveries) =
         make_link(fixture.client.clone(), "conversation");
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
     let recovery = bounded(recoveries.recv()).await.unwrap();
     assert_eq!(recovery.running_turn, Some(42));
@@ -798,7 +798,7 @@ async fn watch_loss(error: bool) {
     let (link, mut root, elsewhere, mut recoveries) =
         make_link(fixture.client.clone(), "conversation");
     let mut connection = link.subscribe();
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
     acknowledge(bounded(recoveries.recv()).await.unwrap());
     if error {
@@ -1112,7 +1112,7 @@ async fn real_producer_usage_precedes_dispatch_and_connection_loss_does_not_canc
     let client = Channel::unix(&proxy_path).client();
     let stream = open(&client, &id).await;
     let (link, mut root, elsewhere, mut recoveries) = make_link(client, &id);
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
     acknowledge(bounded(recoveries.recv()).await.unwrap());
     bounded(direct.send(pb::SendRequest {
@@ -1308,7 +1308,7 @@ async fn child_status_before_first_entry_exposes_remote_cache_and_tracks_replace
     let stream = open(&fixture.client, "conversation").await;
     let (link, root, elsewhere, mut recoveries) = make_link(fixture.client.clone(), "conversation");
     let mut changes = link.subscribe();
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
     let status = pb::AgentStatus {
         name: "worker".into(),
@@ -1472,7 +1472,7 @@ async fn invalidated_snapshot_refreshes(initial: bool, deleted: bool) {
     } else {
         open(&fixture.client, "conversation").await
     };
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
     if !initial {
         let recovery = bounded(recoveries.recv()).await.unwrap();
@@ -1554,7 +1554,7 @@ async fn attach_pump(
 ) -> (Arc<Link>, Root, tokio::task::JoinHandle<()>) {
     let stream = open(client, id).await;
     let (link, root, elsewhere, mut recoveries) = make_link(client.clone(), id);
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
     acknowledge(bounded(recoveries.recv()).await.unwrap());
     (link, root, pumping)
@@ -2531,7 +2531,7 @@ async fn watch_secrets_updates_state_and_secret_control_forwards_rpcs() {
     );
 
     let mut sub = link.subscribe();
-    let (task_tx, _task_rx) = bruh_core::event::channel();
+    let (task_tx, _task_rx) = mpsc::unbounded_channel();
     let pump_link = link.clone();
     let pumping = tokio::spawn(async move { pump(pump_link, stream, elsewhere, task_tx).await });
 
@@ -2724,7 +2724,7 @@ async fn watch_keeps_mcp_servers_current_and_mcp_control_forwards_rpcs() {
     );
     assert_eq!(shown[0].detail, "sign in");
 
-    let (task_tx, _task_rx) = bruh_core::event::channel();
+    let (task_tx, _task_rx) = mpsc::unbounded_channel();
     let pump_link = link.clone();
     let pumping = tokio::spawn(async move { pump(pump_link, stream, elsewhere, task_tx).await });
     watch_tx

@@ -102,7 +102,7 @@ async fn rebind_keeps_old_watch_live_then_commits_route_and_waits_for_recovery_b
     let fixture = controlled(service.clone());
     let stream = open(&fixture.client, "a").await;
     let (link, mut root, elsewhere, mut recoveries) = make_link(fixture.client.clone(), "a");
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
     let initial = bounded(recoveries.recv()).await.unwrap();
     assert!(initial.switch_from.is_none());
@@ -291,7 +291,7 @@ async fn failed_create_watch_and_hydration_leave_selected_session_and_old_stream
     let fixture = controlled(service.clone());
     let stream = open(&fixture.client, "a").await;
     let (link, mut root, elsewhere, mut recoveries) = make_link(fixture.client.clone(), "a");
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
     acknowledge_and_wait(&link, bounded(recoveries.recv()).await.unwrap()).await;
     for path in [
@@ -414,7 +414,7 @@ async fn rebind_translates_all_generation_projections_and_keeps_resync_in_the_sa
         News::Root(Change::Status(status))
             if status.action_finished.action.generation == generation
     ));
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     link.apply(
         pb::WatchResponse {
             update: Some(Update::Title(Box::new(pb::Title {
@@ -476,7 +476,7 @@ async fn a_preflight_cannot_commit_after_its_old_generation_changes_or_its_watch
         let fixture = controlled(service.clone());
         let stream = open(&fixture.client, "a").await;
         let (link, mut root, elsewhere, mut recoveries) = make_link(fixture.client.clone(), "a");
-        let (tasks, _task_rx) = bruh_core::event::channel();
+        let (tasks, _task_rx) = mpsc::unbounded_channel();
         let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
         acknowledge_and_wait(&link, bounded(recoveries.recv()).await.unwrap()).await;
         let switching = switch(link.clone(), "/b.jsonl").await;
@@ -552,7 +552,7 @@ async fn prepared_switch_drains_old_stop_and_maintenance_before_committing_targe
         .unwrap_or_else(|_| panic!("switch queue closed"));
     root.stop(5);
     root.cancel_maintenance();
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     let pumping = tokio::spawn(pump(link, stream, elsewhere, tasks));
     assert!(bounded(ready).await.unwrap());
     let recovery = bounded(recoveries.recv()).await.unwrap();
@@ -585,7 +585,7 @@ async fn switch_while_replacement_snapshot_is_unacknowledged_does_not_deadlock()
     let fixture = controlled(service.clone());
     let stream = open(&fixture.client, "a").await;
     let (link, mut root, elsewhere, mut recoveries) = make_link(fixture.client.clone(), "a");
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
     acknowledge(bounded(recoveries.recv()).await.unwrap());
 
@@ -638,7 +638,7 @@ async fn switch_preflight_racing_with_lag_snapshot_does_not_deadlock() {
     let fixture = controlled(service.clone());
     let stream = open(&fixture.client, "a").await;
     let (link, mut root, elsewhere, mut recoveries) = make_link(fixture.client.clone(), "a");
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
     acknowledge_and_wait(&link, bounded(recoveries.recv()).await.unwrap()).await;
 

@@ -242,7 +242,7 @@ fn task_and_usage_metadata_have_secondary_alignment_and_muted_styles() {
     let row = task_end(
         432,
         "bash",
-        bruh_core::task::State::Finished,
+        bruh_proto::pb::TaskStateKind::Finished,
         false,
         Some(Duration::from_millis(28_700)),
     );
