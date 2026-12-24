@@ -123,6 +123,12 @@ pub trait Computers: Send + Sync {
     /// Bumped whenever any agent's target or a computer's connection may
     /// have changed.
     fn subscribe(&self) -> tokio::sync::watch::Receiver<u64>;
+    /// The application's own value behind this, for an embedded host's
+    /// terminal in the same process (RFC 0037, stage 1: until the protocol
+    /// manages computers).
+    fn host(&self) -> Option<&(dyn std::any::Any + Send + Sync)> {
+        None
+    }
 }
 
 /// Graceful asynchronous cleanup. Owners must also revoke their work in Drop:
@@ -216,13 +222,20 @@ pub trait Factory: Send + Sync {
             .cloned()
             .unwrap_or_default();
         let model = model.unwrap_or_else(|| default_model.clone());
-        let effort_options = provider.effort_options(&model).await;
+        // Independent lookups, each possibly a catalog round trip: asked
+        // together, so one answer costs the slowest of them, not their sum.
+        let (effort_options, context_window, display_name, unavailable_models) = tokio::join!(
+            provider.effort_options(&model),
+            provider.context_window(&model),
+            provider.model_display_name(&model),
+            provider.unavailable_models(),
+        );
         Ok(ModelInfo {
-            context_window: provider.context_window(&model).await,
+            context_window,
             efforts: effort_options.levels,
             default_effort: effort_options.default,
-            display_name: provider.model_display_name(&model).await,
-            unavailable_models: provider.unavailable_models().await,
+            display_name,
+            unavailable_models,
             models,
             default_model,
         })
@@ -278,7 +291,20 @@ pub struct Server {
     /// Dictation, when the host hears (`docs/specs/speech.md`).
     speech: std::sync::OnceLock<Arc<bruh_speech::Engine>>,
     speech_slots: Arc<Semaphore>,
+    /// Where the host's own diagnostics go: standard error unless set. An
+    /// embedded host (RFC 0037) shares the terminal's screen, so it sends
+    /// them to the terminal's diagnostics instead.
+    diagnostics: std::sync::OnceLock<Diagnostics>,
+    /// Served in process by [`Server::embedded`] (RFC 0037).
+    embedded: std::sync::atomic::AtomicBool,
 }
+
+/// An embedded host's `Watch` heartbeat: never, in practice.
+const EMBEDDED_HEARTBEAT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// A sink for one line of host diagnostics.
+pub type Diagnostics = Arc<dyn Fn(String) + Send + Sync>;
+
 impl Server {
     pub fn new(
         factory: Arc<dyn Factory>,
@@ -320,7 +346,91 @@ impl Server {
             jobs: Mutex::new(vec![]),
             speech: std::sync::OnceLock::new(),
             speech_slots: Arc::new(Semaphore::new(speech::SLOTS)),
+            diagnostics: std::sync::OnceLock::new(),
+            embedded: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+    /// How often a `Watch` stream says it is alive. An embedded host's peer
+    /// is this process, which cannot vanish without it, so its streams stay
+    /// quiet while nothing happens (an idle terminal wakes no thread).
+    pub(crate) fn heartbeat(&self, interval: Duration) -> Duration {
+        if self.embedded.load(std::sync::atomic::Ordering::Relaxed) {
+            EMBEDDED_HEARTBEAT
+        } else {
+            interval
+        }
+    }
+    /// Stage-1 bridges for an embedded host's terminal (RFC 0037): what the
+    /// in-process terminal reads from core's handles and the protocol cannot
+    /// carry yet. The root's committed snapshots, for live forks beside it.
+    pub fn conversation_snapshots(&self, id: &str) -> Option<bruh_core::snapshot::SnapshotHandle> {
+        self.hub
+            .live(id)
+            .map(|conversation| conversation.snapshots())
+    }
+    /// Where a conversation's agents run their machine tools, for the
+    /// computers panel; see [`Server::conversation_snapshots`].
+    pub fn conversation_computers(&self, id: &str) -> Option<Arc<dyn Computers>> {
+        self.hub
+            .live(id)
+            .and_then(|conversation| conversation.computers())
+    }
+    /// Send the host's diagnostics to `sink` rather than standard error.
+    pub fn set_diagnostics(&self, sink: Diagnostics) {
+        let _ = self.diagnostics.set(sink);
+    }
+    /// One line of host diagnostics.
+    pub(crate) fn diagnostic(&self, message: String) {
+        match self.diagnostics.get() {
+            Some(sink) => sink(message),
+            None => eprintln!("{message}"),
+        }
+    }
+    /// A dictation's log line, for the daemon's log. An embedded host's
+    /// terminal is the one dictating and shows the outcome itself.
+    pub(crate) fn speech_log(&self, line: String) {
+        if self.diagnostics.get().is_none() {
+            eprintln!("speech: {line}");
+        }
+    }
+    /// The native service for a terminal in this process (RFC 0037): the
+    /// same `BruhService` the Unix socket serves, with the socket's
+    /// privileges, over an in-memory pipe carrying the same HTTP/2 gRPC
+    /// framing. There is no listener, so nothing else can connect. Each
+    /// connection the channel opens is served until the peer goes or the
+    /// server closes.
+    ///
+    /// A host served only this way runs none of the daemon's jobs
+    /// ([`Server::serve_all`] starts those): it adopts no other journal,
+    /// runs no project schedules and reclaims nothing idle.
+    pub fn embedded(self: &Arc<Self>) -> socket::Channel {
+        self.embedded
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let server = Arc::downgrade(self);
+        let connector = tower::service_fn(move |_: http::Uri| {
+            let server = server.upgrade();
+            async move {
+                let server = server.ok_or("the embedded host has closed")?;
+                if server.shutdown.is_cancelled() {
+                    return Err("the embedded host has closed".into());
+                }
+                let (client, host) = tokio::io::duplex(socket::IN_MEMORY_BUFFER);
+                use connect::bruh::web::v1::BruhServiceExt as _;
+                let service = connectrpc::ConnectRpcService::new(
+                    Arc::new(rpc::Api::socket(server.clone())).register(connectrpc::Router::new()),
+                );
+                server.spawn_job(socket::serve_connection(
+                    host,
+                    service,
+                    server.shutdown.clone(),
+                    false,
+                ));
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(hyper_util::rt::TokioIo::new(
+                    client,
+                ))
+            }
+        });
+        socket::Channel::in_memory(connector)
     }
     /// Offer dictation at `/api/speech`. Without it the socket is refused.
     pub fn set_speech(&self, engine: Arc<bruh_speech::Engine>) {
@@ -468,7 +578,20 @@ impl Server {
         jobs.push(tokio::spawn(fut));
     }
 
+    /// Close every conversation for a host shutdown: running turns are
+    /// suspended for the next executor (RFC 0035).
     pub async fn close(&self) {
+        self.close_as(true).await;
+    }
+
+    /// Close every conversation, stopping what still runs: an embedded host
+    /// whose terminal the human quit (RFC 0037), as an in-process terminal's
+    /// roots stop when it ends.
+    pub async fn close_stopping(&self) {
+        self.close_as(false).await;
+    }
+
+    async fn close_as(&self, suspend: bool) {
         self.shutdown.cancel();
         if let Some(worker) = self.schedule_worker.lock().await.take() {
             let _ = worker.await;
@@ -486,7 +609,11 @@ impl Server {
             adopter.abort();
             let _ = adopter.await;
         }
-        self.hub.suspend_all().await;
+        if suspend {
+            self.hub.suspend_all().await;
+        } else {
+            self.hub.close_all().await;
+        }
         let jobs: Vec<_> = self.jobs.lock().unwrap().drain(..).collect();
         for job in jobs {
             let _ = job.await;
@@ -526,14 +653,15 @@ impl Server {
         if web.exists() {
             return Ok(web);
         }
-        if id.starts_with("web-") {
+        if id.starts_with("web-") || self.options.terminal_journals {
             Ok(direct)
         } else {
             Ok(web)
         }
     }
 }
-pub(crate) fn valid_id(id: &str) -> Result<()> {
+/// Whether `id` can name a conversation (and its journal's file name).
+pub fn valid_id(id: &str) -> Result<()> {
     anyhow::ensure!(
         !id.is_empty()
             && id.len() <= 128

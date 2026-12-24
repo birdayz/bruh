@@ -209,6 +209,7 @@ pub(super) fn conversation(directory: &std::path::Path) -> Arc<Conversation> {
         id: "retry-test".into(),
         schedule_project: directory.display().to_string(),
         path: directory.join("retry-test.jsonl"),
+        ephemeral: false,
         store: Arc::new(bruh_session_store::LocalStore::new(directory).unwrap()),
         inbox: Inbox::new(),
         operations: tasks.activity(),

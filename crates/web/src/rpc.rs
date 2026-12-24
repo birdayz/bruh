@@ -611,8 +611,10 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
             ))),
             ..Default::default()
         };
-        let heartbeat =
-            tokio::time::interval_at(tokio::time::Instant::now() + HEARTBEAT, HEARTBEAT);
+        let heartbeat = {
+            let heartbeat = self.0.heartbeat(HEARTBEAT);
+            tokio::time::interval_at(tokio::time::Instant::now() + heartbeat, heartbeat)
+        };
         let shutdown = self.0.shutdown.clone();
         let state = (Some(first), sent, changes, heartbeat, shutdown, permit);
         let stream = futures_util::stream::unfold(state, |mut state| async move {
@@ -649,7 +651,7 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
         _: RequestContext,
         _: ServiceRequest<'_, pb::WatchHostRequest>,
     ) -> ServiceResult<ServiceStream<pb::WatchHostResponse>> {
-        Response::stream_ok(self.0.watch_host(HEARTBEAT)?)
+        Response::stream_ok(self.0.watch_host(self.0.heartbeat(HEARTBEAT))?)
     }
 
     async fn create_conversation(
@@ -940,7 +942,7 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
         let updates = futures_util::stream::once(opening).try_flatten().boxed();
         // The first tick is immediate if opening is pending; subsequent ticks
         // also keep idle streams alive after the snapshot.
-        let heartbeat = tokio::time::interval(HEARTBEAT);
+        let heartbeat = tokio::time::interval(self.0.heartbeat(HEARTBEAT));
         let shutdown = self.0.shutdown.clone();
         let state = (updates, heartbeat, permit, shutdown);
         let stream = futures_util::stream::unfold(state, |mut state| async move {
@@ -1141,7 +1143,7 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
             .map_err(|_| {
                 ConnectError::resource_exhausted("Too many dictations at once; try again shortly")
             })?;
-        Response::ok(crate::speech::relay(engine, requests, slot))
+        Response::ok(crate::speech::relay(self.0.clone(), engine, requests, slot))
     }
 
     async fn validate_session_message_source(
@@ -1570,8 +1572,10 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
             .ok_or_else(|| ConnectError::not_found("No output is kept for that task"))?;
         drop(conversation);
         let changes = output.subscribe();
-        let heartbeat =
-            tokio::time::interval_at(tokio::time::Instant::now() + HEARTBEAT, HEARTBEAT);
+        let heartbeat = {
+            let heartbeat = self.0.heartbeat(HEARTBEAT);
+            tokio::time::interval_at(tokio::time::Instant::now() + heartbeat, heartbeat)
+        };
         let shutdown = self.0.shutdown.clone();
         // (output, changes, from, first, done, heartbeat, shutdown)
         let state = (

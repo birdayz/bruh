@@ -48,6 +48,9 @@ pub(crate) struct Conversation {
     pub id: String,
     pub(crate) schedule_project: String,
     path: PathBuf,
+    /// Never saved: `path` names no journal (an embedded host's
+    /// `--no-session`, RFC 0037).
+    ephemeral: bool,
     /// The root's store, including deferred creation before its first item.
     pub(crate) store: Arc<dyn SessionStore>,
     inbox: Inbox,
@@ -1537,6 +1540,17 @@ fn save_settings(path: PathBuf, settings: SavedSettings) -> Result<()> {
 }
 
 impl Conversation {
+    /// The root's committed snapshots (an embedded host's stage-1 bridge,
+    /// RFC 0037).
+    pub(crate) fn snapshots(&self) -> bruh_core::snapshot::SnapshotHandle {
+        self.snapshots.clone()
+    }
+
+    /// Where its agents run their machine tools.
+    pub(crate) fn computers(&self) -> Option<Arc<dyn crate::Computers>> {
+        self.computers.clone()
+    }
+
     /// Open the conversation `id`: resume its journal, or, given the directory
     /// to work in, start an empty one whose journal is written with its first
     /// record.
@@ -1568,6 +1582,10 @@ impl Conversation {
         forked: Option<bruh_session_store::Forked>,
     ) -> Result<Arc<Self>> {
         let path = server.path(&id)?;
+        // A terminal's conversation on a host that saves none (RFC 0037): a
+        // new one gets no journal, and a journal it opens is read, not
+        // continued, as `--no-session --resume` reads one in process.
+        let ephemeral = forked.is_none() && native.is_some() && server.options.ephemeral;
         let is_new_fork = forked.is_some();
         let fork_metadata = match &forked {
             Some(forked) => Some(forked.metadata.clone()),
@@ -1579,15 +1597,25 @@ impl Conversation {
             None => None,
         };
         let loaded = if let Some(forked) = forked {
-            Some((forked.writer, forked.loaded))
+            Some((Some(forked.writer), forked.loaded))
         } else if create.is_some() {
             None
+        } else if ephemeral {
+            let store = server.store.clone();
+            let path = path.clone();
+            Some((
+                None,
+                tokio::task::spawn_blocking(move || store.load(&path))
+                    .await?
+                    .with_context(|| format!("open conversation `{id}`"))?,
+            ))
         } else {
             let store = server.store.clone();
             let path = path.clone();
             Some(
                 tokio::task::spawn_blocking(move || store.open_and_load(&path))
                     .await?
+                    .map(|(writer, loaded)| (Some(writer), loaded))
                     .with_context(|| format!("open conversation `{id}`"))?,
             )
         };
@@ -1672,7 +1700,8 @@ impl Conversation {
             (None, None) => server.factory.create(cwd.clone()).await?,
         };
         // A terminal's conversation keeps its construction across reopen.
-        if settings.as_ref().is_none_or(|saved| saved.native.is_none())
+        if !ephemeral
+            && settings.as_ref().is_none_or(|saved| saved.native.is_none())
             && let Some(options) = &native
         {
             let saved = SavedSettings {
@@ -1715,7 +1744,10 @@ impl Conversation {
                             bruh_core::ToolCtx { cwd: cwd.clone() },
                         ),
                     );
-                    session.agent = agent.with_session(writer);
+                    session.agent = match writer {
+                        Some(writer) => agent.with_session(writer),
+                        None => agent,
+                    };
                     // Asked before the history moves into the agent: none of
                     // it is copied for this.
                     let unmeasured = fork_metadata.as_ref().is_some_and(|metadata| {
@@ -1725,9 +1757,10 @@ impl Conversation {
                             .skip(metadata.provenance.record_count)
                             .any(|record| matches!(record, SessionRecord::Usage(_)))
                     });
-                    if is_new_fork {
+                    if is_new_fork || ephemeral {
                         // A fork starts from a copy of history, never from
-                        // someone else's running turn.
+                        // someone else's running turn; so does a journal read
+                        // without being continued.
                         session.agent.resume(loaded.records)?;
                     } else {
                         // A turn the last executor was cut off in continues
@@ -1735,7 +1768,7 @@ impl Conversation {
                         // the driver below runs it with no client attached.
                         let recovery = session.agent.recover(loaded.records)?;
                         if let Some(reason) = &recovery.gave_up {
-                            eprintln!("conversation {id}: {reason}");
+                            server.diagnostic(format!("conversation {id}: {reason}"));
                         }
                     }
                     if unmeasured {
@@ -1750,6 +1783,7 @@ impl Conversation {
                     let records = session.agent.snapshots().capture()?.records;
                     Ok((server.store.clone(), records, title, title_revision))
                 }
+                None if ephemeral => Ok((server.store.clone(), Arc::default(), String::new(), 0)),
                 None => {
                     let meta = Meta {
                         provider: session.agent.provider_id(),
@@ -1782,7 +1816,9 @@ impl Conversation {
             }
         };
 
-        session.agent.set_session_store(Some(store.clone()));
+        session
+            .agent
+            .set_session_store((!ephemeral).then(|| store.clone()));
         let inbox = session.agent.inbox();
         let setup = async {
             let directory =
@@ -1808,7 +1844,7 @@ impl Conversation {
         let (messaging_scope, messaging, messenger) = match setup {
             Ok(setup) => setup,
             Err(error) => {
-                eprintln!("session messaging unavailable for {id}: {error:#}");
+                server.diagnostic(format!("session messaging unavailable for {id}: {error:#}"));
                 (None, None, None)
             }
         };
@@ -1906,6 +1942,7 @@ impl Conversation {
         let conversation = Arc::new(Conversation {
             id,
             path: path.clone(),
+            ephemeral,
             store,
             inbox: inbox.clone(),
             operations,
@@ -1955,10 +1992,10 @@ impl Conversation {
         // The root's agents live beside its journal; bring back the ones it
         // had, each with its conversation so far.
         if let Some(agents) = &agents {
-            agents.attach_root(inbox, Some(&path));
+            agents.attach_root(inbox, (!ephemeral).then_some(path.as_path()));
             let (_, failed) = agents.restore().await;
             for failure in failed {
-                eprintln!("agents: could not restore {failure}");
+                server.diagnostic(format!("agents: could not restore {failure}"));
             }
             let restored = load_agents(server, agents, agents.entries()).await;
             conversation.view.lock().unwrap().agents.extend(restored);
@@ -2421,7 +2458,7 @@ impl Conversation {
                 self.set_title(info.name.unwrap_or_default(), info.revision);
             }
         }
-        if let Some(settings) = settings {
+        if let Some(settings) = settings.filter(|_| !self.ephemeral) {
             let path = self.path.with_extension("settings.json");
             let _ = tokio::task::spawn_blocking(move || save_settings(path, settings)).await;
         }
@@ -2698,9 +2735,13 @@ impl Conversation {
         let mut poll = tokio::time::interval(BROWSER_POLL);
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
+            // Only a running browser has titles to ask about: without one the
+            // poll would wake an idle host every two seconds for nothing. A
+            // launch is a change, which comes back here.
+            let running = self.view.lock().unwrap().browsers.iter().any(|b| b.running);
             tokio::select! {
                 changed = changes.changed() => if changed.is_err() { break },
-                _ = poll.tick() => {
+                _ = poll.tick(), if running => {
                     let watched = self.watchers.load(Ordering::SeqCst) > 0
                         && self.view.lock().unwrap().browsers.iter().any(|b| b.running);
                     if !watched {
@@ -2946,7 +2987,7 @@ impl Conversation {
             context_files: view.context_files.clone(),
             human_turns: Some(view.human_turns),
             running_turn: view.turn,
-            session_path: Some(self.path.display().to_string()),
+            session_path: (!self.ephemeral).then(|| self.path.display().to_string()),
             inbox: crate::proto_conv::inbox_to_proto(&self.inbox).into(),
             tasks: crate::proto_conv::tally_to_proto(self.operations.tally()).into(),
             task_list: crate::proto_conv::task_list_to_proto(&self.operations.listing()).into(),
@@ -3682,13 +3723,35 @@ impl Hub {
         cwd: PathBuf,
         options: pb::ConversationOptions,
     ) -> Result<Arc<Conversation>> {
-        self.get_or_with(
-            server,
-            uuid::Uuid::new_v4().to_string(),
-            Some(cwd),
-            Some(options),
-        )
-        .await
+        let id = if server.options.terminal_journals {
+            self.terminal_id(server)
+        } else {
+            uuid::Uuid::new_v4().to_string()
+        };
+        self.get_or_with(server, id, Some(cwd), Some(options)).await
+    }
+
+    /// A new journal's id as an in-process terminal names it,
+    /// `<seconds>-<pid>`, with a counter when that is taken.
+    fn terminal_id(&self, server: &Server) -> String {
+        let seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let base = format!("{seconds}-{}", std::process::id());
+        (0..)
+            .map(|n| match n {
+                0 => base.clone(),
+                n => format!("{base}-{n}"),
+            })
+            .find(|id| {
+                !self.live.lock().unwrap().contains_key(id)
+                    && !server
+                        .options
+                        .directory
+                        .join(format!("{id}.jsonl"))
+                        .exists()
+            })
+            .expect("an unused journal name")
     }
 
     /// The live conversation `id`, opening it for an attached terminal built
@@ -4027,6 +4090,15 @@ impl Hub {
 
     /// Suspend every live conversation for a host shutdown (RFC 0035).
     pub(crate) async fn suspend_all(&self) {
+        self.end_all(true).await;
+    }
+
+    /// Close every conversation, stopping running turns.
+    pub(crate) async fn close_all(&self) {
+        self.end_all(false).await;
+    }
+
+    async fn end_all(&self, suspend: bool) {
         let all: Vec<_> = {
             let mut live = self.live.lock().unwrap();
             live.drain()
@@ -4038,7 +4110,11 @@ impl Hub {
                 .collect()
         };
         for conversation in all {
-            conversation.suspend().await;
+            if suspend {
+                conversation.suspend().await;
+            } else {
+                conversation.close().await;
+            }
         }
     }
 }
