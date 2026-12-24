@@ -455,20 +455,23 @@ impl Pty {
         }
     }
 
-    /// Keep servicing the PTY for a fixed interval, including terminal query
-    /// replies. Useful when the state under test is intentionally invisible.
-    /// Pump for `duration`, then on to the end of a frame in progress: what
-    /// is read after this is a screen a terminal would show, not one half
-    /// repainted inside a synchronized update (on a loaded runner a read
-    /// ended mid-frame and a test saw a script's live block cut off after
-    /// three rows).
+    /// Keep servicing the PTY for `duration`, including terminal query
+    /// replies, then on to the end of a frame in progress (`finish_frame`).
+    /// Useful when the state under test is intentionally invisible.
     pub fn pump_for(&mut self, duration: Duration) {
         let deadline = Instant::now() + duration;
         while Instant::now() < deadline {
             self.pump(Duration::from_millis(20));
         }
-        let frame = Instant::now() + Duration::from_secs(5);
-        while !self.stopped && self.vt.sync_depth != 0 && Instant::now() < frame {
+        self.finish_frame();
+    }
+
+    /// Pump to the end of a synchronized update in progress, so what is read
+    /// next is a screen a terminal would show rather than one half repainted.
+    /// Not while the program is stopped (`stop`): it would never finish it.
+    pub fn finish_frame(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !self.stopped && self.vt.sync_depth != 0 && Instant::now() < deadline {
             self.pump(Duration::from_millis(5));
         }
     }

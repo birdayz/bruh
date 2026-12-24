@@ -198,13 +198,8 @@ impl<'a> Run<'a> {
     /// Record the picture as it is now, while something animates: a spinner
     /// frame is not a difference, so every frame is the same glyph here.
     fn glance(&mut self, label: &str) {
-        // Between frames, as a terminal shows them: a read can end in the
-        // middle of a synchronized update, and a loaded machine makes that
-        // likely.
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while self.pty.vt.sync_depth != 0 && std::time::Instant::now() < deadline {
-            self.pty.pump(Duration::from_millis(5));
-        }
+        // Between frames, as a terminal shows them.
+        self.pty.finish_frame();
         let mut seen = Seen::of(self.pty);
         for row in &mut seen.rows {
             let spinning = row.chars().any(|c| ('\u{2800}'..='\u{28ff}').contains(&c));
@@ -250,20 +245,19 @@ fn quit(pty: &mut Pty) {
 
 /// What a person sees, once the terminal has gone quiet.
 ///
-/// Blank rows are left out, and the cursor's row is counted from the end.
 /// The live region keeps the rows it has grown to as blanks above the prompt
 /// until history takes them (`live_rows`' floor in the TUI), so how many
-/// blanks a terminal holds is the tallest frame it happened to draw: whether
-/// a queued row, a delivery line or a quick tool's spinner was on screen for
-/// a frame, a race between the agent and the frame clock in each process. A
-/// held blank also pushes the screen up a row, which is why the cursor and,
-/// under an alternate screen, the covered primary rows count from the end
-/// (`styled_document`). Seen under load as one extra or missing blank row
-/// in `panels` and `agents`; the written rows are what has to match.
+/// blanks sit there is the tallest frame a terminal happened to draw, which
+/// is timing, not parity. Those blanks, and the empty rows above the first
+/// one written, are left out; every other blank row is compared. A held
+/// blank also moves everything up a row, so the cursor's row is counted
+/// from the end, and under an alternate screen the primary rows it covers
+/// are included (`styled_document`), so none of them hide in the screen
+/// one terminal shows and the scrollback the other does.
 #[derive(PartialEq)]
 struct Seen {
     rows: Vec<String>,
-    /// Column, visibility, and how many written rows follow the cursor's.
+    /// Column, visibility, and how many rows follow the cursor's, to the last written one.
     cursor: (usize, bool, usize),
     title: Option<String>,
 }
@@ -286,14 +280,20 @@ impl Seen {
                 }
             })
             .collect();
-        let after = rows
-            .get(cursor_row + 1..)
-            .unwrap_or_default()
-            .iter()
-            .filter(|row| !row.is_empty())
-            .count();
+        let last = rows.iter().rposition(|row| !row.is_empty()).unwrap_or(0);
+        let after = last.saturating_sub(cursor_row);
+        rows.truncate(last + 1);
+        if let Some(prompt) = rows.iter().rposition(|row| is_prompt(row)) {
+            let held = rows[..prompt]
+                .iter()
+                .rev()
+                .take_while(|row| row.is_empty())
+                .count();
+            rows.drain(prompt - held..prompt);
+        }
+        let first = rows.iter().position(|row| !row.is_empty()).unwrap_or(0);
+        rows.drain(..first);
         mask_daemon(&mut rows);
-        rows.retain(|row| !row.is_empty());
         Seen {
             rows,
             cursor: (pty.vt.cx, pty.vt.visible, after),
@@ -306,8 +306,14 @@ impl Seen {
     }
 }
 
-/// A script's nested call row: four columns in, then a settled call's glyph.
-fn nested_call(row: &str) -> bool {
+/// The prompt row: `>` with or without a draft, under its styles.
+fn is_prompt(row: &str) -> bool {
+    let plain = plain_text(row);
+    plain == ">" || plain.starts_with("> ")
+}
+
+/// A styled row's text without its `⟦…⟧` style marks.
+fn plain_text(row: &str) -> String {
     let mut plain = String::new();
     let mut style = false;
     for c in row.chars() {
@@ -319,6 +325,11 @@ fn nested_call(row: &str) -> bool {
         }
     }
     plain
+}
+
+/// A script's nested call row: four columns in, then a settled call's glyph.
+fn nested_call(row: &str) -> bool {
+    plain_text(row)
         .strip_prefix("    ")
         .and_then(|rest| rest.chars().next())
         .is_some_and(|glyph| "✎•❯✘".contains(glyph))
@@ -493,12 +504,11 @@ fn held_bash(id: &str, entered: &str, release: &str, output: &str) -> serde_json
     }).to_string()})
 }
 
-/// Wait for the prompt to come back with nothing running.
-/// The last turn has ended: the prompt is back, nothing runs, and the turn's
-/// footer is under its `── YOU` header. Without the footer this matched the
-/// moment the agent went idle, before the turn's end reached the terminal; a
-/// message typed then joined the same turn in one terminal ("continued") and
-/// started a new one in another ("done"), seen under load.
+/// Wait until the last turn has ended: the prompt is back, nothing runs, and
+/// the turn's footer is under its `── YOU` header. An idle agent alone is not
+/// that: its turn's end may not have reached the terminal yet, and a message
+/// typed then would join the same turn in one terminal and start a new one in
+/// another.
 fn until_idle(pty: &mut Pty) {
     pty.until_within(Duration::from_secs(60), |vt| {
         vt.prompt().is_some()

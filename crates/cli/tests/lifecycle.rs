@@ -148,9 +148,7 @@ fn ends_gracefully_on(signal: i32) {
 /// A terminal that closes hangs up its session leader and its foreground
 /// process group, and bruh is both: one hangup can arrive as two `SIGHUP`s.
 /// The second is not a human asking twice, so the teardown the first started
-/// still gives the background command its grace. Seen on macOS CI as
-/// `closing_the_tuis_terminal_leaves_no_orphan` missing its `termed` marker:
-/// the second hangup killed the group outright.
+/// still gives the background command its grace.
 #[test]
 fn a_repeated_hangup_does_not_cut_the_teardown_short() {
     let dir = tempfile::tempdir().unwrap();

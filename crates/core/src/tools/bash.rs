@@ -2685,7 +2685,7 @@ mod tests {
         // setsid leaves the group, and the escaped sleep keeps stdout open.
         // It outlives any bound a loaded machine could need by far, so the
         // bound below tells "abandoned after the drain" from "waited for it"
-        // however slow the run (10 s against a 20 s sleep failed at 6x load).
+        // however slow the run.
         let out = run(
             &Bash::default(),
             &ctx,
@@ -2763,9 +2763,8 @@ mod tests {
         )
         .await;
         // Held for the drain, the result would say the sleep was left running
-        // (the drain timing out is what notices it). A wall-clock bound of 1 s
-        // for the quick path failed at 6x load (2.9 s); this one only has to
-        // tell it from the 30 s the sleep holds on.
+        // (the drain timing out is what notices it). The time bound only has
+        // to tell the quick path from the 30 s the sleep holds on.
         assert_eq!(out.text, "ok\n");
         assert!(
             started.elapsed() < Duration::from_secs(25),

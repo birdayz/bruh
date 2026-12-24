@@ -685,10 +685,10 @@ async fn a_daemon_gone_silent_is_noticed_and_reconnected() {
     let fake = Arc::new(Fake::default());
     let _silent = fake.serving(snapshot(7, &[], None, None));
     let fresh = fake.serving(snapshot(7, &[], None, None));
-    // The stream it reconnects to stays alive. Left quiet it went "silent"
-    // too, 300 ms after the reconnect: a loaded machine that took that long
-    // to get from the recovery to the check below saw it offline again, with
-    // no stream left to rejoin, and waited out the deadline.
+    // The stream it reconnects to stays alive. Left quiet it would go
+    // "silent" too, 300 ms after the reconnect, and a machine slow to get from
+    // the recovery to the check below would find it offline again with no
+    // stream left to rejoin.
     let heartbeats = tokio::spawn(async move {
         while fresh.send(Ok(heartbeat())).is_ok() {
             tokio::time::sleep(Duration::from_millis(50)).await;

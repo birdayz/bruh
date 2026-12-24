@@ -601,7 +601,7 @@ fn cancelling_compaction_keeps_later_queued_settings() {
     // Until the queued effort has been applied, not just shown pending: the
     // cancellation's own notice ("action cancelled") stays under the status
     // bar until the effort's result replaces it, and "high (pending)" alone
-    // matched while it was still there (seen under load). Bounded below the
+    // matched while it was still there. Bounded below the
     // compaction's 10 s, which is all it takes to show ESC cancelled it.
     pty.until_within(Duration::from_secs(8), |vt| {
         vt.status().contains("high")

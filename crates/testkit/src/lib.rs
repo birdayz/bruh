@@ -46,9 +46,7 @@ pub fn write_executable(path: impl AsRef<Path>, contents: impl AsRef<[u8]>, mode
 /// Bound in a forked child that exits at once, never in this process: a
 /// listener bound and dropped here is still listening while any child
 /// another test thread forked meanwhile holds its descriptor (until that
-/// child execs, close-on-exec or not), and a connect then succeeds. With
-/// eight threads spawning, about one dropped listener in five still
-/// accepted a connection, and the test read its stale socket as live.
+/// child execs, close-on-exec or not), and a connect then succeeds.
 pub fn stale_unix_socket(path: &Path) {
     use std::os::unix::ffi::OsStrExt;
     let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
