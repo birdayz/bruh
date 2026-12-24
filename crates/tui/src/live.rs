@@ -259,6 +259,7 @@ impl Ui {
             let snapshot = self
                 .snapshots
                 .as_ref()
+                .and_then(|snapshots| snapshots())
                 .ok_or_else(|| anyhow::anyhow!("no committed snapshot available"))?
                 .capture()?;
             host.pending = Some(tokio::spawn(factory.create(snapshot)));
@@ -461,6 +462,7 @@ impl Ui {
     /// (RFC 0035). The way out for a host shutdown the human did not ask to
     /// be a stop.
     pub(super) fn suspend_all(&mut self) {
+        self.suspend_requested = true;
         self.suspended |= self.any_turn_running();
         if let Some(root) = self.root.take() {
             root.suspend();

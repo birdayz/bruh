@@ -1263,6 +1263,10 @@ pub struct FinalSession {
     pub steps: u32,
     /// A running turn was left for a daemon (or `--resume`) to continue.
     pub suspended: bool,
+    /// The terminal suspended its roots instead of stopping them, whether or
+    /// not a turn was running: a host it owns (RFC 0037) suspends what it
+    /// still runs, agents included, rather than stopping it.
+    pub suspend_requested: bool,
 }
 
 pub async fn run(agent: &mut Agent, opts: Options) -> Result<()> {
@@ -1312,10 +1316,38 @@ pub async fn run_attached(
         .map(|_| ())
 }
 
+/// The terminal on a conversation its own process hosts behind
+/// `BruhService` (RFC 0037): reached as an attached terminal reaches a
+/// daemon's, owned as an in-process root is. Ending decides whether a running
+/// turn stops or is suspended, and the returned [`FinalSession`] says which,
+/// so the host's owner can close it the same way.
+pub async fn run_embedded(
+    start: link::Start,
+    root: bruh_core::driver::Root,
+    opts: Options,
+) -> Result<FinalSession> {
+    terminal(start, root, opts, RootLocation::Embedded, None).await
+}
+
+/// Where the root's loop runs, which decides who owns it.
 #[derive(Clone, Copy)]
 enum RootLocation {
+    /// In this process, on core's handles.
     Local,
+    /// In this process's embedded host, reached through `BruhService`
+    /// (RFC 0037). Owned by the terminal like a local root, live forks
+    /// beside it included; drawn like an attached one.
+    Embedded,
+    /// In a daemon: the terminal only watches and drives it.
     Attached,
+}
+
+impl RootLocation {
+    /// Whether the root belongs to this terminal: its end stops or suspends
+    /// the root's turn, where an attached terminal only detaches.
+    fn owned(self) -> bool {
+        !matches!(self, RootLocation::Attached)
+    }
 }
 
 /// Raw mode, the inline viewport and the key reader around the interface.
@@ -1340,7 +1372,9 @@ async fn terminal(
     // where the cursor is, and a reader would eat the reply.
     let mut screen = TermScreen::new(BASE_LIVE as u16)?;
     let mut ui = Ui::new(start, opts, screen.width().max(1)).await?;
-    if matches!(location, RootLocation::Local) {
+    // Forks run in this process beside whichever root it owns. An embedded
+    // root has no runner here: the host closes it (RFC 0037).
+    if location.owned() {
         let mut host = live::Host::default();
         if let Some(runner) = initial_runner {
             host.register_runner(ui.live_id, runner);
@@ -1353,11 +1387,12 @@ async fn terminal(
     // A failing terminal is not the human asking to stop: leave the turns for
     // whoever continues the journal, rather than dropping the roots below,
     // which stops them.
-    if result.is_err() && matches!(location, RootLocation::Local) {
+    if result.is_err() && location.owned() {
         ui.suspend_all();
     }
     // Explicit Quit has already stopped and folded a running turn. Terminal
-    // loss stops local roots, but only detaches from an attached conversation.
+    // loss suspends owned roots, but only detaches from an attached
+    // conversation.
     let finished = ui.finish(&mut screen, &mut keys).await;
     let final_session = ui.final_session();
     // Drop revokes any owner that misses the graceful close deadline. The
@@ -1478,6 +1513,7 @@ impl Ui {
             quit_requested: false,
             quit_prompt: false,
             suspended: false,
+            suspend_requested: false,
             viewing: None,
             journal_loads: viewing::JournalLoader::default(),
             graphics: None,
@@ -1575,7 +1611,7 @@ impl Ui {
                 let alive = self.show_secret_requests(screen, keys).await?;
                 if !alive {
                     self.quit_requested = true;
-                    if matches!(location, RootLocation::Local) {
+                    if location.owned() {
                         self.stop_all();
                     }
                     return Ok(());
@@ -1691,7 +1727,7 @@ impl Ui {
                     // executor (RFC 0035).
                     _ => {
                         self.quit_requested = true;
-                        if matches!(location, RootLocation::Local) {
+                        if location.owned() {
                             self.suspend_all();
                         }
                         return Ok(());
@@ -1794,7 +1830,7 @@ impl Ui {
                         let alive = self.show_secret_requests(screen, keys).await?;
                         if !alive {
                             self.quit_requested = true;
-                            if matches!(location, RootLocation::Local) {
+                            if location.owned() {
                                 self.stop_all();
                             }
                             return Ok(());
@@ -1892,7 +1928,7 @@ impl Ui {
             }
             match action {
                 Action::Quit
-                    if matches!(location, RootLocation::Local)
+                    if location.owned()
                         && !self.offline()
                         && self.any_turn_running()
                         && self.background_possible().await =>
@@ -2087,6 +2123,7 @@ impl Ui {
             effort,
             steps: self.cost.steps,
             suspended: self.suspended,
+            suspend_requested: self.suspend_requested,
         }
     }
 
@@ -2891,6 +2928,9 @@ struct Ui {
     quit_prompt: bool,
     /// A running turn was suspended on the way out.
     suspended: bool,
+    /// The terminal ended its roots by suspending rather than stopping them,
+    /// running or not: what a host it owns still runs is suspended too.
+    suspend_requested: bool,
     /// The root's loop: where input goes in and news comes out. `None` only
     /// in tests that drive the UI by hand.
     root: Option<bruh_core::driver::Root>,
@@ -2903,7 +2943,7 @@ struct Ui {
     journal_loads: viewing::JournalLoader,
     /// What the terminal can draw, once the browser view has asked it.
     graphics: Option<graphics::Caps>,
-    snapshots: Option<bruh_core::snapshot::SnapshotHandle>,
+    snapshots: Option<link::Snapshots>,
     recoveries: Option<tokio::sync::mpsc::UnboundedReceiver<link::Recovery>>,
     /// The attached conversation's connection; `None` in process.
     connection: Option<Arc<dyn link::Connection>>,
@@ -5843,6 +5883,9 @@ impl Ui {
     /// how many rows it needs, and the height decides how many it may have. So
     /// the size is worked out again from scratch rather than kept.
     fn refit(&mut self, screen: &mut dyn Screen) -> Result<()> {
+        // A replacement projection (a session switch) is drawn here, not in
+        // `draw`: its name goes in the title as it goes in the status bar.
+        screen.set_title(self.session_name.as_deref())?;
         // The live tail and replay must share the same source frontier, not a
         // physical row count from the old geometry.
         let width = screen.width().max(1);
@@ -6271,6 +6314,7 @@ mod tests {
             quit_requested: false,
             quit_prompt: false,
             suspended: false,
+            suspend_requested: false,
             viewing: None,
             journal_loads: viewing::JournalLoader::default(),
             graphics: None,
