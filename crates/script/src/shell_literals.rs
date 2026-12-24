@@ -4,9 +4,10 @@
 //! `\(`. JavaScript cooks `\(` to `(` (an identity escape) and `\b` to a
 //! backspace, so the search silently means something else or fails to parse.
 //! A template literal in that position is the command as written: every
-//! backslash reaches the shell (`\"` inside the shell's double quotes, `\\`,
-//! `\n` for a heredoc's Python string, `\x41` for `printf`), except the two
-//! escapes a template needs for its own syntax, \` and \${. A string literal
+//! backslash reaches the shell (`\"` inside the shell's double quotes, `\n`
+//! for a heredoc's Python string, `\x41` for `printf`, `\1` for `sed`),
+//! except the escapes a template needs for its own syntax: \`, \${, and `\\`,
+//! which is one backslash as in JavaScript. A string literal
 //! keeps the backslash of every escape JavaScript would only drop and of the
 //! quote that is not its delimiter; escapes with a meaning in JavaScript
 //! (`\\`, its own quote, `\n`, `\x..`, `\u..`) cook as before.
@@ -186,9 +187,11 @@ impl<'a> ShellLiterals<'a, '_> {
 }
 
 /// A shell template's text as written: what the model typed between the
-/// backticks is what the command gets. Only the two escapes a template needs
-/// to hold its own syntax, \` and \$, lose their backslash; `\\`, `\"`,
-/// `\x41` and the rest reach the shell unchanged.
+/// backticks is what the command gets, except the escapes a template needs
+/// for its own syntax: \` and \$ lose their backslash, and `\\` is one
+/// backslash, as JavaScript means it (models double backslashes out of
+/// JavaScript and JSON habit: `grep 'a\\|b'` means `grep 'a\|b'`).
+/// `\"`, `\(`, `\n`, `\x41`, `\1` and the rest reach the shell unchanged.
 pub(crate) fn literal(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars();
@@ -198,7 +201,7 @@ pub(crate) fn literal(raw: &str) -> String {
             continue;
         }
         match chars.next() {
-            Some(e @ ('`' | '$')) => out.push(e),
+            Some(e @ ('`' | '$' | '\\')) => out.push(e),
             Some(e) => {
                 out.push('\\');
                 out.push(e);
@@ -323,11 +326,15 @@ mod tests {
         );
         // python3 - <<'E' ... o.write('a,b\n') ... E: the \n is Python's.
         assert_eq!(
-            literal(r"o.write('a,b\n') \t \r \x41 \u0042 \\"),
-            r"o.write('a,b\n') \t \r \x41 \u0042 \\"
+            literal(r"o.write('a,b\n') \t \r \x41 \u0042 \1 \."),
+            r"o.write('a,b\n') \t \r \x41 \u0042 \1 \."
         );
-        // Only the template's own syntax unescapes.
+        // Only the template's own syntax unescapes: \`, \${ and \\.
         assert_eq!(literal(r"echo \` \${HOME}"), "echo ` ${HOME}");
+        // A doubled backslash is one, as JavaScript means it; four are two.
+        assert_eq!(literal(r"grep 'a\\|b' f"), r"grep 'a\|b' f");
+        assert_eq!(literal(r"printf '\\\\'"), r"printf '\\'");
+        assert_eq!(literal(r"a\\\` b"), r"a\` b");
     }
 
     #[test]
