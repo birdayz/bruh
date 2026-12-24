@@ -417,17 +417,29 @@
     const heapBytes = typeof n.heapBytes === 'number' && n.heapBytes > 0 ? Math.trunc(n.heapBytes) : 1024 * 1024 * 1024;
     const kMaxChunk = 512 * 1024;
 
+    // What is left of the heap for a read that has `read` bytes so far: the
+    // chunks and their concatenation both have to fit, so a read past half
+    // of it could only exhaust the heap, at a point that leaves the
+    // interpreter no room to report even that (it throws null).
+    const readBudget = (read) => {
+      const [, used, , , limit] = typeof n.process?.heap === 'function' ? n.process.heap() : [];
+      return limit > 0 ? (limit - used + read) / 2 : Infinity;
+    };
+
     // fs.readFileSync(path, 'utf8') and friends: open, read to the end, close.
     function* readAll(fd, size, pathForErrors) {
       const chunks = [];
       let total = 0;
+      let budget;
       let want = Math.min(size > 0 ? size + 1 : 65536, kMaxChunk, heapBytes);
       for (;;) {
         const { bytes } = yield [{ op: 'read', fd, length: want, position: null }, undefined,
           { path: pathForErrors ?? null }];
         if (bytes === undefined || bytes.byteLength === 0) break;
         total += bytes.byteLength;
-        if (total > heapBytes) {
+        // Measuring walks the heap, so small reads skip it.
+        if (budget === undefined && total > kMaxChunk) budget = readBudget(total);
+        if (total > heapBytes || total > budget) {
           throw codeError('ERR_FS_FILE_TOO_LARGE', `File size exceeds interpreter heap limit (${heapBytes} bytes)`);
         }
         chunks.push(new Uint8Array(bytes));
