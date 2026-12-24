@@ -104,10 +104,13 @@ jobs:
       - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
         with:
           tool: cargo-hack
+      # Reads check's Linux cache and saves nothing: built one member at a time the
+      # target directory is about 2.5 times the workspace build's, and a cache of
+      # its own would push check's out of the repository's 10 GB.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          save-if: ${{ env.SAVE_CACHE }}
-          cache-on-failure: true
+          shared-key: check
+          save-if: false
       - run: cargo hack clippy --workspace --keep-going --all-targets --locked -- -D warnings
 
   static:
