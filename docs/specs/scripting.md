@@ -138,13 +138,8 @@ under the source (`T.name · 12 lines`), while the script runs and after, the we
 own after the source; files the script wrote from them still show as diffs.
 
 The switch is a `BuiltinSettings` field and reconfigures the tool at the next
-model step like `tools.edit.strategy` ([tools](tools.md#strategies)). A
-description sentence naming the three escapes, without the parameter, was
-measured as the alternative and changed nothing (bench/hillclimb/script-mode.md,
-round 6). The parameter is on by default by the user's decision, made after
-one unconfirmed attempt per arm in round 6 (models used it unprompted for file
-content; pass not worse within a wide interval); the confirmation and
-held-out rounds run with it on as the default and `off` as the opt-out.
+model step like `tools.edit.strategy` ([tools](tools.md#strategies)). The
+measurements behind the default are in bench/hillclimb/script-mode.md.
 
 Runtime, transform, serialization and source-map details belong in the script
 crate. Engine heap, stack, source, wall time, output, logs,
