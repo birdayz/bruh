@@ -142,18 +142,87 @@ pub(crate) async fn run(opts: &Opts, socket: &Path) -> Result<()> {
     if opts.no_session {
         bail!("a daemon conversation is always saved; omit --no-session");
     }
+    run_on(opts, Channel::unix(socket), Host::Daemon(socket))
+        .await
+        .map(|_| ())
+}
+
+/// What an embedded host's owner hands the terminal that a daemon's
+/// attached terminal does without (RFC 0037): the terminal owns the
+/// conversation, so it is told about signals, may offer to leave a turn to a
+/// running daemon, saves the human's selection and shows the host's
+/// diagnostics, as the in-process terminal does.
+pub(crate) struct Embedded {
+    pub exit: watch::Receiver<Option<bruh_tui::ExitRequest>>,
+    pub daemon: Arc<bruh_tui::DaemonProbe>,
+    pub save_selection: Arc<bruh_tui::SaveSelection>,
+    pub notices: mpsc::UnboundedReceiver<String>,
+    /// What the protocol cannot carry yet, read from the host in this
+    /// process (stage 1): built once the terminal knows its conversation.
+    pub bridge: Box<dyn FnOnce(BridgeContext) -> Bridged + Send>,
+}
+
+/// What a stage-1 bridge needs from the terminal (RFC 0037).
+pub(crate) struct BridgeContext {
+    /// The id of the conversation the terminal shows now, which a session
+    /// switch changes.
+    pub current: Arc<dyn Fn() -> String + Send + Sync>,
+    pub palette: watch::Receiver<bruh_tui::Palette>,
+    pub scrollback: watch::Receiver<bruh_tui::Scrollback>,
+}
+
+/// The in-process terminal's handles an embedded host's terminal gets from
+/// the host directly until the protocol carries them (RFC 0037, stage 2):
+/// the computers panel, live forks and the snapshots they start from.
+#[derive(Default)]
+pub(crate) struct Bridged {
+    pub computers: Option<Arc<dyn bruh_tui::computers::Control>>,
+    pub forks: Option<Arc<dyn bruh_tui::ForkFactory>>,
+    pub snapshots: Option<bruh_tui::link::Snapshots>,
+    /// `:browser-profile`, which works on this machine's profiles: the
+    /// host's, since the host is this process.
+    pub browser_profile: Option<Arc<dyn bruh_tui::BrowserProfile>>,
+}
+
+/// Who hosts the conversation the terminal talks to.
+enum Host<'a> {
+    /// A daemon at this socket: quitting only detaches.
+    Daemon(&'a Path),
+    /// This process (RFC 0037): the terminal owns it.
+    Embedded(Embedded),
+}
+
+/// The terminal on this process's embedded host (RFC 0037), over `channel`:
+/// the same adapter and the same calls as on a daemon, owned like an
+/// in-process root. Returns how the terminal ended, for the host's owner to
+/// close the host the same way.
+pub(crate) async fn run_embedded(
+    opts: &Opts,
+    channel: Channel,
+    embedded: Embedded,
+) -> Result<bruh_tui::FinalSession> {
+    run_on(opts, channel, Host::Embedded(embedded))
+        .await
+        .map(|ended| ended.expect("an embedded terminal reports how it ended"))
+}
+
+async fn run_on(
+    opts: &Opts,
+    channel: Channel,
+    host: Host<'_>,
+) -> Result<Option<bruh_tui::FinalSession>> {
     bruh_tui::prewarm_highlighting();
-    let channel = Channel::unix(socket);
     let client = channel.client();
     let account = client
         .get_account(pb::GetAccountRequest::default())
         .await
-        .map_err(|error| {
-            anyhow::anyhow!(
+        .map_err(|error| match &host {
+            Host::Daemon(socket) => anyhow::anyhow!(
                 "cannot attach to the bruh daemon at {}: {error}\n\
                  start one with `bruh daemon` (or `bruh web`), or run without --attach",
                 socket.display()
-            )
+            ),
+            Host::Embedded(_) => anyhow::anyhow!("the embedded host did not answer: {error}"),
         })?
         .into_owned();
 
@@ -177,8 +246,18 @@ pub(crate) async fn run(opts: &Opts, socket: &Path) -> Result<()> {
         let id = client
             .create_conversation(create)
             .await
-            .map_err(|error| {
-                anyhow::anyhow!("the daemon could not open the conversation: {error}")
+            .map_err(|error| match &host {
+                Host::Daemon(_) => {
+                    anyhow::anyhow!("the daemon could not open the conversation: {error}")
+                }
+                // As the in-process terminal says it: the host is this process.
+                Host::Embedded(_) => anyhow::anyhow!(
+                    "{}",
+                    error
+                        .message
+                        .as_deref()
+                        .unwrap_or("could not open the conversation")
+                ),
             })?
             .into_owned()
             .id;
@@ -245,6 +324,15 @@ pub(crate) async fn run(opts: &Opts, socket: &Path) -> Result<()> {
         )
         .reopening(Reopen {
             options: Some(conversation_options(opts)),
+        })
+        .timed(match &host {
+            Host::Daemon(_) => Timing::default(),
+            // The host is this process: a quiet stream is an idle one, not a
+            // lost one, and it sends no heartbeats.
+            Host::Embedded(_) => Timing {
+                stall: Duration::from_secs(365 * 24 * 60 * 60),
+                ..Timing::default()
+            },
         }),
     );
     let (earlier, backfill) = backfill(&snapshot);
@@ -308,26 +396,56 @@ pub(crate) async fn run(opts: &Opts, socket: &Path) -> Result<()> {
         snapshots: None,
         recoveries: Some(recovery_rx),
         connection: Some(link.clone()),
-        daemon: Some(std::path::absolute(socket)?),
+        // The banner's `daemon` row: an embedded host is not one.
+        daemon: match &host {
+            Host::Daemon(socket) => Some(std::path::absolute(socket)?),
+            Host::Embedded(_) => None,
+        },
         earlier,
     };
+    let (exit, daemon_probe, save_selection, notices, bridged) = match host {
+        Host::Daemon(_) => (None, None, None, None, Bridged::default()),
+        Host::Embedded(embedded) => {
+            let current = {
+                let link = link.clone();
+                Arc::new(move || link.id()) as Arc<dyn Fn() -> String + Send + Sync>
+            };
+            let bridged = (embedded.bridge)(BridgeContext {
+                current,
+                palette: palette.clone(),
+                scrollback: scrollback.clone(),
+            });
+            (
+                Some(embedded.exit),
+                Some(embedded.daemon),
+                Some(embedded.save_selection),
+                Some(embedded.notices),
+                bridged,
+            )
+        }
+    };
+    let embedded = exit.is_some();
+    let mut start = start;
+    start.snapshots = bridged.snapshots;
     let options = bruh_tui::Options {
         providers,
-        sessions: Some(Arc::new(RemoteStore(link.clone()))),
+        // An unsaved embedded conversation has no catalog, as in process.
+        sessions: (!(embedded && opts.no_session))
+            .then(|| Arc::new(RemoteStore(link.clone())) as Arc<dyn SessionStore>),
         provider_login,
-        save_selection: None,
+        save_selection,
         show_reasoning: opts.think,
         scrollback,
         palette,
-        notices: None,
+        notices,
         // A daemon without MCP state cannot show it, as before.
         mcp_runtime: snapshot.mcp.is_set().then(|| {
             let link = link.clone();
             Arc::new(move || link.mcp()) as Arc<bruh_tui::McpRuntime>
         }),
         mcp_control: Some(link.clone()),
-        computers: None,
-        browser_profile: None,
+        computers: bridged.computers,
+        browser_profile: bridged.browser_profile,
         browser: Some(link.clone()),
         agents: Some(link.clone()),
         // As in process: without a password manager there is no control.
@@ -335,15 +453,25 @@ pub(crate) async fn run(opts: &Opts, socket: &Path) -> Result<()> {
             .secrets_enabled
             .unwrap_or(true)
             .then(|| link.clone() as Arc<dyn bruh_tui::SecretControl>),
-        forks: None,
+        forks: bridged.forks,
         speech: Some(Arc::new(DaemonDictation {
             link: link.clone(),
             source: speech_source,
         })),
-        // The daemon owns the conversation; quitting only detaches.
-        daemon: None,
-        exit: None,
+        // A daemon's conversation is the daemon's; quitting only detaches.
+        // An embedded one is this terminal's: quitting mid-turn offers the
+        // background only to a daemon that is there to adopt the turn.
+        daemon: daemon_probe,
+        exit,
     };
+    if embedded {
+        let ended = bruh_tui::run_embedded(start, root, options).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), pump).await;
+        // Freeing a long conversation's cache is not worth waiting for on exit.
+        let state = std::mem::take(&mut *link.state.lock().unwrap());
+        std::thread::spawn(move || drop(state));
+        return ended.map(Some);
+    }
     let result = bruh_tui::run_attached(start, root, options).await;
     let _ = tokio::time::timeout(Duration::from_secs(2), pump).await;
     let me = std::env::args().next().unwrap_or_else(|| "bruh".into());
@@ -372,7 +500,7 @@ pub(crate) async fn run(opts: &Opts, socket: &Path) -> Result<()> {
     // Freeing a long conversation's cache is not worth waiting for on exit.
     let state = std::mem::take(&mut *link.state.lock().unwrap());
     std::thread::spawn(move || drop(state));
-    result
+    result.map(|()| None)
 }
 
 /// What the terminal prints on the way out: when the selected session's
@@ -1220,7 +1348,6 @@ impl Link {
         self
     }
 
-    #[cfg(test)]
     fn timed(mut self, timing: Timing) -> Self {
         self.timing = timing;
         self

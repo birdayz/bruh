@@ -22,9 +22,12 @@ pub(crate) fn install<'js>(
     )?;
     process.set("rusage", Function::new(ctx.clone(), || rusage(false))?)?;
     process.set("threadRusage", Function::new(ctx.clone(), || rusage(true))?)?;
-    process.set("rss", Function::new(ctx.clone(), rss)?)?;
+    process.set("rss", Function::new(ctx.clone(), crate::realm::sys::rss)?)?;
     process.set("heap", Function::new(ctx.clone(), heap)?)?;
-    process.set("umask", Function::new(ctx.clone(), umask)?)?;
+    process.set(
+        "umask",
+        Function::new(ctx.clone(), crate::realm::sys::umask)?,
+    )?;
     process.set("ppid", Function::new(ctx.clone(), ppid)?)?;
     process.set(
         "cwd",
@@ -157,29 +160,6 @@ fn rusage(thread: bool) -> Vec<f64> {
     }
 }
 
-/// `uv_resident_set_memory`: the second field of /proc/self/statm in pages.
-/// A libuv error code (negative) when it cannot be read.
-fn rss() -> f64 {
-    #[cfg(target_os = "linux")]
-    {
-        let Ok(statm) = std::fs::read_to_string("/proc/self/statm") else {
-            return f64::from(crate::realm::uv_errors::from_errno(libc::EINVAL));
-        };
-        let pages = statm
-            .split_whitespace()
-            .nth(1)
-            .and_then(|n| n.parse::<f64>().ok())
-            .unwrap_or(0.0);
-        // SAFETY: sysconf has no preconditions.
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(1) as f64;
-        pages * page
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        0.0
-    }
-}
-
 /// V8's heap statistics as QuickJS knows them: `[total, used, external,
 /// array buffers, limit]` in bytes. The script's heap limit stands in for the
 /// memory constraint `uv_get_constrained_memory` reads from the cgroup: it is
@@ -205,22 +185,4 @@ fn heap(ctx: Ctx<'_>) -> Vec<f64> {
         usage.binary_object_size as f64,
         limit,
     ]
-}
-
-/// The process's file mode creation mask, read without changing it: the
-/// `Umask:` line of /proc/self/status. `umask(2)` itself cannot read without
-/// writing, and a write would race every thread of bruh.
-fn umask() -> Option<u32> {
-    #[cfg(target_os = "linux")]
-    {
-        let status = std::fs::read_to_string("/proc/self/status").ok()?;
-        let line = status
-            .lines()
-            .find_map(|line| line.strip_prefix("Umask:"))?;
-        u32::from_str_radix(line.trim(), 8).ok()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
 }

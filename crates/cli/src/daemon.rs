@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use bruh_core::{Agent, SYSTEM_PROMPT, provider::Provider, tool::ToolCtx, tools};
 
 use crate::configuration::plugins::session::SessionPlugins;
+use sys::{remove_owned_socket, socket_identity};
 use crate::{Opts, classifier, configured_mcp_name, default_sessions_dir};
 
 /// Owned outside-core resources (e.g. MCP subprocesses), closed after a session.
@@ -131,6 +132,7 @@ pub async fn run(
         opts,
         host_mcp: Some(host_mcp.clone()),
         desktop: Arc::default(),
+        embedded: None,
     });
     let result = async {
         // `bruh daemon` serves browsers when asked (`--web`, `--http` or `--listen`).
@@ -182,113 +184,6 @@ pub async fn run(
     hub.close().await;
     loader.close().await;
     result
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Debug)]
-struct SocketOwner(std::fs::File);
-
-#[cfg(target_os = "linux")]
-impl SocketOwner {
-    fn id(&self) -> Option<(u64, u64)> {
-        use std::os::unix::fs::MetadataExt as _;
-        let meta = self.0.metadata().ok()?;
-        Some((meta.dev(), meta.ino()))
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn socket_identity(path: &std::path::Path) -> Option<SocketOwner> {
-    use std::ffi::CString;
-    use std::os::fd::{FromRawFd as _, OwnedFd};
-    use std::os::unix::ffi::OsStrExt as _;
-    use std::os::unix::fs::FileTypeExt as _;
-
-    let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
-    // Pin the socket inode with O_PATH while draining so the kernel cannot
-    // free and recycle its inode number to a replacement daemon (e.g. on ext4).
-    let fd = unsafe {
-        libc::open(
-            c_path.as_ptr(),
-            libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return None;
-    }
-    let pinned = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-    let meta = pinned.metadata().ok()?;
-    if !meta.file_type().is_socket() {
-        return None;
-    }
-    Some(SocketOwner(pinned))
-}
-
-#[cfg(target_os = "linux")]
-fn remove_owned_socket(path: &std::path::Path, owner: Option<SocketOwner>) {
-    use std::os::unix::fs::MetadataExt as _;
-    if let Some(owner) = owner
-        && let Some(owner_id) = owner.id()
-        && let Ok(meta) = std::fs::symlink_metadata(path)
-        && (meta.dev(), meta.ino()) == owner_id
-    {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SocketOwner {
-    dev: u64,
-    ino: u64,
-    ctime: i64,
-    ctime_nsec: i64,
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-impl SocketOwner {
-    fn id(&self) -> (u64, u64, i64, i64) {
-        (self.dev, self.ino, self.ctime, self.ctime_nsec)
-    }
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-fn socket_identity(path: &std::path::Path) -> Option<SocketOwner> {
-    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    if !meta.file_type().is_socket() {
-        return None;
-    }
-    Some(SocketOwner {
-        dev: meta.dev(),
-        ino: meta.ino(),
-        ctime: meta.ctime(),
-        ctime_nsec: meta.ctime_nsec(),
-    })
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-fn remove_owned_socket(path: &std::path::Path, owner: Option<SocketOwner>) {
-    if let Some(owner) = owner
-        && socket_identity(path) == Some(owner)
-    {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
-#[cfg(not(unix))]
-struct SocketOwner;
-
-#[cfg(not(unix))]
-fn socket_identity(_path: &std::path::Path) -> Option<SocketOwner> {
-    Some(SocketOwner)
-}
-
-#[cfg(not(unix))]
-fn remove_owned_socket(path: &std::path::Path, owner: Option<SocketOwner>) {
-    if owner.is_some() {
-        let _ = std::fs::remove_file(path);
-    }
 }
 
 /// The web frontend's browser, in a catalog its live pane can find it and
@@ -346,6 +241,11 @@ pub(crate) struct CliFactory {
     /// Each conversation forks its own look at the same screen. Not finding
     /// one is not remembered, so a desktop that appears later is found.
     desktop: Arc<tokio::sync::Mutex<Option<bruh_desktop::Desktop>>>,
+    /// Set for an embedded host (RFC 0037): where its terminal shows a
+    /// conversation's construction and runtime diagnostics, as the
+    /// in-process terminal shows its own. A daemon logs them to standard
+    /// error.
+    embedded: Option<Notice>,
 }
 
 pub(crate) type Notice = Arc<dyn Fn(String) + Send + Sync>;
@@ -432,6 +332,7 @@ impl CliFactory {
             opts,
             host_mcp: None,
             desktop: Arc::default(),
+            embedded: None,
         }
     }
 
@@ -532,19 +433,23 @@ impl CliFactory {
             return self.web_session(cwd, false).await;
         }
         // No terminal is attached while it is built; its diagnostics go to
-        // the daemon's log.
-        let notice: Notice = Arc::new(|message| {
-            eprintln!("{}", crate::render::diagnostic_text(&message));
+        // the daemon's log, or to the terminal an embedded host belongs to.
+        let notice: Notice = self.embedded.clone().unwrap_or_else(|| {
+            Arc::new(|message| {
+                eprintln!("{}", crate::render::diagnostic_text(&message));
+            })
         });
         // The daemon hosts it, so the web UI can watch it like any other of
-        // its conversations: its browser goes in the live pane's catalog.
+        // its conversations: its browser goes in the live pane's catalog. An
+        // embedded host's terminal is its only viewer, and it only takes
+        // frames, as the in-process terminal's does.
+        let catalog = if self.embedded.is_some() {
+            bruh_browser::BrowserCatalog::frames_only()
+        } else {
+            bruh_browser::BrowserCatalog::new()
+        };
         let built = self
-            .build_session(
-                cwd,
-                Some(notice),
-                false,
-                Some(bruh_browser::BrowserCatalog::new()),
-            )
+            .build_session(cwd, Some(notice), false, Some(catalog))
             .await?;
         let mcp = self.mcp_servers(built.mcp.clone());
         Ok(bruh_web::SessionAgent {
@@ -635,9 +540,14 @@ impl CliFactory {
         terminal_notice: Option<Notice>,
         fork: bool,
     ) -> Result<TerminalSession> {
-        let browsers = terminal_notice
-            .is_none()
-            .then(bruh_browser::BrowserCatalog::new);
+        // An embedded host's only viewer is its terminal, which takes frames.
+        let browsers = terminal_notice.is_none().then(|| {
+            if self.embedded.is_some() {
+                bruh_browser::BrowserCatalog::frames_only()
+            } else {
+                bruh_browser::BrowserCatalog::new()
+            }
+        });
         self.build_session(cwd, terminal_notice, fork, browsers)
             .await
     }
@@ -664,11 +574,15 @@ impl CliFactory {
             self.provider.ready()?;
         }
         let terminal = terminal_notice.is_some();
-        let notice: Notice = terminal_notice.unwrap_or_else(|| {
-            Arc::new(|message| {
-                eprintln!("{}", crate::render::diagnostic_text(&message));
-            })
-        });
+        // An embedded host shares its terminal's screen: every conversation
+        // it builds reports there, a browser-made journal's too.
+        let notice: Notice = terminal_notice
+            .or_else(|| self.embedded.clone())
+            .unwrap_or_else(|| {
+                Arc::new(|message| {
+                    eprintln!("{}", crate::render::diagnostic_text(&message));
+                })
+            });
         let opts = &self.opts;
         let initial = self.config.current();
         {
@@ -1489,7 +1403,9 @@ impl bruh_web::Resources for WebResources {
     }
 }
 
+pub(crate) mod embedded;
 mod host_mcp;
+mod sys;
 #[cfg(test)]
 mod tests;
 

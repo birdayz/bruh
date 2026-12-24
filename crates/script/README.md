@@ -397,7 +397,10 @@ supplies its native layer. Two checks hold it to Node:
   in its own process, so timing does not depend on other tests holding the
   interpreter admissions. A snippet in `conformance/expected-failures.txt` must
   still differ, with its reason; when it starts to match, the test fails until
-  the line is removed. Snippets print only what is deterministic: a 0 ms timeout
+  the line is removed. The recordings are Node's on Linux; on another system
+  `conformance/expected-failures.<os>.txt` (`macos`) lists the snippets that
+  print that system's values there (errno numbers, platform names), as Node
+  there would. Snippets print only what is deterministic: a 0 ms timeout
   and an immediate race in Node too.
 - **Node's test suite** (`test/parallel`), run against the realm with recorded
   expectations; see [Node's test suite](#nodes-test-suite).

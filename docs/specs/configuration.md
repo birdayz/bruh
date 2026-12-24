@@ -194,7 +194,7 @@ Diagnostics include source load/validation failures and are frontend-owned.
 Terminal UI notifications go through its renderer,
 never direct stderr writes while the terminal is in raw mode.
 
-The file loader relies on inotify on the file's parent directory. Its observer
+On Linux the file loader relies on inotify on the file's parent directory. Its observer
 sleeps until inotify reports an entry or the loader closes, which wakes it at
 once: an unchanged file costs no wakeups. While that directory does not exist,
 it watches the nearest existing ancestor for the next path component instead,
@@ -203,6 +203,12 @@ unmounted, it climbs back the same way. Each re-watch invalidates, since the
 file may have come or gone with its directory. Only where inotify itself is
 unavailable does it report a degradation and compare the file's signature every
 5 s instead.
+
+On macOS the observer uses kqueue: it watches the parent directory (entries
+coming and going) and the file itself (writes in place), reopening both after
+every wakeup, and compares the file's signature on each event. kqueue cannot
+watch a missing directory's ancestors for the next component, so while the
+directory is missing, and as a safety net otherwise, it also compares every 5 s.
 
 Application shutdown closes resource controllers, then managed runtimes, then the
 hub and loader. Invalid files preserve the last accepted snapshot. Deletion uses

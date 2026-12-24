@@ -81,6 +81,7 @@ async fn web_factory_selects_and_describes_the_exact_same_kind_instance() {
         opts: web_browser_opts(crate::Command::Web),
         host_mcp: None,
         desktop: Arc::default(),
+        embedded: None,
     };
     assert_eq!(first.kind(), second.kind());
     assert_eq!(

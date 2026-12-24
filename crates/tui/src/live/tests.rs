@@ -193,7 +193,10 @@ async fn fork_responds_before_borrowed_source_is_released_and_views_keep_drafts_
             ui.inbox.is_empty(),
             "fork must not automatically continue the copied question"
         );
-        let snapshot = ui.snapshots.as_ref().unwrap().capture().unwrap();
+        let snapshot = (ui.snapshots.as_ref().unwrap())()
+            .unwrap()
+            .capture()
+            .unwrap();
         assert!(!format!("{:?}", snapshot.records).contains("finished "));
         assert!(received.try_recv().is_err());
         ui.input.insert_str("branch draft");
@@ -320,7 +323,10 @@ async fn quit_cancels_pending_factory_and_preserves_the_source() {
     );
     let mut ui = Ui::local(&mut agent, opts, 80).await.unwrap();
     ui.live = Some(Box::new(Host::default()));
-    let original = ui.snapshots.as_ref().unwrap().capture().unwrap();
+    let original = (ui.snapshots.as_ref().unwrap())()
+        .unwrap()
+        .capture()
+        .unwrap();
     ui.fork();
     receive(&mut began).await;
     ui.fork();
@@ -377,7 +383,10 @@ async fn source_can_finish_during_setup_without_moving_the_captured_cutoff() {
         assert!(ui.live.as_ref().unwrap().pending.is_some());
         gate.add_permits(1);
         adopt_fork(&mut ui).await;
-        let copied = ui.snapshots.as_ref().unwrap().capture().unwrap();
+        let copied = (ui.snapshots.as_ref().unwrap())()
+            .unwrap()
+            .capture()
+            .unwrap();
         assert!(!format!("{:?}", copied.records).contains("finished source"));
         assert_eq!(ui.live_id, 1);
         ui.shutdown_live().await;

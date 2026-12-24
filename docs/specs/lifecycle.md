@@ -341,6 +341,7 @@ remains.
 | in-process TUI, plain, one-shot | graceful teardown, bounded. Quitting the TUI mid-turn, beside a running daemon, asks *(b)ackground / (s)top / (c)ancel*: background suspends the turn for the daemon to adopt; without a daemon it stops, as before | graceful teardown, bounded; exit `128+n`; a hangup or `SIGTERM` suspends the turn (TUI, plain) rather than stopping it | reaper; the turn stays running in its journal, and `--resume` continues it |
 | web, daemon | each conversation closes gracefully (also when idle-reaped, which happens only with no running work and no attachment) | graceful server close, exit 0; a running turn is suspended, not stopped, and the next daemon continues it | reaper; the journal says the turn is running and the next daemon continues it |
 | attached terminal ([daemon](daemon.md)) | a running turn is stopped by number, then it detaches; the daemon keeps the conversation | detaches; nothing is stopped | nothing to reap: it owns no work |
+| TUI on an embedded host ([daemon](daemon.md#the-embedded-host), RFC 0037) | as the in-process TUI: quitting stops a running turn by number and waits for its end, or offers *(b)ackground* beside a running daemon; the host then closes every conversation, stopped (or suspended, after *background*) | as the in-process TUI: the terminal suspends (hangup, `SIGTERM`) or stops (`SIGINT`) its turns, then the host closes its conversations the same way | as the in-process TUI: it is one process |
 
 The plain CLI’s turn-scoped renderer stops accepting events when the core
 returns from that turn, then flushes the events it already buffered. It does
@@ -398,8 +399,10 @@ The in-process frontends are executors only while the human is there (RFC 0035):
   notice, "N sessions were interrupted; bruh --resume <path> continues one", and
   resumes nothing. Stale entries are dropped from the index.
 
-Attachment is explicit (`bruh --attach`); ordinary `bruh` retains in-process
-ownership. Browser and attached terminal watch the same daemon-owned conversation
+Interactive `bruh` attaches to a daemon when one answers on the socket (or with
+`--attach`); otherwise it retains in-process ownership, whether its terminal
+drives core's handles (`BRUH_IN_PROCESS=1`) or, by default, an embedded host in
+the same process (RFC 0037). Browser and attached terminal watch the same daemon-owned conversation
 through `BruhService.Watch`; neither connection owns its work. Replacing the
 binary does not transfer that work, and restarting the daemon still closes its
 conversations, but a running turn is suspended and continued by the next daemon

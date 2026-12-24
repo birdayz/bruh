@@ -20,6 +20,7 @@ use pb::__buffa::oneof::{dictate_request::Input as Up, dictate_response::Event a
 /// host's engine, the dictation's events back. The request stream ending
 /// without `finish` cancels, as a closed WebSocket does.
 pub(crate) fn relay(
+    server: Arc<crate::Server>,
     engine: Arc<bruh_speech::Engine>,
     mut requests: connectrpc::InboundStream<pb::DictateRequest>,
     slot: OwnedSemaphorePermit,
@@ -59,10 +60,10 @@ pub(crate) fn relay(
         }
         finished
     });
-    let state = (dictation, Some(reader), slot, log, false);
+    let state = (dictation, Some(reader), slot, log, false, server);
     Box::pin(futures_util::stream::unfold(
         state,
-        |(mut dictation, mut reader, slot, mut log, ended)| async move {
+        |(mut dictation, mut reader, slot, mut log, ended, server)| async move {
             if ended {
                 return None;
             }
@@ -72,7 +73,7 @@ pub(crate) fn relay(
                     finished = async { reader.as_mut().expect("guarded").await }, if reader.is_some() => {
                         reader = None;
                         if !finished.unwrap_or(false) {
-                            eprintln!("speech: {}", log.line("cancelled by the terminal"));
+                            server.speech_log(log.line("cancelled by the terminal"));
                             return None;
                         }
                         log.stopped = Some(log.opened.elapsed());
@@ -93,10 +94,10 @@ pub(crate) fn relay(
                             None => (Down::Error("dictation stopped".into()), true),
                         };
                         if last {
-                            eprintln!("speech: {}", log.line(if log.failed.is_some() { "failed" } else { "done" }));
+                            server.speech_log(log.line(if log.failed.is_some() { "failed" } else { "done" }));
                         }
                         let response = pb::DictateResponse { event: Some(event), ..Default::default() };
-                        return Some((Ok(response), (dictation, reader, slot, log, last)));
+                        return Some((Ok(response), (dictation, reader, slot, log, last, server)));
                     }
                 }
             }

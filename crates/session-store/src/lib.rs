@@ -62,6 +62,22 @@ pub fn load_inactive(path: &Path) -> Result<Loaded> {
     Ok(loaded)
 }
 
+/// Whether another writer holds the journal at `path` now. A probe, not a
+/// lease: the answer may be stale by the time it is used, so it may decide how
+/// to go about opening a journal, never whether writing it is safe.
+pub fn leased(path: &Path) -> bool {
+    let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(path) else {
+        return false;
+    };
+    match lease(&file) {
+        Ok(()) => {
+            drop(Unlock(&file));
+            false
+        }
+        Err(error) => error.downcast_ref::<bruh_core::session::InUse>().is_some(),
+    }
+}
+
 /// Create a journal that no catalog lists: an agent's, which belongs to the
 /// session that created it rather than to the session picker. Same codec,
 /// lease and durability as any session.

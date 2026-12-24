@@ -605,6 +605,7 @@ mod constants;
 mod os;
 mod process;
 mod stack;
+mod sys;
 mod url;
 mod util;
 mod uv_errors;

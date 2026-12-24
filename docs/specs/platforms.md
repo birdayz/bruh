@@ -21,7 +21,11 @@ means a `sys/windows.rs` per module and removing the `compile_error!`.
 | Dictation in the terminal (PipeWire's `pw-record`) | yes | no |
 | Desktop control (sway, X11) | yes | no |
 | `bruh service` (systemd units) | yes | no |
+| Workspace mounts of computers (SSHFS/FUSE) | yes | no |
+| Noticing that a finished command left something running that holds its output | yes | no; the call returns as on Linux, without the note |
 | VM sandbox host and guest daemon (Firecracker, KVM, vsock) | yes | no; the `bruh sandbox` client works |
+| `fs.watch` in `script` (inotify) | yes | no; it fails with ENOSYS |
+| Telling a busy session-messaging owner or daemon (full socket backlog) from a stale socket | yes | no: macOS refuses both alike, so a busy one can be taken for stale ([#67](https://github.com/birdayz/bruh/issues/67)) |
 
 Porting the macOS gaps is tracked in
 [#29](https://github.com/birdayz/bruh/issues/29).

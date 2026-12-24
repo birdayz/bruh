@@ -5198,15 +5198,16 @@ fn base64_encode(bytes: &[u8]) -> String {
 /// be reaped. `kill(pid, 0)` answers yes to a zombie, which is not "alive"
 /// for the purpose of "did the browser die".
 fn alive(pid: u32) -> bool {
-    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+    // ps reads the state on Linux and macOS alike; no output means no process.
+    let Ok(out) = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+    else {
         return false;
     };
-    // `pid (comm) state ...` — comm can contain spaces and parens, so read the
-    // state from after the last ')'.
-    match stat.rsplit_once(')') {
-        Some((_, rest)) => !rest.trim_start().starts_with('Z'),
-        None => false,
-    }
+    let state = String::from_utf8_lossy(&out.stdout);
+    let state = state.trim();
+    !state.is_empty() && !state.starts_with('Z')
 }
 
 /// A password goes into the field in full and into the transcript not at all.

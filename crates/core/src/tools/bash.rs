@@ -2675,6 +2675,8 @@ mod tests {
         );
     }
 
+    // macOS has no setsid(1) to leave the group with.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_timeout_whose_pipes_stay_open_is_abandoned_after_the_drain() {
         let (_d, ctx) = fixture();
@@ -2700,6 +2702,9 @@ mod tests {
         );
     }
 
+    // Only Linux can tell what still holds a command's output (spool::held,
+    // from /proc); macOS does not notice what a finished command left running.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_finished_command_returns_and_leaves_what_it_started_running() {
         let (dir, ctx) = fixture();

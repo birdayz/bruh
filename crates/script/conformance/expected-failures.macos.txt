@@ -1,0 +1,9 @@
+# On macOS: snippets whose recording (node on Linux) prints what holds only
+# on Linux. Node on macOS prints macOS's values there, as bruh does. The
+# conformance test fails when a listed snippet starts to match.
+fs-errors: errno numbers are macOS's (ENOTEMPTY is -66, not -39)
+os-constants: macOS's errno, signal, priority and dlopen constants
+os-errors: macOS's getpriority(2) refuses pid -1 with EINVAL, not ESRCH
+os: os.platform() is darwin, os.type() Darwin, os.arch() arm64
+os-values: os.type() is Darwin, the machine arm64, the loopback interface lo0
+url-helpers: fileURLToPath's host error names the platform (darwin)

@@ -193,7 +193,8 @@ build or test that checks them.
 
 Return what you need to see, not everything: filter, slice or count inside the \
 script. Console output comes first, then the returned value: a string verbatim, \
-anything else as YAML-like text.
+anything else as YAML-like text, with multi-line strings unindented between \
+`<<<` and `>>>` lines so they copy exactly.
 
 In scripts, `bash(cmd)` resolves to `{exitCode, stdout, stderr}` whatever the \
 exit status, so check `exitCode`: a nonzero exit never throws, and `${await \

@@ -15,12 +15,22 @@ use std::io;
 use std::os::unix::io::{FromRawFd, IntoRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use super::vt::Vt;
 
+mod sys;
+
 pub struct Pty {
     master: RawFd,
+    /// With `spawn_draining`: what the program wrote, read off the master as
+    /// it comes, as a terminal always consumes its output.
+    output: Option<mpsc::Receiver<Vec<u8>>>,
+    reader: Option<std::thread::JoinHandle<()>>,
+    stop_reading: Arc<AtomicBool>,
     child: Child,
     pub vt: Vt,
     /// Everything the program has written, kept for failure messages. A screen
@@ -35,13 +45,15 @@ impl Pty {
     pub fn spawn(mut cmd: Command, cols: u16, rows: u16) -> io::Result<Self> {
         let master = open_master()?;
         let slave_path = slave_name(master)?;
-        set_size(master, cols, rows)?;
 
         let slave = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(&slave_path)?
             .into_raw_fd();
+        // After the slave is open: macOS refuses terminal ioctls on a master
+        // whose slave has never been opened (ENOTTY).
+        set_size(master, cols, rows)?;
 
         // Three separate descriptors: `Stdio::from_raw_fd` takes ownership, and
         // handing the same fd over three times is a triple close.
@@ -59,7 +71,7 @@ impl Pty {
                 if libc::setsid() < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                if libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 {
+                if libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
                     return Err(io::Error::last_os_error());
                 }
                 Ok(())
@@ -75,12 +87,38 @@ impl Pty {
 
         Ok(Pty {
             master,
+            output: None,
+            reader: None,
+            stop_reading: Arc::new(AtomicBool::new(false)),
             child,
             vt: Vt::new(cols as usize, rows as usize),
             raw: Vec::new(),
             hold_replies: false,
             held_output: None,
         })
+    }
+
+    /// `spawn`, with the program's output read off the master as it comes
+    /// rather than only while the test pumps.
+    ///
+    /// For a test that drives several terminals: waiting on one while
+    /// another's output piles up blocks that program in its writes once the pty
+    /// buffer is full, which on macOS takes a few kilobytes, and a blocked
+    /// attached terminal stops reading its daemon too. A single terminal keeps
+    /// the plain `spawn`: some tests rely on that backpressure to catch the
+    /// program mid-render.
+    pub fn spawn_draining(cmd: Command, cols: u16, rows: u16) -> io::Result<Self> {
+        let mut pty = Self::spawn(cmd, cols, rows)?;
+        let (sender, output) = mpsc::channel();
+        // Close-on-exec for the same reason as the master itself.
+        let fd = unsafe { libc::fcntl(pty.master, libc::F_DUPFD_CLOEXEC, 0) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let stop = pty.stop_reading.clone();
+        pty.reader = Some(std::thread::spawn(move || read_output(fd, &sender, &stop)));
+        pty.output = Some(output);
+        Ok(pty)
     }
 
     /// The program's pid, for signalling it as something outside would.
@@ -91,8 +129,7 @@ impl Pty {
     /// Close the terminal under the program, as closing its window does: the
     /// kernel hangs up the session. Returns how the program ended.
     pub fn hang_up(&mut self) -> std::process::ExitStatus {
-        close(self.master);
-        self.master = -1;
+        self.close_master();
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         loop {
             if let Some(status) = self.child.try_wait().expect("wait") {
@@ -190,18 +227,20 @@ impl Pty {
     /// frontend refuses to start under.
     pub fn pump(&mut self, wait: Duration) -> bool {
         let mut any = false;
-        if poll_in(self.master, wait) {
-            let mut buf = [0u8; 8192];
-            let n = unsafe { libc::read(self.master, buf.as_mut_ptr().cast(), buf.len()) };
-            if n > 0 {
-                let got = &buf[..n as usize];
-                self.raw.extend_from_slice(got);
-                if let Some(held) = &mut self.held_output {
-                    held.extend_from_slice(got);
-                } else {
-                    self.vt.feed(got);
-                }
-                any = true;
+        let mut next = self.next_output(wait);
+        while let Some(got) = next.take() {
+            self.raw.extend_from_slice(&got);
+            if let Some(held) = &mut self.held_output {
+                held.extend_from_slice(&got);
+            } else {
+                self.vt.feed(&got);
+            }
+            any = true;
+            // A draining terminal takes everything queued; reading the master
+            // directly stays one read per pump, a pace the mid-stream resize
+            // tests rely on.
+            if self.output.is_some() {
+                next = self.next_output(Duration::ZERO);
             }
         }
         if !self.hold_replies && !self.vt.replies.is_empty() {
@@ -258,9 +297,18 @@ impl Pty {
     }
 
     /// An uncatchable exit: unlike Ctrl-D, no terminal-mode guards can run.
+    ///
+    /// Reaped while the output is drained: macOS's exit waits for the
+    /// terminal's output queue to empty, so a parent that only waits never
+    /// sees it finish.
     pub fn kill(&mut self) -> std::process::ExitStatus {
         self.child.kill().expect("kill child");
-        let status = self.child.wait().expect("reap child");
+        let status = loop {
+            if let Some(status) = self.child.try_wait().expect("reap child") {
+                break status;
+            }
+            self.pump(Duration::from_millis(20));
+        };
         self.settle();
         status
     }
@@ -433,11 +481,68 @@ impl Drop for Pty {
             super::keep_scratch();
         }
         let _ = self.child.kill();
+        // Hang up before reaping: macOS's exit waits for the terminal's
+        // output queue to drain, which nobody reads any more.
+        self.close_master();
         let _ = self.child.wait();
-        if self.master >= 0 {
-            close(self.master);
+    }
+}
+
+impl Pty {
+    /// The next bytes the program wrote, waiting at most `wait`.
+    fn next_output(&mut self, wait: Duration) -> Option<Vec<u8>> {
+        let Some(output) = &self.output else {
+            if !poll_in(self.master, wait) {
+                return None;
+            }
+            let mut buf = [0u8; 8192];
+            let n = unsafe { libc::read(self.master, buf.as_mut_ptr().cast(), buf.len()) };
+            return (n > 0).then(|| buf[..n as usize].to_vec());
+        };
+        match output.recv_timeout(wait) {
+            Ok(chunk) => Some(chunk),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                // The program has gone; still take the time a wait would.
+                std::thread::sleep(wait);
+                None
+            }
         }
     }
+
+    /// Stop reading and close the master, which hangs the terminal up.
+    fn close_master(&mut self) {
+        self.stop_reading.store(true, Ordering::Relaxed);
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+        if self.master >= 0 {
+            close(self.master);
+            self.master = -1;
+        }
+    }
+}
+
+/// Read the master's copy `fd` until the program's side closes or `stop`.
+fn read_output(fd: RawFd, sender: &mpsc::Sender<Vec<u8>>, stop: &AtomicBool) {
+    let mut buf = [0u8; 8192];
+    while !stop.load(Ordering::Relaxed) {
+        let mut p = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // A hang-up counts too: the read then ends the loop with EIO or 0.
+        // Waiting for POLLIN alone would spin on a closed slave's POLLHUP.
+        if unsafe { libc::poll(&mut p, 1, 20) } <= 0 || p.revents == 0 {
+            continue;
+        }
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+        if n <= 0 || sender.send(buf[..n as usize].to_vec()).is_err() {
+            break;
+        }
+    }
+    close(fd);
 }
 
 fn open_master() -> io::Result<RawFd> {
@@ -458,10 +563,8 @@ fn open_master() -> io::Result<RawFd> {
 }
 
 fn slave_name(master: RawFd) -> io::Result<String> {
-    let mut buf = [0i8; 128];
-    if unsafe { libc::ptsname_r(master, buf.as_mut_ptr(), buf.len()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let mut buf = [0 as libc::c_char; 128];
+    sys::slave_name(master, &mut buf)?;
     let bytes: Vec<u8> = buf
         .iter()
         .take_while(|c| **c != 0)

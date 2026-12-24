@@ -96,6 +96,9 @@ fn automatic_names_defer_refine_and_respect_manual_names_and_clears() {
         state(&store).is_none(),
         "manual name did not pin the session"
     );
+    // The wait above may have matched while a frame was still arriving (a
+    // macOS pty read often ends mid-frame); judge the status once it lands.
+    pty.settle();
     assert!(
         pty.vt.status().contains("My pinned session"),
         "{}",

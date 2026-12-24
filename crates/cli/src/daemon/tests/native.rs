@@ -88,6 +88,7 @@ fn factory(
             opts,
             host_mcp: None,
             desktop: Arc::default(),
+            embedded: None,
         },
         daemon,
         named,
@@ -554,6 +555,7 @@ async fn daemon_conversation_creation_defers_effort_validation_without_waiting_o
         opts: startup,
         host_mcp: None,
         desktop: Arc::default(),
+        embedded: None,
     };
 
     let web = tokio::time::timeout(

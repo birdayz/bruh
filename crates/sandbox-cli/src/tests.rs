@@ -918,6 +918,8 @@ fn the_sftp_server_script_finds_a_server() {
     );
 }
 
+// Workspace mounts (SSHFS/FUSE, /proc/self/mountinfo) are Linux-only.
+#[cfg(target_os = "linux")]
 #[test]
 fn mountpoints_are_prepared_safely() {
     use bruh_sandbox_api::mount::prepare_directory;
@@ -956,6 +958,8 @@ fn mountpoints_are_prepared_safely() {
 
 /// `mount dev ./mnt`: a relative mount point is in the working directory,
 /// whose path is made canonical first.
+// Workspace mounts (SSHFS/FUSE, /proc/self/mountinfo) are Linux-only.
+#[cfg(target_os = "linux")]
 #[test]
 fn relative_mountpoints_are_prepared_in_the_working_directory() {
     use crate::mount::prepare_in;

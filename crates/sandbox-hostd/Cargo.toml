@@ -10,8 +10,12 @@ name = "bruh-sandbox-hostd"
 path = "src/main.rs"
 
 [dependencies]
-bruh-sandbox-api.workspace = true
 anyhow.workspace = true
+
+# The host is Linux-only (docs/specs/platforms.md); elsewhere its binary only
+# says so.
+[target.'cfg(target_os = "linux")'.dependencies]
+bruh-sandbox-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -26,7 +30,7 @@ http = "1"
 hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
 tower = { version = "0.5", features = ["util"] }
 
-[dev-dependencies]
+[target.'cfg(target_os = "linux")'.dev-dependencies]
 bruh-testkit.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }

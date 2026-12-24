@@ -3,6 +3,9 @@
 //! Unix socket. Sandboxes run under gVisor's `runsc` or in Firecracker
 //! microVMs; storage, lifecycle, durability and the security profiles are
 //! described in this crate's README.
+//!
+//! Linux-only (`docs/specs/platforms.md`): elsewhere the library is empty.
+#![cfg(target_os = "linux")]
 pub mod backend;
 pub mod catalog;
 pub mod controller;
