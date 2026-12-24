@@ -136,6 +136,8 @@ pub struct Session {
     /// `Some(false)`: on an embedded host (RFC 0037); `None`: as the
     /// environment running the tests says, the embedded host by default.
     in_process: Option<bool>,
+    /// A command the binary runs under, such as a profiler.
+    wrapper: Vec<String>,
 }
 
 impl Session {
@@ -159,6 +161,7 @@ impl Session {
             no_context: false,
             resume_path: None,
             in_process: None,
+            wrapper: Vec::new(),
         }
     }
 
@@ -231,6 +234,13 @@ impl Session {
     /// terminal on an embedded host, whatever the environment says.
     pub fn in_process(mut self, in_process: bool) -> Self {
         self.in_process = Some(in_process);
+        self
+    }
+
+    /// Run the binary as the last argument of `wrapper` (`perf record … --`).
+    #[allow(dead_code)]
+    pub fn wrapped(mut self, wrapper: &[&str]) -> Self {
+        self.wrapper = wrapper.iter().map(|arg| arg.to_string()).collect();
         self
     }
 
@@ -326,7 +336,14 @@ impl Session {
             Some(path)
         };
 
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_bruh"));
+        let mut cmd = match self.wrapper.split_first() {
+            Some((program, args)) => {
+                let mut cmd = Command::new(program);
+                cmd.args(args).arg(env!("CARGO_BIN_EXE_bruh"));
+                cmd
+            }
+            None => Command::new(env!("CARGO_BIN_EXE_bruh")),
+        };
         cmd.arg("--provider").arg("mock/default");
         if let Some(storage) = &self.storage {
             cmd.arg("--storage").arg(storage);

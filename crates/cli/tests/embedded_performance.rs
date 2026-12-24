@@ -193,3 +193,63 @@ fn cpu_for_a_streamed_turn() {
         println!("CPU for a streamed turn, {label}: median {cpu:?} over {wall:?} (5 runs)");
     }
 }
+
+/// One streamed turn under `perf record` (flat: this machine allows no call
+/// graphs to unprivileged users), for each path:
+/// `BRUH_PERF_OUT` names a directory for `in-process.data` and
+/// `embedded.data`. Startup and quitting are in the profile too.
+#[test]
+#[ignore]
+fn profile_a_streamed_turn() {
+    let Some(out) = std::env::var_os("BRUH_PERF_OUT").map(std::path::PathBuf::from) else {
+        eprintln!("set BRUH_PERF_OUT to a directory");
+        return;
+    };
+    std::fs::create_dir_all(&out).unwrap();
+    let script = streaming_script();
+    for (name, in_process) in [("in-process", true), ("embedded", false)] {
+        let data = out.join(format!("{name}.data"));
+        let data = data.to_str().unwrap();
+        let mut pty = Session::new(&script)
+            .size(100, 30)
+            .in_process(in_process)
+            .wrapped(&["perf", "record", "-q", "-F", "2999", "-o", data, "--"])
+            .start();
+        pty.settle();
+        pty.type_text("stream please");
+        pty.send(key::ENTER);
+        pty.until_within(Duration::from_secs(120), |vt| {
+            vt.screen().contains("done ·")
+        });
+        quit(&mut pty);
+    }
+}
+
+/// Resuming the 10,000-entry journal to its first frame, under `perf record`
+/// as [`profile_a_streamed_turn`] is: `first-in-process.data` and
+/// `first-embedded.data` in `BRUH_PERF_OUT`.
+#[test]
+#[ignore]
+fn profile_the_first_frame() {
+    let Some(out) = std::env::var_os("BRUH_PERF_OUT").map(std::path::PathBuf::from) else {
+        eprintln!("set BRUH_PERF_OUT to a directory");
+        return;
+    };
+    std::fs::create_dir_all(&out).unwrap();
+    let journal = big_journal(10_000);
+    for (name, in_process) in [("first-in-process", true), ("first-embedded", false)] {
+        let data = out.join(format!("{name}.data"));
+        let data = data.to_str().unwrap();
+        let mut pty = Session::new(r#"{"steps":[]}"#)
+            .size(100, 30)
+            .session()
+            .config("tui:\n  scrollback-items: 30\n")
+            .resume_path(journal.clone())
+            .in_process(in_process)
+            .wrapped(&["perf", "record", "-q", "-F", "9999", "-o", data, "--"])
+            .start_unready();
+        pty.until_volatile_within(Duration::from_secs(60), |vt| vt.prompt().is_some());
+        // Quit at once: what follows the first frame is not its cost.
+        quit(&mut pty);
+    }
+}
