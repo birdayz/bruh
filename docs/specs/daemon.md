@@ -1,12 +1,14 @@
 # The daemon and attached terminals
 
 **Status: implemented in part** ([RFC 0028](../rfcs/0028-attached-terminal.md),
-[RFC 0037](../rfcs/0037-terminal-client.md) stages 1 and 2).
-The shared protocol is `proto/bruh/web/v1/web.proto`; its service and
-conversation state live in `crates/web/src/rpc.rs` and `conversation.rs`, Unix
-transport in `crates/web/src/socket.rs`, typed core conversions in
-`crates/web/src/proto_conv.rs`, and the attached terminal in
-`crates/cli/src/attach.rs`. `crates/tui/src/link.rs` is the terminal's seam.
+[RFC 0037](../rfcs/0037-terminal-client.md) stages 1 to 3).
+The shared protocol is `proto/bruh/web/v1/web.proto`, generated with its client
+into `crates/proto` (`bruh-proto`); its service and conversation state live in
+`crates/web/src/rpc.rs` and `conversation.rs`, the Unix listener in
+`crates/web/src/socket.rs`, the conversions from core to the protocol in
+`crates/web/src/proto_conv.rs` and `effects.rs`, and the terminal's connection
+in `crates/cli/src/attach.rs`. `crates/tui/src/link.rs` is the terminal's seam,
+in protocol types.
 CLI PTY coverage lives in `crates/cli/tests/attach.rs`; rendering parity
 between the embedded host and a daemon in `crates/cli/tests/attach_parity.rs`. Losing and
 regaining the daemon is covered against a scripted service that can be killed
@@ -159,14 +161,17 @@ continues them ([Continuing work after a restart](#continuing-work-after-a-resta
 Browser and attached terminal use `bruh.web.v1.BruhService`, defined in
 `proto/bruh/web/v1/web.proto`, and the **same `Watch` stream** over the same
 conversation hub. The native client uses binary Protobuf with gRPC framing over
-h2c; the browser uses Connect at `/rpc`. Generated Rust types and client live in
-`bruh-web`, alongside the generated browser types (`just web-proto`). There is
-no second daemon service or protocol crate.
+h2c; the browser uses Connect at `/rpc`. Generated Rust types and the client
+live in `bruh-proto`, which the host (`bruh-web`) and the terminal
+(`bruh-tui`) share; the browser's types are generated beside them
+(`just web-proto`). There is no second daemon service.
 
-Core handles and types remain normal Rust values in process; the interactive
+Core handles and types remain normal Rust values in the host; the interactive
 terminal reaches them through this service even when its host is in the same
-process (RFC 0037). RPC conversion is a frontend boundary, not serde
-serialization of `Event`, `Item`, `News` or `Action`. The schema has typed transcript entries, runtime state and commands.
+process, and renders the protocol's messages as the browser does (RFC 0037):
+conversion runs one way, from core to the protocol, in the host. RPC conversion
+is a frontend boundary, not serde serialization of `Event`, `Item`, `News` or
+`Action`. The schema has typed transcript entries, runtime state and commands.
 Existing tool argument, presentation and result-metadata JSON fields are
 payloads within that contract, not a general core-state tunnel. Provider opaque
 blobs stay on the server; the terminal consumes a display transcript, not a

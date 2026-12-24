@@ -20,8 +20,11 @@ Both must be clean before anything is done.
   terminal reaches its conversation's host only through it, a daemon's or the
   one in its own process. Something new the terminal does with a conversation
   is an RPC first (spec in `docs/specs/web.md` or `daemon.md`), never a
-  handle passed around it. The plain line reader and one-shot `-p` still drive
-  core directly.
+  handle passed around it. A new thing a frontend shows is a core value and a
+  protocol message, nothing in between: the host (`crates/web`) converts core
+  to the protocol, and the browser and the terminal render the protocol's
+  messages (`bruh-proto`); nothing converts them back. The plain line reader
+  and one-shot `-p` still drive core directly.
 - A GUI frontend is planned. Nothing in core may assume a terminal, a keypress,
   or an escape code — `bruh_core::fmt` returns plain `String` for that reason.
 - Provider-specific names stay inside that provider's crate. Everything crossing
