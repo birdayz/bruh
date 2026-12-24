@@ -2,6 +2,7 @@
 #
 #   check   clippy -D warnings, workspace tests            Linux; macOS (arm64) on
 #           main, manual runs and pull requests labelled "macos"
+#   members clippy -D warnings on each workspace member alone Linux; main and manual runs
 #   static  the static musl release binary builds and runs Linux
 #   scripts shellcheck on the installer and release scripts; actionlint
 #   proofs  the Lean proofs build and cite existing code   Linux
@@ -84,6 +85,30 @@ jobs:
           cargo build --locked --bin bruh
           ./target/debug/bruh --version
           ./target/debug/bruh --help >/dev/null
+
+  # Each workspace member alone. Workspace-wide clippy unifies features across all
+  # members, which can hide a lint or a missing feature in one crate that only
+  # shows when it is built by itself. Slow, so main and manual runs only.
+  members:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+          components: clippy
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+        with:
+          tool: cargo-hack
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ env.SAVE_CACHE }}
+          cache-on-failure: true
+      - run: cargo hack clippy --each-package --keep-going --all-targets --locked -- -D warnings
 
   static:
     runs-on: ubuntu-24.04
