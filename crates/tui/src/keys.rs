@@ -5,9 +5,10 @@
 //! worker released the global input lock. Our reader acknowledges a pause only
 //! between polls and never uses crossterm's shutdown waker.
 //!
-//! On Unix the reader sleeps in `poll(2)` on the terminal and a wake socket
-//! rather than in crossterm's timed poll: an idle prompt costs no wakeups at
-//! all. Commands and SIGWINCH write to the wake socket; crossterm is only
+//! On Unix the reader sleeps in `crate::sys::wait` (`poll(2)` on Linux,
+//! `select(2)` on macOS, whose poll cannot wait on `/dev/tty`) on the terminal
+//! and a wake socket rather than in crossterm's timed poll: an idle prompt
+//! costs no wakeups at all. Commands and SIGWINCH write to the wake socket; crossterm is only
 //! entered with a zero timeout once something is actually ready, so it never
 //! holds its input lock while we wait.
 

@@ -126,8 +126,7 @@ pub fn query(wait: std::time::Duration) -> Vec<u8> {
     let started = std::time::Instant::now();
     let mut replies = Vec::new();
     let mut buf = [0u8; 1024];
-    let readable = |tty: &std::fs::File, ms: i32| loop {
-        let timeout = std::time::Duration::from_millis(ms.max(0) as u64);
+    let readable = |tty: &std::fs::File, timeout: std::time::Duration| loop {
         match crate::sys::wait(None, Some(tty.as_raw_fd()), Some(timeout)) {
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => return false,
@@ -143,8 +142,7 @@ pub fn query(wait: std::time::Duration) -> Vec<u8> {
         if left.is_zero() {
             break;
         }
-        let ms = i32::try_from(left.as_millis().max(1)).unwrap_or(i32::MAX);
-        if !readable(&tty, ms) {
+        if !readable(&tty, left.max(std::time::Duration::from_millis(1))) {
             break;
         }
         match tty.read(&mut buf) {
@@ -153,7 +151,7 @@ pub fn query(wait: std::time::Duration) -> Vec<u8> {
         }
     }
     // Whatever trails the answer (or a late one) is not input either.
-    while readable(&tty, 20) {
+    while readable(&tty, std::time::Duration::from_millis(20)) {
         match tty.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => replies.extend_from_slice(&buf[..n]),
