@@ -276,7 +276,8 @@ impl Pty {
             self.hold_replies,
             "queries must be held to observe the wait"
         );
-        self.until_volatile(|vt| !vt.replies.is_empty());
+        // The program waits for the reply inside its frame.
+        self.until_mid_frame(|vt| !vt.replies.is_empty());
     }
 
     /// Stop the child between paints to deliver a burst of terminal changes
@@ -396,17 +397,36 @@ impl Pty {
     /// `until`, this does not wait for terminal silence after the predicate:
     /// a running-tool spinner has no silent frame until the tool finishes.
     ///
-    /// It can also match mid-frame, inside a synchronized update, which some
-    /// tests mean to (a resume caught half written); one that reads the
-    /// caret or a whole screen after it requires `vt.sync_depth == 0`.
+    /// It matches only between frames, never inside a synchronized update:
+    /// a terminal shows whole frames, and a pty can hand one over in pieces
+    /// (macOS's in about 1 KiB). `until_mid_frame` is for a test that means
+    /// to catch a frame half written. A stopped program is matched as it is.
     pub fn until_volatile(&mut self, f: impl Fn(&Vt) -> bool) -> &mut Self {
         self.until_volatile_within(Duration::from_secs(30), f)
     }
 
     pub fn until_volatile_within(&mut self, limit: Duration, f: impl Fn(&Vt) -> bool) -> &mut Self {
+        let whole = |pty: &Pty, vt: &Vt| pty.stopped || vt.sync_depth == 0;
+        self.until_any_within(limit, |pty, vt| whole(pty, vt) && f(vt))
+    }
+
+    /// `until_volatile`, also matching inside a frame still being written.
+    pub fn until_mid_frame(&mut self, f: impl Fn(&Vt) -> bool) -> &mut Self {
+        self.until_mid_frame_within(Duration::from_secs(30), f)
+    }
+
+    pub fn until_mid_frame_within(
+        &mut self,
+        limit: Duration,
+        f: impl Fn(&Vt) -> bool,
+    ) -> &mut Self {
+        self.until_any_within(limit, |_, vt| f(vt))
+    }
+
+    fn until_any_within(&mut self, limit: Duration, f: impl Fn(&Pty, &Vt) -> bool) -> &mut Self {
         let deadline = Instant::now() + limit;
         loop {
-            if f(&self.vt) {
+            if f(self, &self.vt) {
                 return self;
             }
             if Instant::now() >= deadline {
@@ -519,7 +539,7 @@ impl Pty {
             if !poll_in(self.master, wait) {
                 return None;
             }
-            let mut buf = [0u8; 8192];
+            let mut buf = vec![0u8; read_size()];
             let n = unsafe { libc::read(self.master, buf.as_mut_ptr().cast(), buf.len()) };
             return (n > 0).then(|| buf[..n as usize].to_vec());
         };
@@ -547,9 +567,20 @@ impl Pty {
     }
 }
 
+/// How much one read of the program's output takes: 8 KiB, or
+/// `BRUH_TEST_PTY_CHUNK` bytes, to hand frames over in pieces as macOS's
+/// small pty buffer does.
+fn read_size() -> usize {
+    std::env::var("BRUH_TEST_PTY_CHUNK")
+        .ok()
+        .and_then(|size| size.parse().ok())
+        .filter(|size| *size > 0)
+        .unwrap_or(8192)
+}
+
 /// Read the master's copy `fd` until the program's side closes or `stop`.
 fn read_output(fd: RawFd, sender: &mpsc::Sender<Vec<u8>>, stop: &AtomicBool) {
-    let mut buf = [0u8; 8192];
+    let mut buf = vec![0u8; read_size()];
     while !stop.load(Ordering::Relaxed) {
         let mut p = libc::pollfd {
             fd,

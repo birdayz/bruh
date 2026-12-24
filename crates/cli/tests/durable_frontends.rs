@@ -115,10 +115,11 @@ fn tui(script: &str) -> Pty {
 /// terminal shows it so. The terminal is read meanwhile: one that is not
 /// blocks drawing as soon as the pty's buffer is full (about 1 KiB on macOS),
 /// and a Ctrl-D sent then reaches a terminal that never saw the turn start.
+/// Not for silence: the running call animates until it ends.
 fn go(pty: &mut Pty, dir: &Path) {
     pty.type_text("go");
     pty.send(key::ENTER);
-    pty.until_within(Duration::from_secs(60), |vt| {
+    pty.until_volatile_within(Duration::from_secs(60), |vt| {
         started(dir) && vt.status().contains("TOOLCLL")
     });
 }
