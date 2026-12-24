@@ -286,6 +286,12 @@ async fn embedded_text_that_breaks_the_parse_says_why() {
             "const s = `a `b` c`;",
             "The backtick at script.ts:1:14 ends",
         ),
+        // The same, with the error away from the backtick: `pass ` - v
+        // parses, and the semicolon is missing only after `v`.
+        (
+            "const s = `pass `-v flag` here`;",
+            "The backtick at script.ts:1:17 ends",
+        ),
     ] {
         let error = execute(source, host(), Limits::default())
             .await
@@ -443,5 +449,25 @@ async fn parse_errors_after_kept_text_show_the_script_as_written() {
             "{kept_error}"
         );
         assert!(kept_error.contains(hint), "{kept_error}");
+    }
+}
+
+/// Semantic errors carry no script.ts location, only the snippet and its
+/// markers: with the kept text written back, the whole error is the plain one.
+#[tokio::test]
+async fn semantic_errors_after_kept_text_show_the_script_as_written() {
+    for tail in ["", " return a;"] {
+        let kept = format!(r"await bash(`sed 's/(a)/\1/' f`); let a; let a;{tail}");
+        let plain = kept.replace(r"\1", "x1");
+        let kept_error = execute(&kept, host(), Limits::default())
+            .await
+            .unwrap_err()
+            .0;
+        let plain_error = execute(&plain, host(), Limits::default())
+            .await
+            .unwrap_err()
+            .0;
+        assert!(kept_error.contains("already been declared"), "{kept_error}");
+        assert_eq!(kept_error.replace(r"\1", "x1"), plain_error, "{tail}");
     }
 }

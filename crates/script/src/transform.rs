@@ -219,7 +219,10 @@ pub fn transpile(source: &str) -> Result<Transpiled, ScriptError> {
     };
     let rewritten = top_level_return(kept_source, written)?;
     let (compiled, line_one_shift, written) = match &rewritten {
-        // The wrapper's diagnostics were already reported against the body.
+        // Parse errors and the plain semantic pass were reported against the
+        // body as written. compile's syntax-checking semantic pass and the
+        // transformer see only the wrapped source; what they report there
+        // is not mapped back.
         Some((wrapped, shift)) => (wrapped.as_str(), *shift, None),
         None => (kept_source, 0, written),
     };
