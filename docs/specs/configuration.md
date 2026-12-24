@@ -194,7 +194,7 @@ Diagnostics include source load/validation failures and are frontend-owned.
 Terminal UI notifications go through its renderer,
 never direct stderr writes while the terminal is in raw mode.
 
-The file loader relies on inotify on the file's parent directory. Its observer
+On Linux the file loader relies on inotify on the file's parent directory. Its observer
 sleeps until inotify reports an entry or the loader closes, which wakes it at
 once: an unchanged file costs no wakeups. While that directory does not exist,
 it watches the nearest existing ancestor for the next path component instead,

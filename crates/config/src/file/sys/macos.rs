@@ -12,10 +12,10 @@ use crate::file::{QUIET, poll_path, signature};
 
 /// Observe `path` through kqueue until `stop` wakes us. The directory reports
 /// entries coming and going (an atomic rename, a deletion), the file reports
-/// writes in place; either wakes a comparison of the file's signature. A
-/// missing directory has nothing to watch, so the file is also compared
-/// `every` so often. Only when kqueue itself fails does this fall back to
-/// comparing alone.
+/// writes in place; either wakes a comparison of the file's signature. The
+/// file is also compared `every` so often: always as a safety net, and as the
+/// only signal while the directory is missing. Only when kqueue itself fails
+/// does this fall back to comparing alone.
 pub(crate) fn watch_path(
     path: PathBuf,
     changes: broadcast::Sender<LoaderEvent>,

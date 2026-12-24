@@ -19,8 +19,8 @@ const STABLE_READ_ATTEMPTS: usize = 4;
 const RETRY_DELAY: Duration = Duration::from_millis(15);
 /// How long to let a burst of filesystem events settle before reporting it.
 const QUIET: Duration = Duration::from_millis(35);
-/// How often the file is compared when the platform watcher cannot report
-/// changes.
+/// How often the file is compared regardless of the platform watcher: where it
+/// cannot report changes, and on macOS as a safety net.
 const VERIFY: Duration = Duration::from_secs(5);
 
 mod sys;
@@ -37,7 +37,7 @@ pub struct FileLoader<C> {
     default: C,
     decode: Arc<Decode<C>>,
     changes: broadcast::Sender<LoaderEvent>,
-    /// The observer sleeps until inotify or this socket wakes it. Shutting it
+    /// The observer sleeps until the platform watcher or this socket wakes it. Shutting it
     /// down, or dropping it with the loader, stops the observer at once.
     stop: Option<UnixStream>,
     watcher: Mutex<Option<JoinHandle<()>>>,
@@ -457,6 +457,39 @@ mod tests {
             updates.borrow().value.selection.as_ref().unwrap().model,
             "two"
         );
+
+        hub.close().await;
+        loader.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_edit_in_place_and_a_deletion_are_observed() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.yaml");
+        write(&path, "one");
+        let loader = FileLoader::yaml(&path);
+        let hub = ConfigHub::start(loader.clone()).await.unwrap();
+        let handle = hub.handle();
+        let mut updates = handle.subscribe();
+
+        // `write` truncates and rewrites the same inode, so the directory sees
+        // nothing; within 2 s, well inside VERIFY, only the file's watch can.
+        write(&path, "two");
+        tokio::time::timeout(Duration::from_secs(2), updates.changed())
+            .await
+            .expect("watcher missed an edit in place")
+            .unwrap();
+        assert_eq!(
+            updates.borrow().value.selection.as_ref().unwrap().model,
+            "two"
+        );
+
+        std::fs::remove_file(&path).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), updates.changed())
+            .await
+            .expect("watcher missed a deletion")
+            .unwrap();
+        assert!(updates.borrow().value.selection.is_none());
 
         hub.close().await;
         loader.close().await;
