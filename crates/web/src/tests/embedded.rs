@@ -51,16 +51,27 @@ fn shown(text: &mut String, message: &pb::WatchResponse, answer: &str) -> Option
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_terminal_that_falls_behind_gets_a_snapshot_never_a_gap() {
-    // Far more single-character deltas than the conversation keeps for a
-    // slow watcher, so one that stops reading falls behind.
-    // More than the HTTP/2 window holds too, so the stream itself stalls.
-    let text: String = (0..200_000)
+    // A watcher that stops reading falls behind only once its stream stalls:
+    // until then the server keeps draining the conversation's updates into
+    // the transport. That takes more than every buffer between the two can
+    // hold: hyper's client stream window (2 MiB), the server's send buffer
+    // (400 KiB) and the in-memory pipe. A 200 000-character answer fit in
+    // them, so whether the watcher lagged was a race between the mock
+    // streaming and the server encoding, which the encoder won on a busy or
+    // single-core machine (CI, `taskset -c 0`).
+    const BUFFERED: usize = 2 * 1024 * 1024 + 400 * 1024 + crate::socket::IN_MEMORY_BUFFER;
+    let len = 2 * BUFFERED;
+    // Small enough deltas that what is still to come once the stream has
+    // stalled is far more than the conversation keeps for a slow watcher.
+    let chunk = 128;
+    assert!((len - BUFFERED) / chunk > 4 * crate::conversation::BACKLOG);
+    let text: String = (0..len)
         .map(|i| char::from(b'a' + (i % 26) as u8))
         .collect();
     // Whether a stalled stream resumes inside a blocking read or a
     // non-blocking one is a race; rounds make both likely.
     let steps: Vec<Value> = (0..8)
-        .map(|_| json!({ "text": text, "chunk": 1 }))
+        .map(|_| json!({ "text": text, "chunk": chunk }))
         .collect();
     let (_dir, server, _) = fixture(Value::Array(steps));
     let client = server.embedded().client();

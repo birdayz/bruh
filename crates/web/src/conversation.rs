@@ -34,7 +34,7 @@ use pb::__buffa::oneof::{agent_update::Change, entry::Kind, watch_response::Upda
 
 /// How many changes a watcher may fall behind before it is resynchronized
 /// with a snapshot.
-const BACKLOG: usize = 2048;
+pub(crate) const BACKLOG: usize = 2048;
 
 /// An unwatched conversation whose agents are all idle is closed after this.
 pub(crate) const IDLE: Duration = Duration::from_secs(600);

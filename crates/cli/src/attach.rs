@@ -124,10 +124,26 @@ struct Reopen {
     options: Option<pb::ConversationOptions>,
 }
 
+/// Whether a daemon answers at `socket`.
+///
+/// No daemon is found at once: the path is missing or the connect is
+/// refused, which the kernel answers without the daemon's help. A socket
+/// that accepted the connection has a daemon behind it, so its answer gets
+/// time: a busy or loaded daemon is slow, not absent, and taking it for
+/// absent stops a turn the human would have left to it (and skips attaching
+/// at startup). A single 500 ms budget for both did that on loaded CI runners.
 pub(crate) async fn daemon_available(socket: &Path) -> bool {
+    const CONNECT: Duration = Duration::from_millis(500);
+    const ANSWER: Duration = Duration::from_secs(5);
+    if !matches!(
+        tokio::time::timeout(CONNECT, bruh_web::socket::connect(socket)).await,
+        Ok(Ok(_))
+    ) {
+        return false;
+    }
     let channel = Channel::unix(socket);
     tokio::time::timeout(
-        Duration::from_millis(500),
+        ANSWER,
         channel
             .client()
             .get_account(pb::GetAccountRequest::default()),

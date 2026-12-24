@@ -20,7 +20,11 @@ A terminal that closes unexpectedly takes no daemon-owned work with it.
 ## Processes
 
 - Interactive `bruh` attaches to a running daemon when its socket answers.
-  Without one, it hosts the conversation in process behind `BruhService`
+  "Answers" is decided the same way wherever a running daemon matters
+  (attaching at start, offering *(b)ackground* on quit): a missing socket
+  or a refused connect means no daemon, at once; a socket that accepts has
+  a daemon behind it, which gets 5 s to answer, since a loaded daemon is
+  slow, not absent. Without one, it hosts the conversation in process behind `BruhService`
   and runs the attached terminal on it ([RFC 0037](../rfcs/0037-terminal-client.md)):
   the daemon's conversation host, built with no listener, reached over an
   in-memory transport carrying the socket's HTTP/2 gRPC framing. That

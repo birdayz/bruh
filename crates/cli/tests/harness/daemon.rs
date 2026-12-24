@@ -107,6 +107,13 @@ impl Daemon {
         }
     }
 
+    /// Freeze the daemon (`SIGSTOP`) or let it go on (`SIGCONT`): a daemon
+    /// that is there but slow to answer, as on a loaded machine.
+    pub fn pause(&self, paused: bool) {
+        let signal = if paused { libc::SIGSTOP } else { libc::SIGCONT };
+        assert_eq!(unsafe { libc::kill(self.child.id() as i32, signal) }, 0);
+    }
+
     /// Start it again on the same socket and directory, answering `script`.
     pub fn start_again(&mut self, script: &str) {
         std::fs::write(self.dir.join("script.json"), script).unwrap();
