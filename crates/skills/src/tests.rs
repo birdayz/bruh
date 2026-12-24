@@ -1107,6 +1107,9 @@ async fn missing_relative_extra_roots_are_watched_under_the_configured_working_d
 /// character boundary, with their whole size, its full source, the SHA-256 of
 /// its whole instruction body, and the catalog's whole description; the fact
 /// retains the whole body.
+// Linux only: the source must be longer than 1 KiB, and macOS's PATH_MAX is
+// 1024 bytes.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_long_skill_shows_its_first_instructions_and_keeps_them_all() {
     let root = tempfile::tempdir().unwrap();

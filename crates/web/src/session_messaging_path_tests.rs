@@ -21,6 +21,8 @@ fn deferred_agent(
     agent.with_session(Box::new(writer))
 }
 
+// Linux only: APFS refuses to create a non-UTF-8 name (EILSEQ).
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn non_utf8_journal_paths_cannot_enter_scope_through_lossy_aliases() {
     use std::os::unix::ffi::OsStringExt as _;

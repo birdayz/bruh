@@ -698,7 +698,8 @@ async fn a_stream_offers_first_the_address_the_viewer_came_by() {
 }
 
 /// `request` over a TCP connection of its own from `from` to `address`, as
-/// a browser's arrives at `Server::serve`.
+/// a browser's arrives at `Server::serve`. Linux only, as its one user.
+#[cfg(target_os = "linux")]
 async fn over_tcp(
     address: std::net::SocketAddr,
     from: std::net::IpAddr,
@@ -774,6 +775,9 @@ async fn over_tcp(
 /// reached the server on puts that candidate first, not the viewer's own
 /// address; an IPv4 address reached on a dual-stack listener is that IPv4
 /// address.
+// Linux only: the viewer connects from 127.0.0.2, and macOS's loopback has
+// only 127.0.0.1.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_served_stream_offers_first_the_address_the_connection_reached() {
     let (_dir, server, _fake) = serving(json!([])).await;
