@@ -179,6 +179,9 @@ pub(crate) struct Bridged {
     pub computers: Option<Arc<dyn bruh_tui::computers::Control>>,
     pub forks: Option<Arc<dyn bruh_tui::ForkFactory>>,
     pub snapshots: Option<bruh_tui::link::Snapshots>,
+    /// `:browser-profile`, which works on this machine's profiles: the
+    /// host's, since the host is this process.
+    pub browser_profile: Option<Arc<dyn bruh_tui::BrowserProfile>>,
 }
 
 /// Who hosts the conversation the terminal talks to.
@@ -442,7 +445,7 @@ async fn run_on(
         }),
         mcp_control: Some(link.clone()),
         computers: bridged.computers,
-        browser_profile: None,
+        browser_profile: bridged.browser_profile,
         browser: Some(link.clone()),
         agents: Some(link.clone()),
         // As in process: without a password manager there is no control.

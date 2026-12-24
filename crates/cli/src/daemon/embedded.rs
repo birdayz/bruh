@@ -310,6 +310,7 @@ impl Bridge {
         context: attach::BridgeContext,
         speech: Arc<bruh_speech::Engine>,
     ) -> attach::Bridged {
+        let browser_profile = self.opts.browser_profile.clone();
         let snapshots: bruh_tui::link::Snapshots = {
             let (server, current) = (self.server.clone(), context.current.clone());
             Arc::new(move || server.upgrade()?.conversation_snapshots(&current()))
@@ -341,6 +342,9 @@ impl Bridge {
             })),
             forks: Some(Arc::new(forks)),
             snapshots: Some(snapshots),
+            browser_profile: Some(Arc::new(crate::BrowserProfiles::new(
+                browser_profile.as_deref(),
+            ))),
         }
     }
 }
