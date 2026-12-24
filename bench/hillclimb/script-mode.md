@@ -340,3 +340,35 @@ confirmation evidence; `text_hint` was removed from #55. The Sonnet
 confirmation (`script-tune-x2`, k=2, pooled with this round) and the held-out
 run (`script-holdout-x2`, k=2) still run, `st-text` as the default and
 `st-off` as the opt-out; DeepSeek waits for a DeepInfra top-up.
+
+### Round 6b (Claude Sonnet 5.6): text blocks confirmation and held-out
+
+Same binary and arms as round 6 (`st-off` = `tools.script.text: off`,
+`st-text` = the default since #55). `script-tune-x2` 2 more attempts, pooled
+with round 6 (3 per arm); then `script-holdout-x2` (38 Terminal-Bench + 30
+DeepSWE), 2 per arm. From 00:41 to 08:14 the tune run overlapped another
+10-concurrent bench run (both arms in the same jobs, so the pairing holds).
+
+| Set | Arm | Pass | Diff (95% CI) | Tasks +/− | Steps | Input | Uncached | Output | T used (scripts) |
+|---|---|---|---|---|---|---|---|---|---|
+| tune, 75 × 3 | off | 62.7 (83.6%) | | | 14.9 | 1149k | 86.0k | 24.3k | |
+| | text | 66.0 (88.0%) | +4.4 [+0.0, +8.9] | +12/−4 | **0.93×** [0.88, 0.97] | **0.85×** [0.78, 0.95] | 0.92× [0.84, 1.01] | 0.99× | 142 / 1061 |
+| held-out, 68 × 2 | off | 59.0 (86.8%) | | | 9.0 | 404k | 41.0k | 15.3k | |
+| | text | 58.5 (86.0%) | −0.7 [−6.6, +5.1] | +5/−6 | 0.96× [0.89, 1.02] | 0.95× [0.85, 1.08] | 0.99× | 1.04× | 100 / 562 |
+| all, 143 tasks | off | 121.7 (85.1%) | | | 12.1 | 795k | 64.6k | 20.0k | |
+| | text | 124.5 (87.1%) | +2.0 [−1.6, +5.7] | +17/−10 | **0.94×** [0.90, 0.97] | **0.88×** [0.81, 0.96] | 0.94× [0.88, 1.00] | 1.01× | 242 / 1623 |
+
+Readings: pooled over everything, pass is not worse and steps and input are
+lower (both intervals below 1); output does not grow from JSON escaping. The
+held-out set alone is neutral (shorter tasks, less file writing). Failed edits
+drop (165 → 71 pooled, mostly unsettled and other, from a few trials).
+Reference/type errors rise (12.5 → 26 pooled); 3 of the 64 in st-text concern
+T, the rest are ordinary model code errors. String-syntax failures stay rare
+in both arms (1.7 vs 3.0), so the mechanism itself is not what moves the
+numbers; the effect is plausibly fewer escape round trips in large writes.
+ApiRateLimitError hit 4 trials per arm in the held-out run (scored as
+failures, evenly).
+
+Decision: the decision rule holds over all tasks (cheaper in steps and input,
+pass not worse). Keep `tools.script.text` on by default (#55); DeepSeek
+confirmation waits for a DeepInfra top-up.
