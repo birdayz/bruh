@@ -6,8 +6,12 @@ use async_trait::async_trait;
 use bruh_core::provider::quota as q;
 use bruh_core::provider::quota_test_support::report_scenarios;
 use bruh_core::provider::{EffortOptions, Provider, ProviderLogin, Providers};
+use bruh_core::session::Meta;
+use bruh_core::session_store::{SessionInfo, SessionStore as _};
 use bruh_core::{Agent, Item, ToolCtx};
-use bruh_tui::link::{ActionKind, CommandSource as _, Providers as _, Queue as _, TaskView as _, action};
+use bruh_tui::link::{
+    ActionKind, CommandSource as _, Providers as _, Queue as _, Sessions as _, TaskView as _, action,
+};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::UNIX_EPOCH;
@@ -662,7 +666,7 @@ async fn remote_provider_uses_named_instance_metadata_and_exact_quota_facts() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_store_lists_real_saved_metadata_across_server_and_consumer_pages() {
+async fn session_catalog_lists_real_saved_metadata_past_the_servers_page() {
     let fixture = Fixture::new(json!([{ "text": "unused" }]), None).await;
     let projects = [
         fixture.dir.path().join("project-a"),
@@ -672,7 +676,7 @@ async fn remote_store_lists_real_saved_metadata_across_server_and_consumer_pages
         std::fs::create_dir(project).unwrap();
     }
     let mut expected = Vec::new();
-    // The server itself pages at 200, independently of the consumer's page size.
+    // The server itself pages at 200; the terminal is given every one.
     for index in 0..205 {
         let path = fixture
             .dir
@@ -705,214 +709,153 @@ async fn remote_store_lists_real_saved_metadata_across_server_and_consumer_pages
     expected.sort_unstable_by(|a, b| (b.activity, &b.path).cmp(&(a.activity, &a.path)));
     let id = fixture.create(&projects[0], None).await;
     let attached = fixture.attach(&id).await;
-    let remote = RemoteStore(attached.link.clone());
-    let mut query = SessionQuery {
-        limit: 17,
-        ..Default::default()
+    let link = &attached.link;
+    let saved = || async {
+        let mut saved: Vec<_> = link
+            .conversations()
+            .await
+            .unwrap()
+            .conversations
+            .into_iter()
+            .filter(|s| s.path.as_deref().is_some_and(|path| !path.is_empty()))
+            .collect();
+        saved.sort_unstable_by(|a, b| (b.activity, &b.path).cmp(&(a.activity, &a.path)));
+        saved
     };
-    let mut actual = Vec::new();
-    loop {
-        let page = remote.list(&query).unwrap();
-        actual.extend(page.sessions);
-        query.after = page.next;
-        if query.after.is_none() {
-            break;
-        }
-    }
+    let actual = saved().await;
     assert_eq!(actual.len(), 205);
     for (actual, expected) in actual.iter().zip(&expected) {
-        assert_info(actual, expected);
-    }
-    let mut query = SessionQuery {
-        project: Some(projects[1].display().to_string()),
-        limit: 11,
-        ..Default::default()
-    };
-    let mut selected = Vec::new();
-    loop {
-        let page = remote.list(&query).unwrap();
-        selected.extend(page.sessions);
-        query.after = page.next;
-        if query.after.is_none() {
-            break;
-        }
-    }
-    let wanted: Vec<_> = expected
-        .iter()
-        .filter(|e| e.meta.cwd == projects[1].display().to_string())
-        .collect();
-    assert_eq!(selected.len(), wanted.len());
-    for (actual, expected) in selected.iter().zip(wanted) {
-        assert_info(actual, expected);
+        assert_summary(actual, expected);
     }
     let unnamed = expected.iter().find(|info| info.name.is_none()).unwrap();
-    assert_info(&remote.metadata(&unnamed.path).unwrap(), unnamed);
-    let renamed = remote
-        .rename(&unnamed.path, unnamed.revision, Some("remotely named"))
+    let listed = actual
+        .iter()
+        .find(|s| s.path.as_deref().map(Path::new) == Some(unnamed.path.as_path()))
+        .unwrap()
+        .clone();
+    let rename = |title: &str, revision| pb::RenameConversationRequest {
+        id: listed.id.clone(),
+        title: title.into(),
+        revision,
+        ..Default::default()
+    };
+    let renamed = link
+        .rename(rename("remotely named", unnamed.revision))
+        .await
         .unwrap();
-    assert_eq!(renamed.path, unnamed.path);
-    assert_eq!(renamed.name.as_deref(), Some("remotely named"));
+    assert_eq!(renamed.title, "remotely named");
     assert_eq!(renamed.revision, unnamed.revision + 1);
-    assert_eq!(renamed.meta.provider, unnamed.meta.provider);
-    assert_eq!(renamed.meta.model, unnamed.meta.model);
-    assert_eq!(renamed.meta.cwd, unnamed.meta.cwd);
-    assert_eq!(renamed.activity, unnamed.activity);
-    let stale = remote
-        .rename(&unnamed.path, unnamed.revision, Some("must not win"))
+    let stale = link
+        .rename(rename("must not win", unnamed.revision))
+        .await
         .unwrap_err();
     assert!(!stale.to_string().is_empty());
-    assert_eq!(
-        remote.metadata(&unnamed.path).unwrap().name.as_deref(),
-        Some("remotely named")
-    );
-    let cleared = remote
-        .rename(&unnamed.path, renamed.revision, None)
+    let named = saved()
+        .await
+        .into_iter()
+        .find(|s| s.id == listed.id)
         .unwrap();
-    assert_eq!(cleared.name, None);
-    assert_eq!(remote.metadata(&unnamed.path).unwrap().name, None);
+    assert_eq!(named.name.as_deref(), Some("remotely named"));
+    assert_eq!(named.revision, renamed.revision);
+    assert_eq!(named.model, listed.model);
+    assert_eq!(named.cwd, listed.cwd);
+    assert_eq!(named.provider, listed.provider);
+    assert_eq!(named.activity, listed.activity);
+    // An empty title clears the name.
+    let cleared = link.rename(rename("", renamed.revision)).await.unwrap();
+    assert_eq!(cleared.title, "");
+    let unnamed_again = saved()
+        .await
+        .into_iter()
+        .find(|s| s.id == listed.id)
+        .unwrap();
+    assert!(unnamed_again.name.is_none_or(|name| name.is_empty()));
     assert!(
-        remote
-            .rename(
-                &fixture.dir.path().join("sessions/web-missing.jsonl"),
-                0,
-                Some("missing")
-            )
-            .is_err()
-    );
-    assert!(
-        remote
-            .metadata(&fixture.dir.path().join("sessions/web-missing.jsonl"))
-            .is_err()
-    );
-    assert!(
-        remote
-            .list(&SessionQuery {
-                limit: 0,
-                ..Default::default()
-            })
-            .is_err()
+        link.rename(pb::RenameConversationRequest {
+            id: "missing".into(),
+            title: "missing".into(),
+            ..Default::default()
+        })
+        .await
+        .is_err()
     );
     fixture.close().await;
 }
 
-fn assert_info(actual: &SessionInfo, expected: &SessionInfo) {
-    assert_eq!(actual.path, expected.path);
-    assert_eq!(actual.name, expected.name);
-    assert_eq!(actual.meta.provider, expected.meta.provider);
-    assert_eq!(actual.meta.model, expected.meta.model);
-    assert_eq!(actual.meta.cwd, expected.meta.cwd);
+fn assert_summary(actual: &pb::ConversationSummary, expected: &SessionInfo) {
+    assert_eq!(
+        actual.path.as_deref().map(Path::new),
+        Some(expected.path.as_path())
+    );
+    assert_eq!(
+        actual.name.as_deref().filter(|name| !name.is_empty()),
+        expected.name.as_deref()
+    );
+    assert_eq!(
+        actual.provider.as_option().map(bruh_tui::link::provider_id),
+        Some(expected.meta.provider.clone())
+    );
+    assert_eq!(actual.model, expected.meta.model);
+    assert_eq!(actual.cwd, expected.meta.cwd);
     assert_eq!(actual.activity, expected.activity);
     assert_eq!(actual.revision, expected.revision);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_store_reads_unwritten_metadata_and_rename_preserves_its_full_identity() {
+async fn the_shown_conversation_is_named_before_its_journal_is_written() {
     let fixture = Fixture::new(json!([{ "text": "unused" }]), None).await;
     let id = fixture.create(fixture.dir.path(), None).await;
     let mut attached = fixture.attach(&id).await;
+    let link = attached.link.clone();
     let path = attached.link.session_path().unwrap();
     assert!(!path.exists(), "the daemon owns a deferred journal");
-    let remote = RemoteStore(attached.link.clone());
     assert!(
-        remote
-            .list(&SessionQuery::default())
+        link.conversations()
+            .await
             .unwrap()
-            .sessions
-            .is_empty()
+            .conversations
+            .iter()
+            .all(|s| s.path.as_deref().is_none_or(str::is_empty)),
+        "the catalog lists no journal for it yet"
     );
-    let initial = remote.metadata(&path).unwrap();
-    assert_eq!(initial.path, path);
+    let initial = link.shown().unwrap();
+    assert_eq!(initial.id, id);
+    assert_eq!(initial.path.as_deref().map(Path::new), Some(path.as_path()));
     assert_eq!(initial.name, None);
     assert_eq!(initial.revision, 0);
-    assert_eq!(initial.meta.provider, fixture.factory.source.id());
-    assert_eq!(initial.meta.model, "model-b");
-    assert_eq!(initial.meta.cwd, fixture.dir.path().display().to_string());
+    assert_eq!(
+        initial
+            .provider
+            .as_option()
+            .map(bruh_tui::link::provider_id),
+        Some(fixture.factory.source.id())
+    );
+    assert_eq!(initial.model, "model-b");
+    assert_eq!(initial.cwd, fixture.dir.path().display().to_string());
     assert!(
         !path.exists(),
         "metadata must not create a frontend-owned journal"
     );
-    let named = remote
-        .rename(&path, initial.revision, Some("before any message"))
-        .unwrap();
-    assert_eq!(named.name.as_deref(), Some("before any message"));
-    assert_eq!(named.revision, 1);
-    assert_eq!(named.meta.provider, initial.meta.provider);
-    assert_eq!(named.meta.model, initial.meta.model);
-    assert_eq!(named.meta.cwd, initial.meta.cwd);
-    attached
-        .until(|link| link.state.lock().unwrap().title_revision == 1)
-        .await;
-    assert_eq!(
-        attached.link.state.lock().unwrap().title.as_deref(),
-        Some("before any message")
-    );
-    assert_eq!(remote.metadata(&path).unwrap().name, named.name);
-    assert_eq!(fixture.factory.source.streams.load(Ordering::SeqCst), 0);
-    fixture.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_store_loads_watched_metadata_and_never_the_local_journal() {
-    let fixture = Fixture::new(json!([{ "text": "watched reply" }]), None).await;
-    let id = fixture.create(fixture.dir.path(), None).await;
-    let mut attached = fixture.attach(&id).await;
-    let path = attached
-        .link
-        .state
-        .lock()
-        .unwrap()
-        .session_path
-        .clone()
-        .unwrap();
-    assert!(!path.exists(), "fresh native journal is deferred");
-    let remote = RemoteStore(attached.link.clone());
-    assert!(remote.load(&path).unwrap().items.is_empty());
-    fixture
-        .client
-        .send(pb::SendRequest {
-            conversation_id: id,
-            text: "watched input".into(),
+    let named = link
+        .rename(pb::RenameConversationRequest {
+            id: initial.id.clone(),
+            title: "before any message".into(),
+            revision: initial.revision,
             ..Default::default()
         })
         .await
         .unwrap();
+    assert_eq!(named.title, "before any message");
+    assert_eq!(named.revision, 1);
     attached
-        .change(|change| says(change, "watched reply"))
+        .until(|link| link.state.lock().unwrap().title_revision == 1)
         .await;
-    let loaded = remote.load(&path).unwrap();
-    assert_eq!(loaded.meta.provider, fixture.factory.source.id());
-    assert_eq!(loaded.meta.model, "model-b");
-    assert_eq!(loaded.meta.cwd, fixture.dir.path().display().to_string());
-    assert!(loaded.items.is_empty() && loaded.records.is_empty());
-    let watched = bruh_tui::link::AgentTable::transcript(&*attached.link, bruh_agents::ROOT)
-        .unwrap()
-        .items;
-    let texts: Vec<_> = watched
-        .iter()
-        .filter_map(|entry| match &entry.kind {
-            Some(EntryKind::Message(message)) => {
-                Some((message.role.as_known(), message.text.as_str()))
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        texts,
-        [
-            (Some(pb::message::Role::ROLE_USER), "watched input"),
-            (Some(pb::message::Role::ROLE_ASSISTANT), "watched reply")
-        ]
-    );
-    // Even a locally inaccessible/corrupt journal must not affect the cached view.
-    std::fs::rename(&path, path.with_extension("hidden")).unwrap();
-    std::fs::write(&path, "not a journal").unwrap();
-    assert_eq!(remote.load(&path).unwrap().meta.cwd, loaded.meta.cwd);
-    assert!(remote.load(&path).unwrap().items.is_empty());
-    assert!(
-        remote
-            .load(&fixture.dir.path().join("unwatched.jsonl"))
-            .is_err()
-    );
+    let shown = link.shown().unwrap();
+    assert_eq!(shown.name.as_deref(), Some("before any message"));
+    assert_eq!(shown.revision, 1);
+    assert_eq!(shown.model, initial.model);
+    assert_eq!(shown.cwd, initial.cwd);
+    assert_eq!(fixture.factory.source.streams.load(Ordering::SeqCst), 0);
     fixture.close().await;
 }
 

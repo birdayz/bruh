@@ -21,8 +21,8 @@ fn agent(store: &LocalStore, path: &Path) -> Arc<fake::Queue> {
 fn ui(agent: &Arc<fake::Queue>, store: Arc<LocalStore>) -> Ui {
     let mut ui = crate::tests::ui(false);
     ui.inbox = agent.clone();
-    ui.opts.sessions = Some(store.clone());
-    ui.name_saves = Saves::new(Some(store));
+    ui.opts.sessions = Some(crate::tests::LocalSessions::of(store.clone()));
+    ui.name_saves = Saves::new(Some(crate::tests::LocalSessions::of(store)));
     ui
 }
 
@@ -126,7 +126,9 @@ async fn initial_name_cache_includes_its_confirmed_storage_revision() {
     let path = dir.path().join("session.jsonl");
     let _agent = agent(&store, &path);
     store.rename(&path, 0, Some("Existing name")).unwrap();
-    let (name, revision) = crate::sessions::session_name(Some(store), Some(path)).await;
+    let (name, revision) =
+        crate::sessions::session_name(Some(crate::tests::LocalSessions::of(store)), Some(path))
+            .await;
     assert_eq!(name.as_deref(), Some("Existing name"));
     assert_eq!(revision, 1);
 }

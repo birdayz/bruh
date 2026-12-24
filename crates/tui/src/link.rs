@@ -158,7 +158,7 @@ pub fn provider_id(id: &pb::ProviderIdentity) -> ProviderId {
 /// (`ListConversations`, `RenameConversation`).
 pub trait Sessions: Send + Sync {
     /// Every saved conversation, most recent activity first.
-    fn list(&self) -> BoxFuture<'static, Result<pb::ListConversationsResponse>>;
+    fn conversations(&self) -> BoxFuture<'static, Result<pb::ListConversationsResponse>>;
     /// The conversation this connection shows, as its `Watch` reports it:
     /// a new conversation's journal is written only once there is something
     /// to save, so the catalog may not list it yet.

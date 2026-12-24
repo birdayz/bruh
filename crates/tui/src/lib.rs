@@ -57,7 +57,6 @@ mod title;
 mod tokens;
 mod transcript;
 
-pub use sessions::name_session;
 mod view;
 mod viewing;
 
@@ -1015,8 +1014,13 @@ pub struct Options {
     /// The host's providers: Ctrl-P's picker, the status bar's model metadata
     /// and sign-in. `None` offers none.
     pub providers: Option<Arc<dyn link::Providers>>,
-    /// Pluggable catalog/journal storage for Ctrl-S, :sessions and :name.
-    pub sessions: Option<Arc<dyn bruh_core::session_store::SessionStore>>,
+    /// The host's saved conversations, for Ctrl-S, `:sessions` and `:name`.
+    /// `None` when it keeps none.
+    pub sessions: Option<Arc<dyn link::Sessions>>,
+    /// A session store this process reads journals from itself, for an
+    /// agent's view (Ctrl-A) and a script's calls (Ctrl-O): this crate's tests,
+    /// on core's handles. `None` over a connection, which has the transcripts.
+    pub journals: Option<Arc<dyn bruh_core::session_store::SessionStore>>,
     /// Frontend-owned persistence for an interactive provider/model/effort pick.
     pub save_selection: Option<std::sync::Arc<SaveSelection>>,
     pub show_reasoning: bool,
@@ -3886,18 +3890,14 @@ impl Ui {
                     viewport: Viewport::Fullscreen,
                 },
             )?;
-            type Load =
-                Pin<Box<dyn Future<Output = Result<(sessions::Pager, Vec<String>)>> + Send>>;
+            type Load = Pin<Box<dyn Future<Output = Result<sessions::Pager>> + Send>>;
             let path = current.clone();
             // A name just given may be what creates the current session's
             // journal; list the catalog after it, not beside it.
             let written = self.name_saves.written();
             let mut loading: Option<Load> = Some(Box::pin(async move {
                 written.await;
-                Ok((
-                    sessions::Pager::new(store, path.as_deref()).await?,
-                    Vec::new(),
-                ))
+                sessions::Pager::new(store, path.as_deref()).await
             }));
             let mut pager: Option<sessions::Pager> = None;
             let mut pending_keys = VecDeque::new();
@@ -3933,10 +3933,7 @@ impl Ui {
                         result = async { loading.as_mut().unwrap().await }, if loading.is_some() => {
                             loading = None;
                             match result {
-                                Ok((loaded, notes)) => {
-                                    pager = Some(loaded);
-                                    if !notes.is_empty() { self.message = Some(notes.join("; ")); }
-                                }
+                                Ok(loaded) => pager = Some(loaded),
                                 Err(error) => {
                                     self.message = Some(format!("session catalog: {error:#}"));
                                     break None;
@@ -3994,7 +3991,7 @@ impl Ui {
                     searching = true;
                     loading = Some(Box::pin(async move {
                         page.start_search().await?;
-                        Ok((page, Vec::new()))
+                        Ok(page)
                     }));
                     continue;
                 }
@@ -4008,26 +4005,14 @@ impl Ui {
                 ) {
                     let path = current.clone();
                     loading = Some(Box::pin(async move {
-                        let notes = match key.code {
-                            KeyCode::Up | KeyCode::Char('k') => {
-                                page.up().await?;
-                                Vec::new()
-                            }
-                            KeyCode::Down | KeyCode::Char('j') => {
-                                page.down().await?;
-                                Vec::new()
-                            }
-                            KeyCode::PageDown => {
-                                page.next_page().await?;
-                                Vec::new()
-                            }
-                            KeyCode::PageUp => {
-                                page.previous_page().await?;
-                                Vec::new()
-                            }
+                        match key.code {
+                            KeyCode::Up | KeyCode::Char('k') => page.up().await?,
+                            KeyCode::Down | KeyCode::Char('j') => page.down().await?,
+                            KeyCode::PageDown => page.next_page().await?,
+                            KeyCode::PageUp => page.previous_page().await?,
                             _ => page.refresh(path.as_deref()).await?,
-                        };
-                        Ok((page, notes))
+                        }
+                        Ok(page)
                     }));
                 } else {
                     pager = Some(page);
@@ -4035,7 +4020,10 @@ impl Ui {
             }
         };
         if let Some(session) = selected {
-            self.select_saved_session(snapshot.generation, session);
+            self.select_saved_session(
+                snapshot.generation,
+                std::path::PathBuf::from(session.path.unwrap_or_default()),
+            );
         }
         self.refit_with_keys(screen, keys).await
     }
@@ -6285,6 +6273,8 @@ mod tests {
     mod hyperlinks;
     mod local_providers;
     pub(crate) use local_providers::LocalProviders;
+    mod local_sessions;
+    pub(crate) use local_sessions::LocalSessions;
     mod provider_dispatch;
     mod restored_history;
     mod terminal_loss;
@@ -6623,6 +6613,7 @@ mod tests {
                 browser: None,
                 providers: None,
                 sessions: None,
+                journals: None,
                 save_selection: None,
                 show_reasoning,
                 scrollback: tokio::sync::watch::channel(Scrollback {
@@ -10377,8 +10368,8 @@ mod tests {
         store.create(&path, &meta).unwrap();
         let queue = Arc::new(fake::Queue::with(Some(&path), None));
         let mut ui = ui(false);
-        ui.opts.sessions = Some(store.clone());
-        ui.name_saves = names::Saves::new(Some(store.clone()));
+        ui.opts.sessions = Some(LocalSessions::of(store.clone()));
+        ui.name_saves = names::Saves::new(Some(LocalSessions::of(store.clone())));
         ui.inbox = queue.clone();
         let mut screen = Recorder::new(160);
         {

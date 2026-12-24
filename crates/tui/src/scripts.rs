@@ -460,7 +460,7 @@ impl Ui {
             #[cfg(test)]
             None => Arc::new(link::StoreCalls(
                 self.opts
-                    .sessions
+                    .journals
                     .clone()
                     .ok_or("this session keeps no call log")?,
             )),

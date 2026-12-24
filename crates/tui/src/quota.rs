@@ -811,7 +811,7 @@ mod tests {
     }
 
     enum Reply {
-        Now(pb::QuotaReport),
+        Now(Box<pb::QuotaReport>),
         Held(tokio::sync::oneshot::Receiver<pb::QuotaReport>),
     }
 
@@ -826,7 +826,10 @@ mod tests {
 
     impl Source {
         fn push(&self, report: pb::QuotaReport) {
-            self.replies.lock().unwrap().push_back(Reply::Now(report));
+            self.replies
+                .lock()
+                .unwrap()
+                .push_back(Reply::Now(Box::new(report)));
         }
         fn push_held(&self) -> Held {
             let (complete, wait) = tokio::sync::oneshot::channel();
@@ -934,7 +937,7 @@ mod tests {
                 // The whole guard, not only its flag: dropping the read drops it.
                 let mut guard = guard;
                 let report = match reply {
-                    Some(Reply::Now(report)) => report,
+                    Some(Reply::Now(report)) => *report,
                     Some(Reply::Held(wait)) => wait
                         .await
                         .unwrap_or_else(|_| unavailable(pb::QuotaErrorKind::NoData)),
@@ -1183,7 +1186,7 @@ mod tests {
         meter.source_label = Some("Reported allowance".into());
         meter.source_window_label = Some("Reported allowance".into());
         meter.source_group_label = Some("Reported allowance".into());
-        meter.source_severity = other("<b>odd</b>\u{1b}[31m".into()).into();
+        meter.source_severity = other("<b>odd</b>\u{1b}[31m").into();
         let mut rows = Rows::default();
         meter_lines(&mut rows, &meter, 0);
         let text = wrap(rows, 120)
@@ -1328,7 +1331,7 @@ mod tests {
         meter.source_group_label = Some(hostile.into());
         meter.source_scope_labels = vec![hostile.into(), "another scope".into()];
         meter.source_window_label = Some(hostile.into());
-        meter.source_severity = other(hostile.into()).into();
+        meter.source_severity = other(hostile).into();
         let pane = pane_with(report);
         let lines = pane.lines(120, Instant::now());
         let text = lines.join("\n");

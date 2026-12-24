@@ -507,53 +507,6 @@ async fn the_browser_view_shows_the_browsers_watch_lists() {
 }
 
 #[test]
-fn remote_catalog_pages_with_stable_order_and_matching_filters() {
-    let summaries = vec![("a", 1, "p"), ("b", 2, "p"), ("c", 2, "p"), ("d", 3, "q")]
-        .into_iter()
-        .map(|(id, activity, cwd)| pb::ConversationSummary {
-            id: id.into(),
-            path: Some(format!("/{id}.jsonl")),
-            activity,
-            cwd: cwd.into(),
-            ..Default::default()
-        })
-        .collect::<Vec<_>>();
-    let query = SessionQuery {
-        project: Some("p".into()),
-        limit: 2,
-        after: None,
-    };
-    let first = session_page(summaries.clone(), &query).unwrap();
-    assert_eq!(
-        first
-            .sessions
-            .iter()
-            .map(|s| s.path.to_str().unwrap())
-            .collect::<Vec<_>>(),
-        ["/c.jsonl", "/b.jsonl"]
-    );
-    let next = SessionQuery {
-        after: first.next,
-        ..query.clone()
-    };
-    let second = session_page(summaries.clone(), &next).unwrap();
-    assert_eq!(second.sessions.len(), 1);
-    assert_eq!(second.sessions[0].path, Path::new("/a.jsonl"));
-    assert!(second.next.is_none());
-    assert!(
-        session_page(
-            summaries.clone(),
-            &SessionQuery {
-                project: None,
-                ..next
-            }
-        )
-        .is_err()
-    );
-    assert!(session_page(summaries, &SessionQuery { limit: 0, ..query }).is_err());
-}
-
-#[test]
 fn detach_hint_is_a_complete_pasteable_command() {
     assert_eq!(
         detach_hint(

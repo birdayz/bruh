@@ -149,11 +149,7 @@ impl Ui {
     /// The saved-session picker's choice. A journal another live view shows
     /// is focused; anything else is the connection's to open, switch to or
     /// reload ([`link::Queue::select_session`]).
-    pub(super) fn select_saved_session(
-        &mut self,
-        generation: u64,
-        selected: bruh_core::session_store::SessionInfo,
-    ) {
+    pub(super) fn select_saved_session(&mut self, generation: u64, selected: std::path::PathBuf) {
         let current = self.inbox.snapshot();
         if current.generation != generation {
             self.message =
@@ -161,10 +157,10 @@ impl Ui {
             self.dirty = true;
             return;
         }
-        if self.focus_live_path(&selected.path) {
+        if self.focus_live_path(&selected) {
             return;
         }
-        match self.inbox.select_session(generation, selected.path) {
+        match self.inbox.select_session(generation, selected) {
             link::Selected::Changed => {
                 self.message =
                     Some("session changed while the panel was open; reopen it to select".into());

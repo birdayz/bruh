@@ -2201,6 +2201,42 @@ async fn render_turn(agent: &mut Agent, prompt: Option<&str>, think: bool) -> Re
     }
 }
 
+/// The plain line reader's `:name`: shows, sets or (`-`) clears the session's
+/// name in its store, without a model call.
+async fn name_session(
+    store: Option<Arc<dyn SessionStore>>,
+    path: Option<PathBuf>,
+    name: Option<String>,
+) -> String {
+    let result = tokio::task::spawn_blocking(move || -> Result<String> {
+        let path = path.ok_or_else(|| anyhow::anyhow!("no session to name"))?;
+        let store = store.ok_or_else(|| anyhow::anyhow!("session storage is disabled"))?;
+        let current = store.metadata(&path)?;
+        let Some(name) = name else {
+            return Ok(current.name.map_or_else(
+                || "session is unnamed".into(),
+                |n| format!("session name: {n}"),
+            ));
+        };
+        let name = if name == "-" {
+            None
+        } else {
+            Some(bruh_core::session_store::validate_name(&name)?)
+        };
+        let saved = store.rename(&path, current.revision, name)?;
+        Ok(saved.name.map_or_else(
+            || "session name cleared".into(),
+            |n| format!("session named: {n}"),
+        ))
+    })
+    .await;
+    match result {
+        Ok(Ok(message)) => message,
+        Ok(Err(error)) => format!("{error:#}"),
+        Err(error) => format!("session name operation failed: {error}"),
+    }
+}
+
 async fn compact(agent: &mut Agent, think: bool) -> Result<()> {
     let (tx, rx) = event::channel();
     let render = tokio::spawn(async move {
@@ -2488,7 +2524,7 @@ async fn repl(
             }
             println!(
                 "{}",
-                bruh_tui::name_session(
+                name_session(
                     session_store.clone(),
                     agent.session_path().map(Path::to_path_buf),
                     (!name.is_empty()).then(|| name.to_owned())

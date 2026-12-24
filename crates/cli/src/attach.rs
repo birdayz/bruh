@@ -20,10 +20,6 @@ use bruh_core::delivery;
 use bruh_core::event::EventTx;
 use bruh_core::plugin::{CommandOutput, PluginControl, PluginInput, PluginStatus};
 use bruh_core::provider::ProviderId;
-use bruh_core::session::{Loaded, Meta, SessionWriter};
-use bruh_core::session_store::{
-    SessionCursor, SessionInfo, SessionPage, SessionQuery, SessionStore,
-};
 use bruh_proto::client::{Channel, ConnectError, ErrorCode, Transport, WatchStream};
 use bruh_proto::pb;
 use bruh_proto::service::BruhServiceClient;
@@ -581,7 +577,8 @@ impl Views {
             providers: Some(link.clone()),
             sessions: self
                 .catalog
-                .then(|| Arc::new(RemoteStore(link.clone())) as Arc<dyn SessionStore>),
+                .then(|| link.clone() as Arc<dyn bruh_tui::link::Sessions>),
+            journals: None,
             save_selection: self.save_selection.clone(),
             show_reasoning: self.think,
             scrollback: self.scrollback.clone(),
@@ -3613,181 +3610,46 @@ impl bruh_tui::link::ExecutionCalls for Link {
     }
 }
 
-struct RemoteStore(Arc<Link>);
-
-impl RemoteStore {
-    fn summaries(&self) -> Result<Vec<pb::ConversationSummary>> {
-        self.0
-            .call(
-                self.0
-                    .client
-                    .list_conversations(pb::ListConversationsRequest::default()),
-            )
-            .map(|r| r.into_owned().conversations)
-    }
-
-    fn summary_to_info(s: pb::ConversationSummary) -> SessionInfo {
-        let provider = s.provider.as_option().map_or_else(
-            || ProviderId::default_instance("anthropic"),
-            bruh_web::provider_identity::from_proto,
-        );
-        SessionInfo {
-            path: PathBuf::from(s.path.unwrap_or_default()),
-            name: s.name.filter(|name| !name.is_empty()),
-            meta: Meta {
-                provider,
-                model: s.model,
-                cwd: s.cwd,
-            },
-            activity: s.activity,
-            revision: s.revision,
-        }
-    }
-
-    fn id_from_path(path: &Path) -> Result<String> {
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .context("invalid session path")?;
-        Ok(stem.strip_prefix("web-").unwrap_or(stem).to_string())
-    }
-}
-
-fn session_page(
-    summaries: Vec<pb::ConversationSummary>,
-    query: &SessionQuery,
-) -> Result<SessionPage> {
-    anyhow::ensure!(
-        (1..=200).contains(&query.limit),
-        "session page limit must be 1..=200"
-    );
-    if let Some(after) = &query.after {
-        anyhow::ensure!(
-            after.project == query.project,
-            "session cursor belongs to different filters"
-        );
-    }
-    let mut sessions: Vec<_> = summaries
-        .into_iter()
-        .filter(|s| s.path.as_ref().is_some_and(|p| !p.is_empty()))
-        .map(RemoteStore::summary_to_info)
-        .filter(|s| {
-            query.project.as_ref().is_none_or(|p| &s.meta.cwd == p)
-                && query
-                    .after
-                    .as_ref()
-                    .is_none_or(|a| (s.activity, &s.path) < (a.activity, &a.path))
-        })
-        .collect();
-    sessions.sort_unstable_by(|a, b| (b.activity, &b.path).cmp(&(a.activity, &a.path)));
-    let more = sessions.len() > query.limit;
-    sessions.truncate(query.limit);
-    let next = more
-        .then(|| {
-            sessions.last().map(|s| SessionCursor {
-                activity: s.activity,
-                path: s.path.clone(),
-                project: query.project.clone(),
-            })
-        })
-        .flatten();
-    Ok(SessionPage { sessions, next })
-}
-
-impl SessionStore for RemoteStore {
-    fn create(&self, _path: &Path, _meta: &Meta) -> Result<Box<dyn SessionWriter>> {
-        bail!("an attached terminal writes no journal")
-    }
-    fn open(&self, _path: &Path) -> Result<Box<dyn SessionWriter>> {
-        bail!("an attached terminal writes no journal")
-    }
-    fn load(&self, path: &Path) -> Result<Loaded> {
-        // Read only the display projection maintained by Watch. An attached
-        // frontend must never open the daemon's journals, even on this host.
-        let state = self.0.state.lock().unwrap();
-        let (name, meta) = if state.session_path.as_deref() == Some(path) {
-            (
-                bruh_agents::ROOT,
-                Meta {
-                    provider: state.settings.provider.clone(),
-                    model: state.settings.model.clone(),
-                    cwd: state.cwd.display().to_string(),
-                },
-            )
-        } else {
-            let agent = state
-                .agents
-                .iter()
-                .find(|a| a.journal.as_deref() == Some(path))
-                .context("the session is not part of the watched conversation")?;
-            (
-                agent.name.as_str(),
-                Meta {
-                    provider: agent.provider.clone(),
-                    model: agent.model.clone(),
-                    cwd: agent.cwd.display().to_string(),
-                },
-            )
-        };
-        // The terminal reads transcripts from `Watch`, not as journals.
-        let _ = name;
-        let items: Vec<bruh_core::Item> = Vec::new();
-        Ok(Loaded {
-            meta,
-            records: Vec::new(),
-            items,
-            usage: Vec::new(),
-            auxiliary: Vec::new(),
+/// The host's saved conversations, for the session picker and `:name`.
+impl bruh_tui::link::Sessions for Link {
+    fn conversations(&self) -> BoxFuture<'static, Result<pb::ListConversationsResponse>> {
+        let client = self.client.clone();
+        self.later(async move {
+            client
+                .list_conversations(pb::ListConversationsRequest::default())
+                .await
+                .map(|response| response.into_owned())
         })
     }
-    fn list(&self, query: &SessionQuery) -> Result<SessionPage> {
-        session_page(self.summaries()?, query)
+
+    fn shown(&self) -> Option<pb::ConversationSummary> {
+        // A newly attached conversation's journal is written once there is
+        // something to save: until then only Watch knows its name.
+        let state = self.state.lock().unwrap();
+        let path = state.session_path.as_ref()?;
+        Some(pb::ConversationSummary {
+            id: state.id.clone(),
+            title: state.title.clone().unwrap_or_default(),
+            model: state.settings.model.clone(),
+            revision: state.title_revision,
+            cwd: state.cwd.display().to_string(),
+            provider: bruh_web::provider_identity::to_proto(&state.settings.provider).into(),
+            path: Some(path.display().to_string()),
+            name: state.title.clone(),
+            ..Default::default()
+        })
     }
-    fn metadata(&self, path: &Path) -> Result<SessionInfo> {
-        let id = Self::id_from_path(path)?;
-        self.summaries()?
-            .into_iter()
-            .find(|s| s.id == id || s.path.as_deref().map(Path::new) == Some(path))
-            .map(Self::summary_to_info)
-            .or_else(|| {
-                // A newly attached conversation has a deferred writer: Watch
-                // owns its metadata before the journal appears in the catalog.
-                let state = self.0.state.lock().unwrap();
-                (state.session_path.as_deref() == Some(path)).then(|| SessionInfo {
-                    path: path.to_path_buf(),
-                    name: state.title.clone(),
-                    meta: Meta {
-                        provider: state.settings.provider.clone(),
-                        model: state.settings.model.clone(),
-                        cwd: state.cwd.display().to_string(),
-                    },
-                    activity: 0,
-                    revision: state.title_revision,
-                })
-            })
-            .with_context(|| format!("no session metadata for {}", path.display()))
-    }
-    fn rename(&self, path: &Path, revision: u64, name: Option<&str>) -> Result<SessionInfo> {
-        let mut info = self.metadata(path)?;
-        let id = Self::id_from_path(path)?;
-        let resp = self
-            .0
-            .call(
-                self.0
-                    .client
-                    .rename_conversation(pb::RenameConversationRequest {
-                        id,
-                        title: name.unwrap_or_default().to_string(),
-                        revision,
-                        ..Default::default()
-                    }),
-            )?
-            .into_owned();
-        info.name = (!resp.title.is_empty()).then_some(resp.title);
-        info.revision = resp.revision;
-        Ok(info)
-    }
-    fn reconcile(&self) -> Result<Vec<String>> {
-        Ok(Vec::new())
+
+    fn rename(
+        &self,
+        request: pb::RenameConversationRequest,
+    ) -> BoxFuture<'static, Result<pb::RenameConversationResponse>> {
+        let client = self.client.clone();
+        self.later(async move {
+            client
+                .rename_conversation(request)
+                .await
+                .map(|response| response.into_owned())
+        })
     }
 }

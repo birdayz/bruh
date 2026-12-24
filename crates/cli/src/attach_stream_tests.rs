@@ -3,6 +3,8 @@
 use super::*;
 use async_trait::async_trait;
 use bruh_core::provider::Provider;
+use bruh_core::session::{Loaded, Meta, SessionWriter};
+use bruh_core::session_store::{SessionInfo, SessionPage, SessionQuery, SessionStore};
 
 #[path = "attach_switch_tests.rs"]
 mod switch_tests;
