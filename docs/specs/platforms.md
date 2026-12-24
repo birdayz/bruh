@@ -24,6 +24,7 @@ means a `sys/windows.rs` per module and removing the `compile_error!`.
 | Workspace mounts of computers (SSHFS/FUSE) | yes | no |
 | Noticing that a finished command left something running that holds its output | yes | no; the call returns as on Linux, without the note |
 | VM sandbox host and guest daemon (Firecracker, KVM, vsock) | yes | no; the `bruh sandbox` client works |
+| `fs.watch` in `script` (inotify) | yes | no; it fails with ENOSYS |
 
 Porting the macOS gaps is tracked in
 [#29](https://github.com/birdayz/bruh/issues/29).
