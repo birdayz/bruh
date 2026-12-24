@@ -73,7 +73,8 @@ pub async fn run(
     let store = tokio::task::spawn_blocking(move || storage.open(&root)).await??;
     // SIGTERM, a closed terminal (SIGHUP), Ctrl-C and SIGQUIT end the server
     // the same way: every session closes, its work gets its grace. A second
-    // signal while that runs kills what is left and exits at once.
+    // signal while that runs, other than a repeated SIGHUP, kills what is
+    // left and exits at once.
     let mut signals = crate::lifecycle::Signals::install()?;
     let shutdown = async move {
         signals.recv().await;

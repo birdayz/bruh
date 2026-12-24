@@ -198,13 +198,8 @@ impl<'a> Run<'a> {
     /// Record the picture as it is now, while something animates: a spinner
     /// frame is not a difference, so every frame is the same glyph here.
     fn glance(&mut self, label: &str) {
-        // Between frames, as a terminal shows them: a read can end in the
-        // middle of a synchronized update, and a loaded machine makes that
-        // likely.
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while self.pty.vt.sync_depth != 0 && std::time::Instant::now() < deadline {
-            self.pty.pump(Duration::from_millis(5));
-        }
+        // Between frames, as a terminal shows them.
+        self.pty.finish_frame();
         let mut seen = Seen::of(self.pty);
         for row in &mut seen.rows {
             let spinning = row.chars().any(|c| ('\u{2800}'..='\u{28ff}').contains(&c));
@@ -249,18 +244,28 @@ fn quit(pty: &mut Pty) {
 }
 
 /// What a person sees, once the terminal has gone quiet.
+///
+/// The live region keeps the rows it has grown to as blanks above the prompt
+/// until history takes them (`live_rows`' floor in the TUI), so how many
+/// blanks sit there is the tallest frame a terminal happened to draw, which
+/// is timing, not parity. Those blanks, and the empty rows above the first
+/// one written, are left out; every other blank row is compared. Under an
+/// alternate screen the primary rows it covers are included
+/// (`styled_document`), and the blanks they end in are the same leftover. A
+/// held blank also moves everything up a row, so the cursor's row is
+/// counted from the end.
 #[derive(PartialEq)]
 struct Seen {
     rows: Vec<String>,
-    cursor: (usize, usize, bool),
+    /// Column, visibility, and how many rows follow the cursor's, to the last written one.
+    cursor: (usize, bool, usize),
     title: Option<String>,
 }
 
 impl Seen {
     fn of(pty: &Pty) -> Self {
-        let mut rows: Vec<String> = pty
-            .vt
-            .styled_transcript()
+        let (document, cursor_row, alternate) = pty.vt.styled_document();
+        let mut rows: Vec<String> = document
             .iter()
             .map(|row| {
                 let masked = mask_receipt(&mask_uuids(&mask_journal(&harness::mask_timings(row))));
@@ -275,13 +280,32 @@ impl Seen {
                 }
             })
             .collect();
-        mask_daemon(&mut rows);
-        while rows.last().is_some_and(String::is_empty) {
-            rows.pop();
+        let last = rows.iter().rposition(|row| !row.is_empty()).unwrap_or(0);
+        let after = last.saturating_sub(cursor_row);
+        rows.truncate(last + 1);
+        if let Some(alternate) = alternate.filter(|at| *at <= rows.len()) {
+            // The covered screen ends where its live region was: what it held
+            // there is the same leftover as above a prompt.
+            let held = rows[..alternate]
+                .iter()
+                .rev()
+                .take_while(|row| row.is_empty())
+                .count();
+            rows.drain(alternate - held..alternate);
+        } else if let Some(prompt) = rows.iter().rposition(|row| is_prompt(row)) {
+            let held = rows[..prompt]
+                .iter()
+                .rev()
+                .take_while(|row| row.is_empty())
+                .count();
+            rows.drain(prompt - held..prompt);
         }
+        let first = rows.iter().position(|row| !row.is_empty()).unwrap_or(0);
+        rows.drain(..first);
+        mask_daemon(&mut rows);
         Seen {
             rows,
-            cursor: (pty.vt.cx, pty.vt.cy, pty.vt.visible),
+            cursor: (pty.vt.cx, pty.vt.visible, after),
             title: pty
                 .vt
                 .titles
@@ -291,8 +315,14 @@ impl Seen {
     }
 }
 
-/// A script's nested call row: four columns in, then a settled call's glyph.
-fn nested_call(row: &str) -> bool {
+/// The prompt row: `>` with or without a draft, under its styles.
+fn is_prompt(row: &str) -> bool {
+    let plain = plain_text(row);
+    plain == ">" || plain.starts_with("> ")
+}
+
+/// A styled row's text without its `⟦…⟧` style marks.
+fn plain_text(row: &str) -> String {
     let mut plain = String::new();
     let mut style = false;
     for c in row.chars() {
@@ -304,6 +334,11 @@ fn nested_call(row: &str) -> bool {
         }
     }
     plain
+}
+
+/// A script's nested call row: four columns in, then a settled call's glyph.
+fn nested_call(row: &str) -> bool {
+    plain_text(row)
         .strip_prefix("    ")
         .and_then(|rest| rest.chars().next())
         .is_some_and(|glyph| "✎•❯✘".contains(glyph))
@@ -478,11 +513,38 @@ fn held_bash(id: &str, entered: &str, release: &str, output: &str) -> serde_json
     }).to_string()})
 }
 
-/// Wait for the prompt to come back with nothing running.
+/// Wait until the last turn has ended: the prompt is back, nothing runs, and
+/// the turn's footer is under its `── YOU` header. An idle agent alone is not
+/// that: its turn's end may not have reached the terminal yet, and a message
+/// typed then would join the same turn in one terminal and start a new one in
+/// another.
 fn until_idle(pty: &mut Pty) {
     pty.until_within(Duration::from_secs(60), |vt| {
-        vt.prompt().is_some() && !vt.status().contains("TOOLCLL") && !vt.status().contains("RUN")
+        vt.prompt().is_some()
+            && !vt.status().contains("TOOLCLL")
+            && !vt.status().contains("RUN")
+            && last_turn_ended(&vt.transcript())
     });
+}
+
+/// Whether a turn footer ("  done · 1 tool · …") follows the last `── YOU`.
+fn last_turn_ended(rows: &[String]) -> bool {
+    let Some(header) = rows.iter().rposition(|row| row.starts_with("── YOU")) else {
+        return true;
+    };
+    rows[header..].iter().any(|row| {
+        let Some(rest) = row.strip_prefix("  ") else {
+            return false;
+        };
+        let mut parts = rest.split(" · ");
+        let label = parts.next().unwrap_or_default();
+        let tools = parts.next().unwrap_or_default();
+        !label.is_empty()
+            && !label.contains(' ')
+            && tools
+                .split_once(' ')
+                .is_some_and(|(n, word)| n.parse::<usize>().is_ok() && word.starts_with("tool"))
+    })
 }
 
 #[test]

@@ -2679,25 +2679,35 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_timeout_whose_pipes_stay_open_is_abandoned_after_the_drain() {
-        let (_d, ctx) = fixture();
+        let (dir, ctx) = fixture();
+        let pidfile = dir.path().join("escaped.pid");
         let started = std::time::Instant::now();
         // setsid leaves the group, and the escaped sleep keeps stdout open.
+        // It outlives any bound a loaded machine could need by far, so the
+        // bound below tells "abandoned after the drain" from "waited for it"
+        // however slow the run.
         let out = run(
             &Bash::default(),
             &ctx,
             // Long enough for setsid to have started on a slow CI runner.
-            json!({ "command": "setsid sleep 20 & sleep 30", "timeout_ms": 1500 }),
+            json!({
+                "command": format!("setsid sleep 300 & echo $! > {}; sleep 30", pidfile.display()),
+                "timeout_ms": 5000,
+            }),
         )
         .await;
+        if let Ok(pid) = std::fs::read_to_string(&pidfile) {
+            unsafe { libc::kill(pid.trim().parse().unwrap_or(0), libc::SIGKILL) };
+        }
         assert!(out.is_error);
         assert!(
-            out.text.starts_with("(timed out after 1500ms"),
+            out.text.starts_with("(timed out after 5000ms"),
             "{}",
             out.text
         );
         assert!(out.text.contains("left its process group"), "{}", out.text);
         assert!(
-            started.elapsed() < Duration::from_secs(10),
+            started.elapsed() < Duration::from_secs(120),
             "waited for the escaped process"
         );
     }
@@ -2715,18 +2725,23 @@ mod tests {
             &Bash::default(),
             &ctx,
             json!({
+                // The server outlives any bound a loaded machine could need,
+                // so the one below cannot mistake slowness for waiting.
                 "command": format!(
-                    "echo starting; sleep 30 & echo $! > {}; echo started",
+                    "echo starting; sleep 300 & echo $! > {}; echo started",
                     pidfile.display()
                 ),
-                "timeout_ms": 20_000,
+                "timeout_ms": 200_000,
             }),
         )
         .await;
         assert!(!out.is_error, "{}", out.text);
         assert!(out.text.starts_with("starting\nstarted"), "{}", out.text);
         assert!(out.text.contains("it was left running"), "{}", out.text);
-        assert!(started.elapsed() < Duration::from_secs(10), "waited for it");
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "waited for it"
+        );
         let pid: i32 = std::fs::read_to_string(&pidfile)
             .unwrap()
             .trim()
@@ -2747,9 +2762,12 @@ mod tests {
             json!({ "command": "sleep 30 >/dev/null 2>&1 & echo ok", "timeout_ms": 20_000 }),
         )
         .await;
+        // Held for the drain, the result would say the sleep was left running
+        // (the drain timing out is what notices it). The time bound only has
+        // to tell the quick path from the 30 s the sleep holds on.
         assert_eq!(out.text, "ok\n");
         assert!(
-            started.elapsed() < Duration::from_secs(1),
+            started.elapsed() < Duration::from_secs(25),
             "{:?}",
             started.elapsed()
         );

@@ -627,7 +627,7 @@ async fn stale_discovery_probes_never_claim_ownership_or_fail_on_unlink() {
     let directory = Directory::new(temp.path()).unwrap();
     let target = agent(temp.path(), "target", vec![]);
     let socket = temp.path().join("stale.sock");
-    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    bruh_testkit::stale_unix_socket(&socket);
     let stale = Owner {
         id: "target".into(),
         identity: Identity {

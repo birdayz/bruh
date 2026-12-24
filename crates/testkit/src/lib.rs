@@ -41,6 +41,44 @@ pub fn write_executable(path: impl AsRef<Path>, contents: impl AsRef<[u8]>, mode
     );
 }
 
+/// A socket file nobody listens on, as a crashed daemon leaves one.
+///
+/// Bound in a forked child that exits at once, never in this process: a
+/// listener bound and dropped here is still listening while any child
+/// another test thread forked meanwhile holds its descriptor (until that
+/// child execs, close-on-exec or not), and a connect then succeeds.
+pub fn stale_unix_socket(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    let bytes = path.as_os_str().as_bytes();
+    assert!(bytes.len() < address.sun_path.len());
+    for (to, from) in address.sun_path.iter_mut().zip(bytes) {
+        *to = *from as libc::c_char;
+    }
+    let length = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+    // SAFETY: the child only calls the async-signal-safe socket, bind,
+    // listen and _exit on memory prepared before the fork.
+    unsafe {
+        let child = libc::fork();
+        assert!(child >= 0, "fork: {}", std::io::Error::last_os_error());
+        if child == 0 {
+            let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+            let bound = fd >= 0
+                && libc::bind(fd, (&raw const address).cast(), length) == 0
+                && libc::listen(fd, 1) == 0;
+            libc::_exit(if bound { 0 } else { 1 });
+        }
+        let mut status = 0;
+        assert_eq!(libc::waitpid(child, &mut status, 0), child);
+        assert!(
+            libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+            "binding {} in the child failed",
+            path.display()
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +135,43 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    /// The other half of the same race: a listener bound here and dropped
+    /// can still accept while threads spawn. One bound by `stale_unix_socket`
+    /// never does.
+    #[test]
+    fn a_stale_socket_refuses_while_other_threads_spawn() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = std::env::temp_dir().join(format!("bruh-testkit-stale-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let spawners: Vec<_> = (0..4)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let _ = Command::new("true").status();
+                    }
+                })
+            })
+            .collect();
+        let mut accepted = 0;
+        for i in 0..300 {
+            let path = dir.join(format!("s{i}"));
+            stale_unix_socket(&path);
+            if !matches!(std::os::unix::net::UnixStream::connect(&path),
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused)
+            {
+                accepted += 1;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        for spawner in spawners {
+            spawner.join().unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(accepted, 0);
     }
 }

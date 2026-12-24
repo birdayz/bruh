@@ -598,8 +598,14 @@ fn cancelling_compaction_keeps_later_queued_settings() {
     }
     pty.until_volatile(|vt| vt.status().contains("high (pending)"));
     pty.send(key::ESC);
-    pty.until_within(Duration::from_secs(3), |vt| {
+    // Until the queued effort has been applied, not just shown pending: the
+    // cancellation's own notice ("action cancelled") stays under the status
+    // bar until the effort's result replaces it, and "high (pending)" alone
+    // matched while it was still there. Bounded below the
+    // compaction's 10 s, which is all it takes to show ESC cancelled it.
+    pty.until_within(Duration::from_secs(8), |vt| {
         vt.status().contains("high")
+            && !vt.status().contains("(pending)")
             && vt.status().contains("kept after cancel")
             && !vt.screen().contains("compacting…")
     });
@@ -2326,7 +2332,10 @@ fn the_caret_tracks_the_prompt_as_the_region_moves_down_the_screen() {
             .any(|r| r.contains("sleep") && !r.starts_with('•'))
     });
     pty.type_text("queued while waiting");
-    pty.until_volatile(|vt| vt.rows().iter().any(|r| r == "> queued while waiting"));
+    // Between frames: inside one the caret is wherever the paint left it.
+    pty.until_volatile(|vt| {
+        vt.sync_depth == 0 && vt.rows().iter().any(|r| r == "> queued while waiting")
+    });
 
     let prompt = pty.vt.prompt().unwrap();
     assert_eq!(pty.vt.typed(), "queued while waiting");

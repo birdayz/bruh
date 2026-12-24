@@ -38,6 +38,8 @@ pub struct Pty {
     pub raw: Vec<u8>,
     hold_replies: bool,
     held_output: Option<Vec<u8>>,
+    /// Stopped with `stop`: no frame in progress will be finished.
+    stopped: bool,
 }
 
 impl Pty {
@@ -95,6 +97,7 @@ impl Pty {
             raw: Vec::new(),
             hold_replies: false,
             held_output: None,
+            stopped: false,
         })
     }
 
@@ -288,12 +291,14 @@ impl Pty {
             );
             assert!(libc::WIFSTOPPED(status));
         }
+        self.stopped = true;
     }
 
     pub fn resume(&mut self) {
         unsafe {
             assert_eq!(libc::kill(self.child.id() as i32, libc::SIGCONT), 0);
         }
+        self.stopped = false;
     }
 
     /// An uncatchable exit: unlike Ctrl-D, no terminal-mode guards can run.
@@ -390,6 +395,10 @@ impl Pty {
     /// Wait for a shape in a deliberately animated live region. Unlike
     /// `until`, this does not wait for terminal silence after the predicate:
     /// a running-tool spinner has no silent frame until the tool finishes.
+    ///
+    /// It can also match mid-frame, inside a synchronized update, which some
+    /// tests mean to (a resume caught half written); one that reads the
+    /// caret or a whole screen after it requires `vt.sync_depth == 0`.
     pub fn until_volatile(&mut self, f: impl Fn(&Vt) -> bool) -> &mut Self {
         self.until_volatile_within(Duration::from_secs(30), f)
     }
@@ -446,12 +455,24 @@ impl Pty {
         }
     }
 
-    /// Keep servicing the PTY for a fixed interval, including terminal query
-    /// replies. Useful when the state under test is intentionally invisible.
+    /// Keep servicing the PTY for `duration`, including terminal query
+    /// replies, then on to the end of a frame in progress (`finish_frame`).
+    /// Useful when the state under test is intentionally invisible.
     pub fn pump_for(&mut self, duration: Duration) {
         let deadline = Instant::now() + duration;
         while Instant::now() < deadline {
             self.pump(Duration::from_millis(20));
+        }
+        self.finish_frame();
+    }
+
+    /// Pump to the end of a synchronized update in progress, so what is read
+    /// next is a screen a terminal would show rather than one half repainted.
+    /// Not while the program is stopped (`stop`): it would never finish it.
+    pub fn finish_frame(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !self.stopped && self.vt.sync_depth != 0 && Instant::now() < deadline {
+            self.pump(Duration::from_millis(5));
         }
     }
 

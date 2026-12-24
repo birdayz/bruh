@@ -110,11 +110,36 @@ impl Signals {
         signal
     }
 
+    /// Whether `signal` is the hangup this listens for.
+    fn is_hangup(&self, signal: i32) -> bool {
+        #[cfg(unix)]
+        {
+            self.streams[1].0 == signal
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = signal;
+            false
+        }
+    }
+
     /// From now on — teardown has begun — a signal means "now": kill every
     /// process group still owned and exit without waiting for the rest.
+    ///
+    /// A hangup is not one: nobody sends it twice to hurry bruh along. A
+    /// terminal that closes hangs up the session leader and the foreground
+    /// process group, and bruh can be both, so one closed terminal can deliver
+    /// two `SIGHUP`s, and the second must not cut short the grace the first
+    /// one's teardown gives.
     pub fn arm_hard_exit(mut self) {
         tokio::spawn(async move {
-            let signal = self.recv().await;
+            let signal = loop {
+                let signal = self.recv().await;
+                if self.is_hangup(signal) {
+                    continue;
+                }
+                break signal;
+            };
             bruh_core::process::kill_all();
             std::process::exit(128 + signal);
         });

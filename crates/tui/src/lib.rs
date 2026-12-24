@@ -1584,6 +1584,7 @@ impl Ui {
             .map(|secrets| secrets.subscribe());
         let mut tasks_watch = self.tasks.subscribe_tally();
         let mut tally = self.tasks.tally();
+        let mut plugins_watch = self.commands.subscribe();
         let mut connection_watch = self.connection.as_ref().map(|c| c.subscribe());
         let mut computers_watch = self.computers_watch();
         let mut exit_watch = self.opts.exit.clone();
@@ -1823,6 +1824,14 @@ impl Ui {
                         self.dirty = true;
                         self.draw_if_due(screen, Instant::now())?;
                     }
+                    continue;
+                }
+                // A plugin's status changed (a goal paused, say) with no
+                // event of its own to repaint: the status bar shows the new
+                // one rather than whatever was drawn last.
+                Ok(()) = plugins_watch.changed() => {
+                    self.dirty = true;
+                    self.draw_if_due(screen, Instant::now())?;
                     continue;
                 }
                 Some(()) = secret_news(&mut secrets_watch) => {
@@ -6055,6 +6064,9 @@ mod tests {
         reject_rebuild: bool,
         reject_history: bool,
         reject_live: bool,
+        /// Every live region presented, for a test that watches while the
+        /// main loop runs.
+        frames: Option<Arc<std::sync::Mutex<Vec<Vec<String>>>>>,
     }
 
     /// One thing the live region was asked to do.
@@ -6262,6 +6274,9 @@ mod tests {
             if !self.reject_live {
                 self.ops.push(Op::Live(frame.live.len()));
                 self.live_rows = frame.live.iter().map(|line| flatten(line)).collect();
+                if let Some(frames) = &self.frames {
+                    frames.lock().unwrap().push(self.live_rows.clone());
+                }
                 self.live_styled = frame.live.iter().map(|line| sketch(line)).collect();
             }
             Ok(Accepted {
@@ -9217,6 +9232,90 @@ mod tests {
         assert!(rec.text().contains("recovered answer"));
         assert!(!rec.text().contains("obsolete"));
         assert!(!ui.rebuild_requested);
+    }
+
+    /// Plugin statuses that a test changes while the terminal is idle.
+    struct Statuses {
+        statuses: std::sync::Mutex<Vec<bruh_core::plugin::PluginStatus>>,
+        updates: tokio::sync::watch::Sender<u64>,
+    }
+
+    impl link::CommandSource for Statuses {
+        fn names(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn prepare(&self, _: &str) -> Result<Option<bruh_core::plugin::CommandOutput>> {
+            Ok(None)
+        }
+        fn statuses(&self) -> Vec<bruh_core::plugin::PluginStatus> {
+            self.statuses.lock().unwrap().clone()
+        }
+        fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+            self.updates.subscribe()
+        }
+    }
+
+    /// A plugin's status changes with nothing else happening (no turn, no
+    /// key, no timer): the status bar shows it without waiting for some
+    /// other repaint.
+    #[tokio::test]
+    async fn a_plugin_status_that_changes_while_idle_is_shown() {
+        use bruh_core::plugin::{PluginStatus, PluginStatusState};
+        let status = |state| PluginStatus {
+            label: "goal".into(),
+            description: "test the change".into(),
+            state,
+        };
+        let statuses = Arc::new(Statuses {
+            statuses: std::sync::Mutex::new(vec![status(PluginStatusState::Working)]),
+            updates: tokio::sync::watch::channel(0).0,
+        });
+        let mut ui = ui(false);
+        ui.commands = statuses.clone();
+        let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut rec = Recorder::new(100);
+        rec.frames = Some(frames.clone());
+        let (mut keys, key_tx) = keys::Keys::scripted();
+        let shown = |frames: &std::sync::Mutex<Vec<Vec<String>>>| {
+            frames
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|rows| rows.iter().any(|row| row.contains("goal paused")))
+        };
+        let producer = {
+            let frames = frames.clone();
+            async move {
+                // Idle: the first frame is drawn, then nothing happens.
+                while frames.lock().unwrap().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                *statuses.statuses.lock().unwrap() = vec![status(PluginStatusState::Paused)];
+                statuses.updates.send_modify(|version| *version += 1);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !shown(&frames) && Instant::now() < deadline {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let painted = shown(&frames);
+                key_tx
+                    .send(Ok(TermEvent::Key(KeyEvent::new(
+                        KeyCode::Char('d'),
+                        KeyModifiers::CONTROL,
+                    ))))
+                    .unwrap();
+                painted
+            }
+        };
+        let (result, painted) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                ui.interact(&mut rec, &mut keys, RootLocation::Attached),
+                producer
+            )
+        })
+        .await
+        .unwrap();
+        result.unwrap();
+        assert!(painted, "the status bar never showed the paused goal");
     }
 
     fn press(ui: &mut Ui, c: char) -> Action {

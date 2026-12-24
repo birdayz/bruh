@@ -225,7 +225,10 @@ impl Vt {
     /// Trailing blanks are removed, as in `row`, unless something visible
     /// (a background or a link) is on them.
     pub fn styled_row(&self, y: usize) -> String {
-        let cells = &self.grid[y * self.w..(y + 1) * self.w];
+        self.styled_cells(&self.grid[y * self.w..(y + 1) * self.w])
+    }
+
+    fn styled_cells(&self, cells: &[Cell]) -> String {
         let end = cells
             .iter()
             .rposition(|cell| cell.visible() != Cell::default())
@@ -285,6 +288,28 @@ impl Vt {
         let mut all = self.styled_scrollback.clone();
         all.extend((0..self.h).map(|y| self.styled_row(y)));
         all
+    }
+
+    /// `styled_transcript`, with the primary screen an alternate screen is
+    /// covering between the scrollback and the alternate screen's rows: every
+    /// row the session has written, wherever it sits now. Returns the rows,
+    /// the index of the cursor's row among them, and where the alternate
+    /// screen's rows begin when one is open.
+    pub fn styled_document(&self) -> (Vec<String>, usize, Option<usize>) {
+        let mut all = self.styled_scrollback.clone();
+        if let Some(primary) = &self.primary {
+            all.extend(
+                primary
+                    .grid
+                    .chunks(primary.w)
+                    .take(primary.h)
+                    .map(|cells| self.styled_cells(cells)),
+            );
+        }
+        let alternate = self.primary.is_some().then_some(all.len());
+        let cursor = all.len() + self.cy;
+        all.extend((0..self.h).map(|y| self.styled_row(y)));
+        (all, cursor, alternate)
     }
 
     /// The screen as a block of text, for `assert_eq!` against a literal.

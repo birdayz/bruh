@@ -856,8 +856,7 @@ fn sweep_stale_sockets_reclaims_dead_sockets_and_preserves_live_and_recent_ones(
     let regular = dir.path().join("regular.sock");
     let other = dir.path().join("notes.txt");
 
-    let dead_listener = std::os::unix::net::UnixListener::bind(&dead).unwrap();
-    drop(dead_listener);
+    bruh_testkit::stale_unix_socket(&dead);
     let _live_listener = std::os::unix::net::UnixListener::bind(&live).unwrap();
     let keep_listener = std::os::unix::net::UnixListener::bind(&keep).unwrap();
     drop(keep_listener);
