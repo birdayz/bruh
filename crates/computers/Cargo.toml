@@ -20,4 +20,6 @@ russh = { version = "0.63.3", default-features = false, features = ["ring", "rsa
 russh-sftp = "3"
 
 [dev-dependencies]
+# Paused-clock tests (`start_paused`).
+tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3"
