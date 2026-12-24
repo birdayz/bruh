@@ -2210,7 +2210,7 @@ async fn app(extensions: Extensions) -> Result<()> {
             lifecycle::watchdog(lifecycle::EXIT_LIMIT);
             outcome
         };
-        signals.arm_hard_exit();
+        signals.arm_terminal_hard_exit();
         let grace = bruh_core::process::GRACE;
         let teardown = async {
             if let Some(denier) = non_interactive_denier {
@@ -2307,7 +2307,7 @@ async fn app(extensions: Extensions) -> Result<()> {
         lifecycle::watchdog(lifecycle::EXIT_LIMIT);
         ran
     };
-    signals.arm_hard_exit();
+    signals.arm_terminal_hard_exit();
     // The frontend is gone, and with it the turn it was driving. Say how that
     // ends in the journal (RFC 0035): suspended for the next executor if the
     // human did not ask to stop, stopped otherwise. A one-shot run has no next

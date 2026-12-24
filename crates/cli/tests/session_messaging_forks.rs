@@ -105,20 +105,38 @@ async fn real_terminal_fork_has_independent_messaging_and_native_grant_until_fro
         view.screen().contains("source seed answer") && view.status().contains("WAITING")
     });
     terminal_command(&mut terminal, ":name source-root");
+    let mut seen = Vec::new();
     let source_entry = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let entries = listed(&mut terminal, home.path()).await;
             if let Some(entry) = entries
-                .into_iter()
+                .iter()
                 .find(|entry| entry["name"] == "source-root" && entry["online"] == true)
             {
-                break entry;
+                break entry.clone();
             }
+            seen = entries;
             tokio::task::yield_now().await;
         }
     })
     .await
-    .expect("source root did not register its named session");
+    .unwrap_or_else(|_| {
+        // What the catalog and the owners said last, and what the terminal
+        // shows (a diagnostic, say), to tell a missing name from a missing
+        // owner.
+        let owners = std::fs::read_dir(home.path().join(".bruh/sessions/.messaging/owners"))
+            .map(|dir| {
+                dir.flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        panic!(
+            "source root did not register its named session\n--- last listed ---\n{seen:#?}\n\
+             --- owner files ---\n{owners:?}\n--- screen ---\n{}",
+            terminal.vt.screen()
+        )
+    });
     let source_id = source_entry["id"].as_str().unwrap().to_owned();
     terminal_command(&mut terminal, ":fork");
     terminal.until_within(Duration::from_secs(20), |view| {

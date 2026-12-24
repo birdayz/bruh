@@ -257,7 +257,7 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
         ended
     };
     drop(exit_tx);
-    signals.arm_hard_exit();
+    signals.arm_terminal_hard_exit();
     // The host is the terminal's: it closes as the terminal ended its roots.
     // A terminal that failed did not ask for a stop, so its turns are left
     // for whoever continues the journal.
