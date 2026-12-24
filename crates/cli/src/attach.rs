@@ -18,7 +18,7 @@ use anyhow::{Context as _, Result, bail};
 use bruh_core::action::Settings;
 use bruh_core::delivery;
 use bruh_core::event::EventTx;
-use bruh_core::plugin::{CommandOutput, PluginControl, PluginInput, PluginStatus};
+use bruh_core::plugin::{CommandOutput, PluginControl, PluginInput};
 use bruh_core::provider::ProviderId;
 use bruh_proto::client::{Channel, ConnectError, ErrorCode, Transport, WatchStream};
 use bruh_proto::pb;
@@ -1047,8 +1047,8 @@ struct State {
     /// The root's queue as the host last sent it, generations translated.
     inbox: pb::InboxSnapshot,
     delivery: Option<delivery::Snapshot>,
-    command_names: Vec<String>,
-    plugin_statuses: Vec<PluginStatus>,
+    /// The root's commands and what its plugins report, as last sent.
+    commands: pb::CommandCatalog,
     agents: Vec<bruh_agents::Entry>,
     deleted_agents: Vec<bruh_agents::Spec>,
     agent_deliveries: HashMap<String, delivery::Snapshot>,
@@ -1097,8 +1097,7 @@ impl Default for State {
                 ..Default::default()
             },
             delivery: None,
-            command_names: Vec::new(),
-            plugin_statuses: Vec::new(),
+            commands: pb::CommandCatalog::default(),
             agents: Vec::new(),
             deleted_agents: Vec::new(),
             agent_deliveries: HashMap::new(),
@@ -1228,8 +1227,7 @@ impl State {
             state.set_inbox(inbox);
         }
         if let Some(commands) = snapshot.commands.as_option() {
-            (state.command_names, state.plugin_statuses) =
-                proto_conv::commands_from_proto(commands);
+            state.commands = commands.clone();
         }
         Some(state)
     }
@@ -1851,11 +1849,7 @@ impl Link {
                 self.state.lock().unwrap().set_inbox(&inbox);
             }
             Update::Commands(commands) => {
-                let (names, statuses) = proto_conv::commands_from_proto(&commands);
-                let mut state = self.state.lock().unwrap();
-                state.command_names = names;
-                state.plugin_statuses = statuses;
-                drop(state);
+                self.state.lock().unwrap().commands = *commands;
                 self.commands.send_modify(|v| *v += 1);
             }
             Update::SessionSwitch(sw) => {
@@ -2962,7 +2956,7 @@ impl bruh_tui::link::Queue for Link {
 
 impl bruh_tui::link::CommandSource for Link {
     fn names(&self) -> Vec<String> {
-        self.state.lock().unwrap().command_names.clone()
+        self.state.lock().unwrap().commands.names.clone()
     }
     fn prepare(&self, line: &str) -> Result<Option<CommandOutput>> {
         let named = !line.contains(['\n', '\r'])
@@ -2971,7 +2965,8 @@ impl bruh_tui::link::CommandSource for Link {
                 self.state
                     .lock()
                     .unwrap()
-                    .command_names
+                    .commands
+                    .names
                     .iter()
                     .any(|known| known == name)
             });
@@ -3004,8 +2999,8 @@ impl bruh_tui::link::CommandSource for Link {
                 .map(proto_conv::command_table_from_proto),
         }))
     }
-    fn statuses(&self) -> Vec<PluginStatus> {
-        self.state.lock().unwrap().plugin_statuses.clone()
+    fn statuses(&self) -> Vec<pb::PluginStatusInfo> {
+        self.state.lock().unwrap().commands.statuses.clone()
     }
     fn subscribe(&self) -> watch::Receiver<u64> {
         self.commands.subscribe()

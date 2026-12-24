@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use bruh_core::delivery;
-use bruh_core::plugin::{CommandOutput, PluginControl, PluginInput, PluginStatus};
+use bruh_core::plugin::{CommandOutput, PluginControl, PluginInput};
 use bruh_core::provider::ProviderId;
 use bruh_proto::pb;
 use futures_util::future::BoxFuture;
@@ -176,7 +176,7 @@ pub trait CommandSource: Send + Sync {
     /// connection the command's input and control are applied where it ran,
     /// and only its message and table come back.
     fn prepare(&self, line: &str) -> Result<Option<CommandOutput>>;
-    fn statuses(&self) -> Vec<PluginStatus>;
+    fn statuses(&self) -> Vec<pb::PluginStatusInfo>;
     /// Bumped whenever statuses or what a command would show may have changed.
     fn subscribe(&self) -> watch::Receiver<u64>;
 }
@@ -191,8 +191,24 @@ impl CommandSource for bruh_core::plugin::Commands {
     fn prepare(&self, line: &str) -> Result<Option<CommandOutput>> {
         bruh_core::plugin::Commands::prepare(self, line)
     }
-    fn statuses(&self) -> Vec<PluginStatus> {
+    fn statuses(&self) -> Vec<pb::PluginStatusInfo> {
+        use bruh_core::plugin::PluginStatusState as State;
         bruh_core::plugin::Commands::statuses(self)
+            .into_iter()
+            .map(|status| pb::PluginStatusInfo {
+                label: status.label,
+                description: status.description,
+                state: match status.state {
+                    State::Working => pb::PluginStateKind::Working,
+                    State::Completed => pb::PluginStateKind::Completed,
+                    State::Blocked => pb::PluginStateKind::Blocked,
+                    State::Paused => pb::PluginStateKind::Paused,
+                    State::Failed => pb::PluginStateKind::Failed,
+                }
+                .into(),
+                ..Default::default()
+            })
+            .collect()
     }
     fn subscribe(&self) -> watch::Receiver<u64> {
         bruh_core::plugin::Commands::subscribe(self)

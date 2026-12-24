@@ -100,7 +100,7 @@ impl link::CommandSource for RemoteCommands {
         }
         Ok(None)
     }
-    fn statuses(&self) -> Vec<bruh_core::plugin::PluginStatus> {
+    fn statuses(&self) -> Vec<bruh_proto::pb::PluginStatusInfo> {
         Vec::new()
     }
     fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {

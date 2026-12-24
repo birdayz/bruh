@@ -5881,7 +5881,6 @@ impl Ui {
             .as_ref()
             .map(|name| format!("{name} · {here}"));
         let mut status = self.status.clone();
-        status.plugins = self.commands.statuses();
         let snapshot = self.inbox.snapshot();
         if let Some(desired) = snapshot.desired.as_option()
             && let Some(settings) = desired.settings.as_option()
@@ -5912,6 +5911,7 @@ impl Ui {
             view::Activity {
                 tasks: self.tasks.tally(),
                 tools: self.tools,
+                plugins: self.commands.statuses(),
                 agents: self.opts.agents.as_ref().map_or_else(Vec::new, |agents| {
                     agents::status_spans(
                         &agents.entries(),
@@ -9471,7 +9471,7 @@ mod tests {
 
     /// Plugin statuses that a test changes while the terminal is idle.
     struct Statuses {
-        statuses: std::sync::Mutex<Vec<bruh_core::plugin::PluginStatus>>,
+        statuses: std::sync::Mutex<Vec<bruh_proto::pb::PluginStatusInfo>>,
         updates: tokio::sync::watch::Sender<u64>,
     }
 
@@ -9482,7 +9482,7 @@ mod tests {
         fn prepare(&self, _: &str) -> Result<Option<bruh_core::plugin::CommandOutput>> {
             Ok(None)
         }
-        fn statuses(&self) -> Vec<bruh_core::plugin::PluginStatus> {
+        fn statuses(&self) -> Vec<bruh_proto::pb::PluginStatusInfo> {
             self.statuses.lock().unwrap().clone()
         }
         fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
@@ -9495,14 +9495,15 @@ mod tests {
     /// other repaint.
     #[tokio::test]
     async fn a_plugin_status_that_changes_while_idle_is_shown() {
-        use bruh_core::plugin::{PluginStatus, PluginStatusState};
-        let status = |state| PluginStatus {
+        use bruh_proto::pb;
+        let status = |state: pb::PluginStateKind| pb::PluginStatusInfo {
             label: "goal".into(),
             description: "test the change".into(),
-            state,
+            state: state.into(),
+            ..Default::default()
         };
         let statuses = Arc::new(Statuses {
-            statuses: std::sync::Mutex::new(vec![status(PluginStatusState::Working)]),
+            statuses: std::sync::Mutex::new(vec![status(pb::PluginStateKind::Working)]),
             updates: tokio::sync::watch::channel(0).0,
         });
         let mut ui = ui(false);
@@ -9525,7 +9526,7 @@ mod tests {
                 while frames.lock().unwrap().is_empty() {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
-                *statuses.statuses.lock().unwrap() = vec![status(PluginStatusState::Paused)];
+                *statuses.statuses.lock().unwrap() = vec![status(pb::PluginStateKind::Paused)];
                 statuses.updates.send_modify(|version| *version += 1);
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while !shown(&frames) && Instant::now() < deadline {
@@ -10922,7 +10923,7 @@ mod tests {
             fn prepare(&self, _: &str) -> Result<Option<bruh_core::plugin::CommandOutput>> {
                 Ok(None)
             }
-            fn statuses(&self) -> Vec<bruh_core::plugin::PluginStatus> {
+            fn statuses(&self) -> Vec<pb::PluginStatusInfo> {
                 Vec::new()
             }
             fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {

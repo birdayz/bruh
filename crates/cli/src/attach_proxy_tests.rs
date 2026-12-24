@@ -101,7 +101,7 @@ impl bruh_core::plugin::SessionPlugin for StatusPlugin {
         cx: &mut bruh_core::plugin::SessionCx<'_>,
     ) -> Result<()> {
         if let bruh_core::session::SessionRecord::Plugin(record) = record {
-            cx.set_status(Some(PluginStatus {
+            cx.set_status(Some(bruh_core::plugin::PluginStatus {
                 label: "probe".into(),
                 description: record.payload["state"].as_str().unwrap().into(),
                 state: bruh_core::plugin::PluginStatusState::Completed,
@@ -952,8 +952,8 @@ async fn remote_commands_return_tables_only_to_the_caller_and_publish_committed_
     assert_eq!(statuses.len(), 1);
     assert_eq!(statuses[0].label, "probe");
     assert_eq!(
-        statuses[0].state,
-        bruh_core::plugin::PluginStatusState::Completed
+        statuses[0].state.as_known(),
+        Some(pb::PluginStateKind::Completed)
     );
     for attached in [&mut caller, &mut observer] {
         while let Ok(news) = attached.news.try_recv() {

@@ -295,8 +295,6 @@ pub(crate) fn dim() -> Style {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
     pub phase: Phase,
-    /// Committed plugin presentation, independent of transient machine phase.
-    pub plugins: Vec<bruh_core::plugin::PluginStatus>,
     pub provider: bruh_core::provider::ProviderId,
     pub model: String,
     /// Selected reasoning effort, or `default` when the provider chooses.
@@ -316,7 +314,6 @@ impl Status {
     pub fn new(provider: bruh_core::provider::ProviderId, model: impl Into<String>) -> Self {
         Status {
             phase: Phase::Idle,
-            plugins: Vec::new(),
             provider,
             model: model.into(),
             effort: "default".into(),
@@ -2199,6 +2196,31 @@ pub fn context_files(paths: &[std::path::PathBuf], home: Option<&Path>) -> Vec<L
         .collect()
 }
 
+/// A plugin's state as the status bar reads it: one a newer host names and
+/// this terminal does not know reads as working.
+fn plugin_state(status: &pb::PluginStatusInfo) -> pb::PluginStateKind {
+    match status.state.as_known() {
+        Some(
+            known @ (pb::PluginStateKind::Completed
+            | pb::PluginStateKind::Blocked
+            | pb::PluginStateKind::Paused
+            | pb::PluginStateKind::Failed),
+        ) => known,
+        _ => pb::PluginStateKind::Working,
+    }
+}
+
+/// `working`, `paused`: a plugin's state in the status bar.
+fn plugin_state_name(state: pb::PluginStateKind) -> &'static str {
+    match state {
+        pb::PluginStateKind::Completed => "completed",
+        pb::PluginStateKind::Blocked => "blocked",
+        pb::PluginStateKind::Paused => "paused",
+        pb::PluginStateKind::Failed => "failed",
+        _ => "working",
+    }
+}
+
 /// Frontend activity alongside the core's phase and token accounting.
 #[derive(Default)]
 pub struct Activity {
@@ -2206,6 +2228,8 @@ pub struct Activity {
     pub tools: (usize, usize),
     /// The agents segment, already coloured; empty without agents.
     pub agents: Vec<Span<'static>>,
+    /// What the root's plugins report, as its command catalog carries it.
+    pub plugins: Vec<pb::PluginStatusInfo>,
 }
 
 /// A full-width Powerline status bar.
@@ -2228,6 +2252,7 @@ pub fn status(
             tasks,
             tools,
             agents: Vec::new(),
+            plugins: Vec::new(),
         },
         pwd,
         width,
@@ -2266,6 +2291,7 @@ pub(crate) fn status_with_context(
         tasks,
         tools,
         agents,
+        plugins,
     } = activity;
     let agents_text: String = agents.iter().map(|span| span.content.as_ref()).collect();
     let ctx = if context_known {
@@ -2302,39 +2328,35 @@ pub(crate) fn status_with_context(
         .fg(rgb(palette.status.foreground))
         .bg(bar_bg);
 
-    use bruh_core::plugin::PluginStatusState;
-    let plugin_label = s
-        .plugins
+    let plugin_label = plugins
         .iter()
         .map(|status| {
             let label = display_input(&status.label).replace('\n', " ");
-            let state =
-                if status.state == PluginStatusState::Working && phase == Phase::CheckingStop {
-                    "checking"
-                } else {
-                    status.state.name()
-                };
+            let state = plugin_state(status);
+            let state = if state == pb::PluginStateKind::Working && phase == Phase::CheckingStop {
+                "checking"
+            } else {
+                plugin_state_name(state)
+            };
             format!("{label} {state}")
         })
         .collect::<Vec<_>>()
         .join(" · ");
-    let plugin_color = if s
-        .plugins
+    let plugin_color = if plugins
         .iter()
-        .any(|s| s.state == PluginStatusState::Failed)
+        .any(|s| plugin_state(s) == pb::PluginStateKind::Failed)
     {
         ERROR
-    } else if s.plugins.iter().any(|s| {
+    } else if plugins.iter().any(|s| {
         matches!(
-            s.state,
-            PluginStatusState::Paused | PluginStatusState::Blocked
+            plugin_state(s),
+            pb::PluginStateKind::Paused | pb::PluginStateKind::Blocked
         )
     }) {
         Color::Yellow
-    } else if s
-        .plugins
+    } else if plugins
         .iter()
-        .any(|s| s.state == PluginStatusState::Working)
+        .any(|s| plugin_state(s) == pb::PluginStateKind::Working)
     {
         Color::Cyan
     } else {
@@ -4524,38 +4546,42 @@ mod tests {
 
     #[test]
     fn plugin_goal_status_survives_narrow_widths_without_wrapping() {
-        use bruh_core::plugin::{PluginStatus, PluginStatusState};
+        let bar = |state: &Status, plugins: &[pb::PluginStatusInfo], width| {
+            status_with_palette(
+                state,
+                Activity {
+                    plugins: plugins.to_vec(),
+                    ..Default::default()
+                },
+                "~/long/project/directory",
+                width,
+                &Palette::default(),
+            )
+        };
         let mut state = status_of(62000, Some(272000));
         let plain = text_of(&[status(&state, Tally::default(), (0, 0), "~/work", 140)]);
         assert!(!plain.contains("goal"));
-        for goal_state in [
-            PluginStatusState::Working,
-            PluginStatusState::Completed,
-            PluginStatusState::Blocked,
-            PluginStatusState::Paused,
-            PluginStatusState::Failed,
+        let mut plugins = Vec::new();
+        for (goal_state, name) in [
+            (pb::PluginStateKind::Working, "working"),
+            (pb::PluginStateKind::Completed, "completed"),
+            (pb::PluginStateKind::Blocked, "blocked"),
+            (pb::PluginStateKind::Paused, "paused"),
+            (pb::PluginStateKind::Failed, "failed"),
         ] {
-            state.plugins = vec![PluginStatus {
+            plugins = vec![pb::PluginStatusInfo {
                 label: "goal".into(),
                 description: "ship the change 漢字 👩‍💻\nnot an escape \x1b[31m".into(),
-                state: goal_state,
+                state: goal_state.into(),
+                ..Default::default()
             }];
             for width in 0..180 {
-                let line = status(
-                    &state,
-                    Tally::default(),
-                    (0, 0),
-                    "~/long/project/directory",
-                    width,
-                );
+                let line = bar(&state, &plugins, width);
                 assert!(line.width() <= width, "width {width}: {line:?}");
                 let text = text_of(&[line]);
                 assert!(!text.contains(['\n', '\x1b']), "unsanitized goal {text:?}");
                 if width >= 40 {
-                    assert!(
-                        text.contains(&format!("goal {}", goal_state.name())),
-                        "{text}"
-                    );
+                    assert!(text.contains(&format!("goal {name}")), "{text}");
                 }
                 assert!(
                     !text.contains("ship the change"),
@@ -4563,17 +4589,11 @@ mod tests {
                 );
             }
         }
-        state.plugins[0].state = PluginStatusState::Working;
+        plugins[0].state = pb::PluginStateKind::Working.into();
         state.phase = Phase::CheckingStop;
-        assert!(
-            text_of(&[status(&state, Tally::default(), (0, 0), "~/work", 100)])
-                .contains("goal checking")
-        );
-        state.plugins[0].state = PluginStatusState::Completed;
-        assert!(
-            text_of(&[status(&state, Tally::default(), (0, 0), "~/work", 100)])
-                .contains("goal completed")
-        );
+        assert!(text_of(&[bar(&state, &plugins, 100)]).contains("goal checking"));
+        plugins[0].state = pb::PluginStateKind::Completed.into();
+        assert!(text_of(&[bar(&state, &plugins, 100)]).contains("goal completed"));
     }
 
     #[test]
