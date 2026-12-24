@@ -457,10 +457,7 @@ async fn host_fs_reads_are_bounded_by_heap_limit_and_do_not_hang_on_fifos() {
     assert_eq!(value["fifoData"], "");
     assert_eq!(value["hugeBindingRead"], "ERR_OUT_OF_RANGE");
     if std::path::Path::new("/dev/zero").exists() {
-        let err = value["devZeroErr"].as_str().unwrap();
-        assert!(
-            err == "ERR_FS_FILE_TOO_LARGE" || err.contains("out of memory"),
-            "{err}"
-        );
+        // The bounded read stops before the heap is too full to say why.
+        assert_eq!(value["devZeroErr"], "ERR_FS_FILE_TOO_LARGE");
     }
 }
