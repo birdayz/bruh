@@ -89,7 +89,7 @@ pub(crate) fn one_script(source: &str, done: &str, extra: &[serde_json::Value]) 
     serde_json::json!({"window": 200000, "steps": steps}).to_string()
 }
 
-pub(crate) const EXPLORE: &str = "const lib = await read('src/lib.rs', { offset: 1, limit: 20 });\nconst toml = fs.readFileSync('Cargo.toml', 'utf8');\nawait bash`rg -n 'fn main' src`;\nawait bash`ls src`;\nawait bash`sed -n '1,3p' README.md`;\nawait bash`cat src/main.rs`;\nreturn { lines: toml.split('\\n').length };";
+pub(crate) const EXPLORE: &str = "const lib = await read('src/lib.rs', { offset: 1, limit: 20 });\nconst toml = fs.readFileSync('Cargo.toml', 'utf8');\nawait bash`grep -rn 'fn main' src`;\nawait bash`ls src`;\nawait bash`sed -n '1,3p' README.md`;\nawait bash`cat src/main.rs`;\nreturn { lines: toml.split('\\n').length };";
 
 pub(crate) const FIX: &str = "await edit('src/lib.rs', 'pub fn one() -> u32 { 1 }', 'pub fn one() -> u32 { 2 }');\nawait write('src/two.rs', 'pub fn two() -> u32 {\\n    2\\n}\\n');\nconst build = await bash`sh build.sh`;\nconst test = await bash`make test`;\nreturn { build: build.exitCode, test: test.exitCode };";
 
