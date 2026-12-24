@@ -494,10 +494,38 @@ fn held_bash(id: &str, entered: &str, release: &str, output: &str) -> serde_json
 }
 
 /// Wait for the prompt to come back with nothing running.
+/// The last turn has ended: the prompt is back, nothing runs, and the turn's
+/// footer is under its `── YOU` header. Without the footer this matched the
+/// moment the agent went idle, before the turn's end reached the terminal; a
+/// message typed then joined the same turn in one terminal ("continued") and
+/// started a new one in another ("done"), seen under load.
 fn until_idle(pty: &mut Pty) {
     pty.until_within(Duration::from_secs(60), |vt| {
-        vt.prompt().is_some() && !vt.status().contains("TOOLCLL") && !vt.status().contains("RUN")
+        vt.prompt().is_some()
+            && !vt.status().contains("TOOLCLL")
+            && !vt.status().contains("RUN")
+            && last_turn_ended(&vt.transcript())
     });
+}
+
+/// Whether a turn footer ("  done · 1 tool · …") follows the last `── YOU`.
+fn last_turn_ended(rows: &[String]) -> bool {
+    let Some(header) = rows.iter().rposition(|row| row.starts_with("── YOU")) else {
+        return true;
+    };
+    rows[header..].iter().any(|row| {
+        let Some(rest) = row.strip_prefix("  ") else {
+            return false;
+        };
+        let mut parts = rest.split(" · ");
+        let label = parts.next().unwrap_or_default();
+        let tools = parts.next().unwrap_or_default();
+        !label.is_empty()
+            && !label.contains(' ')
+            && tools
+                .split_once(' ')
+                .is_some_and(|(n, word)| n.parse::<usize>().is_ok() && word.starts_with("tool"))
+    })
 }
 
 #[test]
