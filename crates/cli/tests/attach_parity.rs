@@ -249,18 +249,29 @@ fn quit(pty: &mut Pty) {
 }
 
 /// What a person sees, once the terminal has gone quiet.
+///
+/// Blank rows are left out, and the cursor's row is counted from the end.
+/// The live region keeps the rows it has grown to as blanks above the prompt
+/// until history takes them (`live_rows`' floor in the TUI), so how many
+/// blanks a terminal holds is the tallest frame it happened to draw: whether
+/// a queued row, a delivery line or a quick tool's spinner was on screen for
+/// a frame, a race between the agent and the frame clock in each process. A
+/// held blank also pushes the screen up a row, which is why the cursor and,
+/// under an alternate screen, the covered primary rows count from the end
+/// (`styled_document`). Seen under load as one extra or missing blank row
+/// in `panels` and `agents`; the written rows are what has to match.
 #[derive(PartialEq)]
 struct Seen {
     rows: Vec<String>,
-    cursor: (usize, usize, bool),
+    /// Column, visibility, and how many written rows follow the cursor's.
+    cursor: (usize, bool, usize),
     title: Option<String>,
 }
 
 impl Seen {
     fn of(pty: &Pty) -> Self {
-        let mut rows: Vec<String> = pty
-            .vt
-            .styled_transcript()
+        let (document, cursor_row) = pty.vt.styled_document();
+        let mut rows: Vec<String> = document
             .iter()
             .map(|row| {
                 let masked = mask_receipt(&mask_uuids(&mask_journal(&harness::mask_timings(row))));
@@ -275,13 +286,17 @@ impl Seen {
                 }
             })
             .collect();
+        let after = rows
+            .get(cursor_row + 1..)
+            .unwrap_or_default()
+            .iter()
+            .filter(|row| !row.is_empty())
+            .count();
         mask_daemon(&mut rows);
-        while rows.last().is_some_and(String::is_empty) {
-            rows.pop();
-        }
+        rows.retain(|row| !row.is_empty());
         Seen {
             rows,
-            cursor: (pty.vt.cx, pty.vt.cy, pty.vt.visible),
+            cursor: (pty.vt.cx, pty.vt.visible, after),
             title: pty
                 .vt
                 .titles
