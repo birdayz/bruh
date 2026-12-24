@@ -639,7 +639,12 @@ async fn a_background_script_awaits_longer_than_the_foreground_wall_limit() {
     // its agent was let go.
     let foreground = ran.elapsed();
     eprintln!("foreground script stopped after {foreground:?} (limit {wall_time:?})");
-    assert!(foreground >= wall_time, "{foreground:?}");
+    // At least its limit, and nowhere near the background limit (60 s): a
+    // foreground script given that one would also pass the first check.
+    assert!(
+        foreground >= wall_time && foreground < wall_time * 3,
+        "{foreground:?}"
+    );
     let fg = result_of(&s.root, "fg");
     assert!(
         fg.as_str()
