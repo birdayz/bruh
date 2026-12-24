@@ -606,7 +606,9 @@ TMPDIR=/private/tmp/ cargo test --workspace
 ```
 
 Tests of Linux-only features (docs/specs/platforms.md) are compiled only on
-Linux.
+Linux, and so are tests that need what only Linux has: `/proc`, `setsid(1)`,
+non-UTF-8 file names, loopback addresses beyond 127.0.0.1, paths over 1024
+bytes or bash 4. Each says why where it is gated.
 
 ## Not done yet
 

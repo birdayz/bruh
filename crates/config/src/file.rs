@@ -472,8 +472,9 @@ mod tests {
         let handle = hub.handle();
         let mut updates = handle.subscribe();
 
-        // `write` truncates and rewrites the same inode, so the directory sees
-        // nothing; within 2 s, well inside VERIFY, only the file's watch can.
+        // `write` rewrites the same inode with no rename; within 2 s, well
+        // inside VERIFY, only the platform watcher can see it (inotify's
+        // IN_CLOSE_WRITE on the directory, kqueue's watch of the file).
         write(&path, "two");
         tokio::time::timeout(Duration::from_secs(2), updates.changed())
             .await
