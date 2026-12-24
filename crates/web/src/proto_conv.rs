@@ -14,9 +14,8 @@ use bruh_core::plugin::{CommandTable, Commands, PluginStatusState};
 use bruh_core::stop::StopOutcome;
 use bruh_core::task::{Listing, State as TaskState, Tally};
 
-/// A transcript item as the protocol carries it. Public for the terminal's
-/// stage-3 bridge (RFC 0037), which renders the items it still holds as
-/// core's through the host's own conversion.
+/// A transcript item as the protocol carries it: public for frontends' tests,
+/// which build their fixtures as the host sends them.
 pub use crate::conversation::entry as item_to_entry;
 use crate::proto::bruh::web::v1 as pb;
 use pb::__buffa::oneof::{
