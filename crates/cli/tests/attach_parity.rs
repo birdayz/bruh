@@ -1,10 +1,13 @@
 //! The terminal must look the same whichever process runs the agent.
 //!
-//! `bruh` runs the agent in process; `bruh --attach` runs the same terminal on
-//! a daemon conversation, fed by the `Watch` stream and RPCs instead of core's
-//! own handles (RFC 0028). Each case here drives one scripted conversation both
-//! ways with the same keys and compares everything a person could see: every
-//! row that scrolled away and the screen, with colour, weight, background and
+//! `BRUH_IN_PROCESS=1 bruh` runs the agent in process on core's handles;
+//! `bruh` hosts it in process behind `BruhService` and attaches to that
+//! (RFC 0037); `bruh --attach` runs the same terminal on a daemon
+//! conversation, fed by the `Watch` stream and RPCs instead of core's own
+//! handles (RFC 0028). Each case here drives one scripted conversation all
+//! three ways with the same keys and compares everything a person could see,
+//! the embedded host's and the daemon's against core's handles: every row
+//! that scrolled away and the screen, with colour, weight, background and
 //! hyperlinks, the cursor, and the window title.
 //!
 //! Masked, because two runs of either kind disagree about them: elapsed times
@@ -74,22 +77,26 @@ impl<'a> Case<'a> {
         self
     }
 
-    /// Run `drive` in process and attached, and require the same picture at
-    /// every checkpoint it records and once it is done.
+    /// Run `drive` in process, on an embedded host and attached to a daemon,
+    /// and require the same picture at every checkpoint it records and once
+    /// it is done.
     fn same(self, drive: impl Fn(&mut Run)) {
-        let local = self.in_process(&drive);
+        let local = self.in_process(&drive, true);
+        let embedded = self.in_process(&drive, false);
         let attached = self.attached(&drive);
         let labels = |seen: &[(String, Seen)]| -> Vec<String> {
             seen.iter().map(|(label, _)| label.clone()).collect()
         };
-        assert_eq!(labels(&local), labels(&attached), "checkpoints");
         let mut report = String::new();
-        for ((label, local), (_, attached)) in local.iter().zip(&attached) {
-            if local != attached {
-                report += &format!(
-                    "=== {label}: attached differs from in process ===\n{}",
-                    difference(local, attached)
-                );
+        for (kind, other) in [("embedded", &embedded), ("attached", &attached)] {
+            assert_eq!(labels(&local), labels(other), "{kind} checkpoints");
+            for ((label, local), (_, other)) in local.iter().zip(other) {
+                if local != other {
+                    report += &format!(
+                        "=== {label}: {kind} differs from in process ===\n{}",
+                        difference(local, other)
+                    );
+                }
             }
         }
         assert!(report.is_empty(), "{report}");
@@ -116,10 +123,13 @@ impl<'a> Case<'a> {
         Some(path)
     }
 
-    fn in_process(&self, drive: &impl Fn(&mut Run)) -> Vec<(String, Seen)> {
+    /// The terminal in process: on core's handles, or (`core: false`) on an
+    /// embedded host.
+    fn in_process(&self, drive: &impl Fn(&mut Run), core: bool) -> Vec<(String, Seen)> {
         let _ = std::fs::remove_dir_all(Session::directory());
         let mut session = Session::new(self.script)
             .size(self.cols, self.rows)
+            .in_process(core)
             .session();
         if let Some(path) = self.place_journal() {
             session = session.resume_path(path);

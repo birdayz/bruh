@@ -132,6 +132,10 @@ pub struct Session {
     config: Option<String>,
     no_context: bool,
     resume_path: Option<std::path::PathBuf>,
+    /// `Some(true)`: the terminal on core's handles (`BRUH_IN_PROCESS=1`);
+    /// `Some(false)`: on an embedded host (RFC 0037); `None`: as the
+    /// environment running the tests says, the embedded host by default.
+    in_process: Option<bool>,
 }
 
 impl Session {
@@ -154,6 +158,7 @@ impl Session {
             config: None,
             no_context: false,
             resume_path: None,
+            in_process: None,
         }
     }
 
@@ -222,6 +227,13 @@ impl Session {
         self
     }
 
+    /// Run the in-process terminal on core's handles, or (`false`) the
+    /// terminal on an embedded host, whatever the environment says.
+    pub fn in_process(mut self, in_process: bool) -> Self {
+        self.in_process = Some(in_process);
+        self
+    }
+
     pub fn no_context(mut self) -> Self {
         self.no_context = true;
         self
@@ -247,6 +259,13 @@ impl Session {
         ));
         SCRATCH.with(|scratch| *scratch.dir.borrow_mut() = Some(dir.clone()));
         dir
+    }
+
+    /// Where `resume` writes the journal a session resumes: in the session
+    /// directory, the only place an embedded host (RFC 0037) opens journals
+    /// from, so the terminal runs on one as it does for a user.
+    pub fn resume_journal() -> std::path::PathBuf {
+        Self::directory().join(".bruh/sessions/resume.jsonl")
     }
 
     /// Launch without waiting, for tests which act during startup rendering.
@@ -285,7 +304,8 @@ impl Session {
         } else if self.resume.is_empty() {
             None
         } else {
-            let path = dir.join("resume.jsonl");
+            let path = Self::resume_journal();
+            std::fs::create_dir_all(path.parent().unwrap()).expect("session directory");
             let meta = bruh_core::session::Meta {
                 provider: bruh_core::provider::ProviderId::default_instance("mock"),
                 model: "mock-1".into(),
@@ -324,6 +344,15 @@ impl Session {
         }
         if self.no_context {
             cmd.arg("--no-context-files");
+        }
+        match self.in_process {
+            Some(true) => {
+                cmd.env("BRUH_IN_PROCESS", "1");
+            }
+            Some(false) => {
+                cmd.env_remove("BRUH_IN_PROCESS");
+            }
+            None => {}
         }
         cmd.env(bruh_core::mock::SCRIPT_ENV, &script);
         cmd.env("HOME", &dir);
