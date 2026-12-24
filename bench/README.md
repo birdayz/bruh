@@ -98,6 +98,13 @@ An arm is one agent configuration. `bruh`, `bruh-script` (`tools.mode: script`),
 (below). Several arms of
 one agent in one job is how a variant is measured against its baseline.
 
+A task that ships skills (`skills_dir` in its `task.toml`, a directory in the
+container) gets them on both arms: Claude Code's adapter copies them into its
+personal skills directory, and bruh's passes the directory as `--skills-dir`.
+bruh's own discovery would miss it, since a task may keep it below the working
+directory. In Terminal-Bench 4.1 only `cumulative-layout-shift` has one; no
+Terminal-Bench 2.1 or DeepSWE task does.
+
 ### What comes back
 
 Each run is a directory, `bench/runs/<timestamp>-<suite>[-label]/`, holding the

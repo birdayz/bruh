@@ -104,7 +104,9 @@ class BruhOptions(InstalledAgentOptions):
 class Bruh(BaseInstalledAgent):
     """bruh, installed by upload rather than by package manager."""
 
-    capabilities = AgentCapabilities(reasoning_effort=True, native_config=True)
+    # skills: a task that ships skills (task.toml `skills_dir`) gets them, as
+    # Claude Code does. Harbor refuses such a trial for an agent without it.
+    capabilities = AgentCapabilities(reasoning_effort=True, native_config=True, skills=True)
     options_model = BruhOptions
     options: BruhOptions
 
@@ -391,6 +393,21 @@ class Bruh(BaseInstalledAgent):
                 f"this trial did not write"
             )
 
+    def _skills_flag(self) -> str:
+        """`--skills-dir <dir> ` for the task's skills, or nothing.
+
+        Harbor passes a task's `skills_dir` (a path in the container) to the
+        agent. Claude Code's adapter copies it into Claude's personal skills
+        directory; bruh is pointed at it instead, the same catalog without
+        writing into the guest's home. bruh would not find it on its own: a
+        task may keep it below the working directory (`/app/site/.agents/skills`
+        under `/app`), and bruh discovers only the project `.claude/skills` on
+        the way up. A directory that turns out to be missing is no error.
+        """
+        if not self.skills_dir:
+            return ""
+        return f"--skills-dir {shlex.quote(self.skills_dir)} "
+
     @override
     @with_prompt_template
     async def run(
@@ -428,6 +445,7 @@ class Bruh(BaseInstalledAgent):
         prompt = shlex.quote(f"{home}/{relative}")
 
         flags = self.build_cli_flags()
+        skills = self._skills_flag()
         agent_dir = self.environment_logs_dir
         session = agent_dir / self._SESSION_DIR / "session.jsonl"
         log = agent_dir / self._OUTPUT_FILENAME
@@ -436,6 +454,7 @@ class Bruh(BaseInstalledAgent):
             f"bruh --provider {shlex.quote(provider_selector(self._provider))} "
             f"--model {shlex.quote(self._model)} "
             f"{flags + ' ' if flags else ''}"
+            f"{skills}"
             f"--session {session} "
             f"--prompt-stdin <{prompt}"
         )
@@ -464,6 +483,7 @@ class Bruh(BaseInstalledAgent):
             "toolchain_complete": self._toolchain,
             "toolchain_present": self._present,
             "build": self._build_info(),
+            "skills_dir": self.skills_dir,
             "session_found": stats is not None,
         }
         if stats is not None:
