@@ -69,7 +69,7 @@ fn current<'a>(
     let settings = snapshot.settings.as_option()?;
     let id = settings.provider.as_option()?;
     (loaded.generation == snapshot.generation
-        && loaded.settings.provider == bruh_core::provider::ProviderId::new(&id.r#type, &id.name)
+        && loaded.settings.provider == crate::link::provider_id(id)
         && loaded.settings.model == settings.model)
         .then_some(settings)
 }

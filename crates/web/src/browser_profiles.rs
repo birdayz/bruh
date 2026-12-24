@@ -17,6 +17,18 @@ pub struct Profile {
     pub in_use: bool,
 }
 
+impl Profile {
+    /// As the protocol lists it (`ListBrowserProfiles`).
+    pub fn to_proto(self) -> crate::proto::bruh::web::v1::BrowserProfile {
+        crate::proto::bruh::web::v1::BrowserProfile {
+            name: self.name,
+            path: self.path,
+            in_use: self.in_use,
+            ..Default::default()
+        }
+    }
+}
+
 /// This user's home, where the Firefox roots are.
 pub fn home() -> Result<PathBuf> {
     std::env::var_os("HOME")

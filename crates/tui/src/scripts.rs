@@ -465,20 +465,8 @@ impl Ui {
             None => return Err("this terminal pages no calls"),
         };
         let agent = self.viewing.as_ref().map(|view| view.name.clone());
-        let journal = match &agent {
-            Some(name) => self
-                .opts
-                .agents
-                .as_ref()
-                .and_then(|agents| agents.entry(name))
-                .and_then(|entry| entry.journal)
-                .filter(|journal| !journal.is_empty())
-                .map(std::path::PathBuf::from),
-            None => self.inbox.session_path(),
-        };
         Ok(calls.page(link::CallsRequest {
             agent,
-            journal,
             call_id: run.id.clone(),
             offset: run.report.calls.len() + offset,
             limit: PAGE,

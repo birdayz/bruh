@@ -3,8 +3,9 @@
 //! The terminal is always a client of `BruhService` (RFC 0037): these traits
 //! are implemented over RPC by whoever connected it, to a daemon or to the
 //! host in its own process, keeping a copy of what the terminal reads at draw
-//! time. The terminal only ever asks. Core's own handles implement them too,
-//! for this crate's tests only.
+//! time. The terminal only ever asks. They speak the protocol's messages
+//! (`pb`), as `Watch` and the calls return them; this crate's tests implement
+//! them with small fakes.
 //!
 //! Every method is synchronous because the terminal calls them from its key
 //! handler and its draw path. An implementation over a connection keeps the
@@ -62,10 +63,9 @@ pub trait Queue: Send + Sync {
     /// Nothing queued, running or waiting to settle.
     fn is_empty(&self) -> bool;
     /// The terminal drew a frame, or is about to wait on the terminal itself.
-    /// In process, the agent's reaction to what was just queued races the
-    /// terminal, which reaches its next frame first unless it waits on the
-    /// terminal on the way. A queue kept over a connection holds later changes
-    /// back until this, so what was queued is shown the same way.
+    /// The host's reaction to what was just queued would otherwise race the
+    /// terminal's next frame: the connection holds later changes back until
+    /// this, so what was queued is shown before what it caused.
     fn frame_boundary(&self) {}
     /// Request immediate SIGKILL escalation during an active session switch
     /// teardown (the host runs the switch).
@@ -255,7 +255,8 @@ pub trait AgentTable: Send + Sync {
     fn entry(&self, name: &str) -> Option<pb::AgentStatus> {
         self.entries().into_iter().find(|entry| entry.name == name)
     }
-    /// Cached remote history. `None` keeps the local journal-backed view.
+    /// The agent's transcript as the connection caches it from `Watch`.
+    /// `None` until it has one: a view shows its heading until then.
     fn transcript(&self, _name: &str) -> Option<AgentTranscript> {
         None
     }
@@ -279,8 +280,6 @@ pub trait AgentTable: Send + Sync {
 pub struct CallsRequest {
     /// The agent whose script it is; the root when `None`.
     pub agent: Option<String>,
-    /// That agent's journal, where the terminal knows it.
-    pub journal: Option<std::path::PathBuf>,
     /// The script's own call: the outer tool call's id.
     pub call_id: String,
     pub offset: usize,

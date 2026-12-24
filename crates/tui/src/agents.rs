@@ -191,7 +191,7 @@ fn cost(entry: &Entry) -> pb::Cost {
 pub(crate) fn provider(id: Option<&pb::ProviderIdentity>) -> bruh_core::provider::ProviderId {
     id.map_or_else(
         || bruh_core::provider::ProviderId::default_instance("anthropic"),
-        |id| bruh_core::provider::ProviderId::new(&id.r#type, &id.name),
+        crate::link::provider_id,
     )
 }
 

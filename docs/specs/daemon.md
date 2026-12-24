@@ -665,4 +665,7 @@ in it reads the host except through `BruhService`.
   terminal only changes its own selection.
 - **Differences** that remain are listed in RFC 0037: recovery notices
   other than a give-up are not shown, the palette and scrollback settings
-  are read once at start, and the picker lists the session directory only.
+  are read once at start, and the picker lists the session directory only;
+  since stage 3, viewing an agent whose transcript the connection has not
+  cached yet shows its heading until `Watch` sends it, and `:delivery`
+  before any delivery arrived shows an empty owner.

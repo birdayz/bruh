@@ -1053,7 +1053,7 @@ pub struct Options {
     /// The host asking the terminal to end now, for a signal. See [`exit_channel`].
     pub exit: Option<tokio::sync::watch::Receiver<Option<ExitRequest>>>,
     /// Where a script's calls past its itemized ones are paged from (Ctrl-O).
-    /// `None` reads `sessions`' call log in this process.
+    /// `None` pages none: the detail shows only the itemized calls.
     pub execution_calls: Option<Arc<dyn link::ExecutionCalls>>,
 }
 
@@ -1405,6 +1405,7 @@ impl Ui {
             drawn: view::Drawn::default(),
             attempt_output: false,
             turn_cost: pb::Cost::default(),
+            turn_base: cost.clone(),
             turn_started: None,
             turn_tools: 0,
             turn_failed: None,
@@ -2140,6 +2141,7 @@ impl Ui {
         self.sign_in_due = false;
         let root = &recovery.status;
         self.cost = root.cost.as_option().cloned().unwrap_or_default();
+        self.turn_base = self.cost.clone();
         self.context_known = self.cost.steps == 0 || recovery.context_measured;
         let turn_ended = self.running_turn.is_some() && recovery.running_turn.is_none();
         self.running_turn = recovery.running_turn;
@@ -2154,10 +2156,10 @@ impl Ui {
         self.tool_transcript = view::ToolTranscript::new(self.places.clone());
         let effort = (!root.effort.is_empty()).then(|| root.effort.clone());
         let settings = bruh_core::action::Settings {
-            provider: root.provider.as_option().map_or_else(
-                || self.status.provider.clone(),
-                |id| ProviderId::new(&id.r#type, &id.name),
-            ),
+            provider: root
+                .provider
+                .as_option()
+                .map_or_else(|| self.status.provider.clone(), link::provider_id),
             model: root.model.clone(),
             effort: effort.clone(),
         };
@@ -2925,6 +2927,8 @@ struct Ui {
     /// This turn only, for the line printed when it ends. `cost` is the whole
     /// session and outlives it.
     turn_cost: pb::Cost,
+    /// The session's cost when this turn began.
+    turn_base: pb::Cost,
     turn_started: Option<Instant>,
     turn_tools: usize,
     /// First line of the turn's first error, for the transcript; the full
@@ -4037,10 +4041,7 @@ impl Ui {
             .settings
             .as_option()
             .and_then(|settings| settings.provider.as_option())
-            .map_or_else(
-                || self.status.provider.clone(),
-                |id| ProviderId::new(&id.r#type, &id.name),
-            );
+            .map_or_else(|| self.status.provider.clone(), link::provider_id);
         let mut picker = picker::Picker::new(names.clone(), &provider);
         if picker.is_empty() {
             return Ok(());
@@ -4642,6 +4643,7 @@ impl Ui {
     fn reset_turn_work(&mut self) {
         self.turn_started = None;
         self.turn_cost = pb::Cost::default();
+        self.turn_base = self.cost.clone();
         self.turn_tools = 0;
         self.turn_failed = None;
     }
@@ -4676,7 +4678,7 @@ impl Ui {
     fn selected(&mut self, selection: &pb::SelectionOutcome) {
         let settings = selection.settings.as_option();
         if let Some(id) = settings.and_then(|settings| settings.provider.as_option()) {
-            self.status.provider = ProviderId::new(&id.r#type, &id.name);
+            self.status.provider = link::provider_id(id);
         }
         self.status.model = settings.map(|s| s.model.clone()).unwrap_or_default();
         self.status.effort = settings
@@ -4800,12 +4802,18 @@ impl Ui {
     /// the terminal shows (a step's usage, new settings, an action's end,
     /// the phase, a call starting).
     fn root_status(&mut self, status: &pb::AgentStatus, width: usize) -> Result<()> {
+        // The session's cost is the host's, which sums every step: this
+        // turn's is what it added since the turn began.
+        if let Some(cost) = status.cost.as_option()
+            && *cost != self.cost
+        {
+            self.cost = cost.clone();
+            self.turn_cost = tokens::since(&self.cost, &self.turn_base);
+            self.status.set_cost(&self.cost);
+        }
         if let Some(usage) = status.last_step_usage.as_option() {
             let (elapsed, ttft) = tokens::timing(usage);
             if usage.auxiliary {
-                tokens::record_auxiliary(&mut self.cost, usage);
-                tokens::record_auxiliary(&mut self.turn_cost, usage);
-                self.status.set_cost(&self.cost);
                 if self.turn_started.is_none() {
                     self.emit(vec![view::note(&format!(
                         "auxiliary: {}",
@@ -4824,22 +4832,18 @@ impl Ui {
                 // a turn.
                 self.tools = (0, 0);
                 self.flush_batch()?;
-                tokens::record(&mut self.cost, usage);
                 self.context_known = true;
-                tokens::record(&mut self.turn_cost, usage);
-                self.status.set_cost(&self.cost);
                 // Timing belongs to this request, not the aggregate footer:
                 // neither TTFT nor generation speed can be recovered from Cost.
                 self.emit_bruh(vec![view::step_usage(usage, elapsed, ttft)]);
+                // Task news that waited for the streamed text lands before
+                // the calls this step starts, as it did between events.
+                self.fold_task_backlog(width)?;
             }
         }
         if let Some(id) = status.provider.as_option() {
             let effort = (!status.effort.is_empty()).then(|| status.effort.clone());
-            let next = (
-                ProviderId::new(&id.r#type, &id.name),
-                status.model.clone(),
-                effort,
-            );
+            let next = (link::provider_id(id), status.model.clone(), effort);
             if self.seen.settings.as_ref() != Some(&next) {
                 self.seen.settings = Some(next.clone());
                 let (provider, model, effort) = next;
@@ -5703,7 +5707,7 @@ impl Ui {
                             let id = select.provider.as_option()?;
                             format!(
                                 "model {}/{} · effort {}",
-                                ProviderId::new(&id.r#type, &id.name).label(),
+                                link::provider_id(id).label(),
                                 select.model,
                                 select.effort.as_deref().unwrap_or("default")
                             )
@@ -5861,7 +5865,7 @@ impl Ui {
             && let Some(settings) = desired.settings.as_option()
             && let Some(id) = settings.provider.as_option()
         {
-            let provider = ProviderId::new(&id.r#type, &id.name);
+            let provider = link::provider_id(id);
             if status.provider != provider || status.model != settings.model {
                 // The old model's capacity does not describe the desired model.
                 status.window = None;
@@ -6539,6 +6543,7 @@ mod tests {
             drawn: view::Drawn::default(),
             attempt_output: false,
             turn_cost: pb::Cost::default(),
+            turn_base: pb::Cost::default(),
             turn_started: None,
             turn_tools: 0,
             turn_failed: None,
@@ -10030,16 +10035,23 @@ mod tests {
     #[test]
     fn inherited_cost_is_not_a_fork_context_measurement() {
         let mut ui = ui(false);
-        record(
-            &mut ui.cost,
-            Usage {
-                input: 62_000,
-                output: 100,
-                ..Default::default()
+        // The source's history, which the host's cost for the fork carries.
+        ui.fold_event(
+            Event::Usage {
+                usage: Usage {
+                    input: 62_000,
+                    output: 100,
+                    ..Default::default()
+                },
+                elapsed: Duration::ZERO,
+                ttft: None,
+                thinking: Vec::new(),
             },
-        );
-        ui.status.set_cost(&ui.cost);
+            120,
+        )
+        .unwrap();
         ui.status.window = Some(200_000);
+        // A fork starts from it without having measured its own context.
         ui.context_known = false;
         assert!(ui.status_line(120).to_string().ends_with(" · ? "));
         assert_eq!(ui.cost.context, 62_000);

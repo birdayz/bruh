@@ -377,7 +377,7 @@ pub fn item_lines_with_palette(
 ) -> Vec<OutputRow> {
     match &item.kind {
         Some(Kind::Message(message)) if entry::role(message) == Role::User => {
-            let text = &message.text;
+            let text = &with_attachments(message);
             let mut out = vec![Line::default()];
             // What the human did in a browser rides along as data for the
             // model; they see a summary of it, not the JSON. Only on the
@@ -452,6 +452,37 @@ pub fn item_lines_with_palette(
     .into_iter()
     .map(Into::into)
     .collect()
+}
+
+/// A message's text with what was attached to it (an upload from the
+/// browser), one line each after it.
+fn with_attachments(message: &pb::Message) -> String {
+    if message.attachments.is_empty() {
+        return message.text.clone();
+    }
+    let attached = message
+        .attachments
+        .iter()
+        .map(|attachment| {
+            format!(
+                "Attachment: {} ({}, {} {})",
+                attachment.name,
+                attachment.media_type,
+                attachment.size,
+                if attachment.size == 1 {
+                    "byte"
+                } else {
+                    "bytes"
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if message.text.is_empty() {
+        attached
+    } else {
+        format!("{}\n\n{attached}", message.text)
+    }
 }
 
 /// One line of assistant output, shared by incremental and resumed rendering.

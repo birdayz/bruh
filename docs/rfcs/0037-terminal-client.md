@@ -447,10 +447,11 @@ read `pb::ScriptActivity` directly. What the connection used to derive from a
 root status (a call starting, the phase, new settings, a step's usage, an
 action's end) the terminal tells apart itself, as the browser does
 (`Ui::root_status`); notices, progress, nested calls and the turn's end are
-read as sent. Token sums for a turn's footer are the terminal's
-(`crates/tui/src/tokens.rs`, pinned by a test to core's arithmetic and
-words); the session's total is the host's. The status bar's state
-(`view::Status`) is the terminal's.
+read as sent. The session's cost is the host's (`AgentStatus.cost`); a
+turn's footer is what it grew by while the turn ran (`crates/tui/src/tokens.rs`,
+whose step and turn lines are pinned by a test to core's words). The status
+bar's state (`view::Status`) is the terminal's. A message's attachments (an
+upload from the browser) are drawn as `Attachment:` rows after its text.
 
 **Removed.** Every `from_proto` conversion: in `proto_conv.rs`
 `entry_to_item`, `tool_result_from_proto`, `output_kind_from_proto`,
@@ -463,8 +464,12 @@ words); the session's total is the host's. The status bar's state
 `browser_input_to_proto`; in `effects.rs` `presentation_from_proto` and the
 nine readers behind it; `bruh_web::quota::from_proto`; and in `attach.rs`
 `mcp_from_proto`, `attached_from_proto`, `browsers_from_proto` and the
-event translation of the old `apply_root`. The host keeps the one request
-conversion it serves (`action_from_proto`, for `RunAction`). The stand-ins
+event translation of the old `apply_root`. The host keeps what it reads
+itself: `action_from_proto` (an action `RunAction` asks for),
+`tally_from_proto` (its conversation view keeps the tally as a message),
+`effects::kind_from_proto` (a request's activity filter) and
+`provider_identity::from_proto` (the connection names the shown provider
+as the terminal does, by `ProviderId`). The stand-ins
 `RemoteProvider`, `RemoteLogin`, `LoginProvider` and `RemoteStore` (with
 `session_page`). The link traits' in-process implementations (for core's
 `Inbox`, `Commands`, `Tasks`, `Agents`, `BrowserCatalog` and
@@ -498,6 +503,9 @@ unchanged in what they assert.
 
 **Differences** (decided):
 
+- A human message's browser steps are drawn as the summary block the terminal
+  has for them (`⌁ N browser steps in X's browser`), where stage 2's
+  connection flattened them into the message's text.
 - An idle → idle status no longer clears an idle compaction's progress row, as
   stage 2's connection already behaved; a progress row ends with its last
   progress or its action.

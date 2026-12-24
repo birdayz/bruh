@@ -1,6 +1,8 @@
 //! Typed Protobuf conversions for `bruh.web.v1` (RFC 0028): core to the
-//! protocol for what the host sends, and back only for what it is asked
-//! (an action to run).
+//! protocol for what the host sends. Back only where the host itself reads a
+//! message: an action it is asked to run (`action_from_proto`), and the task
+//! tally its conversation view keeps as a message (`tally_from_proto`).
+//! Frontends never convert back (RFC 0037).
 
 use std::path::PathBuf;
 use std::time::Duration;

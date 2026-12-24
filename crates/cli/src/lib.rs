@@ -844,20 +844,11 @@ impl BrowserProfiles {
     }
 }
 
-fn profile_entry(profile: bruh_web::browser_profiles::Profile) -> bruh_proto::pb::BrowserProfile {
-    bruh_proto::pb::BrowserProfile {
-        name: profile.name,
-        path: profile.path,
-        in_use: profile.in_use,
-        ..Default::default()
-    }
-}
-
 impl bruh_tui::BrowserProfile for BrowserProfiles {
     fn list(&self) -> Result<Vec<bruh_proto::pb::BrowserProfile>> {
         Ok(bruh_web::browser_profiles::list(self.home()?)?
             .into_iter()
-            .map(profile_entry)
+            .map(bruh_web::browser_profiles::Profile::to_proto)
             .collect())
     }
 

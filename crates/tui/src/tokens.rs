@@ -1,8 +1,7 @@
 //! Token accounting as the terminal shows it (docs/specs/token-accounting.md):
-//! the protocol's `StepUsage` per request, summed into a turn's `Cost` the
-//! way core sums them, and the lines that say so. The session's own total is
-//! the host's (`AgentStatus.cost`, `TurnEnded.cost`); a turn's is counted
-//! here, from its steps.
+//! the protocol's `StepUsage` per request and `Cost` for the session, both
+//! as the host measured and summed them, and the lines that say so. A turn's
+//! cost is what the session's grew by while it ran.
 
 use std::time::Duration;
 
@@ -11,6 +10,7 @@ use bruh_proto::pb;
 
 /// The fresh part of a prompt: what was neither read from nor written to
 /// the cache.
+#[cfg(test)]
 fn fresh_input(usage: &pb::StepUsage) -> u64 {
     usage
         .input
@@ -18,7 +18,23 @@ fn fresh_input(usage: &pb::StepUsage) -> u64 {
         .saturating_sub(usage.cache_write)
 }
 
-/// Add one main request.
+/// What `now` added to `base`: a turn's cost, from the session's before and
+/// during it. The context is a level, so it is `now`'s.
+pub fn since(now: &pb::Cost, base: &pb::Cost) -> pb::Cost {
+    pb::Cost {
+        steps: now.steps.saturating_sub(base.steps),
+        fresh_input: now.fresh_input.saturating_sub(base.fresh_input),
+        cached_input: now.cached_input.saturating_sub(base.cached_input),
+        cache_write: now.cache_write.saturating_sub(base.cache_write),
+        output: now.output.saturating_sub(base.output),
+        context: now.context,
+        ..Default::default()
+    }
+}
+
+/// Add one main request, as core's `Cost::record` does: tests build the
+/// host's sums with it.
+#[cfg(test)]
 pub fn record(cost: &mut pb::Cost, usage: &pb::StepUsage) {
     cost.steps += 1;
     cost.fresh_input = cost.fresh_input.saturating_add(fresh_input(usage));
@@ -30,6 +46,7 @@ pub fn record(cost: &mut pb::Cost, usage: &pb::StepUsage) {
 
 /// Add interceptor-owned work without replacing the conversation's context
 /// level with the auxiliary prompt's unrelated size.
+#[cfg(test)]
 pub fn record_auxiliary(cost: &mut pb::Cost, usage: &pb::StepUsage) {
     let context = cost.context;
     record(cost, usage);
