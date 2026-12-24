@@ -1,5 +1,7 @@
 //! GuestService over a temporary Unix socket, in process, through the
 //! generated client. No network, root or runtime namespace.
+//! The daemon runs only in a Linux guest (docs/specs/platforms.md).
+#![cfg(target_os = "linux")]
 use bruh_sandbox_api::{
     client::Channel,
     pb::{

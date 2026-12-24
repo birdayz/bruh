@@ -4255,6 +4255,8 @@ fn a_width_change_during_a_query_does_not_hold_the_intermediate_layout() {
 /// a tenth of a core per idle session, forever. The frontend also ticked every
 /// frame and the config watcher every 200 ms. An idle session sleeps: no
 /// thread wakes, and no thread spins.
+// Measured through /proc, which macOS does not have.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_idle_session_sleeps() {
     let mut pty = Session::new(&says("unused")).size(70, 20).start();
