@@ -320,47 +320,13 @@ pub struct CallsRequest {
     pub expected_total: usize,
 }
 
-/// Where a script's calls are paged from: the session store's call log in
-/// process, `ListExecutionCalls` over a connection.
+/// Where a script's calls are paged from: `ListExecutionCalls` over the
+/// terminal's connection, the response as the host sent it.
 pub trait ExecutionCalls: Send + Sync {
     fn page(
         &self,
         request: CallsRequest,
-    ) -> BoxFuture<'static, Result<bruh_core::call_log::CallPage>>;
-}
-
-/// The call log of a session store this process reads itself: this crate's
-/// tests, on core's handles.
-#[cfg(test)]
-pub struct StoreCalls(pub Arc<dyn bruh_core::session_store::SessionStore>);
-
-#[cfg(test)]
-impl ExecutionCalls for StoreCalls {
-    fn page(
-        &self,
-        request: CallsRequest,
-    ) -> BoxFuture<'static, Result<bruh_core::call_log::CallPage>> {
-        let store = self.0.clone();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                let journal = request
-                    .journal
-                    .ok_or_else(|| anyhow::anyhow!("this conversation keeps no journal"))?;
-                let log = store
-                    .call_log(&journal)
-                    .ok_or_else(|| anyhow::anyhow!("this session's store keeps no call log"))?;
-                Ok(bruh_core::call_log::execution_page(
-                    log.as_ref(),
-                    &request.call_id,
-                    None,
-                    request.offset,
-                    request.limit,
-                    Some(request.expected_total as u64),
-                )?)
-            })
-            .await?
-        })
-    }
+    ) -> BoxFuture<'static, Result<bruh_proto::pb::ListExecutionCallsResponse>>;
 }
 
 /// An agents table handle, as `Options` carries it.

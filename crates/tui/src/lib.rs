@@ -1017,10 +1017,6 @@ pub struct Options {
     /// The host's saved conversations, for Ctrl-S, `:sessions` and `:name`.
     /// `None` when it keeps none.
     pub sessions: Option<Arc<dyn link::Sessions>>,
-    /// A session store this process reads journals from itself, for an
-    /// agent's view (Ctrl-A) and a script's calls (Ctrl-O): this crate's tests,
-    /// on core's handles. `None` over a connection, which has the transcripts.
-    pub journals: Option<Arc<dyn bruh_core::session_store::SessionStore>>,
     /// Frontend-owned persistence for an interactive provider/model/effort pick.
     pub save_selection: Option<std::sync::Arc<SaveSelection>>,
     pub show_reasoning: bool,
@@ -6612,7 +6608,6 @@ mod tests {
                 browser: None,
                 providers: None,
                 sessions: None,
-                journals: None,
                 save_selection: None,
                 show_reasoning,
                 scrollback: tokio::sync::watch::channel(Scrollback {

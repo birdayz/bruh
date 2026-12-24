@@ -578,7 +578,6 @@ impl Views {
             sessions: self
                 .catalog
                 .then(|| link.clone() as Arc<dyn bruh_tui::link::Sessions>),
-            journals: None,
             save_selection: self.save_selection.clone(),
             show_reasoning: self.think,
             scrollback: self.scrollback.clone(),
@@ -3566,9 +3565,8 @@ impl bruh_tui::link::ExecutionCalls for Link {
     fn page(
         &self,
         request: bruh_tui::link::CallsRequest,
-    ) -> BoxFuture<'static, Result<bruh_core::call_log::CallPage>> {
+    ) -> BoxFuture<'static, Result<pb::ListExecutionCallsResponse>> {
         let client = self.client.clone();
-        let execution = request.call_id.clone();
         let wire = pb::ListExecutionCallsRequest {
             conversation_id: self.id(),
             agent: request.agent.unwrap_or_default(),
@@ -3578,35 +3576,8 @@ impl bruh_tui::link::ExecutionCalls for Link {
             expected_total: u32::try_from(request.expected_total).ok(),
             ..Default::default()
         };
-        self.later(async move {
-            let page = client.list_execution_calls(wire).await?.into_owned();
-            Ok(bruh_core::call_log::CallPage {
-                calls: page
-                    .calls
-                    .into_iter()
-                    .map(|call| bruh_core::call_log::LoggedCall {
-                        execution: execution.clone(),
-                        ordinal: u64::from(call.ordinal),
-                        name: call.name,
-                        groups: Vec::new(),
-                        arguments_bytes: call
-                            .arguments_bytes
-                            .unwrap_or(call.arguments.len() as u64),
-                        arguments: call.arguments,
-                        result_bytes: call.result_bytes.unwrap_or(call.result.len() as u64),
-                        result: call.result,
-                        is_error: call.is_error,
-                        computer: call.computer,
-                        elapsed_ms: call.elapsed_ms,
-                        bare: call.bare,
-                    })
-                    .collect(),
-                total: u64::from(page.total),
-                unrecorded: u64::from(page.unrecorded),
-                // The host checked the count against `expected_total`.
-                recorded: u64::from(page.total),
-            })
-        })
+        // The host checked the count against `expected_total`.
+        self.later(async move { Ok(client.list_execution_calls(wire).await?.into_owned()) })
     }
 }
 

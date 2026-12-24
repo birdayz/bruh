@@ -392,7 +392,6 @@ mod tests {
                     Item::assistant("child reply"),
                 ]),
             )));
-            assert!(ui.opts.journals.is_none());
             ui.view_agent("worker");
             let text = shown(&mut ui);
             assert!(text.contains("agent    worker"), "{text}");
