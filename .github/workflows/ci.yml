@@ -7,6 +7,9 @@
 #   scripts shellcheck on the installer and release scripts; actionlint
 #   proofs  the Lean proofs build and cite existing code   Linux
 #
+# retry-macos.yml re-runs check (macos-15) when GitHub cancels it because no macOS
+# runner took it. Caches: rust-cache for check (per OS) and static, written by main.
+#
 # release.yml builds the release artifacts on a tag; publish.yml updates the AUR
 # on a published release. See docs/releasing.md.
 name: CI
