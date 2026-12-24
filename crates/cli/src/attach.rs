@@ -463,6 +463,7 @@ async fn run_on(
         // background only to a daemon that is there to adopt the turn.
         daemon: daemon_probe,
         exit,
+        execution_calls: Some(link.clone()),
     };
     if embedded {
         let ended = bruh_tui::run_embedded(start, root, options).await;
@@ -3726,6 +3727,56 @@ impl Provider for RemoteProvider {
         _tx: &EventTx,
     ) -> Result<bruh_core::provider::Response> {
         bail!("an attached terminal makes no requests; the daemon does")
+    }
+}
+
+/// A script's calls past its itemized ones, paged from the host's call log
+/// (RFC 0036): the terminal never opens the host's journals itself.
+impl bruh_tui::link::ExecutionCalls for Link {
+    fn page(
+        &self,
+        request: bruh_tui::link::CallsRequest,
+    ) -> BoxFuture<'static, Result<bruh_core::call_log::CallPage>> {
+        let client = self.client.clone();
+        let execution = request.call_id.clone();
+        let wire = pb::ListExecutionCallsRequest {
+            conversation_id: self.id(),
+            agent: request.agent.unwrap_or_default(),
+            call_id: request.call_id,
+            offset: u32::try_from(request.offset).unwrap_or(u32::MAX),
+            limit: u32::try_from(request.limit).unwrap_or(u32::MAX),
+            expected_total: u32::try_from(request.expected_total).ok(),
+            ..Default::default()
+        };
+        self.later(async move {
+            let page = client.list_execution_calls(wire).await?.into_owned();
+            Ok(bruh_core::call_log::CallPage {
+                calls: page
+                    .calls
+                    .into_iter()
+                    .map(|call| bruh_core::call_log::LoggedCall {
+                        execution: execution.clone(),
+                        ordinal: u64::from(call.ordinal),
+                        name: call.name,
+                        groups: Vec::new(),
+                        arguments_bytes: call
+                            .arguments_bytes
+                            .unwrap_or(call.arguments.len() as u64),
+                        arguments: call.arguments,
+                        result_bytes: call.result_bytes.unwrap_or(call.result.len() as u64),
+                        result: call.result,
+                        is_error: call.is_error,
+                        computer: call.computer,
+                        elapsed_ms: call.elapsed_ms,
+                        bare: call.bare,
+                    })
+                    .collect(),
+                total: u64::from(page.total),
+                unrecorded: u64::from(page.unrecorded),
+                // The host checked the count against `expected_total`.
+                recorded: u64::from(page.total),
+            })
+        })
     }
 }
 

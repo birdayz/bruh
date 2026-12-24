@@ -237,6 +237,67 @@ impl AgentTable for bruh_agents::Agents {
     }
 }
 
+/// One page of a script's calls past what its result itemized, from the call
+/// log (RFC 0036 § Every call, recorded), for the script detail view.
+#[derive(Debug, Clone)]
+pub struct CallsRequest {
+    /// The agent whose script it is; the root when `None`.
+    pub agent: Option<String>,
+    /// That agent's journal, where the terminal knows it.
+    pub journal: Option<std::path::PathBuf>,
+    /// The script's own call: the outer tool call's id.
+    pub call_id: String,
+    pub offset: usize,
+    pub limit: usize,
+    /// How many calls the script made, as its result says: a log holding a
+    /// different number under this id is another script's.
+    pub expected_total: usize,
+}
+
+/// Where a script's calls are paged from: the session store's call log in
+/// process, `ListExecutionCalls` over a connection.
+pub trait ExecutionCalls: Send + Sync {
+    fn page(
+        &self,
+        request: CallsRequest,
+    ) -> BoxFuture<'static, Result<bruh_core::call_log::CallPage>>;
+}
+
+/// The call log of a session store this process reads itself.
+pub struct StoreCalls(pub Arc<dyn bruh_core::session_store::SessionStore>);
+
+impl ExecutionCalls for StoreCalls {
+    fn page(
+        &self,
+        request: CallsRequest,
+    ) -> BoxFuture<'static, Result<bruh_core::call_log::CallPage>> {
+        let store = self.0.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let journal = request
+                    .journal
+                    .ok_or_else(|| anyhow::anyhow!("this conversation keeps no journal"))?;
+                let log = store
+                    .call_log(&journal)
+                    .ok_or_else(|| anyhow::anyhow!("this session's store keeps no call log"))?;
+                let page = log
+                    .page(&request.call_id, None, request.offset, request.limit)?
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "the call log has no calls of this script: it ran before calls were logged, or its log is gone"
+                        )
+                    })?;
+                anyhow::ensure!(
+                    page.recorded + page.unrecorded == request.expected_total as u64,
+                    "the call log holds another execution with this call id, or not all of this script's calls"
+                );
+                Ok(page)
+            })
+            .await?
+        })
+    }
+}
+
 /// An agents table handle, as `Options` carries it.
 pub type Agents = Arc<dyn AgentTable>;
 

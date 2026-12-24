@@ -313,8 +313,10 @@ separate native protocol or exact-build handshake. Open:
 
 ## Script activity (RFC 0036) — remaining
 
-- [ ] **The terminal.** Draw a settled script's activity groups as rows in place of
-      its eight call rows, and page the call log from Ctrl-R
+- [ ] **Live activity.** While a script runs, frontends have only its nested-call
+      reports, so the terminal's running block lists calls, not groups. Core could
+      report the activity as it accumulates; then the running block would grow the
+      rows the settled exchange shows
       ([RFC 0036 § The terminal](rfcs/0036-script-activity.md#the-terminal)).
 - [ ] **Merges** in the activity: commands do not report merges yet.
 - [ ] **Direct calls**: classify a direct `bash` call the same way, so the web shows

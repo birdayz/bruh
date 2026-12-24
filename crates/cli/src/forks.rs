@@ -334,6 +334,7 @@ impl Factory {
             // Only the primary terminal's own loop is asked to quit or exit.
             daemon: None,
             exit: None,
+            execution_calls: None,
             forks: Some(Arc::new(self)),
         };
         Ok(HostedSession {
@@ -638,6 +639,7 @@ impl Factory {
             // Only the primary terminal's own loop is asked to quit or exit.
             daemon: None,
             exit: None,
+            execution_calls: None,
             forks: Some(Arc::new(self)),
         };
         Ok(HostedSession {

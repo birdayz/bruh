@@ -7,6 +7,8 @@ pub(crate) struct Output {
     pub args: String,
     pub text: String,
     pub is_error: bool,
+    /// A finished script's presentation, for its detail view (Ctrl-O).
+    pub script: Option<Arc<crate::scripts::ScriptRun>>,
 }
 
 impl Output {
@@ -221,6 +223,7 @@ mod tests {
             args: "{\"command\":\"echo result\"}".into(),
             text: text.into(),
             is_error: false,
+            script: None,
         })
     }
 

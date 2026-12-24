@@ -1,6 +1,6 @@
 # Terminal panels
 
-Ctrl-P (provider/model/effort), Ctrl-S (sessions), Ctrl-K (available and loaded skills), Ctrl-M (MCP management), Ctrl-H (computers), Ctrl-W (diagnostics), Ctrl-R (tool outputs), Ctrl-B (background tasks), and Ctrl-N (the live browser view, see [browser](browser.md#in-the-terminal))
+Ctrl-P (provider/model/effort), Ctrl-S (sessions), Ctrl-K (available and loaded skills), Ctrl-M (MCP management), Ctrl-H (computers), Ctrl-W (diagnostics), Ctrl-R (tool outputs), Ctrl-O (script detail), Ctrl-G (live sessions), Ctrl-B (background tasks), and Ctrl-N (the live browser view, see [browser](browser.md#in-the-terminal))
 share one frontend-owned visual language. Their colon-command equivalents use
 the same views. None of this presentation belongs in core.
 
@@ -98,7 +98,7 @@ continues unchanged; its draft, queued input and unfinished output stay with it.
 Only one fork construction runs at a time, with visible pending/failure feedback;
 the terminal host admits at most sixteen live roots.
 
-`:live` (Ctrl-O, preserving a draft) opens the live-session selector. Selecting a row changes only the view
+`:live` (Ctrl-G, preserving a draft) opens the live-session selector. Selecting a row changes only the view
 and input target, preserving every session's composer and display state. The
 existing Ctrl-S / `:sessions` catalog remains saved-session resume, not the live
 selector. Choosing a journal owned by another hosted root focuses that live view
@@ -109,6 +109,29 @@ selected root's current turn; quitting closes every hosted root and its owned
 resources, including a pending construction job, before giving back the terminal.
 Hosted shutdown runs concurrently, with bounded driver and resource-close graces
 and a ten-second overall host deadline; emergency Drop revokes remaining owners.
+
+## Script detail
+
+Ctrl-O or `:scripts` opens the latest finished script of the viewed
+transcript whole, as Claude Code's Ctrl-O opens a transcript's detail; the
+transcript draws a script only as its activity rows
+([scripting § Presentation](scripting.md#presentation)). The subtitle numbers
+it among the transcript's scripts and gives its status, duration and call
+count; ←/→ (h/l) go to earlier and later scripts, each from its top, and
+↑/↓, j/k, PgUp/PgDn, Space, Home/End and g/G scroll. Its rows: the source
+(numbered, highlighted) and each text block, then `What it did`: every
+activity row followed by its itemized calls, each with its arguments
+(pretty-printed JSON) and its result or error whole; then the calls past the
+itemized prefix, which `m` pages in from the call log 200 at a time,
+numbered among all the script's calls (a loading line while it waits, the
+reason when a page cannot be loaded); then the diffs, logs, returned value and
+error. A background task's script result is listed too, without paging (its
+calls are logged under the call that started it). Esc, q and Ctrl-O close it;
+the draft is untouched and the transcript comes back unchanged.
+
+Ctrl-O moved here from `:live` (now Ctrl-G) because it is the key people know
+for transcript detail. Ctrl-G is free in the composer; inside the browser view,
+which has its own keys, it still hands the browser back.
 
 ## Background tasks
 

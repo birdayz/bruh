@@ -598,7 +598,7 @@ impl Ui {
                         panel::hints(&[
                             ("↑↓/jk", "move"),
                             ("Enter", "view"),
-                            ("Esc/q/Ctrl-O", "close"),
+                            ("Esc/q/Ctrl-G", "close"),
                         ]),
                     );
                     let rows = entries
@@ -636,7 +636,7 @@ impl Ui {
                 };
                 match key.code {
                     KeyCode::Esc | KeyCode::Char('q') => break None,
-                    KeyCode::Char('c' | 'o') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    KeyCode::Char('c' | 'g') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                         break None;
                     }
                     KeyCode::Up | KeyCode::Char('k') => cursor = cursor.saturating_sub(1),
