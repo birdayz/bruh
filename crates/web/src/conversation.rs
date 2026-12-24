@@ -1539,6 +1539,42 @@ fn save_settings(path: PathBuf, settings: SavedSettings) -> Result<()> {
     result
 }
 
+/// Where a conversation opened from `header` (a journal's, when there is one)
+/// works, its schedules' project, and the selection it resumes with.
+fn resumed_as(
+    server: &Server,
+    header: Option<&Meta>,
+    create: Option<PathBuf>,
+    settings: Option<&SavedSettings>,
+    fork_metadata: Option<&bruh_session_store::ForkMetadata>,
+) -> (PathBuf, String, Option<Meta>) {
+    let cwd = match header {
+        Some(header) => {
+            let dir = PathBuf::from(&header.cwd);
+            if dir.is_dir() {
+                dir
+            } else {
+                server.options.cwd.clone()
+            }
+        }
+        None => create.unwrap_or_else(|| server.options.cwd.clone()),
+    };
+    let schedule_project =
+        header.map_or_else(|| cwd.display().to_string(), |header| header.cwd.clone());
+    let resume_meta = header.map(|header| Meta {
+        provider: settings
+            .and_then(|s| s.provider.clone())
+            .or_else(|| fork_metadata.map(|fork| fork.meta.provider.clone()))
+            .unwrap_or_else(|| header.provider.clone()),
+        model: settings
+            .map(|s| s.model.clone())
+            .or_else(|| fork_metadata.map(|fork| fork.meta.model.clone()))
+            .unwrap_or_else(|| header.model.clone()),
+        cwd: cwd.display().to_string(),
+    });
+    (cwd, schedule_project, resume_meta)
+}
+
 impl Conversation {
     /// The root's committed snapshots (an embedded host's stage-1 bridge,
     /// RFC 0037).
@@ -1596,45 +1632,54 @@ impl Conversation {
             }
             None => None,
         };
-        let loaded = if let Some(forked) = forked {
-            Some((Some(forked.writer), forked.loaded))
-        } else if create.is_some() {
-            None
-        } else if ephemeral {
+        // A journal to open (not a new conversation, not a fork in hand) is
+        // loaded while its session is built: the build needs only the
+        // journal's header, which the catalog knows (RFC 0037 measured the
+        // two in series at a third of resuming a long conversation). Without
+        // a catalog entry it is loaded first, as before.
+        let journal = create.is_none() && forked.is_none();
+        let head = if journal {
             let store = server.store.clone();
             let path = path.clone();
-            Some((
-                None,
-                tokio::task::spawn_blocking(move || store.load(&path))
-                    .await?
-                    .with_context(|| format!("open conversation `{id}`"))?,
-            ))
+            tokio::task::spawn_blocking(move || store.metadata(&path))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .map(|info| info.meta)
         } else {
+            None
+        };
+        let load = {
             let store = server.store.clone();
             let path = path.clone();
-            Some(
-                tokio::task::spawn_blocking(move || store.open_and_load(&path))
-                    .await?
-                    .map(|(writer, loaded)| (Some(writer), loaded))
-                    .with_context(|| format!("open conversation `{id}`"))?,
-            )
-        };
-        let cwd = match &loaded {
-            Some((_, loaded)) => {
-                let dir = PathBuf::from(&loaded.meta.cwd);
-                if dir.is_dir() {
-                    dir
+            let id = id.clone();
+            async move {
+                if ephemeral {
+                    tokio::task::spawn_blocking(move || store.load(&path))
+                        .await?
+                        .map(|loaded| (None, loaded))
+                        .with_context(|| format!("open conversation `{id}`"))
                 } else {
-                    server.options.cwd.clone()
+                    tokio::task::spawn_blocking(move || store.open_and_load(&path))
+                        .await?
+                        .map(|(writer, loaded)| (Some(writer), loaded))
+                        .with_context(|| format!("open conversation `{id}`"))
                 }
             }
-            None => create.unwrap_or_else(|| server.options.cwd.clone()),
         };
-        let schedule_project = loaded.as_ref().map_or_else(
-            || cwd.display().to_string(),
-            |(_, loaded)| loaded.meta.cwd.clone(),
-        );
-        let settings = if loaded.is_some() {
+        let mut pending = journal.then(|| Box::pin(load));
+        let mut loaded: Option<(Option<Box<dyn bruh_core::session::SessionWriter>>, bruh_core::session::Loaded)> =
+            forked.map(|forked| (Some(forked.writer), forked.loaded));
+        if head.is_none()
+            && let Some(load) = pending.take()
+        {
+            loaded = Some(load.await?);
+        }
+        let header = loaded
+            .as_ref()
+            .map(|(_, loaded)| loaded.meta.clone())
+            .or_else(|| head.clone());
+        let settings = if create.is_none() {
             let path = path.with_extension("settings.json");
             tokio::task::spawn_blocking(move || -> Result<Option<SavedSettings>> {
                 match std::fs::read(path) {
@@ -1657,7 +1702,7 @@ impl Conversation {
         };
         if let Some(saved) = settings.as_ref().and_then(|s| s.native.clone()) {
             native = Some(saved);
-        } else if loaded.is_some()
+        } else if create.is_none()
             && path
                 .file_name()
                 .is_some_and(|name| name.to_string_lossy().starts_with("web-"))
@@ -1666,38 +1711,67 @@ impl Conversation {
             // conversation whoever opens it.
             native = None;
         }
-        let resume_meta = loaded.as_ref().map(|(_, loaded)| Meta {
-            provider: settings
-                .as_ref()
-                .and_then(|s| s.provider.clone())
-                .or_else(|| {
-                    fork_metadata
-                        .as_ref()
-                        .map(|fork| fork.meta.provider.clone())
-                })
-                .unwrap_or_else(|| loaded.meta.provider.clone()),
-            model: settings
-                .as_ref()
-                .map(|s| s.model.clone())
-                .or_else(|| fork_metadata.as_ref().map(|fork| fork.meta.model.clone()))
-                .unwrap_or_else(|| loaded.meta.model.clone()),
-            cwd: cwd.display().to_string(),
-        });
-        let mut session = match (&resume_meta, &native) {
-            (Some(meta), Some(options)) => {
-                server
-                    .factory
-                    .create_native_for_resume(cwd.clone(), meta, options)
-                    .await?
+        let resumed = |header: Option<&Meta>| {
+            resumed_as(
+                server,
+                header,
+                create.clone(),
+                settings.as_ref(),
+                fork_metadata.as_ref(),
+            )
+        };
+        let (mut cwd, mut schedule_project, mut resume_meta) = resumed(header.as_ref());
+        let build = |cwd: PathBuf, resume_meta: Option<Meta>| {
+            let native = native.clone();
+            async move {
+                match (&resume_meta, &native) {
+                    (Some(meta), Some(options)) => {
+                        server
+                            .factory
+                            .create_native_for_resume(cwd, meta, options)
+                            .await
+                    }
+                    (Some(meta), None) => {
+                        server
+                            .factory
+                            .create_for_resume(cwd, meta, is_new_fork)
+                            .await
+                    }
+                    (None, Some(options)) => server.factory.create_native(cwd, options).await,
+                    (None, None) => server.factory.create(cwd).await,
+                }
             }
-            (Some(meta), None) => {
-                server
-                    .factory
-                    .create_for_resume(cwd.clone(), meta, is_new_fork)
-                    .await?
+        };
+        let mut session = match pending {
+            None => build(cwd.clone(), resume_meta.clone()).await?,
+            Some(load) => {
+                let (session, journal) = tokio::join!(build(cwd.clone(), resume_meta.clone()), load);
+                let mut session = match (session, journal) {
+                    (Ok(session), Ok(journal)) => {
+                        loaded = Some(journal);
+                        session
+                    }
+                    (Ok(session), Err(error)) => {
+                        session.close().await;
+                        return Err(error);
+                    }
+                    (Err(error), _) => return Err(error),
+                };
+                let journal = loaded.as_ref().expect("the journal just loaded");
+                // The catalog said what the journal says, almost always; when
+                // it did not, the session is built again for what it does.
+                let actual = &journal.1.meta;
+                if head.as_ref().is_none_or(|head| {
+                    head.provider != actual.provider
+                        || head.model != actual.model
+                        || head.cwd != actual.cwd
+                }) {
+                    session.close().await;
+                    (cwd, schedule_project, resume_meta) = resumed(Some(actual));
+                    session = build(cwd.clone(), resume_meta.clone()).await?;
+                }
+                session
             }
-            (None, Some(options)) => server.factory.create_native(cwd.clone(), options).await?,
-            (None, None) => server.factory.create(cwd.clone()).await?,
         };
         // A terminal's conversation keeps its construction across reopen.
         if !ephemeral
