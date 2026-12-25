@@ -612,6 +612,41 @@ belong to the findings of § 2: the five `code_…` traces,
 `sequential_close_exceeds_watchdog`, `notice_lost_when_drained_observed` and
 `interrupt_window`.
 
+### Landing map
+
+Line numbers are those of `05f323f7`, which was still `origin/main` when this
+was written. A paragraph that lands **now** is true of today's code and can go
+into a spec PR as it stands. A paragraph that lands **with #N** describes the
+repaired behaviour and belongs in the PR that fixes that issue: earlier it
+would put a false sentence into a spec. The links in the drafts
+(`../../proofs/…`) resolve from `docs/specs/` as they do from here.
+
+| spec, lines | paragraph below | theorems | lands |
+|---|---|---|---|
+| lifecycle.md, after 39 | one owner at every instant | `open_task_is_supervised`, `no_orphan_future`, `terminal_is_final`, `tasks_owned`, `tree_is_closed` | now |
+| lifecycle.md, after 53 (or after 67, where the deadlines are stated) | the bounds; after the close, nothing is left waiting | `bound_sound`, `grace_loop_bound`, `tasks_shutdown_bound`, `retire_bound`, `agents_suspend_bound`, `conversation_suspend_bound`, `frontend_exit_bound`, `watchdog_bounds_exit`, `close_cancels_everything`, `wait_resolves_after_close`, `workers_settle_after_close`, `pending_never_grows`, `a_worker_can_always_go`, `settle_schedule_exists` | now |
+| lifecycle.md, after 197 | no group outlives a completed stop of its scope | `no_group_outlives_teardown`, `closed_scope_admits_nothing`, `closed_scope_kills_on_adoption`, `waited_group_is_gone_or_killed`, `one_live_graceful_signal`, `suspended_detached_is_left_alone` | now |
+| lifecycle.md, after 130 | background tasks, for the live table | `background_task_accounted`, `result_delivered_once`, `one_notice`, `notice_is_owed` | now |
+| lifecycle.md, after 130 | background tasks, for the journal: the last sentence | `journal_facts_once` | now |
+| lifecycle.md, after 130 | background tasks, for the journal: the three clauses before it | `fixed_started_first`, `fixed_start_is_released`, `fixed_spool_after_result` | with #102 and #103 |
+| lifecycle.md, 273 | the last sweep | `hard_kill_reaches_every_owned_group`, `closed_scope_kills_on_adoption` | now |
+| lifecycle.md, 267-269 | no stop that ends a turn polls it | `fixed_deleted_agent_is_silent` | with #117 (D1) |
+| lifecycle.md, 296-298 | sessions close one after another | none (the spec's sentence is refuted) | not at all if #109 is fixed in the code, which is the recommendation; the interim sentence only if the spec is to describe today's code |
+| lifecycle.md, 23 | MCP groups and the final sweep | none | only if #100 is not fixed by adopting the groups |
+| scheduling.md, 89-94 | the capacity bound; explicit background work | `slots_bounded`, `coordinator_holds_no_permit`, `explicit_background_leaves_foreground_free` | now |
+| scheduling.md, 92-94 | the permit at a handoff | none (the repair is not modelled) | with #101 |
+| scheduling.md, 43-44 | observing is not owning | `dropping_an_observer_cancels_nothing`, `collecting_open_work_changes_nothing` | now |
+| scheduling.md, 241-242 | a result is handed out once | `result_delivered_once` | now |
+| scheduling.md, 129-131 | a receipt for queued work says so | none | with #117 (N4) |
+| scripting.md, after 730 | bounded and deadlock-free | `in_flight_bounded`, `queue_only_when_full`, `pending_accounted`, `interpreters_bounded`, `waiting_script_holds_no_admission`, `no_resource_deadlock` | now |
+| scripting.md, 1155-1159 | handed-over values and holds | `value_has_one_fate`, `nothing_taken_after_end`, `hold_released_or_dropped` | now |
+| daemon.md, 20 | a terminal that closes | `detach_leaves_work_running` | now |
+| daemon.md, 416-418 | idle reclamation | `reap_only_at_rest`, `watched_is_never_reaped`, `reaped_stays_at_rest` | now |
+| daemon.md, 580 | numbered stops | `stop_spares_later_turns`, `late_stop_is_harmless` | now |
+| daemon.md, 624-628 | the stale paragraph (V2) | none | now: a correction of the spec alone |
+| agents.md, 34 | `delete` stops turns first | `fixed_deleted_agent_is_silent` | with #117 (D1) |
+| agents.md, 426-429 | the tree | `delete_removes_subtree`, `closed_table_is_empty`, `stale_build_cannot_install`, `dead_creator_cannot_install`, `tree_is_closed` | now |
+
 ### docs/specs/lifecycle.md
 
 **In "The ownership tree", after the paragraph on non-owning edges:**
@@ -833,7 +868,16 @@ it.":**
 > **Proved:** a stop that names turn `n` leaves a later turn alone
 > (`stop_spares_later_turns`, `late_stop_is_harmless`).
 
-**Delete** lines 624-628 (V2).
+**Replace** lines 624-628 (V2). They say that nothing resumes the work a
+restart cut off, which "Continuing work after a restart" (lines 315-362 of the
+same document) contradicts:
+
+> Replacing a binary does not move live conversations into a successor: a
+> restart suspends them, and the next daemon continues their work from their
+> journals ([Continuing work after a restart](#continuing-work-after-a-restart)).
+> What lived only in the old process is not handed over: a call in flight is
+> answered as lost or run again, and a background script is reported lost. See
+> [lifecycle](lifecycle.md) for server teardown.
 
 ### docs/specs/agents.md
 
