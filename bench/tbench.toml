@@ -589,7 +589,7 @@ kwargs = { tool_mode = "script", binary = "bench/dist/bruh-71515000-x", config =
 agent = "bench.harbor.bruh_agent:Bruh"
 kwargs = { tool_mode = "script", binary = "bench/dist/bruh-71515000-x", config = { compaction = { trigger_tokens = 100000, structured_output = true } } }
 
-# Round 2: one binary (a9685bb4: round 1's plus the shape settings), config
+# Round 2: one binary (3dcc3480: main after #92 plus the shape settings), config
 # arms, all compacting at 100k with the default engine. cmp2-default is the
 # control on the same binary.
 [suites.cmp-tune2]
@@ -603,12 +603,12 @@ chunk = 10
 
 [arms.cmp2-default]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-a9685bb4-x", config = { compaction = { trigger_tokens = 100000 } } }
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-3dcc3480-x", config = { compaction = { trigger_tokens = 100000 } } }
 
 [arms.cmp2-checkpoint]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-a9685bb4-x", config = { compaction = { trigger_tokens = 100000, prompt = "checkpoint" } } }
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-3dcc3480-x", config = { compaction = { trigger_tokens = 100000, prompt = "checkpoint" } } }
 
 [arms.cmp2-tail]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-a9685bb4-x", config = { compaction = { trigger_tokens = 100000, tail_items = 64, tail_bytes = 131072 } } }
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-3dcc3480-x", config = { compaction = { trigger_tokens = 100000, tail_items = 64, tail_bytes = 131072 } } }
