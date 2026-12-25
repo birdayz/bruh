@@ -626,6 +626,31 @@ class ExecuteEgress(unittest.TestCase):
         self.assertEqual((code, self.asked), (0, 0))
         self.assertEqual([tbench.EGRESS_ENV in c.args[1] for c in calls], [False, False])
 
+    def test_the_gate_runs_before_any_job_for_every_job_left_to_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            (run / "manifest.json").write_text(json.dumps({
+                "jobs": ["job-01", "job-02", "job-03"], "ready": False, "suite": "full", "model": "m",
+                "effort": "medium", "attempts": 1, "source": {"commit": "abc"},
+                "dataset": {"name": "tb", "version": "sha256:x"}, "arms": {}}))
+            for name, kind in (("job-01", None), ("job-03", "CancelledError")):
+                (run / name / "a__1").mkdir(parents=True)
+                (run / name / "result.json").write_text(json.dumps({"finished_at": "t", "n_total_trials": 1}))
+                info = {"exception_type": kind} if kind else None
+                (run / name / "a__1" / "result.json").write_text(json.dumps({"exception_info": info}))
+            events = []
+            with mock.patch.object(tbench, "job_needs_egress_control",
+                                   side_effect=lambda m, r, name, env: events.append(("gate", name)) or True), \
+                 mock.patch.object(tbench, "egress_control_support", return_value=True), \
+                 mock.patch.object(tbench, "harbor",
+                                   side_effect=lambda args, env: events.append(("run", env[tbench.EGRESS_ENV])) or 0), \
+                 mock.patch.object(tbench, "docker_images", return_value={}), \
+                 mock.patch.object(tbench, "append_ledger"), mock.patch("sys.stderr"):
+                self.assertEqual(tbench.execute(run, False, lanes=2), 0)
+            # job-01 is done; job-03 was reopened by its cancelled trial and is probed like job-02.
+            self.assertEqual(events[:2], [("gate", "job-02"), ("gate", "job-03")])
+            self.assertEqual(sorted(events[2:]), [("run", "1"), ("run", "1")])
+
     def test_a_job_is_probed_when_one_of_its_tasks_restricts_the_network(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp)

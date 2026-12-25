@@ -911,6 +911,9 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
     lock = threading.Lock()
     # Decided here, one job after another: reading a job's tasks may download
     # its dataset, which two lanes must not do into one directory at once.
+    # drop_cancelled first, as run_job does: it reopens a job whose trials were cancelled.
+    for name in manifest["jobs"]:
+        drop_cancelled(run_dir / name)
     egress_jobs = {name: job_needs_egress_control(manifest, run_dir, name, harbor_env())
                    for name in manifest["jobs"] if not job_done(run_dir / name)}
 
