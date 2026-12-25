@@ -5,7 +5,7 @@
 //! mount's secrets and capped like any MCP tool, and follows the server's
 //! publications, exposure and revocation. See `docs/specs/mcp.md`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -42,9 +42,75 @@ struct Mounted {
     registry: Registry,
     secrets: Option<Arc<SecretBroker>>,
     sources: BTreeMap<u64, Definitions>,
+    /// Sources this registry currently refuses, by name collision. Local to
+    /// this mount: the server and every other mount are unaffected.
+    rejections: BTreeMap<u64, Rejection>,
+}
+
+/// Why one mount keeps a source out of its registry.
+struct Rejection {
+    message: String,
+    /// Whether the mount's conversation has been told.
+    reported: bool,
 }
 
 impl Mounted {
+    /// Follow `published` in this mount. A name collision with another
+    /// source of this registry withdraws the server here and is recorded as
+    /// this mount's diagnostic; it is never returned, so it cannot fail the
+    /// generation for every other mount. Only `RegistryDropped` and
+    /// `SourceClosed` come back.
+    fn follow(
+        &mut self,
+        id: u64,
+        published: &Published,
+        limit: &Arc<AtomicUsize>,
+    ) -> Result<(), Rejected> {
+        match self.publish(id, published, limit) {
+            Ok(()) => {
+                self.rejections.remove(&id);
+                Ok(())
+            }
+            Err(Rejected::DuplicateName(name)) => {
+                // An empty set cannot collide: the registry keeps no stale
+                // catalog of this server while it refuses the current one.
+                if let Some(source) = self.sources.get(&id) {
+                    let _ = source.set(ToolSet::new());
+                }
+                let message = format!(
+                    "MCP server `{}` is unavailable in this conversation: another tool is already called `{name}`",
+                    published.server
+                );
+                match self.rejections.get_mut(&id) {
+                    Some(rejection) if rejection.message == message => {}
+                    _ => {
+                        self.rejections.insert(
+                            id,
+                            Rejection {
+                                message,
+                                reported: false,
+                            },
+                        );
+                    }
+                }
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Diagnostics this mount's conversation has not seen yet.
+    fn unreported(&mut self) -> Vec<String> {
+        self.rejections
+            .values_mut()
+            .filter(|rejection| !rejection.reported)
+            .map(|rejection| {
+                rejection.reported = true;
+                rejection.message.clone()
+            })
+            .collect()
+    }
+
     /// Publish `published` into this mount's registry, registering its source
     /// on first use.
     fn publish(
@@ -127,18 +193,23 @@ impl Hub {
             registry: registry.clone(),
             secrets,
             sources: BTreeMap::new(),
+            rejections: BTreeMap::new(),
         };
         let limit = Arc::clone(&inner.limit);
         for (id, published) in &inner.sources {
             // A name another source of this registry already owns keeps the
             // server out of this registry only; the next publication retries.
-            let _ = mounted.publish(*id, published, &limit);
+            let _ = mounted.follow(*id, published, &limit);
         }
-        let refresher = Arc::new(MountRefresher(inner.refresher.clone()));
-        let weak: Weak<dyn CatalogRefresher> = Arc::downgrade(&refresher) as _;
-        registry.add_refresher("mcp", weak);
         let id = inner.next_mount;
         inner.next_mount += 1;
+        let refresher = Arc::new(MountRefresher {
+            reconciler: inner.refresher.clone(),
+            hub: Arc::downgrade(&self.inner),
+            mount: id,
+        });
+        let weak: Weak<dyn CatalogRefresher> = Arc::downgrade(&refresher) as _;
+        registry.add_refresher("mcp", weak);
         inner.mounts.insert(id, mounted);
         Mount {
             hub: self.clone(),
@@ -155,9 +226,17 @@ pub(crate) struct Source {
 }
 
 impl Source {
-    /// Replace the catalog in every mount. The first rejection is returned;
-    /// a mount whose registry is gone is dropped silently.
+    /// Replace the catalog in every mount. Only a catalog that is invalid on
+    /// its own (a duplicate name within it) or a closed source is rejected; a
+    /// collision in one mount stays that mount's diagnostic, and a mount whose
+    /// registry is gone is dropped silently.
     pub(crate) fn set(&self, tools: ToolSet) -> Result<(), Rejected> {
+        let mut names = BTreeSet::new();
+        for tool in tools.described() {
+            if !names.insert(tool.name.clone()) {
+                return Err(Rejected::DuplicateName(tool.name));
+            }
+        }
         let mut inner = self.hub.inner.lock().unwrap();
         let Inner {
             limit,
@@ -167,7 +246,8 @@ impl Source {
         } = &mut *inner;
         let published = sources.get_mut(&self.id).ok_or(Rejected::SourceClosed)?;
         published.tools = tools;
-        publish_all(self.id, published, limit, mounts)
+        publish_all(self.id, published, limit, mounts);
+        Ok(())
     }
 
     pub(crate) fn set_exposure(&self, exposure: Exposure) -> Result<(), Rejected> {
@@ -183,7 +263,8 @@ impl Source {
             return Ok(());
         }
         published.exposure = Some(exposure);
-        publish_all(self.id, published, limit, mounts)
+        publish_all(self.id, published, limit, mounts);
+        Ok(())
     }
 
     /// Revoke this source in every mount. Later calls are rejected.
@@ -191,6 +272,7 @@ impl Source {
         let mut inner = self.hub.inner.lock().unwrap();
         inner.sources.remove(&self.id);
         for mounted in inner.mounts.values_mut() {
+            mounted.rejections.remove(&self.id);
             if let Some(source) = mounted.sources.remove(&self.id) {
                 source.close();
             }
@@ -203,20 +285,16 @@ fn publish_all(
     published: &Published,
     limit: &Arc<AtomicUsize>,
     mounts: &mut BTreeMap<u64, Mounted>,
-) -> Result<(), Rejected> {
-    let mut first = Ok(());
+) {
     let mut dropped = Vec::new();
     for (mount, mounted) in mounts.iter_mut() {
-        match mounted.publish(id, published, limit) {
+        match mounted.follow(id, published, limit) {
             Ok(()) => {}
             Err(Rejected::RegistryDropped) => dropped.push(*mount),
-            Err(Rejected::SourceClosed) => {
+            // `follow` keeps collisions in the mount; what is left is a
+            // source this registry closed.
+            Err(Rejected::SourceClosed | Rejected::DuplicateName(_)) => {
                 mounted.sources.remove(&id);
-            }
-            Err(error) => {
-                if first.is_ok() {
-                    first = Err(error);
-                }
             }
         }
     }
@@ -225,7 +303,6 @@ fn publish_all(
             mounted.close();
         }
     }
-    first
 }
 
 /// One registry's view of a reconciler's servers. Dropping it removes them
@@ -246,15 +323,26 @@ impl Drop for Mount {
     }
 }
 
-/// Forwards a mounted registry's model step to the reconciler, while both live.
-struct MountRefresher(Option<Weak<dyn CatalogRefresher>>);
+/// Forwards a mounted registry's model step to the reconciler, while both
+/// live, then adds this mount's own diagnostics.
+struct MountRefresher {
+    reconciler: Option<Weak<dyn CatalogRefresher>>,
+    hub: Weak<Mutex<Inner>>,
+    mount: u64,
+}
 
 #[async_trait]
 impl CatalogRefresher for MountRefresher {
     async fn refresh(&self) -> Vec<String> {
-        match self.0.as_ref().and_then(Weak::upgrade) {
+        let mut diagnostics = match self.reconciler.as_ref().and_then(Weak::upgrade) {
             Some(refresher) => refresher.refresh().await,
             None => Vec::new(),
+        };
+        if let Some(hub) = self.hub.upgrade()
+            && let Some(mounted) = hub.lock().unwrap().mounts.get_mut(&self.mount)
+        {
+            diagnostics.extend(mounted.unreported());
         }
+        diagnostics
     }
 }

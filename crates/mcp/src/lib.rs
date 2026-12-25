@@ -1816,6 +1816,175 @@ mod tests {
         hub.close().await;
     }
 
+    /// The "mcp" notices a registry's next model step reports.
+    async fn mcp_notices(registry: &Registry) -> Vec<String> {
+        registry
+            .refresh()
+            .await
+            .into_iter()
+            .filter(|(source, _)| source == "mcp")
+            .map(|(_, message)| message)
+            .collect()
+    }
+
+    /// Issue #99: a registry that already owns one of the server's names keeps
+    /// the server out of that registry only. The generation is READY, its
+    /// connection is not revoked or retried, every other mount publishes, and
+    /// the colliding conversation alone is told, once.
+    #[tokio::test]
+    async fn a_colliding_mount_keeps_the_server_out_of_that_registry_only() {
+        let (loader, hub, plain, reconciler, mut requests) = fixture().await;
+        let mut statuses = reconciler.statuses();
+        let colliding = Registry::new();
+        let _own = colliding.register_set(tools("docs.query")).unwrap();
+        let _mount = reconciler.mount(&colliding, None);
+
+        loader.publish(configured(&[("docs", "one")]));
+        hub.handle().settle().await.unwrap();
+        let request = wait_for_catalog_test_event("MCP setup request", requests.recv())
+            .await
+            .expect("MCP connector request channel closed");
+        let closes = Arc::new(AtomicUsize::new(0));
+        request
+            .answer
+            .send(Ok(Connected::new(
+                tools("docs.query"),
+                Arc::new(FakeConnection {
+                    closes: closes.clone(),
+                }),
+            )))
+            .ok()
+            .unwrap();
+        let status = next_state(&mut statuses, "docs", |state| {
+            matches!(
+                state,
+                ApplyState::Ready { .. } | ApplyState::Degraded { .. }
+            )
+        })
+        .await;
+        assert!(
+            matches!(status.state, ApplyState::Ready { tools: 1, .. }),
+            "one mount's collision failed the generation: {:?}",
+            status.state
+        );
+        assert_eq!(plain.names(), ["docs.query"]);
+        assert_eq!(colliding.names(), ["docs.query"]);
+        assert!(
+            colliding.get("docs.query").unwrap().mcp_origin().is_none(),
+            "the colliding registry kept its own tool"
+        );
+        // The old failure retried with a fresh connection (a fresh stdio
+        // process) from 250 ms on, forever; nothing may be set up again.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(750), requests.recv())
+                .await
+                .is_err(),
+            "a healthy generation was set up again"
+        );
+        assert_eq!(closes.load(Ordering::SeqCst), 0);
+
+        let notices = mcp_notices(&colliding).await;
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("`docs`") && notices[0].contains("`docs.query`"));
+        assert!(mcp_notices(&colliding).await.is_empty(), "reported once");
+        assert!(mcp_notices(&plain).await.is_empty());
+
+        wait_for_catalog_test_event("catalog reconciler shutdown", reconciler.close()).await;
+        hub.close().await;
+    }
+
+    /// Issue #99: a conversation opened later, owning one of the names a
+    /// READY server publishes next, withdraws the server from its own registry
+    /// and never takes the healthy connection down for anyone else. The
+    /// server's next publication without the collision returns it there.
+    #[tokio::test]
+    async fn a_later_colliding_mount_does_not_take_a_ready_server_down() {
+        let (loader, hub, plain, reconciler, mut requests) = fixture().await;
+        let mut statuses = reconciler.statuses();
+        loader.publish(configured(&[("docs", "one")]));
+        hub.handle().settle().await.unwrap();
+        let request = wait_for_catalog_test_event("MCP setup request", requests.recv())
+            .await
+            .expect("MCP connector request channel closed");
+        let closes = Arc::new(AtomicUsize::new(0));
+        let (updates, catalogs) = mpsc::channel::<Catalog>(1);
+        request
+            .answer
+            .send(Ok(Connected::new(
+                tools("docs.query"),
+                Arc::new(FakeConnection {
+                    closes: closes.clone(),
+                }),
+            )
+            .with_catalogs(catalogs)))
+            .ok()
+            .unwrap();
+        next_state(&mut statuses, "docs", |state| {
+            matches!(state, ApplyState::Ready { .. })
+        })
+        .await;
+
+        // Opened later; its own tool collides with nothing published yet.
+        let later = Registry::new();
+        let _own = later.register_set(tools("docs.extra")).unwrap();
+        let _mount = reconciler.mount(&later, None);
+        assert_eq!(later.names(), ["docs.extra", "docs.query"]);
+
+        // The server's next catalog adds the name that conversation owns.
+        let mut grown = tools("docs.query");
+        grown.push(
+            Arc::new(Stub),
+            ToolDef {
+                name: "docs.extra".into(),
+                description: "remote".into(),
+                parameters: serde_json::json!({"type": "object"}),
+                asyncness: Async::Never,
+                concurrency: Concurrency::Exclusive,
+            },
+        );
+        updates.send(Catalog::from(grown)).await.unwrap();
+        let status = next_state(&mut statuses, "docs", |state| {
+            matches!(
+                state,
+                ApplyState::Ready { .. } | ApplyState::Degraded { .. }
+            )
+        })
+        .await;
+        assert!(
+            matches!(status.state, ApplyState::Ready { tools: 2, .. }),
+            "a later mount's collision took the server down: {:?}",
+            status.state
+        );
+        assert_eq!(plain.names(), ["docs.extra", "docs.query"]);
+        assert_eq!(
+            later.names(),
+            ["docs.extra"],
+            "the colliding mount kept a stale catalog of the server"
+        );
+        assert!(later.get("docs.extra").unwrap().mcp_origin().is_none());
+        assert_eq!(closes.load(Ordering::SeqCst), 0);
+        assert!(requests.try_recv().is_err());
+        let notices = mcp_notices(&later).await;
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(mcp_notices(&plain).await.is_empty());
+
+        // Without the collision, the next publication returns it there.
+        updates
+            .send(Catalog::from(tools("docs.query")))
+            .await
+            .unwrap();
+        next_state(&mut statuses, "docs", |state| {
+            matches!(state, ApplyState::Ready { tools: 1, .. })
+        })
+        .await;
+        assert_eq!(later.names(), ["docs.extra", "docs.query"]);
+        assert!(mcp_notices(&later).await.is_empty());
+
+        drop(updates);
+        wait_for_catalog_test_event("catalog reconciler shutdown", reconciler.close()).await;
+        hub.close().await;
+    }
+
     #[tokio::test]
     async fn catalog_updates_do_not_require_an_optional_health_monitor() {
         let (loader, hub, registry, reconciler, mut requests) = fixture().await;
@@ -2291,6 +2460,22 @@ mod tests {
         tools(name).map_tools(|_, _| Arc::new(FencedStub(connection.clone())))
     }
 
+    /// A catalog invalid on its own: two tools called `name`.
+    fn duplicated_tools(name: &str, connection: &Arc<FencedConnection>) -> ToolSet {
+        let mut set = tools(name);
+        set.push(
+            Arc::new(Stub),
+            ToolDef {
+                name: name.into(),
+                description: "remote".into(),
+                parameters: serde_json::json!({"type": "object"}),
+                asyncness: Async::Never,
+                concurrency: Concurrency::Exclusive,
+            },
+        );
+        set.map_tools(|_, _| Arc::new(FencedStub(connection.clone())))
+    }
+
     #[tokio::test]
     async fn an_initial_connection_revoked_before_publication_is_closed_and_retried() {
         let (loader, hub, registry, reconciler, mut requests) = fixture().await;
@@ -2334,9 +2519,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_initial_registry_rejection_releases_the_publication_fence_before_revocation() {
+    async fn an_initial_invalid_catalog_releases_the_publication_fence_before_revocation() {
         let (loader, hub, registry, reconciler, mut requests) = fixture().await;
-        let reserved = registry.register_set(tools("docs.reserved")).unwrap();
         let mut statuses = reconciler.statuses();
         loader.publish(configured(&[("docs", "one")]));
         hub.handle().settle().await.unwrap();
@@ -2350,7 +2534,7 @@ mod tests {
         request
             .answer
             .send(Ok(Connected::new(
-                fenced_tools("docs.reserved", &connection),
+                duplicated_tools("docs.twice", &connection),
                 connection.clone(),
             )))
             .ok()
@@ -2359,7 +2543,7 @@ mod tests {
             matches!(state, ApplyState::Degraded { .. })
         })
         .await;
-        assert_eq!(registry.names(), ["docs.reserved"]);
+        assert!(registry.is_empty());
         tokio::time::timeout(Duration::from_secs(2), requests.recv())
             .await
             .unwrap()
@@ -2367,7 +2551,6 @@ mod tests {
         assert_eq!(connection.closes.load(Ordering::SeqCst), 1);
         assert!(connection.publication.while_live(|| ()).is_none());
         wait_for_catalog_test_event("catalog reconciler shutdown", reconciler.close()).await;
-        reserved.close();
         hub.close().await;
     }
 
@@ -2427,9 +2610,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_registry_rejected_replacement_revokes_without_partial_publication_and_retries() {
+    async fn an_invalid_replacement_catalog_revokes_without_partial_publication_and_retries() {
         let (loader, hub, registry, reconciler, mut requests) = fixture().await;
-        let reserved = registry.register_set(tools("docs.reserved")).unwrap();
+        let reserved = registry.register_set(tools("other.reserved")).unwrap();
         let mut statuses = reconciler.statuses();
         loader.publish(configured(&[("docs", "one")]));
         hub.handle().settle().await.unwrap();
@@ -2457,7 +2640,7 @@ mod tests {
         .await;
         let pinned = registry.get("docs.live").unwrap();
         updates
-            .send(fenced_tools("docs.reserved", &connection).into())
+            .send(duplicated_tools("docs.twice", &connection).into())
             .await
             .ok()
             .unwrap();
@@ -2467,7 +2650,7 @@ mod tests {
         .await;
         assert_eq!(
             registry.names(),
-            ["docs.reserved"],
+            ["other.reserved"],
             "rejection partially published or removed another source"
         );
         let ToolOut::Done(done) = pinned
