@@ -22,6 +22,8 @@ pub struct ModelInfo {
 
 /// One model invocation before it is encoded for a provider.
 pub struct ModelCall {
+    /// The provider instance the call goes to.
+    pub provider: crate::provider::ProviderId,
     pub model: String,
     pub model_info: ModelInfo,
     pub effort: Option<String>,

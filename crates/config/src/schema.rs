@@ -2469,7 +2469,9 @@ mod tests {
         let path = dir.path().join("config.yaml");
         std::fs::write(
             &path,
-            "compaction: {engine: chunked, structured_output: true}\n",
+            "compaction: {engine: chunked, structured_output: true, trigger_tokens: 366000, \
+             overrides: [{provider: {type: claude-subscription}, model: claude-sonnet-5-6, \
+             trigger_percent: 50}]}\n",
         )
         .unwrap();
         assert_eq!(
@@ -2477,6 +2479,17 @@ mod tests {
             Compaction {
                 engine: Engine::Chunked,
                 structured_output: true,
+                trigger_percent: None,
+                trigger_tokens: Some(366_000),
+                overrides: vec![bruh_core::compaction::Override {
+                    provider: bruh_core::compaction::ProviderMatch {
+                        kind: "claude-subscription".into(),
+                        name: None,
+                    },
+                    model: Some("claude-sonnet-5-6".into()),
+                    trigger_percent: Some(50),
+                    trigger_tokens: None,
+                }],
             }
         );
         save_selection(
@@ -2490,7 +2503,18 @@ mod tests {
         .unwrap();
         assert_eq!(load(&path).unwrap().compaction.engine, Engine::Chunked);
         assert!(load(&path).unwrap().compaction.structured_output);
-        for settings in ["{engine: typo}", "{engine: default, unexpected: true}"] {
+        assert_eq!(
+            load(&path).unwrap().compaction.trigger_tokens,
+            Some(366_000)
+        );
+        assert_eq!(load(&path).unwrap().compaction.trigger_percent, None);
+        assert_eq!(load(&path).unwrap().compaction.overrides.len(), 1);
+        for settings in [
+            "{engine: typo}",
+            "{engine: default, unexpected: true}",
+            "{overrides: [{provider: {type: x}, typo: 1}]}",
+            "{overrides: [{model: m}]}",
+        ] {
             std::fs::write(&path, format!("compaction: {settings}\n")).unwrap();
             assert!(load(&path).is_err());
         }

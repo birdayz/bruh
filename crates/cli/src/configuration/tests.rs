@@ -96,6 +96,66 @@ async fn timeout<T>(future: impl std::future::Future<Output = T>) -> T {
         .unwrap()
 }
 
+/// A trigger edited in the file reaches a session that is already running: the
+/// next model step resolves it from the new generation, without a restart.
+#[tokio::test]
+async fn a_live_trigger_edit_applies_to_a_running_session_from_its_next_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    std::fs::write(&path, "compaction: {engine: default}\n").unwrap();
+    let loader = FileLoader::yaml(&path);
+    let hub = ConfigHub::start_validated(loader.clone(), bruh_config::validate)
+        .await
+        .unwrap();
+    let handle = hub.handle();
+    let mut components = Components::new((*handle.current().value).clone())
+        .await
+        .unwrap();
+    owners(&mut components);
+    components.runtime.attach(handle.clone()).unwrap();
+    let fixture = Arc::new(Fixture::default());
+    let mut agent = agent(&components, fixture.clone());
+    let (tx, _) = bruh_core::event::channel();
+    agent.resume(history()).unwrap();
+    agent.run("first", &tx).await.unwrap();
+    assert_eq!(
+        fixture.seen.lock().unwrap().len(),
+        1,
+        "the default trigger, and no window: no compaction"
+    );
+
+    let mut updates = handle.subscribe();
+    let replacement = dir.path().join("replacement");
+    std::fs::write(
+        &replacement,
+        "compaction: {engine: default, overrides: [{provider: {type: fixture}, \
+         trigger_tokens: 10}]}\n",
+    )
+    .unwrap();
+    std::fs::rename(replacement, &path).unwrap();
+    timeout(updates.changed()).await.unwrap();
+    timeout(components.runtime.settle(&handle)).await.unwrap();
+
+    // The first step measured 10 input tokens: the new provider-level trigger
+    // compacts before the next request.
+    agent.run("second", &tx).await.unwrap();
+    let seen = fixture.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 3, "a summary request, then the step");
+    assert!(matches!(
+        seen[1].0.last(),
+        Some(Item::Message { text, .. }) if text.contains("Do not continue the task")
+    ));
+    assert!(
+        seen[2]
+            .0
+            .iter()
+            .any(|item| matches!(item, Item::Message { text, .. } if text.contains("checkpoint")))
+    );
+    components.runtime.close().await;
+    hub.close().await;
+    loader.close().await;
+}
+
 #[tokio::test]
 async fn file_reload_changes_existing_agent_engine_and_output_mode_and_rejects_invalid_edits() {
     let dir = tempfile::tempdir().unwrap();
@@ -148,6 +208,37 @@ async fn file_reload_changes_existing_agent_engine_and_output_mode_and_rejects_i
     let error = timeout(errors.recv()).await.unwrap();
     assert_eq!(error.section, "source");
     assert!(error.message.contains("misspelled"));
+    // A trigger out of range is refused too, keeping the generation in use.
+    std::fs::write(
+        &path,
+        "compaction: {engine: default, structured_output: true, trigger_percent: 0}\n",
+    )
+    .unwrap();
+    let error = timeout(errors.recv()).await.unwrap();
+    assert_eq!(error.section, "compaction");
+    assert!(
+        error.message.contains("trigger_percent"),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        *components.compactor.pin().unwrap().triggers(),
+        bruh_core::compaction::Triggers::default()
+    );
+    // So is a trigger that is both a percentage and a token count.
+    std::fs::write(
+        &path,
+        "compaction: {engine: default, structured_output: true, trigger_percent: 50, \
+         trigger_tokens: 100000}\n",
+    )
+    .unwrap();
+    let error = timeout(errors.recv()).await.unwrap();
+    assert_eq!(error.section, "compaction");
+    assert!(error.message.contains("not both"), "{}", error.message);
+    assert_eq!(
+        *components.compactor.pin().unwrap().triggers(),
+        bruh_core::compaction::Triggers::default()
+    );
     fixture.seen.lock().unwrap().clear();
     agent.resume(history()).unwrap();
     agent.compact(&tx).await.unwrap();

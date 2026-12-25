@@ -465,12 +465,9 @@ impl Agent {
         }
         self.model_interceptors.extend(host.interceptors);
         self.tool_gates.extend(host.gates);
-        if let Some((compactor, percent)) = host.compactor {
+        if let Some(compactor) = host.compactor {
             self.model_interceptors
-                .push(Box::new(CompactorInterceptor::shared(
-                    compactor.clone(),
-                    percent,
-                )));
+                .push(Box::new(CompactorInterceptor::shared(compactor.clone())));
             self.compactor = Some(compactor);
         }
         Ok(self)
@@ -1527,6 +1524,7 @@ impl Agent {
             default_model: self.state.model().to_string(),
             conversation: Some(Arc::new(AuxiliaryRequest {
                 model: Some(self.state.model().to_string()),
+                effort: self.state.effort().map(String::from),
                 system: self.system_for(&self.tools.snapshot().specs()),
                 items: self.plugins.materialize()?,
                 tools: self.tools.snapshot().specs(),
@@ -1828,6 +1826,7 @@ impl Agent {
             // belongs to the next model step, never half of this one.
             let catalog = self.tools.snapshot();
             let call = ModelCall {
+                provider: provider.id(),
                 model_info: ModelInfo {
                     context_window,
                     last_input_tokens: self.state.last_input_tokens(),
@@ -3666,6 +3665,7 @@ impl ModelNext for ModelChain<'_, '_> {
                 if call.history == host.state.items() {
                     Some(Arc::new(AuxiliaryRequest {
                         model: Some(call.model.clone()),
+                        effort: call.effort.clone(),
                         system: call.system.clone(),
                         items: host.plugins.materialize()?,
                         tools: call.tools.clone(),

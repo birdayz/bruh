@@ -126,4 +126,4 @@ and `tool_names` (`crates/core/src/provider.rs`). Call ids outside
 
 ## Request limits
 
-Not measured, so none are declared: only the token window triggers compaction.
+Not measured, so none are declared: only the token window (or a configured `compaction.trigger_tokens`) triggers compaction.

@@ -203,7 +203,7 @@ can supply other implementations of the same trait.
 Application compactor instances are managed by the shared
 [configuration runtime](configuration.md), not by a compactor-specific watcher.
 Automatic and manual compaction pin the same managed handle for the entire
-operation. Engine/output-mode changes build a replacement for subsequent work;
+operation. Engine/output-mode/trigger changes build a replacement for subsequent work;
 in-flight fragments continue unchanged. Unrelated settings retain the existing
 instance and its resumable checkpoints. Each session owns its own generations.
 
@@ -216,8 +216,11 @@ advertised to preserve the prompt prefix, but tool use is disabled. The response
 is private auxiliary work; neither its instruction nor its raw output becomes a
 conversation item. Only the validated checkpoint is committed. This preserves
 prefix-cache eligibility, not a guarantee of a cache hit or generation speed.
-Auxiliary reasoning effort remains the provider default, not the main turn's
-possibly expensive effort override.
+It keeps the conversation's reasoning effort too: a provider may cache the
+effort as part of the prefix, and a summary request at another effort then
+writes the whole context again instead of reading it. The `chunked` engine sends
+a different prompt, with no prefix to share, and uses the provider's default
+effort.
 
 The `chunked` engine is an explicit alternative for already oversized sessions.
 Its requests preview old tool output and omit native replay data; they are bounded
@@ -238,10 +241,81 @@ still drops it immediately. Failure or an oversized checkpoint aborts the
 operation without replacing history. Completed auxiliary work remains accounted
 when a later request is cancelled; incomplete summaries never enter history.
 
-Automatic compaction runs when any level reaches the trigger percentage (80 by
-default) of its limit: the last measured input against the model's window, the
-images in history against the provider's image count, or the request's size
-against its byte limit (both from `Provider::request_limits`). The size is what
+Automatic compaction always runs; only its limit is configurable. It runs when
+a level reaches its trigger: the last measured input against the model's window
+(its max input tokens), the images in history against the provider's image
+count, or the request's size against its byte limit (both from
+`Provider::request_limits`). By default every level triggers at 80% of its
+limit, so a 1M-token window compacts at 800k. A configured trigger is exactly one
+of:
+
+- `trigger_percent: P`: each level at P% of its limit (1–100);
+- `trigger_tokens: N`: the token level once the measured input reaches N tokens,
+  and the request levels at the default 80%.
+
+Setting both is a configuration error, as are a percentage outside 1–100 and a
+zero token count. A token trigger exists because the window is the limit, not
+the cost: every request resends the whole context, so a long task on a 1M window
+pays for up to 800k tokens per request before the first compaction. A count
+belongs well above what a compacted history measures (system prompt, tools,
+checkpoint, latest instruction and recent suffix): below it, every step would
+summarize again.
+
+**The ceiling.** The summary request reads the whole context, plus whatever the
+last step added since it was measured and the summary instruction, and then
+writes the summary, reasoning included; all of that has to fit the window. So no
+trigger fires later than the ceiling, 90% of the limit: the effective percentage
+is `min(P, 90)` for every level, and the effective token count is
+`min(N, 90% of the window)`. The remaining 10% is the room for that step's
+growth and the summary's output (100k of a 1M window, 20k of a 200k one). A
+token count above a model's window is therefore not an error: the window is
+often known only at run time, from the provider's catalog, and a count set for a
+provider applies to all its models, so it is clamped there, per request. Without
+a known window a token count applies as given and a percentage has nothing to
+measure the token level against. The default, 80%, is below the ceiling and
+unchanged by it.
+
+The trigger is resolved for each request from the provider instance and model
+it is about to call. A model-level setting beats a provider-level one, which
+beats the global one:
+
+1. a `compaction.overrides` entry naming the provider type, instance and model;
+2. one naming the provider type and model;
+3. one naming the provider type and instance;
+4. one naming only the provider type;
+5. the global `compaction` setting;
+6. the default: 80%.
+
+```yaml
+compaction:
+  trigger_percent: 80                 # global; the default when nothing is set
+  overrides:
+    - provider: {type: claude-subscription}          # every instance of the type
+      trigger_tokens: 366000
+    - provider: {type: claude-subscription}
+      model: claude-haiku-5-5                        # beats the provider entry
+      trigger_percent: 70
+    - provider: {type: deepseek, name: deepinfra}    # one instance
+      trigger_tokens: 200000
+```
+
+An entry replaces the whole trigger, it does not combine with a less specific
+one. Matching is exact on type, instance name and model id; an entry needs a
+type and a trigger, and may not repeat another entry's provider and model.
+Providers do not supply triggers of their own: the defaults are the same for
+every provider. A session that switches provider or model gets the trigger for
+the new one from its next request.
+
+**Reload.** The triggers are part of the `compaction` section, which the
+[configuration runtime](configuration.md) owns like the engine: an accepted edit
+to the global setting or any override builds the next compactor generation, and
+every running session uses it from its next model step, without a restart. Each
+automatic check pins one generation and uses it for both the decision and the
+compaction it starts, so a compaction already in flight finishes under the
+generation that started it; the new trigger applies from the next step. A
+rejected edit (both a percentage and a count, a value out of range) keeps the
+generation in use and reports a diagnostic.
+The size is what
 history serializes to plus its image data — each image as fitted for that
 provider ([core tools](core-tools.md#images)), not as history holds it — the
 system prompt and the tool definitions, leaving out provider-native payloads minted for another model,

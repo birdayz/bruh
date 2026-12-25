@@ -10,6 +10,43 @@ impl SessionPlugin for GeneratedContext {
     }
 }
 
+/// The cap reaches a real run through the installed managed compactor: a
+/// measurement below 80% of the window but at the cap compacts, one token
+/// under it does not.
+#[tokio::test]
+async fn a_configured_token_cap_compacts_a_run_below_the_window_percentage() {
+    for (used, compacts) in [(49, false), (50, true)] {
+        let p = Script::new(vec![vec![Item::assistant("checkpoint")]; 4]);
+        let mut a = agent(p.clone())
+            .with_plugin("compaction", |host| {
+                crate::compaction::install_with_config(
+                    host,
+                    Config {
+                        trigger_tokens: Some(50),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        a.seed_history(vec![
+            Item::user("old instruction"),
+            Item::assistant("old answer"),
+        ]);
+        a = a.seed_usage([Usage {
+            input: used,
+            ..Default::default()
+        }]);
+        let (tx, _rx) = crate::event::channel();
+        a.run("latest instruction", &tx).await.unwrap();
+        assert_eq!(p.requests(), 1 + usize::from(compacts), "measured {used}");
+        assert_eq!(
+            a.items().contains(&Item::user("old instruction")),
+            !compacts,
+            "measured {used}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn configured_engines_share_manual_and_automatic_compaction_and_commit() {
     for engine in [Engine::Default, Engine::Chunked] {
@@ -98,10 +135,13 @@ async fn configured_engines_share_manual_and_automatic_compaction_and_commit() {
                 assert_eq!(output.tool_choice, ToolChoice::None);
                 assert!(output.json_schema.is_none());
             }
+            // The default engine resends the conversation, effort included, to
+            // read its prompt cache; chunked requests are a different prompt.
+            let effort = (engine == Engine::Default).then(|| "high".to_string());
             assert!(
                 p.efforts.lock().unwrap()[..summaries]
                     .iter()
-                    .all(Option::is_none)
+                    .all(|sent| *sent == effort)
             );
             assert!(a.items().contains(&Item::user("latest instruction")));
             assert!(
@@ -399,6 +439,7 @@ async fn unsupported_structured_compaction_is_rejected_before_provider_io() {
                     Config {
                         engine,
                         structured_output: true,
+                        ..Default::default()
                     },
                 )
             })
