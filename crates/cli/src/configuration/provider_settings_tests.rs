@@ -293,6 +293,19 @@ async fn live_edits_add_rebuild_and_remove_instances_for_every_holder() {
     assert!(message.starts_with("configuration providers:"), "{message}");
     assert!(registry.get(&personal).is_some());
     assert!(registry.get(&work).is_some());
+    // An unrelated edit does not retry the same failed settings.
+    let mut unrelated = config(serde_json::json!({"openai-compat": {
+        "personal": {"no_such_setting": true},
+    }}));
+    unrelated.selection = Some(bruh_config::Selection {
+        provider: keep.clone(),
+        model: "unrelated-edit".into(),
+        effort: None,
+    });
+    loader.publish(unrelated);
+    until(|| hub.handle().current().value.selection.is_some()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(notice.try_recv().is_err(), "reported once");
 
     loader.publish(config(serde_json::json!({"openai-compat": {
         "keep": base("https://keep.invalid/v1"),

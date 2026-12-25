@@ -79,11 +79,10 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
         }
         _ => None,
     };
-    let (ready_id, ready) =
-        match resumed.and_then(|id| providers.get(&id).map(|p| (id, p))) {
-            Some((id, provider)) => (id, provider),
-            None => (opts.provider.clone(), provider.clone()),
-        };
+    let (ready_id, ready) = match resumed.and_then(|id| providers.get(&id).map(|p| (id, p))) {
+        Some((id, provider)) => (id, provider),
+        None => (opts.provider.clone(), provider.clone()),
+    };
     if !provider_login
         .as_ref()
         .is_some_and(|login| login.supports(&ready_id))

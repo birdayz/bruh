@@ -12,11 +12,12 @@ use anyhow::{Context, Result};
 use bruh_config::{Config, ConfigHandle};
 use bruh_core::provider::{Provider, ProviderLogin, Providers};
 
-use super::login::ConfiguredLogins;
+use super::login::{Bindings, ConfiguredLogins};
 use crate::configuration::plugins::ProcessPlugins;
 
 /// Factories do no network I/O, but a stuck credential file must not hold
-/// the reconciler forever; the active registry stays until a build finishes.
+/// the reconciler forever. A build past it is abandoned: it may still finish,
+/// but only the reconciler publishes, so its result goes nowhere.
 const BUILD_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The configuration the active instances were built from: what plugins
@@ -90,23 +91,30 @@ impl LiveProviders {
         self.applied.clone()
     }
 
-    /// Build `next`'s instances and publish them, or change nothing. Instances
-    /// whose settings did not change are kept, not reconstructed.
-    pub(crate) fn apply(&self, next: Arc<Config>) -> Result<()> {
+    /// Build `next`'s instances and sign-in bindings without publishing
+    /// anything. Instances whose settings did not change are kept, not
+    /// reconstructed.
+    fn build(&self, next: Arc<Config>) -> Result<Staged> {
         let previous = self.applied.current();
-        if previous.providers == next.providers {
-            return Ok(());
-        }
         let kinds = &self.process.providers;
-        let mut built = kinds.rebuild(&previous, &next, &self.registry)?;
-        built.extend(self.extras.iter().cloned());
+        let mut instances = kinds.rebuild(&previous, &next, &self.registry)?;
+        instances.extend(self.extras.iter().cloned());
         let staged = Providers::new();
-        staged.replace(built.iter().cloned());
+        staged.replace(instances.iter().cloned());
         let bindings = kinds.login_bindings(&next, &staged)?;
-        self.registry.replace(built);
-        self.logins.replace(bindings);
-        self.applied.set(next);
-        Ok(())
+        Ok(Staged {
+            config: next,
+            instances,
+            bindings,
+        })
+    }
+
+    /// Settings and sign-in bindings first, the registry last: an instance
+    /// anyone can find already has both.
+    fn publish(&self, staged: Staged) {
+        self.applied.set(staged.config);
+        self.logins.replace(staged.bindings);
+        self.registry.replace(staged.instances);
     }
 
     /// Apply every accepted configuration revision until the hub closes. A
@@ -130,14 +138,19 @@ impl LiveProviders {
                     let candidate = next.clone();
                     let result = tokio::time::timeout(
                         BUILD_DEADLINE,
-                        tokio::task::spawn_blocking(move || this.apply(candidate)),
+                        tokio::task::spawn_blocking(move || this.build(candidate)),
                     )
                     .await
                     .context("building provider instances timed out")
                     .and_then(|joined| joined.context("building provider instances panicked"))
                     .and_then(|built| built);
                     match result {
-                        Ok(()) => failed = None,
+                        // Published here, never by the blocking build, so an
+                        // abandoned build cannot overwrite a later one.
+                        Ok(staged) => {
+                            self.publish(staged);
+                            failed = None;
+                        }
                         Err(error) => {
                             notice(format!(
                                 "configuration providers: {error:#}; the active providers are unchanged"
@@ -153,6 +166,13 @@ impl LiveProviders {
         });
         Following(task)
     }
+}
+
+/// One revision's instances, built and not yet visible.
+struct Staged {
+    config: Arc<Config>,
+    instances: Vec<Arc<dyn Provider>>,
+    bindings: Bindings,
 }
 
 /// The reconciler task; dropping it stops following configuration.

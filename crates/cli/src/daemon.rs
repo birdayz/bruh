@@ -549,14 +549,21 @@ impl CliFactory {
         fork: bool,
         browsers: Option<bruh_browser::BrowserCatalog>,
     ) -> Result<TerminalSession> {
+        // The selected instance as the registry has it now: settings edited
+        // since this factory chose it apply to the new conversation, and a
+        // removed instance is unavailable (docs/specs/configuration.md).
+        let provider = self
+            .providers
+            .get(&self.provider.id())
+            .ok_or_else(|| anyhow::anyhow!("unknown provider `{}`", self.provider.id()))?;
         // A frontend can open an unauthenticated account solely to sign in.
         // Other unready providers still fail before constructing resources.
         if !self
             .provider_login
             .as_ref()
-            .is_some_and(|login| login.supports(&self.provider.id()))
+            .is_some_and(|login| login.supports(&provider.id()))
         {
-            self.provider.ready()?;
+            provider.ready()?;
         }
         let terminal = terminal_notice.is_some();
         // An embedded host shares its terminal's screen: every conversation
@@ -737,12 +744,6 @@ impl CliFactory {
             session_agents.add_agent_tools(Arc::new(elicitation));
         }
         session_agents.register_tools(&toolbox, bruh_agents::ROOT)?;
-        // The selected instance as the registry has it now: settings edited
-        // since this factory chose it apply to the new conversation.
-        let provider = self
-            .providers
-            .get(&self.provider.id())
-            .unwrap_or_else(|| self.provider.clone());
         let mut agent = Agent::new(provider, toolbox, ToolCtx { cwd: cwd.clone() })
             .with_automatic_names(crate::automatic_names::enabled())
             .with_managed_retry(components.retry.clone())?

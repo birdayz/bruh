@@ -65,9 +65,11 @@ goal is root-only and is not installed for the review harness; skills depend on
 the available catalog and the agent's tool selection.
 
 `SessionPluginContext` provides the agent's initial working directory and
-provider identity and the startup provider registry. Trusted plugin code can
+provider identity and the process's provider registry, which follows the
+`providers` section (docs/specs/configuration.md). Trusted plugin code can
 request typed settings for any exact configured instance, including an opted-in
-implicit default; there is no fallback to another account. One published tool
+implicit default, decoded from the revision the registry was built from; there
+is no fallback to another account. One published tool
 may bind several exact instances. Credentials are not automatically published
 as tool arguments or output and plugins must not expose them there. The context
 is for construction, not a live view of the agent's mutable selection.

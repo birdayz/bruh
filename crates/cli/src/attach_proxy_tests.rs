@@ -155,6 +155,8 @@ struct FixtureFactory {
     options: Mutex<Vec<pb::ConversationOptions>>,
     work: Option<Arc<HeldWork>>,
     login: Mutex<Option<Arc<dyn ProviderLogin>>>,
+    /// Instances configured after the fixture started, listed as unavailable.
+    added: Mutex<Vec<ProviderId>>,
 }
 
 #[async_trait]
@@ -243,10 +245,21 @@ impl bruh_web::Factory for FixtureFactory {
         Ok(self.source.clone())
     }
     fn providers(&self) -> Vec<bruh_web::ProviderChoice> {
-        vec![bruh_web::ProviderChoice {
+        let mut choices = vec![bruh_web::ProviderChoice {
             id: self.source.id(),
             available: self.source.ready().is_ok(),
-        }]
+        }];
+        choices.extend(
+            self.added
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|id| bruh_web::ProviderChoice {
+                    id: id.clone(),
+                    available: false,
+                }),
+        );
+        choices
     }
     fn provider_login(&self) -> Option<Arc<dyn ProviderLogin>> {
         self.login.lock().unwrap().clone()
@@ -272,6 +285,7 @@ impl Fixture {
             options: Mutex::new(Vec::new()),
             work,
             login: Mutex::new(None),
+            added: Mutex::new(Vec::new()),
         });
         let options = bruh_web::Options::new(
             "127.0.0.1:7777".parse().unwrap(),
@@ -366,6 +380,34 @@ impl ProviderLogin for LoginFixture {
             Ok(())
         })
     }
+}
+
+#[tokio::test]
+async fn attached_refresh_relists_instances_the_daemon_added_or_removed() {
+    let fixture = Fixture::new(json!([]), None).await;
+    let id = fixture.create(fixture.dir.path(), None).await;
+    let attached = fixture.attach(&id).await;
+    let list = list_providers(&fixture.client).await.unwrap();
+    let (registry, login) = providers(&attached.link, list);
+    let login = login.unwrap();
+    let source = fixture.factory.source.id();
+    let kept = registry.get(&source).unwrap();
+    let added = ProviderId::new("fixture-added", "personal");
+    assert!(registry.get(&added).is_none());
+
+    // The daemon's configuration gains an instance: the next readiness
+    // refresh (Ctrl-P opens with one) lists it, and the known one keeps its
+    // handle.
+    fixture.factory.added.lock().unwrap().push(added.clone());
+    login.refresh().await.unwrap();
+    assert!(registry.get(&added).unwrap().ready().is_err());
+    assert!(Arc::ptr_eq(&kept, &registry.get(&source).unwrap()));
+
+    fixture.factory.added.lock().unwrap().clear();
+    login.refresh().await.unwrap();
+    assert!(registry.get(&added).is_none());
+    assert_eq!(registry.names(), vec![source.clone()]);
+    assert!(Arc::ptr_eq(&kept, &registry.get(&source).unwrap()));
 }
 
 #[tokio::test]

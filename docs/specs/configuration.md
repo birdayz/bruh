@@ -26,8 +26,9 @@ and projection functions must be fast, total, and free of I/O.
 
 ## Provider settings
 
-The compiled provider factories construct a startup registry in CLI/TUI and
-web. `providers` groups named instances by implementation kind:
+The compiled provider factories construct the process's provider registry at
+startup, and it is reconciled on reload (below). `providers` groups named
+instances by implementation kind:
 
 ```yaml
 providers:
@@ -90,8 +91,10 @@ fork shares it, and a session's own components only acknowledge the section.
 An accepted edit builds the next set of instances off the async executor: an
 instance whose settings are unchanged keeps its handle (its clients, quota cache
 and sign-in state), an added or changed one is constructed, a removed one leaves
-the registry. Publication is atomic, together with sign-in bindings and the
-settings plugins decode. A factory error, panic or the 30-second deadline keeps
+the registry. Publication orders the settings plugins decode and the sign-in
+bindings before the registry, so an instance anyone can find already has both;
+only the reconciler publishes, so a build abandoned at the deadline that finishes
+later changes nothing. A factory error, panic or the 30-second deadline keeps
 the whole active registry and reports one diagnostic; identical failed settings
 are not retried on unrelated edits.
 

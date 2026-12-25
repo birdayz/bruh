@@ -253,12 +253,7 @@ async fn resume_uses_saved_account_and_model_not_explicit_startup_selection() {
     opts.model_explicit = true;
     opts.effort = Some("startup-effort".into());
     opts.effort_explicit = true;
-    let factory = CliFactory::for_switches(
-        first_instance,
-        providers,
-        hub.handle(),
-        opts,
-    );
+    let factory = CliFactory::for_switches(first_instance, providers, hub.handle(), opts);
     let meta = bruh_core::session::Meta {
         provider: second_instance.id(),
         model: "saved-model".into(),
@@ -336,12 +331,7 @@ async fn factories_preflight_only_the_selected_account_before_constructing_resou
     opts.model_explicit = true;
     opts.effort = Some("unused-startup-effort".into());
     opts.effort_explicit = true;
-    let factory = CliFactory::for_switches(
-        startup.clone(),
-        providers,
-        hub.handle(),
-        opts,
-    );
+    let factory = CliFactory::for_switches(startup.clone(), providers, hub.handle(), opts);
     let meta = bruh_core::session::Meta {
         provider: saved.id(),
         model: "saved-model".into(),
@@ -495,8 +485,7 @@ async fn web_can_open_a_signed_out_instance_but_no_model_attempt_reaches_it() {
     opts.no_browser = true;
     opts.no_desktop = true;
     opts.no_skills = true;
-    let mut factory =
-        CliFactory::for_switches(provider.clone(), providers, hub.handle(), opts);
+    let mut factory = CliFactory::for_switches(provider.clone(), providers, hub.handle(), opts);
     factory.provider_login = Some(login.clone());
     let directory = tempfile::tempdir().unwrap();
     let mut web = bruh_web::Factory::create(&factory, directory.path().into())
@@ -539,5 +528,140 @@ async fn web_can_open_a_signed_out_instance_but_no_model_attempt_reaches_it() {
         .shutdown(bruh_core::process::GRACE)
         .await;
     web.resources.take().unwrap().close().await;
+    hub.close().await;
+}
+
+#[tokio::test]
+async fn live_reload_reaches_new_conversations_pickers_and_sign_in() {
+    use crate::configuration::providers::LiveProviders;
+    use std::time::Duration;
+
+    struct Reply(String);
+
+    #[async_trait]
+    impl Provider for Reply {
+        fn name(&self) -> &str {
+            "reload-fixture"
+        }
+        fn default_model(&self) -> &str {
+            "test-model"
+        }
+        async fn stream(&self, _: Request<'_>, _: &bruh_core::event::EventTx) -> Result<Response> {
+            Ok(Response {
+                items: vec![bruh_core::Item::assistant(self.0.clone())],
+                usage: Default::default(),
+                ttft: None,
+            })
+        }
+    }
+
+    struct Fixture;
+
+    impl crate::NativePlugin for Fixture {
+        fn namespace(&self) -> &str {
+            "reload-fixture"
+        }
+        fn register(&self, host: &mut crate::ProcessPluginHost<'_>) -> Result<()> {
+            host.register_provider(
+                crate::ProviderKind::new("reload-fixture", |_, settings: serde_json::Value| {
+                    Ok(Reply(settings["reply"].as_str().unwrap_or_default().into()))
+                })
+                .with_interactive_login(|_, _, _| async { Ok(()) }),
+            )
+        }
+    }
+
+    let config = |instances: serde_json::Value| Config {
+        providers: serde_json::from_value(serde_json::json!({ "reload-fixture": instances }))
+            .unwrap(),
+        ..Default::default()
+    };
+    async fn until(what: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !what() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("provider registry did not converge");
+    }
+
+    let mut extensions = crate::Extensions::default();
+    extensions.register_plugin(Fixture).unwrap();
+    let process = Arc::new(extensions.initialize().unwrap());
+    let startup = config(serde_json::json!({"work": {"reply": "reply-before-edit"}}));
+    let live = LiveProviders::start(process, &startup, Vec::new()).unwrap();
+    let loader = MemoryLoader::new(startup);
+    let hub = ConfigHub::start(loader.clone()).await.unwrap();
+    // A host keeps this for its lifetime; dropping it stops following.
+    let _following = live.clone().follow(hub.handle(), |_| {});
+    let registry = live.registry();
+    let work = ProviderId::new("reload-fixture", "work");
+    let personal = ProviderId::new("reload-fixture", "personal");
+    let login = live.login().unwrap();
+    assert!(login.supports(&work));
+    assert!(!login.supports(&personal));
+
+    // The factory chooses `work` before the edit, as a daemon's does at start.
+    let mut opts = web_browser_opts(crate::Command::Web);
+    opts.no_browser = true;
+    opts.no_desktop = true;
+    opts.no_skills = true;
+    opts.provider = work.clone();
+    let mut factory = CliFactory::for_switches(
+        registry.get(&work).unwrap(),
+        registry.clone(),
+        hub.handle(),
+        opts,
+    );
+    factory.provider_login = live.login();
+
+    loader.publish(config(serde_json::json!({
+        "work": {"reply": "reply-after-edit"},
+        "personal": {"reply": "reply-added"},
+    })));
+    until(|| registry.get(&personal).is_some()).await;
+    assert!(login.supports(&personal), "a reloaded account can sign in");
+    let listed: Vec<_> = bruh_web::Factory::providers(&factory)
+        .into_iter()
+        .map(|choice| choice.id)
+        .collect();
+    assert!(listed.contains(&personal), "{listed:?}");
+
+    // A new conversation runs on the rebuilt instance, not the one the
+    // factory captured.
+    let directory = tempfile::tempdir().unwrap();
+    let mut web = bruh_web::Factory::create(&factory, directory.path().into())
+        .await
+        .unwrap();
+    let (tx, _rx) = bruh_core::event::channel();
+    web.agent.run("hello", &tx).await.unwrap();
+    let transcript = format!("{:?}", web.agent.items());
+    assert!(transcript.contains("reply-after-edit"), "{transcript}");
+    assert!(!transcript.contains("reply-before-edit"), "{transcript}");
+    web.agent.tasks().shutdown(bruh_core::process::GRACE).await;
+    web.agents
+        .take()
+        .unwrap()
+        .shutdown(bruh_core::process::GRACE)
+        .await;
+    if let Some(resources) = web.resources.take() {
+        resources.close().await;
+    }
+
+    // Removed: unavailable to new conversations and to sign-in.
+    loader.publish(config(
+        serde_json::json!({"personal": {"reply": "reply-added"}}),
+    ));
+    until(|| registry.get(&work).is_none()).await;
+    assert!(!login.supports(&work));
+    let error = bruh_web::Factory::create(&factory, directory.path().into())
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        error.to_string().contains("reload-fixture/work"),
+        "{error:#}"
+    );
     hub.close().await;
 }
