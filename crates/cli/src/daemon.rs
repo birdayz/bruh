@@ -366,10 +366,7 @@ impl CliFactory {
 
     /// The factory an attached terminal's options describe (RFC 0028): the
     /// command line's selection and construction flags, over the daemon's.
-    fn for_native(
-        &self,
-        options: &bruh_web::proto::bruh::web::v1::ConversationOptions,
-    ) -> Result<Self> {
+    fn for_native(&self, options: &bruh_proto::pb::ConversationOptions) -> Result<Self> {
         let mut factory = self.clone();
         let opts = &mut factory.opts;
         if let Some(provider) = options.provider.as_option()
@@ -417,9 +414,9 @@ impl CliFactory {
     async fn native_session(
         &self,
         cwd: PathBuf,
-        profile: Option<bruh_web::proto::bruh::web::v1::ConversationProfile>,
+        profile: Option<bruh_proto::pb::ConversationProfile>,
     ) -> Result<bruh_web::SessionAgent> {
-        if profile == Some(bruh_web::proto::bruh::web::v1::ConversationProfile::Browser) {
+        if profile == Some(bruh_proto::pb::ConversationProfile::Browser) {
             return self.web_session(cwd, false).await;
         }
         // No terminal is attached while it is built; its diagnostics go to
@@ -469,7 +466,7 @@ impl CliFactory {
                 crate::mcp_runtime_view(snapshot, &current.value, &path)
                     .iter()
                     .map(|entry| {
-                        let mut server = mcp_server_to_proto(entry);
+                        let mut server = entry.clone();
                         server.config = current
                             .value
                             .mcp
@@ -912,7 +909,7 @@ impl CliFactory {
     }
 }
 
-use bruh_web::proto::bruh::web::v1 as pb;
+use bruh_proto::pb;
 
 struct DaemonMcp {
     servers: tokio::sync::watch::Receiver<Arc<[pb::McpServer]>>,
@@ -931,19 +928,6 @@ impl bruh_web::McpServers for DaemonMcp {
         generation: u64,
         action: pb::McpAction,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
-        use bruh_tui::McpControl;
-        let action = match action {
-            pb::McpAction::MCP_ACTION_AUTHENTICATE => bruh_tui::McpAction::Authenticate,
-            pb::McpAction::MCP_ACTION_RECONNECT => bruh_tui::McpAction::Reconnect,
-            pb::McpAction::MCP_ACTION_CANCEL_AUTHORIZATION => {
-                bruh_tui::McpAction::CancelAuthorization
-            }
-            pb::McpAction::MCP_ACTION_ENABLE => bruh_tui::McpAction::Enable,
-            pb::McpAction::MCP_ACTION_DISABLE => bruh_tui::McpAction::Disable,
-            pb::McpAction::MCP_ACTION_UNSPECIFIED => {
-                return Box::pin(async { bail!("unknown MCP action") });
-            }
-        };
         self.control.action(id, generation, action)
     }
 
@@ -1053,7 +1037,7 @@ fn names(values: &std::collections::BTreeMap<String, String>) -> Vec<pb::McpVari
 }
 
 fn mcp_config_to_proto(server: &bruh_config::McpServer) -> pb::McpServerConfig {
-    use bruh_web::proto::bruh::web::v1::__buffa::oneof::mcp_server_config::Transport;
+    use bruh_proto::pb::__buffa::oneof::mcp_server_config::Transport;
     let transport = match (&server.stdio, &server.http) {
         (Some(stdio), _) => Some(Transport::from(pb::McpStdioConfig {
             command: stdio.command.clone(),
@@ -1117,7 +1101,7 @@ fn mcp_config_from_proto(
     current: Option<&bruh_config::McpServer>,
     base: Option<&std::path::Path>,
 ) -> Result<bruh_config::McpServer> {
-    use bruh_web::proto::bruh::web::v1::__buffa::oneof::mcp_server_config::Transport;
+    use bruh_proto::pb::__buffa::oneof::mcp_server_config::Transport;
     let catalog_ttl_seconds = catalog_ttl_from_proto(config.catalog_ttl.as_option());
     let (stdio, http) = match config.transport {
         Some(Transport::Stdio(stdio)) => {
@@ -1165,47 +1149,6 @@ fn mcp_config_from_proto(
         stdio,
         http,
     })
-}
-
-fn mcp_server_to_proto(entry: &bruh_tui::McpRuntimeEntry) -> pb::McpServer {
-    use bruh_tui::McpRuntimeState as S;
-    let (state, detail) = match &entry.state {
-        S::Applying => (pb::McpServerState::MCP_SERVER_STATE_APPLYING, String::new()),
-        S::Ready => (pb::McpServerState::MCP_SERVER_STATE_READY, String::new()),
-        S::Degraded(why) => (pb::McpServerState::MCP_SERVER_STATE_DEGRADED, why.clone()),
-        S::AuthorizationRequired(why) => (
-            pb::McpServerState::MCP_SERVER_STATE_AUTHORIZATION_REQUIRED,
-            why.clone(),
-        ),
-        S::Authorizing(url) => (
-            pb::McpServerState::MCP_SERVER_STATE_AUTHORIZING,
-            url.clone().unwrap_or_default(),
-        ),
-        S::Disabled => (pb::McpServerState::MCP_SERVER_STATE_DISABLED, String::new()),
-    };
-    pb::McpServer {
-        id: entry.id.clone(),
-        generation: entry.generation,
-        tools: u32::try_from(entry.tools).unwrap_or(u32::MAX),
-        catalog: entry
-            .catalog
-            .iter()
-            .map(|tool| pb::McpTool {
-                name: tool.name.clone(),
-                description: tool.description.clone(),
-                input_schema: tool.input_schema.clone(),
-                output_schema: tool.output_schema.clone(),
-                ..Default::default()
-            })
-            .collect(),
-        authenticated: entry.authenticated,
-        state: state.into(),
-        detail,
-        transport: entry.transport.clone(),
-        endpoint: entry.endpoint.clone(),
-        config_location: entry.config_location.clone(),
-        ..Default::default()
-    }
 }
 
 fn session_mcp(config: &bruh_config::Config, cwd: &std::path::Path) -> Result<bruh_config::Mcp> {
@@ -1324,7 +1267,7 @@ impl bruh_web::Factory for CliFactory {
     async fn create_native(
         &self,
         cwd: PathBuf,
-        options: &bruh_web::proto::bruh::web::v1::ConversationOptions,
+        options: &bruh_proto::pb::ConversationOptions,
     ) -> Result<bruh_web::SessionAgent> {
         self.for_native(options)?
             .native_session(cwd, options.profile.as_known())
@@ -1334,7 +1277,7 @@ impl bruh_web::Factory for CliFactory {
         &self,
         cwd: PathBuf,
         meta: &bruh_core::session::Meta,
-        options: &bruh_web::proto::bruh::web::v1::ConversationOptions,
+        options: &bruh_proto::pb::ConversationOptions,
     ) -> Result<bruh_web::SessionAgent> {
         self.for_native(options)?
             .resume_selection(meta)?
@@ -1401,7 +1344,7 @@ mod tests;
 #[cfg(test)]
 mod mcp_config_tests {
     use super::*;
-    use bruh_web::proto::bruh::web::v1::__buffa::oneof::mcp_server_config::Transport;
+    use bruh_proto::pb::__buffa::oneof::mcp_server_config::Transport;
 
     fn configured() -> bruh_config::McpServer {
         bruh_config::McpServer {

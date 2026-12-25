@@ -6,8 +6,12 @@
 //! with no real daemon or terminal involved.
 
 use super::*;
-use bruh_tui::link::{AgentTable as _, CommandSource as _, Connection as _, Queue as _};
-use bruh_web::connect::bruh::web::v1::{BruhService, BruhServiceExt as _};
+use async_trait::async_trait;
+use bruh_core::provider::Provider;
+use bruh_proto::service::{BruhService, BruhServiceExt as _};
+use bruh_tui::link::{
+    ActionKind, AgentTable as _, CommandSource as _, Connection as _, Queue as _, action,
+};
 use connectrpc::{RequestContext, Response, ServiceRequest, ServiceResult, ServiceStream};
 use futures_util::StreamExt as _;
 use std::collections::VecDeque;
@@ -408,7 +412,7 @@ fn snapshot(
                 cwd: "/project".into(),
                 model: "remembered-model".into(),
                 effort: "high".into(),
-                provider: pb::ProviderIdentity::from(&ProviderId::default_instance(
+                provider: bruh_web::provider_identity::to_proto(&ProviderId::default_instance(
                     "openai-compat",
                 ))
                 .into(),
@@ -500,7 +504,7 @@ impl Attached {
             }),
         );
         let connection = bruh_tui::link::Connection::subscribe(&*link);
-        let (tasks, _) = bruh_core::event::channel();
+        let (tasks, _) = mpsc::unbounded_channel();
         let pump = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
         let mut attached = Attached {
             link,
@@ -542,7 +546,10 @@ impl Attached {
         self.news()
             .into_iter()
             .filter_map(|news| match news {
-                News::Event(Event::Notice { source, message }) => Some((source, message)),
+                News::Root(Change::Notice(notice)) => Some((
+                    notice.source.unwrap_or_else(|| "daemon".into()),
+                    notice.text,
+                )),
                 _ => None,
             })
             .collect()
@@ -693,8 +700,10 @@ async fn a_broken_stream_rejoins_the_live_conversation_and_its_running_turn() {
     assert_eq!(fake.stops.lock().unwrap()[0].turn, Some(42));
     new.send(Ok(ended())).unwrap();
     loop {
-        if let News::Ended(ended) = bounded(attached.root.news.recv()).await.unwrap() {
-            assert_eq!(ended.error, None, "the turn's real end, from the daemon");
+        if let News::Root(Change::TurnEnded(ended)) =
+            bounded(attached.root.news.recv()).await.unwrap()
+        {
+            assert_eq!(ended.error, "", "the turn's real end, from the daemon");
             break;
         }
     }
@@ -940,9 +949,11 @@ async fn nothing_asked_for_while_disconnected_is_sent_or_kept_for_later() {
         let command = link.prepare(":probe now");
         let told = link.tell("worker", "for the worker");
         let deleted = link.delete("worker");
-        link.push_action(Action::Compact);
-        let selected =
-            link.push_action_for(generation, Action::Resume("/sessions/other.jsonl".into()));
+        link.push_action(action(ActionKind::Compact(true)));
+        let selected = link.push_action_for(
+            generation,
+            action(ActionKind::Resume("/sessions/other.jsonl".into())),
+        );
         (sent, command, told, deleted, selected)
     })
     .await
@@ -1233,8 +1244,16 @@ impl RealDaemon {
     }
 }
 
+/// `entries` hold a message from `role` saying `text`.
+fn says(entries: &[pb::Entry], role: pb::message::Role, text: &str) -> bool {
+    entries.iter().any(|entry| {
+        matches!(&entry.kind, Some(pb::__buffa::oneof::entry::Kind::Message(message))
+            if message.role.as_known() == Some(role) && message.text == text)
+    })
+}
+
 /// Run one turn from the terminal's side and return what it said.
-async fn turn(attached: &mut Attached, text: &str) -> Vec<bruh_core::Item> {
+async fn turn(attached: &mut Attached, text: &str) -> Vec<pb::Entry> {
     let link = attached.link.clone();
     let text = text.to_string();
     tokio::task::spawn_blocking(move || link.push_user(text))
@@ -1244,9 +1263,9 @@ async fn turn(attached: &mut Attached, text: &str) -> Vec<bruh_core::Item> {
     let mut items = Vec::new();
     loop {
         match bounded(attached.root.news.recv()).await.unwrap() {
-            News::Event(Event::Item(item)) => items.push(item),
-            News::Ended(ended) => {
-                assert_eq!(ended.error, None);
+            News::Root(Change::Entry(entry)) => items.push(*entry),
+            News::Root(Change::TurnEnded(ended)) => {
+                assert_eq!(ended.error, "");
                 return items;
             }
             _ => {}
@@ -1284,7 +1303,11 @@ async fn a_real_daemon_restart_is_reconnected_with_the_saved_conversation_and_ca
     let mut attached = Attached::watching(dir, socket.clone(), &id, quick()).await;
     let said = turn(&mut attached, "first question").await;
     assert!(
-        said.contains(&bruh_core::Item::assistant("Before the restart.")),
+        says(
+            &said,
+            pb::message::Role::ROLE_ASSISTANT,
+            "Before the restart."
+        ),
         "{said:?}"
     );
     let journal = attached.link.session_path().expect("a saved conversation");
@@ -1303,17 +1326,19 @@ async fn a_real_daemon_restart_is_reconnected_with_the_saved_conversation_and_ca
     assert!(reconnected.reopened, "{reconnected:?}");
     assert!(!reconnected.replaced);
     assert!(
-        recovery
-            .items
-            .contains(&bruh_core::Item::user("first question")),
+        says(
+            &recovery.items,
+            pb::message::Role::ROLE_USER,
+            "first question"
+        ),
         "{:?}",
         recovery.items
     );
-    assert!(
-        recovery
-            .items
-            .contains(&bruh_core::Item::assistant("Before the restart."))
-    );
+    assert!(says(
+        &recovery.items,
+        pb::message::Role::ROLE_ASSISTANT,
+        "Before the restart."
+    ));
     attached.until(ConnectionState::is_connected).await;
     assert_eq!(
         attached.link.session_path().as_deref(),
@@ -1322,7 +1347,11 @@ async fn a_real_daemon_restart_is_reconnected_with_the_saved_conversation_and_ca
 
     let said = turn(&mut attached, "second question").await;
     assert!(
-        said.contains(&bruh_core::Item::assistant("After the restart.")),
+        says(
+            &said,
+            pb::message::Role::ROLE_ASSISTANT,
+            "After the restart."
+        ),
         "{said:?}"
     );
     let written = std::fs::read_to_string(&journal).unwrap();
@@ -1400,18 +1429,10 @@ async fn earlier_history_is_paged_in_after_the_newest_window_is_shown() {
     assert_eq!(earlier.count, 4);
     link.backfill(backfill.unwrap());
     let items = bounded(earlier.items).await.unwrap();
-    assert_eq!(
-        items,
-        ["e0", "e1", "e2", "e3"]
-            .map(bruh_core::Item::assistant)
-            .to_vec()
-    );
+    assert_eq!(items, ["e0", "e1", "e2", "e3"].map(message).to_vec());
     bounded(agents.changed()).await.unwrap();
     let worker = bruh_tui::link::AgentTable::transcript(&*link, "worker").unwrap();
-    assert_eq!(
-        worker.items,
-        ["c0", "c1", "c2"].map(bruh_core::Item::assistant).to_vec()
-    );
+    assert_eq!(worker.items, ["c0", "c1", "c2"].map(message).to_vec());
     assert!(worker.revision > 1);
     // The root's earlier history went to the terminal's ledger only.
     let root = bruh_tui::link::AgentTable::transcript(&*link, bruh_agents::ROOT).unwrap();
@@ -1446,5 +1467,5 @@ async fn earlier_history_never_lands_in_a_projection_that_replaced_its_own() {
         "nothing is sent for a replaced projection"
     );
     let worker = bruh_tui::link::AgentTable::transcript(&*link, "worker").unwrap();
-    assert_eq!(worker.items, vec![bruh_core::Item::assistant("c2")]);
+    assert_eq!(worker.items, vec![message("c2")]);
 }

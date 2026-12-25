@@ -1,33 +1,64 @@
-//! Paged session catalog navigation and commands shared with the plain frontend.
+//! The host's saved conversations, paged for the session picker (Ctrl-S,
+//! `:sessions`), and the name a conversation is saved under.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
-use bruh_core::session_store::{
-    SessionCursor, SessionInfo, SessionPage, SessionQuery, SessionStore, validate_name,
-};
+use bruh_core::session_store::validate_name;
+use bruh_proto::pb;
+
+use crate::link::{Sessions, provider_id};
+
+/// Conversations a page of the picker shows.
+const PAGE: usize = 50;
+
+/// Where a page starts: after the conversation with this activity and path,
+/// in the catalog's order (most recent first, then path).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Cursor {
+    activity: i64,
+    path: String,
+}
+
+/// One page of the catalog: conversations with a journal, and where the
+/// next page starts.
+#[derive(Debug, Default)]
+pub(crate) struct Page {
+    pub sessions: Vec<pb::ConversationSummary>,
+    next: Option<Cursor>,
+}
 
 pub(crate) struct Pager {
-    store: Arc<dyn SessionStore>,
-    pub page: SessionPage,
+    catalog: Arc<dyn Sessions>,
+    pub page: Page,
     pub cursor: usize,
-    after: Option<SessionCursor>,
-    previous: Vec<Option<SessionCursor>>,
+    after: Option<Cursor>,
+    previous: Vec<Option<Cursor>>,
     pub search: Option<Search>,
+}
+
+/// The saved name a conversation shows, absent when it has none.
+pub(crate) fn name(session: &pb::ConversationSummary) -> Option<&str> {
+    session.name.as_deref().filter(|name| !name.is_empty())
+}
+
+/// The journal a conversation is saved in.
+fn path(session: &pb::ConversationSummary) -> &str {
+    session.path.as_deref().unwrap_or_default()
 }
 
 /// Name search over the whole catalog's metadata, loaded once when `/` opens it.
 pub(crate) struct Search {
     pub query: String,
-    catalog: Vec<SessionInfo>,
+    catalog: Vec<pb::ConversationSummary>,
     /// Catalog index and matched character indices, best match first.
     hits: Vec<(usize, Vec<usize>)>,
     pub cursor: usize,
 }
 
 impl Search {
-    fn new(catalog: Vec<SessionInfo>) -> Self {
+    fn new(catalog: Vec<pb::ConversationSummary>) -> Self {
         let mut search = Self {
             query: String::new(),
             catalog,
@@ -46,7 +77,7 @@ impl Search {
             .filter_map(|(i, session)| {
                 // Only names are searched, so only named sessions are listed,
                 // even before the first character is typed.
-                let name = session.name.as_deref()?;
+                let name = name(session)?;
                 if self.query.is_empty() {
                     return Some((0, i, Vec::new()));
                 }
@@ -77,7 +108,7 @@ impl Search {
         self.cursor = self.cursor.saturating_add_signed(delta).min(last);
     }
 
-    pub fn selected(&self) -> Option<&SessionInfo> {
+    pub fn selected(&self) -> Option<&pb::ConversationSummary> {
         self.hits.get(self.cursor).map(|(i, _)| &self.catalog[*i])
     }
 }
@@ -128,15 +159,15 @@ pub(crate) fn fuzzy(query: &str, text: &str) -> Option<(i64, Vec<usize>)> {
 }
 
 impl Pager {
-    pub async fn new(store: Arc<dyn SessionStore>, current: Option<&Path>) -> Result<Self> {
-        let page = page(store.clone(), None).await?;
+    pub async fn new(catalog: Arc<dyn Sessions>, current: Option<&Path>) -> Result<Self> {
+        let page = page(catalog.as_ref(), None).await?;
         let cursor = page
             .sessions
             .iter()
-            .position(|s| Some(s.path.as_path()) == current)
+            .position(|s| Some(Path::new(path(s))) == current)
             .unwrap_or(0);
         Ok(Self {
-            store,
+            catalog,
             page,
             cursor,
             after: None,
@@ -147,29 +178,12 @@ impl Pager {
 
     /// Start a name search over every catalog page. Metadata only.
     pub async fn start_search(&mut self) -> Result<()> {
-        let store = self.store.clone();
-        let catalog = tokio::task::spawn_blocking(move || -> Result<Vec<SessionInfo>> {
-            let mut all = Vec::new();
-            let mut after = None;
-            loop {
-                let page = store.list(&SessionQuery {
-                    after,
-                    ..Default::default()
-                })?;
-                all.extend(page.sessions);
-                match page.next {
-                    Some(next) => after = Some(next),
-                    None => return Ok(all),
-                }
-            }
-        })
-        .await??;
-        self.search = Some(Search::new(catalog));
+        self.search = Some(Search::new(saved(self.catalog.as_ref()).await?));
         Ok(())
     }
 
     /// The session Enter would resume, in whichever mode is showing.
-    pub fn selected(&self) -> Option<&SessionInfo> {
+    pub fn selected(&self) -> Option<&pb::ConversationSummary> {
         match &self.search {
             Some(search) => search.selected(),
             None => self.page.sessions.get(self.cursor),
@@ -183,7 +197,7 @@ impl Pager {
                 .iter()
                 .map(|(i, at)| (&search.catalog[*i], at.as_slice()))
                 .collect();
-            let named = search.catalog.iter().filter(|s| s.name.is_some()).count();
+            let named = search.catalog.iter().filter(|s| name(s).is_some()).count();
             let plural = if named == 1 { "" } else { "s" };
             let subtitle = if search.query.is_empty() {
                 format!("Searching names · {named} named session{plural}")
@@ -233,11 +247,9 @@ impl Pager {
         );
     }
 
-    pub async fn refresh(&mut self, current: Option<&Path>) -> Result<Vec<String>> {
-        let store = self.store.clone();
-        let notes = tokio::task::spawn_blocking(move || store.reconcile()).await??;
-        *self = Self::new(self.store.clone(), current).await?;
-        Ok(notes)
+    pub async fn refresh(&mut self, current: Option<&Path>) -> Result<()> {
+        *self = Self::new(self.catalog.clone(), current).await?;
+        Ok(())
     }
 
     pub async fn down(&mut self) -> Result<()> {
@@ -260,7 +272,7 @@ impl Pager {
 
     pub async fn next_page(&mut self) -> Result<()> {
         if let Some(next) = self.page.next.clone() {
-            let page = page(self.store.clone(), Some(next.clone())).await?;
+            let page = page(self.catalog.as_ref(), Some(next.clone())).await?;
             if !page.sessions.is_empty() {
                 self.previous.push(self.after.take());
                 self.after = Some(next);
@@ -273,7 +285,7 @@ impl Pager {
 
     pub async fn previous_page(&mut self) -> Result<()> {
         if let Some(before) = self.previous.last().cloned() {
-            let page = page(self.store.clone(), before.clone()).await?;
+            let page = page(self.catalog.as_ref(), before.clone()).await?;
             self.previous.pop();
             self.after = before;
             self.cursor = page.sessions.len().saturating_sub(1);
@@ -286,7 +298,7 @@ impl Pager {
 /// Metadata only: opening or moving in the picker never replays a journal.
 fn render(
     frame: &mut ratatui::Frame,
-    page: &SessionPage,
+    page: &Page,
     cursor: usize,
     page_number: usize,
     current: Option<&Path>,
@@ -325,7 +337,7 @@ fn render(
 #[allow(clippy::too_many_arguments)]
 fn rows_view(
     frame: &mut ratatui::Frame,
-    sessions: &[(&SessionInfo, &[usize])],
+    sessions: &[(&pb::ConversationSummary, &[usize])],
     cursor: usize,
     subtitle: String,
     hints: ratatui::text::Line<'static>,
@@ -392,18 +404,17 @@ fn rows_view(
     let rows = sessions
         .iter()
         .map(|&(session, matched)| {
-            let label = session.name.as_deref().unwrap_or_else(|| {
-                session
-                    .path
+            let label = name(session).unwrap_or_else(|| {
+                Path::new(path(session))
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("Unnamed session")
             });
-            let is_current = Some(session.path.as_path()) == current;
-            let project = Path::new(&session.meta.cwd)
+            let is_current = Some(Path::new(path(session))) == current;
+            let project = Path::new(&session.cwd)
                 .file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or(&session.meta.cwd);
+                .unwrap_or(&session.cwd);
             let mut spans = Vec::new();
             if is_current {
                 spans.push(Span::raw("● "));
@@ -433,7 +444,7 @@ fn rows_view(
                 Line::from(spans),
                 Line::styled(activity(session.activity, now_ms), panel::muted()),
                 Line::styled(project.to_string(), panel::muted()),
-                Line::styled(session.meta.model.clone(), panel::muted()),
+                Line::styled(session.model.clone(), panel::muted()),
             ]
         })
         .collect();
@@ -442,18 +453,23 @@ fn rows_view(
         && let Some((session, _)) = sessions.get(cursor)
     {
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        let path = crate::view::pwd(&session.path, home.as_deref());
+        let journal = crate::view::pwd(Path::new(path(session)), home.as_deref());
+        // A conversation that names no provider ran on the default one.
+        let provider = session.provider.as_option().map_or_else(
+            || bruh_core::provider::ProviderId::default_instance("anthropic"),
+            provider_id,
+        );
         let details = vec![
             Line::raw(""),
             Line::styled(
                 panel::fit(
-                    &format!("{} / {}", session.meta.provider.label(), session.meta.model),
+                    &format!("{} / {}", provider.label(), session.model),
                     area.width,
                 ),
                 panel::title(),
             ),
-            Line::styled(panel::fit(&session.meta.cwd, area.width), panel::muted()),
-            Line::styled(panel::fit(&path, area.width), panel::muted()),
+            Line::styled(panel::fit(&session.cwd, area.width), panel::muted()),
+            Line::styled(panel::fit(&journal, area.width), panel::muted()),
         ];
         frame.render_widget(
             Paragraph::new(details),
@@ -473,93 +489,106 @@ fn activity(timestamp_ms: i64, now_ms: i64) -> String {
     }
 }
 
-async fn page(store: Arc<dyn SessionStore>, after: Option<SessionCursor>) -> Result<SessionPage> {
-    tokio::task::spawn_blocking(move || {
-        store.list(&SessionQuery {
-            after,
-            ..Default::default()
+/// Every saved conversation that has a journal to resume, in the catalog's
+/// order: most recent activity first, then path.
+async fn saved(catalog: &dyn Sessions) -> Result<Vec<pb::ConversationSummary>> {
+    let mut sessions: Vec<_> = catalog
+        .conversations()
+        .await?
+        .conversations
+        .into_iter()
+        .filter(|s| !path(s).is_empty())
+        .collect();
+    sessions.sort_by(|a, b| (b.activity, path(b)).cmp(&(a.activity, path(a))));
+    Ok(sessions)
+}
+
+/// The page of the catalog after `after`.
+async fn page(catalog: &dyn Sessions, after: Option<Cursor>) -> Result<Page> {
+    let mut sessions: Vec<_> = saved(catalog)
+        .await?
+        .into_iter()
+        .filter(|s| {
+            after
+                .as_ref()
+                .is_none_or(|a| (s.activity, path(s)) < (a.activity, a.path.as_str()))
         })
-    })
-    .await?
+        .collect();
+    let more = sessions.len() > PAGE;
+    sessions.truncate(PAGE);
+    let next = more
+        .then(|| {
+            sessions.last().map(|s| Cursor {
+                activity: s.activity,
+                path: path(s).to_string(),
+            })
+        })
+        .flatten();
+    Ok(Page { sessions, next })
+}
+
+/// The conversation saved in `journal`: the catalog's entry, or the one this
+/// connection shows before the catalog lists it.
+pub(crate) async fn metadata(
+    catalog: &dyn Sessions,
+    journal: &Path,
+) -> Result<pb::ConversationSummary> {
+    // A conversation's id is its journal's name, less the browser's prefix.
+    let id = journal
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(|stem| stem.strip_prefix("web-").unwrap_or(stem));
+    catalog
+        .conversations()
+        .await?
+        .conversations
+        .into_iter()
+        .find(|s| Some(s.id.as_str()) == id || Path::new(path(s)) == journal)
+        .or_else(|| catalog.shown().filter(|s| Path::new(path(s)) == journal))
+        .ok_or_else(|| anyhow::anyhow!("no session metadata for {}", journal.display()))
 }
 
 /// Frontend metadata cache: never load a journal or query storage while drawing.
 pub(crate) async fn session_name(
-    store: Option<Arc<dyn SessionStore>>,
-    path: Option<PathBuf>,
+    catalog: Option<Arc<dyn Sessions>>,
+    journal: Option<PathBuf>,
 ) -> (Option<String>, u64) {
-    let (Some(store), Some(path)) = (store, path) else {
+    let (Some(catalog), Some(journal)) = (catalog, journal) else {
         return (None, 0);
     };
-    tokio::task::spawn_blocking(move || {
-        let metadata = store.metadata(&path).ok()?;
-        Some((
-            metadata.name.filter(|name| validate_name(name).is_ok()),
-            metadata.revision,
-        ))
-    })
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or_default()
-}
-
-/// Both frontends use the same manual-only name command, without a model call.
-pub async fn name_session(
-    store: Option<Arc<dyn SessionStore>>,
-    path: Option<PathBuf>,
-    name: Option<String>,
-) -> String {
-    let result = tokio::task::spawn_blocking(move || -> Result<String> {
-        let path = path.ok_or_else(|| anyhow::anyhow!("no session to name"))?;
-        let store = store.ok_or_else(|| anyhow::anyhow!("session storage is disabled"))?;
-        let current = store.metadata(&path)?;
-        let Some(name) = name else {
-            return Ok(current.name.map_or_else(
-                || "session is unnamed".into(),
-                |n| format!("session name: {n}"),
-            ));
-        };
-        let name = if name == "-" {
-            None
-        } else {
-            Some(validate_name(&name)?)
-        };
-        let saved = store.rename(&path, current.revision, name)?;
-        Ok(saved.name.map_or_else(
-            || "session name cleared".into(),
-            |n| format!("session named: {n}"),
-        ))
-    })
-    .await;
-    match result {
-        Ok(Ok(message)) => message,
-        Ok(Err(error)) => format!("{error:#}"),
-        Err(error) => format!("session name operation failed: {error}"),
-    }
+    let Ok(saved) = metadata(catalog.as_ref(), &journal).await else {
+        return (None, 0);
+    };
+    (
+        name(&saved)
+            .filter(|name| validate_name(name).is_ok())
+            .map(str::to_owned),
+        saved.revision,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bruh_core::{session::Meta, session_store::SessionInfo};
     use ratatui::{Terminal, backend::TestBackend};
 
-    fn catalog() -> SessionPage {
-        SessionPage {
+    fn catalog() -> Page {
+        Page {
             sessions: (0..50)
-                .map(|i| SessionInfo {
-                    path: PathBuf::from(format!("/sessions/conversation-{i:02}.jsonl")),
+                .map(|i| pb::ConversationSummary {
+                    id: format!("conversation-{i:02}"),
+                    path: Some(format!("/sessions/conversation-{i:02}.jsonl")),
                     name: Some(format!("Session {i:02} · 界 e\u{301}")),
-                    meta: Meta {
-                        provider: bruh_core::provider::ProviderId::default_instance(
-                            "openai-compat",
-                        ),
-                        model: "gpt-5.4".into(),
-                        cwd: "/projects/bruh".into(),
-                    },
+                    provider: pb::ProviderIdentity {
+                        r#type: "openai-compat".into(),
+                        name: "default".into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    model: "gpt-5.4".into(),
+                    cwd: "/projects/bruh".into(),
                     activity: 60_000,
-                    revision: 0,
+                    ..Default::default()
                 })
                 .collect(),
             next: None,
@@ -571,7 +600,16 @@ mod tests {
         let page = catalog();
         let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
         terminal
-            .draw(|frame| render(frame, &page, 49, 2, Some(&page.sessions[49].path), 120_000))
+            .draw(|frame| {
+                render(
+                    frame,
+                    &page,
+                    49,
+                    2,
+                    Some(Path::new(path(&page.sessions[49]))),
+                    120_000,
+                )
+            })
             .unwrap();
         let buffer = terminal.backend().buffer();
         let rows: Vec<_> = buffer
@@ -628,19 +666,7 @@ mod tests {
                     assert!(!text.contains("ACTIVE"));
                 }
                 terminal
-                    .draw(|frame| {
-                        render(
-                            frame,
-                            &SessionPage {
-                                sessions: vec![],
-                                next: None,
-                            },
-                            0,
-                            1,
-                            None,
-                            0,
-                        )
-                    })
+                    .draw(|frame| render(frame, &Page::default(), 0, 1, None, 0))
                     .unwrap();
             }
         }
@@ -679,7 +705,7 @@ mod tests {
             search.push(c);
         }
         assert_eq!(
-            search.selected().unwrap().name.as_deref(),
+            name(search.selected().unwrap()),
             Some("Session 04 · 界 e\u{301}")
         );
         search.pop();
@@ -740,6 +766,91 @@ mod tests {
             .map(|x| buffer[(x, row)].symbol())
             .collect();
         assert_eq!(underlined, "zzt");
+    }
+
+    /// The host's catalog, as given.
+    struct Catalog(Vec<pb::ConversationSummary>);
+
+    impl Sessions for Catalog {
+        fn conversations(
+            &self,
+        ) -> futures_util::future::BoxFuture<'static, Result<pb::ListConversationsResponse>>
+        {
+            let conversations = self.0.clone();
+            Box::pin(async move {
+                Ok(pb::ListConversationsResponse {
+                    conversations,
+                    ..Default::default()
+                })
+            })
+        }
+        fn shown(&self) -> Option<pb::ConversationSummary> {
+            None
+        }
+        fn rename(
+            &self,
+            _: pb::RenameConversationRequest,
+        ) -> futures_util::future::BoxFuture<'static, Result<pb::RenameConversationResponse>>
+        {
+            Box::pin(async { anyhow::bail!("read-only") })
+        }
+    }
+
+    #[tokio::test]
+    async fn pages_keep_a_stable_order_across_ties_and_skip_conversations_without_a_journal() {
+        // Three conversations per activity, so ties straddle page boundaries;
+        // and one the host knows but has no journal to resume.
+        let mut all: Vec<_> = (0..120)
+            .map(|i| pb::ConversationSummary {
+                id: format!("s{i:03}"),
+                path: Some(format!("/s{i:03}.jsonl")),
+                activity: i / 3,
+                ..Default::default()
+            })
+            .collect();
+        all.push(pb::ConversationSummary {
+            id: "unsaved".into(),
+            activity: 1_000,
+            ..Default::default()
+        });
+        all.reverse();
+        let ids = |pager: &Pager| {
+            pager
+                .page
+                .sessions
+                .iter()
+                .map(|s| s.id.clone())
+                .collect::<Vec<_>>()
+        };
+        let mut pager = Pager::new(Arc::new(Catalog(all)), Some(Path::new("/s100.jsonl")))
+            .await
+            .unwrap();
+        assert_eq!(ids(&pager).len(), PAGE);
+        assert_eq!(ids(&pager)[..2], ["s119", "s118"]);
+        assert_eq!(
+            pager.selected().unwrap().id,
+            "s100",
+            "opens on the current one"
+        );
+        pager.next_page().await.unwrap();
+        assert_eq!(ids(&pager).len(), PAGE);
+        assert_eq!(ids(&pager)[0], "s069");
+        pager.next_page().await.unwrap();
+        assert_eq!(ids(&pager).len(), 20);
+        assert_eq!(ids(&pager).first().map(String::as_str), Some("s019"));
+        assert_eq!(ids(&pager).last().map(String::as_str), Some("s000"));
+        assert!(pager.page.next.is_none());
+        pager.next_page().await.unwrap();
+        assert_eq!(ids(&pager)[0], "s019", "the last page stays");
+        pager.previous_page().await.unwrap();
+        assert_eq!(ids(&pager)[0], "s069");
+        assert_eq!(pager.cursor, PAGE - 1);
+        pager.down().await.unwrap();
+        assert_eq!(ids(&pager)[0], "s019", "down past the end turns the page");
+        pager.up().await.unwrap();
+        assert_eq!(ids(&pager)[0], "s069", "up past the start turns it back");
+        pager.start_search().await.unwrap();
+        assert_eq!(pager.search.as_ref().unwrap().catalog.len(), 120);
     }
 
     #[test]

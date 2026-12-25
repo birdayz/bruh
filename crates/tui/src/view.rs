@@ -5,13 +5,13 @@
 //! is.
 
 pub use crate::command::Places;
+use crate::entry::{self, Kind, Origin, Role};
 pub use crate::syntax::SyntaxPalette;
 use crate::{OutputRow, output::LinkRange};
 use bruh_core::fmt::abbrev;
-use bruh_core::item::{Cost, Item, MessageOrigin, Role, Usage};
-use bruh_core::state::{Phase, Status};
-use bruh_core::task::Tally;
-use bruh_core::tool::{Diff, Done, PresentationKind, ToolPresentation};
+use bruh_core::tool::{Diff, PresentationKind, ToolPresentation};
+use bruh_proto::pb::TaskTally as Tally;
+use bruh_proto::pb::{self, Phase};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::path::Path;
@@ -97,7 +97,7 @@ impl AgentPalette {
     /// The same name always gets the same colour; an empty pool leaves agents
     /// in the terminal's default colour.
     pub fn colour(&self, name: &str) -> Color {
-        if name == bruh_agents::ROOT {
+        if name == crate::agents::ROOT {
             return self.root;
         }
         if self.pool.is_empty() {
@@ -290,6 +290,71 @@ pub(crate) fn dim() -> Style {
     Style::default().add_modifier(Modifier::DIM)
 }
 
+/// What the status bar shows, as the terminal last heard it: the root's
+/// phase and settings from its status, the session's counters from its cost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    pub phase: Phase,
+    pub provider: bruh_core::provider::ProviderId,
+    pub model: String,
+    /// Selected reasoning effort, or `default` when the provider chooses.
+    pub effort: String,
+    /// Size of the last prompt sent. A level: assigned, never summed.
+    pub context: u64,
+    /// The model's window, when we know it. `None` renders a raw count rather
+    /// than a fabricated percentage.
+    pub window: Option<u64>,
+    /// Whole-prompt input accumulated across the session.
+    pub input: u64,
+    /// Output accumulated across the session.
+    pub output: u64,
+}
+
+impl Status {
+    pub fn new(provider: bruh_core::provider::ProviderId, model: impl Into<String>) -> Self {
+        Status {
+            phase: Phase::Idle,
+            provider,
+            model: model.into(),
+            effort: "default".into(),
+            context: 0,
+            window: None,
+            input: 0,
+            output: 0,
+        }
+    }
+
+    /// Seed or refresh the session counters from the session's cost.
+    pub fn with_cost(mut self, cost: &pb::Cost) -> Self {
+        self.set_cost(cost);
+        self
+    }
+
+    pub fn set_cost(&mut self, cost: &pb::Cost) {
+        self.context = cost.context;
+        self.input = crate::tokens::input(cost);
+        self.output = cost.output;
+    }
+
+    /// How full the window is, when there is a window to be full of.
+    pub fn fill(&self) -> Option<u64> {
+        match self.window {
+            Some(w) if w > 0 => Some(self.context * 100 / w),
+            _ => None,
+        }
+    }
+}
+
+/// The phase as the protocol says it, an unknown or unset one read as idle.
+pub fn phase(phase: Option<Phase>) -> Phase {
+    match phase {
+        Some(phase @ (Phase::AwaitingProvider | Phase::RunningTools | Phase::CheckingStop)) => {
+            phase
+        }
+        _ => Phase::Idle,
+    }
+}
+
 /// A finished item, as it should appear in scrollback.
 ///
 /// `width` is the terminal's, because assistant prose is Markdown and Markdown
@@ -300,35 +365,30 @@ pub(crate) fn dim() -> Style {
 /// carry nothing a reader wants — an empty vector means "print nothing", not
 /// "print a blank line".
 #[cfg(test)]
-pub fn item_lines(item: &Item, show_reasoning: bool, width: usize) -> Vec<OutputRow> {
+pub fn item_lines(item: &pb::Entry, show_reasoning: bool, width: usize) -> Vec<OutputRow> {
     item_lines_with_palette(item, show_reasoning, width, &MarkdownPalette::default())
 }
 
 pub fn item_lines_with_palette(
-    item: &Item,
+    item: &pb::Entry,
     show_reasoning: bool,
     width: usize,
     palette: &MarkdownPalette,
 ) -> Vec<OutputRow> {
-    match item {
-        Item::Message {
-            role: Role::User,
-            text,
-            origin,
-            ..
-        } => {
+    match &item.kind {
+        Some(Kind::Message(message)) if entry::role(message) == Role::User => {
+            let text = &with_attachments(message);
             let mut out = vec![Line::default()];
             // What the human did in a browser rides along as data for the
             // model; they see a summary of it, not the JSON. Only on the
             // human's own messages, as the web UI does.
-            let (text, activity) = if origin.is_none() {
-                bruh_browser::live::split_activity(text)
-            } else {
-                (text.clone(), None)
-            };
+            let activity = entry::origin(message)
+                .is_none()
+                .then(|| message.browser_activity.as_option())
+                .flatten();
             // A submitted paste keeps the same wrapping and continuation
             // indent as its editor, but has no live caret or row limit.
-            let (rows, _) = prompt_rows(&text, 0, width, usize::MAX);
+            let (rows, _) = prompt_rows(text, 0, width, usize::MAX);
             for row in rows {
                 let text = row.to_string();
                 let (prefix, body) = text.split_at(MARK.len());
@@ -338,7 +398,7 @@ pub fn item_lines_with_palette(
                 ]));
             }
             if let Some(activity) = activity {
-                let steps = activity.total;
+                let steps = activity.total as usize;
                 out.push(Line::from(vec![
                     Span::styled(" ".repeat(MARK.len()), Style::default()),
                     Span::styled(
@@ -372,36 +432,57 @@ pub fn item_lines_with_palette(
             }
             out
         }
-        Item::Message {
-            role: Role::Assistant,
-            text,
-            ..
-        } => return md_lines_with_palette(text, width, palette),
-        Item::Reasoning { text, .. } if show_reasoning && !text.trim().is_empty() => {
+        Some(Kind::Message(message)) => {
+            return md_lines_with_palette(&message.text, width, palette);
+        }
+        Some(Kind::Reasoning(reasoning)) if show_reasoning && !reasoning.text.trim().is_empty() => {
             let mut out = vec![Line::default()];
-            out.extend(text.lines().map(|line| assistant_line(line, true)));
+            out.extend(
+                reasoning
+                    .text
+                    .lines()
+                    .map(|line| assistant_line(line, true)),
+            );
             out
         }
-        Item::ToolCall { name, args, .. } => vec![tool_start(name, args)],
-        Item::ToolResult {
-            presentation: Some(ToolPresentation::CodeExecution(report)),
-            ..
-        } => crate::execution::result_with_syntax(report, &Places::default(), &palette.syntax),
-        Item::ToolResult {
-            output,
-            is_error,
-            metadata,
-            ..
-        } => {
-            let mut out = tool_end(output, *is_error, TOOL_OUTPUT_LINES);
-            out.extend(read_range(metadata));
-            out
-        }
+        Some(Kind::ToolCall(call)) => vec![tool_start(&call.name, &call.args)],
+        Some(Kind::ToolResult(result)) => result_lines(result, &Places::default(), &palette.syntax),
         _ => Vec::new(),
     }
     .into_iter()
     .map(Into::into)
     .collect()
+}
+
+/// A message's text with what was attached to it (an upload from the
+/// browser), one line each after it.
+fn with_attachments(message: &pb::Message) -> String {
+    if message.attachments.is_empty() {
+        return message.text.clone();
+    }
+    let attached = message
+        .attachments
+        .iter()
+        .map(|attachment| {
+            format!(
+                "Attachment: {} ({}, {} {})",
+                attachment.name,
+                attachment.media_type,
+                attachment.size,
+                if attachment.size == 1 {
+                    "byte"
+                } else {
+                    "bytes"
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if message.text.is_empty() {
+        attached
+    } else {
+        format!("{}\n\n{attached}", message.text)
+    }
 }
 
 /// One line of assistant output, shared by incremental and resumed rendering.
@@ -511,9 +592,13 @@ impl Conversation {
         }
     }
 
-    pub fn seed(&mut self, items: &[Item], human_turns: usize) {
-        self.turn =
-            human_turns.saturating_sub(items.iter().filter(|item| item.is_human_input()).count());
+    pub fn seed(&mut self, items: &[pb::Entry], human_turns: usize) {
+        self.turn = human_turns.saturating_sub(
+            items
+                .iter()
+                .filter(|item| entry::is_human_input(item))
+                .count(),
+        );
         self.colours = None;
         self.last_background = None;
         self.heading_turn = None;
@@ -588,28 +673,22 @@ impl Conversation {
 
     pub fn item_lines(
         &mut self,
-        item: &Item,
+        item: &pb::Entry,
         show_reasoning: bool,
         width: usize,
         palette: &Palette,
     ) -> Vec<OutputRow> {
-        if let Item::Message {
-            role: Role::User,
-            origin: Some(MessageOrigin::Agent),
-            text,
-            ..
-        } = item
+        if let Some(message) = entry::message(item)
+            && entry::role(message) == Role::User
+            && entry::origin(message) == Some(Origin::Agent)
         {
             self.break_section();
-            return agent_message(text, width, &palette.markdown, &palette.agents);
+            return agent_message(&message.text, width, &palette.markdown, &palette.agents);
         }
         let mut lines = item_lines_with_palette(item, show_reasoning, width, &palette.markdown);
-        match item {
-            Item::Message {
-                role: Role::User,
-                origin,
-                ..
-            } => {
+        match &item.kind {
+            Some(Kind::Message(message)) if entry::role(message) == Role::User => {
+                let origin = entry::origin(message);
                 self.break_section();
                 let label = match origin {
                     None => {
@@ -619,9 +698,9 @@ impl Conversation {
                         self.colours = Some(colours);
                         format!("YOU · {}", self.turn)
                     }
-                    Some(MessageOrigin::Runtime) => "RUNTIME".into(),
-                    Some(MessageOrigin::Compaction) => "CONTEXT".into(),
-                    Some(MessageOrigin::Agent) => "AGENT".into(),
+                    Some(Origin::Runtime) => "RUNTIME".into(),
+                    Some(Origin::Compaction) => "CONTEXT".into(),
+                    Some(_) => "AGENT".into(),
                 };
                 let heading = clip_columns(&format!("── {label}"), width);
                 if origin.is_none() {
@@ -648,23 +727,19 @@ impl Conversation {
                     lines.insert(1, Line::styled(heading, dim()).into());
                 }
             }
-            Item::Message {
-                role: Role::Assistant,
-                text,
-                ..
-            } if !text.trim().is_empty() => {
+            Some(Kind::Message(message)) if !message.text.trim().is_empty() => {
                 lines = self.bruh_lines(lines, palette);
                 let mut heading = self.assistant_heading(palette);
                 heading.append(&mut lines);
                 lines = heading;
             }
-            Item::Reasoning { .. } if !lines.is_empty() => {
+            Some(Kind::Reasoning(_)) if !lines.is_empty() => {
                 lines = self.bruh_lines(lines, palette);
                 let mut heading = self.assistant_heading(palette);
                 heading.append(&mut lines);
                 lines = heading;
             }
-            Item::ToolCall { .. } | Item::ToolResult { .. } => {
+            Some(Kind::ToolCall(_) | Kind::ToolResult(_)) => {
                 self.break_section();
                 lines = self.bruh_lines(lines, palette);
             }
@@ -678,7 +753,7 @@ impl Conversation {
     #[cfg(test)]
     pub fn history_lines(
         &mut self,
-        items: &[Item],
+        items: &[pb::Entry],
         human_turns: usize,
         show_reasoning: bool,
         width: usize,
@@ -697,7 +772,7 @@ impl Conversation {
     /// [`Self::history_lines`], with paths shown relative to `places`.
     pub fn history_lines_at(
         &mut self,
-        items: &[Item],
+        items: &[pb::Entry],
         human_turns: usize,
         show_reasoning: bool,
         width: usize,
@@ -708,7 +783,7 @@ impl Conversation {
         let mut tools = ToolTranscript::new(places.clone());
         let mut out = Vec::new();
         for item in items {
-            if matches!(item, Item::ToolCall { .. } | Item::ToolResult { .. }) {
+            if entry::is_tool(item) {
                 self.break_section();
                 out.extend(self.bruh_lines(tools.push(item, &palette.markdown.syntax), palette));
             } else {
@@ -723,27 +798,31 @@ impl Conversation {
 }
 
 #[cfg(test)]
-pub fn history_lines(items: &[Item], show_reasoning: bool, width: usize) -> Vec<OutputRow> {
+pub fn history_lines(items: &[pb::Entry], show_reasoning: bool, width: usize) -> Vec<OutputRow> {
     Conversation::default().history_lines(items, 0, show_reasoning, width, &Palette::default())
 }
 
-pub fn step_usage(usage: &Usage, elapsed: Duration, ttft: Option<Duration>) -> Line<'static> {
+pub fn step_usage(
+    usage: &pb::StepUsage,
+    elapsed: Duration,
+    ttft: Option<Duration>,
+) -> Line<'static> {
     Line::from(vec![
         Span::raw("  "),
         Span::styled("step", Style::default().add_modifier(Modifier::BOLD)),
-        Span::raw(format!(" · {}", bruh_core::fmt::step(usage, elapsed, ttft))),
+        Span::raw(format!(" · {}", crate::tokens::step(usage, elapsed, ttft))),
     ])
     .style(dim())
 }
 
-pub fn turn_footer(label: &str, cost: &Cost, tools: usize, elapsed: Duration) -> Line<'static> {
+pub fn turn_footer(label: &str, cost: &pb::Cost, tools: usize, elapsed: Duration) -> Line<'static> {
     let mut text = format!(
         "  {label} · {tools} {} · {}",
         if tools == 1 { "tool" } else { "tools" },
         bruh_core::fmt::duration(elapsed),
     );
     if cost.steps > 0 {
-        text.push_str(&format!(" · {}", bruh_core::fmt::turn(cost)));
+        text.push_str(&format!(" · {}", crate::tokens::turn(cost)));
     }
     Line::styled(text, dim())
 }
@@ -812,77 +891,48 @@ impl ToolTranscript {
         self.places = places;
     }
 
-    pub fn push(&mut self, item: &Item, syntax: &SyntaxPalette) -> Vec<OutputRow> {
-        match item {
-            Item::ToolCall { id, name, args, .. } => {
+    pub fn push(&mut self, item: &pb::Entry, syntax: &SyntaxPalette) -> Vec<OutputRow> {
+        match &item.kind {
+            Some(Kind::ToolCall(call)) => {
                 self.pending.push((
-                    id.clone(),
-                    name.clone(),
-                    args.clone(),
+                    call.id.clone(),
+                    call.name.clone(),
+                    call.args.clone(),
                     std::time::Instant::now(),
                 ));
                 Vec::new()
             }
-            Item::ToolResult {
-                id,
-                output,
-                is_error,
-                elapsed,
-                presentation,
-                output_kind,
-                metadata,
-                images,
-                ..
-            } => {
-                let at = self.pending.iter().position(|(call_id, ..)| call_id == id);
-                let (name, args) = at.map_or((id.as_str(), ""), |at| {
-                    let (_, name, args, _) = &self.pending[at];
-                    (name.as_str(), args.as_str())
-                });
-                self.outputs
-                    .push(std::sync::Arc::new(crate::outputs::Output {
-                        name: name.to_owned(),
-                        args: args.to_owned(),
-                        text: output.clone(),
-                        is_error: *is_error,
-                        script: crate::scripts::run(
-                            crate::scripts::logged_under(name, id),
-                            presentation.as_ref(),
-                            *elapsed,
-                            *is_error,
-                        ),
-                    }));
-                let Some(at) = at else {
-                    // A result with no call to pair it with. Show it on its
-                    // own rather than lose it; nothing here is Markdown, so
-                    // there is no width to lay it out at.
-                    return if let Some(ToolPresentation::CodeExecution(report)) = presentation {
-                        crate::execution::result_with_syntax(report, &self.places, syntax)
-                    } else {
-                        let mut out = tool_end(
-                            result_text(output, *output_kind, metadata).1,
-                            *is_error,
-                            TOOL_OUTPUT_LINES,
-                        );
-                        out.extend(read_range(metadata));
-                        out
-                    }
-                    .into_iter()
-                    .map(Into::into)
-                    .collect();
-                };
-                let (_, name, args, _) = self.pending.remove(at);
-                self.nested.remove(id);
-                let mut done = Done::ok(output.clone()).with_images(images.clone());
-                done.is_error = *is_error;
-                done.presentation = presentation.clone();
-                done.output_kind = *output_kind;
-                done.metadata = metadata.clone();
-                done.elapsed = *elapsed;
-                tool_exchange_lines(&name, &args, &done, syntax, &self.places)
-            }
+            Some(Kind::ToolResult(result)) => self.push_result(result, syntax),
             _ => Vec::new(),
         }
+    }
+
+    /// A call's result: with its call, the whole exchange; without one, the
+    /// result on its own.
+    pub fn push_result(
+        &mut self,
+        result: &pb::ToolResult,
+        syntax: &SyntaxPalette,
+    ) -> Vec<OutputRow> {
+        let id = &result.id;
+        let at = self.pending.iter().position(|(call_id, ..)| call_id == id);
+        let (name, args) = at.map_or((id.as_str(), ""), |at| {
+            let (_, name, args, _) = &self.pending[at];
+            (name.as_str(), args.as_str())
+        });
+        self.outputs.push(output(name, args, result));
+        let Some(at) = at else {
+            // A result with no call to pair it with. Show it on its own
+            // rather than lose it; nothing here is Markdown, so there is no
+            // width to lay it out at.
+            return result_lines(result, &self.places, syntax)
+                .into_iter()
+                .map(Into::into)
+                .collect();
+        };
+        let (_, name, args, _) = self.pending.remove(at);
+        self.nested.remove(id);
+        tool_exchange_lines(&name, &args, result, syntax, &self.places)
     }
 
     /// Calls still executing, for the TUI's replaceable live region. They are
@@ -992,7 +1042,8 @@ impl ToolTranscript {
         index: usize,
         name: String,
         args: String,
-        state: bruh_core::event::NestedState,
+        // Whether it failed and how long it took, once it has settled.
+        finished: Option<(bool, Option<Duration>)>,
     ) {
         if !self.pending.iter().any(|(call_id, ..)| call_id == id) {
             return;
@@ -1007,8 +1058,8 @@ impl ToolTranscript {
             });
         }
         let call = &mut calls[index];
-        match state {
-            bruh_core::event::NestedState::Started => {
+        match finished {
+            None => {
                 *call = LiveCall {
                     name,
                     args,
@@ -1016,12 +1067,12 @@ impl ToolTranscript {
                     finished: None,
                 };
             }
-            bruh_core::event::NestedState::Finished { is_error, elapsed } => {
+            Some(finished) => {
                 if call.name.is_empty() {
                     call.name = name;
                     call.args = args;
                 }
-                call.finished = Some((is_error, elapsed));
+                call.finished = Some(finished);
             }
         }
     }
@@ -1134,20 +1185,14 @@ impl ToolTranscript {
 
 /// The outputs `ToolTranscript::push` would keep for `items`, without laying
 /// any of them out: history that is not shown still has its outputs.
-pub(crate) fn tool_outputs(items: &[Item]) -> Vec<std::sync::Arc<crate::outputs::Output>> {
+pub(crate) fn tool_outputs(items: &[pb::Entry]) -> Vec<std::sync::Arc<crate::outputs::Output>> {
     let mut calls: Vec<(&str, &str, &str)> = Vec::new();
     let mut outputs = Vec::new();
     for item in items {
-        match item {
-            Item::ToolCall { id, name, args, .. } => calls.push((id, name, args)),
-            Item::ToolResult {
-                id,
-                output,
-                is_error,
-                presentation,
-                elapsed,
-                ..
-            } => {
+        match &item.kind {
+            Some(Kind::ToolCall(call)) => calls.push((&call.id, &call.name, &call.args)),
+            Some(Kind::ToolResult(result)) => {
+                let id = &result.id;
                 let (name, args) = match calls.iter().position(|(call, ..)| call == id) {
                     Some(at) => {
                         let (_, name, args) = calls.remove(at);
@@ -1155,18 +1200,7 @@ pub(crate) fn tool_outputs(items: &[Item]) -> Vec<std::sync::Arc<crate::outputs:
                     }
                     None => (id.as_str(), ""),
                 };
-                outputs.push(std::sync::Arc::new(crate::outputs::Output {
-                    name: name.to_owned(),
-                    args: args.to_owned(),
-                    text: output.clone(),
-                    is_error: *is_error,
-                    script: crate::scripts::run(
-                        crate::scripts::logged_under(name, id),
-                        presentation.as_ref(),
-                        *elapsed,
-                        *is_error,
-                    ),
-                }));
+                outputs.push(output(name, args, result));
             }
             _ => {}
         }
@@ -1174,80 +1208,122 @@ pub(crate) fn tool_outputs(items: &[Item]) -> Vec<std::sync::Arc<crate::outputs:
     outputs
 }
 
+/// What the outputs view (Ctrl-R) and the script detail (Ctrl-O) keep of a
+/// finished call.
+fn output(
+    name: &str,
+    args: &str,
+    result: &pb::ToolResult,
+) -> std::sync::Arc<crate::outputs::Output> {
+    std::sync::Arc::new(crate::outputs::Output {
+        name: name.to_owned(),
+        args: args.to_owned(),
+        text: result.output.clone(),
+        is_error: result.is_error,
+        script: crate::scripts::run(crate::scripts::logged_under(name, &result.id), result),
+    })
+}
+
+/// A result shown without its call: a script as what it did, anything else
+/// as its text.
+pub(crate) fn result_lines(
+    result: &pb::ToolResult,
+    places: &Places,
+    syntax: &SyntaxPalette,
+) -> Vec<Line<'static>> {
+    let metadata = crate::result::metadata(result);
+    if let Some(ToolPresentation::CodeExecution(report)) = crate::result::presentation(result) {
+        let effects = crate::result::effects(result);
+        return crate::execution::result_with_syntax(&report, &effects, places, syntax);
+    }
+    let mut out = tool_end(
+        result_text(result, &metadata).1,
+        result.is_error,
+        TOOL_OUTPUT_LINES,
+    );
+    out.extend(read_range(&metadata));
+    out
+}
+
 /// One complete request/response pair, used whenever the request was withheld.
 pub fn tool_exchange_lines(
     name: &str,
     args: &str,
-    done: &Done,
+    result: &pb::ToolResult,
     syntax: &SyntaxPalette,
     places: &Places,
 ) -> Vec<OutputRow> {
+    let presentation = crate::result::presentation(result);
+    let metadata = crate::result::metadata(result);
     // Routing prefixes results with the computer they ran on, for the model.
     // The person watching needs it only when that was not this machine, and
     // then in the heading rather than as a line of output.
-    let (computer, text) = result_text(&done.text, done.output_kind, &done.metadata);
+    let (computer, text) = result_text(result, &metadata);
     let stripped;
-    let done = if computer.is_some() {
-        let mut copy = done.clone();
-        copy.text = text.to_string();
+    let result = if computer.is_some() {
+        let mut copy = result.clone();
+        copy.output = text.to_string();
         stripped = copy;
         &stripped
     } else {
-        done
+        result
     };
-    let mut out: Vec<OutputRow> =
-        if let Some(ToolPresentation::Command(command)) = &done.presentation {
-            crate::command::exchange(&tool_name(name, args), command, done, places, syntax)
+    let mut out: Vec<OutputRow> = if let Some(ToolPresentation::Command(command)) = &presentation {
+        crate::command::exchange(&tool_name(name, args), command, result, places, syntax)
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    } else {
+        let mut out: Vec<OutputRow> = match &presentation {
+            // A script reads as what it did, not as its source: the
+            // source is one key away (Ctrl-O, RFC 0036 § The terminal).
+            Some(ToolPresentation::CodeExecution(report)) if name != "tasks" => {
+                vec![crate::execution::heading(report, result.is_error).into()]
+            }
+            _ => tool_finished(name, args, result.is_error, places, syntax)
                 .into_iter()
                 .map(Into::into)
-                .collect()
-        } else {
-            let mut out: Vec<OutputRow> = match &done.presentation {
-                // A script reads as what it did, not as its source: the
-                // source is one key away (Ctrl-O, RFC 0036 § The terminal).
-                Some(ToolPresentation::CodeExecution(report)) if name != "tasks" => {
-                    vec![crate::execution::heading(report, done.is_error).into()]
-                }
-                _ => tool_finished(name, args, done.is_error, places, syntax)
-                    .into_iter()
-                    .map(Into::into)
-                    .collect(),
-            };
-            if !matches!(done.presentation, Some(ToolPresentation::CodeExecution(_)))
-                && let Some(source) = crate::execution::source_from_args(name, args)
-            {
-                out.extend(
-                    crate::execution::source(&source, "typescript", syntax)
-                        .into_iter()
-                        .map(OutputRow::from),
-                );
-                out.extend(
-                    crate::execution::text_blocks_from_args(name, args)
-                        .into_iter()
-                        .map(OutputRow::from),
-                );
-            }
-            if name == "agents" {
-                out.extend(agent_result(&done.text, done.is_error, &places.markdown));
-            } else {
-                out.extend(
-                    tool_response_lines_with_syntax(name, args, done, places, syntax)
-                        .into_iter()
-                        .map(OutputRow::from),
-                );
-            }
-            out
+                .collect(),
         };
+        if !matches!(presentation, Some(ToolPresentation::CodeExecution(_)))
+            && let Some(source) = crate::execution::source_from_args(name, args)
+        {
+            out.extend(
+                crate::execution::source(&source, "typescript", syntax)
+                    .into_iter()
+                    .map(OutputRow::from),
+            );
+            out.extend(
+                crate::execution::text_blocks_from_args(name, args)
+                    .into_iter()
+                    .map(OutputRow::from),
+            );
+        }
+        if name == "agents" {
+            out.extend(agent_result(
+                &result.output,
+                result.is_error,
+                &places.markdown,
+            ));
+        } else {
+            out.extend(
+                response_lines(name, result, presentation.as_ref(), places, syntax)
+                    .into_iter()
+                    .map(OutputRow::from),
+            );
+        }
+        out
+    };
     if let Some(heading) = out.first_mut() {
         if let Some(id) = computer.filter(|id| *id != "local") {
             badge(&mut heading.line, id);
         }
-        if let Some(elapsed) = done.elapsed {
+        if let Some(elapsed) = crate::result::elapsed(result) {
             stamp(&mut heading.line, &bruh_core::fmt::duration(elapsed));
         }
     }
-    out.extend(read_range(&done.metadata).map(OutputRow::from));
-    for note in &done.metadata.notes {
+    out.extend(read_range(&metadata).map(OutputRow::from));
+    for note in &metadata.notes {
         out.extend(
             note.lines()
                 .map(|line| Line::styled(format!("  ⎿ Note: {line}"), dim()).into()),
@@ -1277,15 +1353,15 @@ fn read_range(metadata: &bruh_core::tool::ResultMetadata) -> Option<Line<'static
     ))
 }
 
+/// The computer a result ran on, and its text without the computer.
 fn result_text<'a>(
-    text: &'a str,
-    output_kind: bruh_core::tool::OutputKind,
+    result: &'a pb::ToolResult,
     metadata: &'a bruh_core::tool::ResultMetadata,
 ) -> (Option<&'a str>, &'a str) {
-    if output_kind == bruh_core::tool::OutputKind::Text && metadata.is_empty() {
-        split_computer(text)
+    if crate::result::is_text(result) && metadata.is_empty() {
+        split_computer(&result.output)
     } else {
-        (metadata.computer.as_deref(), text)
+        (metadata.computer.as_deref(), &result.output)
     }
 }
 
@@ -1361,23 +1437,32 @@ fn badge(heading: &mut Line<'static>, id: &str) {
 #[cfg(test)]
 pub fn tool_response_lines(
     name: &str,
-    args: &str,
-    done: &Done,
+    _args: &str,
+    result: &pb::ToolResult,
     places: &Places,
 ) -> Vec<Line<'static>> {
-    tool_response_lines_with_syntax(name, args, done, places, &places.markdown.syntax)
+    let presentation = crate::result::presentation(result);
+    response_lines(
+        name,
+        result,
+        presentation.as_ref(),
+        places,
+        &places.markdown.syntax,
+    )
 }
 
-fn tool_response_lines_with_syntax(
+/// [`tool_response_lines`] with the result's presentation already read.
+fn response_lines(
     name: &str,
-    _args: &str,
-    done: &Done,
+    result: &pb::ToolResult,
+    presentation: Option<&ToolPresentation>,
     places: &Places,
     syntax: &SyntaxPalette,
 ) -> Vec<Line<'static>> {
-    if let Some(ToolPresentation::CodeExecution(report)) = &done.presentation {
-        crate::execution::result_with_syntax(report, places, syntax)
-    } else if let Some(ToolPresentation::Diff(presentation)) = &done.presentation {
+    if let Some(ToolPresentation::CodeExecution(report)) = presentation {
+        let effects = crate::result::effects(result);
+        crate::execution::result_with_syntax(report, &effects, places, syntax)
+    } else if let Some(ToolPresentation::Diff(presentation)) = presentation {
         let mut out = vec![Line::from(vec![
             Span::styled("  ⎿ ", dim()),
             Span::styled(
@@ -1392,7 +1477,7 @@ fn tool_response_lines_with_syntax(
         out.extend(presentation_lines(presentation, syntax));
         out
     } else if name == "script"
-        && let Ok(receipt) = serde_json::from_str::<serde_json::Value>(&done.text)
+        && let Ok(receipt) = serde_json::from_str::<serde_json::Value>(&result.output)
         && let Some(id) = receipt.get("future_id")
     {
         let id = id
@@ -1404,7 +1489,7 @@ fn tool_response_lines_with_syntax(
             dim(),
         )]
     } else {
-        tool_end(&done.text, done.is_error, TOOL_OUTPUT_LINES)
+        tool_end(&result.output, result.is_error, TOOL_OUTPUT_LINES)
     }
 }
 
@@ -1821,8 +1906,7 @@ pub(crate) fn tool_heading(name: &str, args: &str, places: &Places) -> Line<'sta
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(args) {
         if name == "bash"
             && let Some(command) = v.get("command").and_then(|c| c.as_str())
-            && let Some(spans) =
-                crate::command::intent(&bruh_core::shell::describe(command), places)
+            && let Some(spans) = crate::command::intent(&bruh_shell::describe(command), places)
         {
             return Line::from(spans);
         }
@@ -1960,11 +2044,12 @@ fn with_duration(mut line: Line<'static>, elapsed: Option<Duration>) -> Line<'st
 pub fn task_end(
     id: u64,
     tool: &str,
-    state: bruh_core::task::State,
+    state: pb::TaskStateKind,
     is_error: bool,
     elapsed: Option<Duration>,
 ) -> Line<'static> {
     let colour = if is_error { ERROR } else { TOOL };
+    let state = task_state_word(state);
     with_duration(
         Line::from(vec![
             Span::styled("  ⇣ ", Style::default().fg(colour)),
@@ -1973,6 +2058,17 @@ pub fn task_end(
         ]),
         elapsed,
     )
+}
+
+/// `finished`, `cancelled`: a background task's state in a line about it.
+pub fn task_state_word(state: pb::TaskStateKind) -> &'static str {
+    match state {
+        pb::TaskStateKind::Queued => "queued",
+        pb::TaskStateKind::Running => "running",
+        pb::TaskStateKind::Finished => "finished",
+        pb::TaskStateKind::Cancelled => "cancelled",
+        _ => "failed",
+    }
 }
 
 pub fn task_report_ready() -> Line<'static> {
@@ -2040,15 +2136,15 @@ pub fn note(msg: &str) -> Line<'static> {
 /// An accepted hook result has its own chat row, never dim assistant prose.
 pub fn stop_evaluated(
     source: &str,
-    outcome: bruh_core::stop::StopOutcome,
+    outcome: Option<pb::StopOutcomeKind>,
     message: &str,
 ) -> Vec<Line<'static>> {
-    use bruh_core::stop::StopOutcome;
+    use pb::StopOutcomeKind;
     let (symbol, color) = match outcome {
-        StopOutcome::Completed => ("✓", Color::Green),
-        StopOutcome::Continued => ("↻", Color::Cyan),
-        StopOutcome::Paused => ("Ⅱ", Color::Yellow),
-        StopOutcome::Failed => ("!", ERROR),
+        Some(StopOutcomeKind::Completed) => ("✓", Color::Green),
+        Some(StopOutcomeKind::Continued) => ("↻", Color::Cyan),
+        Some(StopOutcomeKind::Paused) => ("Ⅱ", Color::Yellow),
+        _ => ("!", ERROR),
     };
     let source = display_input(source).replace('\n', " ");
     let message = display_input(message);
@@ -2140,6 +2236,31 @@ pub fn context_files(paths: &[std::path::PathBuf], home: Option<&Path>) -> Vec<L
         .collect()
 }
 
+/// A plugin's state as the status bar reads it: one a newer host names and
+/// this terminal does not know reads as working.
+fn plugin_state(status: &pb::PluginStatusInfo) -> pb::PluginStateKind {
+    match status.state.as_known() {
+        Some(
+            known @ (pb::PluginStateKind::Completed
+            | pb::PluginStateKind::Blocked
+            | pb::PluginStateKind::Paused
+            | pb::PluginStateKind::Failed),
+        ) => known,
+        _ => pb::PluginStateKind::Working,
+    }
+}
+
+/// `working`, `paused`: a plugin's state in the status bar.
+fn plugin_state_name(state: pb::PluginStateKind) -> &'static str {
+    match state {
+        pb::PluginStateKind::Completed => "completed",
+        pb::PluginStateKind::Blocked => "blocked",
+        pb::PluginStateKind::Paused => "paused",
+        pb::PluginStateKind::Failed => "failed",
+        _ => "working",
+    }
+}
+
 /// Frontend activity alongside the core's phase and token accounting.
 #[derive(Default)]
 pub struct Activity {
@@ -2147,6 +2268,8 @@ pub struct Activity {
     pub tools: (usize, usize),
     /// The agents segment, already coloured; empty without agents.
     pub agents: Vec<Span<'static>>,
+    /// What the root's plugins report, as its command catalog carries it.
+    pub plugins: Vec<pb::PluginStatusInfo>,
 }
 
 /// A full-width Powerline status bar.
@@ -2169,6 +2292,7 @@ pub fn status(
             tasks,
             tools,
             agents: Vec::new(),
+            plugins: Vec::new(),
         },
         pwd,
         width,
@@ -2207,6 +2331,7 @@ pub(crate) fn status_with_context(
         tasks,
         tools,
         agents,
+        plugins,
     } = activity;
     let agents_text: String = agents.iter().map(|span| span.content.as_ref()).collect();
     let ctx = if context_known {
@@ -2243,39 +2368,35 @@ pub(crate) fn status_with_context(
         .fg(rgb(palette.status.foreground))
         .bg(bar_bg);
 
-    use bruh_core::plugin::PluginStatusState;
-    let plugin_label = s
-        .plugins
+    let plugin_label = plugins
         .iter()
         .map(|status| {
             let label = display_input(&status.label).replace('\n', " ");
-            let state =
-                if status.state == PluginStatusState::Working && phase == Phase::CheckingStop {
-                    "checking"
-                } else {
-                    status.state.name()
-                };
+            let state = plugin_state(status);
+            let state = if state == pb::PluginStateKind::Working && phase == Phase::CheckingStop {
+                "checking"
+            } else {
+                plugin_state_name(state)
+            };
             format!("{label} {state}")
         })
         .collect::<Vec<_>>()
         .join(" · ");
-    let plugin_color = if s
-        .plugins
+    let plugin_color = if plugins
         .iter()
-        .any(|s| s.state == PluginStatusState::Failed)
+        .any(|s| plugin_state(s) == pb::PluginStateKind::Failed)
     {
         ERROR
-    } else if s.plugins.iter().any(|s| {
+    } else if plugins.iter().any(|s| {
         matches!(
-            s.state,
-            PluginStatusState::Paused | PluginStatusState::Blocked
+            plugin_state(s),
+            pb::PluginStateKind::Paused | pb::PluginStateKind::Blocked
         )
     }) {
         Color::Yellow
-    } else if s
-        .plugins
+    } else if plugins
         .iter()
-        .any(|s| s.state == PluginStatusState::Working)
+        .any(|s| plugin_state(s) == pb::PluginStateKind::Working)
     {
         Color::Cyan
     } else {
@@ -2648,7 +2769,7 @@ fn shell_command(name: &str, args: &str, places: &Places) -> Option<String> {
     }
     let v: serde_json::Value = serde_json::from_str(args).ok()?;
     let command = v.get("command")?.as_str()?;
-    let shell = bruh_core::shell::describe(command);
+    let shell = bruh_shell::describe(command);
     Some(match crate::command::summary(&shell, places) {
         (rest, None) => rest,
         (_, Some(_)) => command.to_string(),
@@ -2710,8 +2831,61 @@ pub fn clip_columns(s: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{entries, entry};
+    use bruh_core::Item;
+    use bruh_core::item::MessageOrigin;
+    use bruh_core::tool::Done;
 
     mod agent_messages;
+
+    /// What was attached to a message (an upload from the browser) is drawn
+    /// after its text, one row each, sized as the host reported it.
+    #[test]
+    fn a_messages_attachments_follow_its_text() {
+        let attachment = |name: &str, media_type: &str, size: u64| pb::Attachment {
+            name: name.into(),
+            media_type: media_type.into(),
+            size,
+            ..Default::default()
+        };
+        let message = |text: &str| pb::Entry {
+            kind: Some(Kind::Message(Box::new(pb::Message {
+                role: pb::message::Role::User.into(),
+                text: text.into(),
+                attachments: vec![
+                    attachment("a.png", "image/png", 3),
+                    attachment("notes & plan.txt", "text/plain", 1),
+                ],
+                ..Default::default()
+            }))),
+            ..Default::default()
+        };
+        let rows = |entry: &pb::Entry| -> Vec<String> {
+            item_lines(entry, false, 80)
+                .iter()
+                .map(|row| row.line.to_string().trim_end().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            rows(&message("see these")),
+            [
+                "",
+                "> see these",
+                "  ",
+                "  Attachment: a.png (image/png, 3 bytes)",
+                "  Attachment: notes & plan.txt (text/plain, 1 byte)",
+            ]
+            .map(|row| row.trim_end().to_owned())
+        );
+        assert_eq!(
+            rows(&message("")),
+            [
+                "",
+                "> Attachment: a.png (image/png, 3 bytes)",
+                "  Attachment: notes & plan.txt (text/plain, 1 byte)",
+            ]
+        );
+    }
 
     #[test]
     fn scoped_task_handles_remain_visible_in_requests_and_receipts() {
@@ -2723,7 +2897,12 @@ mod tests {
         );
         let mut receipt = Done::default();
         receipt.text = serde_json::json!({"future_id": id}).to_string();
-        let lines = tool_response_lines("script", "{}", &receipt, &Places::default());
+        let lines = tool_response_lines(
+            "script",
+            "{}",
+            &crate::result::sent(&receipt),
+            &Places::default(),
+        );
         assert!(text_of(&lines).contains(&format!("Running as task {id}")));
         // Old journals still display their numeric receipt, without making
         // it an actionable handle in this session's task authority.
@@ -2742,13 +2921,13 @@ mod tests {
         let command = "export PATH=$HOME/.bun/bin:$HOME/bin:$HOME/.local/go/bin:$HOME/go/bin:$PATH; sleep 3; k3d cluster delete conformance; k3d cluster create conformance --agents 3";
         let mut tools = ToolTranscript::default();
         tools.push(
-            &Item::ToolCall {
+            &entry(&Item::ToolCall {
                 id: "long".into(),
                 name: "bash".into(),
                 args: serde_json::json!({"command": command, "computer": "adp-bazel-tilt"})
                     .to_string(),
                 opaque: None,
-            },
+            }),
             &SyntaxPalette::default(),
         );
         tools.run_for(Duration::from_secs(198));
@@ -2781,7 +2960,7 @@ mod tests {
     fn a_running_script_shows_its_text_block_rows() {
         let mut tools = ToolTranscript::default();
         tools.push(
-            &Item::ToolCall {
+            &entry(&Item::ToolCall {
                 id: "s".into(),
                 name: "script".into(),
                 args: serde_json::json!({
@@ -2790,7 +2969,7 @@ mod tests {
                 })
                 .to_string(),
                 opaque: None,
-            },
+            }),
             &SyntaxPalette::default(),
         );
         let rows = text_of(&tools.pending_lines(0, 120));
@@ -2829,35 +3008,25 @@ mod tests {
 
     #[test]
     fn a_running_script_short_of_rows_gives_up_its_source_before_its_calls() {
-        use bruh_core::event::NestedState;
         let mut tools = ToolTranscript::new(Places::default());
         let source = (1..=8)
             .map(|n| format!("const v{n} = {n};"))
             .collect::<Vec<_>>()
             .join("\n");
         tools.push(
-            &Item::ToolCall {
+            &entry(&Item::ToolCall {
                 id: "s".into(),
                 name: "script".into(),
                 args: serde_json::json!({ "source": source }).to_string(),
                 opaque: Default::default(),
-            },
+            }),
             &SyntaxPalette::default(),
         );
         for index in 0..8 {
             let args = format!(r#"{{"command":"step {index}"}}"#);
-            tools.nested(
-                "s",
-                index,
-                "bash".into(),
-                args.clone(),
-                NestedState::Started,
-            );
+            tools.nested("s", index, "bash".into(), args.clone(), None);
             if index < 7 {
-                let settled = NestedState::Finished {
-                    is_error: false,
-                    elapsed: None,
-                };
+                let settled = Some((false, None));
                 tools.nested("s", index, "bash".into(), args, settled);
             }
         }
@@ -2893,19 +3062,18 @@ mod tests {
 
     #[test]
     fn a_running_script_lists_its_calls_as_they_start_and_settle() {
-        use bruh_core::event::NestedState;
         let mut tools = ToolTranscript::new(Places::default());
         let source = (1..=8)
             .map(|n| format!("const v{n} = {n};"))
             .collect::<Vec<_>>()
             .join("\n");
         tools.push(
-            &Item::ToolCall {
+            &entry(&Item::ToolCall {
                 id: "s".into(),
                 name: "script".into(),
                 args: serde_json::json!({ "source": source }).to_string(),
                 opaque: Default::default(),
-            },
+            }),
             &SyntaxPalette::default(),
         );
         let text = |tools: &ToolTranscript| -> Vec<String> {
@@ -2927,21 +3095,18 @@ mod tests {
         );
 
         let edit = r#"{"path":"a.rs","old":"x","new":"y"}"#;
-        tools.nested("s", 0, "edit".into(), edit.into(), NestedState::Started);
+        tools.nested("s", 0, "edit".into(), edit.into(), None);
         tools.nested(
             "s",
             0,
             "edit".into(),
             edit.into(),
-            NestedState::Finished {
-                is_error: false,
-                elapsed: Some(Duration::from_millis(3)),
-            },
+            Some((false, Some(Duration::from_millis(3)))),
         );
         let bash = r#"{"command":"cargo test"}"#;
-        tools.nested("s", 1, "bash".into(), bash.into(), NestedState::Started);
+        tools.nested("s", 1, "bash".into(), bash.into(), None);
         // A call for a script that is not running is ignored.
-        tools.nested("other", 0, "bash".into(), bash.into(), NestedState::Started);
+        tools.nested("other", 0, "bash".into(), bash.into(), None);
         let rows = text(&tools);
         let at = |needle: &str| {
             rows.iter()
@@ -2965,10 +3130,7 @@ mod tests {
                 index,
                 "read".into(),
                 format!(r#"{{"path":"f{index}"}}"#),
-                NestedState::Finished {
-                    is_error: index == 9,
-                    elapsed: None,
-                },
+                Some((index == 9, None)),
             );
         }
         let rows = text(&tools);
@@ -2984,7 +3146,7 @@ mod tests {
 
         // Its result ends the live view.
         tools.push(
-            &Item::ToolResult {
+            &entry(&Item::ToolResult {
                 id: "s".into(),
                 output: "{}".into(),
                 is_error: false,
@@ -2994,7 +3156,7 @@ mod tests {
                 synthetic: None,
                 elapsed: None,
                 images: Vec::new(),
-            },
+            }),
             &SyntaxPalette::default(),
         );
         assert!(!tools.calling());
@@ -3009,7 +3171,7 @@ mod tests {
             args: r#"{"command":"sleep 240; grep -E x /tmp/very/long/log | tail -25","computer":"pr-1"}"#.into(),
             opaque: Default::default(),
         };
-        tools.push(&call, &SyntaxPalette::default());
+        tools.push(&entry(&call), &SyntaxPalette::default());
         let text = |tools: &ToolTranscript| -> String {
             tools.pending_lines(0, 80)[0]
                 .spans
@@ -3030,12 +3192,12 @@ mod tests {
         let mut tools = ToolTranscript::new(Places::default());
         let args = r#"{"command":"sleep 3","computer":"pr-1"}"#;
         tools.push(
-            &Item::ToolCall {
+            &entry(&Item::ToolCall {
                 id: "c1".into(),
                 name: "bash".into(),
                 args: args.into(),
                 opaque: Default::default(),
-            },
+            }),
             &SyntaxPalette::default(),
         );
         tools.run_for(Duration::from_millis(3_200));
@@ -3045,7 +3207,7 @@ mod tests {
             .map(|s| s.content.as_ref())
             .collect();
         let done = tools.push(
-            &Item::ToolResult {
+            &entry(&Item::ToolResult {
                 id: "c1".into(),
                 output: "[computer: pr-1]\n".into(),
                 is_error: false,
@@ -3055,7 +3217,7 @@ mod tests {
                 output_kind: Default::default(),
                 metadata: Default::default(),
                 synthetic: None,
-            },
+            }),
             &SyntaxPalette::default(),
         );
         let finished: String = done[0].spans.iter().map(|s| s.content.as_ref()).collect();
@@ -3096,9 +3258,9 @@ mod tests {
         let mut conversation = Conversation::default();
         let text = "  one\n\t界e\u{301}\n\u{1b}[31m\n";
         for width in [12, 24, 80] {
-            let lines = conversation.item_lines(&Item::user(text), false, width, &palette);
+            let lines = conversation.item_lines(&entry(&Item::user(text)), false, width, &palette);
             assert!(lines[0].to_string().contains("YOU"));
-            let body = item_lines(&Item::user(text), false, width);
+            let body = item_lines(&entry(&Item::user(text)), false, width);
             for (shown, expected) in lines[1..lines.len() - 1].iter().zip(&body[1..]) {
                 assert_eq!(
                     shown.to_string().trim_end(),
@@ -3143,7 +3305,8 @@ mod tests {
             Item::assistant("followup"),
         ];
         let mut conversation = Conversation::default();
-        let lines = conversation.history_lines(&items, 24, false, 80, &Palette::default());
+        let lines =
+            conversation.history_lines(&entries(&items), 24, false, 80, &Palette::default());
         let text = text_of(&lines);
         assert_eq!(conversation.turn, 24);
         assert_eq!(text.matches("YOU ·").count(), 1, "{text}");
@@ -3151,11 +3314,12 @@ mod tests {
         assert_eq!(text.matches("BRUH · 24").count(), 1, "{text}");
         assert!(text.contains("CONTEXT"));
         assert!(text.contains("RUNTIME"));
-        let next = conversation.item_lines(&Item::user("next"), false, 80, &Palette::default());
+        let next =
+            conversation.item_lines(&entry(&Item::user("next")), false, 80, &Palette::default());
         assert!(text_of(&next).contains("YOU · 25"));
         // Authorship is metadata, not a heuristic over human-supplied text.
         let literal = conversation.item_lines(
-            &Item::user("Background task notification."),
+            &entry(&Item::user("Background task notification.")),
             false,
             80,
             &Palette::default(),
@@ -3167,11 +3331,11 @@ mod tests {
     fn assistant_chrome_does_not_reduce_markdown_width_or_box_its_body() {
         let palette = Palette::default();
         let mut conversation = Conversation::default();
-        conversation.item_lines(&Item::user("go"), false, 30, &palette);
+        conversation.item_lines(&entry(&Item::user("go")), false, 30, &palette);
         let bruh = conversation.bruh_background(&palette);
         let src =
             "```rust\nlet count = 1234567890;\n```\n\n| left | right |\n| --- | --- |\n| a | b |";
-        let lines = conversation.item_lines(&Item::assistant(src), false, 30, &palette);
+        let lines = conversation.item_lines(&entry(&Item::assistant(src)), false, 30, &palette);
         assert_eq!(lines[1].to_string(), "BRUH · 1");
         assert_eq!(
             lines[2..],
@@ -3202,7 +3366,8 @@ mod tests {
         for turn in 1..=8 {
             let user_bg = Some(rgb(palette.turns.user[(turn - 1) % 2]));
             let bruh_bg = Some(rgb(palette.turns.bruh[(turn - 1) % 3]));
-            let lines = conversation.item_lines(&Item::user("question"), true, 80, &palette);
+            let lines =
+                conversation.item_lines(&entry(&Item::user("question")), true, 80, &palette);
             assert!(lines[1..].iter().all(|line| line.style.bg == user_bg));
             for item in [
                 Item::assistant("**answer** with `code`"),
@@ -3218,7 +3383,7 @@ mod tests {
                 },
                 Item::assistant("more"),
             ] {
-                let lines = conversation.item_lines(&item, true, 80, &palette);
+                let lines = conversation.item_lines(&entry(&item), true, 80, &palette);
                 assert!(!lines.is_empty());
                 assert!(
                     lines.iter().all(|line| line.style.bg == bruh_bg),
@@ -3232,12 +3397,16 @@ mod tests {
                 let aside = Item::user_from("aside", Some(origin));
                 assert!(
                     conversation
-                        .item_lines(&aside, true, 80, &changed)
+                        .item_lines(&entry(&aside), true, 80, &changed)
                         .iter()
                         .all(|line| line.style.bg.is_none())
                 );
-                let lines =
-                    conversation.item_lines(&Item::assistant("followup"), true, 80, &changed);
+                let lines = conversation.item_lines(
+                    &entry(&Item::assistant("followup")),
+                    true,
+                    80,
+                    &changed,
+                );
                 assert!(lines.iter().all(|line| line.style.bg == bruh_bg));
             }
             assert_eq!(conversation.turn, turn);
@@ -3296,10 +3465,12 @@ mod tests {
         let mut conversation = Conversation::default();
         let mut previous = None;
         for _ in 0..12 {
-            let user = conversation.item_lines(&Item::user("question"), false, 80, &palette);
+            let user =
+                conversation.item_lines(&entry(&Item::user("question")), false, 80, &palette);
             let user_bg = user[0].style.bg.unwrap();
             assert_ne!(Some(user_bg), previous);
-            let bruh = conversation.item_lines(&Item::assistant("answer"), false, 80, &palette);
+            let bruh =
+                conversation.item_lines(&entry(&Item::assistant("answer")), false, 80, &palette);
             let bruh_bg = bruh[0].style.bg.unwrap();
             assert_ne!(bruh_bg, user_bg);
             previous = Some(bruh_bg);
@@ -3314,10 +3485,10 @@ mod tests {
         let mut answers = std::collections::BTreeSet::new();
         let mut previous = None;
         for _ in 0..12 {
-            conversation.item_lines(&Item::user("question"), false, 80, &palette);
+            conversation.item_lines(&entry(&Item::user("question")), false, 80, &palette);
             let user = conversation.colours.unwrap().user.unwrap();
             users.insert(user);
-            conversation.item_lines(&Item::assistant("answer"), false, 80, &palette);
+            conversation.item_lines(&entry(&Item::assistant("answer")), false, 80, &palette);
             let bruh = conversation.bruh_background(&palette).unwrap();
             answers.insert(bruh);
             for (a, b) in [(Some(user), Some(bruh)), (previous, Some(user))] {
@@ -3347,15 +3518,15 @@ mod tests {
             conversation.colours.is_none(),
             "empty flush pinned an unseen turn"
         );
-        conversation.item_lines(&Item::user("one"), false, 80, &palette);
+        conversation.item_lines(&entry(&Item::user("one")), false, 80, &palette);
         // Empty tool/history flushes must not pretend that Bruh's answer was shown.
         conversation.bruh_lines(Vec::<OutputRow>::new(), &palette);
-        let next = conversation.item_lines(&Item::user("two"), false, 80, &palette);
+        let next = conversation.item_lines(&entry(&Item::user("two")), false, 80, &palette);
         assert_eq!(next[0].style.bg, Some(rgb([100; 3])));
         // With user shading disabled, Bruh must compare to the last shaded block.
         palette.turns.user.clear();
         palette.turns.bruh = vec![[100; 3], [20; 3]];
-        conversation.item_lines(&Item::user("three"), false, 80, &palette);
+        conversation.item_lines(&entry(&Item::user("three")), false, 80, &palette);
         assert_eq!(conversation.bruh_background(&palette), Some([20; 3]));
     }
 
@@ -3366,9 +3537,11 @@ mod tests {
         palette.turns.bruh = vec![[1, 2, 3]];
         let mut conversation = Conversation::default();
         for _ in 0..4 {
-            let user = conversation.item_lines(&Item::user("question"), false, 80, &palette);
+            let user =
+                conversation.item_lines(&entry(&Item::user("question")), false, 80, &palette);
             assert!(user.iter().all(|line| line.style.bg.is_none()));
-            let reply = conversation.item_lines(&Item::assistant("reply"), false, 80, &palette);
+            let reply =
+                conversation.item_lines(&entry(&Item::assistant("reply")), false, 80, &palette);
             assert!(
                 reply
                     .iter()
@@ -3376,8 +3549,9 @@ mod tests {
             );
         }
         palette.turns.bruh.clear();
-        conversation.item_lines(&Item::user("next"), false, 80, &palette);
-        let reply = conversation.item_lines(&Item::assistant("**reply**"), false, 80, &palette);
+        conversation.item_lines(&entry(&Item::user("next")), false, 80, &palette);
+        let reply =
+            conversation.item_lines(&entry(&Item::assistant("**reply**")), false, 80, &palette);
         assert!(reply.iter().all(|line| line.style.bg.is_none()));
         assert!(
             reply
@@ -3395,13 +3569,13 @@ mod tests {
         palette.turns.user = vec![[0, 0, 0], [100, 100, 100]];
         palette.turns.bruh = vec![[120, 30, 30], [30, 120, 30], [30, 30, 120]];
         let mut conversation = Conversation::default();
-        conversation.item_lines(&Item::user("old session"), false, 80, &palette);
+        conversation.item_lines(&entry(&Item::user("old session")), false, 80, &palette);
         let items = [
             Item::assistant("retained answer"),
             Item::user("latest question"),
             Item::assistant("latest answer"),
         ];
-        let lines = conversation.history_lines(&items, 8, false, 80, &palette);
+        let lines = conversation.history_lines(&entries(&items), 8, false, 80, &palette);
         let row = |text: &str| lines.iter().find(|line| line.to_string() == text).unwrap();
         assert_eq!(
             row("retained answer").style.bg,
@@ -3445,7 +3619,7 @@ mod tests {
 
     #[test]
     fn a_user_message_is_prefixed_on_its_first_line_only() {
-        let out = item_lines(&Item::user("one\ntwo"), false, 80);
+        let out = item_lines(&entry(&Item::user("one\ntwo")), false, 80);
         assert_eq!(text_of(&out), "\n> one\n  two");
     }
 
@@ -3455,8 +3629,8 @@ mod tests {
             text: "thought".into(),
             opaque: None,
         };
-        assert!(item_lines(&item, false, 80).is_empty());
-        assert!(text_of(&item_lines(&item, true, 80)).contains("thought"));
+        assert!(item_lines(&entry(&item), false, 80).is_empty());
+        assert!(text_of(&item_lines(&entry(&item), true, 80)).contains("thought"));
     }
 
     #[test]
@@ -3467,7 +3641,7 @@ mod tests {
             text: "  ".into(),
             opaque: None,
         };
-        assert!(item_lines(&item, true, 80).is_empty());
+        assert!(item_lines(&entry(&item), true, 80).is_empty());
     }
 
     #[test]
@@ -3478,7 +3652,7 @@ mod tests {
             args: "{}".into(),
             opaque: None,
         };
-        assert_eq!(text_of(&item_lines(&call, true, 80)), "  ⠋ bash");
+        assert_eq!(text_of(&item_lines(&entry(&call), true, 80)), "  ⠋ bash");
     }
 
     #[test]
@@ -3509,13 +3683,13 @@ mod tests {
             Item::assistant("answer"),
         ];
 
-        let hidden = text_of(&history_lines(&items, false, 80));
+        let hidden = text_of(&history_lines(&entries(&items), false, 80));
         assert!(hidden.contains("> question"));
         assert!(!hidden.contains("thought"));
         assert!(hidden.contains("❯ bash pwd"));
         assert!(hidden.contains("⎿ /tmp"));
         assert!(hidden.contains("answer"));
-        assert!(text_of(&history_lines(&items, true, 80)).contains("thought"));
+        assert!(text_of(&history_lines(&entries(&items), true, 80)).contains("thought"));
     }
 
     #[test]
@@ -3559,9 +3733,9 @@ mod tests {
         let mut live_projector = ToolTranscript::default();
         let live: Vec<_> = items
             .iter()
-            .flat_map(|item| live_projector.push(item, &SyntaxPalette::default()))
+            .flat_map(|item| live_projector.push(&entry(item), &SyntaxPalette::default()))
             .collect();
-        let resumed = history_lines(&items, false, 80);
+        let resumed = history_lines(&entries(&items), false, 80);
 
         let live = Conversation::default().bruh_lines(live, &Palette::default());
         assert_eq!(live, resumed);
@@ -3662,7 +3836,7 @@ mod tests {
             },
         ];
 
-        let text = text_of(&history_lines(&items, false, 80));
+        let text = text_of(&history_lines(&entries(&items), false, 80));
         let slow_call = text.find("❯ bash sleep 2; echo slow").unwrap();
         let slow_result = text.find("slow result").unwrap();
         let fast_call = text.find("❯ bash echo fast").unwrap();
@@ -3687,7 +3861,11 @@ mod tests {
             args: r#"{"command":"cargo test"}"#.into(),
             opaque: None,
         };
-        assert!(tools.push(&call, &SyntaxPalette::default()).is_empty());
+        assert!(
+            tools
+                .push(&entry(&call), &SyntaxPalette::default())
+                .is_empty()
+        );
         assert_eq!(text_of(&tools.pending_lines(0, 80)), "  ⠋ bash cargo test");
         assert_eq!(text_of(&tools.pending_lines(1, 80)), "  ⠙ bash cargo test");
 
@@ -3702,7 +3880,7 @@ mod tests {
             elapsed: Some(Duration::from_secs(90)),
             images: Vec::new(),
         };
-        let lines = tools.push(&result, &SyntaxPalette::default());
+        let lines = tools.push(&entry(&result), &SyntaxPalette::default());
         assert_eq!(text_of(&lines), "  ❯ 1m30s bash cargo test\n  ⎿ ok");
         // The command is coloured as bash; an argument keeps the default.
         let span = |text: &str| lines[0].spans.iter().find(|s| s.content == text).unwrap();
@@ -3727,7 +3905,7 @@ mod tests {
         text_of(&tool_exchange_lines(
             "bash",
             &args.to_string(),
-            &done,
+            &crate::result::sent(&done),
             &SyntaxPalette::default(),
             &places,
         ))
@@ -3817,12 +3995,12 @@ mod tests {
             ..Default::default()
         });
         tools.push(
-            &Item::ToolCall {
+            &entry(&Item::ToolCall {
                 id: "c".into(),
                 name: "bash".into(),
                 args: r#"{"command":"cd /home/me/project && cargo build"}"#.into(),
                 opaque: None,
-            },
+            }),
             &SyntaxPalette::default(),
         );
         assert!(text_of(&tools.pending_lines(0, 80)).ends_with("bash cargo build"));
@@ -3843,7 +4021,7 @@ mod tests {
         tool_exchange_lines(
             "bash",
             &args.to_string(),
-            &done,
+            &crate::result::sent(&done),
             &SyntaxPalette::colorscheme(scheme).unwrap(),
             &places,
         )
@@ -3871,7 +4049,7 @@ mod tests {
         for command in commands {
             let lines = bash_rows(command, "tokyonight");
             // What the heading said before it was coloured, byte for byte.
-            let shell = bruh_core::shell::describe(command);
+            let shell = bruh_shell::describe(command);
             let (rest, elsewhere) = crate::command::summary(
                 &shell,
                 &Places {
@@ -3979,12 +4157,12 @@ mod tests {
         // A `cd` the heading cannot fold away is the first command.
         let mut tools = ToolTranscript::new(Places::default());
         tools.push(
-            &Item::ToolCall {
+            &entry(&Item::ToolCall {
                 id: "c".into(),
                 name: "bash".into(),
                 args: serde_json::json!({ "command": command }).to_string(),
                 opaque: None,
-            },
+            }),
             &SyntaxPalette::default(),
         );
         let running = tools.pending_lines(0, 200);
@@ -4024,12 +4202,12 @@ mod tests {
         let mut tools = ToolTranscript::new(places);
         let args = serde_json::json!({ "command": command }).to_string();
         tools.push(
-            &Item::ToolCall {
+            &entry(&Item::ToolCall {
                 id: "c".into(),
                 name: "bash".into(),
                 args: args.clone(),
                 opaque: None,
-            },
+            }),
             &SyntaxPalette::default(),
         );
         let running = tools.pending_lines(0, 80);
@@ -4061,7 +4239,7 @@ mod tests {
             text_of(&tool_exchange_lines(
                 "bash",
                 r#"{"command":"cargo test"}"#,
-                &Done::ok(output),
+                &crate::result::sent(&Done::ok(output)),
                 &syntax,
                 &places,
             ))
@@ -4083,7 +4261,7 @@ mod tests {
             text_of(&tool_exchange_lines(
                 "bash",
                 &args.to_string(),
-                &done,
+                &crate::result::sent(&done),
                 &syntax,
                 &places
             )),
@@ -4100,10 +4278,10 @@ mod tests {
             bruh_core::tool::OutputKind::RawText,
             bruh_core::tool::OutputKind::Json,
         ] {
-            assert_eq!(
-                result_text(literal, kind, &Default::default()),
-                (None, literal)
-            );
+            let mut done = Done::ok(literal);
+            done.output_kind = kind;
+            let sent = crate::result::sent(&done);
+            assert_eq!(result_text(&sent, &Default::default()), (None, literal));
         }
         let mut done = Done::ok(literal);
         done.output_kind = bruh_core::tool::OutputKind::RawText;
@@ -4113,7 +4291,7 @@ mod tests {
             text_of(&tool_exchange_lines(
                 "bash",
                 r#"{"command":"echo"}"#,
-                &done,
+                &crate::result::sent(&done),
                 &syntax,
                 &places,
             )),
@@ -4121,12 +4299,12 @@ mod tests {
         );
         let mut transcript = ToolTranscript::new(places);
         transcript.push(
-            &Item::ToolCall {
+            &entry(&Item::ToolCall {
                 id: "raw".into(),
                 name: "bash".into(),
                 args: r#"{"command":"echo"}"#.into(),
                 opaque: None,
-            },
+            }),
             &syntax,
         );
         let result = Item::ToolResult {
@@ -4140,7 +4318,10 @@ mod tests {
             elapsed: None,
             images: Vec::new(),
         };
-        assert_eq!(text_of(&transcript.push(&result, &syntax)), expected);
+        assert_eq!(
+            text_of(&transcript.push(&entry(&result), &syntax)),
+            expected
+        );
     }
 
     #[test]
@@ -4169,7 +4350,7 @@ mod tests {
             let rich = text_of(&tool_exchange_lines(
                 "read",
                 r#"{"path":"a.txt"}"#,
-                &done,
+                &crate::result::sent(&done),
                 &SyntaxPalette::default(),
                 &Places::default(),
             ));
@@ -4192,7 +4373,7 @@ mod tests {
                 images: Vec::new(),
             };
             let raw = text_of(&item_lines_with_palette(
-                &item,
+                &entry(&item),
                 false,
                 120,
                 &MarkdownPalette::default(),
@@ -4208,7 +4389,7 @@ mod tests {
         let shown = text_of(&tool_exchange_lines(
             "bash",
             r#"{"command":"echo"}"#,
-            &done,
+            &crate::result::sent(&done),
             &SyntaxPalette::default(),
             &Places::default(),
         ));
@@ -4230,7 +4411,7 @@ mod tests {
             text_of(&tool_exchange_lines(
                 "read",
                 &args.to_string(),
-                &done,
+                &crate::result::sent(&done),
                 &syntax,
                 &Places::default(),
             ))
@@ -4266,7 +4447,7 @@ mod tests {
         let shown = text_of(&tool_exchange_lines(
             "agents",
             send,
-            &Done::ok("The one in **lib.rs**."),
+            &crate::result::sent(&Done::ok("The one in **lib.rs**.")),
             &syntax,
             &places,
         ));
@@ -4280,7 +4461,7 @@ mod tests {
         let shown = text_of(&tool_exchange_lines(
             "agents",
             create,
-            &Done::ok("Request #1 queued for lead."),
+            &crate::result::sent(&Done::ok("Request #1 queued for lead.")),
             &syntax,
             &places,
         ));
@@ -4297,7 +4478,7 @@ mod tests {
             "[note from tests]\nCI is **red**",
             Some(MessageOrigin::Agent),
         );
-        let lines = conversation.item_lines(&note, false, 80, &Palette::default());
+        let lines = conversation.item_lines(&entry(&note), false, 80, &Palette::default());
         assert_eq!(text_of(&lines), "\n── tests · NOTE\n  │ CI is red");
         assert_eq!(
             conversation.turn, 0,
@@ -4307,13 +4488,13 @@ mod tests {
             "[request #4 from root]\ncount them",
             Some(MessageOrigin::Agent),
         );
-        let lines = conversation.item_lines(&request, false, 80, &Palette::default());
+        let lines = conversation.item_lines(&entry(&request), false, 80, &Palette::default());
         assert_eq!(text_of(&lines), "\n── root · REQUEST #4\n  │ count them");
         let reply = Item::user_from(
             "[reply from tests]\nCI is **green**",
             Some(MessageOrigin::Agent),
         );
-        let lines = conversation.item_lines(&reply, false, 80, &Palette::default());
+        let lines = conversation.item_lines(&entry(&reply), false, 80, &Palette::default());
         assert_eq!(text_of(&lines), "\n── tests · REPLY\n  │ CI is green");
         assert_eq!(conversation.turn, 0, "a reply is not a human turn");
     }
@@ -4324,10 +4505,10 @@ mod tests {
         for width in [32, 80, 160] {
             let render = |kind| {
                 Conversation::default().item_lines(
-                    &Item::user_from(
+                    &entry(&Item::user_from(
                         format!("[{kind} from tests]\n{body}"),
                         Some(MessageOrigin::Agent),
-                    ),
+                    )),
                     false,
                     width,
                     &Palette::default(),
@@ -4350,7 +4531,7 @@ mod tests {
             text_of(&tool_exchange_lines(
                 "bash",
                 r#"{"command":"false"}"#,
-                &Done::err("exit status 1"),
+                &crate::result::sent(&Done::err("exit status 1")),
                 &SyntaxPalette::default(),
                 &Places::default(),
             )),
@@ -4365,7 +4546,7 @@ mod tests {
         let lines = tool_exchange_lines(
             "bash",
             r#"{"command":"false"}"#,
-            &done,
+            &crate::result::sent(&done),
             &SyntaxPalette::default(),
             &Places::default(),
         );
@@ -4374,15 +4555,15 @@ mod tests {
         assert_eq!(command.content, "false");
         assert_eq!(command.style, SyntaxPalette::default().get("@function"));
 
-        for (state, failed) in [
-            (bruh_core::task::State::Finished, false),
-            (bruh_core::task::State::Failed, true),
-            (bruh_core::task::State::Cancelled, false),
+        for (state, failed, word) in [
+            (pb::TaskStateKind::Finished, false, "finished"),
+            (pb::TaskStateKind::Failed, true, "failed"),
+            (pb::TaskStateKind::Cancelled, false, "cancelled"),
         ] {
             let line = task_end(7, "bash", state, failed, Some(Duration::from_secs(90)));
             assert_eq!(
                 text_of(std::slice::from_ref(&line)),
-                format!("  ⇣ task 7 bash {state} · 1m30s")
+                format!("  ⇣ task 7 bash {word} · 1m30s")
             );
             assert_eq!(line.spans.last().unwrap().style, dim());
         }
@@ -4454,38 +4635,42 @@ mod tests {
 
     #[test]
     fn plugin_goal_status_survives_narrow_widths_without_wrapping() {
-        use bruh_core::plugin::{PluginStatus, PluginStatusState};
+        let bar = |state: &Status, plugins: &[pb::PluginStatusInfo], width| {
+            status_with_palette(
+                state,
+                Activity {
+                    plugins: plugins.to_vec(),
+                    ..Default::default()
+                },
+                "~/long/project/directory",
+                width,
+                &Palette::default(),
+            )
+        };
         let mut state = status_of(62000, Some(272000));
         let plain = text_of(&[status(&state, Tally::default(), (0, 0), "~/work", 140)]);
         assert!(!plain.contains("goal"));
-        for goal_state in [
-            PluginStatusState::Working,
-            PluginStatusState::Completed,
-            PluginStatusState::Blocked,
-            PluginStatusState::Paused,
-            PluginStatusState::Failed,
+        let mut plugins = Vec::new();
+        for (goal_state, name) in [
+            (pb::PluginStateKind::Working, "working"),
+            (pb::PluginStateKind::Completed, "completed"),
+            (pb::PluginStateKind::Blocked, "blocked"),
+            (pb::PluginStateKind::Paused, "paused"),
+            (pb::PluginStateKind::Failed, "failed"),
         ] {
-            state.plugins = vec![PluginStatus {
+            plugins = vec![pb::PluginStatusInfo {
                 label: "goal".into(),
                 description: "ship the change 漢字 👩‍💻\nnot an escape \x1b[31m".into(),
-                state: goal_state,
+                state: goal_state.into(),
+                ..Default::default()
             }];
             for width in 0..180 {
-                let line = status(
-                    &state,
-                    Tally::default(),
-                    (0, 0),
-                    "~/long/project/directory",
-                    width,
-                );
+                let line = bar(&state, &plugins, width);
                 assert!(line.width() <= width, "width {width}: {line:?}");
                 let text = text_of(&[line]);
                 assert!(!text.contains(['\n', '\x1b']), "unsanitized goal {text:?}");
                 if width >= 40 {
-                    assert!(
-                        text.contains(&format!("goal {}", goal_state.name())),
-                        "{text}"
-                    );
+                    assert!(text.contains(&format!("goal {name}")), "{text}");
                 }
                 assert!(
                     !text.contains("ship the change"),
@@ -4493,31 +4678,25 @@ mod tests {
                 );
             }
         }
-        state.plugins[0].state = PluginStatusState::Working;
+        plugins[0].state = pb::PluginStateKind::Working.into();
         state.phase = Phase::CheckingStop;
-        assert!(
-            text_of(&[status(&state, Tally::default(), (0, 0), "~/work", 100)])
-                .contains("goal checking")
-        );
-        state.plugins[0].state = PluginStatusState::Completed;
-        assert!(
-            text_of(&[status(&state, Tally::default(), (0, 0), "~/work", 100)])
-                .contains("goal completed")
-        );
+        assert!(text_of(&[bar(&state, &plugins, 100)]).contains("goal checking"));
+        plugins[0].state = pb::PluginStateKind::Completed.into();
+        assert!(text_of(&[bar(&state, &plugins, 100)]).contains("goal completed"));
     }
 
     #[test]
     fn accepted_check_outcomes_are_distinct_chat_rows_not_dim_asides() {
-        use bruh_core::stop::StopOutcome;
+        use pb::StopOutcomeKind;
         for outcome in [
-            StopOutcome::Completed,
-            StopOutcome::Continued,
-            StopOutcome::Paused,
-            StopOutcome::Failed,
+            StopOutcomeKind::Completed,
+            StopOutcomeKind::Continued,
+            StopOutcomeKind::Paused,
+            StopOutcomeKind::Failed,
         ] {
             let rows = stop_evaluated(
                 "goal",
-                outcome,
+                Some(outcome),
                 "completed — tests passed\nObserved exit code 0.",
             );
             assert!(text_of(&rows).contains("goal check: completed — tests passed"));
@@ -4902,6 +5081,7 @@ mod tests {
             Tally {
                 running: 2,
                 ready: 1,
+                ..Default::default()
             },
             (0, 0),
             "~/work",
@@ -4916,6 +5096,7 @@ mod tests {
             Tally {
                 running: 2,
                 ready: 0,
+                ..Default::default()
             },
             (0, 0),
             "~/work",
@@ -5231,21 +5412,18 @@ mod wrap_tests {
 
 /// Which live buffer an arriving item corresponds to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
+pub enum Streamed {
     Text,
     Reasoning,
     /// Never streams: user echoes, tool calls, tool results.
     Other,
 }
 
-pub fn kind_of(item: &Item) -> Kind {
-    match item {
-        Item::Message {
-            role: Role::Assistant,
-            ..
-        } => Kind::Text,
-        Item::Reasoning { .. } => Kind::Reasoning,
-        _ => Kind::Other,
+pub fn kind_of(item: &pb::Entry) -> Streamed {
+    match &item.kind {
+        Some(Kind::Message(message)) if entry::role(message) == Role::Assistant => Streamed::Text,
+        Some(Kind::Reasoning(_)) => Streamed::Reasoning,
+        _ => Streamed::Other,
     }
 }
 
@@ -5449,9 +5627,13 @@ pub fn queued_from(
 }
 
 pub fn queued(text: &str, width: usize) -> Line<'static> {
-    // A browser activity block is data for the model, not lines of the message.
-    let (text, _) = bruh_browser::live::split_activity(text);
-    let text = display_input(&text);
+    // A browser activity block is data for the model, not lines of the
+    // message (the block `<bruh-browser-activity>` the host appends).
+    let text = text
+        .rsplit_once("\n\n<bruh-browser-activity>\n")
+        .filter(|(_, block)| block.contains("\n</bruh-browser-activity>\n"))
+        .map_or(text, |(body, _)| body);
+    let text = display_input(text);
     let mut lines = text.split('\n');
     let head = lines.next().unwrap_or("");
     let more = lines.count();
@@ -5508,11 +5690,11 @@ impl Drawn {
     /// before any item does, so both are already in scrollback. Consuming the
     /// flag made the first item swallow it and the second reprint a tail the
     /// user had already watched appear. Cleared by `finish_response`.
-    pub fn needs_print(&mut self, item: &Item) -> bool {
+    pub fn needs_print(&mut self, item: &pb::Entry) -> bool {
         match kind_of(item) {
-            Kind::Text => !self.text,
-            Kind::Reasoning => !self.reasoning,
-            Kind::Other => true,
+            Streamed::Text => !self.text,
+            Streamed::Reasoning => !self.reasoning,
+            Streamed::Other => true,
         }
     }
 
@@ -5525,6 +5707,8 @@ impl Drawn {
 #[cfg(test)]
 mod drawn_tests {
     use super::*;
+    use crate::tests::entry;
+    use bruh_core::Item;
 
     fn reasoning() -> Item {
         Item::Reasoning {
@@ -5543,15 +5727,15 @@ mod drawn_tests {
         d.mark(false); // deltas for the first block
         d.mark(false); // deltas for the second, same contiguous run
 
-        assert!(!d.needs_print(&Item::assistant("first")));
-        assert!(d.needs_print(&Item::ToolCall {
+        assert!(!d.needs_print(&entry(&Item::assistant("first"))));
+        assert!(d.needs_print(&entry(&Item::ToolCall {
             id: "c1".into(),
             name: "bash".into(),
             args: "{}".into(),
             opaque: None,
-        }));
+        })));
         assert!(
-            !d.needs_print(&Item::assistant("second")),
+            !d.needs_print(&entry(&Item::assistant("second"))),
             "second text item reprinted what the deltas already drew"
         );
     }
@@ -5562,25 +5746,25 @@ mod drawn_tests {
     fn a_new_response_starts_clean() {
         let mut d = Drawn::default();
         d.mark(false);
-        assert!(!d.needs_print(&Item::assistant("streamed")));
+        assert!(!d.needs_print(&entry(&Item::assistant("streamed"))));
         d.finish_response();
         assert!(
-            d.needs_print(&Item::assistant("not streamed")),
+            d.needs_print(&entry(&Item::assistant("not streamed"))),
             "flags leaked into the next response"
         );
     }
     #[test]
     fn an_item_nothing_streamed_still_needs_printing() {
         let mut d = Drawn::default();
-        assert!(d.needs_print(&Item::assistant("hi")));
-        assert!(d.needs_print(&Item::user("hi")));
+        assert!(d.needs_print(&entry(&Item::assistant("hi"))));
+        assert!(d.needs_print(&entry(&Item::user("hi"))));
     }
 
     #[test]
     fn streamed_prose_is_not_printed_again() {
         let mut d = Drawn::default();
         d.mark(false);
-        assert!(!d.needs_print(&Item::assistant("hi")));
+        assert!(!d.needs_print(&entry(&Item::assistant("hi"))));
     }
 
     #[test]
@@ -5592,8 +5776,11 @@ mod drawn_tests {
         d.mark(true);
         d.mark(false);
 
-        assert!(!d.needs_print(&reasoning()), "reasoning reprinted");
-        assert!(!d.needs_print(&Item::assistant("hi")), "prose reprinted");
+        assert!(!d.needs_print(&entry(&reasoning())), "reasoning reprinted");
+        assert!(
+            !d.needs_print(&entry(&Item::assistant("hi"))),
+            "prose reprinted"
+        );
     }
 
     #[test]
@@ -5603,27 +5790,33 @@ mod drawn_tests {
         let mut d = Drawn::default();
         d.mark(false);
 
-        assert!(d.needs_print(&reasoning()), "reasoning item was swallowed");
-        assert!(!d.needs_print(&Item::assistant("hi")), "prose reprinted");
+        assert!(
+            d.needs_print(&entry(&reasoning())),
+            "reasoning item was swallowed"
+        );
+        assert!(
+            !d.needs_print(&entry(&Item::assistant("hi"))),
+            "prose reprinted"
+        );
     }
 
     #[test]
     fn a_user_echo_always_prints() {
         let mut d = Drawn::default();
         d.mark(false);
-        assert!(d.needs_print(&Item::user("typed")));
+        assert!(d.needs_print(&entry(&Item::user("typed"))));
     }
 
     #[test]
     fn tool_items_are_neither() {
         assert_eq!(
-            kind_of(&Item::ToolCall {
+            kind_of(&entry(&Item::ToolCall {
                 id: "c".into(),
                 name: "bash".into(),
                 args: "{}".into(),
                 opaque: None,
-            }),
-            Kind::Other
+            })),
+            Streamed::Other
         );
     }
 }
@@ -5635,7 +5828,7 @@ mod drawn_tests {
 /// columns, so transitions never move the segments beside it.
 pub fn phase_label(phase: Phase) -> String {
     match phase {
-        Phase::Idle => " WAITING ",
+        Phase::Idle | Phase::Unspecified => " WAITING ",
         Phase::AwaitingProvider => " PROVIDR ",
         Phase::RunningTools => " TOOLCLL ",
         Phase::CheckingStop => " CHECKNG ",
@@ -5645,7 +5838,7 @@ pub fn phase_label(phase: Phase) -> String {
 
 fn phase_palette(phase: Phase, palette: &StatePalette) -> StateStylePalette {
     match phase {
-        Phase::Idle => palette.waiting,
+        Phase::Idle | Phase::Unspecified => palette.waiting,
         Phase::AwaitingProvider | Phase::CheckingStop => palette.provider,
         Phase::RunningTools => palette.tool_call,
     }
@@ -5785,8 +5978,10 @@ mod picker_tests {
             &id("provider"),
             vec![crate::picker::ModelChoice {
                 id: "opaque-id".into(),
-                display_name: Some("Friendly [Preview]".into()),
-                effort: Default::default(),
+                info: bruh_proto::pb::GetModelInfoResponse {
+                    display_name: Some("Friendly [Preview]".into()),
+                    ..Default::default()
+                },
             }],
             Vec::new(),
         );
@@ -5833,12 +6028,15 @@ mod picker_tests {
             &id("kimi-code"),
             vec![crate::picker::ModelChoice {
                 id: "gemini-3.8-flash-tiered".into(),
-                display_name: None,
-                effort: Default::default(),
+                info: bruh_proto::pb::GetModelInfoResponse {
+                    display_name: None,
+                    ..Default::default()
+                },
             }],
-            vec![bruh_core::provider::UnavailableModel {
+            vec![bruh_proto::pb::UnavailableModel {
                 name: "Gemini 4 Argon".into(),
                 reason: "Ultra plan only.".into(),
+                ..Default::default()
             }],
         );
         p.key(crossterm::event::KeyCode::Enter);
@@ -5900,6 +6098,7 @@ mod picker_tests {
 #[cfg(test)]
 mod prompt_tests {
     use super::{MARK, prompt_rows};
+    use crate::tests::entry;
     use unicode_width::UnicodeWidthStr;
 
     fn rows(text: &str, cursor: usize, width: usize, max: usize) -> (Vec<String>, (u16, u16)) {
@@ -5918,12 +6117,13 @@ mod prompt_tests {
         let text = "alpha beta gamma delta\n\tnested words follow here\n";
         for width in 8..40 {
             let (draft, _) = super::prompt_rows(text, 0, width, usize::MAX);
-            let echo: Vec<_> = super::item_lines(&bruh_core::Item::user(text), false, width)
-                .into_iter()
-                .skip(1)
-                .flat_map(|line| super::wrap_row(line, width))
-                .map(|row| row.line)
-                .collect();
+            let echo: Vec<_> =
+                super::item_lines(&entry(&bruh_core::Item::user(text)), false, width)
+                    .into_iter()
+                    .skip(1)
+                    .flat_map(|line| super::wrap_row(line, width))
+                    .map(|row| row.line)
+                    .collect();
             let flatten = |rows: Vec<ratatui::text::Line<'static>>| {
                 rows.into_iter()
                     .map(|row| row.to_string().trim_end().to_string())
@@ -5936,7 +6136,7 @@ mod prompt_tests {
     #[test]
     fn a_pasted_final_blank_line_survives_the_durable_echo() {
         let text = "code\n\n";
-        let echo = super::item_lines(&bruh_core::Item::user(text), false, 80);
+        let echo = super::item_lines(&entry(&bruh_core::Item::user(text)), false, 80);
         assert_eq!(
             echo.iter()
                 .skip(1)
@@ -5972,7 +6172,7 @@ mod prompt_tests {
             ["> head", "      日本    👩‍💻e\u{0301} X", "  ␛[31mred␡�"]
         );
         assert_eq!(caret, (12, 2));
-        let echo = super::item_lines(&bruh_core::Item::user(text), false, 80);
+        let echo = super::item_lines(&entry(&bruh_core::Item::user(text)), false, 80);
         assert_eq!(
             echo.iter()
                 .skip(1)

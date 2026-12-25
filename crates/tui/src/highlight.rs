@@ -13,7 +13,7 @@ use ratatui::text::Span;
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 
 use crate::syntax::SyntaxPalette;
-use bruh_core::item::{Item, Role};
+use bruh_proto::pb;
 
 /// Capture names tree-sitter reports. It maps each query capture to the
 /// longest of these that prefixes it, so the list only has to be as fine as the
@@ -335,14 +335,20 @@ fn config(lang: Lang) -> Option<&'static HighlightConfiguration> {
 /// milliseconds each before the transcript can appear. Presentations are
 /// coloured by their file's language, replies by their fences', shell
 /// commands as bash.
-pub fn prewarm<'a>(items: impl IntoIterator<Item = &'a Item>) {
+pub fn prewarm<'a>(items: impl IntoIterator<Item = &'a pb::Entry>) {
+    use crate::entry::{Kind, Role};
+    use bruh_core::tool::ToolPresentation;
     let mut wanted = [false; LANGS];
     for item in items {
-        match item {
-            Item::ToolResult {
-                presentation: Some(bruh_core::tool::ToolPresentation::Diff(presentation)),
-                ..
-            } => {
+        let presentation = match &item.kind {
+            Some(Kind::ToolResult(result)) => result
+                .presentation_json
+                .as_deref()
+                .and_then(|json| serde_json::from_str::<ToolPresentation>(json).ok()),
+            _ => None,
+        };
+        match (&item.kind, presentation) {
+            (_, Some(ToolPresentation::Diff(presentation))) => {
                 let Some(lang) = presentation.path.as_deref().and_then(lang) else {
                     continue;
                 };
@@ -354,17 +360,12 @@ pub fn prewarm<'a>(items: impl IntoIterator<Item = &'a Item>) {
                     );
                 }
             }
-            Item::Message {
-                role: Role::Assistant,
-                text,
-                ..
-            } => fences(text.lines(), &mut wanted),
-            Item::ToolCall { name, .. } if name == "bash" => want(&mut wanted, Lang::Bash),
+            (Some(Kind::Message(message)), _) if crate::entry::role(message) == Role::Assistant => {
+                fences(message.text.lines(), &mut wanted)
+            }
+            (Some(Kind::ToolCall(call)), _) if call.name == "bash" => want(&mut wanted, Lang::Bash),
             // A script's source is shown with its result.
-            Item::ToolResult {
-                presentation: Some(bruh_core::tool::ToolPresentation::CodeExecution(report)),
-                ..
-            } => {
+            (_, Some(ToolPresentation::CodeExecution(report))) => {
                 if let Some(lang) = named(&report.language) {
                     want(&mut wanted, lang);
                 }

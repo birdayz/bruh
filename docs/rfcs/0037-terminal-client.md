@@ -1,11 +1,12 @@
 # RFC 0037 — The terminal is always a client
 
-**Status:** stages 1 and 2 implemented (see [Stage 1, as built](#stage-1-as-built)
-and [Stage 2, as built](#stage-2-as-built)): interactive `bruh` without a
-daemon runs on an embedded host, within all three [performance](#performance)
-thresholds ([measured](#measurements)), and nothing in the interactive
-terminal reaches its host except through `BruhService`; the in-process
-terminal on core's handles is gone. Stage 3 is proposed. Supersedes the part of [RFC 0028](0028-attached-terminal.md)
+**Status:** implemented (see [Stage 1](#stage-1-as-built),
+[Stage 2](#stage-2-as-built) and [Stage 3, as built](#stage-3-as-built)):
+interactive `bruh` without a daemon runs on an embedded host, within all
+three [performance](#performance) thresholds ([measured](#measurements)),
+nothing in the interactive terminal reaches its host except through
+`BruhService`, and the terminal renders the protocol's messages: nothing
+converts them back into core's values. Supersedes the part of [RFC 0028](0028-attached-terminal.md)
 that keeps the interactive terminal on core's in-process handles.
 
 ## Problem
@@ -409,6 +410,125 @@ attached, `embedded (this process)` otherwise.
   listed journals the store had created elsewhere.
 - Streamed code highlighting depends on frame boundaries (stage 1's note).
 
+## Stage 3, as built
+
+**One crate for the protocol.** `crates/proto` (`bruh-proto`) holds the
+generated `bruh.web.v1` messages and service (`bruh_proto::pb`,
+`bruh_proto::service`, generated there by `just web-proto`) and the client
+side of the transport (`bruh_proto::client`: `Channel`, `connect`,
+`Transport`, `WatchStream`). `bruh-web` (the host) and `bruh-tui` (the
+terminal) both depend on it; neither depends on the other.
+
+**The seam speaks the protocol.** `crates/tui/src/link.rs` keeps its traits,
+implemented only by the connection (`crates/cli/src/attach.rs`), in `pb`
+types: the root's news is `link::News` (`Started`, the root's
+`agent_update::Change` as `Watch` sent it, `Title`, `Switch`) through the
+terminal's own `link::Root`; `Queue::snapshot` is a `pb::InboxSnapshot` and
+actions are `pb::ActionSpec`; tasks are `pb::TaskTally`, `pb::TaskList` and
+`pb::TaskUpdate`; the agents table `pb::AgentStatus`, `pb::DeletedAgent`
+and `pb::Delivery` (an agent's computer is its `AgentStatus.execution`);
+commands `pb::CommandCatalog`, `pb::PluginStatusInfo` and `pb::SendResponse`;
+secrets `pb::SecretState`; the browser view `pb::BrowserStatus`, frames and
+`pb::BrowserInputEvent`; MCP `pb::McpServer` and `pb::McpAction`; script
+calls the `ListExecutionCalls` response. Two seams replace the core traits the
+connection used to stand in for: `link::Providers` (`ListProviders`,
+`GetModelInfo`, `GetProviderQuota`, `StartProviderLogin`,
+`SubmitProviderLogin`) and `link::Sessions` (`ListConversations`,
+`RenameConversation`, and the conversation `Watch` shows).
+
+**The terminal reads what the browser reads.** Its ledger, resumed history,
+recoveries and viewed agents hold `pb::Entry`. A tool result renders from
+`pb::ToolResult`: its presentation and metadata JSON read with core's
+`ToolPresentation` and `ResultMetadata` (their serde form is that JSON's
+schema), its effects (`ScriptActivity`, commits, pushes, test runs, schedules,
+skills, messages) as the `effects.proto` messages they are
+(`crates/tui/src/result.rs`), so RFC 0036's activity rows and Ctrl-O detail
+read `pb::ScriptActivity` directly. What the connection used to derive from a
+root status (a call starting, the phase, new settings, a step's usage, an
+action's end) the terminal tells apart itself, as the browser does
+(`Ui::root_status`); notices, progress, nested calls and the turn's end are
+read as sent. The session's cost is the host's (`AgentStatus.cost`); a
+turn's footer is what it grew by while the turn ran (`crates/tui/src/tokens.rs`,
+whose step and turn lines are pinned by a test to core's words). The status
+bar's state (`view::Status`) is the terminal's. A message's attachments (an
+upload from the browser) are drawn as `Attachment:` rows after its text.
+
+**Removed.** Every `from_proto` conversion: in `proto_conv.rs`
+`entry_to_item`, `tool_result_from_proto`, `output_kind_from_proto`,
+`phase_from_proto`, `cost_from_proto`, `settings_from_proto`,
+`pending_action_from_proto`, `inbox_from_proto`, `action_finished_from_proto`,
+`stop_outcome_from_proto`, `commands_from_proto`, `command_table_from_proto`,
+`task_update_from_proto`, `task_list_from_proto`, `delivery_from_proto`,
+`agent_entry_from_proto`, `live_step_from_proto`, `deleted_agent_from_proto`,
+`secret_state_from_proto`, `browser_status_from_proto`,
+`browser_input_to_proto`; in `effects.rs` `presentation_from_proto` and the
+nine readers behind it; `bruh_web::quota::from_proto`; and in `attach.rs`
+`mcp_from_proto`, `attached_from_proto`, `browsers_from_proto` and the
+event translation of the old `apply_root`. The host keeps what it reads
+itself: `action_from_proto` (an action `RunAction` asks for),
+`tally_from_proto` (its conversation view keeps the tally as a message),
+`effects::kind_from_proto` (a request's activity filter) and
+`provider_identity::from_proto` (the connection names the shown provider
+as the terminal does, by `ProviderId`). The stand-ins
+`RemoteProvider`, `RemoteLogin`, `LoginProvider` and `RemoteStore` (with
+`session_page`). The link traits' in-process implementations (for core's
+`Inbox`, `Commands`, `Tasks`, `Agents`, `BrowserCatalog` and
+`StoreCalls`) and `link::Start::local`, `Ui::local`. The terminal's
+copies of protocol messages (`McpRuntimeEntry` and kin,
+`BrowserProfileEntry`, `computers::Attached`). Viewing another agent from its
+journal: the terminal never reads a journal; a viewed agent is the
+connection's cached transcript.
+
+**What bruh-tui still uses of bruh-core**, each a value or a pure helper, no
+driver, agent or handle: `fmt` (durations, counts, arguments: the plain
+renderer's words); `tool::{ToolPresentation, CodeExecution, Command,
+ExecutionCall, ResultMetadata, …}` (the schema of `presentation_json` and
+`metadata_json`, read with their `Deserialize`); `provider::ProviderId`
+(the identity the picker, quota pane and selection saves pass around, built
+from `pb::ProviderIdentity`'s two strings) and `provider::quota`'s size
+limits (the pane re-checks the shared bounds); `action::Settings` (a
+provider, model and effort, as a pick is saved); and
+`session_store::validate_name` (the rule a session name must meet, checked
+before a rename is sent). bruh-tui no longer depends on bruh-agents,
+bruh-secrets, bruh-browser or bruh-web; `bruh-shell` (how a command reads)
+and `bruh-speech` (the dictation engine's seam) stay.
+
+**Tests.** The terminal's own tests script core events through the host's
+projection (`bruh_web::Projection`, what `Watch` would carry), so a test
+reads the changes the host really sends; small fakes implement the link
+traits in `pb`. The attach adapter's tests assert the changes it hands the
+terminal. The host's conversion tests assert that core → `pb` carries every
+field instead of converting back. `render.rs` and `attach_parity.rs` pass
+unchanged in what they assert.
+
+**Differences** (decided):
+
+- A human message's browser steps are drawn as the summary block the terminal
+  has for them (`⌁ N browser steps in X's browser`), where stage 2's
+  connection flattened them into the message's text.
+- An idle → idle status no longer clears an idle compaction's progress row, as
+  stage 2's connection already behaved; a progress row ends with its last
+  progress or its action.
+- With no delivery received yet, `:delivery` shows an empty owner.
+- Viewing an agent whose transcript is not cached yet shows its heading and
+  fills in when `Watch` sends it, instead of reading its journal.
+
+**Measured.** `embedded_performance.rs` in release with the scripted model,
+interleaved run by run, `BRUH_BASELINE` a release build of `main` before this
+change (`a9016984`, stage 2) against this build; both run on an embedded host.
+At `0f05db12` (the hot path as merged), load average 88 falling to 35:
+
+| | main (stage 2) | stage 3 | difference | threshold |
+|:-|-:|-:|-:|:-|
+| first frame, resuming a 10,000-entry journal (median of 7) | 131 ms | 129 ms | −1 % | within 10 %: passes |
+| keystroke to frame while streaming (median of 90; p90) | 1.16 ms (2.16) | 1.16 ms (2.17) | +0.00 ms | within 2 ms: passes |
+| CPU for a streamed turn, ~2,000 deltas in 12.6 s (median of 5) | 1.00 s | 1.02 s | +2 % | within 10 %: passes |
+
+An earlier run, at `5609d371` under heavier load (30 rising to 103): 493 / 435 ms
+(−12 %), 2.41 / 2.55 ms (+0.14 ms), 1.06 / 1.05 s (−1 %). Reading `pb` in the
+terminal costs about what converting it to core's values in the connection did;
+the per-message work moved, it did not grow.
+
 ## Specs to change
 
 - RFC 0028's table and its statement that the local terminal has no
@@ -420,11 +540,11 @@ attached, `embedded (this process)` otherwise.
 - `docs/specs/web.md` § Protocol: the protocol is every interactive
   frontend's, not the browser's with a terminal adapter.
 - `AGENTS.md`: frontends are clients of `BruhService`; a new thing a frontend
-  shows is a core value and a protocol message, nothing in between. That
-  holds once the terminal renders protocol types (stage 3); it changes then.
+  shows is a core value and a protocol message, nothing in between (stage 3).
 
 Stage 1 changed RFC 0028, `daemon.md`, `web.md`, `lifecycle.md` and
-`docs/TODO.md`.
+`docs/TODO.md`; stage 3 `AGENTS.md`, `daemon.md` (`bruh-proto`, one-way
+conversion) and `web.md` § Protocol.
 
 ## Alternatives
 

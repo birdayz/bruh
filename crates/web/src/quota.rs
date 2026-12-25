@@ -13,7 +13,7 @@ use pb::__buffa::oneof::{quota_applicability, quota_measure, quota_source_severi
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 /// Invalid observations fail atomically; no partial inventory or unsafe error text.
-pub(super) fn response(report: q::QuotaReport) -> pb::GetProviderQuotaResponse {
+pub fn response(report: q::QuotaReport) -> pb::GetProviderQuotaResponse {
     let mapped = report
         .validate()
         .map_err(|_| ())
@@ -214,137 +214,6 @@ fn timestamp(value: SystemTime) -> Result<String, ()> {
     Ok(time.to_rfc3339_opts(SecondsFormat::AutoSi, true))
 }
 
-fn parse_timestamp(value: &str) -> Option<SystemTime> {
-    let time = DateTime::parse_from_rfc3339(value)
-        .ok()?
-        .with_timezone(&Utc);
-    let secs = time.timestamp();
-    let nanos = time.timestamp_subsec_nanos();
-    if secs >= 0 {
-        UNIX_EPOCH.checked_add(Duration::new(secs as u64, nanos))
-    } else if nanos == 0 {
-        UNIX_EPOCH.checked_sub(Duration::new(secs.unsigned_abs(), 0))
-    } else {
-        UNIX_EPOCH.checked_sub(Duration::new(
-            secs.unsigned_abs() - 1,
-            1_000_000_000 - nanos,
-        ))
-    }
-}
-
-fn unmap_duration(d: &pb::QuotaDuration) -> Duration {
-    Duration::new(d.seconds, d.nanos)
-}
-
-fn unmap_error(error: Option<&pb::QuotaError>) -> q::QuotaError {
-    let Some(error) = error else {
-        return q::QuotaError {
-            kind: q::QuotaErrorKind::InvalidResponse,
-            detail: None,
-            retry_at: None,
-        };
-    };
-    let kind = match error.kind.as_known() {
-        Some(pb::QuotaErrorKind::AuthenticationRequired) => {
-            q::QuotaErrorKind::AuthenticationRequired
-        }
-        Some(pb::QuotaErrorKind::PermissionDenied) => q::QuotaErrorKind::PermissionDenied,
-        Some(pb::QuotaErrorKind::NoData) => q::QuotaErrorKind::NoData,
-        Some(pb::QuotaErrorKind::RateLimited) => q::QuotaErrorKind::RateLimited,
-        Some(pb::QuotaErrorKind::Timeout) => q::QuotaErrorKind::Timeout,
-        Some(pb::QuotaErrorKind::Transport) => q::QuotaErrorKind::Transport,
-        _ => q::QuotaErrorKind::InvalidResponse,
-    };
-    q::QuotaError {
-        kind,
-        detail: error.detail.clone(),
-        retry_at: error.retry_at.as_deref().and_then(parse_timestamp),
-    }
-}
-
-fn unmap_meter(meter: &pb::QuotaMeter) -> q::QuotaMeter {
-    let applicability = match meter
-        .applicability
-        .as_option()
-        .and_then(|a| a.kind.as_ref())
-    {
-        Some(quota_applicability::Kind::AllModels(_)) => q::QuotaApplicability::AllModels,
-        Some(quota_applicability::Kind::Models(models)) => {
-            q::QuotaApplicability::Models(models.ids.clone())
-        }
-        _ => q::QuotaApplicability::Unspecified,
-    };
-    let measure = match meter.measure.as_option().and_then(|m| m.kind.as_ref()) {
-        Some(quota_measure::Kind::Unlimited(_)) => q::QuotaMeasure::Unlimited,
-        Some(quota_measure::Kind::UsedFraction(value)) => q::QuotaMeasure::UsedFraction(*value),
-        Some(quota_measure::Kind::RemainingAmount(amount)) => q::QuotaMeasure::RemainingAmount {
-            value: amount.value,
-            unit: amount.unit.clone(),
-        },
-        _ => q::QuotaMeasure::Unknown,
-    };
-    let source_severity = meter
-        .source_severity
-        .as_option()
-        .and_then(|s| s.kind.as_ref())
-        .and_then(|kind| match kind {
-            quota_source_severity::Kind::Known(known) => match known.as_known() {
-                Some(pb::quota_source_severity::Known::Normal) => {
-                    Some(q::QuotaSourceSeverity::Normal)
-                }
-                Some(pb::quota_source_severity::Known::Warning) => {
-                    Some(q::QuotaSourceSeverity::Warning)
-                }
-                Some(pb::quota_source_severity::Known::Critical) => {
-                    Some(q::QuotaSourceSeverity::Critical)
-                }
-                _ => None,
-            },
-            quota_source_severity::Kind::Other(value) => {
-                Some(q::QuotaSourceSeverity::Other(value.clone()))
-            }
-        });
-    q::QuotaMeter {
-        id: meter.id.clone(),
-        source_label: meter.source_label.clone(),
-        source_group_label: meter.source_group_label.clone(),
-        source_scope_labels: meter.source_scope_labels.clone(),
-        source_window_label: meter.source_window_label.clone(),
-        applicability,
-        duration: meter.duration.as_option().map(unmap_duration),
-        resets_at: meter.resets_at.as_deref().and_then(parse_timestamp),
-        measure,
-        allowed: meter.allowed,
-        limit_reached: meter.limit_reached,
-        disabled: meter.disabled,
-        source_primary: meter.source_primary,
-        source_severity,
-    }
-}
-
-pub fn from_proto(report: &pb::QuotaReport) -> q::QuotaReport {
-    let status = match report.status.as_known() {
-        Some(pb::QuotaStatus::Ready) => q::QuotaStatus::Ready,
-        Some(pb::QuotaStatus::Unsupported) => q::QuotaStatus::Unsupported,
-        Some(pb::QuotaStatus::Unavailable) => {
-            q::QuotaStatus::Unavailable(unmap_error(report.error.as_option()))
-        }
-        _ => q::QuotaStatus::Failed(unmap_error(report.error.as_option())),
-    };
-    let snapshot = report.snapshot.as_option().and_then(|snapshot| {
-        Some(q::QuotaSnapshot {
-            observed_at: parse_timestamp(&snapshot.observed_at)?,
-            meters: snapshot.meters.iter().map(unmap_meter).collect(),
-        })
-    });
-    q::QuotaReport {
-        status,
-        snapshot,
-        age: report.age.as_option().map(unmap_duration),
-        fresh_for: report.fresh_for.as_option().map(unmap_duration),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,21 +221,144 @@ mod tests {
         assert_report_contract, example_snapshot, report_scenarios,
     };
     use buffa::Message;
+    use pb::__buffa::oneof::{quota_applicability, quota_measure, quota_source_severity};
 
-    fn inverse_round_trip(expected: q::QuotaReport) {
+    /// What a terminal receives for `expected`, through the wire: every
+    /// source fact in protocol fields, nothing rounded or dropped.
+    fn projected_exactly(expected: q::QuotaReport) {
         assert_report_contract(&expected);
         let response = response(expected.clone());
         let wire =
             pb::GetProviderQuotaResponse::decode_from_slice(&response.encode_to_vec()).unwrap();
-        let restored = from_proto(wire.report.as_option().expect("quota report"));
-        assert_report_contract(&restored);
-        assert_eq!(restored, expected);
+        let report = wire.report.as_option().expect("quota report");
+        let (status, error) = match &expected.status {
+            q::QuotaStatus::Ready => (pb::QuotaStatus::Ready, None),
+            q::QuotaStatus::Unsupported => (pb::QuotaStatus::Unsupported, None),
+            q::QuotaStatus::Unavailable(error) => (pb::QuotaStatus::Unavailable, Some(error)),
+            q::QuotaStatus::Failed(error) => (pb::QuotaStatus::Failed, Some(error)),
+        };
+        assert_eq!(report.status.as_known(), Some(status));
+        match error {
+            None => assert!(report.error.as_option().is_none()),
+            Some(error) => {
+                let wire = report.error.as_option().expect("an error");
+                assert_eq!(wire.kind.as_known(), Some(kind(error.kind)));
+                assert_eq!(wire.detail, error.detail);
+                assert_eq!(wire.retry_at, error.retry_at.map(|t| timestamp(t).unwrap()));
+            }
+        }
+        let wire_duration = |d: Option<&pb::QuotaDuration>| d.map(|d| (d.seconds, d.nanos));
+        let duration = |d: Option<Duration>| d.map(|d| (d.as_secs(), d.subsec_nanos()));
+        assert_eq!(
+            wire_duration(report.age.as_option()),
+            duration(expected.age)
+        );
+        assert_eq!(
+            wire_duration(report.fresh_for.as_option()),
+            duration(expected.fresh_for)
+        );
+        let Some(snapshot) = &expected.snapshot else {
+            assert!(report.snapshot.as_option().is_none());
+            return;
+        };
+        let wire = report.snapshot.as_option().expect("a snapshot");
+        assert_eq!(wire.observed_at, timestamp(snapshot.observed_at).unwrap());
+        assert_eq!(wire.meters.len(), snapshot.meters.len());
+        for (wire, meter) in wire.meters.iter().zip(&snapshot.meters) {
+            assert_eq!(wire.id, meter.id);
+            assert_eq!(wire.source_label, meter.source_label);
+            assert_eq!(wire.source_group_label, meter.source_group_label);
+            assert_eq!(wire.source_scope_labels, meter.source_scope_labels);
+            assert_eq!(wire.source_window_label, meter.source_window_label);
+            assert_eq!(
+                wire_duration(wire.duration.as_option()),
+                duration(meter.duration)
+            );
+            assert_eq!(
+                wire.resets_at,
+                meter.resets_at.map(|t| timestamp(t).unwrap())
+            );
+            assert_eq!(wire.allowed, meter.allowed);
+            assert_eq!(wire.limit_reached, meter.limit_reached);
+            assert_eq!(wire.disabled, meter.disabled);
+            assert_eq!(wire.source_primary, meter.source_primary);
+            let applicability = wire.applicability.as_option().and_then(|a| a.kind.as_ref());
+            match &meter.applicability {
+                q::QuotaApplicability::Unspecified => assert!(matches!(
+                    applicability,
+                    Some(quota_applicability::Kind::Unspecified(_))
+                )),
+                q::QuotaApplicability::AllModels => assert!(matches!(
+                    applicability,
+                    Some(quota_applicability::Kind::AllModels(_))
+                )),
+                q::QuotaApplicability::Models(ids) => assert!(matches!(
+                    applicability,
+                    Some(quota_applicability::Kind::Models(models)) if &models.ids == ids
+                )),
+            }
+            let measure = wire.measure.as_option().and_then(|m| m.kind.as_ref());
+            match &meter.measure {
+                q::QuotaMeasure::Unknown => {
+                    assert!(matches!(measure, Some(quota_measure::Kind::Unknown(_))))
+                }
+                q::QuotaMeasure::Unlimited => {
+                    assert!(matches!(measure, Some(quota_measure::Kind::Unlimited(_))))
+                }
+                q::QuotaMeasure::UsedFraction(value) => assert!(matches!(
+                    measure,
+                    Some(quota_measure::Kind::UsedFraction(wire)) if wire.to_bits() == value.to_bits()
+                )),
+                q::QuotaMeasure::RemainingAmount { value, unit } => assert!(matches!(
+                    measure,
+                    Some(quota_measure::Kind::RemainingAmount(amount))
+                        if amount.value == *value && &amount.unit == unit
+                )),
+            }
+            let severity = wire
+                .source_severity
+                .as_option()
+                .and_then(|s| s.kind.as_ref());
+            match &meter.source_severity {
+                None => assert!(severity.is_none()),
+                Some(q::QuotaSourceSeverity::Other(text)) => assert!(matches!(
+                    severity,
+                    Some(quota_source_severity::Kind::Other(wire)) if wire == text
+                )),
+                Some(known) => {
+                    let expected = match known {
+                        q::QuotaSourceSeverity::Normal => pb::quota_source_severity::Known::Normal,
+                        q::QuotaSourceSeverity::Warning => {
+                            pb::quota_source_severity::Known::Warning
+                        }
+                        _ => pb::quota_source_severity::Known::Critical,
+                    };
+                    assert!(matches!(
+                        severity,
+                        Some(quota_source_severity::Kind::Known(wire))
+                            if wire.as_known() == Some(expected)
+                    ));
+                }
+            }
+        }
+    }
+
+    fn kind(kind: q::QuotaErrorKind) -> pb::QuotaErrorKind {
+        match kind {
+            q::QuotaErrorKind::AuthenticationRequired => pb::QuotaErrorKind::AuthenticationRequired,
+            q::QuotaErrorKind::PermissionDenied => pb::QuotaErrorKind::PermissionDenied,
+            q::QuotaErrorKind::NoData => pb::QuotaErrorKind::NoData,
+            q::QuotaErrorKind::RateLimited => pb::QuotaErrorKind::RateLimited,
+            q::QuotaErrorKind::Timeout => pb::QuotaErrorKind::Timeout,
+            q::QuotaErrorKind::Transport => pb::QuotaErrorKind::Transport,
+            q::QuotaErrorKind::InvalidResponse => pb::QuotaErrorKind::InvalidResponse,
+        }
     }
 
     #[test]
     fn inverse_mapping_preserves_the_shared_quota_scenarios_exactly() {
         for report in report_scenarios() {
-            inverse_round_trip(report);
+            projected_exactly(report);
         }
     }
 
@@ -433,7 +425,7 @@ mod tests {
                 }
             }
         }
-        inverse_round_trip(q::QuotaReport::ready(
+        projected_exactly(q::QuotaReport::ready(
             q::QuotaSnapshot {
                 observed_at: UNIX_EPOCH + Duration::new(1_800_000_000, 123_456_789),
                 meters,
@@ -445,18 +437,31 @@ mod tests {
 
     #[test]
     fn inverse_mapping_keeps_pre_epoch_timestamps_and_nanoseconds_without_rounding() {
-        for timestamp in [
-            UNIX_EPOCH,
-            UNIX_EPOCH - Duration::from_nanos(1),
-            UNIX_EPOCH - Duration::from_secs(1),
-            UNIX_EPOCH - Duration::new(1, 1),
-            UNIX_EPOCH - Duration::new(1_800_000_000, 123_456_789),
-            UNIX_EPOCH + Duration::new(1, 1),
+        for (timestamp, text) in [
+            (UNIX_EPOCH, "1970-01-01T00:00:00Z"),
+            (
+                UNIX_EPOCH - Duration::from_nanos(1),
+                "1969-12-31T23:59:59.999999999Z",
+            ),
+            (UNIX_EPOCH - Duration::from_secs(1), "1969-12-31T23:59:59Z"),
+            (
+                UNIX_EPOCH - Duration::new(1, 1),
+                "1969-12-31T23:59:58.999999999Z",
+            ),
+            (
+                UNIX_EPOCH - Duration::new(1_800_000_000, 123_456_789),
+                "1912-12-17T15:59:59.876543211Z",
+            ),
+            (
+                UNIX_EPOCH + Duration::new(1, 1),
+                "1970-01-01T00:00:01.000000001Z",
+            ),
         ] {
+            assert_eq!(super::timestamp(timestamp).as_deref(), Ok(text));
             let mut snapshot = example_snapshot();
             snapshot.observed_at = timestamp;
             snapshot.meters[0].resets_at = Some(timestamp);
-            inverse_round_trip(q::QuotaReport::failed(
+            projected_exactly(q::QuotaReport::failed(
                 q::QuotaError {
                     kind: q::QuotaErrorKind::RateLimited,
                     detail: Some("safe source detail".into()),
@@ -489,14 +494,14 @@ mod tests {
                         detail: detail.clone(),
                         retry_at,
                     };
-                    inverse_round_trip(q::QuotaReport::unavailable(error.clone()));
-                    inverse_round_trip(q::QuotaReport::failed(error.clone(), None));
+                    projected_exactly(q::QuotaReport::unavailable(error.clone()));
+                    projected_exactly(q::QuotaReport::failed(error.clone(), None));
                     if !matches!(
                         kind,
                         q::QuotaErrorKind::AuthenticationRequired
                             | q::QuotaErrorKind::PermissionDenied
                     ) {
-                        inverse_round_trip(q::QuotaReport::failed(
+                        projected_exactly(q::QuotaReport::failed(
                             error,
                             Some((
                                 q::QuotaSnapshot {
@@ -511,7 +516,7 @@ mod tests {
             }
         }
         // Presence of an empty snapshot and zero freshness is not no observation.
-        inverse_round_trip(q::QuotaReport::ready(
+        projected_exactly(q::QuotaReport::ready(
             q::QuotaSnapshot {
                 observed_at: UNIX_EPOCH,
                 meters: vec![],
@@ -519,6 +524,6 @@ mod tests {
             Duration::ZERO,
             Duration::ZERO,
         ));
-        inverse_round_trip(q::QuotaReport::unsupported());
+        projected_exactly(q::QuotaReport::unsupported());
     }
 }

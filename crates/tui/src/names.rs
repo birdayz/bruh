@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
-use bruh_core::session_store::SessionStore;
+use bruh_proto::pb;
 use tokio::sync::mpsc;
+
+use crate::link::Sessions;
 
 #[derive(Clone)]
 struct Request {
@@ -45,7 +47,7 @@ impl crate::Ui {
         name: Option<String>,
     ) {
         let selected = self.inbox.snapshot();
-        if selected.session_path.as_ref() != Some(&path)
+        if crate::link::path(&selected.session_path).as_ref() != Some(&path)
             || selected.generation != generation
             || revision <= self.session_name_revision
             || self.name_saves.desired(&path).is_some()
@@ -73,10 +75,10 @@ pub(crate) struct Saves {
 }
 
 impl Saves {
-    pub fn new(store: Option<Arc<dyn SessionStore>>) -> Self {
+    pub fn new(catalog: Option<Arc<dyn Sessions>>) -> Self {
         let (tx, mut requests) = mpsc::unbounded_channel::<Job>();
         let (results, rx) = mpsc::unbounded_channel();
-        let worker = store.map(|store| {
+        let worker = catalog.map(|catalog| {
             tokio::spawn(async move {
                 while let Some(job) = requests.recv().await {
                     let request = match job {
@@ -86,38 +88,32 @@ impl Saves {
                             continue;
                         }
                     };
-                    let store = store.clone();
-                    let write = request.clone();
-                    let saved = tokio::task::spawn_blocking(move || {
-                        let mut before = None;
-                        let mut revision = None;
-                        let result = (|| -> Result<Option<String>> {
-                            let current = store.metadata(&write.path)?;
-                            before = Some(current.name.clone());
-                            let saved = store.rename(
-                                &write.path,
-                                current.revision,
-                                write.name.as_deref(),
-                            )?;
-                            revision = Some(saved.revision);
-                            Ok(saved.name)
-                        })()
-                        .map_err(|error| format!("{error:#}"));
-                        Saved {
-                            request: write,
-                            before,
-                            result,
-                            revision,
-                        }
-                    })
+                    let mut before = None;
+                    let mut revision = None;
+                    let result = async {
+                        let current =
+                            crate::sessions::metadata(catalog.as_ref(), &request.path).await?;
+                        before = Some(crate::sessions::name(&current).map(str::to_owned));
+                        // An empty title clears the name.
+                        let saved = catalog
+                            .rename(pb::RenameConversationRequest {
+                                id: current.id.clone(),
+                                title: request.name.clone().unwrap_or_default(),
+                                revision: current.revision,
+                                ..Default::default()
+                            })
+                            .await?;
+                        revision = Some(saved.revision);
+                        Ok::<_, anyhow::Error>((!saved.title.is_empty()).then_some(saved.title))
+                    }
                     .await
-                    .unwrap_or_else(|error| Saved {
+                    .map_err(|error| format!("{error:#}"));
+                    let _ = results.send(Saved {
                         request,
-                        before: None,
-                        result: Err(error.to_string()),
-                        revision: None,
+                        before,
+                        result,
+                        revision,
                     });
-                    let _ = results.send(saved);
                 }
             })
         });
@@ -210,6 +206,7 @@ impl Saves {
 mod tests {
     use super::*;
     use bruh_core::session::Meta;
+    use bruh_core::session_store::SessionStore;
     use bruh_session_store::LocalStore;
 
     mod projection;
@@ -229,7 +226,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let mut saves = Saves::new(Some(store.clone()));
+        let mut saves = Saves::new(Some(crate::tests::LocalSessions::of(store.clone())));
         saves
             .push(path.clone(), Some("first".into()), None)
             .unwrap();
@@ -274,7 +271,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let store = Arc::new(LocalStore::new(dir.path()).unwrap());
         let path = dir.path().join("sessions/missing.jsonl");
-        let mut saves = Saves::new(Some(store));
+        let mut saves = Saves::new(Some(crate::tests::LocalSessions::of(store)));
         saves
             .push(path.clone(), Some("new".into()), Some("confirmed".into()))
             .unwrap();

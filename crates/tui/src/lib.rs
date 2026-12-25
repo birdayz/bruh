@@ -19,6 +19,7 @@ mod connection;
 mod delivery;
 mod diagnostics;
 mod dictation;
+mod entry;
 mod execution;
 mod frame;
 mod graphics;
@@ -44,6 +45,7 @@ mod panel;
 mod picker;
 mod quota;
 mod resize;
+pub mod result;
 mod scripts;
 mod secrets;
 mod selection;
@@ -52,9 +54,9 @@ mod skills;
 mod sys;
 mod tasks;
 mod title;
+mod tokens;
 mod transcript;
 
-pub use sessions::name_session;
 mod view;
 mod viewing;
 
@@ -73,12 +75,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 #[cfg(test)]
-use bruh_core::Agent;
-use bruh_core::event::{self, Event};
+use bruh_core::event;
+#[cfg(test)]
+use bruh_core::event::Event;
 use bruh_core::fmt;
-use bruh_core::item::{Cost, Item};
-use bruh_core::provider::{EffortOptions, ProviderId, Providers};
-use bruh_core::state::Status;
+use bruh_core::provider::ProviderId;
+use bruh_proto::pb;
 use crossterm::event::{
     DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
     PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
@@ -89,6 +91,7 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode,
 };
 use futures_util::StreamExt;
+use link::{ActionKind, Change};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::layout::Rect;
@@ -96,6 +99,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::{TerminalOptions, Viewport};
 use unicode_width::UnicodeWidthStr;
+use view::Status;
 
 use diagnostics::Severity;
 use input::Input;
@@ -964,66 +968,32 @@ impl ProviderPanel for TerminalProviderPanel {
 
 pub type SaveSelection = dyn Fn(&ProviderId, &str, Option<&str>) -> Result<()> + Send + Sync;
 
-pub use bruh_core::provider::ProviderLogin;
-
-pub use browser_profiles::{BrowserProfile, BrowserProfileEntry};
+pub use browser_profiles::BrowserProfile;
 pub use browser_view::BrowserView;
 
-/// Frontend-neutral projection of one configured MCP server's current runtime.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpRuntimeEntry {
-    pub id: String,
-    pub generation: u64,
-    pub tools: usize,
-    pub catalog: Vec<McpToolInfo>,
-    pub authenticated: bool,
-    pub state: McpRuntimeState,
-    pub transport: String,
-    pub endpoint: Option<String>,
-    pub config_location: String,
-}
-
-/// One tool a server currently offers, named as the server does.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpToolInfo {
-    pub name: String,
-    pub description: String,
-    pub input_schema: String,
-    pub output_schema: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum McpRuntimeState {
-    Applying,
-    Ready,
-    Degraded(String),
-    AuthorizationRequired(String),
-    Authorizing(Option<String>),
-    Disabled,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum McpAction {
-    Authenticate,
-    Reconnect,
-    CancelAuthorization,
-    Enable,
-    Disable,
-    OpenBrowser(String),
-}
-
+/// Ctrl-M's actions on the conversation's MCP servers.
 pub trait McpControl: Send + Sync {
+    /// Run `action` on server `id` as it was at `generation`, where it runs.
     fn action(
         &self,
         id: String,
         generation: u64,
-        action: McpAction,
+        action: bruh_proto::pb::McpAction,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+    /// Open server `id`'s authorization link `url` again, on this machine,
+    /// where the human is: refused once it is not the one shown for
+    /// `generation`.
+    fn open_authorization(
+        &self,
+        id: String,
+        generation: u64,
+        url: String,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 }
 
-/// Clone the immutable, precomputed runtime view. Called repeatedly while
-/// Ctrl-M is open; providers must not do I/O or reconciliation here.
-pub type McpRuntime = dyn Fn() -> std::sync::Arc<[McpRuntimeEntry]> + Send + Sync;
+/// Clone the conversation's MCP servers as last reported. Called repeatedly
+/// while Ctrl-M is open; providers must not do I/O or reconciliation here.
+pub type McpRuntime = dyn Fn() -> std::sync::Arc<[bruh_proto::pb::McpServer]> + Send + Sync;
 
 /// The `tui` scrollback settings, as the frontend applies them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1044,12 +1014,12 @@ impl Default for Scrollback {
 }
 
 pub struct Options {
-    /// Everything this build can talk to, so a keypress can cycle.
-    pub providers: Providers,
-    /// Pluggable catalog/journal storage for Ctrl-S, :sessions and :name.
-    pub sessions: Option<Arc<dyn bruh_core::session_store::SessionStore>>,
-    /// Browser authentication offered from Ctrl-P when a provider is unready.
-    pub provider_login: Option<std::sync::Arc<dyn ProviderLogin>>,
+    /// The host's providers: Ctrl-P's picker, the status bar's model metadata
+    /// and sign-in. `None` offers none.
+    pub providers: Option<Arc<dyn link::Providers>>,
+    /// The host's saved conversations, for Ctrl-S, `:sessions` and `:name`.
+    /// `None` when it keeps none.
+    pub sessions: Option<Arc<dyn link::Sessions>>,
     /// Frontend-owned persistence for an interactive provider/model/effort pick.
     pub save_selection: Option<std::sync::Arc<SaveSelection>>,
     pub show_reasoning: bool,
@@ -1083,7 +1053,7 @@ pub struct Options {
     /// The host asking the terminal to end now, for a signal. See [`exit_channel`].
     pub exit: Option<tokio::sync::watch::Receiver<Option<ExitRequest>>>,
     /// Where a script's calls past its itemized ones are paged from (Ctrl-O).
-    /// `None` reads `sessions`' call log in this process.
+    /// `None` pages none: the detail shows only the itemized calls.
     pub execution_calls: Option<Arc<dyn link::ExecutionCalls>>,
 }
 
@@ -1270,11 +1240,7 @@ pub struct FinalSession {
 /// The terminal on a conversation whose loop runs somewhere else: a daemon
 /// this process attached to (RFC 0028). Dropping `root` when the human quits
 /// detaches; the conversation's owner decides what happens to it then.
-pub async fn run_attached(
-    start: link::Start,
-    root: bruh_core::driver::Root,
-    opts: Options,
-) -> Result<()> {
+pub async fn run_attached(start: link::Start, root: link::Root, opts: Options) -> Result<()> {
     terminal(start, root, opts, RootLocation::Attached)
         .await
         .map(|_| ())
@@ -1287,7 +1253,7 @@ pub async fn run_attached(
 /// so the host's owner can close it the same way.
 pub async fn run_embedded(
     start: link::Start,
-    root: bruh_core::driver::Root,
+    root: link::Root,
     opts: Options,
 ) -> Result<FinalSession> {
     terminal(start, root, opts, RootLocation::Embedded).await
@@ -1315,7 +1281,7 @@ impl RootLocation {
 /// Raw mode, the inline viewport and the key reader around the interface.
 async fn terminal(
     start: link::Start,
-    root: bruh_core::driver::Root,
+    root: link::Root,
     opts: Options,
     location: RootLocation,
 ) -> Result<FinalSession> {
@@ -1371,23 +1337,16 @@ async fn terminal(
 }
 
 impl Ui {
-    /// [`Ui::new`] for an in-process agent, as tests drive it.
-    #[cfg(test)]
-    async fn local(agent: &mut Agent, opts: Options, width: usize) -> Result<Self> {
-        let start = link::Start::local(agent, opts.sessions.clone(), opts.providers.clone());
-        Self::new(start, opts, width).await
-    }
-
     async fn new(start: link::Start, opts: Options, width: usize) -> Result<Self> {
         // Grammars for the restored history compile while the terminal is set up.
         highlight::prewarm(&start.items);
         let effort = start.effort.as_deref().unwrap_or("default").to_string();
         let metadata = metadata::Load::start(
             opts.providers
-                .get(&start.provider)
-                .cloned()
+                .clone()
+                .filter(|providers| listed(&providers.list(), &start.provider).is_some())
                 .ok_or_else(|| anyhow::anyhow!("startup provider is not registered"))?,
-            start.inbox.snapshot().generation,
+            start.inbox.generation(),
             bruh_core::action::Settings {
                 provider: start.provider.clone(),
                 model: start.model.clone(),
@@ -1416,12 +1375,27 @@ impl Ui {
         );
 
         let cost = start.cost;
+        let seen = Seen {
+            settings: Some((
+                start.provider.clone(),
+                start.model.clone(),
+                start.effort.clone(),
+            )),
+            phase: view::phase(start.status.phase.as_known()),
+            activity: start
+                .status
+                .activity
+                .as_option()
+                .and_then(|call| call.id.clone())
+                .filter(|id| !id.is_empty()),
+        };
         let mut ui = Ui {
             input: Input::new(),
             session_inputs: std::collections::HashMap::new(),
             pending: frame::Pending::default(),
-            cost,
             context_known: cost.steps == 0 || start.context_measured,
+            cost: cost.clone(),
+            seen,
             md: None,
             transcript: transcript::Transcript::default(),
             diagnostics: diagnostics::Diagnostics::default(),
@@ -1430,7 +1404,8 @@ impl Ui {
             streaming: String::new(),
             drawn: view::Drawn::default(),
             attempt_output: false,
-            turn_cost: Cost::default(),
+            turn_cost: pb::Cost::default(),
+            turn_base: cost.clone(),
             turn_started: None,
             turn_tools: 0,
             turn_failed: None,
@@ -1456,7 +1431,7 @@ impl Ui {
             metadata,
             status: Status {
                 effort,
-                ..Status::new(start.provider.clone(), &start.model).with_cost(cost)
+                ..Status::new(start.provider.clone(), &start.model).with_cost(&cost)
             },
             palette: opts.palette.clone(),
             palette_closed: false,
@@ -1467,7 +1442,6 @@ impl Ui {
             suspended: false,
             suspend_requested: false,
             viewing: None,
-            journal_loads: viewing::JournalLoader::default(),
             graphics: None,
             root: None,
             running_turn: None,
@@ -1484,6 +1458,8 @@ impl Ui {
             live: None,
             dictation: None,
             opts,
+            #[cfg(test)]
+            projection: None,
         };
 
         // Resume restores core state before the frontend exists. Project that same
@@ -1557,7 +1533,7 @@ impl Ui {
                     .opts
                     .secrets
                     .as_ref()
-                    .is_some_and(|secrets| !secrets.state().pending_requests.is_empty())
+                    .is_some_and(|secrets| secrets::any_pending(&secrets.state()))
             {
                 let alive = self.show_secret_requests(screen, keys).await?;
                 if !alive {
@@ -1611,8 +1587,8 @@ impl Ui {
                 }
                 Some(news) = next_news(&mut self.root) => {
                     let width = screen.width().max(1);
-                    let ended = matches!(news, bruh_core::driver::News::Ended(_));
-                    let started = matches!(news, bruh_core::driver::News::Started(_));
+                    let ended = matches!(news, link::News::Root(Change::TurnEnded(_)));
+                    let started = matches!(news, link::News::Started(_));
                     self.root_news(news, width)?;
                     if ended || started {
                         // A turn's edges paint at once: the prompt leaves, the
@@ -1730,14 +1706,7 @@ impl Ui {
                 }
                 Some(()) = agent_news(&mut agents_watch) => {
                     self.refresh_view(screen.width().max(1));
-                    self.schedule_journal_load();
                     self.draw_now(screen)?;
-                    continue;
-                }
-                Some(loaded) = self.journal_loads.rx.recv() => {
-                    if self.fold_journal_load(loaded, screen.width().max(1)) {
-                        self.draw_now(screen)?;
-                    }
                     continue;
                 }
                 // A result collected or delivered changes the status bar's
@@ -1765,7 +1734,7 @@ impl Ui {
                             .opts
                             .secrets
                             .as_ref()
-                            .is_some_and(|secrets| !secrets.state().pending_requests.is_empty())
+                            .is_some_and(|secrets| secrets::any_pending(&secrets.state()))
                     {
                         let alive = self.show_secret_requests(screen, keys).await?;
                         if !alive {
@@ -1894,10 +1863,6 @@ impl Ui {
                 }
                 Action::Fork => self.fork(),
                 Action::Live => self.pick_live(screen, keys).await?,
-                Action::Control(control) => self.inbox.push_control(control),
-                Action::Plugin(input) => {
-                    self.inbox.push_plugin(input);
-                }
                 Action::Submit(line) if self.switch_ui.is_some() => {
                     self.keep_draft(&line);
                     self.message = Some("switching sessions…".into());
@@ -1907,11 +1872,8 @@ impl Ui {
                     if let Some(agents) = &self.opts.agents {
                         agents.human_input();
                     }
-                    let (block, activity) = self.browser_activity(bruh_agents::ROOT, &line).await;
-                    let sent = self.submit_with(line, &block, screen.width().max(1))?;
-                    if !sent && let (Some(activity), Some(view)) = (activity, &self.opts.browser) {
-                        view.restore_activity(activity);
-                    }
+                    // The host attaches the human's browser steps itself.
+                    self.submit_with(line, "", screen.width().max(1))?;
                 }
                 Action::Effort(_)
                 | Action::CycleEffort
@@ -1938,16 +1900,7 @@ impl Ui {
                     self.open_panel(action, screen, keys).await?;
                 }
                 Action::Tell(line) => {
-                    let name = self.viewing.as_ref().map(|v| v.name.clone());
-                    let (block, activity) = match name {
-                        Some(name) => self.browser_activity(&name, &line).await,
-                        None => (String::new(), None),
-                    };
-                    if !self.tell_viewed(&line, &block)
-                        && let (Some(activity), Some(view)) = (activity, &self.opts.browser)
-                    {
-                        view.restore_activity(activity);
-                    }
+                    self.tell_viewed(&line, "");
                 }
                 Action::BrowserProfile(_) if self.running_turn.is_some() => {
                     self.message = Some("finish or cancel the current activity first".into());
@@ -2005,20 +1958,15 @@ impl Ui {
     fn submit_line(&mut self, line: String, block: &str, width: usize) -> Result<bool> {
         match self.commands.prepare(&line) {
             Ok(Some(output)) => {
-                if !output.message.is_empty() {
+                if let Some(message) = output.message.filter(|message| !message.is_empty()) {
                     self.fold(
-                        Event::Notice {
-                            source: "command".into(),
-                            message: output.message,
-                        },
+                        Change::Notice(Box::new(pb::Notice {
+                            source: Some("command".into()),
+                            text: message,
+                            ..Default::default()
+                        })),
                         width,
                     )?;
-                }
-                if let Some(input) = output.input {
-                    self.inbox.push_plugin(input);
-                }
-                if let Some(control) = output.control {
-                    self.inbox.push_control(control);
                 }
             }
             Ok(None) => {
@@ -2052,11 +2000,11 @@ impl Ui {
         let snap = self.inbox.snapshot();
         let effort = snap
             .settings
-            .as_ref()
+            .as_option()
             .and_then(|s| s.effort.clone())
             .or_else(|| (self.status.effort != "default").then(|| self.status.effort.clone()));
         FinalSession {
-            path: snap.session_path,
+            path: link::path(&snap.session_path),
             provider: self.status.provider.clone(),
             model: self.status.model.clone(),
             effort,
@@ -2066,14 +2014,19 @@ impl Ui {
         }
     }
 
-    fn apply_switch_progress(&mut self, progress: Option<bruh_core::switching::SwitchProgress>) {
+    /// A switch the host runs: its countdown while it closes the session,
+    /// nothing once it switched or failed.
+    fn apply_switch_progress(&mut self, progress: pb::SessionSwitch) {
+        use pb::SessionSwitchState as State;
         let now = Instant::now();
-        match progress {
-            None => {
+        let phase = progress.state.as_known();
+        match phase {
+            None | Some(State::SESSION_SWITCH_STATE_UNSPECIFIED) => return,
+            Some(State::SESSION_SWITCH_STATE_SWITCHED | State::SESSION_SWITCH_STATE_FAILED) => {
                 self.switch_ui = None;
             }
-            Some(progress) => {
-                let is_closing = progress.phase == bruh_core::switching::SwitchPhase::Closing;
+            Some(_) => {
+                let is_closing = phase == Some(State::SESSION_SWITCH_STATE_CLOSING);
                 let prev_started = self.switch_ui.as_ref().and_then(|s| s.closing_started);
                 let closing_started = if is_closing {
                     Some(prev_started.unwrap_or(now))
@@ -2095,9 +2048,7 @@ impl Ui {
     }
 
     fn is_closing_switch(&self) -> bool {
-        self.switch_ui
-            .as_ref()
-            .is_some_and(|s| s.progress.phase == bruh_core::switching::SwitchPhase::Closing)
+        self.switch_ui.as_ref().is_some_and(|s| s.closing())
     }
 
     fn force_switch_teardown(&self) {
@@ -2106,19 +2057,36 @@ impl Ui {
 
     /// Fold what the root says into the UI's state. Paints nothing; whoever
     /// waits — the main loop or a panel — draws afterwards.
-    fn root_news(&mut self, news: bruh_core::driver::News, width: usize) -> Result<()> {
+    fn root_news(&mut self, news: link::News, width: usize) -> Result<()> {
         match news {
-            bruh_core::driver::News::Started(turn) => {
+            link::News::Started(turn) => {
                 self.running_turn = Some(turn);
                 self.reset_turn_work();
                 self.conversation.break_section();
                 Ok(())
             }
-            bruh_core::driver::News::Event(ev) => self.fold(ev, width),
-            bruh_core::driver::News::Ended(ended) => self.turn_ended(ended, width),
-            // A switch a root asks for is its host's to run; it arrives as
-            // a replacement snapshot.
-            bruh_core::driver::News::Switch(_) => Ok(()),
+            link::News::Root(Change::TurnEnded(ended)) => self.turn_ended(*ended, width),
+            link::News::Root(change) => self.fold(change, width),
+            link::News::Title {
+                path,
+                generation,
+                title,
+            } => {
+                self.fold_task_backlog(width)?;
+                self.session_name_changed(
+                    path,
+                    generation,
+                    title.revision,
+                    (!title.title.is_empty()).then_some(title.title),
+                );
+                self.dirty = true;
+                Ok(())
+            }
+            link::News::Switch(progress) => {
+                self.fold_task_backlog(width)?;
+                self.apply_switch_progress(progress);
+                Ok(())
+            }
         }
     }
 
@@ -2127,8 +2095,7 @@ impl Ui {
         if let Some(previous) = recovery.switch_from.take() {
             let next_input = self
                 .inbox
-                .snapshot()
-                .session_path
+                .session_path()
                 .and_then(|path| self.session_inputs.remove(&path))
                 .unwrap_or_default();
             let left = std::mem::replace(&mut self.input, next_input);
@@ -2137,7 +2104,7 @@ impl Ui {
                 // target had kept waits for the next time it is shown.
                 let kept = std::mem::replace(&mut self.input, left);
                 if !kept.text().is_empty()
-                    && let Some(path) = self.inbox.snapshot().session_path
+                    && let Some(path) = self.inbox.session_path()
                 {
                     self.session_inputs.insert(path, kept);
                 }
@@ -2172,49 +2139,69 @@ impl Ui {
         self.progress = None;
         self.switch_ui = None;
         self.sign_in_due = false;
-        self.cost = recovery.cost;
-        self.context_known = recovery.cost.steps == 0 || recovery.context_measured;
+        let root = &recovery.status;
+        self.cost = root.cost.as_option().cloned().unwrap_or_default();
+        self.turn_base = self.cost.clone();
+        self.context_known = self.cost.steps == 0 || recovery.context_measured;
         let turn_ended = self.running_turn.is_some() && recovery.running_turn.is_none();
         self.running_turn = recovery.running_turn;
         self.session_name = recovery.title;
         self.session_name_revision = recovery.title_revision;
-        if self.places.cwd.as_ref() != Some(&recovery.cwd) {
+        let cwd = std::path::PathBuf::from(&root.cwd);
+        if self.places.cwd.as_ref() != Some(&cwd) {
             self.previous_dir = None;
         }
-        self.places.cwd = Some(recovery.cwd.clone());
-        self.pwd = view::pwd(&recovery.cwd, self.places.home.as_deref());
+        self.places.cwd = Some(cwd.clone());
+        self.pwd = view::pwd(&cwd, self.places.home.as_deref());
         self.tool_transcript = view::ToolTranscript::new(self.places.clone());
-        let same_model = self.status.provider == recovery.settings.provider
-            && self.status.model == recovery.settings.model;
+        let effort = (!root.effort.is_empty()).then(|| root.effort.clone());
+        let settings = bruh_core::action::Settings {
+            provider: root
+                .provider
+                .as_option()
+                .map_or_else(|| self.status.provider.clone(), link::provider_id),
+            model: root.model.clone(),
+            effort: effort.clone(),
+        };
+        let phase = view::phase(root.phase.as_known());
+        self.seen = Seen {
+            settings: root.provider.as_option().map(|_| {
+                (
+                    settings.provider.clone(),
+                    settings.model.clone(),
+                    effort.clone(),
+                )
+            }),
+            phase,
+            activity: root
+                .activity
+                .as_option()
+                .and_then(|call| call.id.clone())
+                .filter(|id| !id.is_empty()),
+        };
+        let same_model =
+            self.status.provider == settings.provider && self.status.model == settings.model;
         let window = same_model.then_some(self.status.window).flatten();
         self.status = Status {
-            phase: recovery.phase,
-            effort: recovery
-                .settings
-                .effort
-                .clone()
-                .unwrap_or_else(|| "default".into()),
+            phase,
+            effort: effort.unwrap_or_else(|| "default".into()),
             window,
-            ..Status::new(recovery.settings.provider.clone(), &recovery.settings.model)
-                .with_cost(self.cost)
+            ..Status::new(settings.provider.clone(), &settings.model).with_cost(&self.cost)
         };
         // A prior connection's metadata must not overwrite recovered settings.
         self.metadata = self
             .opts
             .providers
-            .get(&recovery.settings.provider)
-            .map_or_else(metadata::Load::default, |provider| {
-                metadata::Load::start(
-                    provider.clone(),
-                    self.inbox.snapshot().generation,
-                    recovery.settings.clone(),
-                )
+            .clone()
+            .filter(|providers| listed(&providers.list(), &settings.provider).is_some())
+            .map_or_else(metadata::Load::default, |providers| {
+                metadata::Load::start(providers, self.inbox.generation(), settings.clone())
             });
         self.emit(view::startup(
-            &recovery.settings.model,
-            &recovery.cwd,
+            &settings.model,
+            &cwd,
             self.daemon.as_deref(),
-            self.inbox.snapshot().session_path.as_deref(),
+            self.inbox.session_path().as_deref(),
             &recovery.context_files,
             self.places.home.as_deref(),
         ));
@@ -2227,7 +2214,7 @@ impl Ui {
             recovery.human_turns,
         );
         if recovery.reloaded
-            && let Some(path) = self.inbox.snapshot().session_path
+            && let Some(path) = self.inbox.session_path()
         {
             self.emit(vec![view::note(&format!(
                 "session  {}",
@@ -2247,7 +2234,6 @@ impl Ui {
             self.fold_text(width, &recovery.streaming_text)?;
         }
         self.refresh_view(width);
-        self.schedule_journal_load();
         self.rebuild_requested = true;
         self.dirty = true;
         if let Some(applied) = recovery.applied.take() {
@@ -2256,18 +2242,25 @@ impl Ui {
         Ok(())
     }
 
-    fn turn_ended(&mut self, ended: bruh_core::driver::Ended, width: usize) -> Result<()> {
+    fn turn_ended(&mut self, ended: pb::TurnEnded, width: usize) -> Result<()> {
         self.running_turn = None;
         // The loop's account is definitive: a provider error can finish in
         // the same tick as its last Phase event.
-        self.status.phase = ended.phase;
+        let phase = view::phase(ended.phase.and_then(|phase| phase.as_known()));
+        self.seen.phase = phase;
+        self.status.phase = phase;
         self.progress = None;
-        let failed = ended.error.is_some();
-        if let Some(error) = ended.error {
-            self.fold(Event::Error(error), width)?;
+        let failed = !ended.error.is_empty();
+        if failed {
+            self.fold_task_backlog(width)?;
+            self.root_error(ended.error.clone())?;
+            self.dirty = true;
         }
-        let interrupted = ended.interrupted.is_some();
-        if let Some(repairs) = ended.interrupted {
+        // A stopped turn answers the calls it left without results.
+        let stopped = ended.reason.as_known() == Some(pb::turn_ended::Reason::REASON_STOPPED);
+        let interrupted = stopped;
+        if stopped {
+            let repairs = ended.interrupted;
             self.emit(vec![view::error("interrupted")]);
             for item in &repairs {
                 let lines = self
@@ -2289,8 +2282,8 @@ impl Ui {
             "done"
         };
         self.finish_turn_work(label)?;
-        self.cost = ended.cost;
-        self.status.set_cost(self.cost);
+        self.cost = ended.cost.as_option().cloned().unwrap_or_default();
+        self.status.set_cost(&self.cost);
         if failed && !interrupted {
             self.sign_in_due = true;
         }
@@ -2326,7 +2319,7 @@ impl Ui {
 }
 
 /// The root's next news, or never without a root loop.
-async fn next_news(root: &mut Option<bruh_core::driver::Root>) -> Option<bruh_core::driver::News> {
+async fn next_news(root: &mut Option<link::Root>) -> Option<link::News> {
     match root {
         Some(root) => root.news.recv().await,
         None => std::future::pending().await,
@@ -2349,8 +2342,8 @@ fn dictation_toggle(key: &KeyEvent) -> bool {
 
 /// History still loading for the restored projection, or never.
 async fn next_earlier(
-    earlier: &mut Option<tokio::sync::oneshot::Receiver<Vec<Item>>>,
-) -> Option<Result<Vec<Item>, tokio::sync::oneshot::error::RecvError>> {
+    earlier: &mut Option<tokio::sync::oneshot::Receiver<Vec<pb::Entry>>>,
+) -> Option<Result<Vec<pb::Entry>, tokio::sync::oneshot::error::RecvError>> {
     match earlier {
         Some(earlier) => Some(earlier.await),
         None => std::future::pending().await,
@@ -2415,10 +2408,6 @@ impl Ui {
                 self.fold_task_news(ev, width)?;
                 return Ok(PanelWake::Turn);
             }
-            Some(loaded) = self.journal_loads.rx.recv() => {
-                let _ = self.fold_journal_load(loaded, width);
-                return Ok(PanelWake::Turn);
-            }
         };
         self.root_news(news, width)?;
         while let Some(Ok(news)) = self.root.as_mut().map(|root| root.news.try_recv()) {
@@ -2433,19 +2422,101 @@ fn cancels_inflight(key: &KeyEvent) -> bool {
 }
 
 enum CatalogLoad {
-    Ready(
-        Vec<picker::ModelChoice>,
-        Vec<bruh_core::provider::UnavailableModel>,
-    ),
+    Ready(Vec<picker::ModelChoice>, Vec<pb::UnavailableModel>),
     Login,
     Unavailable(String),
 }
 
+/// The provider `id` names in `list`, if the host has it.
+fn listed<'a>(list: &'a pb::ListProvidersResponse, id: &ProviderId) -> Option<&'a pb::Provider> {
+    list.providers
+        .iter()
+        .find(|provider| provider.id.as_option().map(link::provider_id).as_ref() == Some(id))
+}
+
+/// The host's providers, in the order the picker lists them.
+fn provider_names(list: &pb::ListProvidersResponse) -> Vec<ProviderId> {
+    let mut names: Vec<ProviderId> = list
+        .providers
+        .iter()
+        .filter_map(|provider| provider.id.as_option().map(link::provider_id))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// Whether `provider` says only a login can make it usable again.
-fn needs_login(providers: &Providers, provider: &ProviderId) -> bool {
-    providers
-        .get(provider)
-        .is_some_and(|provider| provider.ready().is_err())
+fn needs_login(list: &pb::ListProvidersResponse, provider: &ProviderId) -> bool {
+    listed(list, provider).is_some_and(|provider| !provider.available)
+}
+
+/// Whether the host can sign in to `provider` interactively.
+fn supports_login(list: &pb::ListProvidersResponse, provider: &ProviderId) -> bool {
+    listed(list, provider).is_some_and(|provider| provider.interactive_login)
+}
+
+/// One interactive sign-in over the host: the authorization URL goes to
+/// `url` when the host has one, a pasted redirect or code comes back on
+/// `manual`, and readiness is listed again once it completes.
+fn login(
+    providers: Arc<dyn link::Providers>,
+    provider: ProviderId,
+    url: tokio::sync::oneshot::Sender<String>,
+    manual: tokio::sync::oneshot::Receiver<String>,
+) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+    use anyhow::Context as _;
+    use futures_util::StreamExt as _;
+    use pb::__buffa::oneof::start_provider_login_response::Update;
+
+    let supported = supports_login(&providers.list(), &provider);
+    Box::pin(async move {
+        anyhow::ensure!(
+            supported,
+            "This provider does not support interactive sign-in"
+        );
+        // Cancelling the panel drops this future, and with it the host's
+        // response stream. There is no background sign-in to rejoin.
+        tokio::time::timeout(Duration::from_secs(310), async {
+            let mut stream = providers.start_login(&provider);
+            let first = stream
+                .next()
+                .await
+                .transpose()?
+                .and_then(|frame| frame.update);
+            let last = if let Some(Update::Authorization(auth)) = first {
+                url.send(auth.url)
+                    .map_err(|_| anyhow::anyhow!("Provider sign-in panel closed"))?;
+                let input_handle = auth.input_handle;
+                let submit = async {
+                    let Ok(value) = manual.await else {
+                        return std::future::pending().await;
+                    };
+                    providers.submit_login(input_handle, value).await
+                };
+                // A callback through the browser may complete even while the
+                // terminal's optional submission is in flight.
+                let frame = tokio::select! {
+                    biased;
+                    frame = stream.next() => frame,
+                    sent = submit => {
+                        sent?;
+                        stream.next().await
+                    }
+                };
+                frame.transpose()?.and_then(|frame| frame.update)
+            } else {
+                first
+            };
+            anyhow::ensure!(
+                matches!(last, Some(Update::Completed(_))),
+                "The daemon ended provider sign-in without a result"
+            );
+            providers.refresh().await.map(|_| ())
+        })
+        .await
+        .context("Provider sign-in timed out")?
+    })
 }
 
 /// Run one provider's browser login on a full-screen panel. The second factor
@@ -2456,7 +2527,7 @@ fn needs_login(providers: &Providers, provider: &ProviderId) -> bool {
 async fn sign_in(
     panel: &mut impl ProviderPanel,
     keys: &mut Keys,
-    login: &dyn ProviderLogin,
+    providers: &Arc<dyn link::Providers>,
     provider: &ProviderId,
 ) -> Result<Option<Result<()>>> {
     let (url_tx, mut url_rx) = tokio::sync::oneshot::channel();
@@ -2465,9 +2536,11 @@ async fn sign_in(
     let mut manual_tx = Some(manual_tx);
     let mut authorization_url: Option<String> = None;
     let mut authorization = Input::new();
-    let mut authenticating = login.login(provider, url_tx, manual_rx);
+    let mut authenticating = login(providers.clone(), provider.clone(), url_tx, manual_rx);
     let title = format!("Sign in to {}", provider.label());
-    let notice = login.notice(provider);
+    let notice = listed(&providers.list(), provider)
+        .filter(|entry| entry.interactive_login)
+        .and_then(|entry| entry.login_notice.clone());
     let mut clipboard = None;
     let completed = loop {
         panel.draw(|f| {
@@ -2612,28 +2685,34 @@ async fn sign_in(
     Ok(completed)
 }
 
+/// What the picker offers for provider `name`, as `entry` (its listing, when
+/// the host has it) and the host's catalog say.
 async fn load_catalog(
-    providers: Providers,
-    login: Option<Arc<dyn ProviderLogin>>,
+    providers: Arc<dyn link::Providers>,
+    entry: Option<pb::Provider>,
     name: ProviderId,
 ) -> (ProviderId, CatalogLoad) {
-    let Some(provider) = providers.get(&name).cloned() else {
+    let Some(entry) = entry else {
         return (
             name,
             CatalogLoad::Unavailable("provider disappeared".into()),
         );
     };
-    if let Err(error) = provider.ready() {
-        let load = if login.as_ref().is_some_and(|login| login.supports(&name)) {
+    if !entry.available {
+        let load = if entry.interactive_login {
             CatalogLoad::Login
         } else {
-            CatalogLoad::Unavailable(error.to_string())
+            CatalogLoad::Unavailable(format!("provider `{name}` is not ready on the daemon"))
         };
         return (name, load);
     }
-    let models = provider.models().await;
+    // A catalog the host could not give still offers the configured default.
+    let (models, unavailable) = match providers.model_info(&name, "").await {
+        Ok(info) => (info.models, info.unavailable_models),
+        Err(_) => (vec![entry.default_model.clone()], Vec::new()),
+    };
     if models.is_empty() {
-        let load = if login.as_ref().is_some_and(|login| login.supports(&name)) {
+        let load = if entry.interactive_login {
             CatalogLoad::Login
         } else {
             CatalogLoad::Unavailable("provider returned no models".into())
@@ -2641,19 +2720,15 @@ async fn load_catalog(
         return (name, load);
     }
     let catalog = futures_util::future::join_all(models.into_iter().map(|model| {
-        let provider = provider.clone();
+        let info = providers.model_info(&name, &model);
         async move {
-            let effort = provider.effort_options(&model).await;
-            let display_name = provider.model_display_name(&model).await;
             picker::ModelChoice {
                 id: model,
-                display_name,
-                effort,
+                info: info.await.unwrap_or_default(),
             }
         }
     }))
     .await;
-    let unavailable = provider.unavailable_models().await;
     (name, CatalogLoad::Ready(catalog, unavailable))
 }
 
@@ -2698,8 +2773,6 @@ enum Action {
     Redraw,
     Rebuild,
     Submit(String),
-    Plugin(bruh_core::plugin::PluginInput),
-    Control(bruh_core::plugin::PluginControl),
     /// Show (`None`) or select (`Some`) a model's reasoning effort.
     Effort(Option<String>),
     Compact,
@@ -2755,16 +2828,43 @@ enum Action {
     QuitBackground,
 }
 
+/// What a root status said last: a new one shows only what changed.
+#[derive(Debug, Clone)]
+struct Seen {
+    /// Provider, model and effort.
+    settings: Option<(ProviderId, String, Option<String>)>,
+    phase: pb::Phase,
+    /// The call it was running.
+    activity: Option<String>,
+}
+
+impl Default for Seen {
+    fn default() -> Self {
+        Seen {
+            settings: None,
+            phase: pb::Phase::Idle,
+            activity: None,
+        }
+    }
+}
+
 struct SwitchUiState {
-    progress: bruh_core::switching::SwitchProgress,
+    progress: pb::SessionSwitch,
     anchored_at: Instant,
     closing_started: Option<Instant>,
 }
 
+/// How long a switch's teardown runs before its countdown is shown: a
+/// sub-second flicker guard (the host's `switching::COUNTDOWN_DELAY`).
+const COUNTDOWN_DELAY: Duration = Duration::from_millis(300);
+
 impl SwitchUiState {
+    fn closing(&self) -> bool {
+        self.progress.state.as_known() == Some(pb::SessionSwitchState::SESSION_SWITCH_STATE_CLOSING)
+    }
+
     fn banner(&self, now: Instant) -> Option<String> {
-        use bruh_core::switching::{COUNTDOWN_DELAY, SwitchPhase};
-        if self.progress.phase != SwitchPhase::Closing {
+        if !self.closing() {
             return None;
         }
         let started = self.closing_started?;
@@ -2802,9 +2902,13 @@ struct Ui {
     session_inputs: std::collections::HashMap<std::path::PathBuf, Input>,
     /// Finished output remains ours until a frame's history is accepted.
     pending: frame::Pending,
-    cost: Cost,
+    /// The session's cost, as the host last sent it and this terminal's
+    /// steps since.
+    cost: pb::Cost,
     /// Historical usage is not a fresh fork's current prompt measurement.
     context_known: bool,
+    /// The root's status as last folded, which the next is told apart from.
+    seen: Seen,
     /// Prose, as it streams. Markdown is only Markdown once a block closes, so
     /// this holds the open block and hands over rows that can never change.
     md: Option<usize>,
@@ -2822,7 +2926,9 @@ struct Ui {
     attempt_output: bool,
     /// This turn only, for the line printed when it ends. `cost` is the whole
     /// session and outlives it.
-    turn_cost: Cost,
+    turn_cost: pb::Cost,
+    /// The session's cost when this turn began.
+    turn_base: pb::Cost,
     turn_started: Option<Instant>,
     turn_tools: usize,
     /// First line of the turn's first error, for the transcript; the full
@@ -2841,7 +2947,7 @@ struct Ui {
     /// and a count that lags it would be worse than none.
     tasks: Arc<dyn link::TaskView>,
     /// Display transitions have a session-long receiver, not an idle-only one.
-    task_rx: event::EventRx,
+    task_rx: tokio::sync::mpsc::UnboundedReceiver<pb::TaskUpdate>,
     /// How much of this round trip's tool batch has come back. Reset when the
     /// round trip's usage lands, which is the event that arrives just before
     /// its tools run.
@@ -2887,14 +2993,13 @@ struct Ui {
     suspend_requested: bool,
     /// The root's loop: where input goes in and news comes out. `None` only
     /// in tests that drive the UI by hand.
-    root: Option<bruh_core::driver::Root>,
+    root: Option<link::Root>,
     /// The root's turn running now, by number, for stopping it.
     running_turn: Option<u64>,
     /// A turn failed in a way a sign-in may fix; offered once the screen is free.
     sign_in_due: bool,
     /// Another agent's conversation, when that is what the main view shows.
     viewing: Option<viewing::Viewing>,
-    journal_loads: viewing::JournalLoader,
     /// What the terminal can draw, once the browser view has asked it.
     graphics: Option<graphics::Caps>,
     recoveries: Option<tokio::sync::mpsc::UnboundedReceiver<link::Recovery>>,
@@ -2905,13 +3010,16 @@ struct Ui {
     /// The connection's state as last shown, for saying what changed.
     connection_seen: link::ConnectionState,
     /// History before the restored projection, still being loaded.
-    earlier: Option<tokio::sync::oneshot::Receiver<Vec<Item>>>,
+    earlier: Option<tokio::sync::oneshot::Receiver<Vec<pb::Entry>>>,
     live_id: u64,
     /// Only the selected Ui carries the host; background views never nest it.
     live: Option<Box<live::Host>>,
     /// Speech going into the prompt; the editor takes no other edits meanwhile.
     dictation: Option<dictation::Dictating>,
     opts: Options,
+    /// The host's projection of what tests script as core events.
+    #[cfg(test)]
+    projection: Option<bruh_web::Projection>,
 }
 
 impl Ui {
@@ -2919,8 +3027,7 @@ impl Ui {
         let result = (|| -> Result<String> {
             let path = self
                 .inbox
-                .snapshot()
-                .session_path
+                .session_path()
                 .ok_or_else(|| anyhow::anyhow!("no session to name"))?;
             anyhow::ensure!(self.opts.sessions.is_some(), "session storage is disabled");
             let Some(name) = name else {
@@ -2955,13 +3062,13 @@ impl Ui {
     }
 
     fn fold_name_saved(&mut self, saved: names::Saved) {
-        if self.inbox.snapshot().session_path.as_deref() == Some(saved.path())
+        if self.inbox.session_path().as_deref() == Some(saved.path())
             && let Some(revision) = saved.revision
         {
             self.session_name_revision = self.session_name_revision.max(revision);
         }
         if let Some((path, name)) = self.name_saves.apply(&saved)
-            && self.inbox.snapshot().session_path.as_ref() == Some(&path)
+            && self.inbox.session_path().as_ref() == Some(&path)
         {
             self.session_name = name;
             if saved.result.is_err() {
@@ -3031,70 +3138,52 @@ impl Ui {
     /// move the status bar and nothing else — fifty of them would bury the
     /// conversation in bookkeeping about work the user already knows they
     /// started.
-    fn task_news(&mut self, ev: Event, screen: &mut dyn Screen) -> Result<()> {
-        self.fold_task_news(ev, screen.width().max(1))
+    fn task_news(&mut self, news: pb::TaskUpdate, screen: &mut dyn Screen) -> Result<()> {
+        self.fold_task_news(news, screen.width().max(1))
     }
 
-    fn fold_task_news(&mut self, ev: Event, width: usize) -> Result<()> {
-        let Event::Task {
-            id,
-            tool,
+    fn fold_task_news(&mut self, update: pb::TaskUpdate, _width: usize) -> Result<()> {
+        let state = tasks::state_kind(update.state.as_known());
+        if matches!(
             state,
-            result,
-        } = ev
-        else {
-            return Ok(());
-        };
-        use bruh_core::task::State;
-        if matches!(state, State::Queued | State::Running) {
+            pb::TaskStateKind::Queued | pb::TaskStateKind::Running
+        ) {
             return Ok(());
         }
         self.flush_streaming()?;
         self.conversation.break_section();
-        let failed = result.as_ref().is_some_and(|d| d.is_error);
+        let result = tasks::result(&update);
+        let (id, tool) = (update.id, update.tool);
+        let failed = result.as_ref().is_some_and(|result| result.is_error);
         let elapsed = result
             .as_ref()
-            .and_then(|done| done.elapsed)
+            .and_then(crate::result::elapsed)
             .or_else(|| self.tasks.elapsed(id));
         self.emit(vec![view::task_end(id, &tool, state, failed, elapsed)]);
-        if let Some(out) = result {
-            let out = *out;
+        if let Some(result) = result {
+            let script = crate::scripts::run(String::new(), &result);
+            let is_script = script.is_some();
             self.tool_transcript.outputs.push(Arc::new(outputs::Output {
                 name: format!("task {id} · {tool}"),
                 args: String::new(),
-                text: out.text.clone(),
-                is_error: out.is_error,
-                script: crate::scripts::run(
-                    String::new(),
-                    out.presentation.as_ref(),
-                    out.elapsed,
-                    out.is_error,
-                ),
+                text: result.output.clone(),
+                is_error: result.is_error,
+                script,
             }));
-            if matches!(
-                out.presentation,
-                Some(bruh_core::tool::ToolPresentation::CodeExecution(_))
-            ) {
+            if is_script {
                 self.emit(vec![view::task_report_ready()]);
                 return Ok(());
             }
-            let item = Item::ToolResult {
-                id: id.to_string(),
-                output: out.text,
-                is_error: out.is_error,
-                presentation: out.presentation,
-                output_kind: out.output_kind,
-                metadata: out.metadata,
-                synthetic: None,
-                elapsed: out.elapsed,
-                images: Vec::new(),
-            };
-            self.emit(view::item_lines_with_palette(
-                &item,
-                self.opts.show_reasoning,
-                width,
-                &self.markdown_palette(),
-            ));
+            self.emit(
+                view::result_lines(
+                    &result,
+                    &view::Places::default(),
+                    &self.markdown_palette().syntax,
+                )
+                .into_iter()
+                .map(OutputRow::from)
+                .collect(),
+            );
         }
         Ok(())
     }
@@ -3121,31 +3210,28 @@ impl Ui {
 
     /// Agent actions use the same queue at rest and busy; metadata does not.
     fn queue_action(&mut self, action: &Action) -> bool {
-        use bruh_core::action::Action as Command;
         let command = match action {
-            Action::Effort(level) => Command::Effort(level.clone()),
-            Action::CycleEffort => Command::CycleEffort,
-            Action::Compact => Command::Compact,
-            Action::GenerateName => Command::GenerateName,
+            Action::Effort(level) => ActionKind::Effort(level.clone().unwrap_or_default()),
+            Action::CycleEffort => ActionKind::CycleEffort(true),
+            Action::Compact => ActionKind::Compact(true),
+            Action::GenerateName => ActionKind::GenerateName(true),
             Action::Cd(dir) => match self.directory(dir.as_deref()) {
-                Some(dir) => Command::ChangeDirectory(dir),
+                Some(dir) => ActionKind::ChangeDirectory(dir.display().to_string()),
                 None => return false,
             },
             _ => return false,
         };
-        self.inbox.push_action(command);
+        self.inbox.push_action(link::action(command));
         self.dirty = true;
         true
     }
 
     /// Whether any other agent is mid-turn, so its live row needs animating.
     fn agents_running(&self) -> bool {
-        self.opts.agents.as_ref().is_some_and(|agents| {
-            agents
-                .entries()
-                .iter()
-                .any(|entry| entry.state == bruh_agents::State::Running)
-        })
+        self.opts
+            .agents
+            .as_ref()
+            .is_some_and(|agents| agents.entries().iter().any(agents::running))
     }
 
     /// `:pwd`, or a `:cd` that `directory` could not turn into a path.
@@ -3174,62 +3260,83 @@ impl Ui {
     }
 
     /// The root as a row of the agents panel, from what the status bar knows.
-    fn root_entry(&self) -> bruh_agents::Entry {
-        use bruh_agents::LiveStep;
-        use bruh_core::state::Phase;
+    fn root_entry(&self) -> pb::AgentStatus {
+        use pb::Phase;
+        use pb::agent_live_step::Kind;
         let running = self.status.phase != Phase::Idle;
-        let step_since = self.turn_started.unwrap_or_else(Instant::now);
-        let step = match self.status.phase {
-            Phase::Idle => None,
-            Phase::AwaitingProvider => Some((
-                if self.md.is_some() || !self.streaming.is_empty() {
-                    LiveStep::Responding {
-                        bytes: self.streaming.len(),
-                    }
-                } else {
-                    LiveStep::AwaitingProvider
-                },
-                step_since,
-            )),
-            Phase::RunningTools => Some((
-                LiveStep::RunningTools {
-                    total: usize::from(self.tool_transcript.has_pending()),
-                },
-                step_since,
-            )),
-            Phase::CheckingStop => Some((LiveStep::CheckingStop, step_since)),
+        let since_turn =
+            |started: Instant| u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let step = |kind: Kind| pb::AgentLiveStep {
+            kind: kind.into(),
+            ..Default::default()
         };
-        bruh_agents::Entry {
-            name: bruh_agents::ROOT.into(),
-            parent: String::new(),
-            depth: 0,
+        let live_step = match self.status.phase {
+            Phase::Idle | Phase::Unspecified => None,
+            Phase::AwaitingProvider if self.md.is_some() || !self.streaming.is_empty() => {
+                Some(pb::AgentLiveStep {
+                    stream_bytes: self.streaming.len() as u64,
+                    ..step(Kind::KIND_RESPONDING)
+                })
+            }
+            Phase::AwaitingProvider => Some(step(Kind::KIND_AWAITING_PROVIDER)),
+            Phase::RunningTools => Some(pb::AgentLiveStep {
+                running_tools: u32::from(self.tool_transcript.has_pending()),
+                ..step(Kind::KIND_RUNNING_TOOLS)
+            }),
+            Phase::CheckingStop => Some(step(Kind::KIND_CHECKING_STOP)),
+        };
+        pb::AgentStatus {
+            name: agents::ROOT.into(),
             state: if running {
-                bruh_agents::State::Running
+                pb::AgentState::AGENT_STATE_RUNNING
             } else {
-                bruh_agents::State::Idle
-            },
-            provider: self.status.provider.clone(),
+                pb::AgentState::AGENT_STATE_IDLE
+            }
+            .into(),
+            provider: pb::ProviderIdentity {
+                r#type: self.status.provider.kind.clone(),
+                name: self.status.provider.name.clone(),
+                ..Default::default()
+            }
+            .into(),
             model: self.status.model.clone(),
             effort: self
                 .inbox
                 .snapshot()
                 .settings
-                .and_then(|settings| settings.effort),
-            cwd: self.places.cwd.clone().unwrap_or_default(),
-            computer: None,
-            tools: None,
-            activity: self.tool_transcript.running(),
-            step,
-            turn: self.turn_started.map(|started| (started, self.turn_tools)),
-            bg_tasks: self.tasks.tally().running,
-            last_error: self.turn_failed.clone(),
-            last_reply: None,
-            turns: self.conversation.turn as u32,
-            cost: self.cost,
-            waiting: Vec::new(),
-            held: None,
-            colour: 0,
-            journal: self.inbox.snapshot().session_path,
+                .as_option()
+                .and_then(|settings| settings.effort.clone())
+                .unwrap_or_default(),
+            cwd: self
+                .places
+                .cwd
+                .as_deref()
+                .map(|cwd| cwd.display().to_string())
+                .unwrap_or_default(),
+            activity: self
+                .tool_transcript
+                .running()
+                .map(|(tool, args)| pb::Call {
+                    tool,
+                    args,
+                    ..Default::default()
+                })
+                .into(),
+            step_elapsed_ms: live_step
+                .as_ref()
+                .map(|_| self.turn_started.map_or(0, since_turn)),
+            live_step: live_step.into(),
+            turn_elapsed_ms: self.turn_started.map(since_turn),
+            turn_calls: self.turn_started.map(|_| self.turn_tools as u32),
+            bg_tasks: Some(u32::try_from(self.tasks.tally().running).unwrap_or(u32::MAX)),
+            last_error: self.turn_failed.clone().unwrap_or_default(),
+            turns: Some(self.conversation.turn as u32),
+            cost: self.cost.clone().into(),
+            journal: self
+                .inbox
+                .session_path()
+                .map(|path| path.display().to_string()),
+            ..Default::default()
         }
     }
 
@@ -3255,7 +3362,7 @@ impl Ui {
             let viewed = self
                 .viewing
                 .as_ref()
-                .map_or(bruh_agents::ROOT, |v| v.name.as_str());
+                .map_or(agents::ROOT, |v| v.name.as_str());
             let mut panel = agents::Panel::at(&listed(self), viewed);
             let mut changed = control.subscribe();
             let places = self.places.clone();
@@ -3265,9 +3372,7 @@ impl Ui {
                 paint_panel(&mut term, |frame| {
                     panel.draw(frame, &entries, &deleted, &places)
                 })?;
-                let running = entries
-                    .iter()
-                    .any(|entry| entry.state == bruh_agents::State::Running);
+                let running = entries.iter().any(agents::running);
                 let event = tokio::select! {
                     wake = self.panel_wake(keys, width) => match wake? {
                         PanelWake::Terminal(event) => event,
@@ -3407,14 +3512,17 @@ impl Ui {
                 };
                 match panel.key(key, &entries) {
                     mcp::Outcome::Close => break,
-                    mcp::Outcome::Action(entry, action) => {
+                    mcp::Outcome::Action(entry, choice) => {
                         if pending.is_none() {
                             if let Some(control) = self.opts.mcp_control.clone() {
-                                pending = Some(tokio::spawn(control.action(
-                                    entry.id,
-                                    entry.generation,
-                                    action,
-                                )));
+                                pending = Some(tokio::spawn(match choice {
+                                    mcp::Choice::Run(action) => {
+                                        control.action(entry.id, entry.generation, action)
+                                    }
+                                    mcp::Choice::OpenLink(url) => {
+                                        control.open_authorization(entry.id, entry.generation, url)
+                                    }
+                                }));
                             } else {
                                 panel.notice =
                                     Some("MCP management is unavailable in this build".into());
@@ -3552,7 +3660,7 @@ impl Ui {
         let Some(control) = self.opts.secrets.clone() else {
             return Ok(true);
         };
-        if control.state().pending_requests.is_empty() {
+        if !secrets::any_pending(&control.state()) {
             return Ok(true);
         }
         let mut alive = true;
@@ -3575,9 +3683,7 @@ impl Ui {
                         pending_id.as_deref(),
                         self_resolved_id.as_deref(),
                     );
-                    if !prompt.is_withdrawn()
-                        && state.pending_requests.is_empty()
-                        && pending.is_none()
+                    if !prompt.is_withdrawn() && !secrets::any_pending(&state) && pending.is_none()
                     {
                         break;
                     }
@@ -3606,7 +3712,7 @@ impl Ui {
                         changed = changes.changed() => {
                             if changed.is_err()
                                 && !prompt.is_withdrawn()
-                                && control.state().pending_requests.is_empty()
+                                && !secrets::any_pending(&control.state())
                                 && pending.is_none()
                             {
                                 break;
@@ -3648,16 +3754,11 @@ impl Ui {
                                         break;
                                     }
                                 }
-                                secrets::PromptOutcome::Resolve {
-                                    request_id,
-                                    decision,
-                                } => {
+                                secrets::PromptOutcome::Resolve(decision) => {
                                     if pending.is_none() {
                                         prompt.busy = true;
-                                        pending_id = Some(request_id.clone());
-                                        pending = Some(tokio::spawn(
-                                            control.resolve(&request_id, decision),
-                                        ));
+                                        pending_id = Some(decision.request_id.clone());
+                                        pending = Some(tokio::spawn(control.resolve(decision)));
                                     }
                                 }
                                 secrets::PromptOutcome::Unlock {
@@ -3705,19 +3806,20 @@ impl Ui {
                 if refresh {
                     updates.borrow_and_update();
                     let table = match self.commands.prepare(":skills all") {
-                        Ok(Some(output)) => {
-                            output.table.unwrap_or(bruh_core::plugin::CommandTable {
+                        Ok(Some(output)) => match output.table.into_option() {
+                            Some(table) => table,
+                            None => bruh_proto::pb::CommandTableInfo {
                                 title: "Skills".into(),
-                                notice: output.message,
+                                notice: output.message.unwrap_or_default(),
                                 ..Default::default()
-                            })
-                        }
-                        Ok(None) => bruh_core::plugin::CommandTable {
+                            },
+                        },
+                        Ok(None) => bruh_proto::pb::CommandTableInfo {
                             title: "Skills".into(),
                             notice: "The skills plugin is disabled.".into(),
                             ..Default::default()
                         },
-                        Err(error) => bruh_core::plugin::CommandTable {
+                        Err(error) => bruh_proto::pb::CommandTableInfo {
                             title: "Skills".into(),
                             notice: format!("Could not list skills: {error:#}"),
                             ..Default::default()
@@ -3760,7 +3862,7 @@ impl Ui {
             return Ok(());
         };
         let snapshot = self.inbox.snapshot();
-        let current = snapshot.session_path;
+        let current = link::path(&snapshot.session_path);
         let selected = {
             let width = screen.width().max(1);
             let _alt = AltScreen::enter(screen)?;
@@ -3770,18 +3872,14 @@ impl Ui {
                     viewport: Viewport::Fullscreen,
                 },
             )?;
-            type Load =
-                Pin<Box<dyn Future<Output = Result<(sessions::Pager, Vec<String>)>> + Send>>;
+            type Load = Pin<Box<dyn Future<Output = Result<sessions::Pager>> + Send>>;
             let path = current.clone();
             // A name just given may be what creates the current session's
             // journal; list the catalog after it, not beside it.
             let written = self.name_saves.written();
             let mut loading: Option<Load> = Some(Box::pin(async move {
                 written.await;
-                Ok((
-                    sessions::Pager::new(store, path.as_deref()).await?,
-                    Vec::new(),
-                ))
+                sessions::Pager::new(store, path.as_deref()).await
             }));
             let mut pager: Option<sessions::Pager> = None;
             let mut pending_keys = VecDeque::new();
@@ -3817,10 +3915,7 @@ impl Ui {
                         result = async { loading.as_mut().unwrap().await }, if loading.is_some() => {
                             loading = None;
                             match result {
-                                Ok((loaded, notes)) => {
-                                    pager = Some(loaded);
-                                    if !notes.is_empty() { self.message = Some(notes.join("; ")); }
-                                }
+                                Ok(loaded) => pager = Some(loaded),
                                 Err(error) => {
                                     self.message = Some(format!("session catalog: {error:#}"));
                                     break None;
@@ -3878,7 +3973,7 @@ impl Ui {
                     searching = true;
                     loading = Some(Box::pin(async move {
                         page.start_search().await?;
-                        Ok((page, Vec::new()))
+                        Ok(page)
                     }));
                     continue;
                 }
@@ -3892,26 +3987,14 @@ impl Ui {
                 ) {
                     let path = current.clone();
                     loading = Some(Box::pin(async move {
-                        let notes = match key.code {
-                            KeyCode::Up | KeyCode::Char('k') => {
-                                page.up().await?;
-                                Vec::new()
-                            }
-                            KeyCode::Down | KeyCode::Char('j') => {
-                                page.down().await?;
-                                Vec::new()
-                            }
-                            KeyCode::PageDown => {
-                                page.next_page().await?;
-                                Vec::new()
-                            }
-                            KeyCode::PageUp => {
-                                page.previous_page().await?;
-                                Vec::new()
-                            }
+                        match key.code {
+                            KeyCode::Up | KeyCode::Char('k') => page.up().await?,
+                            KeyCode::Down | KeyCode::Char('j') => page.down().await?,
+                            KeyCode::PageDown => page.next_page().await?,
+                            KeyCode::PageUp => page.previous_page().await?,
                             _ => page.refresh(path.as_deref()).await?,
-                        };
-                        Ok((page, notes))
+                        }
+                        Ok(page)
                     }));
                 } else {
                     pager = Some(page);
@@ -3919,7 +4002,10 @@ impl Ui {
             }
         };
         if let Some(session) = selected {
-            self.select_saved_session(snapshot.generation, session);
+            self.select_saved_session(
+                snapshot.generation,
+                std::path::PathBuf::from(session.path.unwrap_or_default()),
+            );
         }
         self.refit_with_keys(screen, keys).await
     }
@@ -3943,14 +4029,20 @@ impl Ui {
     ) -> Result<()> {
         // The provider list is local, so the picker opens on the keystroke. The
         // catalogs are fetched underneath it and fill in as they land.
-        let names: Vec<ProviderId> = self.opts.providers.names().into_iter().cloned().collect();
+        let names = self
+            .opts
+            .providers
+            .as_ref()
+            .map(|providers| provider_names(&providers.list()))
+            .unwrap_or_default();
 
         let snapshot = self.inbox.snapshot();
         let provider = snapshot
             .settings
-            .as_ref()
-            .map_or(&self.status.provider, |settings| &settings.provider);
-        let mut picker = picker::Picker::new(names.clone(), provider);
+            .as_option()
+            .and_then(|settings| settings.provider.as_option())
+            .map_or_else(|| self.status.provider.clone(), link::provider_id);
+        let mut picker = picker::Picker::new(names.clone(), &provider);
         if picker.is_empty() {
             return Ok(());
         }
@@ -3964,11 +4056,17 @@ impl Ui {
         if let Some((provider, model, effort)) = chosen {
             self.queue_panel_selection(
                 snapshot.generation,
-                bruh_core::action::Action::Select {
-                    provider,
+                link::action(ActionKind::Select(Box::new(pb::ActionSelect {
+                    provider: pb::ProviderIdentity {
+                        r#type: provider.kind.clone(),
+                        name: provider.name.clone(),
+                        ..Default::default()
+                    }
+                    .into(),
                     model,
                     effort,
-                },
+                    ..Default::default()
+                }))),
             );
         }
         self.refit_with_keys(screen, keys).await
@@ -3984,16 +4082,12 @@ impl Ui {
         panel: &mut impl ProviderPanel,
         keys: &mut Keys,
     ) -> Result<Option<(ProviderId, String, Option<String>)>> {
-        let providers = self.opts.providers.clone();
-        let login = self.opts.provider_login.clone();
-        // Attached readiness is a cache. Refresh it before choosing which
-        // providers need catalogs or sign-in, without holding up picker input.
-        let refresh = async {
-            match &login {
-                Some(login) => login.refresh().await,
-                None => Ok(()),
-            }
+        let Some(providers) = self.opts.providers.clone() else {
+            return Ok(None);
         };
+        // Readiness is as last listed. List it again before choosing which
+        // providers need catalogs or sign-in, without holding up picker input.
+        let refresh = providers.refresh();
         tokio::pin!(refresh);
         let mut refreshing = true;
         let mut fetch = futures_util::stream::FuturesUnordered::new();
@@ -4038,8 +4132,9 @@ impl Ui {
                     match result {
                         // Load independent catalogs concurrently, so a held
                         // lookup never keeps the others on "loading…".
-                        Ok(()) => fetch.extend(names.iter().cloned().map(|name| {
-                            load_catalog(providers.clone(), login.clone(), name)
+                        Ok(list) => fetch.extend(names.iter().cloned().map(|name| {
+                            let entry = listed(&list, &name).cloned();
+                            load_catalog(providers.clone(), entry, name)
                         })),
                         Err(error) => {
                             for name in names {
@@ -4055,9 +4150,18 @@ impl Ui {
                         match catalog {
                             CatalogLoad::Ready(catalog, unavailable) => {
                                 for choice in &catalog {
-                                    self.inbox.observe_effort_options(
-                                        &name, &choice.id, choice.effort.clone(),
-                                    );
+                                    self.inbox.observe_effort_options(pb::ObservedEffortOptions {
+                                        provider: pb::ProviderIdentity {
+                                            r#type: name.kind.clone(),
+                                            name: name.name.clone(),
+                                            ..Default::default()
+                                        }
+                                        .into(),
+                                        model: choice.id.clone(),
+                                        levels: choice.info.efforts.clone(),
+                                        default_effort: choice.info.default_effort.clone(),
+                                        ..Default::default()
+                                    });
                                 }
                                 picker.set_catalog(&name, catalog, unavailable);
                             },
@@ -4101,20 +4205,13 @@ impl Ui {
                     effort,
                 } => return Ok(Some((provider, model, effort))),
                 picker::Outcome::Login { provider } => {
-                    let Some(login) = self.opts.provider_login.clone() else {
-                        picker.set_unavailable(&provider, "this frontend cannot log in".into());
-                        continue;
-                    };
                     picker.set_authenticating(&provider);
                     panel.draw(|frame| view::picker_panel(frame, picker))?;
-                    match sign_in(panel, keys, login.as_ref(), &provider).await? {
+                    match sign_in(panel, keys, &providers, &provider).await? {
                         Some(Ok(())) => {
                             picker.set_loading(&provider);
-                            fetch.push(load_catalog(
-                                providers.clone(),
-                                self.opts.provider_login.clone(),
-                                provider,
-                            ));
+                            let entry = listed(&providers.list(), &provider).cloned();
+                            fetch.push(load_catalog(providers.clone(), entry, provider));
                         }
                         Some(Err(error)) => picker.set_login(&provider, Some(error.to_string())),
                         None => picker.set_login(&provider, None),
@@ -4139,28 +4236,31 @@ impl Ui {
         open: impl FnOnce(&mut dyn Screen) -> Result<P>,
     ) -> Result<()> {
         let provider = self.status.provider.clone();
-        let Some(login) = self
+        let Some(providers) = self
             .opts
-            .provider_login
+            .providers
             .clone()
-            .filter(|login| login.supports(&provider))
+            .filter(|providers| supports_login(&providers.list(), &provider))
         else {
             return Ok(());
         };
-        if let Err(error) = login.refresh().await {
-            self.diagnostic(
-                Severity::Warning,
-                "login",
-                format!("could not check provider readiness: {error:#}"),
-            );
-            return self.draw_now(screen);
-        }
-        if !needs_login(&self.opts.providers, &provider) {
+        let list = match providers.refresh().await {
+            Ok(list) => list,
+            Err(error) => {
+                self.diagnostic(
+                    Severity::Warning,
+                    "login",
+                    format!("could not check provider readiness: {error:#}"),
+                );
+                return self.draw_now(screen);
+            }
+        };
+        if !needs_login(&list, &provider) {
             return Ok(());
         }
         let completed = {
             let mut panel = open(screen)?;
-            sign_in(&mut panel, keys, login.as_ref(), &provider).await?
+            sign_in(&mut panel, keys, &providers, &provider).await?
         };
         self.refit_with_keys(screen, keys).await?;
         let provider = provider.label();
@@ -4186,7 +4286,7 @@ impl Ui {
         self.draw_now(screen)
     }
 
-    fn queue_panel_selection(&mut self, generation: u64, action: bruh_core::action::Action) {
+    fn queue_panel_selection(&mut self, generation: u64, action: pb::ActionSpec) {
         if self.inbox.push_action_for(generation, action).is_none() {
             self.message =
                 Some("session changed while the panel was open; reopen it to select".into());
@@ -4437,16 +4537,7 @@ impl Ui {
                             return Action::Skills;
                         }
                         match self.commands.prepare(&line) {
-                            Ok(Some(output)) => {
-                                if let Some(control) = output.control {
-                                    Action::Control(control)
-                                } else if let Some(input) = output.input {
-                                    self.message = Some(output.message);
-                                    Action::Plugin(input)
-                                } else {
-                                    Action::Message(output.message)
-                                }
-                            }
+                            Ok(Some(output)) => Action::Message(output.message.unwrap_or_default()),
                             Ok(None) => Self::command(&line),
                             Err(error) => {
                                 self.keep_draft(&line);
@@ -4551,7 +4642,8 @@ impl Ui {
 
     fn reset_turn_work(&mut self) {
         self.turn_started = None;
-        self.turn_cost = Cost::default();
+        self.turn_cost = pb::Cost::default();
+        self.turn_base = self.cost.clone();
         self.turn_tools = 0;
         self.turn_failed = None;
     }
@@ -4568,279 +4660,170 @@ impl Ui {
 
     /// The session moved: everything that shows where it is follows, and the
     /// transcript says where it went and what it loaded there.
-    fn moved(&mut self, moved: bruh_core::action::Directory) {
+    fn moved(&mut self, moved: &pb::DirectoryOutcome) {
         let home = self.places.home.clone();
-        self.pwd = view::pwd(&moved.cwd, home.as_deref());
-        self.places.cwd = Some(moved.cwd.clone());
+        let cwd = std::path::PathBuf::from(&moved.cwd);
+        self.pwd = view::pwd(&cwd, home.as_deref());
+        self.places.cwd = Some(cwd);
         self.tool_transcript.set_places(self.places.clone());
         let mut lines = vec![view::note(&format!("directory  {}", self.pwd))];
-        lines.extend(view::context_files(&moved.context_files, home.as_deref()));
+        let context_files: Vec<std::path::PathBuf> =
+            moved.context_files.iter().map(Into::into).collect();
+        lines.extend(view::context_files(&context_files, home.as_deref()));
         self.emit(lines);
         self.message = Some(format!("cd {}", self.pwd));
-        self.previous_dir = Some(moved.previous);
+        self.previous_dir = Some(moved.previous.clone().into());
     }
 
-    fn selected(&mut self, selection: bruh_core::action::Selection) {
-        self.status.provider = selection.settings.provider;
-        self.status.model = selection.settings.model;
-        self.status.effort = selection
-            .settings
-            .effort
-            .or(selection.options.default)
+    fn selected(&mut self, selection: &pb::SelectionOutcome) {
+        let settings = selection.settings.as_option();
+        if let Some(id) = settings.and_then(|settings| settings.provider.as_option()) {
+            self.status.provider = link::provider_id(id);
+        }
+        self.status.model = settings.map(|s| s.model.clone()).unwrap_or_default();
+        self.status.effort = settings
+            .and_then(|settings| settings.effort.clone())
+            .or_else(|| selection.default_effort.clone())
             .unwrap_or_else(|| "default".into());
-        self.status.window = selection.window;
+        self.status.window = selection.context_window;
+    }
+
+    /// Fold core's `ev` as the host publishes it for the root: tests script
+    /// the conversation in core's events and the terminal reads the
+    /// protocol's changes the host's own projection makes of them.
+    #[cfg(test)]
+    fn event(&mut self, ev: Event, screen: &mut dyn Screen) -> Result<()> {
+        self.fold_event(ev, screen.width().max(1))
     }
 
     #[cfg(test)]
-    fn event(&mut self, ev: Event, screen: &mut dyn Screen) -> Result<()> {
-        self.fold(ev, screen.width().max(1))
+    fn fold_event(&mut self, ev: Event, width: usize) -> Result<()> {
+        let projection = self
+            .projection
+            .get_or_insert_with(|| bruh_web::Projection::new(agents::ROOT));
+        for news in tests::news(projection, ev) {
+            self.root_news(news, width)?;
+        }
+        Ok(())
     }
 
-    /// Fold one event of the root's turn into the UI's state: status, cost,
-    /// and rows queued for scrollback. Paints nothing, so it runs the same
+    /// Fold one change to the root into the UI's state: status, cost, and
+    /// rows queued for scrollback. Paints nothing, so it runs the same
     /// whatever owns the screen; the next frame shows the result.
-    fn fold(&mut self, ev: Event, width: usize) -> Result<()> {
+    fn fold(&mut self, change: Change, width: usize) -> Result<()> {
         // The agent can finish in the same poll that queues its final events.
         // Drain task news here too, before those events start another message.
         self.fold_task_backlog(width)?;
-        match ev {
-            Event::Delivery(_) => {} // Draw from the inbox's current snapshot.
-            Event::SessionNameChanged {
-                path,
-                generation,
-                revision,
-                name,
-            } => {
-                self.session_name_changed(path, generation, revision, name);
-            }
-            Event::SettingsChanged(settings) => {
-                self.status.provider = settings.provider.clone();
-                self.status.model = settings.model.clone();
-                self.status.effort = settings.effort.clone().unwrap_or_else(|| "default".into());
-                self.selection_saves.push(settings);
-            }
-            Event::ActionStarted(_) => {}
-            Event::ActionFinished {
-                action,
-                result,
-                elapsed,
-            } => {
-                use bruh_core::action::{Action as Command, Outcome};
-                self.progress = None;
-                match result {
-                    Ok(Outcome::Effort {
-                        settings,
-                        options,
-                        changed,
-                    }) => {
-                        self.status.effort = settings
-                            .effort
-                            .or(options.default)
-                            .unwrap_or_else(|| "default".into());
-                        self.message = Some(if changed {
-                            format!("effort: {} — cache is cold", self.status.effort)
-                        } else if options.levels.is_empty() {
-                            format!("{} has no selectable effort", self.status.model)
-                        } else {
-                            format!(
-                                "effort: {} — available: {}",
-                                self.status.effort,
-                                options.levels.join(", ")
-                            )
-                        });
-                    }
-                    Ok(Outcome::Selection(selection)) => {
-                        self.selected(selection);
-                        self.message = Some(format!(
-                            "switched to {}/{} · effort {} — cache is cold",
-                            self.status.provider.label(),
-                            self.status.model,
-                            self.status.effort
-                        ));
-                    }
-                    Ok(Outcome::Resumed(resumed)) => {
-                        self.view_root();
-                        self.flush_streaming()?;
-                        self.flush_batch()?;
-                        self.cost = resumed.cost;
-                        self.context_known = resumed.cost.steps == 0 || resumed.context_measured;
-                        self.reset_turn_work();
-                        self.md = None;
-                        self.streaming.clear();
-                        self.drawn = view::Drawn::default();
-                        self.attempt_output = false;
-                        self.tool_transcript = view::ToolTranscript::new(self.places.clone());
-                        self.session_name_revision = 0;
-                        self.session_name = self
-                            .name_saves
-                            .desired(&resumed.path)
-                            .unwrap_or(resumed.name);
-                        self.status = Status::new(
-                            resumed.selection.settings.provider.clone(),
-                            &resumed.selection.settings.model,
-                        )
-                        .with_cost(self.cost);
-                        self.selected(resumed.selection);
-                        self.emit(vec![view::note(&format!(
-                            "session  {}",
-                            display_path(&resumed.path)
-                        ))]);
-                        self.emit_history(width, &resumed.items, resumed.human_turns, None);
-                        self.message = Some(format!("resumed {}", resumed.path.display()));
-                    }
-                    Ok(Outcome::Directory(moved)) => {
-                        self.moved(moved);
-                    }
-                    Ok(Outcome::Name(name)) => {
-                        self.message = Some(match (&name, &action.action) {
-                            (Some(name), Command::InspectName) => format!("session name: {name}"),
-                            (Some(name), _) => format!("session named: {name}"),
-                            (None, Command::InspectName) => "session is unnamed".into(),
-                            (None, _) => "session name cleared".into(),
-                        });
-                        self.session_name = name;
-                    }
-                    Ok(Outcome::Compact(outcome)) => {
-                        let message = match outcome {
-                            bruh_core::CompactionOutcome::NothingToCompact => {
-                                "nothing old enough to compact".into()
-                            }
-                            bruh_core::CompactionOutcome::Compacted {
-                                before,
-                                after,
-                                introduced,
-                            } => {
-                                for item in introduced {
-                                    self.emit_item(width, &item);
-                                }
-                                format!("compacted history: {before} items → {after}")
-                            }
-                        };
-                        self.emit(vec![view::note(&format!(
-                            "{message} in {}",
-                            fmt::duration(elapsed)
-                        ))]);
-                        self.message = None;
-                    }
-                    Err(error) => {
-                        // The user asked for this; a refusal only in the
-                        // diagnostics badge looks like nothing happened.
-                        let summary = error.lines().next().unwrap_or_default();
-                        self.message = Some(match &action.action {
-                            Command::Resume(path) => {
-                                format!("can't resume {}: {summary}", display_path(path))
-                            }
-                            _ => summary.to_string(),
-                        });
-                        self.diagnostic(Severity::Error, "command", error);
+        match change {
+            // Drawn from the queue's current snapshot.
+            Change::Delivery(_) => {}
+            Change::Status(status) => self.root_status(&status, width)?,
+            Change::Delta(delta) => match delta.kind.as_known() {
+                Some(pb::delta::Kind::KIND_REASONING) => {
+                    if self.opts.show_reasoning {
+                        self.fold_reasoning(width, &delta.text)?;
                     }
                 }
+                _ => self.fold_text(width, &delta.text)?,
+            },
+            Change::Entry(entry) => self.root_settled(*entry, width)?,
+            Change::Notice(notice) => self.root_notice(*notice)?,
+            Change::Progress(progress) => {
+                let (completed, total) = (progress.completed as usize, progress.total as usize);
+                self.progress = (completed < total).then(|| {
+                    format!(
+                        "{} · Esc to cancel",
+                        fmt::progress(&progress.purpose, completed, total)
+                    )
+                });
             }
-            Event::TextDelta(d) => self.fold_text(width, &d)?,
-            Event::ReasoningDelta(d) if self.opts.show_reasoning => {
-                self.fold_reasoning(width, &d)?
-            }
-            Event::ReasoningDelta(_) => {}
-            // Reaches the UI through the session-long channel instead, since a
-            // task usually lands when no turn is running to carry it.
-            Event::Task { .. } => {}
-            Event::Repaired(what) => {
-                self.diagnostic(
-                    Severity::Warning,
-                    "history",
-                    format!("repaired history: {what}"),
+            Change::NestedCall(call) => {
+                let finished = call
+                    .finished
+                    .then(|| (call.is_error, call.elapsed_ns.map(Duration::from_nanos)));
+                self.tool_transcript.nested(
+                    &call.id,
+                    call.index as usize,
+                    call.name,
+                    call.args,
+                    finished,
                 );
             }
-            Event::Item(item) => {
-                // Whatever streamed is already in scrollback, line by line. Only
-                // the unfinished tail is still live, so finish it — reprinting
-                // the item would duplicate everything above it.
-                self.flush_streaming()?;
-                // Asked per kind, because this item is one of a batch and the
-                // others have their own answer.
-                // Tool items go through the canonical transcript projector at
-                // ToolStart/ToolEnd. Their durable Item event (later, or for a
-                // result proposing plugin facts just before its ToolEnd) is
-                // not a repaint.
-                let shown_live = matches!(item, Item::ToolCall { .. } | Item::ToolResult { .. });
-                if !shown_live && self.drawn.needs_print(&item) {
-                    if item.is_human_input() {
-                        if self.turn_cost.steps > 0 || self.turn_tools > 0 {
-                            self.finish_turn_work("continued")?;
-                        }
-                        self.start_turn_work();
-                    }
-                    self.emit_item(width, &item);
+            Change::TurnEnded(ended) => return self.turn_ended(*ended, width),
+        }
+        // Marked, not painted. The caller decides when a frame is due, because
+        // only it knows whether more events are already waiting.
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// A settled entry of the root's transcript.
+    fn root_settled(&mut self, item: pb::Entry, width: usize) -> Result<()> {
+        // Sealed by the retry notice already: replay keeps it, live output
+        // does not draw it again.
+        if item.failed_attempt.unwrap_or(false) {
+            return Ok(());
+        }
+        if let Some(entry::Kind::ToolResult(result)) = &item.kind {
+            // A repair for a call that never returned is the turn's end's
+            // to show, not a completion.
+            if result.synthetic.is_some() {
+                return Ok(());
+            }
+            self.tools.0 += 1;
+            self.conversation.break_section();
+            let lines = self
+                .tool_transcript
+                .push(&item, &self.palette.borrow().markdown.syntax);
+            self.emit_bruh(lines);
+            return Ok(());
+        }
+        // Whatever streamed is already in scrollback, line by line. Only
+        // the unfinished tail is still live, so finish it — reprinting
+        // the item would duplicate everything above it.
+        self.flush_streaming()?;
+        // Asked per kind, because this item is one of a batch and the
+        // others have their own answer. A call is drawn when the root's
+        // status says it started; its entry is not a repaint.
+        let shown_live = matches!(item.kind, Some(entry::Kind::ToolCall(_)));
+        if !shown_live && self.drawn.needs_print(&item) {
+            if entry::is_human_input(&item) {
+                if self.turn_cost.steps > 0 || self.turn_tools > 0 {
+                    self.finish_turn_work("continued")?;
                 }
+                self.start_turn_work();
             }
-            Event::ToolStart { id, name, args, of } => {
-                // Set, not incremented: every call in a batch carries the same
-                // total, so the status bar knows the denominator from the first
-                // one rather than counting up to it.
-                self.tools.1 = of;
-                self.turn_tools += 1;
-                self.flush_streaming()?;
-                self.conversation.break_section();
-                // A pending tool already has a shaded live block, even before
-                // the durable projector has any result rows to append.
-                self.conversation.start_bruh(&self.palette.borrow());
-                let item = Item::ToolCall {
-                    id,
-                    name,
-                    args,
-                    opaque: None,
-                };
-                let lines = self
-                    .tool_transcript
-                    .push(&item, &self.palette.borrow().markdown.syntax);
-                self.emit_bruh(lines);
-            }
-            Event::NestedCall {
-                id,
-                index,
-                name,
-                args,
-                state,
-            } => {
-                self.tool_transcript.nested(&id, index, name, args, state);
-                self.dirty = true;
-            }
-            Event::ToolEnd {
-                id,
-                output,
-                is_error,
-                elapsed,
-                presentation,
-                output_kind,
-                metadata,
-            } => {
-                self.tools.0 += 1;
-                self.conversation.break_section();
-                let item = Item::ToolResult {
-                    id,
-                    output,
-                    is_error,
-                    presentation,
-                    output_kind,
-                    metadata: *metadata,
-                    synthetic: None,
-                    elapsed,
-                    images: Vec::new(),
-                };
-                let lines = self
-                    .tool_transcript
-                    .push(&item, &self.palette.borrow().markdown.syntax);
-                self.emit_bruh(lines);
-            }
-            Event::Usage {
-                usage,
-                elapsed,
-                ttft,
-                ..
-            } => {
+            self.emit_item(width, &item);
+        }
+        Ok(())
+    }
+
+    /// The root's status, whole: what changed since the last one is what
+    /// the terminal shows (a step's usage, new settings, an action's end,
+    /// the phase, a call starting).
+    fn root_status(&mut self, status: &pb::AgentStatus, width: usize) -> Result<()> {
+        // The session's cost is the host's, which sums every step: this
+        // turn's is what it added since the turn began.
+        if let Some(cost) = status.cost.as_option()
+            && *cost != self.cost
+        {
+            self.cost = cost.clone();
+            self.turn_cost = tokens::since(&self.cost, &self.turn_base);
+            self.status.set_cost(&self.cost);
+        }
+        if let Some(usage) = status.last_step_usage.as_option() {
+            let (elapsed, ttft) = tokens::timing(usage);
+            if usage.auxiliary {
+                if self.turn_started.is_none() {
+                    self.emit(vec![view::note(&format!(
+                        "auxiliary: {}",
+                        tokens::step(usage, elapsed, ttft)
+                    ))]);
+                }
+            } else {
                 // Whatever is still live belongs above this line, not below it.
                 self.flush_streaming()?;
-                // This event ends the round trip and the item batch is already
+                // This ends the round trip and the item batch is already
                 // past, so the streamed-flags belong to it and stop here.
                 self.drawn.finish_response();
                 self.attempt_output = false;
@@ -4849,127 +4832,267 @@ impl Ui {
                 // a turn.
                 self.tools = (0, 0);
                 self.flush_batch()?;
-                self.cost.record(usage);
                 self.context_known = true;
-                self.turn_cost.record(usage);
-                self.status.set_cost(self.cost);
                 // Timing belongs to this request, not the aggregate footer:
                 // neither TTFT nor generation speed can be recovered from Cost.
-                self.emit_bruh(vec![view::step_usage(&usage, elapsed, ttft)]);
+                self.emit_bruh(vec![view::step_usage(usage, elapsed, ttft)]);
+                // Task news that waited for the streamed text lands before
+                // the calls this step starts, as it did between events.
+                self.fold_task_backlog(width)?;
             }
-            Event::AuxiliaryUsage {
-                usage,
-                elapsed,
-                ttft,
-            } => {
-                self.cost.record_auxiliary(usage);
-                self.turn_cost.record_auxiliary(usage);
-                self.status.set_cost(self.cost);
-                if self.turn_started.is_none() {
-                    self.emit(vec![view::note(&format!(
-                        "auxiliary: {}",
-                        fmt::step(&usage, elapsed, ttft)
-                    ))]);
-                }
+        }
+        if let Some(id) = status.provider.as_option() {
+            let effort = (!status.effort.is_empty()).then(|| status.effort.clone());
+            let next = (link::provider_id(id), status.model.clone(), effort);
+            if self.seen.settings.as_ref() != Some(&next) {
+                self.seen.settings = Some(next.clone());
+                let (provider, model, effort) = next;
+                self.status.provider = provider.clone();
+                self.status.model = model.clone();
+                self.status.effort = effort.clone().unwrap_or_else(|| "default".into());
+                self.selection_saves.push(bruh_core::action::Settings {
+                    provider,
+                    model,
+                    effort,
+                });
             }
-            Event::Retry {
-                attempt,
-                max_retries,
-                delay,
-                error,
-                reset_output,
-            } => {
-                if reset_output {
-                    self.retry_boundary()?;
-                }
-                self.diagnostic(
-                    Severity::Warning,
-                    "provider",
-                    fmt::retry(attempt, max_retries, delay, &error),
-                );
+        }
+        if let Some(finished) = status.action_finished.as_option() {
+            self.action_finished(finished, width)?;
+        }
+        let phase = view::phase(status.phase.as_known());
+        if phase != self.seen.phase {
+            self.seen.phase = phase;
+            if phase == pb::Phase::AwaitingProvider && self.turn_started.is_none() {
+                // Runtime input can wake a provider without a new human
+                // message. Local commands alone must not open a work footer.
+                self.start_turn_work();
             }
-            Event::StopEvaluated {
-                source,
-                outcome,
-                message,
-            } => {
+            self.status.phase = phase;
+            if phase == pb::Phase::Idle {
+                self.progress = None;
+            }
+        }
+        match status
+            .activity
+            .as_option()
+            .and_then(|call| Some((call.id.as_deref().filter(|id| !id.is_empty())?, call)))
+        {
+            Some((id, call)) if self.seen.activity.as_deref() != Some(id) => {
+                self.seen.activity = Some(id.to_owned());
+                // Set, not incremented: every call in a batch carries the same
+                // total, so the status bar knows the denominator from the first
+                // one rather than counting up to it.
+                self.tools.1 = call.of.unwrap_or(1).max(1) as usize;
+                self.turn_tools += 1;
                 self.flush_streaming()?;
-                self.flush_batch()?;
-                self.emit(view::stop_evaluated(&source, outcome, &message));
+                self.conversation.break_section();
+                // A pending tool already has a shaded live block, even before
+                // the durable projector has any result rows to append.
+                self.conversation.start_bruh(&self.palette.borrow());
+                let item = pb::Entry {
+                    kind: Some(entry::Kind::ToolCall(Box::new(pb::ToolCall {
+                        id: id.to_owned(),
+                        name: call.tool.clone(),
+                        args: call.args.clone(),
+                        ..Default::default()
+                    }))),
+                    ..Default::default()
+                };
+                let lines = self
+                    .tool_transcript
+                    .push(&item, &self.palette.borrow().markdown.syntax);
+                self.emit_bruh(lines);
             }
-            Event::Notice { source, message } => {
-                if source == "provider_retry" {
-                    self.retry_boundary()?;
-                }
-                if source == "startup" {
-                    let snapshot = self.inbox.snapshot();
-                    if let Some(settings) = &snapshot.settings {
-                        self.status.effort = settings
-                            .effort
-                            .clone()
-                            .or_else(|| self.metadata.default_effort(&snapshot).map(str::to_owned))
-                            .unwrap_or_else(|| "default".into());
-                    }
-                }
-                // A session switch that failed, chosen here or run by the
-                // host: said where the human looks.
-                if source == "session" || source == "switch" {
-                    self.message = Some(message.lines().next().unwrap_or_default().to_string());
-                    self.diagnostic(Severity::Error, source, message);
-                } else if source == link::CONNECTION {
-                    self.message = Some(message.lines().next().unwrap_or_default().to_string());
-                    self.diagnostic(Severity::Warning, source, message);
-                } else if source == "command" {
-                    self.flush_streaming()?;
-                    self.flush_batch()?;
-                    self.emit(vec![view::note(&format!("{source}: {message}"))]);
-                } else if source == "startup" {
-                    self.diagnostic(Severity::Warning, source, message);
+            None => self.seen.activity = None,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// A queued action finished: what it did, said where the human looks.
+    fn action_finished(&mut self, finished: &pb::ActionFinishedUpdate, width: usize) -> Result<()> {
+        use pb::__buffa::oneof::action_finished_update::Result as Finished;
+        let (Some(action), Some(result)) = (
+            finished
+                .action
+                .as_option()
+                .and_then(|pending| pending.action.as_option()),
+            finished.result.as_ref(),
+        ) else {
+            return Ok(());
+        };
+        self.progress = None;
+        match result {
+            Finished::Effort(effort) => {
+                self.status.effort = effort
+                    .settings
+                    .as_option()
+                    .and_then(|settings| settings.effort.clone())
+                    .or_else(|| effort.default_effort.clone())
+                    .unwrap_or_else(|| "default".into());
+                self.message = Some(if effort.changed {
+                    format!("effort: {} — cache is cold", self.status.effort)
+                } else if effort.levels.is_empty() {
+                    format!("{} has no selectable effort", self.status.model)
                 } else {
-                    self.diagnostic(Severity::Info, source, message);
-                }
-            }
-            Event::SessionSwitch(progress) => {
-                self.apply_switch_progress(progress);
-            }
-            Event::Progress {
-                purpose,
-                completed,
-                total,
-            } => {
-                self.progress = (completed < total).then(|| {
                     format!(
-                        "{} · Esc to cancel",
-                        fmt::progress(&purpose, completed, total)
+                        "effort: {} — available: {}",
+                        self.status.effort,
+                        effort.levels.join(", ")
                     )
                 });
             }
-            Event::Phase(p) => {
-                if p == bruh_core::state::Phase::AwaitingProvider && self.turn_started.is_none() {
-                    // Runtime input can wake a provider without a new human
-                    // message. Local commands alone must not open a work footer.
-                    self.start_turn_work();
-                }
-                self.status.phase = p;
-                if p == bruh_core::state::Phase::Idle {
-                    self.progress = None;
-                }
+            Finished::Selection(selection) => {
+                self.selected(selection);
+                self.message = Some(format!(
+                    "switched to {}/{} · effort {} — cache is cold",
+                    self.status.provider.label(),
+                    self.status.model,
+                    self.status.effort
+                ));
             }
-            Event::Error(e) => {
-                if self.turn_failed.is_none() {
-                    let line = e.lines().next().unwrap_or_default();
-                    self.turn_failed = Some(view::clip_columns(line, 400));
-                }
-                self.progress = None;
-                self.flush_streaming()?;
-                self.flush_batch()?;
-                self.diagnostic(Severity::Error, "root", e);
+            Finished::Directory(moved) => self.moved(moved),
+            Finished::Name(name) => {
+                let name = (!name.is_empty()).then(|| name.clone());
+                let inspect = matches!(action.kind, Some(ActionKind::InspectName(_)));
+                self.message = Some(match (&name, inspect) {
+                    (Some(name), true) => format!("session name: {name}"),
+                    (Some(name), false) => format!("session named: {name}"),
+                    (None, true) => "session is unnamed".into(),
+                    (None, false) => "session name cleared".into(),
+                });
+                self.session_name = name;
             }
-            Event::FinalResponse { .. } | Event::TurnEnd => {}
+            Finished::Compact(compact) => {
+                let message = if compact.compacted {
+                    for item in &compact.introduced {
+                        self.emit_item(width, item);
+                    }
+                    format!(
+                        "compacted history: {} items → {}",
+                        compact.before, compact.after
+                    )
+                } else {
+                    "nothing old enough to compact".into()
+                };
+                self.emit(vec![view::note(&format!(
+                    "{message} in {}",
+                    fmt::duration(Duration::from_millis(finished.elapsed_ms))
+                ))]);
+                self.message = None;
+            }
+            Finished::Error(error) => {
+                // The user asked for this; a refusal only in the
+                // diagnostics badge looks like nothing happened.
+                let summary = error.lines().next().unwrap_or_default();
+                self.message = Some(match &action.kind {
+                    Some(ActionKind::Resume(path)) => {
+                        format!("can't resume {}: {summary}", display_path(Path::new(path)))
+                    }
+                    _ => summary.to_string(),
+                });
+                self.diagnostic(Severity::Error, "command", error.clone());
+            }
         }
-        // Marked, not painted. The caller decides when a frame is due, because
-        // only it knows whether more events are already waiting.
-        self.dirty = true;
+        Ok(())
+    }
+
+    /// Something the root's host tells the human that is not part of the
+    /// transcript.
+    fn root_notice(&mut self, notice: pb::Notice) -> Result<()> {
+        if let Some(retry) = notice.retry.as_option() {
+            if retry.reset_output {
+                self.retry_boundary()?;
+            }
+            self.diagnostic(
+                Severity::Warning,
+                "provider",
+                fmt::retry(
+                    retry.attempt,
+                    retry.max_retries,
+                    Duration::from_millis(retry.delay_ms),
+                    &retry.error,
+                ),
+            );
+            return Ok(());
+        }
+        if let Some(stop) = notice.stop_evaluated.as_option() {
+            self.flush_streaming()?;
+            self.flush_batch()?;
+            self.emit(view::stop_evaluated(
+                &stop.source,
+                stop.outcome.as_known(),
+                &stop.message,
+            ));
+            return Ok(());
+        }
+        if notice.repaired.unwrap_or(false) {
+            self.diagnostic(
+                Severity::Warning,
+                "history",
+                format!("repaired history: {}", notice.text),
+            );
+            return Ok(());
+        }
+        if notice.core_error {
+            return self.root_error(notice.text);
+        }
+        let (source, message) = match notice.source.filter(|source| !source.is_empty()) {
+            Some(source) => {
+                let message = notice
+                    .text
+                    .strip_prefix(&format!("{source}: "))
+                    .unwrap_or(&notice.text)
+                    .to_string();
+                (source, message)
+            }
+            None => ("daemon".to_string(), notice.text),
+        };
+        if source == "provider_retry" {
+            self.retry_boundary()?;
+        }
+        if source == "startup" {
+            let snapshot = self.inbox.snapshot();
+            if let Some(settings) = snapshot.settings.as_option() {
+                self.status.effort = settings
+                    .effort
+                    .clone()
+                    .or_else(|| self.metadata.default_effort(&snapshot).map(str::to_owned))
+                    .unwrap_or_else(|| "default".into());
+            }
+        }
+        // A session switch that failed, chosen here or run by the
+        // host: said where the human looks.
+        if source == "session" || source == "switch" {
+            self.message = Some(message.lines().next().unwrap_or_default().to_string());
+            self.diagnostic(Severity::Error, source, message);
+        } else if source == link::CONNECTION {
+            self.message = Some(message.lines().next().unwrap_or_default().to_string());
+            self.diagnostic(Severity::Warning, source, message);
+        } else if source == "command" {
+            self.flush_streaming()?;
+            self.flush_batch()?;
+            self.emit(vec![view::note(&format!("{source}: {message}"))]);
+        } else if source == "startup" {
+            self.diagnostic(Severity::Warning, source, message);
+        } else {
+            self.diagnostic(Severity::Info, source, message);
+        }
+        Ok(())
+    }
+
+    /// The root failed: the turn's first error goes on its footer, all of
+    /// it to the diagnostics.
+    fn root_error(&mut self, error: String) -> Result<()> {
+        if self.turn_failed.is_none() {
+            let line = error.lines().next().unwrap_or_default();
+            self.turn_failed = Some(view::clip_columns(line, 400));
+        }
+        self.progress = None;
+        self.flush_streaming()?;
+        self.flush_batch()?;
+        self.diagnostic(Severity::Error, "root", error);
         Ok(())
     }
 
@@ -5012,7 +5135,7 @@ impl Ui {
         self.emit(lines);
     }
 
-    fn emit_item(&mut self, width: usize, item: &Item) {
+    fn emit_item(&mut self, width: usize, item: &pb::Entry) {
         let palette = self.palette.borrow().clone();
         let before = self.conversation.clone();
         let lines = self
@@ -5028,7 +5151,7 @@ impl Ui {
     fn emit_history(
         &mut self,
         width: usize,
-        items: &[Item],
+        items: &[pb::Entry],
         human_turns: usize,
         earlier: Option<link::Earlier>,
     ) {
@@ -5051,13 +5174,16 @@ impl Ui {
     fn await_earlier(
         &mut self,
         earlier: Option<link::Earlier>,
-        items: &[Item],
+        items: &[pb::Entry],
         human_turns: usize,
     ) {
         let Some(earlier) = earlier.filter(|earlier| earlier.count > 0) else {
             return;
         };
-        let later = items.iter().filter(|item| item.is_human_input()).count();
+        let later = items
+            .iter()
+            .filter(|item| entry::is_human_input(item))
+            .count();
         self.transcript
             .loading(earlier.count, human_turns.saturating_sub(later));
         self.emit_rows(transcript::loading_note(earlier.count, false));
@@ -5067,7 +5193,7 @@ impl Ui {
     /// The history that was loading arrived, or will not.
     fn earlier_loaded(
         &mut self,
-        loaded: Result<Vec<Item>, tokio::sync::oneshot::error::RecvError>,
+        loaded: Result<Vec<pb::Entry>, tokio::sync::oneshot::error::RecvError>,
     ) {
         self.earlier = None;
         let Ok(items) = loaded else {
@@ -5095,7 +5221,13 @@ impl Ui {
     ///
     /// `live` projects into the terminal's own tool projector, as a remote
     /// recovery does: calls still running stay there for their results.
-    fn project_bounded(&mut self, width: usize, items: &[Item], human_turns: usize, live: bool) {
+    fn project_bounded(
+        &mut self,
+        width: usize,
+        items: &[pb::Entry],
+        human_turns: usize,
+        live: bool,
+    ) {
         let limit = self.opts.scrollback.borrow().items;
         let (pending, entries) = (self.pending.len(), self.transcript.len());
         let outputs = self.tool_transcript.outputs.len();
@@ -5115,7 +5247,10 @@ impl Ui {
             };
             let (earlier, later) = items.split_at(cut);
             if !earlier.is_empty() {
-                let turns = later.iter().filter(|item| item.is_human_input()).count();
+                let turns = later
+                    .iter()
+                    .filter(|item| entry::is_human_input(item))
+                    .count();
                 self.transcript.deferred(
                     earlier.to_vec(),
                     human_turns.saturating_sub(turns),
@@ -5136,7 +5271,13 @@ impl Ui {
         }
     }
 
-    fn project_history(&mut self, width: usize, items: &[Item], human_turns: usize, live: bool) {
+    fn project_history(
+        &mut self,
+        width: usize,
+        items: &[pb::Entry],
+        human_turns: usize,
+        live: bool,
+    ) {
         self.conversation.seed(items, human_turns);
         if live {
             // A retried projection starts its calls afresh; outputs are kept.
@@ -5144,7 +5285,7 @@ impl Ui {
             self.tool_transcript = view::ToolTranscript::new(self.places.clone());
             self.tool_transcript.outputs = outputs;
             for item in items {
-                if matches!(item, Item::ToolCall { .. } | Item::ToolResult { .. }) {
+                if entry::is_tool(item) {
                     self.conversation.break_section();
                     let lines = self
                         .tool_transcript
@@ -5159,7 +5300,7 @@ impl Ui {
         }
         let mut tools = view::ToolTranscript::new(self.places.clone());
         for item in items {
-            if matches!(item, Item::ToolCall { .. } | Item::ToolResult { .. }) {
+            if entry::is_tool(item) {
                 self.conversation.break_section();
                 let lines = tools.push(item, &self.palette.borrow().markdown.syntax);
                 self.emit_bruh(lines);
@@ -5525,19 +5666,14 @@ impl Ui {
         // served before the unbounded prompt.
         let delivery = self.delivery_snapshot();
         if let Some(input) = delivery.inputs.iter().find(|input| {
-            matches!(
-                input.state,
-                bruh_core::delivery::State::Queued | bruh_core::delivery::State::Accepted
-            )
+            delivery::queued(input)
+                || input.state.as_known()
+                    == Some(bruh_proto::pb::delivery_input::State::STATE_ACCEPTED)
         }) && rows.len() < extra
         {
             rows.push(
                 view::note(&view::clip(
-                    &format!(
-                        "  input #{} · {} · :delivery",
-                        input.id,
-                        delivery.status(input)
-                    ),
+                    &format!("  input #{} · {} · :delivery", input.id, input.status),
                     width,
                 ))
                 .into(),
@@ -5546,43 +5682,47 @@ impl Ui {
         let spare = extra.saturating_sub(rows.len());
         let queued: Vec<String> = self
             .inbox
-            .pending()
+            .snapshot()
+            .pending
             .into_iter()
-            .map(|entry| match entry {
-                bruh_core::inbox::PendingInput::Message(text) => text,
-                bruh_core::inbox::PendingInput::Action(pending) => {
-                    use bruh_core::action::Action;
-                    let label = match pending.action {
-                        Action::Compact if pending.running => {
-                            return "compacting… (Esc to cancel)".into();
+            .filter_map(|item| match item.kind? {
+                link::PendingKind::Message(text) => Some(text),
+                link::PendingKind::Action(pending) => {
+                    let label = match pending.action.as_option()?.kind.as_ref()? {
+                        ActionKind::Compact(_) if pending.running => {
+                            return Some("compacting… (Esc to cancel)".into());
                         }
-                        Action::Compact => "compact".into(),
-                        Action::Effort(Some(level)) => format!("effort {level}"),
-                        Action::Effort(None) => "show effort".into(),
-                        Action::CycleEffort => "cycle effort".into(),
-                        Action::Name(Some(name)) => format!("name {name}"),
-                        Action::Name(None) => "clear name".into(),
-                        Action::GenerateName if pending.running => {
-                            return "naming session… (Esc to cancel)".into();
+                        ActionKind::Compact(_) => "compact".into(),
+                        ActionKind::Effort(level) if !level.is_empty() => format!("effort {level}"),
+                        ActionKind::Effort(_) => "show effort".into(),
+                        ActionKind::CycleEffort(_) => "cycle effort".into(),
+                        ActionKind::Name(name) if !name.is_empty() => format!("name {name}"),
+                        ActionKind::Name(_) => "clear name".into(),
+                        ActionKind::GenerateName(_) if pending.running => {
+                            return Some("naming session… (Esc to cancel)".into());
                         }
-                        Action::GenerateName => "name session".into(),
-                        Action::InspectName => "show name".into(),
-                        Action::Select {
-                            provider,
-                            model,
-                            effort,
-                        } => format!(
-                            "model {}/{model} · effort {}",
-                            provider.label(),
-                            effort.as_deref().unwrap_or("default")
-                        ),
-                        Action::Resume(path) => format!("resume {}", display_path(&path)),
-                        Action::ChangeDirectory(path) => format!("cd {}", display_path(&path)),
+                        ActionKind::GenerateName(_) => "name session".into(),
+                        ActionKind::InspectName(_) => "show name".into(),
+                        ActionKind::Select(select) => {
+                            let id = select.provider.as_option()?;
+                            format!(
+                                "model {}/{} · effort {}",
+                                link::provider_id(id).label(),
+                                select.model,
+                                select.effort.as_deref().unwrap_or("default")
+                            )
+                        }
+                        ActionKind::Resume(path) => {
+                            format!("resume {}", display_path(Path::new(path)))
+                        }
+                        ActionKind::ChangeDirectory(path) => {
+                            format!("cd {}", display_path(Path::new(path)))
+                        }
                     };
-                    format!(
+                    Some(format!(
                         "{label} ({})",
                         if pending.running { "running" } else { "queued" }
-                    )
+                    ))
                 }
             })
             .collect();
@@ -5698,35 +5838,43 @@ impl Ui {
 
     /// The remote computer `agent` is attached to, as the connection
     /// reports it.
-    pub(crate) fn attached_computer(&self, agent: &str) -> Option<computers::Attached> {
-        self.opts.agents.as_ref()?.computer(agent)
+    pub(crate) fn attached_computer(&self, agent: &str) -> Option<bruh_proto::pb::ExecutionTarget> {
+        self.opts
+            .agents
+            .as_ref()?
+            .entry(agent)?
+            .execution
+            .into_option()
     }
 
     fn status_line(&self, width: usize) -> Line<'static> {
         let palette = self.palette.borrow();
         // The root's calls run where it is attached, not in the session's
         // directory, once that is another computer.
-        let here = self
-            .attached_computer(bruh_agents::ROOT)
-            .map_or_else(|| self.pwd.clone(), |computer| computer.location());
+        let here = self.attached_computer(agents::ROOT).map_or_else(
+            || self.pwd.clone(),
+            |computer| computers::location(&computer),
+        );
         let location = self
             .session_name
             .as_ref()
             .map(|name| format!("{name} · {here}"));
         let mut status = self.status.clone();
-        status.plugins = self.commands.statuses();
         let snapshot = self.inbox.snapshot();
-        if let Some(desired) = snapshot.desired {
-            if status.provider != desired.settings.provider
-                || status.model != desired.settings.model
-            {
+        if let Some(desired) = snapshot.desired.as_option()
+            && let Some(settings) = desired.settings.as_option()
+            && let Some(id) = settings.provider.as_option()
+        {
+            let provider = link::provider_id(id);
+            if status.provider != provider || status.model != settings.model {
                 // The old model's capacity does not describe the desired model.
                 status.window = None;
             }
-            status.provider = desired.settings.provider;
-            status.model = desired.settings.model;
+            status.provider = provider;
+            status.model = settings.model.clone();
             status.effort = desired
                 .effort_label
+                .clone()
                 .unwrap_or_else(|| "effort selection".into());
             if desired.model_pending {
                 status.model.push_str(" (pending)");
@@ -5742,6 +5890,7 @@ impl Ui {
             view::Activity {
                 tasks: self.tasks.tally(),
                 tools: self.tools,
+                plugins: self.commands.statuses(),
                 agents: self.opts.agents.as_ref().map_or_else(Vec::new, |agents| {
                     agents::status_spans(
                         &agents.entries(),
@@ -5885,12 +6034,217 @@ mod tests {
     use bruh_core::state::Phase;
     use ratatui::style::Modifier;
 
+    /// Items as the protocol carries them, through the host's own conversion.
+    pub(crate) fn entries(items: &[Item]) -> Vec<pb::Entry> {
+        items
+            .iter()
+            .map(bruh_web::proto_conv::item_to_entry)
+            .collect()
+    }
+
+    pub(crate) fn entry(item: &Item) -> pb::Entry {
+        bruh_web::proto_conv::item_to_entry(item)
+    }
+
+    /// The cost of these main requests, as the host sends it.
+    pub(crate) fn cost_of(usages: &[Usage]) -> pb::Cost {
+        let mut cost = bruh_core::Cost::default();
+        for usage in usages {
+            cost.record(*usage);
+        }
+        bruh_web::cost_to_proto(&cost)
+    }
+
+    /// What the root's news says of core's `ev`: the changes the host's own
+    /// projection publishes for it, or the title or switch progress the
+    /// host sends beside them.
+    pub(crate) fn news(projection: &mut bruh_web::Projection, ev: Event) -> Vec<link::News> {
+        match ev {
+            Event::SessionNameChanged {
+                path,
+                generation,
+                revision,
+                name,
+            } => vec![link::News::Title {
+                path,
+                generation,
+                title: pb::Title {
+                    title: name.unwrap_or_default(),
+                    revision,
+                    ..Default::default()
+                },
+            }],
+            Event::SessionSwitch(progress) => vec![link::News::Switch(switch(progress))],
+            ev => projection
+                .fold(&ev)
+                .into_iter()
+                .map(link::News::Root)
+                .collect(),
+        }
+    }
+
+    /// The root's news as a test writes it: core's events through the
+    /// host's own projection, in order, and the rest as the host sends it.
+    /// `remote` is the connection's side of the root: the terminal's stops.
+    pub(crate) struct Script {
+        pub remote: link::Elsewhere,
+        projection: bruh_web::Projection,
+    }
+
+    impl Script {
+        pub fn event(&mut self, ev: Event) {
+            for news in news(&mut self.projection, ev) {
+                self.send(news);
+            }
+        }
+
+        pub fn send(&self, news: link::News) {
+            self.remote.news.send(news).unwrap();
+        }
+    }
+
+    /// A root handle whose news the test scripts.
+    pub(crate) fn scripted() -> (link::Root, Script) {
+        let (root, remote) = link::Root::elsewhere();
+        (
+            root,
+            Script {
+                remote,
+                projection: bruh_web::Projection::new(agents::ROOT),
+            },
+        )
+    }
+
+    /// What a connection gives the terminal to show a conversation: `items`
+    /// settled, its root idle on `provider` and `model`, its queue `inbox`.
+    pub(crate) fn link_start(
+        items: &[Item],
+        provider: ProviderId,
+        model: &str,
+        inbox: Arc<dyn link::Queue>,
+    ) -> link::Start {
+        let items = entries(items);
+        link::Start {
+            human_turns: items
+                .iter()
+                .filter(|item| entry::is_human_input(item))
+                .count(),
+            items,
+            provider,
+            model: model.into(),
+            effort: None,
+            cwd: std::env::temp_dir(),
+            home: None,
+            session_path: inbox.session_path(),
+            context_files: Vec::new(),
+            cost: pb::Cost::default(),
+            status: pb::AgentStatus {
+                phase: pb::Phase::Idle.into(),
+                ..Default::default()
+            },
+            context_measured: false,
+            inbox,
+            commands: Arc::new(link::FixedCommands::default()),
+            tasks: Arc::new(link::NoTasks::default()),
+            task_news: tokio::sync::mpsc::unbounded_channel().1,
+            recoveries: None,
+            connection: None,
+            daemon: None,
+            earlier: None,
+        }
+    }
+
+    /// A turn's end, as the host sends it.
+    pub(crate) fn ended(
+        error: Option<String>,
+        interrupted: Option<Vec<Item>>,
+        phase: Phase,
+        cost: pb::Cost,
+    ) -> pb::TurnEnded {
+        use pb::turn_ended::Reason;
+        pb::TurnEnded {
+            reason: if interrupted.is_some() {
+                Reason::REASON_STOPPED
+            } else if error.is_some() {
+                Reason::REASON_FAILED
+            } else {
+                Reason::REASON_COMPLETE
+            }
+            .into(),
+            error: error.unwrap_or_default(),
+            phase: Some(
+                match phase {
+                    Phase::Idle => pb::Phase::Idle,
+                    Phase::AwaitingProvider => pb::Phase::AwaitingProvider,
+                    Phase::RunningTools => pb::Phase::RunningTools,
+                    Phase::CheckingStop => pb::Phase::CheckingStop,
+                }
+                .into(),
+            ),
+            cost: cost.into(),
+            interrupted: interrupted.as_deref().map(entries).unwrap_or_default(),
+            ..Default::default()
+        }
+    }
+
+    /// The root's news of a turn's end.
+    pub(crate) fn ended_news(
+        error: Option<String>,
+        interrupted: Option<Vec<Item>>,
+        phase: Phase,
+        cost: pb::Cost,
+    ) -> link::News {
+        link::News::Root(Change::TurnEnded(Box::new(ended(
+            error,
+            interrupted,
+            phase,
+            cost,
+        ))))
+    }
+
+    /// A host-run switch's progress, as `Watch` carries it.
+    pub(crate) fn switch(
+        progress: Option<bruh_core::switching::SwitchProgress>,
+    ) -> pb::SessionSwitch {
+        use bruh_core::switching::SwitchPhase;
+        use pb::SessionSwitchState as State;
+        let Some(progress) = progress else {
+            return pb::SessionSwitch {
+                state: State::SESSION_SWITCH_STATE_SWITCHED.into(),
+                ..Default::default()
+            };
+        };
+        pb::SessionSwitch {
+            state: match progress.phase {
+                SwitchPhase::Preparing => State::SESSION_SWITCH_STATE_PREPARING,
+                SwitchPhase::Closing => State::SESSION_SWITCH_STATE_CLOSING,
+                SwitchPhase::Switched => State::SESSION_SWITCH_STATE_SWITCHED,
+                SwitchPhase::Failed => State::SESSION_SWITCH_STATE_FAILED,
+            }
+            .into(),
+            target_conversation_id: progress.target_id,
+            target_label: progress.target_label,
+            remaining_ms: progress.remaining_ms,
+            total_ms: progress.total_ms,
+            processes: progress.processes as u32,
+            active_agents: progress.active_agents as u32,
+            error: progress.error.unwrap_or_default(),
+            ..Default::default()
+        }
+    }
+
     mod attached_connection;
     mod automatic_names;
+    pub(crate) mod fake;
     mod hyperlinks;
+    mod local_providers;
+    pub(crate) use local_providers::LocalProviders;
+    mod local_sessions;
+    pub(crate) use local_sessions::LocalSessions;
     mod provider_dispatch;
     mod restored_history;
     mod terminal_loss;
+    mod terminal_rules;
 
     /// A `Screen` that remembers instead of drawing.
     ///
@@ -6169,8 +6523,9 @@ mod tests {
             input: Input::new(),
             session_inputs: std::collections::HashMap::new(),
             pending: frame::Pending::default(),
-            cost: Cost::default(),
+            cost: pb::Cost::default(),
             context_known: true,
+            seen: Seen::default(),
             md: None,
             transcript: transcript::Transcript::default(),
             diagnostics: diagnostics::Diagnostics::default(),
@@ -6179,20 +6534,21 @@ mod tests {
             streaming: String::new(),
             drawn: view::Drawn::default(),
             attempt_output: false,
-            turn_cost: Cost::default(),
+            turn_cost: pb::Cost::default(),
+            turn_base: pb::Cost::default(),
             turn_started: None,
             turn_tools: 0,
             turn_failed: None,
             conversation: view::Conversation::default(),
             picker: None,
-            tasks: Arc::new(bruh_core::task::Tasks::new()),
-            task_rx: event::channel().1,
+            tasks: Arc::new(link::NoTasks::default()),
+            task_rx: tokio::sync::mpsc::unbounded_channel().1,
             tools: (0, 0),
             tool_transcript: view::ToolTranscript::default(),
             places: view::Places::default(),
             previous_dir: None,
-            inbox: Arc::new(bruh_core::Inbox::new()),
-            commands: Arc::new(bruh_core::plugin::Commands::default()),
+            inbox: Arc::new(fake::Queue::new()),
+            commands: Arc::new(link::FixedCommands::default()),
             dirty: false,
             painted: Instant::now(),
             pwd: "~/projects/bruh".into(),
@@ -6209,7 +6565,6 @@ mod tests {
             suspended: false,
             suspend_requested: false,
             viewing: None,
-            journal_loads: viewing::JournalLoader::default(),
             graphics: None,
             root: None,
             running_turn: None,
@@ -6224,8 +6579,7 @@ mod tests {
             opts: Options {
                 browser_profile: None,
                 browser: None,
-                providers: Providers::new(),
-                provider_login: None,
+                providers: None,
                 sessions: None,
                 save_selection: None,
                 show_reasoning,
@@ -6251,6 +6605,7 @@ mod tests {
             progress: None,
             switch_ui: None,
             command_completion: None,
+            projection: None,
         }
     }
 
@@ -6343,7 +6698,7 @@ mod tests {
                 assistant("Task checked."),
             ],
         );
-        let replay = view::history_lines(&items, false, 60);
+        let replay = view::history_lines(&entries(&items), false, 60);
         // Timing is display-only: restoring durable items cannot invent it.
         let content: Vec<_> = live
             .styled
@@ -6631,17 +6986,21 @@ mod tests {
     fn queued_task_news_precedes_a_final_answer_even_when_the_turn_already_ended() {
         let mut ui = ui(false);
         let mut rec = Recorder::new(80);
-        let (tx, rx) = event::channel();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         ui.task_rx = rx;
-        tx.send(Event::Task {
+        tx.send(bruh_proto::pb::TaskUpdate {
             id: 1,
             tool: "bash".into(),
-            state: bruh_core::task::State::Finished,
-            result: Some({
+            state: bruh_proto::pb::TaskStateKind::Finished.into(),
+            elapsed_ms: Some(90_000),
+            has_result: true,
+            result: crate::result::sent(&{
                 let mut done = bruh_core::tool::Done::ok("built");
                 done.elapsed = Some(Duration::from_secs(90));
-                Box::new(done)
-            }),
+                done
+            })
+            .into(),
+            ..Default::default()
         })
         .unwrap();
 
@@ -6659,12 +7018,68 @@ mod tests {
         assert_eq!(rec.count("⇣ task 1 "), 1, "{text}");
     }
 
+    /// Task news held back by streamed text lands once the step's usage has
+    /// ended that text, before the calls the same status starts: not only at
+    /// the root's next change.
+    #[test]
+    fn task_news_behind_streamed_text_lands_with_the_step_that_ends_it() {
+        let mut ui = ui(false);
+        let mut rec = Recorder::new(80);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        ui.task_rx = rx;
+        ui.event(Event::TextDelta("Checking the build".into()), &mut rec)
+            .unwrap();
+        tx.send(bruh_proto::pb::TaskUpdate {
+            id: 1,
+            tool: "bash".into(),
+            state: bruh_proto::pb::TaskStateKind::Finished.into(),
+            elapsed_ms: Some(2_000),
+            has_result: true,
+            result: crate::result::sent(&bruh_core::tool::Done::ok("built")).into(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(!ui.task_news_ready());
+        // One status: the step's usage, and the call it starts.
+        ui.fold(
+            Change::Status(Box::new(pb::AgentStatus {
+                phase: pb::Phase::RunningTools.into(),
+                last_step_usage: pb::StepUsage {
+                    input: 1_000,
+                    output: 10,
+                    elapsed_ms: 500,
+                    ..Default::default()
+                }
+                .into(),
+                activity: pb::Call {
+                    tool: "bash".into(),
+                    args: r#"{"command":"cargo test"}"#.into(),
+                    id: Some("c1".into()),
+                    of: Some(1),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            })),
+            80,
+        )
+        .unwrap();
+        ui.draw_now(&mut rec).unwrap();
+        let text = rec.text();
+        let step = text.find("step · ").expect("the step's line");
+        let task = text
+            .find("⇣ task 1 bash finished")
+            .expect("the task's line");
+        assert!(step < task, "{text}");
+        assert_eq!(rec.count("⇣ task 1 "), 1, "{text}");
+    }
+
     #[test]
     fn a_task_completion_does_not_split_streamed_markdown_or_reasoning() {
         for reasoning in [false, true] {
             let mut ui = ui(reasoning);
             let mut rec = Recorder::new(80);
-            let (tx, rx) = event::channel();
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             ui.task_rx = rx;
             let (first, last) = if reasoning {
                 ("checking the res", "ult")
@@ -6679,11 +7094,14 @@ mod tests {
                 }
             };
             ui.event(delta(first), &mut rec).unwrap();
-            tx.send(Event::Task {
+            tx.send(bruh_proto::pb::TaskUpdate {
                 id: 1,
                 tool: "bash".into(),
-                state: bruh_core::task::State::Failed,
-                result: Some(Box::new(bruh_core::tool::Done::err("exit 7"))),
+                state: bruh_proto::pb::TaskStateKind::Failed.into(),
+                has_result: true,
+                is_error: true,
+                result: crate::result::sent(&bruh_core::tool::Done::err("exit 7")).into(),
+                ..Default::default()
             })
             .unwrap();
 
@@ -6779,7 +7197,7 @@ mod tests {
         let prompt = "A user prompt with words and 界🙂 and a second line\nkept as a hard break";
         let answer = "# Styled heading\n\n- This **bold** bullet should grow back into a wide line.\n\n| Heading | Value |\n| --- | --- |\n| full-cell-content-restored | 123 |\n";
         ui.emit(vec![view::note("startup context /a/long/path/AGENTS.md")]);
-        ui.emit_item(rec.width, &Item::user(prompt));
+        ui.emit_item(rec.width, &entry(&Item::user(prompt)));
         for ch in answer.chars() {
             ui.stream(&mut rec, &ch.to_string()).unwrap();
         }
@@ -6929,7 +7347,7 @@ mod tests {
     fn rejected_rebuild_keeps_pending_source_until_the_full_history_is_accepted() {
         let mut ui = ui(false);
         let mut rec = Recorder::new(12);
-        ui.emit_item(rec.width, &Item::user("a prompt that must widen"));
+        ui.emit_item(rec.width, &entry(&Item::user("a prompt that must widen")));
         ui.stream(&mut rec, "A completed answer that must widen.")
             .unwrap();
         ui.flush_md().unwrap();
@@ -6983,13 +7401,13 @@ mod tests {
                 images: Vec::new(),
             },
         ];
-        ui.emit_history(rec.width, &items, 7, None);
+        ui.emit_history(rec.width, &entries(&items), 7, None);
         rec.width = 80;
         ui.refit(&mut rec).unwrap();
         assert_eq!(ui.conversation.turn, 7, "replay advanced turn numbering");
         assert!(ui.pending.is_empty());
         let expected: Vec<_> = view::Conversation::default()
-            .history_lines(&items, 7, true, 80, &Palette::default())
+            .history_lines(&entries(&items), 7, true, 80, &Palette::default())
             .into_iter()
             .flat_map(|line| view::wrap_row(line, 80))
             .collect();
@@ -7415,7 +7833,7 @@ mod tests {
             40,
             vec![Event::TextDelta(src.into()), assistant(src)],
         );
-        let resumed = view::history_lines(&[Item::assistant(src)], false, 40);
+        let resumed = view::history_lines(&[entry(&Item::assistant(src))], false, 40);
 
         assert_eq!(
             streamed.styles(),
@@ -8356,7 +8774,7 @@ mod tests {
         use bruh_core::switching::{COUNTDOWN_DELAY, SwitchPhase, SwitchProgress};
         let t0 = Instant::now();
         let state = SwitchUiState {
-            progress: SwitchProgress {
+            progress: switch(Some(SwitchProgress {
                 phase: SwitchPhase::Closing,
                 target_id: "s0123456789ab".into(),
                 target_label: "Auth refactor".into(),
@@ -8365,7 +8783,7 @@ mod tests {
                 processes: 2,
                 active_agents: 0,
                 error: None,
-            },
+            })),
             anchored_at: t0,
             closing_started: Some(t0),
         };
@@ -8395,13 +8813,26 @@ mod tests {
     fn auxiliary_progress_is_visible_without_becoming_assistant_prose() {
         let mut ui = ui(false);
         let mut rec = Recorder::new(100);
+        // The ways the host ends idle auxiliary work: its last progress, the
+        // action that ran it finishing, or a failure.
         for finish in [
             Event::Progress {
                 purpose: "compaction".into(),
                 completed: 100,
                 total: 100,
             },
-            Event::Phase(bruh_core::state::Phase::Idle),
+            Event::ActionFinished {
+                action: bruh_core::action::PendingAction {
+                    id: 1,
+                    generation: 0,
+                    action: bruh_core::action::Action::Compact,
+                    running: true,
+                },
+                result: Ok(bruh_core::action::Outcome::Compact(
+                    bruh_core::compaction::Outcome::NothingToCompact,
+                )),
+                elapsed: Duration::from_millis(5),
+            },
             Event::Error("summary failed".into()),
         ] {
             feed(
@@ -8729,29 +9160,34 @@ mod tests {
     }
 
     pub(super) fn recovery(items: Vec<Item>) -> link::Recovery {
-        let mut cost = Cost::default();
-        cost.record(Usage {
+        let cost = cost_of(&[Usage {
             input: 1200,
             output: 30,
             ..Default::default()
+        }]);
+        let settings = bruh_web::proto_conv::settings_to_proto(&bruh_core::action::Settings {
+            provider: ProviderId::default_instance("openai-compat"),
+            model: "recovered-model".into(),
+            effort: Some("high".into()),
         });
         link::Recovery {
             switch_from: None,
             switched_to: None,
             reloaded: false,
-            items,
+            items: entries(&items),
             human_turns: 8,
-            settings: bruh_core::action::Settings {
-                provider: ProviderId::default_instance("openai-compat"),
-                model: "recovered-model".into(),
-                effort: Some("high".into()),
+            status: pb::AgentStatus {
+                provider: settings.provider,
+                model: settings.model,
+                effort: settings.effort.unwrap_or_default(),
+                cwd: "/remote/project".into(),
+                cost: cost.into(),
+                phase: pb::Phase::AwaitingProvider.into(),
+                ..Default::default()
             },
-            cwd: "/remote/project".into(),
             context_files: vec!["/remote/project/AGENTS.md".into()],
-            cost,
             context_measured: false,
             running_turn: Some(42),
-            phase: Phase::AwaitingProvider,
             streaming_text: String::new(),
             streaming_reasoning: String::new(),
             title: Some("Recovered session".into()),
@@ -8802,7 +9238,7 @@ mod tests {
         assert_eq!(ui.input.text(), "keep this draft");
         assert_eq!(ui.input.cursor(), cursor);
         assert_eq!(ui.running_turn, Some(42));
-        assert_eq!(ui.status.phase, Phase::AwaitingProvider);
+        assert_eq!(ui.status.phase, pb::Phase::AwaitingProvider);
         assert_eq!(ui.status.model, "recovered-model");
         assert_eq!(ui.status.effort, "high");
         assert_eq!(ui.status.input, 1200);
@@ -8844,19 +9280,19 @@ mod tests {
     fn a_failed_session_selection_is_visible_without_failing_the_current_turn() {
         let mut ui = ui(false);
         ui.running_turn = Some(4);
-        ui.cost.record(Usage {
+        ui.cost = cost_of(&[Usage {
             input: 512,
             cached_input: 13,
             cache_write: 5,
             output: 8,
             reasoning: 0,
-        });
+        }]);
         ui.input.insert_str("current sessions draft");
         ui.input.left();
         let cursor = ui.input.cursor();
-        let cost = ui.cost;
+        let cost = ui.cost.clone();
         let history = ui.transcript.len();
-        ui.fold(
+        ui.fold_event(
             Event::Notice {
                 source: "session".into(),
                 message:
@@ -8897,39 +9333,14 @@ mod tests {
 
     #[test]
     fn session_switches_restore_each_sessions_draft_caret_and_editor_history() {
-        use bruh_core::session::Meta;
-        use bruh_core::session_store::SessionStore;
-
         let dir = tempfile::tempdir().unwrap();
-        let store = bruh_session_store::LocalStore::new(dir.path()).unwrap();
         let a = dir.path().join("a.jsonl");
         let b = dir.path().join("b.jsonl");
-        let agent = |path: &Path| {
-            let provider =
-                bruh_core::mock::Mock::new(serde_json::from_str(r#"{"steps":[]}"#).unwrap());
-            let writer = store
-                .create(
-                    path,
-                    &Meta {
-                        provider: ProviderId::default_instance("mock"),
-                        model: "mock-1".into(),
-                        cwd: dir.path().display().to_string(),
-                    },
-                )
-                .unwrap();
-            Agent::new(
-                Arc::new(provider),
-                bruh_core::Registry::new(),
-                bruh_core::ToolCtx {
-                    cwd: dir.path().to_path_buf(),
-                },
-            )
-            .with_session(writer)
-        };
-        let a_agent = agent(&a);
-        let b_agent = agent(&b);
+        // Each session's queue, as the connection shows it once switched.
+        let a_queue: Arc<dyn link::Queue> = Arc::new(fake::Queue::with(Some(&a), None));
+        let b_queue: Arc<dyn link::Queue> = Arc::new(fake::Queue::with(Some(&b), None));
         let mut ui = ui(false);
-        ui.inbox = Arc::new(a_agent.inbox());
+        ui.inbox = a_queue.clone();
         ui.input.insert_str("submitted in A");
         assert_eq!(ui.input.submit().as_deref(), Some("submitted in A"));
         ui.input.insert_str("draft in A 界");
@@ -8942,10 +9353,10 @@ mod tests {
             let mut next = recovery(Vec::new());
             next.switch_from = Some(previous);
             next.running_turn = None;
-            next.phase = Phase::Idle;
+            next.status.phase = pb::Phase::Idle.into();
             next
         };
-        ui.inbox = Arc::new(b_agent.inbox());
+        ui.inbox = b_queue.clone();
         ui.recover(switch(a.clone()), 100).unwrap();
         assert!(ui.input.is_empty());
         assert!(ui.message.is_none());
@@ -8958,7 +9369,7 @@ mod tests {
         ui.input.left();
         let b_cursor = ui.input.cursor();
 
-        ui.inbox = Arc::new(a_agent.inbox());
+        ui.inbox = a_queue.clone();
         ui.recover(switch(b.clone()), 100).unwrap();
         assert_eq!(ui.input.text(), "draft in A 界");
         assert_eq!(ui.input.cursor(), a_cursor);
@@ -8968,7 +9379,7 @@ mod tests {
         assert_eq!(ui.input.text(), "draft in A 界");
         assert_eq!(ui.input.cursor(), a_cursor);
 
-        ui.inbox = Arc::new(b_agent.inbox());
+        ui.inbox = b_queue.clone();
         ui.recover(switch(a), 100).unwrap();
         assert_eq!(ui.input.text(), "draft in B");
         assert_eq!(ui.input.cursor(), b_cursor);
@@ -8992,7 +9403,7 @@ mod tests {
                 opaque: None,
             },
         ]);
-        snapshot.phase = Phase::RunningTools;
+        snapshot.status.phase = pb::Phase::RunningTools.into();
         ui.recover(snapshot, 100).unwrap();
         assert!(ui.tool_transcript.has_pending());
         ui.refit(&mut rec).unwrap();
@@ -9013,15 +9424,12 @@ mod tests {
     #[tokio::test]
     async fn panels_apply_recovery_before_acknowledging_and_accept_later_news() {
         let mut ui = ui(false);
-        let (root, news) = bruh_core::driver::Root::scripted();
+        let (root, mut news) = scripted();
         ui.root = Some(root);
         let (recoveries, rx) = tokio::sync::mpsc::unbounded_channel();
         ui.recoveries = Some(rx);
         let (mut keys, _key_tx) = keys::Keys::scripted();
-        news.send(bruh_core::driver::News::Event(Event::TextDelta(
-            "obsolete queued text".into(),
-        )))
-        .unwrap();
+        news.event(Event::TextDelta("obsolete queued text".into()));
         let (applied, mut acknowledged) = tokio::sync::oneshot::channel();
         let mut snapshot = recovery(vec![Item::user("current question")]);
         snapshot.streaming_text = "recovered partial".into();
@@ -9034,10 +9442,7 @@ mod tests {
         assert_eq!(acknowledged.try_recv(), Ok(()));
         assert!(ui.root.as_mut().unwrap().news.try_recv().is_err());
         assert!(ui.rebuild_requested);
-        news.send(bruh_core::driver::News::Event(Event::TextDelta(
-            " plus later news".into(),
-        )))
-        .unwrap();
+        news.event(Event::TextDelta(" plus later news".into()));
         assert!(matches!(
             ui.panel_wake(&mut keys, 100).await.unwrap(),
             PanelWake::Turn
@@ -9067,7 +9472,7 @@ mod tests {
             Item::assistant("recovered answer"),
         ]);
         snapshot.running_turn = None;
-        snapshot.phase = Phase::Idle;
+        snapshot.status.phase = pb::Phase::Idle.into();
         snapshot.applied = Some(applied);
         recoveries.send(snapshot).unwrap();
         let producer = async move {
@@ -9095,7 +9500,7 @@ mod tests {
 
     /// Plugin statuses that a test changes while the terminal is idle.
     struct Statuses {
-        statuses: std::sync::Mutex<Vec<bruh_core::plugin::PluginStatus>>,
+        statuses: std::sync::Mutex<Vec<bruh_proto::pb::PluginStatusInfo>>,
         updates: tokio::sync::watch::Sender<u64>,
     }
 
@@ -9103,10 +9508,10 @@ mod tests {
         fn names(&self) -> Vec<String> {
             Vec::new()
         }
-        fn prepare(&self, _: &str) -> Result<Option<bruh_core::plugin::CommandOutput>> {
+        fn prepare(&self, _: &str) -> Result<Option<bruh_proto::pb::SendResponse>> {
             Ok(None)
         }
-        fn statuses(&self) -> Vec<bruh_core::plugin::PluginStatus> {
+        fn statuses(&self) -> Vec<bruh_proto::pb::PluginStatusInfo> {
             self.statuses.lock().unwrap().clone()
         }
         fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
@@ -9119,14 +9524,15 @@ mod tests {
     /// other repaint.
     #[tokio::test]
     async fn a_plugin_status_that_changes_while_idle_is_shown() {
-        use bruh_core::plugin::{PluginStatus, PluginStatusState};
-        let status = |state| PluginStatus {
+        use bruh_proto::pb;
+        let status = |state: pb::PluginStateKind| pb::PluginStatusInfo {
             label: "goal".into(),
             description: "test the change".into(),
-            state,
+            state: state.into(),
+            ..Default::default()
         };
         let statuses = Arc::new(Statuses {
-            statuses: std::sync::Mutex::new(vec![status(PluginStatusState::Working)]),
+            statuses: std::sync::Mutex::new(vec![status(pb::PluginStateKind::Working)]),
             updates: tokio::sync::watch::channel(0).0,
         });
         let mut ui = ui(false);
@@ -9149,7 +9555,7 @@ mod tests {
                 while frames.lock().unwrap().is_empty() {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
-                *statuses.statuses.lock().unwrap() = vec![status(PluginStatusState::Paused)];
+                *statuses.statuses.lock().unwrap() = vec![status(pb::PluginStateKind::Paused)];
                 statuses.updates.send_modify(|version| *version += 1);
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while !shown(&frames) && Instant::now() < deadline {
@@ -9220,7 +9626,7 @@ mod tests {
     #[tokio::test]
     async fn a_suspend_request_leaves_the_turn_running() {
         let mut ui = ui(false);
-        let (root, _news) = bruh_core::driver::Root::scripted();
+        let (root, _news) = scripted();
         let suspended = root.suspender();
         ui.root = Some(root);
         ui.running_turn = Some(1);
@@ -9246,7 +9652,7 @@ mod tests {
     #[tokio::test]
     async fn a_stop_request_stops_the_turn() {
         let mut ui = ui(false);
-        let (root, news) = bruh_core::driver::Root::scripted();
+        let (root, news) = scripted();
         let suspended = root.suspender();
         ui.root = Some(root);
         ui.running_turn = Some(1);
@@ -9257,13 +9663,12 @@ mod tests {
         let (mut keys, _key_tx) = keys::Keys::scripted();
         let ended = async {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            news.send(bruh_core::driver::News::Ended(bruh_core::driver::Ended {
-                error: None,
-                interrupted: Some(Vec::new()),
-                phase: Phase::Idle,
-                cost: Default::default(),
-            }))
-            .unwrap();
+            news.send(ended_news(
+                None,
+                Some(Vec::new()),
+                Phase::Idle,
+                Default::default(),
+            ));
         };
         let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(
@@ -9283,17 +9688,14 @@ mod tests {
     #[tokio::test]
     async fn a_panel_over_a_turn_keeps_folding_its_events() {
         let mut ui = ui(false);
-        let (root, news) = bruh_core::driver::Root::scripted();
+        let (root, news) = scripted();
         ui.root = Some(root);
-        let tx = news;
+        let mut tx = news;
         let (mut keys, key_tx) = keys::Keys::scripted();
 
-        tx.send(bruh_core::driver::News::Started(1)).unwrap();
-        tx.send(bruh_core::driver::News::Event(Event::Phase(
-            Phase::RunningTools,
-        )))
-        .unwrap();
-        tx.send(bruh_core::driver::News::Event(Event::Usage {
+        tx.send(link::News::Started(1));
+        tx.event(Event::Phase(Phase::RunningTools));
+        tx.event(Event::Usage {
             usage: Usage {
                 input: 1200,
                 output: 30,
@@ -9302,15 +9704,18 @@ mod tests {
             elapsed: Duration::from_millis(5),
             ttft: None,
             thinking: Vec::new(),
-        }))
-        .unwrap();
+        });
         assert!(matches!(
             ui.panel_wake(&mut keys, 80).await.unwrap(),
             PanelWake::Turn
         ));
         assert_eq!(ui.running_turn, Some(1));
-        assert_eq!(ui.status.phase, Phase::RunningTools);
-        assert_eq!(ui.cost.input(), 1200, "both queued events were folded");
+        assert_eq!(ui.status.phase, pb::Phase::RunningTools);
+        assert_eq!(
+            crate::tokens::input(&ui.cost),
+            1200,
+            "both queued events were folded"
+        );
         assert!(!ui.pending.is_empty(), "rows wait for the primary screen");
 
         key_tx
@@ -9452,12 +9857,12 @@ mod tests {
         feed(&mut ui, Event::Item(Item::user("question")), &mut rec);
         ui.start_turn_work();
         ui.turn_ended(
-            bruh_core::driver::Ended {
-                error: Some("provider: stream closed\nfull wire detail".into()),
-                interrupted: None,
-                phase: Phase::Idle,
-                cost: ui.cost,
-            },
+            ended(
+                Some("provider: stream closed\nfull wire detail".into()),
+                None,
+                Phase::Idle,
+                ui.cost.clone(),
+            ),
             120,
         )
         .unwrap();
@@ -9581,7 +9986,7 @@ mod tests {
 
     #[tokio::test]
     async fn picker_metadata_keeps_catalog_labels_separate_from_choice_ids() {
-        let mut providers = Providers::new();
+        let mut providers = bruh_core::provider::Providers::new();
         providers.register(Arc::new(bruh_core::mock::Mock::new(
             serde_json::from_str(
                 r#"{
@@ -9595,16 +10000,21 @@ mod tests {
             )
             .unwrap(),
         )));
-        let (name, loaded) =
-            load_catalog(providers, None, ProviderId::default_instance("mock")).await;
+        let local = LocalProviders(providers);
+        let name = ProviderId::default_instance("mock");
+        let entry = listed(&link::Providers::list(&local), &name).cloned();
+        let (name, loaded) = load_catalog(Arc::new(local), entry, name).await;
         let CatalogLoad::Ready(choices, unavailable) = loaded else {
             panic!("mock catalog was not ready");
         };
         assert_eq!(choices[0].id, "opaque-id");
-        assert_eq!(choices[0].display_name.as_deref(), Some("Friendly name"));
-        assert_eq!(choices[0].effort.levels, ["low", "high"]);
+        assert_eq!(
+            choices[0].info.display_name.as_deref(),
+            Some("Friendly name")
+        );
+        assert_eq!(choices[0].info.efforts, ["low", "high"]);
         assert_eq!(choices[1].id, "unnamed-id");
-        assert!(choices[1].display_name.is_none());
+        assert!(choices[1].info.display_name.is_none());
         let mut picker = picker::Picker::new(vec![name.clone()], &name);
         picker.set_catalog(&name, choices, unavailable);
         picker.key(KeyCode::Enter);
@@ -9640,12 +10050,13 @@ mod tests {
                 anyhow::bail!("not called")
             }
         }
-        let mut providers = Providers::new();
+        let mut providers = bruh_core::provider::Providers::new();
         providers.register(Arc::new(Refused));
         providers.register(Arc::new(bruh_core::mock::Mock::new(
             serde_json::from_str(r#"{"steps":[]}"#).unwrap(),
         )));
 
+        let providers = link::Providers::list(&LocalProviders(providers));
         assert!(needs_login(
             &providers,
             &ProviderId::default_instance("refused")
@@ -9662,73 +10073,30 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn compaction_usage_cannot_change_the_live_conversation_context() {
-        use bruh_core::session::SessionRecord;
-        let provider = bruh_core::mock::Mock::new(
-            serde_json::from_str(
-                r#"{
-            "steps":[{"text":"checkpoint","usage":{"input":12000,"output":200}}]
-        }"#,
-            )
-            .unwrap(),
-        );
-        let mut agent = Agent::new(
-            Arc::new(provider),
-            bruh_core::Registry::new(),
-            bruh_core::ToolCtx {
-                cwd: std::env::temp_dir(),
-            },
-        )
-        .with_plugin("compaction", bruh_core::compaction::install)
-        .unwrap();
-        agent
-            .resume(vec![
-                SessionRecord::Item(Item::user("old")),
-                SessionRecord::Item(Item::assistant("answer")),
-                SessionRecord::Item(Item::user("latest")),
-                SessionRecord::Usage(
-                    Usage {
-                        input: 218_000,
-                        output: 100,
-                        ..Default::default()
-                    }
-                    .into(),
-                ),
-            ])
-            .unwrap();
-        let mut ui = ui(false);
-        ui.cost = agent.cost();
-        ui.status.set_cost(ui.cost);
-        let mut rec = Recorder::new(100);
-        let (tx, mut rx) = event::channel();
-        agent.compact(&tx).await.unwrap();
-        while let Ok(event) = rx.try_recv() {
-            feed(&mut ui, event, &mut rec);
-            assert_eq!(
-                ui.cost.context, 218_000,
-                "auxiliary prompt replaced the displayed context"
-            );
-        }
-        assert_eq!(ui.cost.steps, 2);
-        assert_eq!(ui.cost.output, 300);
-        assert_eq!(ui.cost.fresh_input, 230_000);
-    }
-
     #[test]
     fn inherited_cost_is_not_a_fork_context_measurement() {
         let mut ui = ui(false);
-        ui.cost.record(Usage {
-            input: 62_000,
-            output: 100,
-            ..Default::default()
-        });
-        ui.status.set_cost(ui.cost);
+        // The source's history, which the host's cost for the fork carries.
+        ui.fold_event(
+            Event::Usage {
+                usage: Usage {
+                    input: 62_000,
+                    output: 100,
+                    ..Default::default()
+                },
+                elapsed: Duration::ZERO,
+                ttft: None,
+                thinking: Vec::new(),
+            },
+            120,
+        )
+        .unwrap();
         ui.status.window = Some(200_000);
+        // A fork starts from it without having measured its own context.
         ui.context_known = false;
         assert!(ui.status_line(120).to_string().ends_with(" · ? "));
         assert_eq!(ui.cost.context, 62_000);
-        ui.fold(
+        ui.fold_event(
             Event::AuxiliaryUsage {
                 usage: Usage {
                     input: 500,
@@ -9741,19 +10109,11 @@ mod tests {
             120,
         )
         .unwrap();
-        ui.turn_ended(
-            bruh_core::driver::Ended {
-                error: None,
-                interrupted: None,
-                phase: Phase::Idle,
-                cost: ui.cost,
-            },
-            120,
-        )
-        .unwrap();
+        ui.turn_ended(ended(None, None, Phase::Idle, ui.cost.clone()), 120)
+            .unwrap();
         assert!(ui.status_line(120).to_string().ends_with(" · ? "));
         assert_eq!(ui.cost.context, 62_000);
-        ui.fold(
+        ui.fold_event(
             Event::Usage {
                 usage: Usage {
                     input: 100,
@@ -9944,24 +10304,42 @@ mod tests {
     /// so they read as waiting rather than as something being edited.
     #[tokio::test]
     async fn pending_effort_is_marked_until_core_applies_it_even_before_events_are_read() {
-        let provider = bruh_core::mock::Mock::new(
-            serde_json::from_str(r#"{"efforts":["low","high"],"steps":[]}"#).unwrap(),
-        );
-        let mut agent = Agent::new(
-            Arc::new(provider),
-            bruh_core::Registry::new(),
-            bruh_core::ToolCtx {
-                cwd: std::env::temp_dir(),
-            },
-        );
+        let settings = |effort: Option<&str>| {
+            bruh_web::proto_conv::settings_to_proto(&bruh_core::action::Settings {
+                provider: ProviderId::default_instance("mock"),
+                model: "mock-1".into(),
+                effort: effort.map(str::to_owned),
+            })
+        };
+        let queue = Arc::new(fake::Queue::with(None, Some(settings(Some("low")))));
         let mut ui = ui(false);
-        ui.inbox = Arc::new(agent.inbox());
+        ui.inbox = queue.clone();
         ui.status = Status::new(ProviderId::default_instance("mock"), "mock-1");
         ui.status.effort = "low".into();
         assert!(ui.queue_action(&Action::Effort(Some("high".into()))));
+        assert_eq!(queue.inbox.lock().unwrap().actions.len(), 1);
+        // The host lists what the queued action will select.
+        queue.inbox.lock().unwrap().desired = pb::DesiredSettings {
+            settings: settings(Some("high")).into(),
+            effort_label: Some("high".into()),
+            effort_pending: true,
+            ..Default::default()
+        }
+        .into();
         assert!(flatten(&ui.status_line(100)).contains("high (pending)"));
-        let (tx, _rx) = event::channel();
-        assert!(!agent.run_pending(&tx).await.unwrap());
+        // Core applied it: the queue's snapshot says so before any event does.
+        {
+            let mut inbox = queue.inbox.lock().unwrap();
+            inbox.desired = pb::DesiredSettings {
+                settings: settings(Some("high")).into(),
+                effort_label: Some("high".into()),
+                ..Default::default()
+            }
+            .into();
+            inbox.actions.clear();
+            inbox.pending.clear();
+            inbox.settings = settings(Some("high")).into();
+        }
         // Deliberately do not consume the events. The snapshot is authoritative.
         let status = flatten(&ui.status_line(100));
         assert!(status.contains("high"), "{status}");
@@ -9981,37 +10359,19 @@ mod tests {
             model: "mock-1".into(),
             cwd: "/project".into(),
         };
-        let writer = store.create(&path, &meta).unwrap();
-        let mock = bruh_core::mock::Mock::new(
-            serde_json::from_str(
-                r#"{
-            "steps":[{"text":"late reply", "delay_ms":60000}]
-        }"#,
-            )
-            .unwrap(),
-        );
-        let mut agent = Agent::new(
-            Arc::new(mock),
-            bruh_core::Registry::new(),
-            bruh_core::ToolCtx {
-                cwd: dir.path().into(),
-            },
-        )
-        .with_session(writer);
+        store.create(&path, &meta).unwrap();
+        let queue = Arc::new(fake::Queue::with(Some(&path), None));
         let mut ui = ui(false);
-        ui.opts.sessions = Some(store.clone());
-        ui.name_saves = names::Saves::new(Some(store.clone()));
-        ui.inbox = Arc::new(agent.inbox());
+        ui.opts.sessions = Some(LocalSessions::of(store.clone()));
+        ui.name_saves = names::Saves::new(Some(LocalSessions::of(store.clone())));
+        ui.inbox = queue.clone();
         let mut screen = Recorder::new(160);
-        let (tx, mut rx) = event::channel();
         {
-            let run = agent.run("keep working", &tx);
-            tokio::pin!(run);
-            tokio::select! {
-                result = &mut run => panic!("provider did not wait: {result:?}"),
-                _ = tokio::time::sleep(Duration::from_millis(1)) => {}
-            }
-            while let Ok(event) = rx.try_recv() {
+            // The agent is waiting on its provider for "keep working".
+            for event in [
+                Event::Item(Item::user("keep working")),
+                Event::Phase(Phase::AwaitingProvider),
+            ] {
                 feed(&mut ui, event, &mut screen);
             }
             for (command, expected) in [(":name bedrock-ux", Some("bedrock-ux")), (":name -", None)]
@@ -10056,16 +10416,18 @@ mod tests {
             assert!(ui.session_name.is_none());
             assert!(ui.inbox.is_empty());
         }
-        agent.interrupt("test finished").unwrap();
-        assert_eq!(agent.items(), [Item::user("keep working")]);
-        assert_eq!(agent.cost().steps, 0);
+        // Nothing of it reached the agent's queue.
+        assert!(queue.pending().is_empty());
         // A slow completion remains bound to the path that was named, not the
         // session selected while the metadata worker was finishing.
         ui.name_session(Some("old-session-name".into()));
         let other = dir.path().join("sessions/other.jsonl");
-        agent
-            .switch_session(vec![], store.create(&other, &meta).unwrap())
-            .unwrap();
+        store.create(&other, &meta).unwrap();
+        {
+            let mut inbox = queue.inbox.lock().unwrap();
+            inbox.session_path = other.display().to_string();
+            inbox.generation += 1;
+        }
         ui.session_name = Some("other-session".into());
         let saved = ui.name_saves.rx.recv().await.unwrap();
         ui.name_saved(saved, &mut screen).unwrap();
@@ -10103,21 +10465,6 @@ mod tests {
     }
 
     #[test]
-    fn queued_messages_keep_their_own_boundaries_in_the_core_inbox() {
-        let mut ui = ui(false);
-        let inbox = bruh_core::Inbox::new();
-        ui.inbox = Arc::new(inbox.clone());
-        ui.inbox.push_user("first correction".into()).unwrap();
-        ui.inbox.push_user("second correction".into()).unwrap();
-        ui.inbox.push_user("third correction".into()).unwrap();
-
-        assert_eq!(
-            inbox.pending_users(),
-            ["first correction", "second correction", "third correction"]
-        );
-    }
-
-    #[test]
     fn queued_agent_messages_preserve_note_reply_and_request_labels() {
         for (message, expected) in [
             ("[note from child]\nCI is red", "  ⇢ child note: CI is red"),
@@ -10130,10 +10477,10 @@ mod tests {
                 "  ⇢ child request #4: count them",
             ),
         ] {
-            let ui = ui(false);
-            let mut input = bruh_core::plugin::PluginInput::new(message, vec![]);
-            input.origin = Some(bruh_core::item::MessageOrigin::Agent);
-            ui.inbox.push_plugin(input);
+            let mut ui = ui(false);
+            let queue = Arc::new(fake::Queue::new());
+            ui.inbox = queue.clone();
+            queue.push_message(message);
             let rows = region(&ui, 80);
             assert_eq!(
                 rows.iter().find(|row| row.starts_with("  ⇢ ")),
@@ -10398,8 +10745,10 @@ mod tests {
         assert!(ui.queue_action(&Action::Cd(Some("~/code".into()))));
         let queued = ui.inbox.snapshot().actions;
         assert_eq!(
-            queued[0].action,
-            bruh_core::action::Action::ChangeDirectory("/home/me/code".into())
+            queued[0].action.as_option(),
+            Some(&link::action(link::ActionKind::ChangeDirectory(
+                "/home/me/code".into()
+            )))
         );
     }
 
@@ -10564,25 +10913,11 @@ mod tests {
 
     #[test]
     fn command_catalog_includes_plugins_and_deduplicates_frontend_names() {
-        let provider = bruh_core::mock::Mock::new(serde_json::from_str(r#"{"steps":[]}"#).unwrap());
-        let agent = Agent::new(
-            Arc::new(provider),
-            bruh_core::Registry::new(),
-            bruh_core::ToolCtx {
-                cwd: std::env::temp_dir(),
-            },
-        )
-        .with_plugin("fixture", |host| {
-            for name in ["fixture-command", "skills"] {
-                host.command(name, |_: &str, _: &[bruh_core::session::SessionRecord]| {
-                    Ok(bruh_core::plugin::CommandOutput::default())
-                })?;
-            }
-            Ok(())
-        })
-        .unwrap();
         let mut ui = ui(false);
-        ui.commands = Arc::new(agent.commands());
+        ui.commands = Arc::new(link::FixedCommands(bruh_proto::pb::CommandCatalog {
+            names: vec!["fixture-command".into(), "skills".into()],
+            ..Default::default()
+        }));
         let names = ui.command_names();
         assert!(names.iter().any(|name| name == "fixture-command"));
         assert_eq!(names.iter().filter(|name| *name == "skills").count(), 1);
@@ -10955,9 +11290,9 @@ mod tests {
             .collect();
         for call in &calls {
             ui.tool_transcript
-                .push(call, &view::SyntaxPalette::default());
+                .push(&entry(call), &view::SyntaxPalette::default());
         }
-        ui.status.phase = Phase::RunningTools;
+        ui.status.phase = pb::Phase::RunningTools;
         ui.draw(&mut rec).unwrap();
 
         let running = rec.height;
@@ -10968,7 +11303,7 @@ mod tests {
         // paint that used to shrink the region behind the user's back.
         for id in ["c1", "c2", "c3"] {
             ui.tool_transcript.push(
-                &Item::ToolResult {
+                &entry(&Item::ToolResult {
                     id: id.into(),
                     output: "ok".into(),
                     is_error: false,
@@ -10978,11 +11313,11 @@ mod tests {
                     synthetic: None,
                     elapsed: None,
                     images: Vec::new(),
-                },
+                }),
                 &view::SyntaxPalette::default(),
             );
         }
-        ui.status.phase = Phase::AwaitingProvider;
+        ui.status.phase = pb::Phase::AwaitingProvider;
         ui.draw(&mut rec).unwrap();
 
         assert_eq!(
@@ -11029,19 +11364,19 @@ mod tests {
         let mut ui = ui(false);
         let mut rec = Recorder::new(80);
         ui.tool_transcript.push(
-            &Item::ToolCall {
+            &entry(&Item::ToolCall {
                 id: "c1".into(),
                 name: "bash".into(),
                 args: r#"{"command":"cargo test"}"#.into(),
                 opaque: None,
-            },
+            }),
             &view::SyntaxPalette::default(),
         );
         ui.draw(&mut rec).unwrap();
         assert_eq!(rec.height, BASE_LIVE + 1);
 
         ui.tool_transcript.push(
-            &Item::ToolResult {
+            &entry(&Item::ToolResult {
                 id: "c1".into(),
                 output: "ok".into(),
                 is_error: false,
@@ -11051,7 +11386,7 @@ mod tests {
                 synthetic: None,
                 elapsed: None,
                 images: Vec::new(),
-            },
+            }),
             &view::SyntaxPalette::default(),
         );
         ui.draw(&mut rec).unwrap();

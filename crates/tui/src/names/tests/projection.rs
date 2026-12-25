@@ -1,10 +1,11 @@
 use super::*;
 use crate::Ui;
-use bruh_core::{Agent, Event, Registry, ToolCtx, driver};
+use crate::tests::fake;
+use bruh_core::Event;
 
-fn agent(store: &LocalStore, path: &Path) -> Agent {
-    let provider = bruh_core::mock::Mock::new(serde_json::from_str(r#"{"steps":[]}"#).unwrap());
-    let writer = store
+/// A saved session at `path`, and the queue of the conversation on it.
+fn agent(store: &LocalStore, path: &Path) -> Arc<fake::Queue> {
+    store
         .create(
             path,
             &Meta {
@@ -14,33 +15,25 @@ fn agent(store: &LocalStore, path: &Path) -> Agent {
             },
         )
         .unwrap();
-    Agent::new(
-        Arc::new(provider),
-        Registry::new(),
-        ToolCtx {
-            cwd: path.parent().unwrap().to_path_buf(),
-        },
-    )
-    .with_session(writer)
+    Arc::new(fake::Queue::with(Some(path), None))
 }
 
-fn ui(agent: &Agent, store: Arc<LocalStore>) -> Ui {
+fn ui(agent: &Arc<fake::Queue>, store: Arc<LocalStore>) -> Ui {
     let mut ui = crate::tests::ui(false);
-    ui.inbox = Arc::new(agent.inbox());
-    ui.commands = Arc::new(agent.commands());
-    ui.opts.sessions = Some(store.clone());
-    ui.name_saves = Saves::new(Some(store));
+    ui.inbox = agent.clone();
+    ui.opts.sessions = Some(crate::tests::LocalSessions::of(store.clone()));
+    ui.name_saves = Saves::new(Some(crate::tests::LocalSessions::of(store)));
     ui
 }
 
 fn changed(ui: &mut Ui, path: &Path, generation: u64, revision: u64, name: Option<&str>) {
-    ui.root_news(
-        driver::News::Event(Event::SessionNameChanged {
+    ui.fold_event(
+        Event::SessionNameChanged {
             path: path.to_path_buf(),
             generation,
             revision,
             name: name.map(str::to_owned),
-        }),
+        },
         100,
     )
     .unwrap();
@@ -56,7 +49,7 @@ async fn automatic_names_are_owner_and_revision_guarded_metadata_not_conversatio
     let generation = ui.inbox.snapshot().generation;
     ui.input.insert_str("unsent draft");
     let transcript = ui.transcript.render(100);
-    let cost = ui.cost;
+    let cost = ui.cost.clone();
     changed(
         &mut ui,
         &dir.path().join("other.jsonl"),
@@ -80,10 +73,10 @@ async fn automatic_names_are_owner_and_revision_guarded_metadata_not_conversatio
     assert_eq!(ui.input.text(), "unsent draft");
     assert_eq!(ui.transcript.render(100), transcript);
     assert_eq!(ui.cost.steps, cost.steps);
-    assert_eq!(ui.cost.input(), cost.input());
+    assert_eq!(crate::tokens::input(&ui.cost), crate::tokens::input(&cost));
     assert!(ui.running_turn.is_none());
     assert!(ui.turn_started.is_none());
-    assert!(agent.items().is_empty());
+    assert!(agent.pending().is_empty());
 }
 
 #[tokio::test]
@@ -133,7 +126,9 @@ async fn initial_name_cache_includes_its_confirmed_storage_revision() {
     let path = dir.path().join("session.jsonl");
     let _agent = agent(&store, &path);
     store.rename(&path, 0, Some("Existing name")).unwrap();
-    let (name, revision) = crate::sessions::session_name(Some(store), Some(path)).await;
+    let (name, revision) =
+        crate::sessions::session_name(Some(crate::tests::LocalSessions::of(store)), Some(path))
+            .await;
     assert_eq!(name.as_deref(), Some("Existing name"));
     assert_eq!(revision, 1);
 }

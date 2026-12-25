@@ -531,6 +531,7 @@ dependencies = [
  "bruh-md",
  "bruh-openai-compat",
  "bruh-phone",
+ "bruh-proto",
  "bruh-review",
  "bruh-review-harness",
  "bruh-sandbox-api",
@@ -912,6 +913,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "bruh-proto"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "buffa",
+ "buffa-types",
+ "connectrpc",
+ "http",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+]
+
+[[package]]
 name = "bruh-review"
 version = "0.1.0"
 dependencies = [
@@ -1164,13 +1183,15 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.22.1",
- "bruh-agents",
- "bruh-browser",
  "bruh-core",
  "bruh-md",
- "bruh-secrets",
+ "bruh-proto",
  "bruh-session-store",
+ "bruh-shell",
  "bruh-speech",
+ "bruh-web",
+ "buffa",
+ "buffa-types",
  "chrono",
  "crossterm",
  "flate2",
@@ -1217,6 +1238,7 @@ dependencies = [
  "bruh-browser",
  "bruh-core",
  "bruh-phone",
+ "bruh-proto",
  "bruh-script",
  "bruh-secrets",
  "bruh-session-store",

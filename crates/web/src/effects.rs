@@ -7,15 +7,13 @@
 //!
 //! Core keeps them inside its `ToolPresentation` (and journals them there);
 //! here they leave it for `ToolResult.effects` and the presentation JSON that
-//! goes beside them no longer repeats them. Reading a result back puts them
-//! where core keeps them. A kind this side does not know is skipped, so a
-//! newer sender's effects cost an older reader nothing.
+//! goes beside them no longer repeats them. Frontends read them as the
+//! protocol carries them; nothing here converts them back.
 
 use bruh_core::tool::{
-    ActivityCommand, ActivityGroup, ActivityKind, Commit, CommitFile, CommitFileStatus,
-    ExploreItem, MessageKind, MessageOutcome, MessageSent, MessageTarget, Push, ScheduleAction,
-    ScheduleChange, ScheduleField, SchedulePrevious, ScheduleState, ScheduleTarget, ScheduleTiming,
-    ScriptActivity, SkillLoad, TestCounts, TestFailure, TestReport, TestRunner, TestSuite,
+    ActivityKind, Commit, CommitFile, CommitFileStatus, ExploreItem, MessageKind, MessageOutcome,
+    MessageSent, MessageTarget, Push, ScheduleAction, ScheduleChange, ScheduleField, ScheduleState,
+    ScheduleTarget, ScheduleTiming, ScriptActivity, SkillLoad, TestCounts, TestReport, TestRunner,
     TestUnit, ToolPresentation,
 };
 use buffa::{Message, MessageName};
@@ -94,63 +92,8 @@ pub fn presentation_to_proto(
     (serde_json::to_string(&rest).ok(), effects)
 }
 
-/// A presentation read from the wire, with its effects back where core keeps
-/// them. Effects without a presentation to hold them are dropped; a sender
-/// that still put them in the JSON keeps them there.
-pub fn presentation_from_proto(json: Option<&str>, effects: &[Any]) -> Option<ToolPresentation> {
-    let mut presentation: ToolPresentation = serde_json::from_str(json?).ok()?;
-    let (mut commits, mut pushes, mut reports) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut schedules, mut skills, mut messages) = (Vec::new(), Vec::new(), Vec::new());
-    let mut activity = None;
-    for any in effects {
-        if let Some(commit) = unpack::<pb::Commit>(any) {
-            commits.push(commit_from_proto(&commit));
-        } else if let Some(push) = unpack::<pb::Push>(any) {
-            pushes.push(push_from_proto(&push));
-        } else if let Some(report) = unpack::<pb::TestReport>(any) {
-            reports.extend(test_report_from_proto(&report));
-        } else if let Some(schedule) = unpack::<pb::Schedule>(any) {
-            schedules.extend(schedule_from_proto(&schedule));
-        } else if let Some(skill) = unpack::<pb::SkillLoad>(any) {
-            skills.push(skill_from_proto(&skill));
-        } else if let Some(message) = unpack::<pb::MessageSent>(any) {
-            messages.extend(message_from_proto(&message));
-        } else if let Some(sent) = unpack::<pb::ScriptActivity>(any) {
-            activity = Some(activity_from_proto(&sent));
-        }
-    }
-    match &mut presentation {
-        ToolPresentation::Diff(_) => {}
-        ToolPresentation::Command(command) => {
-            command.commits.extend(commits);
-            command.pushes.extend(pushes);
-            if let Some(report) = reports.into_iter().next() {
-                command.tests = Some(Box::new(report));
-            }
-        }
-        ToolPresentation::CodeExecution(execution) => {
-            execution.commits.extend(commits);
-            execution.pushes.extend(pushes);
-            execution.tests.extend(reports);
-            execution.schedules.extend(schedules);
-            execution.skills.extend(skills);
-            execution.messages.extend(messages);
-            if activity.is_some() {
-                execution.activity = activity;
-            }
-        }
-        ToolPresentation::Skills(presentation) => presentation.loads.extend(skills),
-    }
-    Some(presentation)
-}
-
 fn pack<M: Message + MessageName>(message: &M) -> Any {
     Any::pack(message, M::TYPE_URL)
-}
-
-/// The message, when `any` holds one of that type and it decodes.
-fn unpack<M: Message + MessageName>(any: &Any) -> Option<M> {
-    any.unpack_if::<M>(M::TYPE_URL).ok().flatten()
 }
 
 /// Milliseconds on the wire, saturating (at 49 days).
@@ -198,39 +141,6 @@ fn commit_file_to_proto(file: &CommitFile) -> pb::CommitFile {
     }
 }
 
-pub fn commit_from_proto(commit: &pb::Commit) -> Commit {
-    Commit {
-        hash: commit.hash.clone(),
-        branch: commit.branch.clone(),
-        subject: commit.subject.clone(),
-        body: commit.body.clone(),
-        author: commit.author.clone(),
-        email: commit.email.clone(),
-        date: commit.date.clone(),
-        files: commit
-            .files
-            .iter()
-            .map(|file| CommitFile {
-                path: file.path.clone(),
-                // An unknown status reads as a modification: the file changed.
-                status: match file.status.as_known() {
-                    Some(Status::STATUS_ADDED) => CommitFileStatus::Added,
-                    Some(Status::STATUS_DELETED) => CommitFileStatus::Deleted,
-                    Some(Status::STATUS_RENAMED) => CommitFileStatus::Renamed,
-                    Some(Status::STATUS_COPIED) => CommitFileStatus::Copied,
-                    _ => CommitFileStatus::Modified,
-                },
-                from: file.from.clone(),
-                added: file.added.map(|n| n as usize),
-                removed: file.removed.map(|n| n as usize),
-            })
-            .collect(),
-        files_omitted: commit.files_omitted as usize,
-        added: commit.added as usize,
-        removed: commit.removed as usize,
-    }
-}
-
 pub fn push_to_proto(push: &Push) -> pb::Push {
     pb::Push {
         remote: push.remote.clone(),
@@ -240,17 +150,6 @@ pub fn push_to_proto(push: &Push) -> pb::Push {
         commits: push.commits.clone(),
         commits_omitted: count(push.commits_omitted),
         ..Default::default()
-    }
-}
-
-pub fn push_from_proto(push: &pb::Push) -> Push {
-    Push {
-        remote: push.remote.clone(),
-        branch: push.branch.clone(),
-        from: push.from.clone(),
-        to: push.to.clone(),
-        commits: push.commits.clone(),
-        commits_omitted: push.commits_omitted as usize,
     }
 }
 
@@ -313,58 +212,6 @@ pub fn test_report_to_proto(report: &TestReport) -> pb::TestReport {
     }
 }
 
-/// None for a report from a runner this side does not know.
-pub fn test_report_from_proto(report: &pb::TestReport) -> Option<TestReport> {
-    let runner = match report.runner.as_known()? {
-        Runner::RUNNER_CARGO => TestRunner::Cargo,
-        Runner::RUNNER_NEXTEST => TestRunner::Nextest,
-        Runner::RUNNER_GO => TestRunner::Go,
-        Runner::RUNNER_PYTEST => TestRunner::Pytest,
-        Runner::RUNNER_JEST => TestRunner::Jest,
-        Runner::RUNNER_VITEST => TestRunner::Vitest,
-        Runner::RUNNER_BAZEL => TestRunner::Bazel,
-        Runner::RUNNER_UNSPECIFIED => return None,
-    };
-    Some(TestReport {
-        runner,
-        unit: match report.unit.as_known() {
-            Some(Unit::UNIT_PACKAGES) => TestUnit::Packages,
-            Some(Unit::UNIT_TARGETS) => TestUnit::Targets,
-            _ => TestUnit::Tests,
-        },
-        passed: report.passed as usize,
-        failed: report.failed as usize,
-        skipped: report.skipped as usize,
-        duration_ms: report.duration_ms.map(u64::from),
-        suites: report
-            .suites
-            .iter()
-            .map(|suite| TestSuite {
-                name: suite.name.clone(),
-                failed: suite.failed,
-                counts: suite.counts.as_option().map(|c| TestCounts {
-                    passed: c.passed as usize,
-                    failed: c.failed as usize,
-                    skipped: c.skipped as usize,
-                }),
-                duration_ms: suite.duration_ms.map(u64::from),
-            })
-            .collect(),
-        suites_omitted: report.suites_omitted as usize,
-        failures: report
-            .failures
-            .iter()
-            .map(|failure| TestFailure {
-                name: failure.name.clone(),
-                suite: failure.suite.clone(),
-                message: failure.message.clone(),
-            })
-            .collect(),
-        failures_omitted: report.failures_omitted as usize,
-        filtered: report.filtered as usize,
-    })
-}
-
 /// A time a protobuf Timestamp can hold (years 1 to 9999); none otherwise,
 /// so a time out of that range costs its own card a field, not the response.
 fn timestamp(ms: i64) -> Option<Timestamp> {
@@ -375,10 +222,6 @@ fn timestamp(ms: i64) -> Option<Timestamp> {
         nanos: (ms.rem_euclid(1000) * 1_000_000) as i32,
         ..Default::default()
     })
-}
-
-fn millis_of(at: &Timestamp) -> i64 {
-    at.seconds * 1000 + i64::from(at.nanos) / 1_000_000
 }
 
 fn cron_to_proto(cron: &str, timezone: &str) -> Box<pb::schedule::Cron> {
@@ -400,17 +243,6 @@ fn target_to_proto(target: &ScheduleTarget) -> pb::schedule::Target {
         kind: kind.into(),
         session_id,
         ..Default::default()
-    }
-}
-
-fn target_from_proto(target: Option<&pb::schedule::Target>) -> ScheduleTarget {
-    use pb::schedule::target::Kind;
-    match target.and_then(|t| t.kind.as_known()) {
-        Some(Kind::KIND_THIS) => ScheduleTarget::This,
-        Some(Kind::KIND_SESSION) => {
-            ScheduleTarget::Session(target.map(|t| t.session_id.clone()).unwrap_or_default())
-        }
-        _ => ScheduleTarget::New,
     }
 }
 
@@ -480,66 +312,6 @@ pub fn schedule_to_proto(change: &ScheduleChange) -> pb::Schedule {
     }
 }
 
-/// None for a change this side cannot name: an unknown action or no timing.
-pub fn schedule_from_proto(schedule: &pb::Schedule) -> Option<ScheduleChange> {
-    use pb::__buffa::oneof::schedule::{Timing, previous::Timing as Was};
-    use pb::schedule::{Action, Field, State};
-    let previous = schedule.previous.as_option().and_then(|was| {
-        Some(Box::new(SchedulePrevious {
-            name: was.name.clone(),
-            timing: match was.timing.as_ref()? {
-                Was::At(at) => ScheduleTiming::At(at.clone()),
-                Was::Cron(cron) => ScheduleTiming::Cron {
-                    cron: cron.expression.clone(),
-                    timezone: cron.timezone.clone(),
-                },
-            },
-            target: target_from_proto(was.target.as_option()),
-            message: was.message.clone(),
-        }))
-    });
-    Some(ScheduleChange {
-        action: match schedule.action.as_known()? {
-            Action::ACTION_CREATED => ScheduleAction::Created,
-            Action::ACTION_UPDATED => ScheduleAction::Updated,
-            Action::ACTION_PAUSED => ScheduleAction::Paused,
-            Action::ACTION_RESUMED => ScheduleAction::Resumed,
-            Action::ACTION_DELETED => ScheduleAction::Deleted,
-            Action::ACTION_UNSPECIFIED => return None,
-        },
-        id: schedule.id.clone(),
-        name: schedule.name.clone(),
-        timing: match schedule.timing.as_ref()? {
-            Timing::At(at) => ScheduleTiming::At(at.clone()),
-            Timing::Cron(cron) => ScheduleTiming::Cron {
-                cron: cron.expression.clone(),
-                timezone: cron.timezone.clone(),
-            },
-        },
-        target: target_from_proto(schedule.target.as_option()),
-        message: schedule.message.clone(),
-        state: match schedule.state.as_known() {
-            Some(State::STATE_PAUSED) => ScheduleState::Paused,
-            Some(State::STATE_FINISHED) => ScheduleState::Finished,
-            _ => ScheduleState::Active,
-        },
-        next_at: schedule.next_at.as_option().map(millis_of),
-        upcoming: schedule.upcoming.iter().map(millis_of).collect(),
-        changed: schedule
-            .changed
-            .iter()
-            .filter_map(|field| match field.as_known()? {
-                Field::FIELD_NAME => Some(ScheduleField::Name),
-                Field::FIELD_MESSAGE => Some(ScheduleField::Message),
-                Field::FIELD_TIMING => Some(ScheduleField::Timing),
-                Field::FIELD_TARGET => Some(ScheduleField::Target),
-                Field::FIELD_UNSPECIFIED => None,
-            })
-            .collect(),
-        previous,
-    })
-}
-
 pub fn skill_to_proto(load: &SkillLoad) -> pb::SkillLoad {
     pb::SkillLoad {
         id: load.id.clone(),
@@ -550,18 +322,6 @@ pub fn skill_to_proto(load: &SkillLoad) -> pb::SkillLoad {
         size: count(load.bytes),
         instructions: load.instructions.clone(),
         ..Default::default()
-    }
-}
-
-pub fn skill_from_proto(load: &pb::SkillLoad) -> SkillLoad {
-    SkillLoad {
-        id: load.id.clone(),
-        name: load.name.clone(),
-        description: load.description.clone(),
-        directory: load.directory.clone(),
-        revision: load.revision.clone(),
-        bytes: load.size as usize,
-        instructions: load.instructions.clone(),
     }
 }
 
@@ -598,39 +358,6 @@ pub fn message_to_proto(message: &MessageSent) -> pb::MessageSent {
         answer_size,
         ..Default::default()
     }
-}
-
-/// A message as core keeps it; one without a receiver or a known kind is
-/// not one.
-pub fn message_from_proto(message: &pb::MessageSent) -> Option<MessageSent> {
-    use pb::__buffa::oneof::message_sent::{Outcome, To};
-    use pb::message_sent::Kind;
-    Some(MessageSent {
-        to: match message.to.as_ref()? {
-            To::Agent(name) => MessageTarget::Agent(name.clone()),
-            To::Session(session) => MessageTarget::Session {
-                id: session.id.clone(),
-                title: session.title.clone(),
-            },
-        },
-        kind: match message.kind.as_known()? {
-            Kind::KIND_REQUEST => MessageKind::Request,
-            Kind::KIND_NOTE => MessageKind::Note,
-            Kind::KIND_UNSPECIFIED => return None,
-        },
-        request: message.request.clone(),
-        body: message.body.clone(),
-        bytes: message.size as usize,
-        awaited: message.awaited,
-        outcome: message.outcome.as_ref().map(|outcome| match outcome {
-            Outcome::Answer(text) => MessageOutcome::Answer {
-                text: text.clone(),
-                bytes: message.answer_size as usize,
-            },
-            Outcome::Failure(reason) => MessageOutcome::Failure(reason.clone()),
-        }),
-        handoff: None,
-    })
 }
 
 fn kind_to_proto(kind: ActivityKind) -> pb::activity_group::Kind {
@@ -712,33 +439,6 @@ fn explore_to_proto(item: &ExploreItem) -> pb::ExploreAction {
     }
 }
 
-/// None for an action this side does not know.
-fn explore_from_proto(action: &pb::ExploreAction) -> Option<ExploreItem> {
-    use bruh_shell::Action;
-    use pb::__buffa::oneof::explore_action::Action as Kind;
-    Some(ExploreItem {
-        action: match action.action.as_ref()? {
-            Kind::Read(read) => Action::Read {
-                path: read.path.clone(),
-                lines: read.lines.clone(),
-            },
-            Kind::List(list) => Action::List {
-                path: list.path.clone(),
-                pattern: list.pattern.clone(),
-            },
-            Kind::Search(search) => Action::Search {
-                pattern: search.pattern.clone(),
-                paths: search.paths.clone(),
-                glob: search.glob.clone(),
-            },
-            Kind::Count(c) => Action::Count {
-                path: c.path.clone(),
-            },
-        },
-        call: action.call.map(|n| n as usize),
-    })
-}
-
 pub fn activity_to_proto(activity: &ScriptActivity) -> pb::ScriptActivity {
     pb::ScriptActivity {
         groups: activity
@@ -769,46 +469,5 @@ pub fn activity_to_proto(activity: &ScriptActivity) -> pb::ScriptActivity {
             })
             .collect(),
         ..Default::default()
-    }
-}
-
-/// Activity as core keeps it. A group of a kind this side does not know is
-/// skipped; an explore action it does not know is counted with the omitted.
-pub fn activity_from_proto(activity: &pb::ScriptActivity) -> ScriptActivity {
-    ScriptActivity {
-        groups: activity
-            .groups
-            .iter()
-            .filter_map(|group| {
-                let kind = kind_from_proto(group.kind.as_known()?)?;
-                let explore: Vec<_> = group
-                    .explore
-                    .iter()
-                    .filter_map(explore_from_proto)
-                    .collect();
-                let unknown = group.explore.len() - explore.len();
-                Some(ActivityGroup {
-                    calls: group.calls as usize,
-                    failed: group.failed as usize,
-                    itemized: group.itemized.iter().map(|&i| i as usize).collect(),
-                    name: (!group.name.is_empty()).then(|| group.name.clone()),
-                    explore,
-                    explore_omitted: group.explore_omitted as usize + unknown,
-                    commands: group
-                        .commands
-                        .iter()
-                        .map(|command| ActivityCommand {
-                            command: command.command.clone(),
-                            exit: command.exit,
-                            call: command.call.map(|n| n as usize),
-                        })
-                        .collect(),
-                    commands_omitted: group.commands_omitted as usize,
-                    pages: group.pages.clone(),
-                    pages_omitted: group.pages_omitted as usize,
-                    ..ActivityGroup::new(kind)
-                })
-            })
-            .collect(),
     }
 }

@@ -3,19 +3,55 @@
 //! cancelling stay with the model and its tasks tool.
 
 use super::*;
-use bruh_core::task::{Listing, State};
+use bruh_proto::pb::{TaskInfo as Listing, TaskStateKind as State};
 use ratatui::style::{Color, Modifier, Style};
 use view::Places;
 
-fn open(state: State) -> bool {
-    matches!(state, State::Queued | State::Running)
+/// A task's state as the terminal reads it: one this terminal does not know,
+/// or none, reads as failed.
+pub(crate) fn state_kind(known: Option<State>) -> State {
+    match known {
+        Some(state @ (State::Queued | State::Running | State::Finished | State::Cancelled)) => {
+            state
+        }
+        _ => State::Failed,
+    }
+}
+
+/// A finished task's result: the update's own, timed as the task was when it
+/// carries no time of its own; from an older host, only whether it failed and
+/// its presentation.
+pub(crate) fn result(update: &bruh_proto::pb::TaskUpdate) -> Option<bruh_proto::pb::ToolResult> {
+    let mut result = match update.result.as_option() {
+        Some(result) => result.clone(),
+        None if update.has_result => bruh_proto::pb::ToolResult {
+            is_error: update.is_error,
+            presentation_json: update.presentation_json.clone(),
+            ..Default::default()
+        },
+        None => return None,
+    };
+    result.id = update.id.to_string();
+    result.elapsed_ms = result.elapsed_ms.or(update.elapsed_ms);
+    Some(result)
+}
+
+fn open(task: &Listing) -> bool {
+    matches!(
+        state_kind(task.state.as_known()),
+        State::Queued | State::Running
+    )
+}
+
+fn elapsed(task: &Listing) -> Duration {
+    Duration::from_millis(task.elapsed_ms)
 }
 
 /// A glyph and a word for a task's state, coloured by how it went. A finished
 /// task whose result nobody has collected yet says `ready`, as the status bar
 /// counts it.
 fn state(task: &Listing, tick: usize) -> (&'static str, &'static str, Style) {
-    match task.state {
+    match state_kind(task.state.as_known()) {
         State::Queued => ("·", "queued", view::dim()),
         State::Running => (
             view::SPINNER[tick % view::SPINNER.len()],
@@ -30,8 +66,8 @@ fn state(task: &Listing, tick: usize) -> (&'static str, &'static str, Style) {
                 .add_modifier(Modifier::BOLD),
         ),
         State::Finished => ("✓", "finished", Style::default().fg(Color::Green)),
-        State::Failed => ("✗", "failed", Style::default().fg(view::ERROR)),
         State::Cancelled => ("⊘", "cancelled", view::dim()),
+        _ => ("✗", "failed", Style::default().fg(view::ERROR)),
     }
 }
 
@@ -122,14 +158,14 @@ fn detail(task: &Listing) -> Vec<Line<'static>> {
         }
     }
     let output = format!("task {} · {}", task.id, task.tool);
-    match task.state {
+    match state_kind(task.state.as_known()) {
         State::Queued => lines.push(view::note("Waiting for a free slot to start.")),
         State::Running => {}
         State::Cancelled => lines.push(view::note("Cancelled: it has no result.")),
-        State::Finished | State::Failed if task.ready => lines.push(view::note(&format!(
+        _ if task.ready => lines.push(view::note(&format!(
             "Its result waits for the model to collect it. Ctrl-R shows it, as “{output}”."
         ))),
-        State::Finished | State::Failed => lines.push(view::note(&format!(
+        _ => lines.push(view::note(&format!(
             "Collected. Ctrl-R shows its result, as “{output}”."
         ))),
     }
@@ -186,7 +222,7 @@ impl Panel {
         tick: usize,
         cursor: usize,
     ) {
-        let running = tasks.iter().filter(|task| open(task.state)).count();
+        let running = tasks.iter().filter(|task| open(task)).count();
         let ready = tasks.iter().filter(|task| task.ready).count();
         let mut subtitle = if tasks.is_empty() {
             "none in this session · the model starts them with background: true".to_string()
@@ -235,7 +271,7 @@ impl Panel {
                 let cells = [
                     Line::raw(format!("{}", task.id)),
                     state_cell(task, tick),
-                    Line::styled(bruh_core::fmt::tool_duration(task.elapsed), view::dim()),
+                    Line::styled(bruh_core::fmt::tool_duration(elapsed(task)), view::dim()),
                     Line::styled(task.tool.clone(), Style::default().fg(view::TOOL)),
                     Line::raw(command(task, places)),
                 ];
@@ -278,9 +314,9 @@ impl Panel {
         let mut subtitle = format!(
             "{} · {}",
             state(task, 0).1,
-            bruh_core::fmt::tool_duration(task.elapsed)
+            bruh_core::fmt::tool_duration(elapsed(task))
         );
-        if open(task.state) {
+        if open(task) {
             subtitle.push_str(" so far");
         }
         let area = panel::shell(
@@ -387,15 +423,16 @@ impl Ui {
             let mut panel = Panel::default();
             let mut changes = self.tasks.subscribe_tally();
             loop {
-                let mut tasks = self.tasks.listing();
+                let list = self.tasks.list();
+                let mut tasks = list.tasks;
                 tasks.reverse();
-                let omitted = self.tasks.omitted();
+                let omitted = usize::try_from(list.omitted).unwrap_or(usize::MAX);
                 let tick = agents::spinner_frame();
                 let mut page = 1;
                 paint_panel(&mut term, |frame| {
                     page = panel.draw(frame, &tasks, omitted, &self.places, tick);
                 })?;
-                let ticking = tasks.iter().any(|task| open(task.state));
+                let ticking = tasks.iter().any(open);
                 let event = tokio::select! {
                     wake = self.panel_wake(keys, width) => match wake? {
                         PanelWake::Terminal(event) => event,
@@ -426,16 +463,16 @@ impl Ui {
 mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
-    use std::time::Duration;
 
     fn task(id: u64, tool: &str, args: serde_json::Value, state: State, ready: bool) -> Listing {
         Listing {
             id,
             tool: tool.into(),
             args: args.to_string(),
-            state,
-            elapsed: Duration::from_secs(id * 61),
+            state: state.into(),
+            elapsed_ms: id * 61_000,
             ready,
+            ..Default::default()
         }
     }
 
@@ -654,5 +691,53 @@ mod tests {
         let mut empty = Panel::default();
         empty.key(KeyCode::Enter.into(), &[], 1);
         assert!(empty.detail.is_none());
+    }
+
+    /// A finished task's result is the update's typed one, whatever legacy
+    /// annotation sits beside it; an older host sends only the legacy fields,
+    /// which are read then: whether it failed, its presentation and its time.
+    #[test]
+    fn task_results_use_legacy_fields_only_when_the_typed_result_is_absent() {
+        use bruh_core::tool::{Diff, Done, ToolPresentation};
+        let tasks = bruh_core::task::Tasks::new();
+        let mut expected = Done::err("exit 7");
+        expected.elapsed = Some(Duration::from_millis(456));
+        expected.presentation = Some(ToolPresentation::Diff(Diff {
+            added: 1,
+            removed: 0,
+            lines: vec![],
+            path: None,
+        }));
+        let event = bruh_core::Event::Task {
+            id: 12,
+            tool: "bash".into(),
+            state: bruh_core::task::State::Failed,
+            result: Some(Box::new(expected.clone())),
+        };
+        let original =
+            bruh_web::proto_conv::task_update_to_proto(&event, &tasks.activity()).unwrap();
+
+        let mut update = original.clone();
+        update.has_result = false;
+        update.is_error = false;
+        update.presentation_json = Some("invalid legacy annotation".into());
+        update.elapsed_ms = None;
+        let read = result(&update).unwrap();
+        assert_eq!(read.id, "12");
+        assert_eq!(read.output, "exit 7");
+        assert!(read.is_error);
+        assert_eq!(crate::result::presentation(&read), expected.presentation);
+        assert_eq!(crate::result::elapsed(&read), expected.elapsed);
+
+        let mut legacy = original;
+        legacy.result = Default::default();
+        let read = result(&legacy).unwrap();
+        assert_eq!(read.id, "12");
+        assert!(read.output.is_empty());
+        assert!(read.is_error);
+        assert_eq!(crate::result::presentation(&read), expected.presentation);
+        assert_eq!(crate::result::elapsed(&read), expected.elapsed);
+        legacy.has_result = false;
+        assert!(result(&legacy).is_none());
     }
 }

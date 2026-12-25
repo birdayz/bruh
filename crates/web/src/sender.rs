@@ -296,7 +296,13 @@ mod tests {
                 "[reply from scout to #3]\n"
             )
         );
-        assert_eq!(crate::proto_conv::entry_to_item(&entry), Some(from_agent));
+        assert_eq!(
+            (message.role.as_known(), message.origin.as_known()),
+            (
+                Some(pb::message::Role::ROLE_USER),
+                Some(pb::message::Origin::ORIGIN_AGENT)
+            )
+        );
         for human in [Item::user(text), Item::assistant(text)] {
             let Some(EntryKind::Message(message)) = crate::conversation::entry(&human).kind else {
                 panic!("a message")

@@ -13,6 +13,7 @@ bruh-goal.workspace = true
 bruh-agents.workspace = true
 bruh-script.workspace = true
 bruh-web.workspace = true
+bruh-proto.workspace = true
 bruh-computers.workspace = true
 bruh-compute.workspace = true
 bruh-compute-docker.workspace = true

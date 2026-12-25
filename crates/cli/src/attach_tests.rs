@@ -41,8 +41,17 @@ fn result(id: &str) -> pb::Entry {
     }
 }
 
+/// What the adapter handed the terminal: one change to the root.
+#[track_caller]
+fn root_change(news: News) -> Change {
+    match news {
+        News::Root(change) => change,
+        other => panic!("expected a root change, got {other:?}"),
+    }
+}
+
 #[tokio::test]
-async fn core_errors_keep_their_identity_and_display_notices_stay_visible() {
+async fn core_errors_and_display_notices_are_forwarded_as_sent() {
     let (link, mut news, _recoveries) = link();
     for running_turn in [None, Some(7)] {
         link.state.lock().unwrap().running_turn = running_turn;
@@ -55,8 +64,8 @@ async fn core_errors_keep_their_identity_and_display_notices_stay_visible() {
                 ..Default::default()
             })),
         ));
-        assert!(matches!(news.try_recv().unwrap(),
-            News::Event(Event::Error(message)) if message == "input rejected"));
+        assert!(matches!(root_change(news.try_recv().unwrap()),
+            Change::Notice(notice) if notice.core_error && notice.text == "input rejected"));
         link.apply_root(update(
             "",
             Change::Notice(Box::new(pb::Notice {
@@ -65,16 +74,15 @@ async fn core_errors_keep_their_identity_and_display_notices_stay_visible() {
                 ..Default::default()
             })),
         ));
-        assert!(matches!(news.try_recv().unwrap(),
-            News::Event(Event::Notice { source, message })
-                if source == "daemon" && message == "display-only failure"));
+        assert!(matches!(root_change(news.try_recv().unwrap()),
+            Change::Notice(notice)
+                if !notice.core_error && notice.source.is_none() && notice.text == "display-only failure"));
         assert!(news.try_recv().is_err());
     }
 }
 
 #[tokio::test]
 async fn every_agents_computer_follows_its_status_and_the_root_redraws_the_table() {
-    use bruh_tui::computers::{Attached, Connection};
     use bruh_tui::link::AgentTable;
     let (link, _news, _recoveries) = link();
     let mut table = AgentTable::subscribe(&link);
@@ -93,22 +101,27 @@ async fn every_agents_computer_follows_its_status_and_the_root_redraws_the_table
             ..Default::default()
         })
     };
-    let devbox = |connection| Attached {
-        id: "devbox".into(),
+    let devbox = |connection: pb::execution_target::Connection| pb::ExecutionTarget {
+        computer: "devbox".into(),
         endpoint: "sandbox_host devbox".into(),
         cwd: "/workspace".into(),
-        connection,
+        connection: connection.into(),
+        ..Default::default()
+    };
+    let computer = |name: &str| {
+        link.entry(name)
+            .and_then(|status| status.execution.into_option())
     };
     use pb::execution_target::Connection as Wire;
-    assert_eq!(link.computer(bruh_agents::ROOT), None);
+    assert_eq!(computer(bruh_agents::ROOT), None);
 
     link.apply_root(update(
         "",
         Change::Status(status(bruh_agents::ROOT, Some(Wire::CONNECTION_CONNECTED))),
     ));
     assert_eq!(
-        link.computer(bruh_agents::ROOT),
-        Some(devbox(Connection::Connected))
+        computer(bruh_agents::ROOT),
+        Some(devbox(Wire::CONNECTION_CONNECTED))
     );
     assert!(table.has_changed().unwrap());
     table.mark_unchanged();
@@ -124,16 +137,16 @@ async fn every_agents_computer_follows_its_status_and_the_root_redraws_the_table
         Change::Status(status("worker", Some(Wire::CONNECTION_DISCONNECTED))),
     ));
     assert_eq!(
-        link.computer("worker"),
-        Some(devbox(Connection::Disconnected))
+        computer("worker"),
+        Some(devbox(Wire::CONNECTION_DISCONNECTED))
     );
     link.apply_root(update("", Change::Status(status(bruh_agents::ROOT, None))));
-    assert_eq!(link.computer(bruh_agents::ROOT), None);
-    assert!(link.computer("worker").is_some());
+    assert_eq!(computer(bruh_agents::ROOT), None);
+    assert!(computer("worker").is_some());
 }
 
 #[tokio::test]
-async fn typed_usage_dispatch_and_result_enrichment_decode_without_a_second_completion() {
+async fn typed_usage_dispatch_and_result_enrichment_are_forwarded_without_a_second_completion() {
     let (link, mut news, _recoveries) = link();
     link.apply_root(update(
         "",
@@ -148,8 +161,8 @@ async fn typed_usage_dispatch_and_result_enrichment_decode_without_a_second_comp
         })),
     ));
     assert!(matches!(
-        news.try_recv().unwrap(),
-        News::Event(Event::Item(bruh_core::Item::ToolCall { .. }))
+        root_change(news.try_recv().unwrap()),
+        Change::Entry(entry) if matches!(&entry.kind, Some(EntryKind::ToolCall(call)) if call.id == "call")
     ));
     link.apply_root(update(
         "",
@@ -168,15 +181,13 @@ async fn typed_usage_dispatch_and_result_enrichment_decode_without_a_second_comp
             ..Default::default()
         })),
     ));
-    let News::Event(Event::Usage {
-        usage,
-        elapsed,
-        ttft,
-        ..
-    }) = news.try_recv().unwrap()
-    else {
-        panic!("expected exact step usage")
+    let Change::Status(status) = root_change(news.try_recv().unwrap()) else {
+        panic!("expected the status with the step's usage")
     };
+    let usage = status
+        .last_step_usage
+        .as_option()
+        .expect("exact step usage");
     assert_eq!(
         (
             usage.input,
@@ -187,9 +198,8 @@ async fn typed_usage_dispatch_and_result_enrichment_decode_without_a_second_comp
         ),
         (10, 3, 2, 7, 4)
     );
-    assert_eq!(elapsed, Duration::from_millis(55));
-    assert_eq!(ttft, Some(Duration::from_millis(20)));
-    assert!(bruh_core::fmt::step(&usage, elapsed, ttft).contains("thinking"));
+    assert_eq!((usage.elapsed_ms, usage.ttft_ms), (55, Some(20)));
+    assert!(!usage.auxiliary);
     link.apply_root(update(
         "",
         Change::Status(Box::new(pb::AgentStatus {
@@ -204,12 +214,13 @@ async fn typed_usage_dispatch_and_result_enrichment_decode_without_a_second_comp
         })),
     ));
     assert!(
-        matches!(news.try_recv().unwrap(), News::Event(Event::ToolStart { id, of: 2, .. }) if id == "call")
+        matches!(root_change(news.try_recv().unwrap()), Change::Status(status)
+            if status.activity.id.as_deref() == Some("call") && status.activity.of == Some(2))
     );
     link.apply_root(update("", Change::Entry(Box::new(result("call")))));
     assert!(matches!(
-        news.try_recv().unwrap(),
-        News::Event(Event::ToolEnd { .. })
+        root_change(news.try_recv().unwrap()),
+        Change::Entry(entry) if entry == Box::new(result("call"))
     ));
     let mut enriched = result("call");
     if let Some(EntryKind::ToolResult(result)) = &mut enriched.kind {
@@ -226,12 +237,12 @@ async fn typed_usage_dispatch_and_result_enrichment_decode_without_a_second_comp
     );
     let transcript = bruh_tui::link::AgentTable::transcript(&link, bruh_agents::ROOT).unwrap();
     assert!(
-        matches!(&transcript.items[1], bruh_core::Item::ToolResult { images, .. } if images.len() == 1)
+        matches!(&transcript.items[1].kind, Some(EntryKind::ToolResult(result)) if result.images.len() == 1)
     );
 }
 
 #[tokio::test]
-async fn sealed_failed_attempt_entries_are_replay_only_for_both_retry_boundaries() {
+async fn sealed_failed_attempt_entries_reach_the_terminal_marked_for_both_retry_boundaries() {
     for fallback in [false, true] {
         let (link, mut news, _recoveries) = link();
         link.apply_root(update(
@@ -242,8 +253,8 @@ async fn sealed_failed_attempt_entries_are_replay_only_for_both_retry_boundaries
             })),
         ));
         assert!(matches!(
-            news.try_recv().unwrap(),
-            News::Event(Event::TextDelta(_))
+            root_change(news.try_recv().unwrap()),
+            Change::Delta(delta) if delta.text == "failed fragment"
         ));
         let notice = if fallback {
             pb::Notice {
@@ -262,13 +273,10 @@ async fn sealed_failed_attempt_entries_are_replay_only_for_both_retry_boundaries
                 ..Default::default()
             }
         };
-        link.apply_root(update("", Change::Notice(Box::new(notice))));
+        link.apply_root(update("", Change::Notice(Box::new(notice.clone()))));
         assert!(matches!(
-            news.try_recv().unwrap(),
-            News::Event(Event::Retry {
-                reset_output: true,
-                ..
-            }) | News::Event(Event::Notice { .. })
+            root_change(news.try_recv().unwrap()),
+            Change::Notice(forwarded) if *forwarded == notice
         ));
         for text in [
             "failed fragment",
@@ -287,10 +295,18 @@ async fn sealed_failed_attempt_entries_are_replay_only_for_both_retry_boundaries
                 })),
             ));
         }
-        assert!(
-            news.try_recv().is_err(),
-            "the TUI already sealed this retry draft"
-        );
+        for text in [
+            "failed fragment",
+            "*Provider attempt failed · partial output above.*",
+        ] {
+            assert!(
+                matches!(root_change(news.try_recv().unwrap()), Change::Entry(entry)
+                    if entry.failed_attempt == Some(true)
+                        && matches!(&entry.kind, Some(EntryKind::Message(message)) if message.text == text)),
+                "the terminal, which sealed this retry draft, is told it is a failed attempt"
+            );
+        }
+        assert!(news.try_recv().is_err());
         let cached = bruh_tui::link::AgentTable::transcript(&link, bruh_agents::ROOT).unwrap();
         assert_eq!(
             cached.items.len(),
@@ -309,19 +325,25 @@ async fn sealed_failed_attempt_entries_are_replay_only_for_both_retry_boundaries
             })),
         ));
         assert!(
-            matches!(news.try_recv().unwrap(), News::Event(Event::Item(bruh_core::Item::Message { text, .. })) if text == "success")
+            matches!(root_change(news.try_recv().unwrap()), Change::Entry(entry)
+                if entry.failed_attempt.is_none()
+                    && matches!(&entry.kind, Some(EntryKind::Message(message)) if message.text == "success"))
         );
     }
 }
 
 #[tokio::test]
-async fn interrupted_repairs_are_rendered_once_at_turn_end() {
+async fn interrupted_repairs_reach_the_terminal_with_their_turn_end() {
     let (link, mut news, _recoveries) = link();
     let mut repaired = result("interrupted");
     if let Some(EntryKind::ToolResult(result)) = &mut repaired.kind {
         result.synthetic = Some(pb::SyntheticResultKind::MayHaveRun.into());
     }
     link.apply_root(update("", Change::Entry(Box::new(repaired.clone()))));
+    assert!(matches!(
+        root_change(news.try_recv().unwrap()),
+        Change::Entry(entry) if *entry == repaired
+    ));
     assert!(news.try_recv().is_err());
     link.apply_root(update(
         "",
@@ -331,16 +353,19 @@ async fn interrupted_repairs_are_rendered_once_at_turn_end() {
             ..Default::default()
         })),
     ));
-    let News::Ended(ended) = news.try_recv().unwrap() else {
+    let Change::TurnEnded(ended) = root_change(news.try_recv().unwrap()) else {
         panic!("expected turn end")
     };
+    assert_eq!(
+        ended.reason.as_known(),
+        Some(pb::turn_ended::Reason::REASON_STOPPED)
+    );
     assert!(matches!(
-        &ended.interrupted.unwrap()[0],
-        bruh_core::Item::ToolResult {
-            synthetic: Some(bruh_core::item::Synthetic::MayHaveRun),
-            ..
-        }
+        &ended.interrupted[0].kind,
+        Some(EntryKind::ToolResult(result))
+            if result.synthetic == Some(pb::SyntheticResultKind::MayHaveRun.into())
     ));
+    assert_eq!(link.state.lock().unwrap().running_turn, None);
     assert!(news.try_recv().is_err());
 }
 
@@ -377,7 +402,7 @@ async fn snapshot_replaces_child_history_and_exposes_a_recovery_barrier() {
         ],
         ..Default::default()
     };
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     let applied = link
         .apply(
             pb::WatchResponse {
@@ -394,9 +419,7 @@ async fn snapshot_replaces_child_history_and_exposes_a_recovery_barrier() {
     assert_eq!(recovery.title.as_deref(), Some("shared title"));
     let transcript = bruh_tui::link::AgentTable::transcript(&link, "worker").unwrap();
     assert!(transcript.revision > revision);
-    assert!(
-        matches!(&transcript.items[..], [bruh_core::Item::ToolResult { id, .. }] if id == "new")
-    );
+    assert!(matches!(&transcript.items[..], [entry] if *entry == result("new")));
     recovery.applied.take().unwrap().send(()).unwrap();
     applied.await.unwrap();
 }
@@ -407,7 +430,7 @@ async fn the_browser_view_shows_the_browsers_watch_lists() {
     let (link, _news, mut recoveries) = link();
     let mut changes = link.changes();
     assert!(link.agents().is_empty());
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     let list = |browsers: Vec<pb::BrowserStatus>| pb::BrowserList {
         browsers,
         ..Default::default()
@@ -446,17 +469,10 @@ async fn the_browser_view_shows_the_browsers_watch_lists() {
     assert!(changes.has_changed().unwrap());
     changes.borrow_and_update();
     assert_eq!(link.agents(), [bruh_agents::ROOT, "worker"]);
-    let status = link.status(bruh_agents::ROOT).await.unwrap();
-    assert!(status.running && status.human);
-    assert_eq!(status.viewport, (1280, 800));
-    assert_eq!(status.active_tab.as_deref(), Some("tab-1"));
-    assert_eq!(status.tabs[0].title, "Shop");
-    assert_eq!(status.recorded_steps, 2);
-    let status = link.status("worker").await.unwrap();
-    assert!(!status.running && !status.human && status.active_tab.is_none());
+    // Each as `Watch` listed it.
+    assert_eq!(link.status(bruh_agents::ROOT).await.unwrap(), root);
+    assert_eq!(link.status("worker").await.unwrap(), worker);
     assert!(link.status("nobody").await.is_none());
-    // The daemon attaches the human's steps to messages; none are held here.
-    assert!(link.take_activity(bruh_agents::ROOT).await.is_none());
 
     // A replacement snapshot replaces the list with its own.
     let snapshot = pb::Snapshot {
@@ -492,53 +508,6 @@ async fn the_browser_view_shows_the_browsers_watch_lists() {
         .send(())
         .unwrap();
     applied.await.unwrap();
-}
-
-#[test]
-fn remote_catalog_pages_with_stable_order_and_matching_filters() {
-    let summaries = vec![("a", 1, "p"), ("b", 2, "p"), ("c", 2, "p"), ("d", 3, "q")]
-        .into_iter()
-        .map(|(id, activity, cwd)| pb::ConversationSummary {
-            id: id.into(),
-            path: Some(format!("/{id}.jsonl")),
-            activity,
-            cwd: cwd.into(),
-            ..Default::default()
-        })
-        .collect::<Vec<_>>();
-    let query = SessionQuery {
-        project: Some("p".into()),
-        limit: 2,
-        after: None,
-    };
-    let first = session_page(summaries.clone(), &query).unwrap();
-    assert_eq!(
-        first
-            .sessions
-            .iter()
-            .map(|s| s.path.to_str().unwrap())
-            .collect::<Vec<_>>(),
-        ["/c.jsonl", "/b.jsonl"]
-    );
-    let next = SessionQuery {
-        after: first.next,
-        ..query.clone()
-    };
-    let second = session_page(summaries.clone(), &next).unwrap();
-    assert_eq!(second.sessions.len(), 1);
-    assert_eq!(second.sessions[0].path, Path::new("/a.jsonl"));
-    assert!(second.next.is_none());
-    assert!(
-        session_page(
-            summaries.clone(),
-            &SessionQuery {
-                project: None,
-                ..next
-            }
-        )
-        .is_err()
-    );
-    assert!(session_page(summaries, &SessionQuery { limit: 0, ..query }).is_err());
 }
 
 #[test]

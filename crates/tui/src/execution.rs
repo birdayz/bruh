@@ -5,6 +5,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::command::Places;
+use crate::result::Effects;
 use crate::syntax::SyntaxPalette;
 use crate::view::{TOOL, clip_line, dim};
 
@@ -264,14 +265,15 @@ pub(crate) fn diff_stat_styles(syntax: &SyntaxPalette) -> (Style, Style) {
 
 pub(crate) fn result_with_syntax(
     report: &CodeExecution,
+    effects: &Effects,
     places: &Places,
     syntax: &SyntaxPalette,
 ) -> Vec<Line<'static>> {
     // What its calls amounted to, one row per kind (RFC 0036); a report
     // without activity (none is made or restored without it now) lists
     // its calls.
-    let mut out = match &report.activity {
-        Some(_) => crate::activity::rows(report, places, syntax),
+    let mut out = match &effects.activity {
+        Some(_) => crate::activity::rows(report, effects, places, syntax),
         None => calls(report, places),
     };
     let (added_style, removed_style) = diff_stat_styles(syntax);
@@ -316,7 +318,10 @@ fn logs_row(logs: &[String]) -> Option<Line<'static>> {
         Some(line) if lines == 1 && line.chars().count() <= COMPACT_VALUE => {
             format!("  ⎿ Logged {line}")
         }
-        _ => format!("  ⎿ Logged {lines} line{}", if lines == 1 { "" } else { "s" }),
+        _ => format!(
+            "  ⎿ Logged {lines} line{}",
+            if lines == 1 { "" } else { "s" }
+        ),
     };
     Some(clip_line(Line::styled(row, dim()), WIDTH))
 }
@@ -356,9 +361,18 @@ fn value_row(value: &serde_json::Value, syntax: &SyntaxPalette) -> Option<Line<'
     Some(clip_line(Line::from(row), WIDTH))
 }
 
+/// `report`'s rows as the host sends it: its activity and effects beside
+/// its presentation.
 #[cfg(test)]
 pub(crate) fn result(report: &CodeExecution, places: &Places) -> Vec<Line<'static>> {
-    result_with_syntax(report, places, &places.markdown.syntax)
+    let sent = crate::result::sent_script(report.clone());
+    let Some(bruh_core::tool::ToolPresentation::CodeExecution(read)) =
+        crate::result::presentation(&sent)
+    else {
+        panic!("a script's presentation");
+    };
+    let effects = crate::result::effects(&sent);
+    result_with_syntax(&read, &effects, places, &places.markdown.syntax)
 }
 
 #[cfg(test)]
@@ -459,7 +473,7 @@ mod tests {
         let exchange = crate::view::tool_exchange_lines(
             "script",
             r#"{"source":"x"}"#,
-            &done,
+            &crate::result::sent(&done),
             &SyntaxPalette::default(),
             &Places::default(),
         );
@@ -487,7 +501,7 @@ mod tests {
             crate::view::tool_exchange_lines(
                 "script",
                 &args,
-                done,
+                &crate::result::sent(done),
                 &SyntaxPalette::default(),
                 &Places::default(),
             )

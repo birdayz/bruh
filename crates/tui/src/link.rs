@@ -3,8 +3,9 @@
 //! The terminal is always a client of `BruhService` (RFC 0037): these traits
 //! are implemented over RPC by whoever connected it, to a daemon or to the
 //! host in its own process, keeping a copy of what the terminal reads at draw
-//! time. The terminal only ever asks. Core's own handles implement them too,
-//! for this crate's tests only.
+//! time. The terminal only ever asks. They speak the protocol's messages
+//! (`pb`), as `Watch` and the calls return them; this crate's tests implement
+//! them with small fakes.
 //!
 //! Every method is synchronous because the terminal calls them from its key
 //! handler and its draw path. An implementation over a connection keeps the
@@ -15,39 +16,56 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use bruh_core::action::{Action, Snapshot};
-use bruh_core::delivery;
-use bruh_core::inbox::PendingInput;
-use bruh_core::plugin::{CommandOutput, PluginControl, PluginInput, PluginStatus};
-use bruh_core::provider::{EffortOptions, ProviderId};
+use bruh_core::provider::ProviderId;
+use bruh_proto::pb;
 use futures_util::future::BoxFuture;
+use futures_util::stream::BoxStream;
 use tokio::sync::{mpsc, watch};
+
+/// What an action asks of the root, as `RunAction` carries it.
+pub use bruh_proto::pb::__buffa::oneof::action_spec::Kind as ActionKind;
+/// One change to an agent, as `Watch` carries it.
+pub use bruh_proto::pb::__buffa::oneof::agent_update::Change;
+/// One queued input, as the root's queue lists it.
+pub use bruh_proto::pb::__buffa::oneof::pending_input_item::Kind as PendingKind;
+
+/// An action for the root's queue.
+pub fn action(kind: ActionKind) -> pb::ActionSpec {
+    pb::ActionSpec {
+        kind: Some(kind),
+        ..Default::default()
+    }
+}
+
+/// A path the protocol sends as a string, empty for none.
+pub fn path(text: &str) -> Option<std::path::PathBuf> {
+    (!text.is_empty()).then(|| std::path::PathBuf::from(text))
+}
 
 /// The root's queue: where typed input and local commands go, and what is
 /// waiting in it.
 pub trait Queue: Send + Sync {
-    fn snapshot(&self) -> Snapshot;
-    fn delivery(&self) -> delivery::Snapshot;
-    /// Running first, then queued, in order.
-    fn pending(&self) -> Vec<PendingInput>;
+    /// The queue as the host last sent it: its generation, journal, settings,
+    /// actions and pending input (running first, then queued), generations
+    /// numbered by the connection.
+    fn snapshot(&self) -> pb::InboxSnapshot;
+    /// The root's input delivery, as its host reports it.
+    fn delivery(&self) -> pb::Delivery;
     /// Refused when the message did not reach the queue (over a connection
     /// that is down, say): the caller still has the text.
     fn push_user(&self, text: String) -> Result<()>;
-    /// Prepared plugin input. Only a command registry in this process (this
-    /// crate's tests) prepares one; a host applies its commands' input itself.
-    fn push_plugin(&self, input: PluginInput);
-    fn push_control(&self, control: PluginControl);
-    fn push_action(&self, action: Action);
+    fn push_action(&self, action: pb::ActionSpec);
     /// `None` when the session has moved on from `generation`.
-    fn push_action_for(&self, generation: u64, action: Action) -> Option<u64>;
-    fn observe_effort_options(&self, provider: &ProviderId, model: &str, options: EffortOptions);
+    fn push_action_for(&self, generation: u64, action: pb::ActionSpec) -> Option<u64>;
+    /// What a catalog said a model's effort levels are, for the host to
+    /// validate effort selections against.
+    fn observe_effort_options(&self, options: pb::ObservedEffortOptions);
     /// Nothing queued, running or waiting to settle.
     fn is_empty(&self) -> bool;
     /// The terminal drew a frame, or is about to wait on the terminal itself.
-    /// In process, the agent's reaction to what was just queued races the
-    /// terminal, which reaches its next frame first unless it waits on the
-    /// terminal on the way. A queue kept over a connection holds later changes
-    /// back until this, so what was queued is shown the same way.
+    /// The host's reaction to what was just queued would otherwise race the
+    /// terminal's next frame: the connection holds later changes back until
+    /// this, so what was queued is shown before what it caused.
     fn frame_boundary(&self) {}
     /// Request immediate SIGKILL escalation during an active session switch
     /// teardown (the host runs the switch).
@@ -55,10 +73,21 @@ pub trait Queue: Send + Sync {
     /// The saved session the human picked (Ctrl-S) in `generation`: the
     /// connection opens it, switches to it, or reloads the one shown.
     fn select_session(&self, generation: u64, path: std::path::PathBuf) -> Selected {
-        match self.push_action_for(generation, Action::Resume(path)) {
+        match self.push_action_for(
+            generation,
+            action(ActionKind::Resume(path.display().to_string())),
+        ) {
             Some(_) => Selected::Done,
             None => Selected::Changed,
         }
+    }
+    /// The queue's session generation.
+    fn generation(&self) -> u64 {
+        self.snapshot().generation
+    }
+    /// The journal of the session shown, when it keeps one.
+    fn session_path(&self) -> Option<std::path::PathBuf> {
+        path(&self.snapshot().session_path)
     }
 }
 
@@ -73,100 +102,139 @@ pub enum Selected {
     Said(String),
 }
 
-#[cfg(test)]
-impl Queue for bruh_core::Inbox {
-    fn snapshot(&self) -> Snapshot {
-        bruh_core::Inbox::snapshot(self)
-    }
-    fn delivery(&self) -> delivery::Snapshot {
-        bruh_core::Inbox::delivery(self)
-    }
-    fn pending(&self) -> Vec<PendingInput> {
-        bruh_core::Inbox::pending(self)
-    }
-    fn push_user(&self, text: String) -> Result<()> {
-        bruh_core::Inbox::push_user(self, text);
-        Ok(())
-    }
-    fn push_plugin(&self, input: PluginInput) {
-        bruh_core::Inbox::push_plugin(self, input);
-    }
-    fn push_control(&self, control: PluginControl) {
-        bruh_core::Inbox::push_control(self, control);
-    }
-    fn push_action(&self, action: Action) {
-        bruh_core::Inbox::push_action(self, action);
-    }
-    fn push_action_for(&self, generation: u64, action: Action) -> Option<u64> {
-        bruh_core::Inbox::push_action_for(self, generation, action)
-    }
-    fn observe_effort_options(&self, provider: &ProviderId, model: &str, options: EffortOptions) {
-        bruh_core::Inbox::observe_effort_options(self, provider, model, options);
-    }
-    fn is_empty(&self) -> bool {
-        bruh_core::Inbox::is_empty(self)
-    }
+/// The host's model providers, in the protocol's terms: what Ctrl-P's picker
+/// lists and loads, its quota pane, the status bar's context window and
+/// default effort, and interactive sign-in (`ListProviders`, `GetModelInfo`,
+/// `GetProviderQuota`, `StartProviderLogin`, `SubmitProviderLogin`).
+pub trait Providers: Send + Sync {
+    /// The providers as last listed, without asking: the picker opens on them
+    /// at once. Their readiness is as of that listing; [`Self::refresh`]
+    /// renews it.
+    fn list(&self) -> pb::ListProvidersResponse;
+    /// List them again, and keep that listing for [`Self::list`].
+    fn refresh(&self) -> BoxFuture<'static, Result<pb::ListProvidersResponse>>;
+    /// A provider's models (`model` empty), or one model's context window,
+    /// effort levels and display name. A cold catalog is network work on the
+    /// host: this may take a while.
+    fn model_info(
+        &self,
+        provider: &ProviderId,
+        model: &str,
+    ) -> BoxFuture<'static, Result<pb::GetModelInfoResponse>>;
+    /// The provider's subscription quota; `refresh` bypasses its freshness.
+    fn quota(
+        &self,
+        provider: &ProviderId,
+        refresh: bool,
+    ) -> BoxFuture<'static, Result<pb::GetProviderQuotaResponse>>;
+    /// Start an interactive sign-in: its updates, in order. Dropping the
+    /// stream cancels the attempt.
+    fn start_login(
+        &self,
+        provider: &ProviderId,
+    ) -> BoxStream<'static, Result<pb::StartProviderLoginResponse>>;
+    /// The redirect URL or authorization code pasted for the attempt
+    /// `input_handle` names. An attempt that already finished (the browser's
+    /// callback completed it meanwhile) is not an error.
+    fn submit_login(
+        &self,
+        input_handle: String,
+        value: String,
+    ) -> BoxFuture<'static, Result<pb::SubmitProviderLoginResponse>>;
+}
+
+/// The provider `id` names, as the terminal passes providers around.
+pub fn provider_id(id: &pb::ProviderIdentity) -> ProviderId {
+    ProviderId::new(&id.r#type, &id.name)
+}
+
+/// The host's saved conversations, in the protocol's terms: what the session
+/// picker (Ctrl-S, `:sessions`) lists and `:name` renames
+/// (`ListConversations`, `RenameConversation`).
+pub trait Sessions: Send + Sync {
+    /// Every saved conversation, most recent activity first.
+    fn conversations(&self) -> BoxFuture<'static, Result<pb::ListConversationsResponse>>;
+    /// The conversation this connection shows, as its `Watch` reports it:
+    /// a new conversation's journal is written only once there is something
+    /// to save, so the catalog may not list it yet.
+    fn shown(&self) -> Option<pb::ConversationSummary>;
+    fn rename(
+        &self,
+        request: pb::RenameConversationRequest,
+    ) -> BoxFuture<'static, Result<pb::RenameConversationResponse>>;
 }
 
 /// The root's plugin commands: their names, what they report, and running one.
 pub trait CommandSource: Send + Sync {
     fn names(&self) -> Vec<String>;
-    /// Run `line` if it names a command; `None` when it is a message. Over a
-    /// connection the command's input and control are applied where it ran,
-    /// and only its message and table come back.
-    fn prepare(&self, line: &str) -> Result<Option<CommandOutput>>;
-    fn statuses(&self) -> Vec<PluginStatus>;
+    /// Run `line` if it names a command; `None` when it is a message. The
+    /// command runs where the conversation is hosted, which applies its input
+    /// and control: only its message and table come back.
+    fn prepare(&self, line: &str) -> Result<Option<pb::SendResponse>>;
+    fn statuses(&self) -> Vec<pb::PluginStatusInfo>;
     /// Bumped whenever statuses or what a command would show may have changed.
     fn subscribe(&self) -> watch::Receiver<u64>;
 }
 
+/// A fixed command catalog that runs nothing: this crate's tests.
 #[cfg(test)]
-impl CommandSource for bruh_core::plugin::Commands {
+#[derive(Default)]
+pub struct FixedCommands(pub pb::CommandCatalog);
+
+#[cfg(test)]
+impl CommandSource for FixedCommands {
     fn names(&self) -> Vec<String> {
-        bruh_core::plugin::Commands::names(self)
-            .map(str::to_owned)
-            .collect()
+        self.0.names.clone()
     }
-    fn prepare(&self, line: &str) -> Result<Option<CommandOutput>> {
-        bruh_core::plugin::Commands::prepare(self, line)
+    fn prepare(&self, _line: &str) -> Result<Option<pb::SendResponse>> {
+        Ok(None)
     }
-    fn statuses(&self) -> Vec<PluginStatus> {
-        bruh_core::plugin::Commands::statuses(self)
+    fn statuses(&self) -> Vec<pb::PluginStatusInfo> {
+        self.0.statuses.clone()
     }
     fn subscribe(&self) -> watch::Receiver<u64> {
-        bruh_core::plugin::Commands::subscribe(self)
+        watch::channel(0).1
     }
 }
 
 /// The root's operation table, as far as the status bar and the tasks panel
 /// read it.
 pub trait TaskView: Send + Sync {
-    fn tally(&self) -> bruh_core::task::Tally;
+    fn tally(&self) -> pb::TaskTally;
     fn elapsed(&self, id: u64) -> Option<Duration>;
-    /// Every background task, oldest first.
-    fn listing(&self) -> Vec<bruh_core::task::Listing>;
-    /// Older tasks `listing` leaves out: a connection carries only the newest.
-    fn omitted(&self) -> usize {
-        0
-    }
+    /// Every background task, oldest first, and how many older ones a
+    /// connection left out: it carries only the newest. An open task's
+    /// `elapsed_ms` is as of now.
+    fn list(&self) -> pb::TaskList;
     /// Signalled whenever the tally or the listing may have changed, including
     /// when no task transitioned: a result collected, or delivered to the model.
     fn subscribe_tally(&self) -> watch::Receiver<()>;
 }
 
+/// No background tasks: this crate's tests.
 #[cfg(test)]
-impl TaskView for bruh_core::task::Tasks {
-    fn tally(&self) -> bruh_core::task::Tally {
-        bruh_core::task::Tasks::tally(self)
+pub struct NoTasks(watch::Sender<()>);
+
+#[cfg(test)]
+impl Default for NoTasks {
+    fn default() -> Self {
+        Self(watch::channel(()).0)
     }
-    fn elapsed(&self, id: u64) -> Option<Duration> {
-        bruh_core::task::Tasks::elapsed(self, id)
+}
+
+#[cfg(test)]
+impl TaskView for NoTasks {
+    fn tally(&self) -> pb::TaskTally {
+        pb::TaskTally::default()
     }
-    fn listing(&self) -> Vec<bruh_core::task::Listing> {
-        bruh_core::task::Tasks::listing(self)
+    fn elapsed(&self, _id: u64) -> Option<Duration> {
+        None
+    }
+    fn list(&self) -> pb::TaskList {
+        pb::TaskList::default()
     }
     fn subscribe_tally(&self) -> watch::Receiver<()> {
-        bruh_core::task::Tasks::subscribe_changes(self)
+        self.0.subscribe()
     }
 }
 
@@ -175,26 +243,25 @@ impl TaskView for bruh_core::task::Tasks {
 pub struct AgentTranscript {
     /// Changes whenever the cached items change, including history replacement.
     pub revision: u64,
-    pub items: Vec<bruh_core::Item>,
+    pub items: Vec<pb::Entry>,
 }
 
-/// The session's other agents.
+/// The session's other agents, each as its host reports it.
 pub trait AgentTable: Send + Sync {
-    fn entries(&self) -> Vec<bruh_agents::Entry>;
-    fn entry(&self, name: &str) -> Option<bruh_agents::Entry> {
+    /// Every agent but the root. A running agent's elapsed times are as of now.
+    fn entries(&self) -> Vec<pb::AgentStatus>;
+    /// `name`'s status; the root's too, where the table knows it (the
+    /// computer it is attached to is its `execution`).
+    fn entry(&self, name: &str) -> Option<pb::AgentStatus> {
         self.entries().into_iter().find(|entry| entry.name == name)
     }
-    /// Cached remote history. `None` keeps the local journal-backed view.
+    /// The agent's transcript as the connection caches it from `Watch`.
+    /// `None` until it has one: a view shows its heading until then.
     fn transcript(&self, _name: &str) -> Option<AgentTranscript> {
         None
     }
-    /// The remote computer `name`, the root included, is attached to, as a
-    /// connection reports it.
-    fn computer(&self, _name: &str) -> Option<crate::computers::Attached> {
-        None
-    }
-    fn deleted(&self) -> Vec<bruh_agents::Spec>;
-    fn delivery(&self, name: &str) -> Option<delivery::Snapshot>;
+    fn deleted(&self) -> Vec<pb::DeletedAgent>;
+    fn delivery(&self, name: &str) -> Option<pb::Delivery>;
     /// Bumped on every change to the table.
     fn subscribe(&self) -> watch::Receiver<u64>;
     fn stop(&self, name: &str) -> Result<()>;
@@ -207,49 +274,12 @@ pub trait AgentTable: Send + Sync {
     fn shutdown(&self, grace: Duration) -> BoxFuture<'static, ()>;
 }
 
-#[cfg(test)]
-impl AgentTable for bruh_agents::Agents {
-    fn entries(&self) -> Vec<bruh_agents::Entry> {
-        bruh_agents::Agents::entries(self)
-    }
-    fn entry(&self, name: &str) -> Option<bruh_agents::Entry> {
-        bruh_agents::Agents::entry(self, name)
-    }
-    fn deleted(&self) -> Vec<bruh_agents::Spec> {
-        bruh_agents::Agents::deleted(self)
-    }
-    fn delivery(&self, name: &str) -> Option<delivery::Snapshot> {
-        bruh_agents::Agents::delivery(self, name)
-    }
-    fn subscribe(&self) -> watch::Receiver<u64> {
-        bruh_agents::Agents::subscribe(self)
-    }
-    fn stop(&self, name: &str) -> Result<()> {
-        bruh_agents::Agents::stop(self, None, name)
-    }
-    fn delete(&self, name: &str) -> Result<Vec<String>> {
-        bruh_agents::Agents::delete(self, None, name)
-    }
-    fn tell(&self, name: &str, text: &str) -> Result<()> {
-        bruh_agents::Agents::from_human(self, name, text)
-    }
-    fn human_input(&self) {
-        bruh_agents::Agents::human_input(self);
-    }
-    fn shutdown(&self, grace: Duration) -> BoxFuture<'static, ()> {
-        let agents = self.clone();
-        Box::pin(async move { agents.shutdown(grace).await })
-    }
-}
-
 /// One page of a script's calls past what its result itemized, from the call
 /// log (RFC 0036 § Every call, recorded), for the script detail view.
 #[derive(Debug, Clone)]
 pub struct CallsRequest {
     /// The agent whose script it is; the root when `None`.
     pub agent: Option<String>,
-    /// That agent's journal, where the terminal knows it.
-    pub journal: Option<std::path::PathBuf>,
     /// The script's own call: the outer tool call's id.
     pub call_id: String,
     pub offset: usize,
@@ -259,47 +289,13 @@ pub struct CallsRequest {
     pub expected_total: usize,
 }
 
-/// Where a script's calls are paged from: the session store's call log in
-/// process, `ListExecutionCalls` over a connection.
+/// Where a script's calls are paged from: `ListExecutionCalls` over the
+/// terminal's connection, the response as the host sent it.
 pub trait ExecutionCalls: Send + Sync {
     fn page(
         &self,
         request: CallsRequest,
-    ) -> BoxFuture<'static, Result<bruh_core::call_log::CallPage>>;
-}
-
-/// The call log of a session store this process reads itself: this crate's
-/// tests, on core's handles.
-#[cfg(test)]
-pub struct StoreCalls(pub Arc<dyn bruh_core::session_store::SessionStore>);
-
-#[cfg(test)]
-impl ExecutionCalls for StoreCalls {
-    fn page(
-        &self,
-        request: CallsRequest,
-    ) -> BoxFuture<'static, Result<bruh_core::call_log::CallPage>> {
-        let store = self.0.clone();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                let journal = request
-                    .journal
-                    .ok_or_else(|| anyhow::anyhow!("this conversation keeps no journal"))?;
-                let log = store
-                    .call_log(&journal)
-                    .ok_or_else(|| anyhow::anyhow!("this session's store keeps no call log"))?;
-                Ok(bruh_core::call_log::execution_page(
-                    log.as_ref(),
-                    &request.call_id,
-                    None,
-                    request.offset,
-                    request.limit,
-                    Some(request.expected_total as u64),
-                )?)
-            })
-            .await?
-        })
-    }
+    ) -> BoxFuture<'static, Result<bruh_proto::pb::ListExecutionCallsResponse>>;
 }
 
 /// An agents table handle, as `Options` carries it.
@@ -308,12 +304,12 @@ pub type Agents = Arc<dyn AgentTable>;
 /// Secret manager control: vault status, pending approval/unlock prompts,
 /// and active target-scoped leases.
 pub trait SecretControl: Send + Sync {
-    fn state(&self) -> bruh_secrets::SecretState;
+    fn state(&self) -> bruh_proto::pb::SecretState;
     fn subscribe(&self) -> watch::Receiver<u64>;
+    /// Answer a pending request. The connection fills in the conversation.
     fn resolve(
         &self,
-        request_id: &str,
-        decision: bruh_secrets::ApprovalDecision,
+        decision: bruh_proto::pb::ResolveSecretRequestRequest,
     ) -> BoxFuture<'static, Result<()>>;
     fn unlock(
         &self,
@@ -341,15 +337,13 @@ pub struct Recovery {
     /// The session shown, opened again because the human picked it: said as
     /// a resumed session is.
     pub reloaded: bool,
-    pub items: Vec<bruh_core::Item>,
+    pub items: Vec<pb::Entry>,
     pub human_turns: usize,
-    pub settings: bruh_core::action::Settings,
-    pub cwd: std::path::PathBuf,
+    /// The root's status: its settings, directory, cost and phase.
+    pub status: pb::AgentStatus,
     pub context_files: Vec<std::path::PathBuf>,
-    pub cost: bruh_core::item::Cost,
     pub context_measured: bool,
     pub running_turn: Option<u64>,
-    pub phase: bruh_core::state::Phase,
     pub streaming_text: String,
     pub streaming_reasoning: String,
     pub title: Option<String>,
@@ -373,7 +367,7 @@ pub struct Earlier {
     /// How many transcript entries come before the ones given.
     pub count: usize,
     /// Their items, oldest first. Dropped unsent when they cannot be loaded.
-    pub items: tokio::sync::oneshot::Receiver<Vec<bruh_core::Item>>,
+    pub items: tokio::sync::oneshot::Receiver<Vec<pb::Entry>>,
 }
 
 /// The source of the notices a connection adapter emits about its own calls:
@@ -444,7 +438,7 @@ pub trait Connection: Send + Sync {
 /// What the terminal needs of a conversation to start showing it: its history
 /// and settings as they are now, and the handles above.
 pub struct Start {
-    pub items: Vec<bruh_core::Item>,
+    pub items: Vec<pb::Entry>,
     /// Original human inputs in `items`, for numbering turns.
     pub human_turns: usize,
     pub provider: ProviderId,
@@ -455,14 +449,17 @@ pub struct Start {
     pub home: Option<std::path::PathBuf>,
     pub session_path: Option<std::path::PathBuf>,
     pub context_files: Vec<std::path::PathBuf>,
-    pub cost: bruh_core::item::Cost,
+    pub cost: pb::Cost,
+    /// The root's status the terminal starts from: later statuses are told
+    /// apart from it (its phase, the call it is running).
+    pub status: pb::AgentStatus,
     /// The current context has a main-request measurement.
     pub context_measured: bool,
     pub inbox: Arc<dyn Queue>,
     pub commands: Arc<dyn CommandSource>,
     pub tasks: Arc<dyn TaskView>,
     /// Background task transitions, for the whole session.
-    pub task_news: bruh_core::event::EventRx,
+    pub task_news: mpsc::UnboundedReceiver<pb::TaskUpdate>,
     /// Replacement snapshots: after falling behind, reconnecting or a
     /// session switch.
     pub recoveries: Option<mpsc::UnboundedReceiver<Recovery>>,
@@ -475,41 +472,109 @@ pub struct Start {
     pub earlier: Option<Earlier>,
 }
 
-#[cfg(test)]
-impl Start {
-    /// An in-process agent, wired to report to the terminal: this crate's
-    /// tests drive the terminal on core's handles.
-    pub fn local(
-        agent: &mut bruh_core::Agent,
-        sessions: Option<Arc<dyn bruh_core::session_store::SessionStore>>,
-        providers: bruh_core::provider::Providers,
-    ) -> Self {
-        agent.set_session_store(sessions);
-        agent.set_providers(providers);
-        let (task_tx, task_news) = bruh_core::event::channel();
-        agent.report_tasks_to(task_tx);
-        Start {
-            items: agent.items().to_vec(),
-            human_turns: agent.human_turns(),
-            provider: agent.provider_id(),
-            model: agent.model().to_string(),
-            effort: agent.effort().map(str::to_owned),
-            cwd: agent.cwd().to_path_buf(),
-            home: std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .map(std::path::PathBuf::from),
-            session_path: agent.session_path().map(std::path::Path::to_path_buf),
-            context_files: agent.context_files().to_vec(),
-            cost: agent.cost(),
-            context_measured: agent.last_input_tokens().is_some(),
-            inbox: Arc::new(agent.inbox()),
-            commands: Arc::new(agent.commands()),
-            tasks: Arc::new(agent.tasks().clone()),
-            task_news,
-            recoveries: None,
-            connection: None,
-            daemon: None,
-            earlier: None,
-        }
+/// What the root's conversation tells the terminal, in order, as the
+/// protocol carries it.
+#[derive(Debug)]
+pub enum News {
+    /// Queued input woke the root; this is turn `n`, as the connection
+    /// numbers them.
+    Started(u64),
+    /// One change to the root: its status, streamed output, a settled entry,
+    /// a notice, progress, a running script's call, its delivery, or the end
+    /// of its turn.
+    Root(Change),
+    /// The name of the session shown in `generation` changed.
+    Title {
+        path: std::path::PathBuf,
+        generation: u64,
+        title: pb::Title,
+    },
+    /// A session switch the host runs, as it goes.
+    Switch(pb::SessionSwitch),
+}
+
+/// The terminal's side of the root's conversation: its news, and stopping
+/// its turns.
+pub struct Root {
+    pub news: mpsc::UnboundedReceiver<News>,
+    stop: Arc<watch::Sender<u64>>,
+    maintenance: Arc<watch::Sender<u64>>,
+    /// Set before the handle drops: the host suspends a running turn for the
+    /// next executor instead of stopping it (RFC 0035).
+    suspend: Arc<std::sync::atomic::AtomicBool>,
+    /// Dropped, it tells the connection the terminal let go.
+    _dropped: watch::Sender<()>,
+}
+
+impl Root {
+    /// Stop turn `n` if it is still running. Naming the turn keeps a late
+    /// request from stopping the next one.
+    pub fn stop(&self, turn: u64) {
+        self.stop.send_if_modified(|stopped| {
+            let newer = turn > *stopped;
+            *stopped = (*stopped).max(turn);
+            newer
+        });
+        self.cancel_maintenance();
     }
+
+    /// Cancel idle auxiliary work without inventing a conversational turn ID.
+    pub fn cancel_maintenance(&self) {
+        self.maintenance
+            .send_modify(|revision| *revision = revision.wrapping_add(1));
+    }
+
+    /// Let go for a host shutdown (RFC 0035): a running turn is suspended
+    /// for whoever continues its journal, not stopped.
+    pub fn suspend(self) {
+        self.suspend
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// A shared switch that suspends instead of stopping when the handle
+    /// drops, for owners that drop the handle elsewhere.
+    pub fn suspender(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.suspend.clone()
+    }
+
+    /// A handle whose news the caller writes, for testing the terminal.
+    #[cfg(test)]
+    pub fn scripted() -> (Self, mpsc::UnboundedSender<News>) {
+        let (root, elsewhere) = Self::elsewhere();
+        (root, elsewhere.news)
+    }
+
+    /// A handle for a conversation the caller relays: the returned
+    /// [`Elsewhere`] writes its news and carries the terminal's stops.
+    pub fn elsewhere() -> (Self, Elsewhere) {
+        let (news_tx, news) = mpsc::unbounded_channel();
+        let (stop, stop_rx) = watch::channel(0);
+        let (maintenance, maintenance_rx) = watch::channel(0);
+        let (dropped, dropped_rx) = watch::channel(());
+        let root = Root {
+            news,
+            stop: Arc::new(stop),
+            maintenance: Arc::new(maintenance),
+            suspend: Default::default(),
+            _dropped: dropped,
+        };
+        let elsewhere = Elsewhere {
+            news: news_tx,
+            stop: stop_rx,
+            maintenance: maintenance_rx,
+            dropped: dropped_rx,
+        };
+        (root, elsewhere)
+    }
+}
+
+/// The connection's side of a [`Root`].
+pub struct Elsewhere {
+    pub news: mpsc::UnboundedSender<News>,
+    /// The highest turn the terminal asked to stop.
+    pub stop: watch::Receiver<u64>,
+    /// Bumped each time the terminal cancels idle maintenance.
+    pub maintenance: watch::Receiver<u64>,
+    /// Closes when the terminal drops its handle.
+    pub dropped: watch::Receiver<()>,
 }

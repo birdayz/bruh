@@ -1,6 +1,22 @@
 use super::*;
-use bruh_core::tool::{Command, Diff};
+use bruh_core::tool::Diff;
 use serde_json::Value;
+
+/// The message, when `any` holds one of that type and it decodes.
+fn unpack<M: Message + MessageName>(any: &Any) -> Option<M> {
+    any.unpack_if::<M>(M::TYPE_URL).ok().flatten()
+}
+
+/// `json`, read as the protocol's message, holds every effect of
+/// `presentation` as its own message and the rest in the JSON beside them:
+/// nothing is lost on the way through proto3 JSON.
+#[track_caller]
+fn sends_whole(presentation: &ToolPresentation, json: Value) {
+    let result: pb::ToolResult = serde_json::from_value(json).unwrap();
+    let (rest, effects) = presentation_to_proto(Some(presentation));
+    assert_eq!(result.presentation_json, rest);
+    assert_eq!(result.effects, effects);
+}
 
 /// Core's presentation fixture as a ToolResult in proto3 JSON, as a browser
 /// receives it. `BRUH_WRITE_FIXTURES=1` rewrites the web's copy.
@@ -23,14 +39,8 @@ fn wire(core: &str, web: &str) -> (ToolPresentation, Value, Value) {
     (presentation, json, fixture)
 }
 
-/// Read back as a terminal attached to the daemon reads it.
-fn back(json: Value) -> Option<ToolPresentation> {
-    let result: pb::ToolResult = serde_json::from_value(json).unwrap();
-    presentation_from_proto(result.presentation_json.as_deref(), &result.effects)
-}
-
 #[test]
-fn commits_and_pushes_travel_as_effects_and_come_back_where_core_keeps_them() {
+fn commits_and_pushes_travel_as_effects_with_every_field() {
     let (presentation, json, fixture) = wire(
         include_str!("../../core/src/fixtures/commit-presentation.json"),
         "ui/src/components/commit-result.json",
@@ -56,11 +66,51 @@ fn commits_and_pushes_travel_as_effects_and_come_back_where_core_keeps_them() {
         rest.get("commits").is_none() && rest.get("pushes").is_none(),
         "{rest}"
     );
-    assert_eq!(back(json), Some(presentation));
+    let ToolPresentation::Command(command) = presentation else {
+        panic!("a command")
+    };
+    let result: pb::ToolResult = serde_json::from_value(json).unwrap();
+    let commits: Vec<pb::Commit> = result.effects[..2].iter().filter_map(unpack).collect();
+    assert_eq!(
+        commits,
+        command
+            .commits
+            .iter()
+            .map(commit_to_proto)
+            .collect::<Vec<_>>()
+    );
+    for (sent, commit) in commits.iter().zip(&command.commits) {
+        assert_eq!(
+            (
+                sent.hash.as_str(),
+                sent.subject.as_str(),
+                sent.files.len(),
+                sent.added as usize,
+                sent.removed as usize
+            ),
+            (
+                commit.hash.as_str(),
+                commit.subject.as_str(),
+                commit.files.len(),
+                commit.added,
+                commit.removed
+            )
+        );
+    }
+    let push = unpack::<pb::Push>(&result.effects[2]).unwrap();
+    assert_eq!(push, push_to_proto(&command.pushes[0]));
+    assert_eq!(
+        (push.remote.as_str(), push.branch.as_str(), push.to.as_str()),
+        (
+            command.pushes[0].remote.as_str(),
+            command.pushes[0].branch.as_str(),
+            command.pushes[0].to.as_str()
+        )
+    );
 }
 
 #[test]
-fn a_test_run_travels_as_an_effect_and_comes_back_where_core_keeps_it() {
+fn a_test_run_travels_as_an_effect() {
     let (presentation, json, fixture) = wire(
         include_str!("../../core/src/fixtures/test-report-presentation.json"),
         "ui/src/components/test-report-result.json",
@@ -69,11 +119,19 @@ fn a_test_run_travels_as_an_effect_and_comes_back_where_core_keeps_it() {
     assert_eq!(json["effects"][0]["@type"], pb::TestReport::TYPE_URL);
     let rest: Value = serde_json::from_str(json["presentationJson"].as_str().unwrap()).unwrap();
     assert!(rest.get("tests").is_none(), "{rest}");
-    assert_eq!(back(json), Some(presentation));
+    let ToolPresentation::Command(command) = presentation else {
+        panic!("a command")
+    };
+    let report = command.tests.unwrap();
+    let result: pb::ToolResult = serde_json::from_value(json).unwrap();
+    let sent = unpack::<pb::TestReport>(&result.effects[0]).unwrap();
+    assert_eq!(sent, test_report_to_proto(&report));
+    assert_eq!(sent.failures.len(), report.failures.len());
+    assert_eq!(sent.suites.len(), report.suites.len());
 }
 
 #[test]
-fn a_script_keeps_every_test_run_and_a_kind_this_side_does_not_know_is_skipped() {
+fn a_script_sends_every_test_run() {
     let report = |passed| TestReport {
         runner: TestRunner::Vitest,
         unit: TestUnit::Tests,
@@ -94,25 +152,14 @@ fn a_script_keeps_every_test_run_and_a_kind_this_side_does_not_know_is_skipped()
     let mut execution = Box::new(execution);
     execution.tests = vec![report(1), report(2)];
     let presentation = ToolPresentation::CodeExecution(execution);
-    let (json, mut effects) = presentation_to_proto(Some(&presentation));
-    assert_eq!(effects.len(), 2);
-    // A newer sender's kind, and a known one that does not decode.
-    effects.insert(
-        0,
-        Any::pack(
-            &pb::MergeCommit::default(),
-            "type.googleapis.com/bruh.web.v1.Future",
-        ),
-    );
-    effects.push(Any {
-        type_url: pb::Commit::TYPE_URL.into(),
-        value: vec![0xff].into(),
-        ..Default::default()
-    });
-    assert_eq!(
-        presentation_from_proto(json.as_deref(), &effects),
-        Some(presentation)
-    );
+    let (json, effects) = presentation_to_proto(Some(&presentation));
+    let passed: Vec<_> = effects
+        .iter()
+        .filter_map(unpack::<pb::TestReport>)
+        .map(|report| report.passed)
+        .collect();
+    assert_eq!(passed, [1, 2]);
+    assert!(!json.unwrap().contains("\"tests\""));
 }
 
 #[test]
@@ -125,65 +172,11 @@ fn a_diff_has_no_effects_and_no_presentation_has_none_either() {
     });
     let (json, effects) = presentation_to_proto(Some(&diff));
     assert!(effects.is_empty());
-    assert_eq!(presentation_from_proto(json.as_deref(), &[]), Some(diff));
+    assert_eq!(
+        serde_json::from_str::<ToolPresentation>(&json.unwrap()).unwrap(),
+        diff
+    );
     assert_eq!(presentation_to_proto(None), (None, Vec::new()));
-    // Effects need a presentation to hold them.
-    let commit = pack(&pb::Commit::default());
-    assert_eq!(presentation_from_proto(None, &[commit]), None);
-}
-
-#[test]
-fn a_sender_that_still_puts_effects_in_the_json_keeps_them_there() {
-    let old: ToolPresentation = serde_json::from_str(include_str!(
-        "../../core/src/fixtures/commit-presentation.json"
-    ))
-    .unwrap();
-    let json = serde_json::to_string(&old).unwrap();
-    assert_eq!(presentation_from_proto(Some(&json), &[]), Some(old.clone()));
-    let ToolPresentation::Command(Command { commits, .. }) = old else {
-        panic!("{old:?}")
-    };
-    assert_eq!(commits.len(), 2);
-}
-
-/// What a newer sender may send: values this side has no name for.
-#[test]
-fn an_unknown_status_reads_as_modified_and_a_report_from_an_unknown_runner_is_dropped() {
-    let commit = pb::Commit {
-        files: vec![pb::CommitFile {
-            path: "a.rs".into(),
-            status: buffa::EnumValue::Unknown(99),
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    assert_eq!(
-        commit_from_proto(&commit).files[0].status,
-        CommitFileStatus::Modified
-    );
-    let mut report = test_report_to_proto(&TestReport {
-        runner: TestRunner::Go,
-        unit: TestUnit::Packages,
-        passed: 1,
-        failed: 0,
-        skipped: 0,
-        duration_ms: None,
-        suites: Vec::new(),
-        suites_omitted: 0,
-        failures: Vec::new(),
-        failures_omitted: 0,
-        filtered: 0,
-    });
-    assert!(test_report_from_proto(&report).is_some());
-    report.unit = buffa::EnumValue::Unknown(99);
-    assert_eq!(
-        test_report_from_proto(&report).unwrap().unit,
-        TestUnit::Tests
-    );
-    report.runner = buffa::EnumValue::Unknown(99);
-    assert_eq!(test_report_from_proto(&report), None);
-    report.runner = Runner::Unspecified.into();
-    assert_eq!(test_report_from_proto(&report), None);
 }
 
 /// Counts and durations are 32 bits on the wire; more saturates rather than
@@ -204,15 +197,15 @@ fn counts_and_durations_past_32_bits_saturate() {
     assert_eq!(millis(1750), 1750);
 }
 
-/// A script's schedule changes travel as `Schedule` effects, times as
-/// Timestamps, and come back as they were; one with an action this side cannot
-/// name is skipped.
+/// A script's schedule changes travel as `Schedule` effects, every field
+/// there, times as Timestamps.
 #[test]
-fn schedule_changes_travel_typed_and_come_back() {
+fn schedule_changes_travel_typed() {
     use bruh_core::tool::{
         ScheduleAction, ScheduleChange, ScheduleField, ScheduleState, ScheduleTarget,
         ScheduleTiming,
     };
+    use pb::__buffa::oneof::schedule::Timing;
     let change = |action, timing, target| ScheduleChange {
         action,
         id: "7c1e".into(),
@@ -253,7 +246,7 @@ fn schedule_changes_travel_typed_and_come_back() {
         ),
     ];
     let presentation = ToolPresentation::CodeExecution(execution);
-    let (json, mut effects) = presentation_to_proto(Some(&presentation));
+    let (json, effects) = presentation_to_proto(Some(&presentation));
     assert!(!json.as_deref().unwrap().contains("schedules"));
     let wire: Value = serde_json::to_value(&effects[0]).unwrap();
     assert_eq!(wire["@type"], pb::Schedule::TYPE_URL);
@@ -264,19 +257,41 @@ fn schedule_changes_travel_typed_and_come_back() {
     assert_eq!(wire["previous"]["message"], "Old message.");
     assert_eq!(wire["previous"]["at"], "2027-01-19T14:30:00+01:00");
     assert_eq!(wire["previous"]["target"]["kind"], "KIND_NEW");
-    let mut future = unpack::<pb::Schedule>(&effects[0]).unwrap();
-    future.action = buffa::EnumValue::Unknown(99);
-    effects.push(pack(&future));
+    assert_eq!(wire["id"], "7c1e");
+    assert_eq!(wire["name"], "Hourly status check");
+    assert_eq!(wire["message"], "Check the build.");
     assert_eq!(
-        presentation_from_proto(json.as_deref(), &effects),
-        Some(presentation)
+        wire["upcoming"],
+        serde_json::json!(["2027-01-15T09:00:00.123Z", "2027-01-15T10:00:00.123Z"])
+    );
+    let ToolPresentation::CodeExecution(execution) = presentation else {
+        unreachable!()
+    };
+    let sent: Vec<pb::Schedule> = effects.iter().filter_map(unpack).collect();
+    assert_eq!(
+        sent,
+        execution
+            .schedules
+            .iter()
+            .map(schedule_to_proto)
+            .collect::<Vec<_>>()
+    );
+    for (sent, change) in sent.iter().zip(&execution.schedules) {
+        assert_eq!(sent.changed.len(), change.changed.len());
+        assert_eq!(sent.upcoming.len(), change.upcoming.len());
+        assert!(sent.previous.is_set());
+    }
+    assert!(matches!(&sent[1].timing, Some(Timing::At(at)) if at == "2027-01-19T14:30:00+01:00"));
+    assert_eq!(
+        sent[1].action.as_known(),
+        Some(pb::schedule::Action::Created)
     );
 }
 
 /// A time no protobuf Timestamp holds costs its field, not the response.
 #[test]
 fn a_time_past_year_9999_is_left_out_not_fatal() {
-    let mut change: bruh_core::tool::ScheduleChange = serde_json::from_value(serde_json::json!({
+    let change: bruh_core::tool::ScheduleChange = serde_json::from_value(serde_json::json!({
         "action": "created", "id": "x", "name": "Far", "timing": {"at": "9999-12-31T23:59:59-01:00"},
         "target": "new", "message": "m", "state": "active",
         "next_at": 253_402_304_399_000_i64, "upcoming": [1_000],
@@ -296,10 +311,11 @@ fn a_time_past_year_9999_is_left_out_not_fatal() {
         json["upcoming"],
         serde_json::json!(["1970-01-01T00:00:01Z"])
     );
-    change.next_at = None;
-    assert_eq!(
-        schedule_from_proto(&unpack(&effects[0]).unwrap()),
-        Some(change)
+    assert_eq!(json["name"], "Far");
+    let sent = unpack::<pb::Schedule>(&effects[0]).unwrap();
+    assert!(!sent.next_at.is_set());
+    assert!(
+        matches!(&sent.timing, Some(pb::__buffa::oneof::schedule::Timing::At(at)) if at == "9999-12-31T23:59:59-01:00")
     );
 }
 
@@ -326,12 +342,11 @@ fn schedule_changes_as_a_browser_receives_them() {
         "ui/src/components/schedule-result.json",
     );
     assert_eq!(json, fixture, "the web's fixture is stale");
-    assert_eq!(back(json), Some(presentation));
+    sends_whole(&presentation, json);
 }
 
 /// A skill load as a browser receives it: the direct `skills` tool's
-/// presentation is only its kind, the load travels typed beside it, and both
-/// come back as they were.
+/// presentation is only its kind, and the load travels typed beside it.
 #[test]
 fn a_skill_load_as_a_browser_receives_it() {
     let presentation = serde_json::json!({
@@ -352,12 +367,11 @@ fn a_skill_load_as_a_browser_receives_it() {
     assert_eq!(json["presentationJson"], "{\"kind\":\"skills\"}");
     assert_eq!(json["effects"][0]["@type"], pb::SkillLoad::TYPE_URL);
     assert_eq!(json["effects"][0]["size"], 9000);
-    assert_eq!(back(json), Some(presentation));
+    sends_whole(&presentation, json);
 }
 
-/// A script's loads travel as typed effects in the order it made them, its
-/// presentation JSON keeps only the count of those not listed, and both come
-/// back as they were.
+/// A script's loads travel as typed effects in the order it made them, and
+/// its presentation JSON keeps only the count of those not listed.
 #[test]
 fn a_scripts_skill_loads_as_a_browser_receives_them() {
     let load = |name: &str, bytes: usize, instructions: &str| {
@@ -387,13 +401,12 @@ fn a_scripts_skill_loads_as_a_browser_receives_them() {
         .map(|e| e["name"].clone())
         .collect();
     assert_eq!(names, ["ui-copy", "browser"]);
-    assert_eq!(back(json), Some(presentation));
+    sends_whole(&presentation, json);
 }
 
 /// A script's messages travel as typed effects in the order it sent them: to
 /// an agent and to a session, a note and requests, an awaited answer and a
-/// failure; its presentation JSON keeps only the count of those not listed,
-/// and both come back as they were.
+/// failure; its presentation JSON keeps only the count of those not listed.
 #[test]
 fn a_scripts_messages_as_a_browser_receives_them() {
     let presentation = serde_json::json!({
@@ -433,46 +446,7 @@ fn a_scripts_messages_as_a_browser_receives_them() {
     assert_eq!(effects[2]["answer"], "48 passed");
     assert_eq!(effects[2]["answerSize"], 9000);
     assert_eq!(effects[3]["failure"], "session request m-7 stopped");
-    assert_eq!(back(json), Some(presentation));
-}
-
-/// A message effect without a receiver or with a kind this side does not know
-/// is no message: it is skipped, and the valid ones around it keep their order.
-#[test]
-fn a_malformed_message_is_skipped_and_the_rest_kept_in_order() {
-    use pb::__buffa::oneof::message_sent::To;
-    let message = |to: Option<To>, kind: buffa::EnumValue<pb::message_sent::Kind>, body: &str| {
-        pack(&pb::MessageSent {
-            to,
-            kind,
-            body: body.into(),
-            size: body.len() as u32,
-            ..Default::default()
-        })
-    };
-    let agent = |name: &str| Some(To::Agent(name.into()));
-    use pb::message_sent::Kind::{KIND_NOTE, KIND_REQUEST, KIND_UNSPECIFIED};
-    let effects = [
-        message(agent("a"), KIND_NOTE.into(), "first"),
-        message(None, KIND_NOTE.into(), "nowhere"),
-        message(agent("b"), KIND_UNSPECIFIED.into(), "no kind"),
-        // A kind from a newer sender.
-        message(agent("b"), 7.into(), "newer kind"),
-        message(agent("c"), KIND_REQUEST.into(), "last"),
-    ];
-    let json = serde_json::json!({
-        "kind": "code_execution", "language": "typescript", "source": "",
-        "logs": [], "error": null, "calls": [], "messages_omitted": 1,
-    })
-    .to_string();
-    let Some(ToolPresentation::CodeExecution(execution)) =
-        presentation_from_proto(Some(&json), &effects)
-    else {
-        panic!("a code execution")
-    };
-    let bodies: Vec<_> = execution.messages.iter().map(|m| m.body.as_str()).collect();
-    assert_eq!(bodies, ["first", "last"]);
-    assert_eq!(execution.messages_omitted, 1);
+    sends_whole(&presentation, json);
 }
 
 fn script_with_activity() -> ToolPresentation {
@@ -541,7 +515,7 @@ fn script_with_activity() -> ToolPresentation {
 }
 
 #[test]
-fn a_scripts_activity_travels_as_an_effect_and_comes_back_where_core_keeps_it() {
+fn a_scripts_activity_travels_as_an_effect_with_every_group() {
     let presentation = script_with_activity();
     let (json, effects) = presentation_to_proto(Some(&presentation));
     let [effect] = effects.as_slice() else {
@@ -551,10 +525,47 @@ fn a_scripts_activity_travels_as_an_effect_and_comes_back_where_core_keeps_it() 
     // Said once: the presentation JSON beside it no longer carries it.
     let rest: Value = serde_json::from_str(json.as_deref().unwrap()).unwrap();
     assert!(rest.get("activity").is_none(), "{rest}");
+    let sent = unpack::<pb::ScriptActivity>(effect).unwrap();
+    use pb::activity_group::Kind;
+    let kinds: Vec<_> = sent.groups.iter().map(|g| g.kind.as_known()).collect();
     assert_eq!(
-        presentation_from_proto(json.as_deref(), &effects),
-        Some(presentation.clone())
+        kinds,
+        [
+            Some(Kind::KIND_EXPLORE),
+            Some(Kind::KIND_COMMAND),
+            Some(Kind::KIND_BROWSER),
+            Some(Kind::KIND_TOOL)
+        ]
     );
+    let calls: Vec<_> = sent.groups.iter().map(|g| g.calls).collect();
+    assert_eq!(calls, [4, 2, 1, 3]);
+    let [explore, command, browser, tool] = sent.groups.as_slice() else {
+        unreachable!()
+    };
+    assert_eq!(explore.itemized, [0, 1, 2]);
+    assert_eq!(explore.explore.len(), 4);
+    assert!(explore.explore.iter().all(|item| item.action.is_some()));
+    assert_eq!(
+        explore
+            .explore
+            .iter()
+            .map(|item| item.call)
+            .collect::<Vec<_>>(),
+        [Some(0), None, Some(2), None]
+    );
+    assert_eq!(explore.explore_omitted, 3);
+    assert_eq!(command.failed, 1);
+    assert_eq!(
+        command
+            .commands
+            .iter()
+            .map(|c| (c.command.as_str(), c.exit, c.call))
+            .collect::<Vec<_>>(),
+        [("cargo build", Some(101), Some(3))]
+    );
+    assert_eq!(command.commands_omitted, 1);
+    assert_eq!(browser.pages, ["https://example.com/"]);
+    assert_eq!(tool.name, "zigbee.list_devices");
     // And through proto3 JSON, as a browser reads and writes it.
     let result = pb::ToolResult {
         id: "call".into(),
@@ -564,28 +575,5 @@ fn a_scripts_activity_travels_as_an_effect_and_comes_back_where_core_keeps_it() 
     };
     let wire = serde_json::to_value(&result).unwrap();
     assert_eq!(wire["effects"][0]["groups"][0]["kind"], "KIND_EXPLORE");
-    assert_eq!(back(wire), Some(presentation));
-}
-
-#[test]
-fn an_activity_kind_or_action_this_side_does_not_know_is_skipped_and_counted() {
-    let ToolPresentation::CodeExecution(execution) = script_with_activity() else {
-        unreachable!()
-    };
-    let mut sent = activity_to_proto(execution.activity.as_ref().unwrap());
-    sent.groups[1].kind = buffa::EnumValue::Unknown(99);
-    sent.groups[2].kind = pb::activity_group::Kind::KIND_UNSPECIFIED.into();
-    sent.groups[0].explore[1].action = None;
-    let read = activity_from_proto(&sent);
-    let kinds: Vec<_> = read.groups.iter().map(|g| g.kind).collect();
-    assert_eq!(
-        kinds,
-        [
-            bruh_core::tool::ActivityKind::Explore,
-            bruh_core::tool::ActivityKind::Tool
-        ]
-    );
-    assert_eq!(read.groups[0].explore.len(), 3);
-    assert_eq!(read.groups[0].explore_omitted, 4);
-    assert_eq!(read.groups[1].name.as_deref(), Some("zigbee.list_devices"));
+    sends_whole(&presentation, wire);
 }

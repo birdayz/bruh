@@ -2069,7 +2069,7 @@ async fn native_options_survive_genuine_current_and_legacy_cold_reopens_and_rest
     let hosted = Hosted::start(&server, &dir.path().join("run/native.sock"));
     let options = pb::ConversationOptions {
         profile: pb::ConversationProfile::Terminal.into(),
-        provider: pb::ProviderIdentity::from(&ProviderId::default_instance("mock")).into(),
+        provider: crate::provider_identity::to_proto(&ProviderId::default_instance("mock")).into(),
         model: "mock-2".into(),
         effort: "high".into(),
         no_context_files: true,
@@ -2621,7 +2621,11 @@ fn task_output_messages_are_bounded_and_end_only_with_the_last_piece() {
     let piece = "x".repeat(100 * 1024);
     let chunks: Vec<_> = (0..4u64)
         .map(|i| Chunk {
-            stream: if i % 2 == 0 { Stream::Stdout } else { Stream::Stderr },
+            stream: if i % 2 == 0 {
+                Stream::Stdout
+            } else {
+                Stream::Stderr
+            },
             offset: i * piece.len() as u64,
             text: piece.clone(),
         })
@@ -2719,7 +2723,11 @@ async fn socket_clients_write_and_open_journals_outside_the_session_directory() 
     assert_eq!(again, id);
     let refused = client.create_conversation(create).await.unwrap_err();
     assert!(
-        refused.message.as_deref().unwrap_or_default().contains("already exists"),
+        refused
+            .message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("already exists"),
         "{refused:?}"
     );
     let own = client
@@ -2730,7 +2738,11 @@ async fn socket_clients_write_and_open_journals_outside_the_session_directory() 
         })
         .await
         .unwrap_err();
-    assert_eq!(own.code, crate::socket::ErrorCode::InvalidArgument, "{own:?}");
+    assert_eq!(
+        own.code,
+        crate::socket::ErrorCode::InvalidArgument,
+        "{own:?}"
+    );
     drop(watch);
 
     // In the session directory too, a daemon writes exactly where it was
@@ -2821,7 +2833,9 @@ async fn a_copied_journal_does_not_continue_the_sources_cut_off_turn() {
             },
         )
         .unwrap();
-    writer.append(&bruh_core::Item::user("cut off question")).unwrap();
+    writer
+        .append(&bruh_core::Item::user("cut off question"))
+        .unwrap();
     writer
         .append_records(&[bruh_core::session::SessionRecord::Durable(
             bruh_core::durable::Fact::TurnStarted,

@@ -169,10 +169,12 @@ pub struct Recorder {
 impl Recorder {
     fn spawn(source: &str, feeder: bruh_speech::Feeder) -> Result<Self, String> {
         if !cfg!(target_os = "linux") {
-            return Err("the terminal records with PipeWire, so dictation here is Linux-only \
+            return Err(
+                "the terminal records with PipeWire, so dictation here is Linux-only \
                         for now; dictate in the browser UI instead \
                         (github.com/birdayz/bruh/issues/29)"
-                .to_string());
+                    .to_string(),
+            );
         }
         let mut command = tokio::process::Command::new("pw-record");
         command.args([

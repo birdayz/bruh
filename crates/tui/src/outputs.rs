@@ -193,7 +193,6 @@ impl Ui {
                     },
                     Some(()) = agent_news(&mut changes) => {
                         self.refresh_view(width);
-                        self.schedule_journal_load();
                         continue;
                     }
                 };
@@ -214,6 +213,8 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{entries, entry};
+    use bruh_core::Item;
     use bruh_core::tool::ToolRenderer;
     use ratatui::backend::TestBackend;
 
@@ -328,7 +329,7 @@ mod tests {
         let mut ui = crate::tests::ui(false);
         let args = r#"{"command":"printf result"}"#;
         let text = format!("{}hidden-tail", "x".repeat(10_000));
-        ui.fold(
+        ui.fold_event(
             Event::ToolStart {
                 id: "call".into(),
                 name: "bash".into(),
@@ -338,7 +339,7 @@ mod tests {
             80,
         )
         .unwrap();
-        ui.fold(
+        ui.fold_event(
             Event::ToolEnd {
                 id: "call".into(),
                 output: text.clone(),
@@ -351,7 +352,7 @@ mod tests {
             80,
         )
         .unwrap();
-        ui.fold(Event::Item(result(&text)), 80).unwrap();
+        ui.fold_event(Event::Item(result(&text)), 80).unwrap();
         assert_eq!(ui.viewed_outputs().len(), 1);
         assert_eq!(ui.viewed_outputs()[0].text, text);
         assert_eq!(ui.viewed_outputs()[0].args, args);
@@ -365,7 +366,7 @@ mod tests {
             result(&text),
         ];
         let mut restored = crate::tests::ui(false);
-        restored.emit_history(80, &items, 1, None);
+        restored.emit_history(80, &entries(&items), 1, None);
         assert_eq!(restored.viewed_outputs().len(), 1);
         assert_eq!(restored.viewed_outputs()[0].text, text);
         assert_eq!(restored.viewed_outputs()[0].args, args);
@@ -383,12 +384,12 @@ mod tests {
         let syntax = SyntaxPalette::default();
         let args = r#"{"command":"cat example.txt"}"#;
         tools.push(
-            &Item::ToolCall {
+            &entry(&Item::ToolCall {
                 id: "call".into(),
                 name: "bash".into(),
                 args: args.into(),
                 opaque: None,
-            },
+            }),
             &syntax,
         );
         let mut item = result("hidden file contents");
@@ -398,7 +399,7 @@ mod tests {
                 .render(&serde_json::from_str(args).unwrap(), &done);
         }
         let preview = tools
-            .push(&item, &syntax)
+            .push(&entry(&item), &syntax)
             .iter()
             .map(ToString::to_string)
             .collect::<String>();

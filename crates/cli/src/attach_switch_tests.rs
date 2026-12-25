@@ -1,7 +1,9 @@
 //! Client-local navigation, exercised through the same generated shared API.
 
 use super::*;
-use bruh_tui::link::{AgentTable as _, CommandSource as _, Queue as _};
+use bruh_tui::link::{
+    ActionKind, AgentTable as _, CommandSource as _, PendingKind, Queue as _, action,
+};
 
 fn session(id: &str, turn: Option<u64>) -> pb::Snapshot {
     pb::Snapshot {
@@ -49,7 +51,10 @@ async fn switch(link: Arc<Link>, path: &str) -> tokio::task::JoinHandle<Option<u
     let path = PathBuf::from(path);
     tokio::spawn(async move {
         let generation = link.snapshot().generation;
-        link.push_action_for(generation, Action::Resume(path))
+        link.push_action_for(
+            generation,
+            action(ActionKind::Resume(path.display().to_string())),
+        )
     })
 }
 
@@ -97,7 +102,7 @@ async fn rebind_keeps_old_watch_live_then_commits_route_and_waits_for_recovery_b
     let fixture = controlled(service.clone());
     let stream = open(&fixture.client, "a").await;
     let (link, mut root, elsewhere, mut recoveries) = make_link(fixture.client.clone(), "a");
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
     let initial = bounded(recoveries.recv()).await.unwrap();
     assert!(initial.switch_from.is_none());
@@ -115,7 +120,7 @@ async fn rebind_keeps_old_watch_live_then_commits_route_and_waits_for_recovery_b
     )))
     .unwrap();
     assert!(matches!(bounded(root.news.recv()).await.unwrap(),
-        News::Event(Event::TextDelta(text)) if text == "a continues during hydration"));
+        News::Root(Change::Delta(delta)) if delta.text == "a continues during hydration"));
     assert_eq!(link.id(), "a");
     assert_eq!(link.snapshot().generation, old_generation);
     assert!(!switching.is_finished());
@@ -132,10 +137,7 @@ async fn rebind_keeps_old_watch_live_then_commits_route_and_waits_for_recovery_b
         "frontend IDs cannot reuse the target's lower wire turn"
     );
     assert_eq!(link.id(), "b");
-    assert_eq!(
-        link.snapshot().session_path.as_deref(),
-        Some(Path::new("/b.jsonl"))
-    );
+    assert_eq!(link.snapshot().session_path, "/b.jsonl");
     let generation = link.snapshot().generation;
     assert!(generation > old_generation);
     assert!(
@@ -153,7 +155,7 @@ async fn rebind_keeps_old_watch_live_then_commits_route_and_waits_for_recovery_b
     root.stop(5);
     acknowledge(recovery);
     assert!(matches!(bounded(root.news.recv()).await.unwrap(),
-        News::Event(Event::TextDelta(text)) if text == "b live"));
+        News::Root(Change::Delta(delta)) if delta.text == "b live"));
     assert!(
         tokio::time::timeout(Duration::from_millis(100), completed_rx.recv())
             .await
@@ -161,19 +163,20 @@ async fn rebind_keeps_old_watch_live_then_commits_route_and_waits_for_recovery_b
     );
 
     assert_eq!(
-        link.push_action_for(old_generation, Action::Name(Some("stale".into()))),
+        link.push_action_for(old_generation, action(ActionKind::Name("stale".into()))),
         None
     );
     assert!(service.action_requests.lock().unwrap().is_empty());
     assert_eq!(
-        link.push_action_for(generation, Action::Name(Some("current".into()))),
+        link.push_action_for(generation, action(ActionKind::Name("current".into()))),
         Some(17)
     );
-    link.observe_effort_options(
-        &ProviderId::default_instance("test"),
-        "m",
-        EffortOptions::default(),
-    );
+    link.observe_effort_options(pb::ObservedEffortOptions {
+        provider: bruh_web::provider_identity::to_proto(&ProviderId::default_instance("test"))
+            .into(),
+        model: "m".into(),
+        ..Default::default()
+    });
     link.push_user("root input".into()).unwrap();
     link.prepare(":probe").unwrap();
     link.tell("worker", "child input").unwrap();
@@ -288,7 +291,7 @@ async fn failed_create_watch_and_hydration_leave_selected_session_and_old_stream
     let fixture = controlled(service.clone());
     let stream = open(&fixture.client, "a").await;
     let (link, mut root, elsewhere, mut recoveries) = make_link(fixture.client.clone(), "a");
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
     acknowledge_and_wait(&link, bounded(recoveries.recv()).await.unwrap()).await;
     for path in [
@@ -301,15 +304,15 @@ async fn failed_create_watch_and_hydration_leave_selected_session_and_old_stream
             None
         );
         assert!(matches!(bounded(root.news.recv()).await.unwrap(),
-            News::Event(Event::Notice { source, message }) if source == "session" && message.contains("could not open the session")));
+            News::Root(Change::Notice(notice))
+                if notice.source.as_deref() == Some("session")
+                    && notice.text.contains("could not open the session")));
         assert_eq!(link.id(), "a");
         assert_eq!(link.snapshot().generation, 0);
         assert_eq!(link.state.lock().unwrap().running_turn, Some(5));
         assert!(recoveries.try_recv().is_err());
         a.send(Ok(marker())).unwrap();
-        assert!(
-            matches!(bounded(root.news.recv()).await.unwrap(), News::Event(Event::Notice { message, .. }) if message == "after all preceding updates")
-        );
+        assert!(is_marker(&bounded(root.news.recv()).await.unwrap()));
     }
     assert!(service.stops.lock().unwrap().is_empty());
     assert!(
@@ -332,7 +335,7 @@ async fn rebind_translates_all_generation_projections_and_keeps_resync_in_the_sa
     let action = bruh_core::action::PendingAction {
         id: 17,
         generation: 0,
-        action: Action::Name(Some("b named".into())),
+        action: bruh_core::action::Action::Name(Some("b named".into())),
         running: false,
     };
     let mut target = session("b", Some(1));
@@ -341,7 +344,7 @@ async fn rebind_translates_all_generation_projections_and_keeps_resync_in_the_sa
         .as_option_mut()
         .unwrap()
         .actions
-        .push(proto_conv::pending_action_to_proto(&action));
+        .push(bruh_web::proto_conv::pending_action_to_proto(&action));
     target
         .inbox
         .as_option_mut()
@@ -349,7 +352,7 @@ async fn rebind_translates_all_generation_projections_and_keeps_resync_in_the_sa
         .pending
         .push(pb::PendingInputItem {
             kind: Some(pb::__buffa::oneof::pending_input_item::Kind::Action(
-                Box::new(proto_conv::pending_action_to_proto(&action)),
+                Box::new(bruh_web::proto_conv::pending_action_to_proto(&action)),
             )),
             ..Default::default()
         });
@@ -382,9 +385,10 @@ async fn rebind_translates_all_generation_projections_and_keeps_resync_in_the_sa
     assert_eq!(link.route_for(8), None);
     assert_eq!(link.route_for(generation), Some(("b".into(), 0)));
     assert_eq!(link.snapshot().actions[0].generation, generation);
-    assert!(
-        matches!(&link.pending()[0], PendingInput::Action(action) if action.generation == generation)
-    );
+    assert!(matches!(
+        &link.snapshot().pending[0].kind,
+        Some(PendingKind::Action(action)) if action.generation == generation
+    ));
     assert_eq!(
         bruh_tui::link::Queue::delivery(&*link).generation,
         generation
@@ -395,7 +399,7 @@ async fn rebind_translates_all_generation_projections_and_keeps_resync_in_the_sa
     );
     link.apply_root(pb::AgentUpdate {
         change: Some(Change::Status(Box::new(pb::AgentStatus {
-            action_finished: proto_conv::action_finished_to_proto(
+            action_finished: bruh_web::proto_conv::action_finished_to_proto(
                 &action,
                 &Ok(bruh_core::action::Outcome::Name(Some("b named".into()))),
                 Duration::from_millis(10),
@@ -405,10 +409,12 @@ async fn rebind_translates_all_generation_projections_and_keeps_resync_in_the_sa
         }))),
         ..Default::default()
     });
-    assert!(
-        matches!(root.news.try_recv().unwrap(), News::Event(Event::ActionFinished { action, .. }) if action.generation == generation)
-    );
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    assert!(matches!(
+        root.news.try_recv().unwrap(),
+        News::Root(Change::Status(status))
+            if status.action_finished.action.generation == generation
+    ));
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     link.apply(
         pb::WatchResponse {
             update: Some(Update::Title(Box::new(pb::Title {
@@ -420,9 +426,11 @@ async fn rebind_translates_all_generation_projections_and_keeps_resync_in_the_sa
         },
         &tasks,
     );
-    assert!(
-        matches!(root.news.try_recv().unwrap(), News::Event(Event::SessionNameChanged { generation: observed, path, .. }) if observed == generation && path == Path::new("/b.jsonl"))
-    );
+    assert!(matches!(
+        root.news.try_recv().unwrap(),
+        News::Title { generation: observed, path, title }
+            if observed == generation && path == Path::new("/b.jsonl") && title.title == "b named" && title.revision == 2
+    ));
     target.inbox.as_option_mut().unwrap().generation = 2;
     let ready = link.replace_snapshot(target).unwrap();
     let recovery = recoveries.recv().await.unwrap();
@@ -468,7 +476,7 @@ async fn a_preflight_cannot_commit_after_its_old_generation_changes_or_its_watch
         let fixture = controlled(service.clone());
         let stream = open(&fixture.client, "a").await;
         let (link, mut root, elsewhere, mut recoveries) = make_link(fixture.client.clone(), "a");
-        let (tasks, _task_rx) = bruh_core::event::channel();
+        let (tasks, _task_rx) = mpsc::unbounded_channel();
         let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
         acknowledge_and_wait(&link, bounded(recoveries.recv()).await.unwrap()).await;
         let switching = switch(link.clone(), "/b.jsonl").await;
@@ -490,10 +498,7 @@ async fn a_preflight_cannot_commit_after_its_old_generation_changes_or_its_watch
             }))
             .unwrap();
             a.send(Ok(marker())).unwrap();
-            assert!(matches!(
-                bounded(root.news.recv()).await.unwrap(),
-                News::Event(Event::Notice { .. })
-            ));
+            assert!(is_marker(&bounded(root.news.recv()).await.unwrap()));
         }
         gate.add_permits(1);
         // Whether it reaches the pump while reconnecting, while the reconnect
@@ -547,7 +552,7 @@ async fn prepared_switch_drains_old_stop_and_maintenance_before_committing_targe
         .unwrap_or_else(|_| panic!("switch queue closed"));
     root.stop(5);
     root.cancel_maintenance();
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     let pumping = tokio::spawn(pump(link, stream, elsewhere, tasks));
     assert!(bounded(ready).await.unwrap());
     let recovery = bounded(recoveries.recv()).await.unwrap();
@@ -580,7 +585,7 @@ async fn switch_while_replacement_snapshot_is_unacknowledged_does_not_deadlock()
     let fixture = controlled(service.clone());
     let stream = open(&fixture.client, "a").await;
     let (link, mut root, elsewhere, mut recoveries) = make_link(fixture.client.clone(), "a");
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
     acknowledge(bounded(recoveries.recv()).await.unwrap());
 
@@ -600,10 +605,7 @@ async fn switch_while_replacement_snapshot_is_unacknowledged_does_not_deadlock()
 
     acknowledge(pending);
     a.send(Ok(marker())).unwrap();
-    assert!(matches!(
-        bounded(root.news.recv()).await.unwrap(),
-        News::Event(Event::Notice { message, .. }) if message == "after all preceding updates"
-    ));
+    assert!(is_marker(&bounded(root.news.recv()).await.unwrap()));
     drop(root);
     bounded(pumping).await.unwrap();
 }
@@ -636,7 +638,7 @@ async fn switch_preflight_racing_with_lag_snapshot_does_not_deadlock() {
     let fixture = controlled(service.clone());
     let stream = open(&fixture.client, "a").await;
     let (link, mut root, elsewhere, mut recoveries) = make_link(fixture.client.clone(), "a");
-    let (tasks, _task_rx) = bruh_core::event::channel();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
     let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
     acknowledge_and_wait(&link, bounded(recoveries.recv()).await.unwrap()).await;
 
@@ -657,10 +659,7 @@ async fn switch_preflight_racing_with_lag_snapshot_does_not_deadlock() {
 
     acknowledge(pending);
     a.send(Ok(marker())).unwrap();
-    assert!(matches!(
-        bounded(root.news.recv()).await.unwrap(),
-        News::Event(Event::Notice { message, .. }) if message == "after all preceding updates"
-    ));
+    assert!(is_marker(&bounded(root.news.recv()).await.unwrap()));
     drop(root);
     bounded(pumping).await.unwrap();
 }

@@ -6,12 +6,15 @@ license.workspace = true
 
 [dependencies]
 bruh-core.workspace = true
+# The protocol the terminal renders (RFC 0037).
+bruh-proto.workspace = true
+# Unpacking a result's effects (`Any`s) and naming their types.
+buffa = "0.9"
+buffa-types = "0.9"
 bruh-md.workspace = true
-bruh-agents.workspace = true
-bruh-secrets.workspace = true
+# How a shell command reads (`describe`), for the bash tool's presentation.
+bruh-shell.workspace = true
 bruh-speech.workspace = true
-# The browser view (Ctrl-N): live types, frames and the catalog it watches.
-bruh-browser.workspace = true
 
 anyhow.workspace = true
 serde_json.workspace = true
@@ -55,6 +58,8 @@ tree-sitter-typescript = "0.23.2"
 tree-sitter-yaml = "0.7.2"
 
 [dev-dependencies]
+# Fixtures built as the host sends them (its core -> pb conversion).
+bruh-web.workspace = true
 bruh-core = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 async-trait.workspace = true

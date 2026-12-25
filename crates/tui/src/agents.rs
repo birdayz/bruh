@@ -1,9 +1,13 @@
 //! Agents in the terminal: who they are at a glance, what they are doing now,
 //! and a panel to act on them. See `docs/rfcs/0016-agents.md`.
+//!
+//! Every agent is a [`pb::AgentStatus`], as the conversation's host sends it
+//! (RFC 0037): the functions here read its fields.
 
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::time::Duration;
 
-use bruh_agents::{Entry, LiveStep, State};
+use bruh_proto::pb;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::style::{Color, Modifier, Style};
@@ -11,6 +15,12 @@ use ratatui::text::{Line, Span};
 
 use crate::panel;
 use crate::view::{self, AgentPalette, Places};
+
+/// One of the session's agents, as the host reports it.
+pub type Entry = pb::AgentStatus;
+
+/// The agent the human talks to, as the protocol names it.
+pub const ROOT: &str = "root";
 
 /// A request, note, or reply from another agent on its first line, then the body.
 pub struct Header<'a> {
@@ -32,9 +42,9 @@ pub fn header(text: &str) -> Option<Header<'_>> {
             body,
         });
     }
-    if let Some(reply) = bruh_agents::parse_reply_header(first) {
+    if let Some(from) = reply_from(inner) {
         return Some(Header {
-            from: reply.from,
+            from,
             request: None,
             reply: true,
             body,
@@ -51,18 +61,167 @@ pub fn header(text: &str) -> Option<Header<'_>> {
     })
 }
 
+/// NAME in `reply from NAME to #3, #4` or `reply from NAME` (a header without
+/// its brackets), NAME an agent's name; `None` for anything else. The format
+/// is the agents runtime's (`docs/specs/agents.md`).
+fn reply_from(inner: &str) -> Option<&str> {
+    let rest = inner.strip_prefix("reply from ")?;
+    // Agent names have no spaces: what follows ` to #` is the request list.
+    let from = match rest.split_once(" to #") {
+        None => rest,
+        Some((from, ids)) => {
+            let numbered = ids
+                .split(", #")
+                .all(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+            if !numbered {
+                return None;
+            }
+            from
+        }
+    };
+    // 1-32 lowercase letters, digits, `-` or `_`, starting with a letter.
+    let named = !from.is_empty()
+        && from.len() <= 32
+        && from
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_')
+        && from.as_bytes()[0].is_ascii_lowercase();
+    named.then_some(from)
+}
+
+/// What an agent is doing, as its status says.
+enum State<'a> {
+    Idle,
+    Running,
+    /// Not running until the human speaks again, and why.
+    Paused(&'a str),
+}
+
+fn state(entry: &Entry) -> State<'_> {
+    match entry.state.as_known() {
+        Some(pb::AgentState::AGENT_STATE_RUNNING) => State::Running,
+        Some(pb::AgentState::AGENT_STATE_PAUSED) => State::Paused(&entry.paused_reason),
+        _ => State::Idle,
+    }
+}
+
+pub(crate) fn running(entry: &Entry) -> bool {
+    matches!(state(entry), State::Running)
+}
+
+/// The step a running agent is on: as its status names it, or, from a host
+/// that does not, as its phase says.
+fn step(entry: &Entry) -> Option<pb::AgentLiveStep> {
+    use pb::agent_live_step::Kind;
+    let named = entry
+        .live_step
+        .as_option()
+        .filter(|step| match step.kind.as_known() {
+            None | Some(Kind::KIND_UNSPECIFIED) => false,
+            Some(Kind::KIND_RETRY) => step.retry.is_set(),
+            Some(Kind::KIND_PROGRESS) => step.progress.is_set(),
+            Some(_) => true,
+        });
+    if let Some(step) = named {
+        return Some(step.clone());
+    }
+    if !running(entry) {
+        return None;
+    }
+    Some(match entry.phase.as_known() {
+        Some(pb::Phase::PHASE_RUNNING_TOOLS) => pb::AgentLiveStep {
+            kind: Kind::KIND_RUNNING_TOOLS.into(),
+            running_tools: u32::from(activity(entry).is_some()),
+            ..Default::default()
+        },
+        Some(pb::Phase::PHASE_CHECKING_STOP) => pb::AgentLiveStep {
+            kind: Kind::KIND_CHECKING_STOP.into(),
+            ..Default::default()
+        },
+        _ => pb::AgentLiveStep {
+            kind: Kind::KIND_AWAITING_PROVIDER.into(),
+            ..Default::default()
+        },
+    })
+}
+
+/// A retrying step's notice.
+fn retry(step: &pb::AgentLiveStep) -> Option<&pb::RetryNotice> {
+    (step.kind.as_known() == Some(pb::agent_live_step::Kind::KIND_RETRY))
+        .then(|| step.retry.as_option())
+        .flatten()
+}
+
+/// The call it is making now: its tool and arguments.
+fn activity(entry: &Entry) -> Option<&pb::Call> {
+    entry
+        .activity
+        .as_option()
+        .filter(|call| !call.tool.is_empty())
+}
+
+/// How long it has been on its current step, while it is on one.
+fn step_elapsed(entry: &Entry) -> Duration {
+    Duration::from_millis(entry.step_elapsed_ms.unwrap_or(0))
+}
+
+/// How long its turn has run and the calls it made, while one runs.
+fn turn(entry: &Entry) -> Option<(Duration, u32)> {
+    entry
+        .turn_elapsed_ms
+        .map(|ms| (Duration::from_millis(ms), entry.turn_calls.unwrap_or(0)))
+}
+
+fn last_error(entry: &Entry) -> Option<&str> {
+    (!entry.last_error.is_empty()).then_some(entry.last_error.as_str())
+}
+
+fn last_reply(entry: &Entry) -> Option<&str> {
+    entry
+        .last_reply
+        .as_deref()
+        .filter(|reply| !reply.is_empty())
+}
+
+fn cost(entry: &Entry) -> pb::Cost {
+    entry.cost.as_option().cloned().unwrap_or_default()
+}
+
+/// `anthropic/work`: the provider an agent's model is from.
+pub(crate) fn provider(id: Option<&pb::ProviderIdentity>) -> bruh_core::provider::ProviderId {
+    id.map_or_else(
+        || bruh_core::provider::ProviderId::default_instance("anthropic"),
+        crate::link::provider_id,
+    )
+}
+
+/// `waiting on task <id> for request #7`: the requests held for a task.
+fn held(entry: &Entry) -> Option<String> {
+    let task = entry.held_task.as_deref().filter(|task| !task.is_empty())?;
+    Some(format!(
+        "waiting on task {task} for {}",
+        requests_named(&entry.held_requests)
+    ))
+}
+
+/// `request #3`, `requests #3, #4`.
+fn requests_named(ids: &[u64]) -> String {
+    let list: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
+    let noun = if ids.len() == 1 {
+        "request"
+    } else {
+        "requests"
+    };
+    format!("{noun} {}", list.join(", "))
+}
+
 /// The glyph for an agent's state in the status bar and panel.
-fn glyph(state: &State, frame: usize) -> &'static str {
-    match state {
+fn glyph(entry: &Entry, frame: usize) -> &'static str {
+    match state(entry) {
         State::Running => view::SPINNER[frame % view::SPINNER.len()],
         State::Idle => "·",
         State::Paused(_) => "‼",
     }
-}
-
-/// `2m10s`, `40s`.
-fn age(since: Instant) -> String {
-    bruh_core::fmt::tool_duration(since.elapsed())
 }
 
 /// The status bar segment: every agent with its state, or a count when that
@@ -84,7 +243,7 @@ pub fn status_spans(
                 spans.push(Span::raw(" "));
             }
             spans.push(Span::styled(
-                glyph(&entry.state, frame),
+                glyph(entry, frame),
                 Style::default().fg(palette.colour(&entry.name)),
             ));
             spans.push(Span::styled(
@@ -94,7 +253,7 @@ pub fn status_spans(
         }
         return spans;
     }
-    let running = entries.iter().filter(|e| e.state == State::Running).count();
+    let running = entries.iter().filter(|e| running(e)).count();
     let text = match (entries.len(), running) {
         (1, 0) => "1 agent".to_string(),
         (n, 0) => format!("{n} agents"),
@@ -108,27 +267,30 @@ pub fn status_spans(
 
 /// How a running agent's current step reads in one line (without timing/counts).
 pub(crate) fn live_step_spans(entry: &Entry, places: &Places) -> Vec<Span<'static>> {
-    if let Some((tool, args)) = &entry.activity {
-        let mut spans = view::tool_heading(tool, args, places).spans;
-        if let Some((LiveStep::RunningTools { total }, _)) = &entry.step
-            && *total > 1
+    use pb::agent_live_step::Kind;
+    let step = step(entry);
+    if let Some(call) = activity(entry) {
+        let mut spans = view::tool_heading(&call.tool, &call.args, places).spans;
+        if let Some(step) = &step
+            && step.kind.as_known() == Some(Kind::KIND_RUNNING_TOOLS)
+            && step.running_tools > 1
         {
-            spans.push(Span::styled(format!(" (+{})", total - 1), view::dim()));
+            spans.push(Span::styled(
+                format!(" (+{})", step.running_tools - 1),
+                view::dim(),
+            ));
         }
         return spans;
     }
-    match entry.step.as_ref().map(|(step, _)| step) {
-        Some(LiveStep::AwaitingProvider) | None => {
-            vec![Span::styled("awaiting provider", view::dim())]
-        }
-        Some(LiveStep::Retry {
-            attempt,
-            max_retries,
-            delay,
-            error,
-        }) => {
-            let summary = view::clip(error.lines().next().unwrap_or_default().trim(), 60);
-            let delay_s = bruh_core::fmt::tool_duration(*delay);
+    let Some(step) = step else {
+        return vec![Span::styled("awaiting provider", view::dim())];
+    };
+    match step.kind.as_known() {
+        Some(Kind::KIND_RETRY) => {
+            let retry = step.retry.as_option().cloned().unwrap_or_default();
+            let summary = view::clip(retry.error.lines().next().unwrap_or_default().trim(), 60);
+            let delay_s = bruh_core::fmt::tool_duration(Duration::from_millis(retry.delay_ms));
+            let (attempt, max_retries) = (retry.attempt, retry.max_retries);
             let text = if summary.is_empty() {
                 format!("retry {attempt}/{max_retries} in {delay_s}")
             } else {
@@ -136,52 +298,51 @@ pub(crate) fn live_step_spans(entry: &Entry, places: &Places) -> Vec<Span<'stati
             };
             vec![Span::styled(text, Style::default().fg(Color::Yellow))]
         }
-        Some(LiveStep::Reasoning { bytes }) => {
-            let text = if *bytes > 0 {
-                format!("reasoning ({})", bruh_core::fmt::abbrev(*bytes as u64))
+        Some(Kind::KIND_REASONING) => {
+            let text = if step.stream_bytes > 0 {
+                format!("reasoning ({})", bruh_core::fmt::abbrev(step.stream_bytes))
             } else {
                 "reasoning".into()
             };
             vec![Span::raw(text)]
         }
-        Some(LiveStep::Responding { bytes }) => {
-            let text = if *bytes > 0 {
-                format!("responding ({})", bruh_core::fmt::abbrev(*bytes as u64))
+        Some(Kind::KIND_RESPONDING) => {
+            let text = if step.stream_bytes > 0 {
+                format!("responding ({})", bruh_core::fmt::abbrev(step.stream_bytes))
             } else {
                 "responding".into()
             };
             vec![Span::raw(text)]
         }
-        Some(LiveStep::Progress {
-            purpose,
-            completed,
-            total,
-        }) => {
-            let pct = (*completed.min(total) as u128) * 100 / ((*total).max(1) as u128);
+        Some(Kind::KIND_PROGRESS) => {
+            let progress = step.progress.as_option().cloned().unwrap_or_default();
+            let (purpose, completed, total) =
+                (progress.purpose, progress.completed, progress.total);
+            let pct = (completed.min(total) as u128) * 100 / (total.max(1) as u128);
             vec![Span::styled(
                 format!("{purpose} {pct}% ({completed}/{total})"),
                 view::dim(),
             )]
         }
-        Some(LiveStep::CheckingStop) => vec![Span::styled("checking stop", view::dim())],
-        Some(LiveStep::RunningTools { total }) => vec![Span::styled(
-            if *total > 1 {
-                format!("running {total} tools")
+        Some(Kind::KIND_CHECKING_STOP) => vec![Span::styled("checking stop", view::dim())],
+        Some(Kind::KIND_RUNNING_TOOLS) => vec![Span::styled(
+            if step.running_tools > 1 {
+                format!("running {} tools", step.running_tools)
             } else {
                 "running tool".into()
             },
             view::dim(),
         )],
+        _ => vec![Span::styled("awaiting provider", view::dim())],
     }
 }
 
 /// Step age and turn metadata for a running agent.
 fn running_meta(entry: &Entry) -> String {
     let mut meta = String::new();
-    match (entry.step.as_ref(), entry.turn) {
-        (Some((_, step_since)), Some((turn_since, _))) => {
-            let step_elapsed = step_since.elapsed();
-            let turn_elapsed = turn_since.elapsed();
+    match (step(entry).is_some(), turn(entry)) {
+        (true, Some((turn_elapsed, _))) => {
+            let step_elapsed = step_elapsed(entry);
             meta.push_str(&format!(
                 " · {}",
                 bruh_core::fmt::tool_duration(step_elapsed)
@@ -193,15 +354,21 @@ fn running_meta(entry: &Entry) -> String {
                 ));
             }
         }
-        (Some((_, step_since)), None) => {
-            meta.push_str(&format!(" · {}", age(*step_since)));
+        (true, None) => {
+            meta.push_str(&format!(
+                " · {}",
+                bruh_core::fmt::tool_duration(step_elapsed(entry))
+            ));
         }
-        (None, Some((turn_since, _))) => {
-            meta.push_str(&format!(" · {}", age(turn_since)));
+        (false, Some((turn_elapsed, _))) => {
+            meta.push_str(&format!(
+                " · {}",
+                bruh_core::fmt::tool_duration(turn_elapsed)
+            ));
         }
-        (None, None) => {}
+        (false, None) => {}
     }
-    if let Some((_, calls)) = entry.turn
+    if let Some((_, calls)) = turn(entry)
         && calls > 0
     {
         meta.push_str(&format!(
@@ -209,8 +376,9 @@ fn running_meta(entry: &Entry) -> String {
             if calls == 1 { "tool" } else { "tools" }
         ));
     }
-    if entry.bg_tasks > 0 {
-        meta.push_str(&format!(" · {} bg", entry.bg_tasks));
+    let bg_tasks = entry.bg_tasks.unwrap_or(0);
+    if bg_tasks > 0 {
+        meta.push_str(&format!(" · {bg_tasks} bg"));
     }
     meta
 }
@@ -220,13 +388,13 @@ fn running_meta(entry: &Entry) -> String {
 pub fn strip(entries: &[Entry], frame: usize, places: &Places, width: usize) -> Vec<Line<'static>> {
     let name_width = entries
         .iter()
-        .filter(|e| e.state == State::Running)
+        .filter(|e| running(e))
         .map(|e| e.name.chars().count())
         .max()
         .unwrap_or(0);
     entries
         .iter()
-        .filter(|entry| entry.state == State::Running)
+        .filter(|entry| running(entry))
         .map(|entry| {
             let colour = places.agents.colour(&entry.name);
             let mut spans = vec![
@@ -251,34 +419,41 @@ pub fn strip(entries: &[Entry], frame: usize, places: &Places, width: usize) -> 
 
 /// `12k in · 3k out`.
 fn spend(entry: &Entry) -> String {
-    let cost = &entry.cost;
+    let cost = cost(entry);
+    let input = cost
+        .fresh_input
+        .saturating_add(cost.cached_input)
+        .saturating_add(cost.cache_write);
     format!(
         "{} in · {} out",
-        bruh_core::fmt::abbrev(cost.input()),
+        bruh_core::fmt::abbrev(input),
         bruh_core::fmt::abbrev(cost.output)
     )
 }
 
 /// What an agent is doing, in one cell.
-fn activity(entry: &Entry, places: &Places) -> Line<'static> {
-    match &entry.state {
-        State::Paused(why) => Line::styled(why.clone(), Style::default().fg(Color::Red)),
+fn activity_cell(entry: &Entry, places: &Places) -> Line<'static> {
+    match state(entry) {
+        State::Paused(why) => Line::styled(why.to_owned(), Style::default().fg(Color::Red)),
         State::Running => {
             let mut spans = live_step_spans(entry, places);
-            if let Some((_, since)) = &entry.step {
-                spans.push(Span::styled(format!(" · {}", age(*since)), view::dim()));
+            if step(entry).is_some() {
+                spans.push(Span::styled(
+                    format!(" · {}", bruh_core::fmt::tool_duration(step_elapsed(entry))),
+                    view::dim(),
+                ));
             }
             Line::from(spans)
         }
         State::Idle => {
-            if let Some(err) = &entry.last_error {
+            if let Some(err) = last_error(entry) {
                 let first = err.lines().next().unwrap_or_default().trim();
                 return Line::styled(
                     format!("failed: {}", plain(first)),
                     Style::default().fg(Color::Red),
                 );
             }
-            match &entry.last_reply {
+            match last_reply(entry) {
                 Some(reply) => {
                     let first = reply
                         .lines()
@@ -288,6 +463,47 @@ fn activity(entry: &Entry, places: &Places) -> Line<'static> {
                     Line::styled(format!("“{}”", plain(first)), view::dim())
                 }
                 None => Line::styled("waiting for a message", view::dim()),
+            }
+        }
+    }
+}
+
+/// The banner's word on the viewed agent: what it is doing, why it is paused
+/// or failed, or how full its context is.
+pub(crate) fn banner_spans(entry: &Entry, places: &Places) -> Vec<Span<'static>> {
+    let red = Style::default().fg(Color::Red);
+    match state(entry) {
+        State::Running => {
+            let mut spans = live_step_spans(entry, places);
+            if step(entry).is_some() {
+                spans.push(Span::styled(
+                    format!(" · {}", bruh_core::fmt::tool_duration(step_elapsed(entry))),
+                    view::dim(),
+                ));
+            }
+            spans
+        }
+        State::Paused(why) => vec![Span::styled(
+            format!("paused: {}", view::clip(why.trim(), 40)),
+            red,
+        )],
+        State::Idle => {
+            let context = cost(entry).context;
+            if let Some(err) = last_error(entry) {
+                vec![Span::styled(
+                    format!(
+                        "failed: {}",
+                        view::clip(err.lines().next().unwrap_or_default().trim(), 40)
+                    ),
+                    red,
+                )]
+            } else if context > 0 {
+                vec![Span::styled(
+                    format!("idle · {} ctx", bruh_core::fmt::abbrev(context)),
+                    view::dim(),
+                )]
+            } else {
+                vec![Span::styled("idle", view::dim())]
             }
         }
     }
@@ -323,22 +539,19 @@ impl Panel {
         &mut self,
         frame: &mut Frame,
         entries: &[Entry],
-        deleted: &[bruh_agents::Spec],
+        deleted: &[pb::DeletedAgent],
         places: &Places,
     ) {
         self.selected = self.selected.min(entries.len().saturating_sub(1));
         let tick = spinner_frame();
-        let others: Vec<_> = entries
-            .iter()
-            .filter(|e| e.name != bruh_agents::ROOT)
-            .collect();
-        let running = others.iter().filter(|e| e.state == State::Running).count();
+        let others: Vec<_> = entries.iter().filter(|e| e.name != ROOT).collect();
+        let busy = others.iter().filter(|e| running(e)).count();
         let subtitle = self.notice.clone().unwrap_or_else(|| {
             if others.is_empty() {
                 "none yet · the model creates them with the agents tool".into()
             } else {
                 format!(
-                    "{} {} · {running} running",
+                    "{} {} · {busy} running",
                     others.len(),
                     if others.len() == 1 { "agent" } else { "agents" },
                 )
@@ -348,7 +561,7 @@ impl Panel {
             Some(_) => vec![("d", "confirm delete"), ("any other key", "cancel")],
             None => {
                 let mut h = vec![("↑↓/jk", "move")];
-                if running > 0 {
+                if busy > 0 {
                     h.push(("r", "next running"));
                 }
                 h.extend([
@@ -370,7 +583,7 @@ impl Panel {
         // Tree guide (two columns a level), state glyph and space, the name.
         let name_width = entries
             .iter()
-            .map(|e| 2 * e.depth + 2 + e.name.chars().count())
+            .map(|e| 2 * e.depth as usize + 2 + e.name.chars().count())
             .max()
             .unwrap_or(6)
             .clamp(8, 32) as u16
@@ -403,27 +616,27 @@ impl Panel {
                 let name = Line::from(vec![
                     Span::styled(guide, view::dim()),
                     Span::styled(
-                        format!("{} ", glyph(&entry.state, tick)),
+                        format!("{} ", glyph(entry, tick)),
                         Style::default().fg(places.agents.colour(&entry.name)),
                     ),
                     Span::styled(entry.name.clone(), places.agents.style(&entry.name)),
                 ]);
-                let state = match &entry.state {
-                    State::Idle if entry.held.is_some() => "waiting",
-                    State::Idle if !entry.waiting.is_empty() => "queued",
+                let word = match state(entry) {
+                    State::Idle if held(entry).is_some() => "waiting",
+                    State::Idle if !entry.answering.is_empty() => "queued",
                     State::Idle => "idle",
                     State::Running => "running",
                     State::Paused(_) => "paused",
                 };
                 vec![
                     name,
-                    Line::raw(state),
+                    Line::raw(word),
                     Line::raw(entry.model.clone()),
                     Line::raw(spend(entry)),
-                    if entry.name == bruh_agents::ROOT && entry.state == State::Idle {
+                    if entry.name == ROOT && matches!(state(entry), State::Idle) {
                         Line::styled("your conversation", view::dim())
                     } else {
-                        activity(entry, places)
+                        activity_cell(entry, places)
                     },
                 ]
                 .into_iter()
@@ -442,13 +655,14 @@ impl Panel {
         }
         let mut lines = Vec::new();
         if let Some(entry) = entries.get(self.selected) {
-            let created = if entry.name == bruh_agents::ROOT {
+            let created = if entry.name == ROOT {
                 "your conversation".to_string()
             } else {
                 format!("created by {}", entry.parent)
             };
-            let ctx = if entry.cost.context > 0 {
-                format!(" · {} ctx", bruh_core::fmt::abbrev(entry.cost.context))
+            let context = cost(entry).context;
+            let ctx = if context > 0 {
+                format!(" · {} ctx", bruh_core::fmt::abbrev(context))
             } else {
                 String::new()
             };
@@ -457,22 +671,22 @@ impl Panel {
                 Span::styled(
                     format!(
                         " · {created} · {}/{} · {} turns{ctx} · {}",
-                        entry.provider,
+                        provider(entry.provider.as_option()),
                         entry.model,
-                        entry.turns,
-                        view::pwd(&entry.cwd, places.home.as_deref())
+                        entry.turns.unwrap_or(0),
+                        view::pwd(Path::new(&entry.cwd), places.home.as_deref())
                     ),
                     view::dim(),
                 ),
             ];
-            if let Some(tools) = &entry.tools {
+            if !entry.tools.is_empty() {
                 first.push(Span::styled(
-                    format!(" · tools: {}", tools.join(", ")),
+                    format!(" · tools: {}", entry.tools.join(", ")),
                     view::dim(),
                 ));
             }
             lines.push(Line::from(first));
-            if entry.state == State::Running {
+            if running(entry) {
                 let mut now_spans = vec![Span::styled("Now: ", view::dim())];
                 now_spans.extend(live_step_spans(entry, places));
                 let meta = running_meta(entry);
@@ -480,15 +694,16 @@ impl Panel {
                     now_spans.push(Span::styled(meta, view::dim()));
                 }
                 lines.push(Line::from(now_spans));
-                if let Some((LiveStep::Retry { error, .. }, _)) = entry.step.as_ref()
-                    && error.chars().count() > 60
+                if let Some(retry) = step(entry).as_ref().and_then(retry)
+                    && retry.error.chars().count() > 60
                 {
+                    let error = &retry.error;
                     lines.push(Line::styled(
                         format!("Error: {}", error.lines().next().unwrap_or_default().trim()),
                         Style::default().fg(Color::Yellow),
                     ));
                 }
-            } else if let Some(err) = &entry.last_error {
+            } else if let Some(err) = last_error(entry) {
                 lines.push(Line::styled(
                     format!(
                         "Last error: {}",
@@ -497,16 +712,16 @@ impl Panel {
                     Style::default().fg(Color::Red),
                 ));
             }
-            if !entry.waiting.is_empty() {
+            if !entry.answering.is_empty() {
                 lines.push(Line::raw(format!(
                     "Answering: {}",
-                    entry.waiting.join(", ")
+                    entry.answering.join(", ")
                 )));
             }
-            if let Some(held) = &entry.held {
+            if let Some(held) = held(entry) {
                 lines.push(Line::raw(format!("Held: {held}")));
             }
-            if let Some(reply) = &entry.last_reply {
+            if let Some(reply) = last_reply(entry) {
                 let reply: Vec<&str> = reply.lines().filter(|l| !l.trim().is_empty()).collect();
                 for (i, line) in reply.iter().take(2).enumerate() {
                     if lines.len() >= footer_height as usize {
@@ -525,7 +740,7 @@ impl Panel {
             }
         }
         if !deleted.is_empty() && lines.len() < footer_height as usize {
-            let names: Vec<_> = deleted.iter().map(|spec| spec.name.as_str()).collect();
+            let names: Vec<_> = deleted.iter().map(|agent| agent.name.as_str()).collect();
             lines.push(Line::styled(
                 format!("Deleted: {}", names.join(", ")),
                 view::dim(),
@@ -567,7 +782,7 @@ impl Panel {
                 if !entries.is_empty() {
                     let next = (1..=entries.len())
                         .map(|offset| (self.selected + offset) % entries.len())
-                        .find(|&idx| entries[idx].state == State::Running);
+                        .find(|&idx| running(&entries[idx]));
                     if let Some(idx) = next {
                         self.selected = idx;
                         self.notice = None;
@@ -582,9 +797,7 @@ impl Panel {
                 None => Outcome::Stay,
             },
             KeyCode::Char('s' | 'd')
-                if entries
-                    .get(self.selected)
-                    .is_some_and(|e| e.name == bruh_agents::ROOT) =>
+                if entries.get(self.selected).is_some_and(|e| e.name == ROOT) =>
             {
                 self.notice = Some(if key.code == KeyCode::Char('s') {
                     "Esc in the root's view stops its turn".into()
@@ -594,7 +807,7 @@ impl Panel {
                 Outcome::Stay
             }
             KeyCode::Char('s') => match entries.get(self.selected) {
-                Some(entry) if entry.state == State::Running => Outcome::Stop(entry.name.clone()),
+                Some(entry) if running(entry) => Outcome::Stop(entry.name.clone()),
                 Some(entry) => {
                     self.notice = Some(format!("{} is not running", entry.name));
                     Outcome::Stay
@@ -649,7 +862,7 @@ fn descends(entries: &[Entry], name: &str, ancestor: &str) -> bool {
 /// `├ `, `│ └ `: where a row sits in the tree, from the rows around it.
 fn tree_guide(entries: &[Entry], at: usize) -> String {
     let entry = &entries[at];
-    if entry.name == bruh_agents::ROOT {
+    if entry.name == ROOT {
         return String::new();
     }
     let mut guide = String::new();
@@ -657,7 +870,7 @@ fn tree_guide(entries: &[Entry], at: usize) -> String {
     // a later sibling (a vertical line continues) or not (blank).
     let mut chain = Vec::new();
     let mut parent = entry.parent.as_str();
-    while parent != bruh_agents::ROOT {
+    while parent != ROOT {
         let Some(p) = entries.iter().position(|e| e.name == parent) else {
             break;
         };
@@ -715,53 +928,61 @@ pub fn spinner_frame() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bruh_core::item::Cost;
-    use std::path::PathBuf;
 
-    fn entry(name: &str, parent: &str, depth: usize, state: State) -> Entry {
+    fn entry(name: &str, parent: &str, depth: u32, state: pb::AgentState) -> Entry {
         Entry {
             name: name.into(),
             parent: parent.into(),
             depth,
-            state,
-            provider: bruh_core::provider::ProviderId::default_instance("openai-compat"),
+            state: state.into(),
+            provider: pb::ProviderIdentity {
+                r#type: "openai-compat".into(),
+                name: "openai-compat".into(),
+                ..Default::default()
+            }
+            .into(),
             model: "gpt-5.6-luna".into(),
-            effort: None,
-            cwd: PathBuf::from("/home/me/project"),
-            computer: None,
-            tools: None,
-            activity: None,
-            step: None,
-            turn: None,
-            bg_tasks: 0,
-            last_error: None,
-            last_reply: None,
-            turns: 0,
-            cost: Cost::default(),
-            waiting: Vec::new(),
-            held: None,
-            colour: 0,
-            journal: None,
+            cwd: "/home/me/project".into(),
+            ..Default::default()
+        }
+    }
+
+    const IDLE: pb::AgentState = pb::AgentState::AGENT_STATE_IDLE;
+    const RUNNING: pb::AgentState = pb::AgentState::AGENT_STATE_RUNNING;
+
+    fn paused(name: &str, parent: &str, depth: u32, why: &str) -> Entry {
+        let mut entry = entry(name, parent, depth, pb::AgentState::AGENT_STATE_PAUSED);
+        entry.paused_reason = why.into();
+        entry
+    }
+
+    fn call(tool: &str, args: &str) -> pb::Call {
+        pb::Call {
+            tool: tool.into(),
+            args: args.into(),
+            ..Default::default()
         }
     }
 
     fn tree() -> Vec<Entry> {
-        let mut lead = entry("lead", "root", 1, State::Running);
-        lead.activity = Some((
-            "bash".into(),
-            r#"{"command":"cd /home/me/project && rg -n 'fn main' src"}"#.into(),
-        ));
-        lead.turn = Some((Instant::now(), 3));
-        let mut digger = entry("digger", "lead", 2, State::Idle);
+        let mut lead = entry("lead", "root", 1, RUNNING);
+        lead.activity = call(
+            "bash",
+            r#"{"command":"cd /home/me/project && rg -n 'fn main' src"}"#,
+        )
+        .into();
+        lead.turn_elapsed_ms = Some(0);
+        lead.turn_calls = Some(3);
+        let mut digger = entry("digger", "lead", 2, IDLE);
         digger.last_reply = Some("**80** `panic!` calls\nmore".into());
-        let tests = entry("tests", "root", 1, State::Paused("20 turns".into()));
+        let tests = paused("tests", "root", 1, "20 turns");
         vec![lead, digger, tests]
     }
 
     /// What the panel lists: the root first, then the tree.
     fn listed() -> Vec<Entry> {
-        let mut root = entry("root", "", 0, State::Idle);
-        root.turns = 4;
+        let mut root = entry("root", "", 0, IDLE);
+        root.turns = Some(4);
         std::iter::once(root).chain(tree()).collect()
     }
 
@@ -810,10 +1031,8 @@ mod tests {
     fn agent_command_activity_uses_wide_terminals_and_clips_narrow_ones() {
         let command = "export PATH=$HOME/.bun/bin:$HOME/bin:$HOME/.local/go/bin:$HOME/go/bin:$PATH; sleep 3; k3d cluster delete conformance";
         let mut entries = tree();
-        entries[0].activity = Some((
-            "bash".into(),
-            serde_json::json!({"command": command}).to_string(),
-        ));
+        entries[0].activity =
+            call("bash", &serde_json::json!({"command": command}).to_string()).into();
         let wide = strip(&entries, 0, &places(), 240).remove(0);
         assert!(text(&wide).contains(command), "{wide}");
         assert!(!text(&wide).contains('…'));
@@ -982,33 +1201,44 @@ mod tests {
 
     #[test]
     fn strip_and_panel_surface_live_step_parallel_tools_retries_and_jump_to_running() {
-        let now = Instant::now();
-        let mut a = entry("a", "root", 1, State::Idle);
-        a.last_error = Some("429 quota exceeded".into());
+        use pb::agent_live_step::Kind;
+        let mut a = entry("a", "root", 1, IDLE);
+        a.last_error = "429 quota exceeded".into();
 
-        let mut b = entry("b", "root", 1, State::Running);
-        b.step = Some((
-            LiveStep::Retry {
+        let mut b = entry("b", "root", 1, RUNNING);
+        b.live_step = pb::AgentLiveStep {
+            kind: Kind::KIND_RETRY.into(),
+            retry: pb::RetryNotice {
                 attempt: 3,
                 max_retries: 6,
-                delay: Duration::from_secs(12),
+                delay_ms: 12_000,
                 error: "429 Too Many Requests\nstack...".into(),
-            },
-            now - Duration::from_secs(20),
-        ));
-        b.turn = Some((now - Duration::from_secs(600), 77));
-        b.bg_tasks = 1;
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }
+        .into();
+        b.step_elapsed_ms = Some(20_000);
+        b.turn_elapsed_ms = Some(600_000);
+        b.turn_calls = Some(77);
+        b.bg_tasks = Some(1);
 
-        let mut c = entry("c", "root", 1, State::Running);
-        c.activity = Some((
-            "read".into(),
-            serde_json::json!({"path":"src/lib.rs"}).to_string(),
-        ));
-        c.step = Some((
-            LiveStep::RunningTools { total: 3 },
-            now - Duration::from_secs(3),
-        ));
-        c.turn = Some((now - Duration::from_secs(90), 5));
+        let mut c = entry("c", "root", 1, RUNNING);
+        c.activity = call(
+            "read",
+            &serde_json::json!({"path":"src/lib.rs"}).to_string(),
+        )
+        .into();
+        c.live_step = pb::AgentLiveStep {
+            kind: Kind::KIND_RUNNING_TOOLS.into(),
+            running_tools: 3,
+            ..Default::default()
+        }
+        .into();
+        c.step_elapsed_ms = Some(3_000);
+        c.turn_elapsed_ms = Some(90_000);
+        c.turn_calls = Some(5);
 
         let rows = strip(&[a.clone(), b.clone(), c.clone()], 0, &places(), 200);
         assert_eq!(rows.len(), 2);

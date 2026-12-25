@@ -140,9 +140,11 @@ Reasoning tokens are not accumulated separately — they are a subset of
 - **`Agent`** keeps a session-scoped `Cost` and calls `record` once per round
   trip. `Agent::cost()` reads it. **implemented**
 - **A frontend** keeps its own, over whatever window it is drawing. The stdout
-  renderer's is turn-scoped, because it is built fresh per turn. The TUI seeds
-  its session-scoped copy from `Agent::cost()` so restored usage is present
-  before the first status bar is drawn.
+  renderer's is turn-scoped, because it is built fresh per turn. The TUI, a
+  client of the host (RFC 0037), keeps none of its own: the session's `Cost`
+  is the host's, as `AgentStatus.cost` and `TurnEnded.cost` send it (restored
+  usage included), and a turn's footer is what that cost grew by while the turn
+  ran (`crates/tui/src/tokens.rs`). **implemented**
 
 The agent emits raw per-step `Event::Usage` for conversation requests and
 `Event::AuxiliaryUsage` for interceptor-owned requests. Frontends use
@@ -249,7 +251,9 @@ rather than inventing measurements for calls that never recorded them.
   apply only to the TUI status bar; transcript usage summaries keep their words.
 
 The frontend does no accounting arithmetic beyond asking `Cost` for its
-cumulative whole-prompt input. If a renderer finds itself adding token classes
+cumulative whole-prompt input (a terminal reading the protocol's `pb::Cost`
+adds the same three classes `Cost::input` does), and a terminal's turn being
+a difference of two session costs. If a renderer finds itself adding token classes
 together, that operation belongs on `Cost`.
 
 ## Not yet

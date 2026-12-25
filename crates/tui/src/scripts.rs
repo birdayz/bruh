@@ -7,8 +7,8 @@
 //! its diffs, logs, returned value and error. The latest script first;
 //! ←/→ go to earlier and later ones.
 use super::*;
-use bruh_core::call_log::{CallPage, LoggedCall};
 use bruh_core::tool::{CodeExecution, ExecutionCall};
+use bruh_proto::pb;
 use futures_util::future::BoxFuture;
 use ratatui::style::Style;
 
@@ -18,24 +18,24 @@ pub(crate) struct ScriptRun {
     /// known (a background task's result).
     pub id: String,
     pub report: CodeExecution,
+    /// What its calls amounted to and the effects its rows summarize, as the
+    /// result carries them beside its report.
+    pub effects: crate::result::Effects,
     pub elapsed: Option<Duration>,
     pub is_error: bool,
 }
 
-/// A script's run when `presentation` is a script's: what the detail view
-/// keeps of a finished call.
-pub(crate) fn run(
-    id: String,
-    presentation: Option<&bruh_core::tool::ToolPresentation>,
-    elapsed: Option<Duration>,
-    is_error: bool,
-) -> Option<Arc<ScriptRun>> {
-    match presentation? {
+/// A script's run when `result` is a script's: what the detail view keeps
+/// of a finished call. `id` is the call id its calls are logged under
+/// ([`logged_under`]).
+pub(crate) fn run(id: String, result: &pb::ToolResult) -> Option<Arc<ScriptRun>> {
+    match crate::result::presentation(result)? {
         bruh_core::tool::ToolPresentation::CodeExecution(report) => Some(Arc::new(ScriptRun {
             id,
-            report: (**report).clone(),
-            elapsed,
-            is_error,
+            report: *report,
+            effects: crate::result::effects(result),
+            elapsed: crate::result::elapsed(result),
+            is_error: result.is_error,
         })),
         _ => None,
     }
@@ -59,7 +59,7 @@ const PAGE: usize = 200;
 /// have been paged in.
 #[derive(Default)]
 struct Paged {
-    calls: Vec<LoggedCall>,
+    calls: Vec<pb::ExecutionCall>,
     loading: bool,
     error: Option<String>,
     /// Bumped on every change, so the laid-out rows know to change.
@@ -108,7 +108,8 @@ fn call_lines(call: &ExecutionCall, places: &command::Places) -> Vec<Line<'stati
     out
 }
 
-fn logged(call: &LoggedCall) -> ExecutionCall {
+/// A call from the call log, as the rows of the itemized ones draw it.
+fn logged(call: &pb::ExecutionCall) -> ExecutionCall {
     ExecutionCall {
         name: call.name.clone(),
         computer: call.computer.clone(),
@@ -144,27 +145,37 @@ fn detail(
             out.push(Line::default());
             let lines = text.lines().count();
             out.push(Line::styled(
-                format!("T.{name} · {lines} line{}", if lines == 1 { "" } else { "s" }),
+                format!(
+                    "T.{name} · {lines} line{}",
+                    if lines == 1 { "" } else { "s" }
+                ),
                 panel::title(),
             ));
             out.extend(literal(text, 4, Style::default()));
         }
     }
     let total = report.calls.len() + report.omitted.calls;
-    if let Some(activity) = report.activity.as_ref().filter(|a| !a.groups.is_empty()) {
+    let groups: Vec<&pb::ActivityGroup> = activity::groups(&run.effects).collect();
+    if !groups.is_empty() {
         out.push(Line::default());
         out.push(heading(&format!(
             "What it did · {total} call{}",
             if total == 1 { "" } else { "s" }
         )));
-        for group in &activity.groups {
-            out.extend(activity::group_rows(group, report, places, syntax));
+        for group in groups {
+            out.extend(activity::group_rows(
+                group,
+                report,
+                &run.effects,
+                places,
+                syntax,
+            ));
             for &at in &group.itemized {
-                if let Some(call) = report.calls.get(at) {
+                if let Some(call) = report.calls.get(at as usize) {
                     out.extend(call_lines(call, places));
                 }
             }
-            let past = group.calls.saturating_sub(group.itemized.len());
+            let past = (group.calls as usize).saturating_sub(group.itemized.len());
             if past > 0 {
                 out.push(Line::styled(
                     format!(
@@ -416,7 +427,7 @@ impl Viewer {
         Step::Stay
     }
 
-    fn loaded(&mut self, page: Result<CallPage>) {
+    fn loaded(&mut self, page: Result<pb::ListExecutionCallsResponse>) {
         self.paged.loading = false;
         self.paged.revision += 1;
         match page {
@@ -444,37 +455,18 @@ impl Ui {
         &self,
         run: &ScriptRun,
         offset: usize,
-    ) -> Result<BoxFuture<'static, Result<CallPage>>, &'static str> {
+    ) -> Result<BoxFuture<'static, Result<pb::ListExecutionCallsResponse>>, &'static str> {
         if run.id.is_empty() {
             return Err("a background task's calls are not paged here");
         }
+        // The terminal's connection always pages them.
         let calls: Arc<dyn link::ExecutionCalls> = match &self.opts.execution_calls {
             Some(calls) => calls.clone(),
-            // The terminal's connection always pages them; this crate's tests
-            // on core's handles read the store.
-            #[cfg(not(test))]
             None => return Err("this terminal pages no calls"),
-            #[cfg(test)]
-            None => Arc::new(link::StoreCalls(
-                self.opts
-                    .sessions
-                    .clone()
-                    .ok_or("this session keeps no call log")?,
-            )),
         };
         let agent = self.viewing.as_ref().map(|view| view.name.clone());
-        let journal = match &agent {
-            Some(name) => self
-                .opts
-                .agents
-                .as_ref()
-                .and_then(|agents| agents.entry(name))
-                .and_then(|entry| entry.journal),
-            None => self.inbox.snapshot().session_path,
-        };
         Ok(calls.page(link::CallsRequest {
             agent,
-            journal,
             call_id: run.id.clone(),
             offset: run.report.calls.len() + offset,
             limit: PAGE,
@@ -503,7 +495,8 @@ impl Ui {
                 },
             )?;
             let mut viewer = Viewer::default();
-            let mut fetch: Option<BoxFuture<'static, Result<CallPage>>> = None;
+            let mut fetch: Option<BoxFuture<'static, Result<pb::ListExecutionCallsResponse>>> =
+                None;
             let mut changes = self.opts.agents.as_ref().map(|agents| agents.subscribe());
             self.refresh_view(width);
             loop {
@@ -526,7 +519,6 @@ impl Ui {
                     },
                     Some(()) = agent_news(&mut changes) => {
                         self.refresh_view(width);
-                        self.schedule_journal_load();
                         continue;
                     }
                     page = async { fetch.as_mut().expect("guarded").await }, if fetch.is_some() => {
@@ -578,7 +570,19 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::entries;
     use bruh_core::tool::{ActivityGroup, ActivityKind, ScriptActivity};
+
+    /// A call the call log sent, read but not opened by the host.
+    fn sent_call(ordinal: u32, arguments: &str, result: &str) -> pb::ExecutionCall {
+        pb::ExecutionCall {
+            name: "read".into(),
+            arguments: arguments.into(),
+            result: result.into(),
+            ordinal,
+            ..Default::default()
+        }
+    }
     use ratatui::backend::TestBackend;
 
     fn call(n: usize) -> ExecutionCall {
@@ -627,12 +631,15 @@ mod tests {
             args: serde_json::json!({"source": source, "text": {"doc": "block text"}}).to_string(),
             text: String::new(),
             is_error: false,
-            script: Some(Arc::new(ScriptRun {
-                id: id.into(),
-                report,
-                elapsed: Some(Duration::from_millis(1200)),
-                is_error: false,
-            })),
+            // As the host sends it: its activity beside the report.
+            script: Some({
+                let mut done = bruh_core::tool::Done::ok("");
+                done.presentation = Some(bruh_core::tool::ToolPresentation::CodeExecution(
+                    Box::new(report),
+                ));
+                done.elapsed = Some(Duration::from_millis(1200));
+                run(id.into(), &crate::result::sent(&done)).expect("a script")
+            }),
         })
     }
 
@@ -708,17 +715,18 @@ mod tests {
         viewer.paged.loading = true;
         viewer.paged.revision += 1;
         assert!(screen(&mut viewer, &scripts).contains("loading…"));
-        let logged = |ordinal: u64| {
-            bruh_core::call_log::LoggedCall::admitted("a", ordinal, "read", r#"{"path":"z"}"#)
-                .settled(Vec::new(), "zzz", false, None, None)
+        let logged = |ordinal: u32| sent_call(ordinal, r#"{"path":"z"}"#, "\"zzz\"");
+        let bare = pb::ExecutionCall {
+            bare: true,
+            arguments_bytes: Some(12),
+            result_bytes: Some(5),
+            ..sent_call(3, "", "")
         };
-        let mut bare = logged(3);
-        bare = bare.bare();
-        viewer.loaded(Ok(CallPage {
+        viewer.loaded(Ok(pb::ListExecutionCallsResponse {
             calls: (1..3).map(logged).chain([bare]).collect(),
             total: 3,
             unrecorded: 0,
-            recorded: 4,
+            ..Default::default()
         }));
         let shown = screen(&mut viewer, &scripts);
         assert!(shown.contains("• read z · #3"), "{shown}");
@@ -743,7 +751,12 @@ mod tests {
         assert_eq!(logged_under("script", "c1"), "c1");
         assert_eq!(logged_under("tasks", "c2"), "");
         // Through the transcript's outputs, as Ctrl-O lists them.
-        let report = output("x", "y", 1, 3).script.as_ref().unwrap().report.clone();
+        let report = output("x", "y", 1, 3)
+            .script
+            .as_ref()
+            .unwrap()
+            .report
+            .clone();
         let presentation = bruh_core::tool::ToolPresentation::CodeExecution(Box::new(report));
         let items: Vec<bruh_core::Item> = [("s", "script"), ("t", "tasks")]
             .into_iter()
@@ -769,7 +782,7 @@ mod tests {
                 ]
             })
             .collect();
-        let ids: Vec<String> = view::tool_outputs(&items)
+        let ids: Vec<String> = view::tool_outputs(&entries(&items))
             .iter()
             .map(|output| output.script.as_ref().unwrap().id.clone())
             .collect();
@@ -794,15 +807,7 @@ mod tests {
         let mut viewer = Viewer::default();
         assert!(screen(&mut viewer, &scripts).contains("second()"));
         assert_eq!(viewer.selected, 1);
-        viewer.paged.calls.push(
-            bruh_core::call_log::LoggedCall::admitted("b", 1, "read", "{}").settled(
-                Vec::new(),
-                "",
-                false,
-                None,
-                None,
-            ),
-        );
+        viewer.paged.calls.push(sent_call(1, "{}", ""));
         viewer.offset = 3;
         viewer.key(KeyCode::Left.into(), 10, 2);
         assert_eq!((viewer.selected, viewer.offset), (0, 0));

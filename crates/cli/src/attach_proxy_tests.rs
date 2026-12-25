@@ -1,12 +1,21 @@
 //! Consumer contracts exercised against the real hosted service and generated client.
 
 use super::*;
+use async_trait::async_trait;
+
+use bruh_core::plugin::{CommandOutput, PluginControl, PluginInput};
 use bruh_core::provider::quota as q;
 use bruh_core::provider::quota_test_support::report_scenarios;
+use bruh_core::provider::{EffortOptions, Provider, ProviderLogin, Providers};
+use bruh_core::session::Meta;
+use bruh_core::session_store::{SessionInfo, SessionStore as _};
 use bruh_core::{Agent, Item, ToolCtx};
-use bruh_tui::link::{CommandSource as _, Queue as _, TaskView as _};
+use bruh_tui::link::{
+    ActionKind, CommandSource as _, Providers as _, Queue as _, Sessions as _, TaskView as _,
+    action,
+};
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::UNIX_EPOCH;
 use tokio::sync::{Notify, Semaphore, oneshot};
 
@@ -79,7 +88,7 @@ impl Provider for Source {
     async fn stream(
         &self,
         request: bruh_core::provider::Request<'_>,
-        tx: &EventTx,
+        tx: &bruh_core::event::EventTx,
     ) -> Result<bruh_core::provider::Response> {
         self.streams.fetch_add(1, Ordering::SeqCst);
         self.mock.stream(request, tx).await
@@ -94,7 +103,7 @@ impl bruh_core::plugin::SessionPlugin for StatusPlugin {
         cx: &mut bruh_core::plugin::SessionCx<'_>,
     ) -> Result<()> {
         if let bruh_core::session::SessionRecord::Plugin(record) = record {
-            cx.set_status(Some(PluginStatus {
+            cx.set_status(Some(bruh_core::plugin::PluginStatus {
                 label: "probe".into(),
                 description: record.payload["state"].as_str().unwrap().into(),
                 state: bruh_core::plugin::PluginStatusState::Completed,
@@ -371,53 +380,56 @@ async fn attached_sign_in_submits_a_code_refreshes_readiness_and_cancels_on_drop
     }));
     let id = fixture.create(fixture.dir.path(), None).await;
     let attached = fixture.attach(&id).await;
-    let list = list_providers(&fixture.client).await.unwrap();
-    let (registry, login) = providers(&attached.link, list);
-    let login = login.unwrap();
+    let link = &attached.link;
     let provider = source.id();
-    assert!(login.supports(&provider));
-    assert_eq!(
-        login.notice(&provider).as_deref(),
-        Some("Provider guidance")
-    );
-    let remote = registry.get(&provider).unwrap();
-    assert!(remote.ready().is_err());
+    let entry = |list: pb::ListProvidersResponse| {
+        list.providers
+            .into_iter()
+            .find(|p| p.id.as_option().map(bruh_tui::link::provider_id).as_ref() == Some(&provider))
+            .expect("the provider is listed")
+    };
+    let listed = entry(link.refresh().await.unwrap());
+    assert!(listed.interactive_login);
+    assert_eq!(listed.login_notice.as_deref(), Some("Provider guidance"));
+    assert!(!listed.available);
 
     // Another viewer signs in, then the host's credentials expire. The
     // existing attachment must observe both changes without reconnecting.
     source.ready.store(true, Ordering::Relaxed);
-    login.refresh().await.unwrap();
-    assert!(remote.ready().is_ok());
+    link.refresh().await.unwrap();
+    assert!(entry(bruh_tui::link::Providers::list(&**link)).available);
     source.ready.store(false, Ordering::Relaxed);
-    login.refresh().await.unwrap();
-    assert!(remote.ready().is_err());
+    link.refresh().await.unwrap();
+    assert!(!entry(bruh_tui::link::Providers::list(&**link)).available);
 
     tokio::time::timeout(Duration::from_secs(3), async {
-        let (url, received_url) = oneshot::channel();
-        let (_input, manual) = oneshot::channel();
-        let task = tokio::spawn(login.login(&provider, url, manual));
-        assert_eq!(
-            received_url.await.unwrap(),
-            "https://identity.example/authorize"
-        );
-        task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
+        use futures_util::StreamExt as _;
+        use pb::__buffa::oneof::start_provider_login_response::Update as Login;
+        // Dropping the stream cancels the attempt on the host.
+        let mut stream = link.start_login(&provider);
+        let first = stream.next().await.unwrap().unwrap();
+        let Some(Login::Authorization(auth)) = first.update else {
+            panic!("no authorization first: {first:?}");
+        };
+        assert_eq!(auth.url, "https://identity.example/authorize");
+        drop(stream);
         dropped.acquire().await.unwrap().forget();
-        assert!(registry.get(&provider).unwrap().ready().is_err());
+        assert!(!entry(link.refresh().await.unwrap()).available);
 
-        let (url, received_url) = oneshot::channel();
-        let (input, manual) = oneshot::channel();
-        let task = tokio::spawn(login.login(&provider, url, manual));
-        assert_eq!(
-            received_url.await.unwrap(),
-            "https://identity.example/authorize"
-        );
-        input.send("callback-code".into()).unwrap();
-        task.await.unwrap().unwrap();
+        let mut stream = link.start_login(&provider);
+        let first = stream.next().await.unwrap().unwrap();
+        let Some(Login::Authorization(auth)) = first.update else {
+            panic!("no authorization first: {first:?}");
+        };
+        link.submit_login(auth.input_handle, "callback-code".into())
+            .await
+            .unwrap();
+        let last = stream.next().await.unwrap().unwrap();
+        assert!(matches!(last.update, Some(Login::Completed(_))), "{last:?}");
     })
     .await
     .unwrap();
-    assert!(registry.get(&provider).unwrap().ready().is_ok());
+    assert!(entry(link.refresh().await.unwrap()).available);
     fixture.close().await;
 }
 
@@ -425,10 +437,10 @@ struct Attached {
     link: Arc<Link>,
     stream: WatchStream,
     news: mpsc::UnboundedReceiver<News>,
-    tasks: EventTx,
-    task_rx: mpsc::UnboundedReceiver<Event>,
+    tasks: TaskTx,
+    task_rx: mpsc::UnboundedReceiver<pb::TaskUpdate>,
     recoveries: mpsc::UnboundedReceiver<bruh_tui::link::Recovery>,
-    replayed: Vec<Item>,
+    replayed: Vec<pb::Entry>,
 }
 impl Attached {
     async fn open(client: BruhServiceClient<Transport>, id: &str) -> Self {
@@ -491,12 +503,12 @@ impl Attached {
         .await
         .expect("attached cache did not reach expected state");
     }
-    async fn task_event(&mut self, ready: impl Fn(&Event) -> bool) -> Event {
+    async fn task_event(&mut self, ready: impl Fn(&pb::TaskUpdate) -> bool) -> pb::TaskUpdate {
         tokio::time::timeout(Duration::from_secs(60), async {
             loop {
-                while let Ok(event) = self.task_rx.try_recv() {
-                    if ready(&event) {
-                        return event;
+                while let Ok(news) = self.task_rx.try_recv() {
+                    if ready(&news) {
+                        return news;
                     }
                 }
                 self.next().await;
@@ -505,21 +517,52 @@ impl Attached {
         .await
         .expect("attached task event did not arrive")
     }
-    async fn event(&mut self, ready: impl Fn(&Event) -> bool) -> Event {
+    /// The first change to the root handed to the terminal that `ready` wants.
+    async fn change(&mut self, ready: impl Fn(&Change) -> bool) -> Change {
         tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 while let Ok(news) = self.news.try_recv() {
-                    if let News::Event(event) = news
-                        && ready(&event)
+                    if let News::Root(change) = news
+                        && ready(&change)
                     {
-                        return event;
+                        return change;
                     }
                 }
                 self.next().await;
             }
         })
         .await
-        .expect("attached event did not arrive")
+        .expect("attached change did not arrive")
+    }
+}
+
+/// An entry saying `text`.
+fn says(change: &Change, text: &str) -> bool {
+    matches!(change, Change::Entry(entry)
+        if matches!(&entry.kind, Some(EntryKind::Message(message)) if message.text == text))
+}
+
+/// A status saying call `id` started.
+fn dispatched(change: &Change, id: &str) -> bool {
+    matches!(change, Change::Status(status) if status.activity.id.as_deref() == Some(id))
+}
+
+/// A status saying queued action `id` finished.
+fn finished(change: &Change, id: u64) -> Option<pb::ActionFinishedUpdate> {
+    match change {
+        Change::Status(status) => status
+            .action_finished
+            .as_option()
+            .filter(|finished| finished.action.id == id)
+            .cloned(),
+        _ => None,
+    }
+}
+
+impl Attached {
+    async fn finished(&mut self, id: u64) -> pb::ActionFinishedUpdate {
+        let change = self.change(|change| finished(change, id).is_some()).await;
+        finished(&change, id).unwrap()
     }
 }
 
@@ -528,34 +571,34 @@ async fn remote_provider_uses_named_instance_metadata_and_exact_quota_facts() {
     let fixture = Fixture::new(json!([{ "text": "unused" }]), None).await;
     let id = fixture.create(fixture.dir.path(), None).await;
     let attached = fixture.attach(&id).await;
-    let list = list_providers(&attached.link.client).await.unwrap();
-    let (registry, login) = providers(&attached.link, list);
+    let link = &attached.link;
     let source = &fixture.factory.source;
-    assert!(!login.unwrap().supports(&source.id()));
-    let remote = registry.get(&source.id()).unwrap();
-    assert_eq!(remote.id(), ProviderId::new("proxy-fixture", "work"));
-    assert_eq!(remote.name(), "proxy-fixture");
-    assert_eq!(remote.default_model(), "model-b");
-    assert_eq!(remote.models().await, ["model-a", "model-b"]);
-    assert_eq!(
-        remote.model_display_name("model-a").await.as_deref(),
-        Some("Model A (work)")
-    );
-    assert_eq!(remote.model_display_name("model-b").await, None);
-    assert_eq!(remote.context_window("model-a").await, Some(123_456));
-    assert_eq!(remote.context_window("model-b").await, Some(234_567));
-    assert_eq!(
-        remote.effort_options("model-a").await,
-        EffortOptions {
-            levels: vec!["low".into(), "high".into()],
-            default: Some("high".into())
-        }
-    );
-    let unavailable = remote.unavailable_models().await;
-    assert_eq!(unavailable.len(), 1);
-    assert_eq!(unavailable[0].name, "model-retired");
-    assert_eq!(unavailable[0].reason, "work policy");
-    remote.ready().unwrap();
+    let provider = source.id();
+    assert_eq!(provider, ProviderId::new("proxy-fixture", "work"));
+    let listed = link
+        .refresh()
+        .await
+        .unwrap()
+        .providers
+        .into_iter()
+        .find(|p| p.id.as_option().map(bruh_tui::link::provider_id).as_ref() == Some(&provider))
+        .expect("the provider is listed");
+    assert!(!listed.interactive_login);
+    assert!(listed.available);
+    assert_eq!(listed.default_model, "model-b");
+    let catalog = link.model_info(&provider, "").await.unwrap();
+    assert_eq!(catalog.models, ["model-a", "model-b"]);
+    assert_eq!(catalog.unavailable_models.len(), 1);
+    assert_eq!(catalog.unavailable_models[0].name, "model-retired");
+    assert_eq!(catalog.unavailable_models[0].reason, "work policy");
+    let a = link.model_info(&provider, "model-a").await.unwrap();
+    assert_eq!(a.display_name.as_deref(), Some("Model A (work)"));
+    assert_eq!(a.context_window, Some(123_456));
+    assert_eq!(a.efforts, ["low", "high"]);
+    assert_eq!(a.default_effort.as_deref(), Some("high"));
+    let b = link.model_info(&provider, "model-b").await.unwrap();
+    assert_eq!(b.display_name, None);
+    assert_eq!(b.context_window, Some(234_567));
     assert!(
         source.quota_calls.lock().unwrap().is_empty(),
         "metadata must not fetch quota"
@@ -595,42 +638,37 @@ async fn remote_provider_uses_named_instance_metadata_and_exact_quota_facts() {
     for (index, expected) in scenarios.iter().enumerate() {
         expected.validate().unwrap();
         *source.report.lock().unwrap() = expected.clone();
-        let refresh = if index % 2 == 0 {
-            q::QuotaRefresh::IfStale
-        } else {
-            q::QuotaRefresh::Refresh
-        };
+        let refresh = index % 2 == 1;
+        // What the terminal gets is what the host projected, exactly.
         assert_eq!(
-            remote.quota(refresh).await,
-            *expected,
+            link.quota(&provider, refresh).await.unwrap().report,
+            bruh_web::quota::response(expected.clone()).report,
             "quota scenario {index}"
         );
-        assert_eq!(source.quota_calls.lock().unwrap()[index], refresh);
+        assert_eq!(
+            source.quota_calls.lock().unwrap()[index],
+            if refresh {
+                q::QuotaRefresh::Refresh
+            } else {
+                q::QuotaRefresh::IfStale
+            }
+        );
     }
     assert_eq!(source.streams.load(Ordering::SeqCst), 0);
     fixture.serving.abort();
-    let failed = tokio::time::timeout(
-        Duration::from_secs(60),
-        remote.quota(q::QuotaRefresh::Refresh),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        failed,
-        q::QuotaReport::failed(q::QuotaError::new(q::QuotaErrorKind::Transport), None)
-    );
-    assert_eq!(remote.models().await, ["model-b"]);
-    assert_eq!(remote.model_display_name("model-a").await, None);
-    assert_eq!(remote.context_window("model-a").await, None);
-    assert_eq!(
-        remote.effort_options("model-a").await,
-        EffortOptions::default()
-    );
+    // A host that went away is an error the terminal shows as a failed read
+    // and a catalog of the configured default.
+    let failed = tokio::time::timeout(Duration::from_secs(60), link.quota(&provider, true))
+        .await
+        .unwrap();
+    assert!(failed.is_err());
+    assert!(link.model_info(&provider, "").await.is_err());
+    assert!(link.model_info(&provider, "model-a").await.is_err());
     fixture.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_store_lists_real_saved_metadata_across_server_and_consumer_pages() {
+async fn session_catalog_lists_real_saved_metadata_past_the_servers_page() {
     let fixture = Fixture::new(json!([{ "text": "unused" }]), None).await;
     let projects = [
         fixture.dir.path().join("project-a"),
@@ -640,7 +678,7 @@ async fn remote_store_lists_real_saved_metadata_across_server_and_consumer_pages
         std::fs::create_dir(project).unwrap();
     }
     let mut expected = Vec::new();
-    // The server itself pages at 200, independently of the consumer's page size.
+    // The server itself pages at 200; the terminal is given every one.
     for index in 0..205 {
         let path = fixture
             .dir
@@ -673,199 +711,153 @@ async fn remote_store_lists_real_saved_metadata_across_server_and_consumer_pages
     expected.sort_unstable_by(|a, b| (b.activity, &b.path).cmp(&(a.activity, &a.path)));
     let id = fixture.create(&projects[0], None).await;
     let attached = fixture.attach(&id).await;
-    let remote = RemoteStore(attached.link.clone());
-    let mut query = SessionQuery {
-        limit: 17,
-        ..Default::default()
+    let link = &attached.link;
+    let saved = || async {
+        let mut saved: Vec<_> = link
+            .conversations()
+            .await
+            .unwrap()
+            .conversations
+            .into_iter()
+            .filter(|s| s.path.as_deref().is_some_and(|path| !path.is_empty()))
+            .collect();
+        saved.sort_unstable_by(|a, b| (b.activity, &b.path).cmp(&(a.activity, &a.path)));
+        saved
     };
-    let mut actual = Vec::new();
-    loop {
-        let page = remote.list(&query).unwrap();
-        actual.extend(page.sessions);
-        query.after = page.next;
-        if query.after.is_none() {
-            break;
-        }
-    }
+    let actual = saved().await;
     assert_eq!(actual.len(), 205);
     for (actual, expected) in actual.iter().zip(&expected) {
-        assert_info(actual, expected);
-    }
-    let mut query = SessionQuery {
-        project: Some(projects[1].display().to_string()),
-        limit: 11,
-        ..Default::default()
-    };
-    let mut selected = Vec::new();
-    loop {
-        let page = remote.list(&query).unwrap();
-        selected.extend(page.sessions);
-        query.after = page.next;
-        if query.after.is_none() {
-            break;
-        }
-    }
-    let wanted: Vec<_> = expected
-        .iter()
-        .filter(|e| e.meta.cwd == projects[1].display().to_string())
-        .collect();
-    assert_eq!(selected.len(), wanted.len());
-    for (actual, expected) in selected.iter().zip(wanted) {
-        assert_info(actual, expected);
+        assert_summary(actual, expected);
     }
     let unnamed = expected.iter().find(|info| info.name.is_none()).unwrap();
-    assert_info(&remote.metadata(&unnamed.path).unwrap(), unnamed);
-    let renamed = remote
-        .rename(&unnamed.path, unnamed.revision, Some("remotely named"))
+    let listed = actual
+        .iter()
+        .find(|s| s.path.as_deref().map(Path::new) == Some(unnamed.path.as_path()))
+        .unwrap()
+        .clone();
+    let rename = |title: &str, revision| pb::RenameConversationRequest {
+        id: listed.id.clone(),
+        title: title.into(),
+        revision,
+        ..Default::default()
+    };
+    let renamed = link
+        .rename(rename("remotely named", unnamed.revision))
+        .await
         .unwrap();
-    assert_eq!(renamed.path, unnamed.path);
-    assert_eq!(renamed.name.as_deref(), Some("remotely named"));
+    assert_eq!(renamed.title, "remotely named");
     assert_eq!(renamed.revision, unnamed.revision + 1);
-    assert_eq!(renamed.meta.provider, unnamed.meta.provider);
-    assert_eq!(renamed.meta.model, unnamed.meta.model);
-    assert_eq!(renamed.meta.cwd, unnamed.meta.cwd);
-    assert_eq!(renamed.activity, unnamed.activity);
-    let stale = remote
-        .rename(&unnamed.path, unnamed.revision, Some("must not win"))
+    let stale = link
+        .rename(rename("must not win", unnamed.revision))
+        .await
         .unwrap_err();
     assert!(!stale.to_string().is_empty());
-    assert_eq!(
-        remote.metadata(&unnamed.path).unwrap().name.as_deref(),
-        Some("remotely named")
-    );
-    let cleared = remote
-        .rename(&unnamed.path, renamed.revision, None)
+    let named = saved()
+        .await
+        .into_iter()
+        .find(|s| s.id == listed.id)
         .unwrap();
-    assert_eq!(cleared.name, None);
-    assert_eq!(remote.metadata(&unnamed.path).unwrap().name, None);
+    assert_eq!(named.name.as_deref(), Some("remotely named"));
+    assert_eq!(named.revision, renamed.revision);
+    assert_eq!(named.model, listed.model);
+    assert_eq!(named.cwd, listed.cwd);
+    assert_eq!(named.provider, listed.provider);
+    assert_eq!(named.activity, listed.activity);
+    // An empty title clears the name.
+    let cleared = link.rename(rename("", renamed.revision)).await.unwrap();
+    assert_eq!(cleared.title, "");
+    let unnamed_again = saved()
+        .await
+        .into_iter()
+        .find(|s| s.id == listed.id)
+        .unwrap();
+    assert!(unnamed_again.name.is_none_or(|name| name.is_empty()));
     assert!(
-        remote
-            .rename(
-                &fixture.dir.path().join("sessions/web-missing.jsonl"),
-                0,
-                Some("missing")
-            )
-            .is_err()
-    );
-    assert!(
-        remote
-            .metadata(&fixture.dir.path().join("sessions/web-missing.jsonl"))
-            .is_err()
-    );
-    assert!(
-        remote
-            .list(&SessionQuery {
-                limit: 0,
-                ..Default::default()
-            })
-            .is_err()
+        link.rename(pb::RenameConversationRequest {
+            id: "missing".into(),
+            title: "missing".into(),
+            ..Default::default()
+        })
+        .await
+        .is_err()
     );
     fixture.close().await;
 }
 
-fn assert_info(actual: &SessionInfo, expected: &SessionInfo) {
-    assert_eq!(actual.path, expected.path);
-    assert_eq!(actual.name, expected.name);
-    assert_eq!(actual.meta.provider, expected.meta.provider);
-    assert_eq!(actual.meta.model, expected.meta.model);
-    assert_eq!(actual.meta.cwd, expected.meta.cwd);
+fn assert_summary(actual: &pb::ConversationSummary, expected: &SessionInfo) {
+    assert_eq!(
+        actual.path.as_deref().map(Path::new),
+        Some(expected.path.as_path())
+    );
+    assert_eq!(
+        actual.name.as_deref().filter(|name| !name.is_empty()),
+        expected.name.as_deref()
+    );
+    assert_eq!(
+        actual.provider.as_option().map(bruh_tui::link::provider_id),
+        Some(expected.meta.provider.clone())
+    );
+    assert_eq!(actual.model, expected.meta.model);
+    assert_eq!(actual.cwd, expected.meta.cwd);
     assert_eq!(actual.activity, expected.activity);
     assert_eq!(actual.revision, expected.revision);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_store_reads_unwritten_metadata_and_rename_preserves_its_full_identity() {
+async fn the_shown_conversation_is_named_before_its_journal_is_written() {
     let fixture = Fixture::new(json!([{ "text": "unused" }]), None).await;
     let id = fixture.create(fixture.dir.path(), None).await;
     let mut attached = fixture.attach(&id).await;
-    let path = attached.link.snapshot().session_path.unwrap();
+    let link = attached.link.clone();
+    let path = attached.link.session_path().unwrap();
     assert!(!path.exists(), "the daemon owns a deferred journal");
-    let remote = RemoteStore(attached.link.clone());
     assert!(
-        remote
-            .list(&SessionQuery::default())
+        link.conversations()
+            .await
             .unwrap()
-            .sessions
-            .is_empty()
+            .conversations
+            .iter()
+            .all(|s| s.path.as_deref().is_none_or(str::is_empty)),
+        "the catalog lists no journal for it yet"
     );
-    let initial = remote.metadata(&path).unwrap();
-    assert_eq!(initial.path, path);
+    let initial = link.shown().unwrap();
+    assert_eq!(initial.id, id);
+    assert_eq!(initial.path.as_deref().map(Path::new), Some(path.as_path()));
     assert_eq!(initial.name, None);
     assert_eq!(initial.revision, 0);
-    assert_eq!(initial.meta.provider, fixture.factory.source.id());
-    assert_eq!(initial.meta.model, "model-b");
-    assert_eq!(initial.meta.cwd, fixture.dir.path().display().to_string());
+    assert_eq!(
+        initial
+            .provider
+            .as_option()
+            .map(bruh_tui::link::provider_id),
+        Some(fixture.factory.source.id())
+    );
+    assert_eq!(initial.model, "model-b");
+    assert_eq!(initial.cwd, fixture.dir.path().display().to_string());
     assert!(
         !path.exists(),
         "metadata must not create a frontend-owned journal"
     );
-    let named = remote
-        .rename(&path, initial.revision, Some("before any message"))
-        .unwrap();
-    assert_eq!(named.name.as_deref(), Some("before any message"));
-    assert_eq!(named.revision, 1);
-    assert_eq!(named.meta.provider, initial.meta.provider);
-    assert_eq!(named.meta.model, initial.meta.model);
-    assert_eq!(named.meta.cwd, initial.meta.cwd);
-    attached
-        .until(|link| link.state.lock().unwrap().title_revision == 1)
-        .await;
-    assert_eq!(
-        attached.link.state.lock().unwrap().title.as_deref(),
-        Some("before any message")
-    );
-    assert_eq!(remote.metadata(&path).unwrap().name, named.name);
-    assert_eq!(fixture.factory.source.streams.load(Ordering::SeqCst), 0);
-    fixture.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_store_loads_the_current_watched_projection_not_the_local_journal() {
-    let fixture = Fixture::new(json!([{ "text": "watched reply" }]), None).await;
-    let id = fixture.create(fixture.dir.path(), None).await;
-    let mut attached = fixture.attach(&id).await;
-    let path = attached
-        .link
-        .state
-        .lock()
-        .unwrap()
-        .session_path
-        .clone()
-        .unwrap();
-    assert!(!path.exists(), "fresh native journal is deferred");
-    let remote = RemoteStore(attached.link.clone());
-    assert!(remote.load(&path).unwrap().items.is_empty());
-    fixture
-        .client
-        .send(pb::SendRequest {
-            conversation_id: id,
-            text: "watched input".into(),
+    let named = link
+        .rename(pb::RenameConversationRequest {
+            id: initial.id.clone(),
+            title: "before any message".into(),
+            revision: initial.revision,
             ..Default::default()
         })
         .await
         .unwrap();
-    attached.event(|event| matches!(event, Event::Item(Item::Message { text, .. }) if text == "watched reply")).await;
-    let loaded = remote.load(&path).unwrap();
-    assert_eq!(loaded.meta.provider, fixture.factory.source.id());
-    assert_eq!(loaded.meta.model, "model-b");
-    assert_eq!(loaded.meta.cwd, fixture.dir.path().display().to_string());
-    assert_eq!(
-        loaded.items,
-        vec![
-            Item::user("watched input"),
-            Item::assistant("watched reply")
-        ]
-    );
-    assert_eq!(loaded.records.len(), loaded.items.len());
-    // Even a locally inaccessible/corrupt journal must not affect the cached view.
-    std::fs::rename(&path, path.with_extension("hidden")).unwrap();
-    std::fs::write(&path, "not a journal").unwrap();
-    assert_eq!(remote.load(&path).unwrap().items, loaded.items);
-    assert!(
-        remote
-            .load(&fixture.dir.path().join("unwatched.jsonl"))
-            .is_err()
-    );
+    assert_eq!(named.title, "before any message");
+    assert_eq!(named.revision, 1);
+    attached
+        .until(|link| link.state.lock().unwrap().title_revision == 1)
+        .await;
+    let shown = link.shown().unwrap();
+    assert_eq!(shown.name.as_deref(), Some("before any message"));
+    assert_eq!(shown.revision, 1);
+    assert_eq!(shown.model, initial.model);
+    assert_eq!(shown.cwd, initial.cwd);
+    assert_eq!(fixture.factory.source.streams.load(Ordering::SeqCst), 0);
     fixture.close().await;
 }
 
@@ -879,9 +871,11 @@ async fn remote_commands_return_tables_only_to_the_caller_and_publish_committed_
     assert_eq!(observer.link.names(), ["probe"]);
     assert!(caller.link.statuses().is_empty());
     let output = caller.link.prepare(":probe table").unwrap().unwrap();
-    assert_eq!(output.message, "private reply");
-    assert_eq!(output.table, Some(table()));
-    assert!(output.input.is_none() && output.control.is_none());
+    assert_eq!(output.message.as_deref(), Some("private reply"));
+    assert_eq!(
+        output.table.as_option(),
+        Some(&bruh_web::proto_conv::command_table_to_proto(&table()))
+    );
     assert!(caller.link.prepare(":not-a-plugin").unwrap().is_none());
     assert!(
         caller
@@ -922,8 +916,9 @@ async fn remote_commands_return_tables_only_to_the_caller_and_publish_committed_
             .prepare(":probe input")
             .unwrap()
             .unwrap()
-            .message,
-        "input accepted"
+            .message
+            .as_deref(),
+        Some("input accepted")
     );
     caller
         .until(|link| {
@@ -940,8 +935,9 @@ async fn remote_commands_return_tables_only_to_the_caller_and_publish_committed_
             .prepare(":probe control")
             .unwrap()
             .unwrap()
-            .message,
-        "control accepted"
+            .message
+            .as_deref(),
+        Some("control accepted")
     );
     caller
         .until(|link| {
@@ -962,17 +958,18 @@ async fn remote_commands_return_tables_only_to_the_caller_and_publish_committed_
     assert_eq!(statuses.len(), 1);
     assert_eq!(statuses[0].label, "probe");
     assert_eq!(
-        statuses[0].state,
-        bruh_core::plugin::PluginStatusState::Completed
+        statuses[0].state.as_known(),
+        Some(pb::PluginStateKind::Completed)
     );
     for attached in [&mut caller, &mut observer] {
         while let Ok(news) = attached.news.try_recv() {
             assert!(
-                !matches!(news, News::Event(Event::Notice { source, message }) if source == "command" || message.contains("private reply")),
+                !matches!(&news, News::Root(Change::Notice(notice))
+                    if notice.source.as_deref() == Some("command") || notice.text.contains("private reply")),
                 "caller-only output was broadcast"
             );
         }
-        assert!(attached.link.pending().is_empty());
+        assert!(attached.link.snapshot().pending.is_empty());
     }
     assert_eq!(fixture.factory.source.streams.load(Ordering::SeqCst), 0);
     fixture.close().await;
@@ -1045,49 +1042,37 @@ async fn background_task_lifecycle_reaches_task_view_with_full_results_and_froze
             .await
             .unwrap();
         let queued = attached
-            .task_event(|event| {
-                matches!(
-                    event,
-                    Event::Task {
-                        state: TaskState::Queued,
-                        ..
-                    }
-                )
+            .task_event(|update| update.state.as_known() == Some(pb::TaskStateKind::Queued))
+            .await;
+        assert!(!queued.result.is_set() && !queued.has_result);
+        assert_eq!(queued.tool, "held_work");
+        let task_id = queued.id;
+        assert_eq!(attached.link.tally().running, 1);
+        attached
+            .task_event(|update| {
+                update.id == task_id
+                    && update.state.as_known() == Some(pb::TaskStateKind::Running)
+                    && !update.result.is_set()
+                    && !update.has_result
             })
             .await;
-        let task_id = match queued {
-            Event::Task {
-                id,
-                tool,
-                result: None,
-                ..
-            } => {
-                assert_eq!(tool, "held_work");
-                id
-            }
-            other => panic!("unexpected queued event: {other:?}"),
-        };
-        assert_eq!(attached.link.tally().running, 1);
-        attached.task_event(|event| matches!(event, Event::Task { id, state: TaskState::Running, result: None, .. } if *id == task_id)).await;
-        attached.event(|event| matches!(event, Event::Item(Item::Message { text, .. }) if text == "root idle with work held")).await;
+        attached
+            .change(|change| says(change, "root idle with work held"))
+            .await;
         attached
             .until(|link| link.state.lock().unwrap().running_turn.is_none())
             .await;
-        assert_eq!(
-            attached.link.tally(),
-            bruh_core::task::Tally {
-                running: 1,
-                ready: 0
-            }
-        );
+        let tally = attached.link.tally();
+        assert_eq!((tally.running, tally.ready), (1, 0));
         attached
             .until(|link| {
-                link.listing()
+                bruh_tui::link::TaskView::list(link)
+                    .tasks
                     .first()
-                    .is_some_and(|task| task.state == TaskState::Running)
+                    .is_some_and(|task| task.state.as_known() == Some(pb::TaskStateKind::Running))
             })
             .await;
-        let listed = attached.link.listing();
+        let listed = bruh_tui::link::TaskView::list(&*attached.link).tasks;
         assert_eq!(listed.len(), 1, "{listed:?}");
         assert_eq!(
             (
@@ -1121,16 +1106,26 @@ async fn background_task_lifecycle_reaches_task_view_with_full_results_and_froze
                 TaskState::Finished
             }
         };
-        let completed = attached.task_event(|event| matches!(event, Event::Task { id, state, .. } if *id == task_id && *state == expected_state)).await;
+        let expected_kind = match expected_state {
+            TaskState::Cancelled => pb::TaskStateKind::Cancelled,
+            TaskState::Failed => pb::TaskStateKind::Failed,
+            _ => pb::TaskStateKind::Finished,
+        };
+        let completed = attached
+            .task_event(|update| {
+                update.id == task_id && update.state.as_known() == Some(expected_kind)
+            })
+            .await;
         attached
             .until(|link| {
-                link.listing()
+                bruh_tui::link::TaskView::list(link)
+                    .tasks
                     .first()
-                    .is_some_and(|task| task.state == expected_state)
+                    .is_some_and(|task| task.state.as_known() == Some(expected_kind))
             })
             .await;
         assert_eq!(
-            attached.link.listing()[0].ready,
+            bruh_tui::link::TaskView::list(&*attached.link).tasks[0].ready,
             expected_state != TaskState::Cancelled
         );
         let elapsed = attached
@@ -1138,19 +1133,38 @@ async fn background_task_lifecycle_reaches_task_view_with_full_results_and_froze
             .elapsed(task_id)
             .expect("terminal task has elapsed time");
         assert_eq!(attached.link.tally().running, 0);
-        if let Event::Task { result, .. } = completed {
-            if finish == "cancel" {
-                assert!(result.is_none());
-            } else {
-                let result = result.unwrap();
-                assert_eq!(result.text, done.text);
-                assert_eq!(result.output_kind, done.output_kind);
-                assert_eq!(result.metadata, done.metadata);
-                assert_eq!(result.presentation, done.presentation);
-                assert_eq!(result.is_error, done.is_error);
-                assert_eq!(result.elapsed, Some(elapsed));
-                assert_eq!(attached.link.tally().ready, 1);
-            }
+        if finish == "cancel" {
+            assert!(!completed.result.is_set());
+        } else {
+            let result = completed.result.as_option().unwrap();
+            // What the host sends for the tool's result, as it sends any.
+            let Some(EntryKind::ToolResult(sent)) =
+                bruh_web::proto_conv::item_to_entry(&Item::ToolResult {
+                    id: result.id.clone(),
+                    output: done.text.clone(),
+                    output_kind: done.output_kind,
+                    metadata: done.metadata.clone(),
+                    elapsed: None,
+                    is_error: done.is_error,
+                    presentation: done.presentation.clone(),
+                    synthetic: None,
+                    images: Vec::new(),
+                })
+                .kind
+            else {
+                panic!("a tool result entry")
+            };
+            assert_eq!(result.output, sent.output);
+            assert_eq!(result.output_kind, sent.output_kind);
+            assert_eq!(result.metadata_json, sent.metadata_json);
+            assert_eq!(result.presentation_json, sent.presentation_json);
+            assert_eq!(result.effects, sent.effects);
+            assert_eq!(result.is_error, sent.is_error);
+            assert_eq!(
+                result.elapsed_ms.or(completed.elapsed_ms),
+                Some(elapsed.as_millis() as u64)
+            );
+            assert_eq!(attached.link.tally().ready, 1);
         }
         tokio::time::sleep(Duration::from_millis(15)).await;
         assert_eq!(
@@ -1164,7 +1178,7 @@ async fn background_task_lifecycle_reaches_task_view_with_full_results_and_froze
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remote_actions_keep_generation_pending_identity_and_typed_completions() {
-    use bruh_core::action::Outcome;
+    use pb::__buffa::oneof::action_finished_update::Result as Finished;
     let work = Arc::new(HeldWork {
         release: Arc::new(Semaphore::new(0)),
         started: Notify::new(),
@@ -1192,18 +1206,16 @@ async fn remote_actions_keep_generation_pending_identity_and_typed_completions()
     tokio::time::timeout(Duration::from_secs(60), work.started.notified())
         .await
         .unwrap();
-    attached
-        .event(|event| matches!(event, Event::ToolStart { id, .. } if id == "held"))
-        .await;
+    attached.change(|change| dispatched(change, "held")).await;
     let generation = attached.link.snapshot().generation;
     assert!(attached.link.snapshot().actions.is_empty());
     assert_eq!(
         attached
             .link
-            .push_action_for(generation + 1, Action::Effort(Some("low".into()))),
+            .push_action_for(generation + 1, action(ActionKind::Effort("low".into()))),
         None
     );
-    let effort_action = Action::Effort(Some("low".into()));
+    let effort_action = action(ActionKind::Effort("low".into()));
     let effort_id = attached
         .link
         .push_action_for(generation, effort_action.clone())
@@ -1220,40 +1232,23 @@ async fn remote_actions_keep_generation_pending_identity_and_typed_completions()
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].id, effort_id);
     assert_eq!(pending[0].generation, generation);
-    assert_eq!(pending[0].action, effort_action);
+    assert_eq!(pending[0].action.as_option(), Some(&effort_action));
     assert!(!pending[0].running);
     work.release.add_permits(1);
-    let event = attached
-        .event(
-            |event| matches!(event, Event::ActionFinished { action, .. } if action.id == effort_id),
-        )
-        .await;
-    let Event::ActionFinished {
-        action,
-        result:
-            Ok(Outcome::Effort {
-                settings,
-                options,
-                changed,
-            }),
-        ..
-    } = event
-    else {
-        panic!("missing typed effort outcome: {event:?}")
+    let provider = bruh_web::provider_identity::to_proto(&fixture.factory.source.id());
+    let finished = attached.finished(effort_id).await;
+    let Some(Finished::Effort(effort)) = &finished.result else {
+        panic!("missing typed effort outcome: {finished:?}")
     };
-    assert_eq!(action.id, effort_id);
-    assert_eq!(action.generation, generation);
-    assert_eq!(action.action, effort_action);
-    assert!(action.running && changed);
-    assert_eq!(settings.provider, fixture.factory.source.id());
-    assert_eq!(settings.effort.as_deref(), Some("low"));
-    assert_eq!(
-        options,
-        EffortOptions {
-            levels: vec!["low".into(), "high".into()],
-            default: Some("high".into())
-        }
-    );
+    let queued = finished.action.as_option().unwrap();
+    assert_eq!(queued.id, effort_id);
+    assert_eq!(queued.generation, generation);
+    assert_eq!(queued.action.as_option(), Some(&effort_action));
+    assert!(queued.running && effort.changed);
+    assert_eq!(effort.settings.provider.as_option(), Some(&provider));
+    assert_eq!(effort.settings.effort.as_deref(), Some("low"));
+    assert_eq!(effort.levels, ["low", "high"]);
+    assert_eq!(effort.default_effort.as_deref(), Some("high"));
     attached
         .until(|link| link.snapshot().actions.is_empty())
         .await;
@@ -1269,59 +1264,61 @@ async fn remote_actions_keep_generation_pending_identity_and_typed_completions()
         Some("low")
     );
 
-    let selection_action = Action::Select {
-        provider: fixture.factory.source.id(),
+    let selection_action = action(ActionKind::Select(Box::new(pb::ActionSelect {
+        provider: provider.clone().into(),
         model: "model-a".into(),
         effort: Some("high".into()),
-    };
+        ..Default::default()
+    })));
     let selection_id = attached
         .link
         .push_action_for(generation, selection_action.clone())
         .unwrap();
-    let event = attached.event(|event| matches!(event, Event::ActionFinished { action, .. } if action.id == selection_id)).await;
-    let Event::ActionFinished {
-        action,
-        result: Ok(Outcome::Selection(selection)),
-        ..
-    } = event
-    else {
-        panic!("missing typed selection outcome: {event:?}")
+    let finished = attached.finished(selection_id).await;
+    let Some(Finished::Selection(selection)) = &finished.result else {
+        panic!("missing typed selection outcome: {finished:?}")
     };
-    assert_eq!(action.action, selection_action);
-    assert_eq!(selection.settings.provider, fixture.factory.source.id());
+    assert_eq!(finished.action.action.as_option(), Some(&selection_action));
+    assert_eq!(selection.settings.provider.as_option(), Some(&provider));
     assert_eq!(selection.settings.model, "model-a");
     assert_eq!(selection.settings.effort.as_deref(), Some("high"));
-    assert_eq!(selection.window, Some(123_456));
-    assert_eq!(selection.options.default.as_deref(), Some("high"));
+    assert_eq!(selection.context_window, Some(123_456));
+    assert_eq!(selection.default_effort.as_deref(), Some("high"));
+    let settings = attached.link.state.lock().unwrap().settings.clone();
     assert_eq!(
-        attached.link.state.lock().unwrap().settings,
-        selection.settings
+        (
+            settings.provider,
+            settings.model.as_str(),
+            settings.effort.as_deref()
+        ),
+        (fixture.factory.source.id(), "model-a", Some("high"))
     );
 
-    let name_action = Action::Name(Some("attached action name".into()));
+    let name_action = action(ActionKind::Name("attached action name".into()));
     let name_id = attached
         .link
         .push_action_for(generation, name_action.clone())
         .unwrap();
-    let event = attached
-        .event(
-            |event| matches!(event, Event::ActionFinished { action, .. } if action.id == name_id),
-        )
-        .await;
+    let finished = attached.finished(name_id).await;
+    assert_eq!(finished.action.action.as_option(), Some(&name_action));
     assert!(
-        matches!(event, Event::ActionFinished { action, result: Ok(Outcome::Name(Some(name))), .. } if action.action == name_action && name == "attached action name")
+        matches!(&finished.result, Some(Finished::Name(name)) if name == "attached action name")
     );
-    let bad_action = Action::ChangeDirectory(fixture.dir.path().join("missing-directory"));
+    let bad_action = action(ActionKind::ChangeDirectory(
+        fixture
+            .dir
+            .path()
+            .join("missing-directory")
+            .display()
+            .to_string(),
+    ));
     let bad_id = attached
         .link
         .push_action_for(generation, bad_action.clone())
         .unwrap();
-    let event = attached
-        .event(|event| matches!(event, Event::ActionFinished { action, .. } if action.id == bad_id))
-        .await;
-    assert!(
-        matches!(event, Event::ActionFinished { action, result: Err(error), .. } if action.action == bad_action && !error.is_empty())
-    );
+    let finished = attached.finished(bad_id).await;
+    assert_eq!(finished.action.action.as_option(), Some(&bad_action));
+    assert!(matches!(&finished.result, Some(Finished::Error(error)) if !error.is_empty()));
     attached
         .until(|link| link.snapshot().actions.is_empty())
         .await;
@@ -1353,37 +1350,46 @@ async fn observed_effort_catalog_changes_queued_cycle_intent_not_just_publicatio
         .await
         .unwrap();
     attached
-        .event(|event| matches!(event, Event::ToolStart { id, .. } if id == "catalog-held"))
+        .change(|change| dispatched(change, "catalog-held"))
         .await;
     let generation = attached.link.snapshot().generation;
     let provider = fixture.factory.source.id();
-    attached.link.observe_effort_options(
-        &provider,
-        "model-b",
-        EffortOptions {
+    let identity = bruh_web::provider_identity::to_proto(&provider);
+    attached
+        .link
+        .observe_effort_options(pb::ObservedEffortOptions {
+            provider: identity.clone().into(),
+            model: "model-b".into(),
             levels: vec![
                 "project-light".into(),
                 "project-balanced".into(),
                 "project-heavy".into(),
             ],
-            default: Some("project-balanced".into()),
-        },
-    );
+            default_effort: Some("project-balanced".into()),
+            ..Default::default()
+        });
     attached
         .until(|link| {
             link.snapshot()
                 .desired
+                .as_option()
                 .is_some_and(|desired| desired.effort_label.as_deref() == Some("project-balanced"))
         })
         .await;
-    let before_cycle = attached.link.snapshot().desired.unwrap();
-    assert_eq!(before_cycle.settings.provider, provider);
+    let before_cycle = attached
+        .link
+        .snapshot()
+        .desired
+        .as_option()
+        .cloned()
+        .unwrap();
+    assert_eq!(before_cycle.settings.provider.as_option(), Some(&identity));
     assert_eq!(before_cycle.settings.model, "model-b");
     assert_eq!(before_cycle.settings.effort, None);
     assert!(!before_cycle.model_pending && !before_cycle.effort_pending);
     let action_id = attached
         .link
-        .push_action_for(generation, Action::CycleEffort)
+        .push_action_for(generation, action(ActionKind::CycleEffort(true)))
         .unwrap();
     attached
         .until(|link| {
@@ -1396,10 +1402,13 @@ async fn observed_effort_catalog_changes_queued_cycle_intent_not_just_publicatio
     let queued = attached.link.snapshot();
     assert_eq!(queued.generation, generation);
     assert_eq!(queued.actions.len(), 1);
-    assert_eq!(queued.actions[0].action, Action::CycleEffort);
+    assert_eq!(
+        queued.actions[0].action.as_option(),
+        Some(&action(ActionKind::CycleEffort(true)))
+    );
     assert!(!queued.actions[0].running);
-    let desired = queued.desired.unwrap();
-    assert_eq!(desired.settings.provider, provider);
+    let desired = queued.desired.as_option().cloned().unwrap();
+    assert_eq!(desired.settings.provider.as_option(), Some(&identity));
     assert_eq!(desired.settings.model, "model-b");
     assert_eq!(desired.settings.effort.as_deref(), Some("project-heavy"));
     assert_eq!(desired.effort_label.as_deref(), Some("project-heavy"));
@@ -1411,24 +1420,26 @@ async fn observed_effort_catalog_changes_queued_cycle_intent_not_just_publicatio
     );
 
     // Re-observing the same model must reproject its already queued cycle.
-    attached.link.observe_effort_options(
-        &provider,
-        "model-b",
-        EffortOptions {
+    attached
+        .link
+        .observe_effort_options(pb::ObservedEffortOptions {
+            provider: bruh_web::provider_identity::to_proto(&provider).into(),
+            model: "model-b".into(),
             levels: vec!["replacement-zero".into(), "replacement-one".into()],
-            default: Some("replacement-zero".into()),
-        },
-    );
+            default_effort: Some("replacement-zero".into()),
+            ..Default::default()
+        });
     attached
         .until(|link| {
             link.snapshot()
                 .desired
+                .as_option()
                 .is_some_and(|desired| desired.effort_label.as_deref() == Some("replacement-one"))
         })
         .await;
     let updated = attached.link.snapshot();
     assert_eq!(updated.actions[0].id, action_id);
-    let desired = updated.desired.unwrap();
+    let desired = updated.desired.as_option().cloned().unwrap();
     assert_eq!(desired.settings.effort.as_deref(), Some("replacement-one"));
     assert!(!desired.model_pending && desired.effort_pending);
     assert_eq!(fixture.factory.source.streams.load(Ordering::SeqCst), 1);
@@ -1440,8 +1451,8 @@ async fn observed_effort_catalog_changes_queued_cycle_intent_not_just_publicatio
 // diagnostic metadata which is hard to arrange via a live agent deterministically.
 mod projections {
     use super::*;
+    use bruh_proto::service::{BruhService, BruhServiceExt as _};
     use bruh_tui::link::AgentTable as _;
-    use bruh_web::connect::bruh::web::v1::{BruhService, BruhServiceExt as _};
     use connectrpc::{
         ConnectError, RequestContext, Response, ServiceRequest, ServiceResult, ServiceStream,
     };
@@ -1645,10 +1656,8 @@ mod projections {
         }
     }
 
-    fn ledger(owner: &str, offset: u64) -> (pb::Delivery, delivery::Snapshot) {
-        use bruh_core::delivery::{Input, State, Wait, WaitKind};
-        use bruh_core::item::MessageOrigin;
-        let wire = pb::Delivery {
+    fn ledger(owner: &str, offset: u64) -> pb::Delivery {
+        pb::Delivery {
             owner: owner.into(),
             generation: offset + 7,
             revision: offset + 9,
@@ -1726,120 +1735,23 @@ mod projections {
                 },
             ],
             ..Default::default()
-        };
-        let expected = delivery::Snapshot {
-            owner: owner.into(),
-            generation: offset + 7,
-            revision: offset + 9,
-            inputs: vec![
-                Input {
-                    id: offset + 1,
-                    generation: offset + 7,
-                    origin: None,
-                    preview: "queued human".into(),
-                    operation_id: Some(offset + 101),
-                    state: State::Queued,
-                    record: None,
-                    request: None,
-                    reason: None,
-                    blocked_by_action: Some(offset + 41),
-                },
-                Input {
-                    id: offset + 2,
-                    generation: offset + 7,
-                    origin: Some(MessageOrigin::Runtime),
-                    preview: "accepted runtime".into(),
-                    operation_id: None,
-                    state: State::Accepted,
-                    record: Some(offset + 51),
-                    request: None,
-                    reason: None,
-                    blocked_by_action: None,
-                },
-                Input {
-                    id: offset + 3,
-                    generation: offset + 6,
-                    origin: Some(MessageOrigin::Compaction),
-                    preview: "submitted compaction".into(),
-                    operation_id: Some(offset + 103),
-                    state: State::Submitted,
-                    record: Some(offset + 53),
-                    request: Some(offset + 61),
-                    reason: None,
-                    blocked_by_action: None,
-                },
-                Input {
-                    id: offset + 4,
-                    generation: offset + 5,
-                    origin: Some(MessageOrigin::Agent),
-                    preview: "discarded agent".into(),
-                    operation_id: Some(offset + 104),
-                    state: State::Discarded,
-                    record: None,
-                    request: None,
-                    reason: Some("session changed before acceptance".into()),
-                    blocked_by_action: None,
-                },
-            ],
-            waits: vec![
-                Wait {
-                    id: offset + 11,
-                    kind: WaitKind::Preparing,
-                    name: "prepare request".into(),
-                    call_id: None,
-                    operation_id: None,
-                    request: None,
-                },
-                Wait {
-                    id: offset + 12,
-                    kind: WaitKind::Provider,
-                    name: "provider/work".into(),
-                    call_id: None,
-                    operation_id: None,
-                    request: Some(offset + 61),
-                },
-                Wait {
-                    id: offset + 13,
-                    kind: WaitKind::Tool,
-                    name: "read".into(),
-                    call_id: Some("call-read".into()),
-                    operation_id: None,
-                    request: None,
-                },
-                Wait {
-                    id: offset + 14,
-                    kind: WaitKind::Observer,
-                    name: "background build".into(),
-                    call_id: Some("call-build".into()),
-                    operation_id: Some(offset + 104),
-                    request: Some(offset + 62),
-                },
-            ],
-        };
-        (wire, expected)
+        }
     }
 
-    fn submit_queued(wire: &mut pb::Delivery, expected: &mut delivery::Snapshot, request: u64) {
+    fn submit_queued(wire: &mut pb::Delivery, request: u64) {
         wire.revision += 1;
-        expected.revision += 1;
         wire.inputs[0].state = pb::delivery_input::State::Submitted.into();
-        expected.inputs[0].state = delivery::State::Submitted;
         wire.inputs[0].preview.clear();
-        expected.inputs[0].preview.clear();
         wire.inputs[0].record = Some(701);
-        expected.inputs[0].record = Some(701);
         wire.inputs[0].request = Some(request);
-        expected.inputs[0].request = Some(request);
         wire.inputs[0].blocked_by_action = None;
-        expected.inputs[0].blocked_by_action = None;
         wire.waits.remove(0);
-        expected.waits.remove(0);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn root_and_child_delivery_ledgers_survive_initial_live_and_replacement_watch() {
-        let (mut root_wire, mut root_expected) = ledger("root-ledger", 100);
-        let (mut child_wire, mut child_expected) = ledger("child-ledger", 200);
+        let mut root_wire = ledger("root-ledger", 100);
+        let mut child_wire = ledger("child-ledger", 200);
         let child = pb::AgentStatus {
             name: "worker".into(),
             parent: bruh_agents::ROOT.into(),
@@ -1851,80 +1763,74 @@ mod projections {
             Some(child_wire.clone()),
         );
         let initial_state = State::from_snapshot(&initial).unwrap();
-        assert_eq!(initial_state.delivery.as_ref(), Some(&root_expected));
+        assert_eq!(initial_state.delivery.as_ref(), Some(&root_wire));
         assert_eq!(
             initial_state.agent_deliveries.get("worker"),
-            Some(&child_expected)
+            Some(&child_wire)
         );
         let fixture = TypedWatch::new(initial);
         let mut attached = Attached::open(fixture.client.clone(), "projection").await;
         assert_eq!(
             bruh_tui::link::Queue::delivery(attached.link.as_ref()),
-            root_expected
+            root_wire
         );
         assert_eq!(
             bruh_tui::link::AgentTable::delivery(attached.link.as_ref(), "worker"),
-            Some(child_expected.clone())
+            Some(child_wire.clone())
         );
 
-        submit_queued(&mut root_wire, &mut root_expected, 801);
-        fixture.change(bruh_agents::ROOT, Change::Delivery(Box::new(root_wire)));
+        submit_queued(&mut root_wire, 801);
+        fixture.change(
+            bruh_agents::ROOT,
+            Change::Delivery(Box::new(root_wire.clone())),
+        );
         attached.next().await;
         assert_eq!(
             bruh_tui::link::Queue::delivery(attached.link.as_ref()),
-            root_expected
+            root_wire
         );
-        let event = attached
-            .event(|event| matches!(event, Event::Delivery(_)))
+        let change = attached
+            .change(|change| matches!(change, Change::Delivery(_)))
             .await;
-        assert!(matches!(event, Event::Delivery(value) if value == root_expected));
+        assert!(matches!(change, Change::Delivery(value) if *value == root_wire));
         assert_eq!(
             bruh_tui::link::AgentTable::delivery(attached.link.as_ref(), "worker"),
-            Some(child_expected.clone()),
+            Some(child_wire.clone()),
             "root updates must not overwrite child diagnostics"
         );
-        submit_queued(&mut child_wire, &mut child_expected, 802);
+        submit_queued(&mut child_wire, 802);
         child_wire.inputs[1].state = pb::delivery_input::State::Discarded.into();
         child_wire.inputs[1].reason = Some("cancelled before provider submission".into());
-        child_expected.inputs[1].state = delivery::State::Discarded;
-        child_expected.inputs[1].reason = Some("cancelled before provider submission".into());
-        fixture.change("worker", Change::Delivery(Box::new(child_wire)));
+        fixture.change("worker", Change::Delivery(Box::new(child_wire.clone())));
         attached.next().await;
         assert_eq!(
             bruh_tui::link::AgentTable::delivery(attached.link.as_ref(), "worker"),
-            Some(child_expected)
+            Some(child_wire)
         );
         assert_eq!(
             bruh_tui::link::Queue::delivery(attached.link.as_ref()),
-            root_expected
+            root_wire
         );
 
-        let (mut replacement_root, mut replacement_root_expected) =
-            ledger("replacement-root-owner", 300);
-        let (mut replacement_child, mut replacement_child_expected) =
-            ledger("replacement-child-owner", 400);
-        for (wire, expected) in [
-            (&mut replacement_root, &mut replacement_root_expected),
-            (&mut replacement_child, &mut replacement_child_expected),
-        ] {
+        let mut replacement_root = ledger("replacement-root-owner", 300);
+        let mut replacement_child = ledger("replacement-child-owner", 400);
+        for wire in [&mut replacement_root, &mut replacement_child] {
             wire.inputs.drain(..3);
-            expected.inputs.drain(..3);
             wire.waits.clear();
-            expected.waits.clear();
         }
         fixture.snapshot(snapshot(
             child,
-            Some(replacement_root),
-            Some(replacement_child),
+            Some(replacement_root.clone()),
+            Some(replacement_child.clone()),
         ));
         attached.next().await;
         assert_eq!(
             bruh_tui::link::Queue::delivery(attached.link.as_ref()),
-            replacement_root_expected
+            replacement_root
         );
         assert_eq!(
             bruh_tui::link::AgentTable::delivery(attached.link.as_ref(), "worker"),
-            Some(replacement_child_expected)
+            Some(replacement_child)
         );
         assert_eq!(
             bruh_tui::link::AgentTable::delivery(attached.link.as_ref(), "unknown"),
@@ -1939,8 +1845,11 @@ mod projections {
             depth: 3,
             state: pb::AgentState::Paused.into(),
             paused_reason: "needs approval from the human".into(),
-            provider: pb::ProviderIdentity::from(&ProviderId::new("proxy-fixture", "remote-work"))
-                .into(),
+            provider: bruh_web::provider_identity::to_proto(&ProviderId::new(
+                "proxy-fixture",
+                "remote-work",
+            ))
+            .into(),
             model: "rich-model".into(),
             effort: "deliberate".into(),
             cwd: "/daemon/project".into(),
@@ -1973,35 +1882,39 @@ mod projections {
         }
     }
     fn assert_rich(
-        entry: &bruh_agents::Entry,
-        state: bruh_agents::State,
+        entry: &pb::AgentStatus,
+        state: pb::AgentState,
+        paused: &str,
         elapsed_ms: u64,
-        calls: usize,
+        calls: u32,
         before: Instant,
     ) {
         assert_eq!(entry.name, "rich-worker");
         assert_eq!(entry.parent, "coordinator");
         assert_eq!(entry.depth, 3);
-        assert_eq!(entry.state, state);
+        assert_eq!(entry.state.as_known(), Some(state));
+        assert_eq!(entry.paused_reason, paused);
         assert_eq!(
-            entry.provider,
-            ProviderId::new("proxy-fixture", "remote-work")
+            entry.provider.as_option(),
+            Some(&bruh_web::provider_identity::to_proto(&ProviderId::new(
+                "proxy-fixture",
+                "remote-work"
+            )))
         );
         assert_eq!(entry.model, "rich-model");
-        assert_eq!(entry.effort.as_deref(), Some("deliberate"));
-        assert_eq!(entry.cwd, Path::new("/daemon/project"));
+        assert_eq!(entry.effort, "deliberate");
+        assert_eq!(entry.cwd, "/daemon/project");
         assert_eq!(entry.computer.as_deref(), Some("remote-computer"));
+        assert_eq!(entry.tools, ["read", "bash"]);
+        let activity = entry.activity.as_option().expect("its call");
         assert_eq!(
-            entry.tools.as_deref(),
-            Some(["read".into(), "bash".into()].as_slice())
+            (activity.tool.as_str(), activity.args.as_str()),
+            ("read", "{\"path\":\"README.md\"}")
         );
-        assert_eq!(
-            entry.activity,
-            Some(("read".into(), "{\"path\":\"README.md\"}".into()))
-        );
-        let (started, actual_calls) = entry.turn.expect("active turn metadata");
-        assert_eq!(actual_calls, calls);
-        let elapsed = started.elapsed();
+        assert_eq!(entry.turn_calls, Some(calls));
+        // As sent, then timed as of when it is read: never less, and never
+        // more than has passed since it was observed.
+        let elapsed = Duration::from_millis(entry.turn_elapsed_ms.expect("active turn metadata"));
         let reported = Duration::from_millis(elapsed_ms);
         assert!(
             elapsed >= reported,
@@ -2012,21 +1925,22 @@ mod projections {
             "turn was reconstructed outside its observation bounds: {elapsed:?}"
         );
         assert_eq!(entry.last_reply.as_deref(), Some("previous answer"));
-        assert_eq!(entry.turns, 7);
-        assert_eq!(entry.waiting, ["root", "requester-two"]);
-        assert_eq!(entry.colour, 11);
+        assert_eq!(entry.turns, Some(7));
+        assert_eq!(entry.answering, ["root", "requester-two"]);
+        assert_eq!(entry.colour, Some(11));
         assert_eq!(
             entry.journal.as_deref(),
-            Some(Path::new("/not-mounted-on-terminal/rich-worker.jsonl"))
+            Some("/not-mounted-on-terminal/rich-worker.jsonl")
         );
+        let cost = entry.cost.as_option().unwrap();
         assert_eq!(
             (
-                entry.cost.context,
-                entry.cost.output,
-                entry.cost.steps,
-                entry.cost.fresh_input,
-                entry.cost.cached_input,
-                entry.cost.cache_write
+                cost.context,
+                cost.output,
+                cost.steps,
+                cost.fresh_input,
+                cost.cached_input,
+                cost.cache_write
             ),
             (12_345, 6_789, 17, 11_111, 22_222, 3_333)
         );
@@ -2039,8 +1953,9 @@ mod projections {
         let before = Instant::now();
         let state = State::from_snapshot(&initial).unwrap();
         assert_rich(
-            &state.agents[0],
-            bruh_agents::State::Paused("needs approval from the human".into()),
+            &state.agents[0].0,
+            pb::AgentState::Paused,
+            "needs approval from the human",
             5_500,
             3,
             before,
@@ -2050,7 +1965,8 @@ mod projections {
         let mut attached = Attached::open(fixture.client.clone(), "projection").await;
         assert_rich(
             &attached.link.entries()[0],
-            bruh_agents::State::Paused("needs approval from the human".into()),
+            pb::AgentState::Paused,
+            "needs approval from the human",
             5_500,
             3,
             before,
@@ -2064,7 +1980,8 @@ mod projections {
         attached.next().await;
         assert_rich(
             &attached.link.entries()[0],
-            bruh_agents::State::Running,
+            pb::AgentState::Running,
+            "",
             1_750,
             9,
             before,
@@ -2078,7 +1995,8 @@ mod projections {
         attached.next().await;
         assert_rich(
             &attached.link.entries()[0],
-            bruh_agents::State::Paused("waiting for clarification".into()),
+            pb::AgentState::Paused,
+            "waiting for clarification",
             250,
             4,
             before,
@@ -2108,22 +2026,23 @@ mod projections {
         attached.next().await;
         let entries = attached.link.entries();
         let idle = &entries[0];
-        assert_eq!(idle.state, bruh_agents::State::Idle);
-        assert!(idle.turn.is_none() && idle.activity.is_none());
+        assert_eq!(idle.state.as_known(), Some(pb::AgentState::Idle));
+        assert!(idle.turn_elapsed_ms.is_none() && !idle.activity.is_set());
         assert_eq!(idle.last_reply.as_deref(), Some("latest completed answer"));
-        assert_eq!(idle.turns, 8);
+        assert_eq!(idle.turns, Some(8));
         assert_eq!(idle.computer, None);
-        assert_eq!(idle.tools, None);
-        assert!(idle.waiting.is_empty());
-        assert_eq!(idle.colour, 12);
+        assert!(idle.tools.is_empty());
+        assert!(idle.answering.is_empty());
+        assert_eq!(idle.colour, Some(12));
+        let cost = idle.cost.as_option().unwrap();
         assert_eq!(
             (
-                idle.cost.context,
-                idle.cost.output,
-                idle.cost.steps,
-                idle.cost.fresh_input,
-                idle.cost.cached_input,
-                idle.cost.cache_write
+                cost.context,
+                cost.output,
+                cost.steps,
+                cost.fresh_input,
+                cost.cached_input,
+                cost.cache_write
             ),
             (234, 345, 18, 456, 567, 678)
         );
@@ -2172,36 +2091,10 @@ mod projections {
         })
         .collect()
     }
-    fn assert_display_items(items: &[Item], prefix: &str) {
-        assert_eq!(items.len(), 3);
-        let texts: Vec<_> = items
-            .iter()
-            .map(|item| {
-                let Item::Message {
-                    role: bruh_core::Role::User,
-                    text,
-                    ..
-                } = item
-                else {
-                    panic!("not a user message: {item:?}")
-                };
-                assert!(
-                    !text.trim().is_empty(),
-                    "attachment/activity-only message disappeared"
-                );
-                text
-            })
-            .collect();
-        for index in [0, 2] {
-            assert!(texts[index].contains(&format!("{prefix}-screenshot.png")));
-        }
-        for index in [1, 2] {
-            assert!(texts[index].contains("worker-browser"));
-            assert!(texts[index].contains(&format!("Click {prefix} Submit")));
-            assert!(texts[index].contains(&format!("Type {prefix} coupon")));
-            assert!(texts[index].contains("1 more step"));
-        }
-        assert!(texts[2].contains(&format!("{prefix} explanatory text")));
+    /// The attachment- and activity-only messages, every one still there and
+    /// as the host sent it, for the terminal to show.
+    fn assert_display_items(items: &[pb::Entry], prefix: &str) {
+        assert_eq!(items, display_entries(prefix).as_slice());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2235,13 +2128,13 @@ mod projections {
         let mut root_live = Vec::new();
         for entry in &live_entries {
             fixture.change(bruh_agents::ROOT, Change::Entry(Box::new(entry.clone())));
-            let event = attached
-                .event(|event| matches!(event, Event::Item(Item::Message { .. })))
+            let change = attached
+                .change(|change| matches!(change, Change::Entry(_)))
                 .await;
-            let Event::Item(item) = event else {
+            let Change::Entry(forwarded) = change else {
                 unreachable!()
             };
-            root_live.push(item);
+            root_live.push(*forwarded);
             fixture.change("worker", Change::Entry(Box::new(entry.clone())));
             attached.next().await;
         }
@@ -2330,7 +2223,7 @@ async fn conversation_options_cross_generated_create_into_the_native_constructor
         Some(pb::ConversationProfile::Terminal)
     );
     assert_eq!(
-        ProviderId::from(options.provider.as_option().unwrap()),
+        bruh_web::provider_identity::from_proto(options.provider.as_option().unwrap()),
         opts.provider
     );
     assert_eq!(options.model, "model-a");

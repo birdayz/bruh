@@ -12,7 +12,7 @@ mod tests;
 /// and the root that drives it, its loop on the host.
 pub struct Opened {
     pub start: link::Start,
-    pub root: bruh_core::driver::Root,
+    pub root: link::Root,
     pub options: Options,
 }
 
@@ -149,11 +149,7 @@ impl Ui {
     /// The saved-session picker's choice. A journal another live view shows
     /// is focused; anything else is the connection's to open, switch to or
     /// reload ([`link::Queue::select_session`]).
-    pub(super) fn select_saved_session(
-        &mut self,
-        generation: u64,
-        selected: bruh_core::session_store::SessionInfo,
-    ) {
+    pub(super) fn select_saved_session(&mut self, generation: u64, selected: std::path::PathBuf) {
         let current = self.inbox.snapshot();
         if current.generation != generation {
             self.message =
@@ -161,10 +157,10 @@ impl Ui {
             self.dirty = true;
             return;
         }
-        if self.focus_live_path(&selected.path) {
+        if self.focus_live_path(&selected) {
             return;
         }
-        match self.inbox.select_session(generation, selected.path) {
+        match self.inbox.select_session(generation, selected) {
             link::Selected::Changed => {
                 self.message =
                     Some("session changed while the panel was open; reopen it to select".into());
@@ -181,8 +177,7 @@ impl Ui {
         let index = self.live.as_ref().and_then(|host| {
             host.views.iter().position(|ui| {
                 ui.inbox
-                    .snapshot()
-                    .session_path
+                    .session_path()
                     .as_deref()
                     .is_some_and(|live| bruh_core::switching::same_file(live, path))
             })
@@ -362,7 +357,7 @@ impl Ui {
 
     fn live_label(&self) -> String {
         self.session_name.clone().unwrap_or_else(|| {
-            self.inbox.snapshot().session_path.map_or_else(
+            self.inbox.session_path().map_or_else(
                 || format!("Unsaved session {}", self.live_id + 1),
                 |path| display_path(&path),
             )

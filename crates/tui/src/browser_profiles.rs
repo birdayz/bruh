@@ -1,6 +1,7 @@
 //! Explicit browser credential-source selection; browser I/O belongs to the frontend.
 use crate::panel;
 use anyhow::Result;
+use bruh_proto::pb;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     Frame,
@@ -9,17 +10,11 @@ use ratatui::{
     widgets::{Paragraph, Wrap},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BrowserProfileEntry {
-    pub name: String,
-    /// Absolute, canonical path: the chooser pins this profile, not its label.
-    pub path: String,
-    pub in_use: bool,
-}
-
 pub trait BrowserProfile: Send + Sync {
     /// Discovery only. Listing must not import credentials or choose a source.
-    fn list(&self) -> Result<Vec<BrowserProfileEntry>>;
+    /// The chooser pins a profile by its absolute, canonical `path`, not its
+    /// name.
+    fn list(&self) -> Result<Vec<pb::BrowserProfile>>;
     /// Authorize fresh snapshots of this source on every future browser launch.
     fn select(&self, name_or_path: &str) -> Result<String>;
     /// Revoke source access, retaining the static import and open browsers.
@@ -50,7 +45,7 @@ pub(crate) enum Outcome {
 }
 
 impl Panel {
-    pub fn draw(&mut self, frame: &mut Frame, entries: &[BrowserProfileEntry]) {
+    pub fn draw(&mut self, frame: &mut Frame, entries: &[pb::BrowserProfile]) {
         self.selected = self.selected.min(entries.len().saturating_sub(1));
         let area = panel::shell(
             frame,
@@ -110,7 +105,7 @@ impl Panel {
         }
     }
 
-    pub fn key(&mut self, key: KeyEvent, entries: &[BrowserProfileEntry]) -> Outcome {
+    pub fn key(&mut self, key: KeyEvent, entries: &[pb::BrowserProfile]) -> Outcome {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return Outcome::Close;
         }
@@ -144,17 +139,19 @@ mod tests {
     #[derive(Default)]
     struct Control(Mutex<Vec<String>>);
     impl BrowserProfile for Control {
-        fn list(&self) -> Result<Vec<BrowserProfileEntry>> {
+        fn list(&self) -> Result<Vec<pb::BrowserProfile>> {
             Ok(vec![
-                BrowserProfileEntry {
+                pb::BrowserProfile {
                     name: "same label".into(),
                     path: "/profiles/first".into(),
                     in_use: true,
+                    ..Default::default()
                 },
-                BrowserProfileEntry {
+                pb::BrowserProfile {
                     name: "same label".into(),
                     path: "/profiles/second profile".into(),
                     in_use: false,
+                    ..Default::default()
                 },
             ])
         }

@@ -10,7 +10,7 @@ mod forks;
 mod host;
 mod phone;
 pub mod proto_conv;
-mod provider_identity;
+pub mod provider_identity;
 mod provider_login;
 pub mod quota;
 mod rpc;
@@ -51,17 +51,16 @@ use std::{
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-/// The browser's protocol, generated from `proto/bruh/web/v1` by `just web-proto`.
-#[rustfmt::skip]
-#[allow(clippy::all)]
-#[path = "gen/buffa/mod.rs"]
-pub mod proto;
-#[rustfmt::skip]
-#[allow(clippy::all)]
-#[path = "gen/connect/mod.rs"]
-pub mod connect;
+/// The protocol this host serves (`bruh-proto`).
+pub use bruh_proto::{connect, proto};
 
 pub use auth::{Options, token_from_file};
+#[doc(hidden)]
+pub use conversation::Projection;
+#[doc(hidden)]
+pub use conversation::cost as cost_to_proto;
+#[doc(hidden)]
+pub use conversation::delivery as delivery_to_proto;
 pub use runtime::{ModelInfo, SessionAgent};
 use uploads::Uploads;
 pub use widgets::Widgets;

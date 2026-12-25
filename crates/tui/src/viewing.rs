@@ -3,13 +3,14 @@
 //! that agent's queue, as the prompt's input goes to the root's.
 //!
 //! Entirely the frontend's business. The agent runs as it would anyway; its
-//! journal or cached remote transcript is read as it grows and drawn through
-//! the same item renderers as the root's. The root keeps running too: its
+//! transcript, as the connection caches it from `Watch`, is drawn as it grows
+//! through the same entry renderers as the root's. The root keeps running too: its
 //! output still lands in its own ledger, only not on screen, and returning
 //! rebuilds scrollback from that ledger, as a resize does.
 
-use std::path::PathBuf;
 use std::sync::Arc;
+
+use bruh_proto::pb;
 
 use ratatui::text::{Line, Span};
 
@@ -17,59 +18,20 @@ use crate::{Ui, frame, transcript, view};
 
 pub(crate) struct Viewing {
     pub name: String,
-    generation: u64,
-    source: Source,
-    /// Items already drawn, retained to detect replaced history prefixes.
-    items: Arc<Vec<bruh_core::Item>>,
+    /// The cached transcript's revision last drawn.
+    revision: Option<u64>,
+    /// Entries already drawn, retained to detect replaced history prefixes.
+    items: Arc<Vec<pb::Entry>>,
     pub transcript: transcript::Transcript,
     conversation: view::Conversation,
     pub tools: view::ToolTranscript,
     pub pending: frame::Pending,
 }
 
-enum Source {
-    Journal { path: PathBuf, size: u64 },
-    Remote { revision: Option<u64> },
-}
-
-pub(crate) enum JournalEvent {
-    Loaded {
-        generation: u64,
-        size: u64,
-        items: Arc<Vec<bruh_core::Item>>,
-        reset: bool,
-        start: usize,
-    },
-    Unchanged {
-        generation: u64,
-    },
-}
-
-pub(crate) struct JournalLoader {
-    pub rx: tokio::sync::mpsc::UnboundedReceiver<JournalEvent>,
-    tx: tokio::sync::mpsc::UnboundedSender<JournalEvent>,
-    next_generation: u64,
-    in_flight: bool,
-    rescan: bool,
-}
-
-impl Default for JournalLoader {
-    fn default() -> Self {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        Self {
-            rx,
-            tx,
-            next_generation: 1,
-            in_flight: false,
-            rescan: false,
-        }
-    }
-}
-
 impl Ui {
     /// Show `name`'s conversation instead of the root's.
     pub(crate) fn view_agent(&mut self, name: &str) {
-        if name == bruh_agents::ROOT {
+        if name == crate::agents::ROOT {
             self.view_root();
             return;
         }
@@ -81,29 +43,9 @@ impl Ui {
             self.message = Some(format!("no agent called `{name}`"));
             return;
         };
-        let is_journal;
-        let source = if agents.transcript(name).is_some() {
-            is_journal = false;
-            Source::Remote { revision: None }
-        } else {
-            let Some(path) = entry.journal.clone() else {
-                self.message = Some(format!("{name} keeps no journal to show"));
-                return;
-            };
-            if self.opts.sessions.is_none() {
-                self.message = Some("session storage is disabled".into());
-                return;
-            }
-            is_journal = true;
-            Source::Journal { path, size: 0 }
-        };
-        let generation = self.journal_loads.next_generation;
-        self.journal_loads.next_generation = generation.wrapping_add(1).max(1);
-        self.journal_loads.rescan = false;
         self.viewing = Some(Viewing {
             name: name.to_string(),
-            generation,
-            source,
+            revision: None,
             items: Arc::new(Vec::new()),
             transcript: transcript::Transcript::default(),
             conversation: view::Conversation::of(name),
@@ -111,127 +53,22 @@ impl Ui {
             pending: frame::Pending::default(),
         });
         self.view_heading(&entry);
-        if is_journal {
-            self.schedule_journal_load();
-        } else {
-            // The width only lays out rows the rebuild below discards; the ledger
-            // it replays is laid out again at the terminal's.
-            self.refresh_view(80);
-        }
+        // The width only lays out rows the rebuild below discards; the ledger
+        // it replays is laid out again at the terminal's.
+        self.refresh_view(80);
         self.rebuild_requested = true;
     }
 
     /// Back to the root's conversation, as it stands now.
     pub(crate) fn view_root(&mut self) {
         if self.viewing.take().is_some() {
-            self.journal_loads.rescan = false;
             self.rebuild_requested = true;
         }
     }
 
-    /// Schedule a non-blocking background journal check/load if viewing a local
-    /// journal-backed agent. At most one load runs at a time; concurrent
-    /// notifications coalesce into a single rescan when it finishes.
-    pub(crate) fn schedule_journal_load(&mut self) {
-        let Some(viewing) = &self.viewing else {
-            return;
-        };
-        let Source::Journal { path, size } = &viewing.source else {
-            return;
-        };
-        let Some(store) = self.opts.sessions.clone() else {
-            return;
-        };
-        if self.journal_loads.in_flight {
-            self.journal_loads.rescan = true;
-            return;
-        }
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        self.journal_loads.in_flight = true;
-        let generation = viewing.generation;
-        let path = path.clone();
-        let prev_size = *size;
-        let prev_items = viewing.items.clone();
-        let tx = self.journal_loads.tx.clone();
-        handle.spawn_blocking(move || {
-            let next_size = std::fs::metadata(&path).map_or(0, |m| m.len());
-            if next_size == prev_size {
-                let _ = tx.send(JournalEvent::Unchanged { generation });
-                return;
-            }
-            let Ok(loaded) = store.load(&path) else {
-                // Mid-write, perhaps; the next change reads it again.
-                let _ = tx.send(JournalEvent::Unchanged { generation });
-                return;
-            };
-            let reset = !loaded.items.starts_with(&prev_items);
-            let start = if reset { 0 } else { prev_items.len() };
-            let _ = tx.send(JournalEvent::Loaded {
-                generation,
-                size: next_size,
-                items: Arc::new(loaded.items),
-                reset,
-                start,
-            });
-        });
-    }
-
-    /// Apply a completed background journal load, returning whether the viewed
-    /// transcript changed.
-    pub(crate) fn fold_journal_load(&mut self, event: JournalEvent, width: usize) -> bool {
-        self.journal_loads.in_flight = false;
-        let rescan = std::mem::take(&mut self.journal_loads.rescan);
-        let event_gen = match &event {
-            JournalEvent::Loaded { generation, .. } | JournalEvent::Unchanged { generation } => {
-                *generation
-            }
-        };
-        let Some(viewing) = &self.viewing else {
-            return false;
-        };
-        if event_gen != viewing.generation {
-            if rescan {
-                self.schedule_journal_load();
-            }
-            return false;
-        }
-        let changed = match event {
-            JournalEvent::Unchanged { .. } => false,
-            JournalEvent::Loaded {
-                size,
-                items,
-                reset,
-                start,
-                ..
-            } => {
-                let name = viewing.name.clone();
-                let Some(entry) = self.opts.agents.as_ref().and_then(|a| a.entry(&name)) else {
-                    self.view_root();
-                    self.message = Some(format!("{name} is gone; back to root"));
-                    return true;
-                };
-                let path = match &self.viewing.as_ref().expect("checked above").source {
-                    Source::Journal { path, .. } => path.clone(),
-                    Source::Remote { .. } => return false,
-                };
-                let viewing = self.viewing.as_mut().expect("checked above");
-                viewing.source = Source::Journal { path, size };
-                self.apply_view_items(width, &entry, items, reset, start);
-                true
-            }
-        };
-        if rescan {
-            self.schedule_journal_load();
-        }
-        changed
-    }
-
-    /// Apply any new remote transcript snapshot when viewing a remote agent
+    /// Apply any new transcript the connection cached for the viewed agent
     /// (called on view open, agent-table notifications, and recovery — off the
-    /// draw path). Journal-backed views are loaded off the draw path via
-    /// `schedule_journal_load` and `fold_journal_load`.
+    /// draw path).
     pub(crate) fn refresh_view(&mut self, width: usize) {
         let Some(viewing) = &self.viewing else {
             return;
@@ -242,33 +79,25 @@ impl Ui {
             self.message = Some(format!("{name} is gone; back to root"));
             return;
         };
-        let (items, revision) = match &viewing.source {
-            Source::Remote { revision } => {
-                let Some(cached) = self.opts.agents.as_ref().and_then(|a| a.transcript(&name))
-                else {
-                    return;
-                };
-                if *revision == Some(cached.revision) {
-                    return;
-                }
-                (cached.items, cached.revision)
-            }
-            Source::Journal { .. } => return,
+        let Some(cached) = self.opts.agents.as_ref().and_then(|a| a.transcript(&name)) else {
+            return;
         };
+        if viewing.revision == Some(cached.revision) {
+            return;
+        }
+        let (items, revision) = (cached.items, cached.revision);
         let reset = !items.starts_with(&viewing.items);
         let start = if reset { 0 } else { viewing.items.len() };
         let viewing = self.viewing.as_mut().expect("checked above");
-        viewing.source = Source::Remote {
-            revision: Some(revision),
-        };
+        viewing.revision = Some(revision);
         self.apply_view_items(width, &entry, Arc::new(items), reset, start);
     }
 
     fn apply_view_items(
         &mut self,
         width: usize,
-        entry: &bruh_agents::Entry,
-        items: Arc<Vec<bruh_core::Item>>,
+        entry: &bruh_proto::pb::AgentStatus,
+        items: Arc<Vec<pb::Entry>>,
         reset: bool,
         start: usize,
     ) {
@@ -288,10 +117,7 @@ impl Ui {
         viewing.items = Arc::clone(&items);
         self.with_view(|ui| {
             for item in &items[start..] {
-                if matches!(
-                    item,
-                    bruh_core::Item::ToolCall { .. } | bruh_core::Item::ToolResult { .. }
-                ) {
+                if crate::entry::is_tool(item) {
                     ui.conversation.break_section();
                     let lines = ui
                         .tool_transcript
@@ -305,7 +131,7 @@ impl Ui {
     }
 
     /// The line a viewed conversation opens with: who, on what, where.
-    fn view_heading(&mut self, entry: &bruh_agents::Entry) {
+    fn view_heading(&mut self, entry: &bruh_proto::pb::AgentStatus) {
         let palette = self.palette.borrow().agents.clone();
         let line = Line::from(vec![
             Span::styled("agent    ", view::dim()),
@@ -313,9 +139,12 @@ impl Ui {
             Span::styled(
                 format!(
                     " · {}/{} · {} · created by {}",
-                    entry.provider,
+                    crate::agents::provider(entry.provider.as_option()),
                     entry.model,
-                    view::pwd(&entry.cwd, self.places.home.as_deref()),
+                    view::pwd(
+                        std::path::Path::new(&entry.cwd),
+                        self.places.home.as_deref()
+                    ),
                     entry.parent
                 ),
                 view::dim(),
@@ -376,7 +205,7 @@ impl Ui {
             .as_ref()
             .and_then(|agents| agents.entry(&viewing.name));
         let root = match self.status.phase {
-            bruh_core::state::Phase::Idle => "idle",
+            pb::Phase::Idle => "idle",
             _ => "working",
         };
         let mut spans = vec![
@@ -385,52 +214,18 @@ impl Ui {
         ];
         if let Some(computer) = self.attached_computer(&viewing.name) {
             spans.push(Span::styled(
-                format!(" {}", computer.badge()),
-                computer.style(),
+                format!(" {}", crate::computers::badge(&computer)),
+                crate::computers::style(&computer),
             ));
         }
         if let Some(entry) = entry {
             spans.push(Span::styled(" (", view::dim()));
-            match &entry.state {
-                bruh_agents::State::Running => {
-                    spans.extend(crate::agents::live_step_spans(&entry, &self.places));
-                    if let Some((_, since)) = &entry.step {
-                        spans.push(Span::styled(
-                            format!(" · {}", bruh_core::fmt::tool_duration(since.elapsed())),
-                            view::dim(),
-                        ));
-                    }
-                }
-                bruh_agents::State::Paused(why) => {
-                    spans.push(Span::styled(
-                        format!("paused: {}", view::clip(why.trim(), 40)),
-                        ratatui::style::Style::default().fg(ratatui::style::Color::Red),
-                    ));
-                }
-                bruh_agents::State::Idle => {
-                    if let Some(err) = &entry.last_error {
-                        spans.push(Span::styled(
-                            format!(
-                                "failed: {}",
-                                view::clip(err.lines().next().unwrap_or_default().trim(), 40)
-                            ),
-                            ratatui::style::Style::default().fg(ratatui::style::Color::Red),
-                        ));
-                    } else if entry.cost.context > 0 {
-                        spans.push(Span::styled(
-                            format!("idle · {} ctx", bruh_core::fmt::abbrev(entry.cost.context)),
-                            view::dim(),
-                        ));
-                    } else {
-                        spans.push(Span::styled("idle", view::dim()));
-                    }
-                }
-            }
+            spans.extend(crate::agents::banner_spans(&entry, &self.places));
             spans.push(Span::styled(")", view::dim()));
         }
         spans.extend([
             Span::styled(" · you are typing to it · ", view::dim()),
-            Span::styled(bruh_agents::ROOT, palette.style(bruh_agents::ROOT)),
+            Span::styled(crate::agents::ROOT, palette.style(crate::agents::ROOT)),
             Span::styled(format!(" {root} · Esc returns"), view::dim()),
         ]);
         Some(view::clip_line(Line::from(spans), width))
@@ -448,6 +243,7 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -456,29 +252,33 @@ mod tests {
     use tokio::sync::watch;
 
     use crate::link::{AgentTable, AgentTranscript};
+    use crate::tests::{entries, entry};
 
     struct Table {
-        entry: bruh_agents::Entry,
+        entry: bruh_proto::pb::AgentStatus,
+        root: Mutex<bruh_proto::pb::AgentStatus>,
         cached: Mutex<Option<AgentTranscript>>,
         transcript_calls: std::sync::atomic::AtomicUsize,
         told: Mutex<Vec<(String, String)>>,
         changed: watch::Sender<u64>,
-        computers: Mutex<Vec<(String, crate::computers::Attached)>>,
     }
 
     impl Table {
         fn new(ui: &Ui, journal: Option<PathBuf>, items: Option<Vec<Item>>) -> Self {
             let mut entry = ui.root_entry();
             entry.name = "worker".into();
-            entry.parent = bruh_agents::ROOT.into();
-            entry.journal = journal;
+            entry.parent = crate::agents::ROOT.into();
+            entry.journal = journal.map(|path| path.display().to_string());
             Self {
                 entry,
-                cached: Mutex::new(items.map(|items| AgentTranscript { revision: 0, items })),
+                root: Mutex::new(ui.root_entry()),
+                cached: Mutex::new(items.map(|items| AgentTranscript {
+                    revision: 0,
+                    items: entries(&items),
+                })),
                 transcript_calls: std::sync::atomic::AtomicUsize::new(0),
                 told: Mutex::new(Vec::new()),
                 changed: watch::channel(0).0,
-                computers: Mutex::new(Vec::new()),
             }
         }
 
@@ -486,14 +286,20 @@ mod tests {
             let mut cached = self.cached.lock().unwrap();
             let snapshot = cached.as_mut().unwrap();
             snapshot.revision += 1;
-            snapshot.items = items;
+            snapshot.items = entries(&items);
             self.changed.send_modify(|revision| *revision += 1);
         }
     }
 
     impl AgentTable for Table {
-        fn entries(&self) -> Vec<bruh_agents::Entry> {
+        fn entries(&self) -> Vec<bruh_proto::pb::AgentStatus> {
             vec![self.entry.clone()]
+        }
+        fn entry(&self, name: &str) -> Option<bruh_proto::pb::AgentStatus> {
+            match name {
+                crate::agents::ROOT => Some(self.root.lock().unwrap().clone()),
+                _ => (name == self.entry.name).then(|| self.entry.clone()),
+            }
         }
         fn transcript(&self, name: &str) -> Option<AgentTranscript> {
             self.transcript_calls
@@ -502,17 +308,10 @@ mod tests {
                 .then(|| self.cached.lock().unwrap().clone())
                 .flatten()
         }
-        fn deleted(&self) -> Vec<bruh_agents::Spec> {
+        fn deleted(&self) -> Vec<bruh_proto::pb::DeletedAgent> {
             Vec::new()
         }
-        fn computer(&self, name: &str) -> Option<crate::computers::Attached> {
-            let computers = self.computers.lock().unwrap();
-            computers
-                .iter()
-                .find(|(agent, _)| agent == name)
-                .map(|(_, computer)| computer.clone())
-        }
-        fn delivery(&self, _name: &str) -> Option<bruh_core::delivery::Snapshot> {
+        fn delivery(&self, _name: &str) -> Option<bruh_proto::pb::Delivery> {
             None
         }
         fn subscribe(&self) -> watch::Receiver<u64> {
@@ -561,7 +360,6 @@ mod tests {
                     Item::assistant("child reply"),
                 ]),
             )));
-            assert!(ui.opts.sessions.is_none());
             ui.view_agent("worker");
             let text = shown(&mut ui);
             assert!(text.contains("agent    worker"), "{text}");
@@ -633,7 +431,7 @@ mod tests {
             images: Vec::new(),
         };
         let mut ui = crate::tests::ui(false);
-        ui.emit_history(80, &[result("root output")], 1, None);
+        ui.emit_history(80, &[entry(&result("root output"))], 1, None);
         let table = Arc::new(Table::new(&ui, None, Some(vec![result("child output")])));
         ui.opts.agents = Some(table.clone());
         ui.view_agent("worker");
@@ -651,7 +449,7 @@ mod tests {
     #[test]
     fn root_recovery_preserves_the_selected_child_and_human_draft() {
         let mut ui = crate::tests::ui(false);
-        ui.emit_item(100, &Item::user("obsolete root question"));
+        ui.emit_item(100, &entry(&Item::user("obsolete root question")));
         ui.opts.agents = Some(Arc::new(Table::new(
             &ui,
             None,
@@ -713,8 +511,6 @@ mod tests {
     #[tokio::test]
     async fn session_switch_recovery_precedes_already_pending_enter_escape_and_quit() {
         use crate::{Input, KeyCode, KeyEvent, KeyModifiers, RootLocation, TermEvent};
-        use bruh_core::session::Meta;
-        use bruh_core::session_store::SessionStore;
 
         for key in [
             KeyEvent::from(KeyCode::Enter),
@@ -722,30 +518,9 @@ mod tests {
             KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let store = bruh_session_store::LocalStore::new(dir.path()).unwrap();
             let old_path = dir.path().join("old.jsonl");
             let target_path = dir.path().join("target.jsonl");
-            let provider =
-                bruh_core::mock::Mock::new(serde_json::from_str(r#"{"steps":[]}"#).unwrap());
-            let writer = store
-                .create(
-                    &target_path,
-                    &Meta {
-                        provider: bruh_core::provider::ProviderId::default_instance("mock"),
-                        model: "mock-1".into(),
-                        cwd: dir.path().display().to_string(),
-                    },
-                )
-                .unwrap();
-            let target = bruh_core::Agent::new(
-                Arc::new(provider),
-                bruh_core::Registry::new(),
-                bruh_core::ToolCtx {
-                    cwd: dir.path().to_path_buf(),
-                },
-            )
-            .with_session(writer);
-            let target_inbox = target.inbox();
+            let target_inbox = Arc::new(crate::tests::fake::Queue::with(Some(&target_path), None));
             let mut ui = crate::tests::ui(false);
             let table = Arc::new(Table::new(&ui, None, Some(Vec::new())));
             ui.opts.agents = Some(table.clone());
@@ -759,8 +534,8 @@ mod tests {
             ui.session_inputs.insert(target_path, target_input);
             // The adapter has already committed the target route, but the
             // UI still shows the previous session until it applies recovery.
-            ui.inbox = Arc::new(target_inbox.clone());
-            let (root, remote) = bruh_core::driver::Root::elsewhere();
+            ui.inbox = target_inbox.clone();
+            let (root, remote) = crate::link::Root::elsewhere();
             ui.root = Some(root);
             let (recoveries, rx) = tokio::sync::mpsc::unbounded_channel();
             ui.recoveries = Some(rx);
@@ -800,11 +575,11 @@ mod tests {
             assert_eq!(ui.session_inputs[&old_path].text(), "old child draft");
             if key.code == KeyCode::Enter {
                 assert!(matches!(target_inbox.pending().as_slice(),
-                    [bruh_core::inbox::PendingInput::Message(text)] if text == "target root draft"));
+                    [crate::link::PendingKind::Message(text)] if text == "target root draft"));
                 assert!(ui.input.is_empty());
                 assert_eq!(*remote.stop.borrow(), 0);
             } else {
-                assert!(target_inbox.is_empty());
+                assert!(crate::link::Queue::is_empty(&*target_inbox));
                 assert_eq!(*remote.stop.borrow(), 142, "stop must name the target turn");
                 assert_eq!(
                     ui.input.text(),
@@ -819,116 +594,25 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn local_child_views_follow_the_journal_off_the_draw_path_without_blocking_draw() {
-        use bruh_core::session::{Loaded, Meta};
-        use bruh_core::session_store::{SessionInfo, SessionPage, SessionQuery, SessionStore};
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        struct OffDrawStore {
-            inner: bruh_session_store::LocalStore,
-            fail_on_main_thread: AtomicBool,
-            main_thread: std::thread::ThreadId,
-        }
-
-        impl SessionStore for OffDrawStore {
-            fn create(
-                &self,
-                path: &std::path::Path,
-                meta: &Meta,
-            ) -> anyhow::Result<Box<dyn bruh_core::session::SessionWriter>> {
-                self.inner.create(path, meta)
-            }
-            fn open(
-                &self,
-                path: &std::path::Path,
-            ) -> anyhow::Result<Box<dyn bruh_core::session::SessionWriter>> {
-                self.inner.open(path)
-            }
-            fn load(&self, path: &std::path::Path) -> anyhow::Result<Loaded> {
-                if self.fail_on_main_thread.load(Ordering::SeqCst)
-                    && std::thread::current().id() == self.main_thread
-                {
-                    panic!("SessionStore::load called synchronously on the UI thread");
-                }
-                self.inner.load(path)
-            }
-            fn list(&self, query: &SessionQuery) -> anyhow::Result<SessionPage> {
-                self.inner.list(query)
-            }
-            fn metadata(&self, path: &std::path::Path) -> anyhow::Result<SessionInfo> {
-                self.inner.metadata(path)
-            }
-            fn rename(
-                &self,
-                path: &std::path::Path,
-                expected_revision: u64,
-                name: Option<&str>,
-            ) -> anyhow::Result<SessionInfo> {
-                self.inner.rename(path, expected_revision, name)
-            }
-            fn reconcile(&self) -> anyhow::Result<Vec<String>> {
-                self.inner.reconcile()
-            }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(OffDrawStore {
-            inner: bruh_session_store::LocalStore::new(dir.path()).unwrap(),
-            fail_on_main_thread: AtomicBool::new(true),
-            main_thread: std::thread::current().id(),
-        });
-        let path = dir.path().join("worker.jsonl");
-        let mut writer = store
-            .create(
-                &path,
-                &Meta {
-                    provider: bruh_core::provider::ProviderId::default_instance("mock"),
-                    model: "mock-1".into(),
-                    cwd: dir.path().display().to_string(),
-                },
-            )
-            .unwrap();
-        writer.append(&Item::user("journal question")).unwrap();
-        let mut ui = crate::tests::ui(false);
-        ui.opts.agents = Some(Arc::new(Table::new(&ui, Some(path), None)));
-        ui.opts.sessions = Some(store);
-
-        // view_agent schedules background load on spawn_blocking, never loading on UI thread.
-        ui.view_agent("worker");
-        // Calling refresh_view / draw must not touch SessionStore::load synchronously.
-        ui.refresh_view(100);
-        let initial = ui.journal_loads.rx.recv().await.unwrap();
-        assert!(ui.fold_journal_load(initial, 100));
-        assert!(shown(&mut ui).contains("journal question"));
-
-        writer.append(&Item::assistant("journal answer")).unwrap();
-        // refresh_view alone does not parse on the draw path.
-        ui.refresh_view(100);
-        assert!(!shown(&mut ui).contains("journal answer"));
-
-        ui.schedule_journal_load();
-        let next = ui.journal_loads.rx.recv().await.unwrap();
-        assert!(ui.fold_journal_load(next, 100));
-        let text = shown(&mut ui);
-        assert_eq!(text.matches("journal question").count(), 1, "{text}");
-        assert!(text.contains("journal answer"), "{text}");
-    }
-
     #[test]
     fn view_banner_surfaces_viewed_agents_live_step_pause_and_failure() {
         let mut ui = crate::tests::ui(false);
         let mut table = Table::new(&ui, None, Some(Vec::new()));
-        table.entry.state = bruh_agents::State::Running;
-        table.entry.step = Some((
-            bruh_agents::LiveStep::Retry {
+        table.entry.state = bruh_proto::pb::AgentState::AGENT_STATE_RUNNING.into();
+        table.entry.live_step = bruh_proto::pb::AgentLiveStep {
+            kind: bruh_proto::pb::agent_live_step::Kind::KIND_RETRY.into(),
+            retry: bruh_proto::pb::RetryNotice {
                 attempt: 2,
                 max_retries: 5,
-                delay: Duration::from_secs(10),
+                delay_ms: 10_000,
                 error: "503 upstream overloaded".into(),
-            },
-            std::time::Instant::now(),
-        ));
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }
+        .into();
+        table.entry.step_elapsed_ms = Some(0);
         ui.opts.agents = Some(Arc::new(table));
         ui.view_agent("worker");
         let banner = ui.view_banner(200).unwrap().to_string();
@@ -943,15 +627,14 @@ mod tests {
     fn an_attached_terminal_names_the_computer_its_connection_reports() {
         let mut ui = crate::tests::ui(false);
         let table = Table::new(&ui, None, Some(Vec::new()));
-        table.computers.lock().unwrap().push((
-            bruh_agents::ROOT.into(),
-            crate::computers::Attached {
-                id: "devbox".into(),
-                endpoint: "sandbox_host devbox".into(),
-                cwd: "/workspace".into(),
-                connection: crate::computers::Connection::Connected,
-            },
-        ));
+        table.root.lock().unwrap().execution = bruh_proto::pb::ExecutionTarget {
+            computer: "devbox".into(),
+            endpoint: "sandbox_host devbox".into(),
+            cwd: "/workspace".into(),
+            connection: bruh_proto::pb::execution_target::Connection::CONNECTION_CONNECTED.into(),
+            ..Default::default()
+        }
+        .into();
         ui.opts.agents = Some(Arc::new(table));
         ui.session_name = Some("sandbox work".into());
         let status = ui.status_line(160).to_string();

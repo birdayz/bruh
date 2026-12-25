@@ -1,6 +1,8 @@
 //! Pure MCP panel navigation. I/O is dispatched through the frontend seam.
-use crate::{McpAction, McpRuntimeEntry, McpRuntimeState, panel};
+use crate::panel;
+use bruh_proto::pb;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use pb::McpServerState as S;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -24,48 +26,75 @@ pub(crate) struct Panel {
 pub(crate) enum Outcome {
     Stay,
     Close,
-    Action(Box<McpRuntimeEntry>, McpAction),
+    Action(Box<pb::McpServer>, Choice),
 }
-pub(crate) fn state(state: &McpRuntimeState) -> &'static str {
-    match state {
-        McpRuntimeState::Applying => "CONNECTING",
-        McpRuntimeState::Ready => "READY",
-        McpRuntimeState::Degraded(_) => "DISCONNECTED",
-        McpRuntimeState::AuthorizationRequired(_) => "AUTHORIZATION_REQUIRED",
-        McpRuntimeState::Authorizing(_) => "AUTHORIZING",
-        McpRuntimeState::Disabled => "DISABLED",
+/// What one of a server's action rows does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Choice {
+    /// Run this on the server, where it runs.
+    Run(pb::McpAction),
+    /// Open its authorization link again, here, where the human is.
+    OpenLink(String),
+}
+/// A server's state; one the host did not name is still being applied.
+fn known(entry: &pb::McpServer) -> S {
+    entry
+        .state
+        .as_known()
+        .unwrap_or(S::MCP_SERVER_STATE_APPLYING)
+}
+/// The authorization URL of a server waiting for consent, when one is known.
+fn authorization_url(entry: &pb::McpServer) -> Option<&str> {
+    (known(entry) == S::MCP_SERVER_STATE_AUTHORIZING && !entry.detail.is_empty())
+        .then_some(entry.detail.as_str())
+}
+pub(crate) fn state(entry: &pb::McpServer) -> &'static str {
+    match known(entry) {
+        S::MCP_SERVER_STATE_UNSPECIFIED | S::MCP_SERVER_STATE_APPLYING => "CONNECTING",
+        S::MCP_SERVER_STATE_READY => "READY",
+        S::MCP_SERVER_STATE_DEGRADED => "DISCONNECTED",
+        S::MCP_SERVER_STATE_AUTHORIZATION_REQUIRED => "AUTHORIZATION_REQUIRED",
+        S::MCP_SERVER_STATE_AUTHORIZING => "AUTHORIZING",
+        S::MCP_SERVER_STATE_DISABLED => "DISABLED",
     }
 }
-fn rows_len(entry: &McpRuntimeEntry) -> usize {
+fn rows_len(entry: &pb::McpServer) -> usize {
     actions(entry).len() + entry.catalog.len()
 }
-fn actions(entry: &McpRuntimeEntry) -> Vec<(&'static str, McpAction)> {
-    match &entry.state {
-        McpRuntimeState::Disabled => vec![("Enable", McpAction::Enable)],
-        McpRuntimeState::AuthorizationRequired(_) => vec![
-            ("Authenticate", McpAction::Authenticate),
-            ("Disable", McpAction::Disable),
+fn actions(entry: &pb::McpServer) -> Vec<(&'static str, Choice)> {
+    use pb::McpAction as A;
+    let run = Choice::Run;
+    match known(entry) {
+        S::MCP_SERVER_STATE_DISABLED => vec![("Enable", run(A::MCP_ACTION_ENABLE))],
+        S::MCP_SERVER_STATE_AUTHORIZATION_REQUIRED => vec![
+            ("Authenticate", run(A::MCP_ACTION_AUTHENTICATE)),
+            ("Disable", run(A::MCP_ACTION_DISABLE)),
         ],
-        McpRuntimeState::Authorizing(url) => {
-            let mut actions = vec![("Cancel authorization", McpAction::CancelAuthorization)];
-            if let Some(url) = url {
+        S::MCP_SERVER_STATE_AUTHORIZING => {
+            let mut actions = vec![(
+                "Cancel authorization",
+                run(A::MCP_ACTION_CANCEL_AUTHORIZATION),
+            )];
+            if let Some(url) = authorization_url(entry) {
                 actions.push((
                     "Open authorization link again",
-                    McpAction::OpenBrowser(url.clone()),
+                    Choice::OpenLink(url.to_owned()),
                 ));
             }
-            actions.push(("Disable", McpAction::Disable));
+            actions.push(("Disable", run(A::MCP_ACTION_DISABLE)));
             actions
         }
-        McpRuntimeState::Applying => vec![("Disable", McpAction::Disable)],
+        S::MCP_SERVER_STATE_UNSPECIFIED | S::MCP_SERVER_STATE_APPLYING => {
+            vec![("Disable", run(A::MCP_ACTION_DISABLE))]
+        }
         _ => vec![
-            ("Reconnect", McpAction::Reconnect),
-            ("Disable", McpAction::Disable),
+            ("Reconnect", run(A::MCP_ACTION_RECONNECT)),
+            ("Disable", run(A::MCP_ACTION_DISABLE)),
         ],
     }
 }
 impl Panel {
-    pub fn sync(&mut self, entries: &[McpRuntimeEntry]) {
+    pub fn sync(&mut self, entries: &[pb::McpServer]) {
         if !entries
             .iter()
             .any(|entry| Some(&entry.id) == self.selected.as_ref())
@@ -86,12 +115,12 @@ impl Panel {
             }
         }
     }
-    fn entry<'a>(&self, entries: &'a [McpRuntimeEntry]) -> Option<&'a McpRuntimeEntry> {
+    fn entry<'a>(&self, entries: &'a [pb::McpServer]) -> Option<&'a pb::McpServer> {
         entries
             .iter()
             .find(|entry| Some(&entry.id) == self.selected.as_ref())
     }
-    pub fn draw(&self, frame: &mut Frame, entries: &[McpRuntimeEntry]) {
+    pub fn draw(&self, frame: &mut Frame, entries: &[pb::McpServer]) {
         let detail = self.detail.then(|| self.entry(entries)).flatten();
         let tool = detail.and_then(|e| self.tool.and_then(|i| e.catalog.get(i)));
         let heading = detail.map_or_else(
@@ -150,15 +179,15 @@ impl Panel {
         if let Some(tool) = tool {
             self.draw_tool(frame, area, tool);
         } else if let Some(entry) = detail {
-            let auth = match &entry.state {
-                McpRuntimeState::AuthorizationRequired(_) => "Not authenticated",
-                McpRuntimeState::Authorizing(_) => "Waiting for browser consent",
-                McpRuntimeState::Ready if entry.authenticated => "Authenticated",
-                McpRuntimeState::Ready => "Not required",
+            let auth = match known(entry) {
+                S::MCP_SERVER_STATE_AUTHORIZATION_REQUIRED => "Not authenticated",
+                S::MCP_SERVER_STATE_AUTHORIZING => "Waiting for browser consent",
+                S::MCP_SERVER_STATE_READY if entry.authenticated => "Authenticated",
+                S::MCP_SERVER_STATE_READY => "Not required",
                 _ => "Not connected",
             };
             let mut rows = vec![
-                field("Status", state(&entry.state), state_style(&entry.state)),
+                field("Status", state(entry), state_style(entry)),
                 field("Auth", auth, Style::default()),
                 field("Tools", &entry.tools.to_string(), Style::default()),
                 field("Transport", &entry.transport, Style::default()),
@@ -167,19 +196,20 @@ impl Panel {
                 rows.push(field("URL", url, Style::default()));
             }
             rows.push(field("Config", &entry.config_location, Style::default()));
-            if let McpRuntimeState::Degraded(summary)
-            | McpRuntimeState::AuthorizationRequired(summary) = &entry.state
-            {
-                rows.push(field("Details", summary, state_style(&entry.state)));
+            if matches!(
+                known(entry),
+                S::MCP_SERVER_STATE_DEGRADED | S::MCP_SERVER_STATE_AUTHORIZATION_REQUIRED
+            ) {
+                rows.push(field("Details", &entry.detail, state_style(entry)));
             }
             rows.push(Line::raw(""));
-            if let McpRuntimeState::Authorizing(Some(url)) = &entry.state {
+            if let Some(url) = authorization_url(entry) {
                 rows.push(Line::raw(""));
                 rows.push(Line::styled(
                     "Authorization link · also opened in your browser",
                     panel::muted(),
                 ));
-                rows.push(Line::raw(url.clone()));
+                rows.push(Line::raw(url.to_owned()));
             }
             rows.push(Line::styled("Actions", panel::title()));
             let action_start = rows.len();
@@ -188,7 +218,7 @@ impl Panel {
                 rows.push(Line::raw(format!("{}. {label}", i + 1)));
             }
             let action_count = actions.len();
-            let show_tools = matches!(entry.state, McpRuntimeState::Ready);
+            let show_tools = known(entry) == S::MCP_SERVER_STATE_READY;
             // Metadata is a quiet, aligned key/value list. The cursor walks the
             // actions, then the tools table below them.
             let in_actions = self.cursor < action_count;
@@ -294,7 +324,7 @@ impl Panel {
                 .map(|entry| {
                     vec![
                         Line::raw(entry.id.clone()),
-                        Line::styled(state(&entry.state), state_style(&entry.state)),
+                        Line::styled(state(entry), state_style(entry)),
                         Line::styled(entry.transport.clone(), panel::muted()),
                         Line::raw(entry.tools.to_string()),
                     ]
@@ -303,7 +333,7 @@ impl Panel {
             panel::table(frame, area, &columns, rows, selected);
         }
     }
-    fn draw_tool(&self, frame: &mut Frame, area: Rect, tool: &crate::McpToolInfo) {
+    fn draw_tool(&self, frame: &mut Frame, area: Rect, tool: &pb::McpTool) {
         let mut lines = vec![
             field("Name", &tool.name, Style::default()),
             Line::raw(""),
@@ -341,7 +371,7 @@ impl Panel {
             frame.render_widget(Paragraph::new(line), row);
         }
     }
-    pub fn key(&mut self, key: KeyEvent, entries: &[McpRuntimeEntry]) -> Outcome {
+    pub fn key(&mut self, key: KeyEvent, entries: &[pb::McpServer]) -> Outcome {
         if key.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key.code, KeyCode::Char('c' | 'm'))
         {
@@ -455,20 +485,22 @@ impl Panel {
     }
 }
 
-fn state_style(state: &McpRuntimeState) -> Style {
-    Style::default().fg(match state {
-        McpRuntimeState::Ready => Color::Green,
-        McpRuntimeState::Degraded(_) => Color::Red,
-        McpRuntimeState::AuthorizationRequired(_) => Color::Yellow,
-        McpRuntimeState::Applying | McpRuntimeState::Authorizing(_) => panel::ACCENT,
-        McpRuntimeState::Disabled => Color::DarkGray,
+fn state_style(entry: &pb::McpServer) -> Style {
+    Style::default().fg(match known(entry) {
+        S::MCP_SERVER_STATE_READY => Color::Green,
+        S::MCP_SERVER_STATE_DEGRADED => Color::Red,
+        S::MCP_SERVER_STATE_AUTHORIZATION_REQUIRED => Color::Yellow,
+        S::MCP_SERVER_STATE_UNSPECIFIED
+        | S::MCP_SERVER_STATE_APPLYING
+        | S::MCP_SERVER_STATE_AUTHORIZING => panel::ACCENT,
+        S::MCP_SERVER_STATE_DISABLED => Color::DarkGray,
     })
 }
 
 fn tools_table(
     frame: &mut Frame,
     area: Rect,
-    entry: &McpRuntimeEntry,
+    entry: &pb::McpServer,
     selected: Option<usize>,
     offset: &Cell<usize>,
 ) {
@@ -513,23 +545,26 @@ fn field(label: &str, value: &str, style: Style) -> Line<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn entry(id: &str, state: McpRuntimeState) -> McpRuntimeEntry {
-        McpRuntimeEntry {
+    use pb::McpAction as A;
+    fn entry(id: &str, state: S, detail: &str) -> pb::McpServer {
+        pb::McpServer {
             id: id.into(),
             generation: 4,
-            state,
+            state: state.into(),
+            detail: detail.into(),
             transport: "HTTP".into(),
             endpoint: Some("https://example.com/mcp".into()),
             config_location: "/home/test/.bruh/config.yaml".into(),
             tools: 0,
             catalog: Vec::new(),
             authenticated: false,
+            ..Default::default()
         }
     }
-    fn key(panel: &mut Panel, code: KeyCode, entries: &[McpRuntimeEntry]) -> Outcome {
+    fn key(panel: &mut Panel, code: KeyCode, entries: &[pb::McpServer]) -> Outcome {
         panel.key(KeyEvent::new(code, KeyModifiers::NONE), entries)
     }
-    fn text(panel: &Panel, entries: &[McpRuntimeEntry]) -> String {
+    fn text(panel: &Panel, entries: &[pb::McpServer]) -> String {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
         terminal.draw(|frame| panel.draw(frame, entries)).unwrap();
@@ -545,8 +580,8 @@ mod tests {
     #[test]
     fn arrows_and_vim_keys_match_in_lists_and_actions_and_q_closes_directly() {
         let entries = [
-            entry("docs", McpRuntimeState::Ready),
-            entry("weather", McpRuntimeState::Ready),
+            entry("docs", S::MCP_SERVER_STATE_READY, ""),
+            entry("weather", S::MCP_SERVER_STATE_READY, ""),
         ];
         for (up, down, back, select) in [
             (KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right),
@@ -592,10 +627,11 @@ mod tests {
     #[test]
     fn list_enter_details_authenticate_then_escape_back_not_submit() {
         let entries = [
-            entry("docs", McpRuntimeState::Ready),
+            entry("docs", S::MCP_SERVER_STATE_READY, ""),
             entry(
                 "weather",
-                McpRuntimeState::AuthorizationRequired("Login needed".into()),
+                S::MCP_SERVER_STATE_AUTHORIZATION_REQUIRED,
+                "Login needed",
             ),
         ];
         let mut panel = Panel::default();
@@ -611,7 +647,7 @@ mod tests {
         assert!(details.contains("config.yaml"));
         assert!(details.contains("1. Authenticate"));
         assert!(
-            matches!(key(&mut panel, KeyCode::Enter, &entries), Outcome::Action(entry, McpAction::Authenticate) if entry.id == "weather" && entry.generation == 4)
+            matches!(key(&mut panel, KeyCode::Enter, &entries), Outcome::Action(entry, Choice::Run(A::MCP_ACTION_AUTHENTICATE)) if entry.id == "weather" && entry.generation == 4)
         );
         assert!(matches!(
             key(&mut panel, KeyCode::Esc, &entries),
@@ -622,15 +658,16 @@ mod tests {
             Outcome::Close
         ));
     }
-    fn with_tools(count: usize) -> McpRuntimeEntry {
-        let mut entry = entry("docs", McpRuntimeState::Ready);
-        entry.tools = count;
+    fn with_tools(count: usize) -> pb::McpServer {
+        let mut entry = entry("docs", S::MCP_SERVER_STATE_READY, "");
+        entry.tools = count as u32;
         entry.catalog = (0..count)
-            .map(|i| crate::McpToolInfo {
+            .map(|i| pb::McpTool {
                 name: format!("tool-{i}"),
                 description: format!("does thing {i}\nsecond line"),
                 input_schema: "{}".into(),
                 output_schema: None,
+                ..Default::default()
             })
             .collect();
         entry
@@ -662,7 +699,7 @@ mod tests {
         assert!(header < screen.find("tool-0").unwrap());
         assert!(!screen.contains("second line"));
         let mut idle = entries.clone();
-        idle[0].state = McpRuntimeState::Disabled;
+        idle[0].state = S::MCP_SERVER_STATE_DISABLED.into();
         panel.sync(&idle);
         assert!(!text(&panel, &idle).contains("Tools ("));
     }
@@ -691,7 +728,7 @@ mod tests {
         }
         assert!(matches!(
             key(&mut panel, KeyCode::Enter, &entries),
-            Outcome::Action(_, McpAction::Reconnect)
+            Outcome::Action(_, Choice::Run(A::MCP_ACTION_RECONNECT))
         ));
     }
     fn table_rows(screen: &str) -> (Vec<usize>, Option<usize>) {
@@ -805,37 +842,39 @@ mod tests {
     #[test]
     fn server_actions_follow_state_and_disabled_entries_can_be_enabled() {
         let mut panel = Panel::default();
-        for (state, expected) in [
-            (McpRuntimeState::Disabled, McpAction::Enable),
+        for (state, detail, expected) in [
+            (S::MCP_SERVER_STATE_DISABLED, "", A::MCP_ACTION_ENABLE),
             (
-                McpRuntimeState::Degraded("offline".into()),
-                McpAction::Reconnect,
+                S::MCP_SERVER_STATE_DEGRADED,
+                "offline",
+                A::MCP_ACTION_RECONNECT,
             ),
             (
-                McpRuntimeState::Authorizing(None),
-                McpAction::CancelAuthorization,
+                S::MCP_SERVER_STATE_AUTHORIZING,
+                "",
+                A::MCP_ACTION_CANCEL_AUTHORIZATION,
             ),
         ] {
-            let entries = [entry("weather", state)];
+            let entries = [entry("weather", state, detail)];
             panel.sync(&entries);
             panel.detail = true;
             panel.cursor = 0;
             assert!(
-                matches!(key(&mut panel, KeyCode::Enter, &entries), Outcome::Action(_, action) if action == expected)
+                matches!(key(&mut panel, KeyCode::Enter, &entries), Outcome::Action(_, action) if action == Choice::Run(expected))
             );
         }
-        let entries = [entry("weather", McpRuntimeState::Ready)];
+        let entries = [entry("weather", S::MCP_SERVER_STATE_READY, "")];
         panel.sync(&entries);
         key(&mut panel, KeyCode::Down, &entries);
         assert!(matches!(
             key(&mut panel, KeyCode::Enter, &entries),
-            Outcome::Action(_, McpAction::Disable)
+            Outcome::Action(_, Choice::Run(A::MCP_ACTION_DISABLE))
         ));
     }
     #[test]
     fn hot_removal_returns_to_list_and_long_lists_keep_selection_visible() {
         let entries: Vec<_> = (0..64)
-            .map(|i| entry(&format!("server-{i}"), McpRuntimeState::Ready))
+            .map(|i| entry(&format!("server-{i}"), S::MCP_SERVER_STATE_READY, ""))
             .collect();
         let mut panel = Panel::default();
         panel.sync(&entries);

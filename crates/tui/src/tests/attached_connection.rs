@@ -39,45 +39,45 @@ impl link::Connection for Scripted {
 }
 
 /// A queue over a connection that may refuse what it is given.
-#[derive(Default)]
 struct Remote {
-    inbox: bruh_core::Inbox,
+    inbox: fake::Queue,
     refuse: AtomicBool,
     sent: Mutex<Vec<String>>,
 }
 
+impl Default for Remote {
+    fn default() -> Self {
+        Remote {
+            inbox: fake::Queue::new(),
+            refuse: AtomicBool::new(false),
+            sent: Mutex::new(Vec::new()),
+        }
+    }
+}
+
 impl link::Queue for Remote {
-    fn snapshot(&self) -> bruh_core::action::Snapshot {
-        self.inbox.snapshot()
+    fn snapshot(&self) -> pb::InboxSnapshot {
+        link::Queue::snapshot(&self.inbox)
     }
-    fn delivery(&self) -> bruh_core::delivery::Snapshot {
-        self.inbox.delivery()
-    }
-    fn pending(&self) -> Vec<bruh_core::inbox::PendingInput> {
-        self.inbox.pending()
+    fn delivery(&self) -> bruh_proto::pb::Delivery {
+        link::Queue::delivery(&self.inbox)
     }
     fn push_user(&self, text: String) -> Result<()> {
         anyhow::ensure!(!self.refuse.load(Ordering::SeqCst), "the daemon went away");
         self.sent.lock().unwrap().push(text);
         Ok(())
     }
-    fn push_plugin(&self, input: bruh_core::plugin::PluginInput) {
-        self.inbox.push_plugin(input);
+    fn push_action(&self, action: pb::ActionSpec) {
+        link::Queue::push_action(&self.inbox, action);
     }
-    fn push_control(&self, control: bruh_core::plugin::PluginControl) {
-        self.inbox.push_control(control);
+    fn push_action_for(&self, generation: u64, action: pb::ActionSpec) -> Option<u64> {
+        link::Queue::push_action_for(&self.inbox, generation, action)
     }
-    fn push_action(&self, action: bruh_core::action::Action) {
-        self.inbox.push_action(action);
-    }
-    fn push_action_for(&self, generation: u64, action: bruh_core::action::Action) -> Option<u64> {
-        self.inbox.push_action_for(generation, action)
-    }
-    fn observe_effort_options(&self, provider: &ProviderId, model: &str, options: EffortOptions) {
-        self.inbox.observe_effort_options(provider, model, options);
+    fn observe_effort_options(&self, options: pb::ObservedEffortOptions) {
+        link::Queue::observe_effort_options(&self.inbox, options);
     }
     fn is_empty(&self) -> bool {
-        self.inbox.is_empty()
+        link::Queue::is_empty(&self.inbox)
     }
 }
 
@@ -88,13 +88,13 @@ impl link::CommandSource for RemoteCommands {
     fn names(&self) -> Vec<String> {
         vec!["goal".into()]
     }
-    fn prepare(&self, line: &str) -> Result<Option<bruh_core::plugin::CommandOutput>> {
+    fn prepare(&self, line: &str) -> Result<Option<bruh_proto::pb::SendResponse>> {
         if line.starts_with(":goal") {
             anyhow::bail!("not connected to the daemon");
         }
         Ok(None)
     }
-    fn statuses(&self) -> Vec<bruh_core::plugin::PluginStatus> {
+    fn statuses(&self) -> Vec<bruh_proto::pb::PluginStatusInfo> {
         Vec::new()
     }
     fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
@@ -112,13 +112,13 @@ fn reconnecting(error: &str, attempts: u32, retry_in: Option<Duration>) -> Conne
 }
 
 /// An attached Ui on `connection`, with its root's other side.
-fn attached(connection: &Arc<Scripted>) -> (Ui, Arc<Remote>, bruh_core::driver::Elsewhere) {
+fn attached(connection: &Arc<Scripted>) -> (Ui, Arc<Remote>, link::Elsewhere) {
     let mut ui = ui(false);
     let remote = Arc::new(Remote::default());
     ui.inbox = remote.clone();
     ui.connection_seen = link::Connection::state(&**connection);
     ui.connection = Some(connection.clone());
-    let (root, elsewhere) = bruh_core::driver::Root::elsewhere();
+    let (root, elsewhere) = link::Root::elsewhere();
     ui.root = Some(root);
     (ui, remote, elsewhere)
 }

@@ -1,7 +1,7 @@
 //! Real-agent producer contracts for metadata carried by the shared Watch seam.
 
 use super::*;
-use bruh_core::action::{Action, Outcome};
+use bruh_core::action::Action;
 use bruh_core::context::ContextFiles;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -401,11 +401,9 @@ async fn root_context_files_and_human_turns_are_produced_live_after_cd_and_after
         finished(message).is_some_and(|finished| finished.action.id == moved)
     })
     .await;
-    let outcome =
-        crate::proto_conv::action_finished_from_proto(finished(updates.last().unwrap()).unwrap())
-            .unwrap();
+    let outcome = finished(updates.last().unwrap()).unwrap();
     assert!(
-        matches!(outcome, bruh_core::Event::ActionFinished { result: Ok(Outcome::Directory(directory)), .. } if directory.cwd == project_b && directory.context_files.iter().map(|path| path.display().to_string()).collect::<Vec<_>>() == paths_b)
+        matches!(&outcome.result, Some(pb::__buffa::oneof::action_finished_update::Result::Directory(directory)) if directory.cwd == project_b.display().to_string() && directory.context_files == paths_b)
     );
     assert_root_metadata(
         &fresh_snapshot(&hosted.client, &id).await,

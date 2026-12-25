@@ -1,6 +1,6 @@
 //! Read-only native command tables using the same furniture as the MCP panel.
 use crate::{panel, view};
-use bruh_core::plugin::CommandTable;
+use bruh_proto::pb::CommandTableInfo as CommandTable;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     Frame,
@@ -75,8 +75,12 @@ impl Panel {
             && let Some(row) = entry
         {
             let mut lines = Vec::new();
-            for (name, value) in &row.details {
-                lines.push(Line::styled(panel::fit(name, area.width), panel::title()));
+            for detail in &row.details {
+                let value = &detail.value;
+                lines.push(Line::styled(
+                    panel::fit(&detail.key, area.width),
+                    panel::title(),
+                ));
                 // Keep the whole value readable in details, without passing
                 // control characters from metadata through to the terminal.
                 let value: String = value
@@ -212,7 +216,7 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bruh_core::plugin::CommandRow;
+    use bruh_proto::pb::{CommandDetail, CommandRowInfo as CommandRow};
     use ratatui::{Terminal, backend::TestBackend};
     fn table() -> CommandTable {
         CommandTable {
@@ -229,17 +233,22 @@ mod tests {
                         ".claude/skills/one/SKILL.md".into(),
                         "A description".into(),
                     ],
-                    details: vec![(
-                        "Description".into(),
-                        "A complete description that remains readable on narrow screens.".into(),
-                    )],
+                    details: vec![CommandDetail {
+                        key: "Description".into(),
+                        value: "A complete description that remains readable on narrow screens."
+                            .into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
                 },
                 CommandRow {
                     id: "two".into(),
                     cells: vec!["two".into(), "AVAILABLE".into()],
                     details: vec![],
+                    ..Default::default()
                 },
             ],
+            ..Default::default()
         }
     }
     #[test]

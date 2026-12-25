@@ -10,7 +10,8 @@
 //! The in-process terminal they were judged against is gone (RFC 0037, stage
 //! 2). `BRUH_BASELINE` names another bruh binary to measure beside this
 //! build, interleaved run by run: a stage-1 build, whose terminal ran on
-//! core's handles with `BRUH_IN_PROCESS=1`, which the baseline is given.
+//! core's handles with `BRUH_IN_PROCESS=1`, which the baseline is given, or
+//! any later build (which ignores it), such as `main` before a change.
 //! Each probe prints its medians for every bruh it ran. They assert only that
 //! each ran; the thresholds are judged in the PR that records the numbers.
 
@@ -42,7 +43,7 @@ fn subjects() -> Vec<Option<std::path::PathBuf>> {
 
 fn label(subject: &Option<std::path::PathBuf>) -> &'static str {
     match subject {
-        Some(_) => "baseline (BRUH_IN_PROCESS=1)",
+        Some(_) => "baseline (BRUH_BASELINE)",
         None => "embedded host",
     }
 }

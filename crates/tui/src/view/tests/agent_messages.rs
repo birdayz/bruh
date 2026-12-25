@@ -176,11 +176,12 @@ fn unicode_agent_messages_survive_tiny_and_wide_resize_replay() {
         let palette = Palette::default();
         let mut conversation = Conversation::default();
         let before = conversation.clone();
-        let live = conversation.item_lines(&item, false, 2, &palette);
+        let live = conversation.item_lines(&entry(&item), false, 2, &palette);
         let mut transcript = crate::transcript::Transcript::default();
-        transcript.item(&item, false, palette.clone(), before);
+        transcript.item(&entry(&item), false, palette.clone(), before);
         for width in [2, 160, 3, 80, 4, 5, 6, 160, 2] {
-            let expected = Conversation::default().item_lines(&item, false, width, &palette);
+            let expected =
+                Conversation::default().item_lines(&entry(&item), false, width, &palette);
             let rows = transcript.render(width);
             assert_eq!(rows, expected, "{kind}, width {width}");
             assert!(
@@ -224,11 +225,11 @@ fn agent_delivery_and_resize_replay_share_layout_without_changing_the_source() {
     let palette = Palette::default();
     let mut conversation = Conversation::default();
     let before = conversation.clone();
-    let live = conversation.item_lines(&item, false, 160, &palette);
+    let live = conversation.item_lines(&entry(&item), false, 160, &palette);
     let mut transcript = crate::transcript::Transcript::default();
-    transcript.item(&item, false, palette.clone(), before);
+    transcript.item(&entry(&item), false, palette.clone(), before);
     for width in [160, 32, 80, 160] {
-        let expected = Conversation::default().item_lines(&item, false, width, &palette);
+        let expected = Conversation::default().item_lines(&entry(&item), false, width, &palette);
         assert_eq!(transcript.render(width), expected, "width {width}");
     }
     assert_eq!(transcript.render(160), live);
@@ -241,7 +242,7 @@ fn task_and_usage_metadata_have_secondary_alignment_and_muted_styles() {
     let row = task_end(
         432,
         "bash",
-        bruh_core::task::State::Finished,
+        bruh_proto::pb::TaskStateKind::Finished,
         false,
         Some(Duration::from_millis(28_700)),
     );
@@ -259,7 +260,7 @@ fn task_and_usage_metadata_have_secondary_alignment_and_muted_styles() {
             .starts_with("  ⎿ Code execution report ready")
     );
     assert_eq!(ready.style, dim());
-    let usage = Usage {
+    let usage = bruh_core::Usage {
         input: 169_000,
         cached_input: 168_000,
         output: 85,
@@ -268,7 +269,17 @@ fn task_and_usage_metadata_have_secondary_alignment_and_muted_styles() {
     };
     let elapsed = Duration::from_millis(13_600);
     let ttft = Some(Duration::from_millis(13_200));
-    let step = step_usage(&usage, elapsed, ttft);
+    let step = step_usage(
+        &pb::StepUsage {
+            input: usage.input,
+            cached_input: usage.cached_input,
+            output: usage.output,
+            reasoning: usage.reasoning,
+            ..Default::default()
+        },
+        elapsed,
+        ttft,
+    );
     assert_eq!(
         step.to_string(),
         format!("  step · {}", bruh_core::fmt::step(&usage, elapsed, ttft))

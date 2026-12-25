@@ -2,8 +2,8 @@
 //! Keep source before layout; replay never executes an event or advances a stream.
 
 use crate::{MarkdownPalette, OutputRow, Palette, view};
-use bruh_core::item::Item;
 use bruh_md::{Checkpoint, Doc};
+use bruh_proto::pb;
 
 #[derive(Default)]
 pub(super) struct Transcript {
@@ -14,7 +14,7 @@ pub(super) struct Transcript {
 enum Entry {
     Lines(Vec<OutputRow>),
     Item {
-        item: Box<Item>,
+        item: Box<pb::Entry>,
         reasoning: bool,
         palette: Palette,
         conversation: view::Conversation,
@@ -34,7 +34,7 @@ enum Entry {
     /// reaches back this far (Ctrl-L, or every entry). Projected from its
     /// own start, numbered as it was.
     Deferred {
-        items: Vec<Item>,
+        items: Vec<pb::Entry>,
         human_turns: usize,
         reasoning: bool,
         palette: Palette,
@@ -67,7 +67,7 @@ impl Transcript {
     /// their end, as `Conversation::seed` takes it.
     pub fn deferred(
         &mut self,
-        items: Vec<Item>,
+        items: Vec<pb::Entry>,
         human_turns: usize,
         reasoning: bool,
         palette: Palette,
@@ -117,7 +117,7 @@ impl Transcript {
     /// if a write reaches back to it.
     pub fn loaded(
         &mut self,
-        items: Vec<Item>,
+        items: Vec<pb::Entry>,
         reasoning: bool,
         palette: Palette,
         places: view::Places,
@@ -172,7 +172,7 @@ impl Transcript {
 
     pub fn item(
         &mut self,
-        item: &Item,
+        item: &pb::Entry,
         reasoning: bool,
         palette: Palette,
         conversation: view::Conversation,
@@ -343,19 +343,20 @@ pub fn tail_start(len: usize, from: usize, limit: usize) -> usize {
 
 /// Where history may be left unprojected: before `items[cut]`, with no call
 /// still waiting for its result and not on a result. Ascending, from 0.
-pub fn cuts(items: &[Item]) -> Vec<usize> {
+pub fn cuts(items: &[pb::Entry]) -> Vec<usize> {
+    use crate::entry::Kind;
     let mut waiting = std::collections::HashSet::new();
     let mut cuts = Vec::new();
     for (at, item) in items.iter().enumerate() {
-        if waiting.is_empty() && !matches!(item, Item::ToolResult { .. }) {
+        if waiting.is_empty() && !matches!(item.kind, Some(Kind::ToolResult(_))) {
             cuts.push(at);
         }
-        match item {
-            Item::ToolCall { id, .. } => {
-                waiting.insert(id.as_str());
+        match &item.kind {
+            Some(Kind::ToolCall(call)) => {
+                waiting.insert(call.id.as_str());
             }
-            Item::ToolResult { id, .. } => {
-                waiting.remove(id.as_str());
+            Some(Kind::ToolResult(result)) => {
+                waiting.remove(result.id.as_str());
             }
             _ => {}
         }

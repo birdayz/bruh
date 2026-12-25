@@ -2,16 +2,17 @@
 //! appended as a second rendering of queued user/agent messages.
 
 use super::*;
-use bruh_core::delivery::{Snapshot, State};
+use bruh_proto::pb;
+use pb::delivery_input::State;
 use ratatui::widgets::Paragraph;
 
-fn lines(snapshot: &Snapshot) -> Vec<Line<'static>> {
+fn lines(snapshot: &pb::Delivery) -> Vec<Line<'static>> {
     let mut rows = vec![view::note(&format!(
         "Owner {} · conversation {}",
         snapshot.owner, snapshot.generation
     ))];
     for wait in &snapshot.waits {
-        rows.push(view::note(&format!("Waiting: {}", wait.label())));
+        rows.push(view::note(&format!("Waiting: {}", wait.label)));
     }
     rows.push(Line::raw(""));
     if snapshot.inputs.is_empty() {
@@ -22,20 +23,20 @@ fn lines(snapshot: &Snapshot) -> Vec<Line<'static>> {
             .operation_id
             .map(|id| format!(" · task {id}"))
             .unwrap_or_default();
-        let origin = match input.origin {
-            Some(bruh_core::item::MessageOrigin::Agent) => "agent",
-            Some(bruh_core::item::MessageOrigin::Runtime) => "runtime",
-            Some(bruh_core::item::MessageOrigin::Compaction) => "compaction",
-            None => "human",
+        let origin = match input.origin.as_known() {
+            Some(pb::message::Origin::ORIGIN_AGENT) => "agent",
+            Some(pb::message::Origin::ORIGIN_RUNTIME) => "runtime",
+            Some(pb::message::Origin::ORIGIN_COMPACTION) => "compaction",
+            _ => "human",
         };
         rows.push(Line::raw(format!(
             "#{} · conversation {} · {origin}{operation}",
             input.id, input.generation
         )));
-        rows.push(view::note(&snapshot.status(input)));
+        rows.push(view::note(&input.status));
         // Once accepted, its body belongs solely in the transcript. Diagnostic
         // history retains identity and state, not a duplicate message bubble.
-        if input.state == State::Queued {
+        if queued(input) {
             rows.extend(
                 view::display_input(&input.preview)
                     .lines()
@@ -47,8 +48,17 @@ fn lines(snapshot: &Snapshot) -> Vec<Line<'static>> {
     rows
 }
 
+/// Still waiting to be accepted into the conversation: a state this terminal
+/// does not know reads as queued.
+pub(super) fn queued(input: &pb::DeliveryInput) -> bool {
+    !matches!(
+        input.state.as_known(),
+        Some(State::STATE_ACCEPTED | State::STATE_SUBMITTED | State::STATE_DISCARDED)
+    )
+}
+
 impl Ui {
-    pub(super) fn delivery_snapshot(&self) -> Snapshot {
+    pub(super) fn delivery_snapshot(&self) -> pb::Delivery {
         self.viewing
             .as_ref()
             .and_then(|view| self.opts.agents.as_ref()?.delivery(&view.name))
@@ -135,15 +145,26 @@ mod tests {
     #[test]
     fn delivery_history_labels_submission_without_duplicating_the_message() {
         assert!(matches!(Ui::command(":delivery"), Action::Delivery));
-        let inbox = bruh_core::Inbox::new();
-        inbox.push_user("only show this while queued");
-        let mut snapshot = inbox.delivery();
-        assert!(
-            lines(&snapshot)
-                .iter()
-                .any(|line| line.to_string().contains("only show this"))
-        );
-        snapshot.inputs[0].state = State::Accepted;
+        let mut snapshot = pb::Delivery {
+            inputs: vec![pb::DeliveryInput {
+                id: 1,
+                preview: "only show this while queued".into(),
+                state: State::STATE_QUEUED.into(),
+                status: "queued for next safe boundary".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let queued = lines(&snapshot)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(queued.contains("only show this"), "{queued}");
+        assert!(queued.contains("queued for next safe boundary"), "{queued}");
+        snapshot.inputs[0].state = State::STATE_ACCEPTED.into();
+        snapshot.inputs[0].status =
+            "accepted into conversation · awaiting provider submission".into();
         let accepted = lines(&snapshot)
             .iter()
             .map(ToString::to_string)
@@ -151,8 +172,10 @@ mod tests {
             .join("\n");
         assert!(accepted.contains("awaiting provider submission"));
         assert!(!accepted.contains("only show this"));
-        snapshot.inputs[0].state = State::Submitted;
+        snapshot.inputs[0].state = State::STATE_SUBMITTED.into();
         snapshot.inputs[0].request = Some(7);
+        snapshot.inputs[0].status =
+            "submitted to provider · request #7 (not a read receipt)".into();
         let submitted = lines(&snapshot)
             .iter()
             .map(ToString::to_string)

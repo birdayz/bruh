@@ -186,8 +186,9 @@ service/client and browser types (`just web-proto`: buffa and connect-rust for
 Rust, protobuf-es for the browser), and the output is checked in so `cargo build`
 needs neither. Login, logout and upload bodies stay plain HTTP under `/api/`.
 
-Core types stay ordinary Rust values in process; conversions at the web boundary
-supply typed usage/timing, numbered turns, action outcomes, inbox/delivery state,
+Core types stay ordinary Rust values in the host; conversions at the web boundary,
+one way (nothing converts a message back into core's value: the browser and the
+terminal both render the messages), supply typed usage/timing, numbered turns, action outcomes, inbox/delivery state,
 tasks and plugin catalogs alongside the transcript. The browser need not draw
 every field the terminal uses. Existing JSON tool argument, presentation and
 result-metadata payloads do not turn this into a core serde transport. What a
