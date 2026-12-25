@@ -224,6 +224,7 @@ async fn structured_summary_is_opt_in_and_validated_before_replacement() {
     )];
     let mut compactor = LlmCompactor {
         structured_output: true,
+        ..Default::default()
     };
     let compacted = compactor.compact(&history, &mut cx).await.unwrap().unwrap();
     assert_eq!(cx.seen.len(), 1);
@@ -336,4 +337,41 @@ async fn default_cancellation_and_deadline_never_launch_more_requests() {
         }
         assert_eq!(cx.seen.len(), 1);
     }
+}
+
+#[tokio::test]
+async fn shape_sets_the_prompt_and_the_verbatim_tail() {
+    let (history, mut cx) = fixture();
+    cx.reply = vec![Item::assistant("checkpoint")];
+    let config = Config {
+        prompt: Prompt::Checkpoint,
+        summary_chars: Some(5000),
+        tail_items: Some(1),
+        ..Default::default()
+    };
+    config.validate().unwrap();
+    let mut compactor = LlmCompactor {
+        structured_output: false,
+        shape: config.shape(),
+    };
+    let compacted = compactor.compact(&history, &mut cx).await.unwrap().unwrap();
+    let Some(Item::Message { text, .. }) = cx.seen[0].items.last() else {
+        panic!("summary instruction")
+    };
+    assert!(text.starts_with(CHECKPOINT_PROMPT));
+    assert!(text.contains("under 5000 characters"));
+    let newest = newest_exchange(&history);
+    assert_eq!(
+        &compacted[compacted.len() - (history.len() - newest)..],
+        &history[newest..]
+    );
+    assert!(compacted.len() <= 2 + history.len() - newest);
+    assert!(
+        Config {
+            tail_bytes: Some(0),
+            ..Default::default()
+        }
+        .validate()
+        .is_err()
+    );
 }

@@ -222,6 +222,17 @@ writes the whole context again instead of reading it. The `chunked` engine sends
 a different prompt, with no prefix to share, and uses the provider's default
 effort.
 
+Both engines take the same shape settings. `compaction.prompt` picks the
+summary instruction: `default` (decisions, constraints, paths, commands and
+results, open problems, the plan) or `checkpoint` (sections for the
+requirements, what is verified and what is not, knowledge needed verbatim, dead
+ends and the next steps). `compaction.summary_chars` is the length the
+instruction asks for (12000 when unset). `compaction.tail_items` and
+`compaction.tail_bytes` bound the recent suffix kept verbatim after the
+checkpoint (32 items and 32 KiB when unset); the newest exchange is kept whatever
+its size. These exist to be measured (bench/hillclimb/compactor.md); a setting
+that loses is removed again.
+
 The `chunked` engine is an explicit alternative for already oversized sessions.
 Its requests preview old tool output and omit native replay data; they are bounded
 to 64 KiB of serialized Items after repairing old exchanges, including repair and

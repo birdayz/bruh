@@ -18,7 +18,20 @@ use serde::{Deserialize, Serialize};
 
 const PROMPT: &str = "Summarize the earlier conversation for another model continuing the work. \
 Preserve decisions, constraints, relevant paths, commands and their results, unresolved problems, \
-and the current plan. Be concise (under 12000 characters). Return only the summary.";
+and the current plan.";
+const CHECKPOINT_PROMPT: &str = "Write a checkpoint of the earlier conversation for another model that \
+continues the work with no other memory of it: it replaces everything except the latest user \
+instruction and the most recent exchanges. Use these sections:\n\
+1. Requirements: every explicit requirement and constraint of the task, verbatim where the wording \
+matters (names, formats, limits, what must not change).\n\
+2. State: what is done and how it was verified (the exact check and its result); what is changed \
+but not yet verified; every file created or modified, with its path and what changed.\n\
+3. Knowledge: facts that are expensive to rediscover: exact paths, identifiers, signatures, \
+commands that work, and short verbatim excerpts of the code or output the next steps will need.\n\
+4. Dead ends: approaches that failed and why, so they are not tried again.\n\
+5. Next: the remaining steps in order, starting with the immediate next action.\n\
+Be specific and dense: exact names and short excerpts, not narrative.";
+const SUMMARY_CHARS: usize = 12_000;
 const SUMMARY_REQUEST: &str = "Summarize the conversation above for another model continuing the work. Return only the summary.";
 const TOOL_RESULT_LIMIT: usize = 2_000;
 const TOOL_RESULT_PREVIEW: usize = 400;
@@ -55,6 +68,69 @@ pub struct Config {
     /// Triggers for a provider type, instance and/or model.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<Override>,
+    /// What the summary is asked to keep; [`Prompt::Default`] when unset.
+    #[serde(skip_serializing_if = "is_default")]
+    pub prompt: Prompt,
+    /// Upper bound on the summary the prompt asks for, in characters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_chars: Option<usize>,
+    /// Most items of recent history kept verbatim after the summary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tail_items: Option<usize>,
+    /// Most serialized bytes of recent history kept verbatim after the summary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tail_bytes: Option<usize>,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// The summary instruction.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Prompt {
+    /// Decisions, constraints, paths, commands, problems and the plan.
+    #[default]
+    Default,
+    /// Sections for the requirements, verified and unverified state,
+    /// knowledge needed verbatim, dead ends and the next steps.
+    Checkpoint,
+}
+
+/// How a compactor shapes its replacement: what it asks the summarizer for and
+/// how much recent history it keeps verbatim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shape {
+    pub prompt: Prompt,
+    pub summary_chars: usize,
+    pub tail_items: usize,
+    pub tail_bytes: usize,
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Shape {
+            prompt: Prompt::Default,
+            summary_chars: SUMMARY_CHARS,
+            tail_items: RECENT_ITEMS,
+            tail_bytes: RECENT_BYTES,
+        }
+    }
+}
+
+impl Shape {
+    fn prompt(&self) -> String {
+        let chars = self.summary_chars;
+        match self.prompt {
+            Prompt::Default => {
+                format!("{PROMPT} Be concise (under {chars} characters). Return only the summary.")
+            }
+            Prompt::Checkpoint => format!(
+                "{CHECKPOINT_PROMPT} Stay under {chars} characters. Return only the checkpoint."
+            ),
+        }
+    }
 }
 
 impl Config {
@@ -80,7 +156,24 @@ impl Config {
                 "{at} repeats an earlier entry's provider and model"
             );
         }
+        for (name, value) in [
+            ("summary_chars", self.summary_chars),
+            ("tail_items", self.tail_items),
+            ("tail_bytes", self.tail_bytes),
+        ] {
+            anyhow::ensure!(value != Some(0), "compaction.{name} must be positive");
+        }
         Ok(())
+    }
+
+    pub fn shape(&self) -> Shape {
+        let default = Shape::default();
+        Shape {
+            prompt: self.prompt,
+            summary_chars: self.summary_chars.unwrap_or(default.summary_chars),
+            tail_items: self.tail_items.unwrap_or(default.tail_items),
+            tail_bytes: self.tail_bytes.unwrap_or(default.tail_bytes),
+        }
     }
 
     /// Everything that decides when this configuration compacts, validated.
@@ -594,9 +687,11 @@ pub fn build(config: Config) -> Instance {
     let engine: Box<dyn Compactor> = match config.engine {
         Engine::Default => Box::new(LlmCompactor {
             structured_output: config.structured_output,
+            shape: config.shape(),
         }),
         Engine::Chunked => Box::new(ChunkedCompactor {
             structured_output: config.structured_output,
+            shape: config.shape(),
             ..Default::default()
         }),
     };
@@ -608,6 +703,7 @@ pub fn build(config: Config) -> Instance {
 #[derive(Default)]
 pub struct LlmCompactor {
     structured_output: bool,
+    shape: Shape,
 }
 
 #[async_trait]
@@ -617,7 +713,7 @@ impl Compactor for LlmCompactor {
         history: &[Item],
         cx: &mut dyn InterceptorCx,
     ) -> Result<Option<Vec<Item>>> {
-        let Some((user_at, tail_at)) = compaction_boundary(history) else {
+        let Some((user_at, tail_at)) = compaction_boundary(history, &self.shape) else {
             return Ok(None);
         };
         let mut request = cx
@@ -634,8 +730,9 @@ impl Compactor for LlmCompactor {
         } else {
             "Return only the summary text."
         };
+        let prompt = self.shape.prompt();
         request.items.push(Item::user(format!(
-            "{PROMPT}\nDo not continue the task or call tools. The latest user instruction and \
+            "{prompt}\nDo not continue the task or call tools. The latest user instruction and \
              recent exchanges will also be retained verbatim. {format_instruction}"
         )));
         let bytes = request.items.iter().map(item_bytes).sum();
@@ -652,6 +749,7 @@ impl Compactor for LlmCompactor {
 #[derive(Default)]
 pub struct ChunkedCompactor {
     structured_output: bool,
+    shape: Shape,
     pending: Option<SummaryProgress>,
 }
 
@@ -668,7 +766,7 @@ impl Compactor for ChunkedCompactor {
         history: &[Item],
         cx: &mut dyn InterceptorCx,
     ) -> Result<Option<Vec<Item>>> {
-        let Some((user_at, tail_at)) = compaction_boundary(history) else {
+        let Some((user_at, tail_at)) = compaction_boundary(history, &self.shape) else {
             self.pending = None;
             return Ok(None);
         };
@@ -677,9 +775,9 @@ impl Compactor for ChunkedCompactor {
     }
 }
 
-fn compaction_boundary(history: &[Item]) -> Option<(usize, usize)> {
+fn compaction_boundary(history: &[Item], shape: &Shape) -> Option<(usize, usize)> {
     let user_at = latest_user(history)?;
-    let tail_at = recent_tail(history).max(user_at);
+    let tail_at = recent_tail_within(history, shape.tail_items, shape.tail_bytes).max(user_at);
     // Keep the instruction and newest exchange, not an unbounded tool loop.
     history[..tail_at]
         .iter()
@@ -760,13 +858,18 @@ fn item_bytes(item: &Item) -> usize {
     serde_json::to_vec(item).expect("Item serializes").len() + images
 }
 
+#[cfg(test)]
 fn recent_tail(history: &[Item]) -> usize {
+    recent_tail_within(history, RECENT_ITEMS, RECENT_BYTES)
+}
+
+fn recent_tail_within(history: &[Item], max_items: usize, max_bytes: usize) -> usize {
     let mut tail = history.len();
     let mut bytes = 0;
     for start in boundaries(history).into_iter().rev() {
         let block_bytes: usize = history[start..tail].iter().map(item_bytes).sum();
         if tail != history.len()
-            && (history.len() - start > RECENT_ITEMS || bytes + block_bytes > RECENT_BYTES)
+            && (history.len() - start > max_items || bytes + block_bytes > max_bytes)
         {
             break;
         }
@@ -785,7 +888,9 @@ impl ChunkedCompactor {
         if bytes <= SUMMARY_BYTES {
             self.pending = None;
             cx.progress("compaction", 0, bytes);
-            let summary = request_chunk_summary(summary_items, self.structured_output, cx).await?;
+            let summary =
+                request_chunk_summary(summary_items, self.structured_output, &self.shape, cx)
+                    .await?;
             cx.progress("compaction", bytes, bytes);
             return Ok(summary);
         }
@@ -819,6 +924,7 @@ impl ChunkedCompactor {
             let checkpoint = request_chunk_summary(
                 fragment_items(&pending.checkpoint, &remaining[..end]),
                 self.structured_output,
+                &self.shape,
                 cx,
             )
             .await
@@ -890,6 +996,7 @@ fn summary_output(structured: bool, cx: &dyn InterceptorCx) -> Result<OutputOpti
 async fn request_chunk_summary(
     summary_items: Vec<Item>,
     structured: bool,
+    shape: &Shape,
     cx: &mut dyn InterceptorCx,
 ) -> Result<String> {
     // A prefix can end in assistant prose (an illegal prefill on some
@@ -904,9 +1011,12 @@ async fn request_chunk_summary(
         AuxiliaryRequest {
             purpose: "compaction".into(),
             system: if structured {
-                format!("{PROMPT} Encode the summary as a JSON object with a single summary string field.")
+                format!(
+                    "{} Encode the summary as a JSON object with a single summary string field.",
+                    shape.prompt()
+                )
             } else {
-                PROMPT.into()
+                shape.prompt()
             },
             items: summary_items,
             output: summary_output(structured, cx)?,

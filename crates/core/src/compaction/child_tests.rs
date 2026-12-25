@@ -26,7 +26,7 @@ fn current_and_legacy_checkpoints_are_never_retention_input() {
         Item::user(format!("{LEGACY_SUMMARY_PREFIX}old")),
     ];
     assert_eq!(latest_user(&checkpoints), None);
-    assert_eq!(compaction_boundary(&checkpoints), None);
+    assert_eq!(compaction_boundary(&checkpoints, &Shape::default()), None);
     for input in [
         Item::user("human instruction"),
         Item::user_from("parent's request", Some(MessageOrigin::Agent)),
