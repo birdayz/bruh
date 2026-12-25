@@ -91,10 +91,29 @@ impl Timing {
     }
 }
 
+/// Where each run is delivered. Required on create: an absent target used to
+/// mean a fresh conversation, which callers took for "this one".
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Target {
+    Named(NamedTarget),
+    Session(SessionTarget),
+}
+
+#[derive(Debug, Deserialize)]
+enum NamedTarget {
+    /// The issuing conversation.
+    #[serde(rename = "self")]
+    This,
+    /// A fresh conversation in the project on every run.
+    #[serde(rename = "new")]
+    New,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Target {
-    session_id: Option<String>,
+struct SessionTarget {
+    session_id: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

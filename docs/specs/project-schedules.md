@@ -13,31 +13,35 @@ namespace. Subagents and standalone sessions do not. Scope is the conversation's
 saved project (its starting directory for a new conversation), not a path
 supplied to a script or the result of a subsequent `:cd`. All operations,
 including history, are scoped to that project.
-The grant is fenced to the issuing conversation and task owner. Existing target
-IDs come from `sessions.search`; `"self"` also works before the first journal
-write. An absent target means a new conversation in the project.
+The grant is fenced to the issuing conversation and task owner. Every schedule
+names its target: `"self"` for the issuing conversation (it works before the
+first journal write too), `"new"` for a fresh conversation in the project on
+every run, or `{ sessionId }` with an ID from `sessions.search`. There is no
+default: an absent target once meant a new conversation, and agents that meant
+"remind me" lost the reminder to a chat nobody was reading.
 
 ```ts
 const reminder = await schedule.create({
   name: "Deployment reminder",
   timing: { at: "2027-01-19T14:30:00+01:00" },
-  target: { sessionId: "self" },
+  target: "self",
   message: "Remind me to check the deployment.",
 });
 await schedule.create({
   name: "Hourly status check",
   timing: { cron: "0 * * * *", timezone: "Europe/Berlin" },
+  target: "new",
   message: "Check the project's build status and report any failures.",
 });
 await schedule.update({ id: reminder.id, enabled: false });
 const { runs } = await schedule.runs({ errorsOnly: true });
 ```
 
-- `create` takes a name, message, timing and optional target.
+- `create` takes a name, message, timing and target.
 - `get({id})` returns a schedule and its message. `list({offset?,limit?})`
   lists non-deleted schedules without their message.
 - `update({id, name?, message?, timing?, target?, enabled?})` changes supplied
-  fields. Use `target: {}` for a new conversation. Pausing stops future claims,
+  fields. Use `target: "new"` for a new conversation. Pausing stops future claims,
   not work already claimed. Resuming a cron starts from now; a paused one-off
   resumes only if its time is still in the future. Changing the timing of a
   finished one-off re-arms it unless explicitly paused. To otherwise repeat a

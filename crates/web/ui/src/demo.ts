@@ -473,12 +473,13 @@ const scheduleTurn: Entry[] = [
   ...scheduleCall("s1", `await schedule.create({
   name: "Look at the deploy",
   timing: { at: "${reminderIso}" },
-  target: { sessionId: "self" },
+  target: "self",
   message: "Remind me to look at the deploy and check the error rate.",
 });
 await schedule.create({
   name: "Hourly build check",
   timing: { cron: "0 * * * *", timezone: "Europe/Berlin" },
+  target: "new",
   message: "Check the project's build status and report any failures.",
 });
 await schedule.create({
