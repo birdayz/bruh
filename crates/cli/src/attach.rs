@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
+
+use crate::renderer::Renderer;
 use bruh_core::action::Settings;
 use bruh_core::provider::ProviderId;
 use bruh_proto::client::{Channel, ConnectError, ErrorCode, Transport, WatchStream};
@@ -352,14 +354,26 @@ async fn run_on(
         // detaches.
         options.daemon = Some(embedded.daemon);
         options.exit = Some(embedded.exit);
-        let ended = bruh_tui::run_embedded(start, root, options).await;
+        let ended = match opts.renderer {
+            Renderer::Inline => bruh_tui::run_embedded(start, root, options).await,
+            Renderer::FullscreenTachyonfx => {
+                bruh_tui_fullscreen_tachyonfx::run_embedded(start, root, options).await
+            }
+            Renderer::FullscreenIocraft => Err(not_built(opts.renderer)),
+        };
         let _ = tokio::time::timeout(Duration::from_secs(2), pump).await;
         // Freeing a long conversation's cache is not worth waiting for on exit.
         let state = std::mem::take(&mut *link.state.lock().unwrap());
         std::thread::spawn(move || drop(state));
         return ended.map(Some);
     }
-    let result = bruh_tui::run_attached(start, root, options).await;
+    let result = match opts.renderer {
+        Renderer::Inline => bruh_tui::run_attached(start, root, options).await,
+        Renderer::FullscreenTachyonfx => {
+            bruh_tui_fullscreen_tachyonfx::run_attached(start, root, options).await
+        }
+        Renderer::FullscreenIocraft => Err(not_built(opts.renderer)),
+    };
     let _ = tokio::time::timeout(Duration::from_secs(2), pump).await;
     let me = std::env::args().next().unwrap_or_else(|| "bruh".into());
     let socket = opts
@@ -388,6 +402,14 @@ async fn run_on(
     let state = std::mem::take(&mut *link.state.lock().unwrap());
     std::thread::spawn(move || drop(state));
     result.map(|()| None)
+}
+
+/// A `--renderer` this binary was built without.
+fn not_built(renderer: Renderer) -> anyhow::Error {
+    let name = clap::ValueEnum::to_possible_value(&renderer)
+        .map(|value| value.get_name().to_string())
+        .unwrap_or_default();
+    anyhow::anyhow!("--renderer {name} is not built in this binary")
 }
 
 /// What every view of one terminal shares: the connection, and what does not

@@ -33,6 +33,7 @@ fn web_browser_opts(command: crate::Command) -> Opts {
         storage: crate::Storage::SqliteJsonl,
         think: false,
         plain: false,
+        renderer: Default::default(),
         goal: false,
         // A known existing binary, never executed by these registration tests.
         browser: Some(std::env::current_exe().unwrap()),

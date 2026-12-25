@@ -2233,6 +2233,7 @@ fn opts() -> Opts {
         storage: crate::Storage::SqliteJsonl,
         think: false,
         plain: false,
+        renderer: Default::default(),
         goal: false,
         browser: None,
         browser_profile: Some("/profiles/work browser".into()),

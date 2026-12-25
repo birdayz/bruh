@@ -1,0 +1,1759 @@
+//! The terminal's state: the transcript's blocks, where it is scrolled, what
+//! is selected, the composer and the status. Folds the protocol's news in
+//! and the human's keys and mouse; draws nothing (see `draw`).
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use bruh_core::provider::ProviderId;
+use bruh_proto::pb;
+use bruh_tui::Palette;
+use bruh_tui::kit::{self, Places};
+use bruh_tui::link::{self, Change, News};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use tachyonfx::{Effect, Interpolation, fx};
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::blocks::{Block, Ctx, Kind, Layout, Nested, Origin, Tool};
+use crate::composer::Composer;
+use crate::theme;
+use crate::wrap;
+
+/// Columns left of the content: a bar, a space.
+pub const GUTTER: u16 = 2;
+/// Columns right of it: a space, the scrollbar.
+pub const RIGHT: u16 = 2;
+
+/// Two clicks this close together on one cell are a double click.
+const MULTI_CLICK: Duration = Duration::from_millis(400);
+/// Wheel events closer than this are a high-resolution wheel's: a row each.
+const FINE_WHEEL: Duration = Duration::from_millis(12);
+/// Rows a coarse wheel notch scrolls.
+const NOTCH: i64 = 3;
+/// How long a toast stays on the status bar.
+const TOAST: Duration = Duration::from_millis(2_200);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus {
+    Composer,
+    Transcript,
+}
+
+/// Where the transcript is scrolled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scroll {
+    /// Following its end.
+    Tail,
+    /// This block's row at the top.
+    At(usize, usize),
+}
+
+/// A cell of the transcript: a block's row, a column of its content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Pos {
+    pub block: usize,
+    pub row: usize,
+    pub col: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Selection {
+    pub anchor: Pos,
+    pub head: Pos,
+}
+
+impl Selection {
+    pub fn ordered(&self) -> (Pos, Pos) {
+        if self.anchor <= self.head {
+            (self.anchor, self.head)
+        } else {
+            (self.head, self.anchor)
+        }
+    }
+}
+
+/// What a click on a marker does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Marker {
+    /// A message's fenced code block.
+    CopyRun(usize, usize),
+    CopyBlock(usize),
+    Toggle(usize),
+}
+
+/// Where things were drawn last: what a click lands on.
+#[derive(Default)]
+pub struct FrameMap {
+    pub transcript: Rect,
+    pub content_x: u16,
+    /// The block and row on each of the transcript's screen rows.
+    pub rows: Vec<Option<(usize, usize)>>,
+    pub markers: Vec<(Rect, Marker)>,
+    pub below: Option<Rect>,
+    pub composer: Rect,
+    pub pill: Rect,
+    pub toast: Rect,
+}
+
+/// What an effect is drawn over.
+pub enum Target {
+    /// Rows `from..to` of a block, by its id.
+    Block { id: u64, from: usize, to: usize },
+    /// The status bar's phase pill.
+    Pill,
+    /// The status bar's toast.
+    Toast,
+}
+
+pub struct Anim {
+    pub target: Target,
+    pub effect: Effect,
+}
+
+/// What the key and mouse handlers ask of the loop, which holds the
+/// connection and the terminal.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Action {
+    None,
+    Submit(String),
+    /// Stop the running turn.
+    Stop,
+    Quit,
+    QuitStop,
+    QuitBackground,
+    Copy(String),
+    ToggleMouse,
+}
+
+#[derive(Default)]
+pub struct Quit {
+    /// Quitting once the running turn has stopped.
+    pub requested: bool,
+    /// Asking whether to leave the turn to the daemon.
+    pub prompt: bool,
+}
+
+/// What the status bar shows.
+pub struct Status {
+    pub phase: pb::Phase,
+    pub provider: ProviderId,
+    pub model: String,
+    pub effort: String,
+    pub cost: pb::Cost,
+    pub context: Option<u64>,
+    pub window: Option<u64>,
+    pub cwd: String,
+    /// The tool the root is running.
+    pub activity: Option<String>,
+}
+
+/// What the blocks are laid out with.
+pub struct Look {
+    pub places: Places,
+    pub palette: Palette,
+}
+
+#[derive(Default)]
+struct Clicks {
+    at: Option<(Instant, u16, u16)>,
+    count: u8,
+}
+
+pub struct App {
+    pub blocks: Vec<Block>,
+    next_id: u64,
+    /// Tool calls' blocks, by call id.
+    tools: HashMap<String, usize>,
+    /// The assistant text streaming now.
+    streaming: Option<usize>,
+    /// The reasoning streaming now.
+    thinking: Option<usize>,
+    /// Its row count as last drawn: new rows fade in.
+    pub stream_rows: usize,
+    /// The last human turn's number.
+    turn: usize,
+    /// The first shown turn's number less one: earlier history numbers
+    /// down from it.
+    window_turn: usize,
+    pub look: Look,
+    pub status: Status,
+    pub title: Option<String>,
+    pub composer: Composer,
+    pub focus: Focus,
+    pub focused: Option<usize>,
+    pub scroll: Scroll,
+    /// The first and last rows drawn.
+    pub top: (usize, usize),
+    pub bottom: (usize, usize),
+    /// The content's width and the transcript's height, as last drawn.
+    pub width: usize,
+    pub height: usize,
+    /// Rows a wheel asked for and the next frames still have to scroll.
+    pub pending_scroll: i64,
+    last_wheel: Option<Instant>,
+    pub selection: Option<Selection>,
+    /// Where a press started: a drag selects from it.
+    press: Option<Pos>,
+    /// The press was a click with no drag so far.
+    clicked: bool,
+    /// This press made a selection (a drag, a double or triple click): its
+    /// release copies it.
+    selecting: bool,
+    /// Dragging past an edge: scroll that way while held.
+    pub autoscroll: i64,
+    clicks: Clicks,
+    pub anims: Vec<Anim>,
+    pub fx_clock: Instant,
+    pub toast: Option<(String, Instant)>,
+    pub message: Option<String>,
+    pub progress: Option<String>,
+    pub running_turn: Option<u64>,
+    pub turn_started: Option<Instant>,
+    turn_base: pb::Cost,
+    turn_tools: usize,
+    last_usage: Option<pb::StepUsage>,
+    pub mouse: bool,
+    pub hover: Option<usize>,
+    /// Output arrived below while scrolled up.
+    pub unseen: bool,
+    pub map: FrameMap,
+    pub dirty: bool,
+    /// The spinner's frame.
+    pub frame: usize,
+    /// Initial history is in: blocks from now on are new, and fade in.
+    pub live: bool,
+    pub quit: Quit,
+    /// Human turns this terminal sent, for the exit summary.
+    pub sent: usize,
+}
+
+pub struct Seed {
+    pub provider: ProviderId,
+    pub model: String,
+    pub effort: Option<String>,
+    pub cwd: std::path::PathBuf,
+    pub home: Option<std::path::PathBuf>,
+    pub cost: pb::Cost,
+    pub status: pb::AgentStatus,
+    pub palette: Palette,
+}
+
+/// The layout of block `i`, laid out as its neighbour needs.
+pub fn layout_of<'a>(
+    blocks: &'a mut [Block],
+    i: usize,
+    look: &Look,
+    width: usize,
+    frame: usize,
+) -> &'a Layout {
+    let after_tool = i > 0 && blocks[i - 1].is_tool();
+    let ctx = Ctx {
+        width,
+        places: &look.places,
+        palette: &look.palette,
+        frame,
+        after_tool,
+    };
+    blocks[i].layout(&ctx)
+}
+
+fn origin_of(message: &pb::Message) -> Option<Origin> {
+    match message.origin.as_known() {
+        Some(pb::message::Origin::ORIGIN_RUNTIME) => Some(Origin::Runtime),
+        Some(pb::message::Origin::ORIGIN_COMPACTION) => Some(Origin::Compaction),
+        Some(pb::message::Origin::ORIGIN_AGENT) => Some(Origin::Agent),
+        _ => None,
+    }
+}
+
+fn is_assistant(message: &pb::Message) -> bool {
+    message.role.as_known() == Some(pb::message::Role::ROLE_ASSISTANT)
+}
+
+fn is_human(entry: &pb::Entry) -> bool {
+    matches!(&entry.kind, Some(link_kind::Message(m)) if !is_assistant(m) && origin_of(m).is_none())
+}
+
+mod link_kind {
+    pub use bruh_proto::pb::__buffa::oneof::entry::Kind::*;
+}
+
+impl App {
+    pub fn new(seed: Seed) -> Self {
+        let pwd = kit::pwd(&seed.cwd, seed.home.as_deref());
+        let places = Places {
+            cwd: Some(seed.cwd.clone()),
+            home: seed.home.clone(),
+            agents: seed.palette.agents.clone(),
+            markdown: seed.palette.markdown.clone(),
+        };
+        let mut app = App {
+            blocks: Vec::new(),
+            next_id: 0,
+            tools: HashMap::new(),
+            streaming: None,
+            thinking: None,
+            stream_rows: 0,
+            turn: 0,
+            window_turn: 0,
+            look: Look {
+                places,
+                palette: seed.palette,
+            },
+            status: Status {
+                phase: pb::Phase::PHASE_IDLE,
+                provider: seed.provider,
+                model: seed.model,
+                effort: seed.effort.unwrap_or_else(|| "default".into()),
+                cost: seed.cost,
+                context: None,
+                window: None,
+                cwd: pwd,
+                activity: None,
+            },
+            title: None,
+            composer: Composer::default(),
+            focus: Focus::Composer,
+            focused: None,
+            scroll: Scroll::Tail,
+            top: (0, 0),
+            bottom: (0, 0),
+            width: 80,
+            height: 24,
+            pending_scroll: 0,
+            last_wheel: None,
+            selection: None,
+            press: None,
+            clicked: false,
+            selecting: false,
+            autoscroll: 0,
+            clicks: Clicks::default(),
+            anims: Vec::new(),
+            fx_clock: Instant::now(),
+            toast: None,
+            message: None,
+            progress: None,
+            running_turn: None,
+            turn_started: None,
+            turn_base: pb::Cost::default(),
+            turn_tools: 0,
+            last_usage: None,
+            mouse: true,
+            hover: None,
+            unseen: false,
+            map: FrameMap::default(),
+            dirty: true,
+            frame: 0,
+            live: false,
+            quit: Quit::default(),
+            sent: 0,
+        };
+        app.status_update(&seed.status, false);
+        app.running_turn = seed.status.running_turn;
+        if app.running_turn.is_some() {
+            app.turn_started = Some(Instant::now());
+            app.turn_base = app.status.cost.clone();
+        }
+        app
+    }
+
+    fn id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    pub fn layout(&mut self, i: usize) -> &Layout {
+        layout_of(&mut self.blocks, i, &self.look, self.width, self.frame)
+    }
+
+    fn rows_of(&mut self, i: usize) -> usize {
+        self.layout(i).rows.len()
+    }
+
+    // ---------------------------------------------------------------- history
+
+    /// Blocks for `items`, numbering human turns after `first_turn`.
+    fn build(
+        &mut self,
+        items: &[pb::Entry],
+        first_turn: usize,
+    ) -> (Vec<Block>, HashMap<String, usize>, usize) {
+        let mut out: Vec<Block> = Vec::new();
+        let mut tools: HashMap<String, usize> = HashMap::new();
+        let mut turn = first_turn;
+        for entry in items {
+            if entry.failed_attempt == Some(true) {
+                continue;
+            }
+            let kind = match &entry.kind {
+                Some(link_kind::Message(m)) if is_assistant(m) => {
+                    if m.text.trim().is_empty() {
+                        continue;
+                    }
+                    Kind::Assistant {
+                        text: m.text.clone(),
+                        streaming: false,
+                    }
+                }
+                Some(link_kind::Message(m)) => {
+                    let origin = origin_of(m);
+                    if origin.is_none() {
+                        turn += 1;
+                    }
+                    Kind::User {
+                        text: m.text.clone(),
+                        turn,
+                        origin,
+                    }
+                }
+                Some(link_kind::Reasoning(r)) => {
+                    if r.text.trim().is_empty() {
+                        continue;
+                    }
+                    Kind::Reasoning {
+                        text: r.text.clone(),
+                        streaming: false,
+                        ms: r.thinking_ms,
+                    }
+                }
+                Some(link_kind::ToolCall(call)) => {
+                    tools.insert(call.id.clone(), out.len());
+                    Kind::Tool(Box::new(Tool::new(call.name.clone(), call.args.clone())))
+                }
+                Some(link_kind::ToolResult(result)) => {
+                    if let Some(&at) = tools.get(&result.id)
+                        && let Kind::Tool(tool) = &mut out[at].kind
+                    {
+                        tool.result = Some((**result).clone());
+                        continue;
+                    }
+                    let mut tool = Tool::new("tool".into(), String::new());
+                    tool.result = Some((**result).clone());
+                    Kind::Tool(Box::new(tool))
+                }
+                None => continue,
+            };
+            let id = self.id();
+            out.push(Block::new(id, kind));
+        }
+        // A call whose result never came: its turn ended without one.
+        for block in &mut out {
+            if let Kind::Tool(tool) = &mut block.kind
+                && tool.result.is_none()
+            {
+                tool.stopped = true;
+            }
+        }
+        (out, tools, turn)
+    }
+
+    /// The conversation as a connection gave it: `human_turns` human inputs
+    /// in all, some before `items`.
+    pub fn load(&mut self, items: &[pb::Entry], human_turns: usize) {
+        let shown = items.iter().filter(|e| is_human(e)).count();
+        self.window_turn = human_turns.saturating_sub(shown);
+        let (blocks, tools, turn) = self.build(items, self.window_turn);
+        self.blocks = blocks;
+        self.tools = tools;
+        self.turn = turn;
+        self.streaming = None;
+        self.thinking = None;
+        self.scroll = Scroll::Tail;
+        self.selection = None;
+        self.focused = None;
+        self.dirty = true;
+    }
+
+    /// History from before what was loaded, now arrived.
+    pub fn prepend(&mut self, items: &[pb::Entry]) {
+        let human = items.iter().filter(|e| is_human(e)).count();
+        let first = self.window_turn.saturating_sub(human);
+        let (mut blocks, tools, _) = self.build(items, first);
+        self.window_turn = first;
+        let shift = blocks.len();
+        if shift == 0 {
+            return;
+        }
+        for index in self.tools.values_mut() {
+            *index += shift;
+        }
+        self.tools.extend(tools);
+        let bump = |at: &mut Option<usize>| {
+            if let Some(at) = at {
+                *at += shift;
+            }
+        };
+        bump(&mut self.streaming);
+        bump(&mut self.thinking);
+        bump(&mut self.focused);
+        bump(&mut self.hover);
+        if let Scroll::At(b, r) = self.scroll {
+            self.scroll = Scroll::At(b + shift, r);
+        }
+        self.top.0 += shift;
+        self.bottom.0 += shift;
+        self.selection = None;
+        self.press = None;
+        blocks.append(&mut self.blocks);
+        self.blocks = blocks;
+        self.dirty = true;
+    }
+
+    /// A replacement snapshot: after falling behind, a reconnect, a switch.
+    pub fn recover(&mut self, recovery: &link::Recovery) {
+        self.load(&recovery.items, recovery.human_turns);
+        self.status_update(&recovery.status, false);
+        self.running_turn = recovery.running_turn;
+        if !recovery.streaming_reasoning.is_empty() {
+            self.think_delta(&recovery.streaming_reasoning);
+        }
+        if !recovery.streaming_text.is_empty() {
+            self.text_delta(&recovery.streaming_text);
+        }
+        if let Some(title) = &recovery.title {
+            self.title = Some(title.clone());
+        }
+        if recovery.switched_to.is_some() || recovery.switch_from.is_some() {
+            self.message = Some("switched sessions".into());
+        }
+    }
+
+    // -------------------------------------------------------------- live news
+
+    fn push(&mut self, kind: Kind) -> usize {
+        let id = self.id();
+        self.blocks.push(Block::new(id, kind));
+        if self.live {
+            self.anims.push(Anim {
+                target: Target::Block {
+                    id,
+                    from: 0,
+                    to: usize::MAX,
+                },
+                effect: fx::fade_from_fg(theme::BG, (260, Interpolation::QuadOut)),
+            });
+        }
+        if matches!(self.scroll, Scroll::At(..)) {
+            self.unseen = true;
+        }
+        self.blocks.len() - 1
+    }
+
+    pub fn news(&mut self, news: News) {
+        match news {
+            News::Started(turn) => {
+                self.running_turn = Some(turn);
+                self.turn_started = Some(Instant::now());
+                self.turn_base = self.status.cost.clone();
+                self.turn_tools = 0;
+            }
+            News::Root(change) => self.change(change),
+            News::Title { title, .. } => {
+                self.title = (!title.title.is_empty()).then(|| title.title.clone());
+            }
+            News::Switch(_) => self.message = Some("switching sessions…".into()),
+        }
+        self.dirty = true;
+    }
+
+    fn change(&mut self, change: Change) {
+        match change {
+            Change::Delivery(_) => {}
+            Change::Status(status) => self.status_update(&status, true),
+            Change::Delta(delta) => match delta.kind.as_known() {
+                Some(pb::delta::Kind::KIND_REASONING) => self.think_delta(&delta.text),
+                _ => self.text_delta(&delta.text),
+            },
+            Change::Entry(entry) => self.entry(*entry),
+            Change::Notice(notice) => self.notice(&notice),
+            Change::Progress(progress) => {
+                let (done, total) = (progress.completed as usize, progress.total as usize);
+                self.progress = (done < total)
+                    .then(|| bruh_core::fmt::progress(&progress.purpose, done, total));
+            }
+            Change::NestedCall(call) => {
+                if let Some(&at) = self.tools.get(&call.id)
+                    && let Kind::Tool(tool) = &mut self.blocks[at].kind
+                {
+                    let index = call.index as usize;
+                    if index >= tool.nested.len() {
+                        tool.nested.resize_with(index + 1, || Nested {
+                            name: String::new(),
+                            args: String::new(),
+                            started: Instant::now(),
+                            finished: None,
+                        });
+                    }
+                    let nested = &mut tool.nested[index];
+                    if nested.name.is_empty() {
+                        nested.name = call.name.clone();
+                        nested.args = call.args.clone();
+                    }
+                    if call.finished {
+                        nested.finished =
+                            Some((call.is_error, call.elapsed_ns.map(Duration::from_nanos)));
+                    } else {
+                        nested.started = Instant::now();
+                    }
+                    self.blocks[at].invalidate();
+                }
+            }
+            Change::TurnEnded(ended) => self.turn_ended(*ended),
+        }
+    }
+
+    pub fn status_update(&mut self, status: &pb::AgentStatus, live: bool) {
+        if let Some(cost) = status.cost.as_option() {
+            self.status.cost = cost.clone();
+        }
+        if let Some(context) = status.context_tokens {
+            self.status.context = Some(context);
+        }
+        if let Some(window) = status.context_window {
+            self.status.window = Some(window);
+        }
+        if let Some(id) = status.provider.as_option() {
+            self.status.provider = link::provider_id(id);
+            self.status.model = status.model.clone();
+            self.status.effort = if status.effort.is_empty() {
+                "default".into()
+            } else {
+                status.effort.clone()
+            };
+        }
+        if !status.cwd.is_empty() {
+            let cwd = std::path::PathBuf::from(&status.cwd);
+            self.status.cwd = kit::pwd(&cwd, self.look.places.home.as_deref());
+            self.look.places.cwd = Some(cwd);
+        }
+        let phase = kit::phase(status.phase.as_known());
+        if phase != self.status.phase {
+            self.status.phase = phase;
+            if live {
+                self.anims.push(Anim {
+                    target: Target::Pill,
+                    effect: fx::fade_from_fg(theme::BG, (320, Interpolation::QuadOut)),
+                });
+            }
+        }
+        self.status.activity = status.activity.as_option().map(|call| call.tool.clone());
+        if live
+            && let Some(call) = status.activity.as_option()
+            && let Some(id) = call.id.as_ref().filter(|id| !id.is_empty())
+            && !self.tools.contains_key(id)
+        {
+            self.close_stream();
+            let at = self.push(Kind::Tool(Box::new(Tool::new(
+                call.tool.clone(),
+                call.args.clone(),
+            ))));
+            self.tools.insert(id.clone(), at);
+        }
+        if live
+            && let Some(usage) = status.last_step_usage.as_option()
+            && !usage.auxiliary
+            && self.last_usage.as_ref() != Some(usage)
+        {
+            self.last_usage = Some(usage.clone());
+            let elapsed = usage
+                .elapsed_ns
+                .map(Duration::from_nanos)
+                .unwrap_or(Duration::from_millis(usage.elapsed_ms));
+            let ttft = usage
+                .ttft_ns
+                .map(Duration::from_nanos)
+                .or(usage.ttft_ms.map(Duration::from_millis));
+            self.close_stream();
+            let line = kit::step_usage(usage, elapsed, ttft);
+            self.push(Kind::Note {
+                rows: vec![restyle(line, theme::DIM)],
+                gap: false,
+            });
+        }
+    }
+
+    /// The streamed text and reasoning are done with: what comes next is
+    /// another block.
+    fn close_stream(&mut self) {
+        for at in [self.streaming.take(), self.thinking.take()]
+            .into_iter()
+            .flatten()
+        {
+            match &mut self.blocks[at].kind {
+                Kind::Assistant { streaming, .. } | Kind::Reasoning { streaming, .. } => {
+                    *streaming = false
+                }
+                _ => {}
+            }
+            self.blocks[at].invalidate();
+        }
+    }
+
+    pub fn text_delta(&mut self, text: &str) {
+        if let Some(at) = self.thinking.take() {
+            if let Kind::Reasoning { streaming, .. } = &mut self.blocks[at].kind {
+                *streaming = false;
+            }
+            self.blocks[at].invalidate();
+        }
+        let at = match self.streaming {
+            Some(at) => at,
+            None => {
+                let at = self.push(Kind::Assistant {
+                    text: String::new(),
+                    streaming: true,
+                });
+                self.streaming = Some(at);
+                self.stream_rows = 0;
+                at
+            }
+        };
+        if let Kind::Assistant { text: t, .. } = &mut self.blocks[at].kind {
+            t.push_str(text);
+        }
+        self.blocks[at].invalidate();
+        if matches!(self.scroll, Scroll::At(..)) {
+            self.unseen = true;
+        }
+    }
+
+    pub fn think_delta(&mut self, text: &str) {
+        let at = match self.thinking {
+            Some(at) => at,
+            None => {
+                let at = self.push(Kind::Reasoning {
+                    text: String::new(),
+                    streaming: true,
+                    ms: None,
+                });
+                self.thinking = Some(at);
+                at
+            }
+        };
+        if let Kind::Reasoning { text: t, .. } = &mut self.blocks[at].kind {
+            t.push_str(text);
+        }
+        self.blocks[at].invalidate();
+    }
+
+    fn entry(&mut self, entry: pb::Entry) {
+        if entry.failed_attempt == Some(true) {
+            return;
+        }
+        match entry.kind {
+            Some(link_kind::Message(m)) if is_assistant(&m) => {
+                if let Some(at) = self.streaming.take() {
+                    self.blocks[at].kind = if m.text.trim().is_empty() {
+                        Kind::Note {
+                            rows: Vec::new(),
+                            gap: false,
+                        }
+                    } else {
+                        Kind::Assistant {
+                            text: m.text,
+                            streaming: false,
+                        }
+                    };
+                    self.blocks[at].invalidate();
+                } else if !m.text.trim().is_empty() {
+                    self.push(Kind::Assistant {
+                        text: m.text,
+                        streaming: false,
+                    });
+                }
+            }
+            Some(link_kind::Message(m)) => {
+                self.close_stream();
+                let origin = origin_of(&m);
+                if origin.is_none() {
+                    self.turn += 1;
+                }
+                self.push(Kind::User {
+                    text: m.text,
+                    turn: self.turn,
+                    origin,
+                });
+                // What the human sent is where they look next.
+                if origin.is_none() {
+                    self.scroll = Scroll::Tail;
+                    self.unseen = false;
+                }
+            }
+            Some(link_kind::Reasoning(r)) => {
+                if let Some(at) = self.thinking.take() {
+                    self.blocks[at].kind = Kind::Reasoning {
+                        text: r.text,
+                        streaming: false,
+                        ms: r.thinking_ms,
+                    };
+                    self.blocks[at].invalidate();
+                } else if !r.text.trim().is_empty() {
+                    self.push(Kind::Reasoning {
+                        text: r.text,
+                        streaming: false,
+                        ms: r.thinking_ms,
+                    });
+                }
+            }
+            Some(link_kind::ToolCall(call)) => {
+                self.close_stream();
+                if let Some(&at) = self.tools.get(&call.id) {
+                    if let Kind::Tool(tool) = &mut self.blocks[at].kind {
+                        tool.name = call.name.clone();
+                        tool.args = call.args.clone();
+                    }
+                    self.blocks[at].invalidate();
+                } else {
+                    let at = self.push(Kind::Tool(Box::new(Tool::new(
+                        call.name.clone(),
+                        call.args.clone(),
+                    ))));
+                    self.tools.insert(call.id.clone(), at);
+                }
+            }
+            Some(link_kind::ToolResult(result)) => {
+                // A repair for a call that never returned: the turn's end says so.
+                if result.synthetic.is_some() {
+                    return;
+                }
+                self.attach_result(*result);
+            }
+            None => {}
+        }
+    }
+
+    fn attach_result(&mut self, result: pb::ToolResult) {
+        self.turn_tools += 1;
+        if let Some(&at) = self.tools.get(&result.id)
+            && let Kind::Tool(tool) = &mut self.blocks[at].kind
+        {
+            tool.result = Some(result);
+            self.blocks[at].invalidate();
+            return;
+        }
+        let mut tool = Tool::new("tool".into(), String::new());
+        tool.result = Some(result);
+        self.push(Kind::Tool(Box::new(tool)));
+    }
+
+    fn notice(&mut self, notice: &pb::Notice) {
+        use pb::notice::Level;
+        let (glyph, colour) = match notice.level.as_known() {
+            Some(Level::LEVEL_ERROR) => ("✘ ", theme::ERR),
+            Some(Level::LEVEL_RETRY) => ("↻ ", theme::WARN),
+            _ => ("· ", theme::MUTED),
+        };
+        if notice.text.trim().is_empty() {
+            return;
+        }
+        self.close_stream();
+        self.push(Kind::Note {
+            rows: notice
+                .text
+                .lines()
+                .enumerate()
+                .map(|(i, line)| {
+                    Line::from(vec![
+                        Span::styled(
+                            if i == 0 { glyph } else { "  " },
+                            Style::default().fg(colour),
+                        ),
+                        Span::styled(line.to_string(), Style::default().fg(colour)),
+                    ])
+                })
+                .collect(),
+            gap: false,
+        });
+    }
+
+    /// A notice from the terminal's own host, not the conversation.
+    pub fn diagnostic(&mut self, text: String) {
+        self.message = Some(text.lines().next().unwrap_or_default().to_string());
+        self.dirty = true;
+    }
+
+    fn turn_ended(&mut self, ended: pb::TurnEnded) {
+        self.running_turn = None;
+        self.progress = None;
+        self.status.phase = kit::phase(ended.phase.and_then(|phase| phase.as_known()));
+        self.status.activity = None;
+        self.close_stream();
+        for entry in &ended.interrupted {
+            if let Some(link_kind::ToolResult(result)) = &entry.kind
+                && let Some(&at) = self.tools.get(&result.id)
+                && let Kind::Tool(tool) = &mut self.blocks[at].kind
+            {
+                tool.result = Some((**result).clone());
+                self.blocks[at].invalidate();
+            }
+        }
+        let recent = self.blocks.len().saturating_sub(64);
+        for block in &mut self.blocks[recent..] {
+            if let Kind::Tool(tool) = &mut block.kind
+                && tool.result.is_none()
+                && !tool.stopped
+            {
+                tool.stopped = true;
+                block.invalidate();
+            }
+        }
+        if let Some(cost) = ended.cost.as_option() {
+            self.status.cost = cost.clone();
+        }
+        let stopped = ended.reason.as_known() == Some(pb::turn_ended::Reason::REASON_STOPPED);
+        let failed = !ended.error.is_empty();
+        if failed && !stopped {
+            self.push(Kind::Note {
+                rows: vec![Line::styled(
+                    format!("✘ {}", ended.error),
+                    Style::default().fg(theme::ERR),
+                )],
+                gap: true,
+            });
+        }
+        let (label, colour) = if stopped {
+            ("interrupted", theme::WARN)
+        } else if failed {
+            ("failed", theme::ERR)
+        } else {
+            ("done", theme::mix(theme::BG, theme::OK, 0.7))
+        };
+        let elapsed = self
+            .turn_started
+            .take()
+            .map_or(Duration::ZERO, |at| at.elapsed());
+        let cost = kit::turn_cost(&self.status.cost, &self.turn_base);
+        let footer = kit::turn_footer(label, &cost, self.turn_tools, elapsed);
+        let mut footer = restyle(footer, theme::DIM);
+        if let Some(first) = footer.spans.first_mut() {
+            first.content = first.content.trim_start().to_string().into();
+        }
+        footer
+            .spans
+            .insert(0, Span::styled("◆ ", Style::default().fg(colour)));
+        self.push(Kind::Note {
+            rows: vec![footer],
+            gap: true,
+        });
+    }
+
+    // ------------------------------------------------------------- scrolling
+
+    /// The rows to draw in `height` rows: block and row, top to bottom.
+    pub fn visible(&mut self, height: usize) -> Vec<(usize, usize)> {
+        let n = self.blocks.len();
+        if n == 0 || height == 0 {
+            return Vec::new();
+        }
+        if let Scroll::At(b, r) = self.scroll {
+            let mut out = Vec::with_capacity(height);
+            let (mut b, mut r) = (b.min(n - 1), r);
+            while b < n && out.len() < height {
+                let len = self.rows_of(b);
+                while r < len && out.len() < height {
+                    out.push((b, r));
+                    r += 1;
+                }
+                if out.len() >= height {
+                    break;
+                }
+                b += 1;
+                r = 0;
+            }
+            let at_end = out
+                .last()
+                .is_some_and(|&(lb, lr)| lb == n - 1 && lr + 1 >= self.rows_of(lb));
+            if out.len() >= height && !at_end {
+                self.top = out[0];
+                self.bottom = *out.last().expect("rows");
+                return out;
+            }
+            if out.len() >= height {
+                // Scrolled to the very end: follow it from here.
+                self.scroll = Scroll::Tail;
+                self.unseen = false;
+                self.top = out[0];
+                self.bottom = *out.last().expect("rows");
+                return out;
+            }
+            self.scroll = Scroll::Tail;
+            self.unseen = false;
+        }
+        let mut out = Vec::with_capacity(height);
+        let mut b = n;
+        while b > 0 && out.len() < height {
+            b -= 1;
+            let len = self.rows_of(b);
+            for r in (0..len).rev() {
+                out.push((b, r));
+                if out.len() >= height {
+                    break;
+                }
+            }
+        }
+        out.reverse();
+        if let (Some(first), Some(last)) = (out.first(), out.last()) {
+            self.top = *first;
+            self.bottom = *last;
+        }
+        out
+    }
+
+    /// Scroll by `delta` rows: up when negative.
+    pub fn scroll_by(&mut self, delta: i64) {
+        let n = self.blocks.len();
+        if n == 0 || delta == 0 {
+            return;
+        }
+        let (mut b, mut r) = self.top;
+        b = b.min(n - 1);
+        if delta < 0 {
+            let mut left = delta.unsigned_abs() as usize;
+            while left > 0 {
+                if r > 0 {
+                    let step = r.min(left);
+                    r -= step;
+                    left -= step;
+                } else if b > 0 {
+                    b -= 1;
+                    r = self.rows_of(b);
+                } else {
+                    break;
+                }
+            }
+            if r >= self.rows_of(b) && b + 1 < n {
+                b += 1;
+                r = 0;
+            }
+        } else {
+            if self.scroll == Scroll::Tail {
+                return;
+            }
+            r += delta as usize;
+            loop {
+                let len = self.rows_of(b);
+                if r < len {
+                    break;
+                }
+                if b + 1 >= n {
+                    r = len.saturating_sub(1);
+                    break;
+                }
+                r -= len;
+                b += 1;
+            }
+        }
+        self.scroll = Scroll::At(b, r);
+        self.top = (b, r);
+        self.dirty = true;
+    }
+
+    pub fn jump_top(&mut self) {
+        self.scroll = Scroll::At(0, 0);
+        self.pending_scroll = 0;
+        self.dirty = true;
+    }
+
+    pub fn follow_tail(&mut self) {
+        self.scroll = Scroll::Tail;
+        self.pending_scroll = 0;
+        self.unseen = false;
+        self.dirty = true;
+    }
+
+    fn wheel(&mut self, direction: i64) {
+        let fine = self.last_wheel.is_some_and(|at| at.elapsed() < FINE_WHEEL);
+        self.last_wheel = Some(Instant::now());
+        self.pending_scroll += direction * if fine { 1 } else { NOTCH };
+        self.dirty = true;
+    }
+
+    /// One frame's share of the wheel's scrolling: half of what is left,
+    /// so a notch eases out over a few frames.
+    pub fn step_scroll(&mut self) {
+        if self.pending_scroll == 0 {
+            return;
+        }
+        let p = self.pending_scroll;
+        let step = if p.abs() <= 1 {
+            p
+        } else {
+            p / 2 + p.signum() * (p.abs() % 2)
+        };
+        self.pending_scroll -= step;
+        self.scroll_by(step);
+    }
+
+    /// The width changed: keep the line at the top at the top.
+    pub fn resize(&mut self, columns: u16) {
+        let width = columns.saturating_sub(GUTTER + RIGHT).max(8) as usize;
+        if width == self.width {
+            return;
+        }
+        let anchor = match self.scroll {
+            Scroll::At(b, r) if b < self.blocks.len() => {
+                let layout = self.layout(b);
+                layout.rows.get(r).map(|row| (b, row.logical, r))
+            }
+            _ => None,
+        };
+        self.width = width;
+        self.selection = None;
+        self.press = None;
+        if let Some((b, logical, r)) = anchor {
+            let layout = self.layout(b);
+            let row = if logical == crate::blocks::NONE {
+                r.min(layout.rows.len().saturating_sub(1))
+            } else {
+                layout
+                    .rows
+                    .iter()
+                    .position(|row| row.logical == logical)
+                    .unwrap_or(0)
+            };
+            self.scroll = Scroll::At(b, row);
+        }
+        self.dirty = true;
+    }
+
+    /// Scroll so block `b` is on screen.
+    fn reveal(&mut self, b: usize) {
+        if b < self.top.0
+            || b > self.bottom.0
+            || (b == self.bottom.0 && self.bottom.1 + 1 < self.rows_of(b))
+        {
+            self.scroll = Scroll::At(b, 0);
+        }
+    }
+
+    // ------------------------------------------------------------ selection
+
+    /// The transcript cell under the screen cell `x, y`; with `clamp`, the
+    /// nearest one when outside it.
+    fn pos_at(&self, x: u16, y: u16, clamp: bool) -> Option<Pos> {
+        let area = self.map.transcript;
+        let col = x.saturating_sub(self.map.content_x) as usize;
+        if y < area.y {
+            if !clamp {
+                return None;
+            }
+            let (block, row) = self.map.rows.iter().flatten().next().copied()?;
+            return Some(Pos { block, row, col: 0 });
+        }
+        let i = (y - area.y) as usize;
+        match self.map.rows.get(i) {
+            Some(Some((block, row))) => Some(Pos {
+                block: *block,
+                row: *row,
+                col,
+            }),
+            _ if clamp => {
+                let (block, row) = self.map.rows.iter().flatten().last().copied()?;
+                Some(Pos {
+                    block,
+                    row,
+                    col: usize::MAX / 2,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The selected text, as text: logical lines, without furniture.
+    pub fn selected_text(&mut self) -> String {
+        let Some(selection) = self.selection else {
+            return String::new();
+        };
+        let (a, b) = selection.ordered();
+        let mut lines: Vec<String> = Vec::new();
+        for block in a.block..=b.block.min(self.blocks.len().saturating_sub(1)) {
+            let layout = layout_of(&mut self.blocks, block, &self.look, self.width, self.frame);
+            let first = if block == a.block { a.row } else { 0 };
+            let last = if block == b.block {
+                b.row.min(layout.rows.len().saturating_sub(1))
+            } else {
+                layout.rows.len().saturating_sub(1)
+            };
+            let mut current: Option<(u32, usize, usize)> = None;
+            for r in first..=last {
+                let from = if block == a.block && r == a.row {
+                    a.col
+                } else {
+                    0
+                };
+                let to = if block == b.block && r == b.row {
+                    b.col.saturating_add(1)
+                } else {
+                    usize::MAX
+                };
+                let Some((logical, start, end)) = layout.piece(r, from, to) else {
+                    continue;
+                };
+                match &mut current {
+                    Some((l, s, e)) if *l == logical => {
+                        *s = (*s).min(start);
+                        *e = (*e).max(end);
+                    }
+                    _ => {
+                        if let Some((l, s, e)) = current.take() {
+                            lines.push(layout.logical[l as usize][s..e].to_string());
+                        }
+                        current = Some((logical, start, end));
+                    }
+                }
+            }
+            if let Some((l, s, e)) = current {
+                lines.push(layout.logical[l as usize][s..e].to_string());
+            }
+        }
+        lines.join("\n").trim_matches('\n').to_string()
+    }
+
+    /// Select the word under `pos`.
+    fn select_word(&mut self, pos: Pos) {
+        let text = wrap::text(&self.layout(pos.block).rows[pos.row].line);
+        let mut col = 0;
+        let mut words: Vec<(usize, usize, bool)> = Vec::new();
+        for g in text.graphemes(true) {
+            let w = wrap::width(g);
+            let word = g
+                .chars()
+                .all(|c| c.is_alphanumeric() || "_-./:~@#".contains(c));
+            match words.last_mut() {
+                Some(last) if last.2 == word && word => last.1 = col + w,
+                _ => words.push((col, col + w, word)),
+            }
+            col += w;
+        }
+        let Some(&(from, to, _)) = words
+            .iter()
+            .find(|(from, to, _)| pos.col >= *from && pos.col < *to)
+        else {
+            return;
+        };
+        self.selection = Some(Selection {
+            anchor: Pos { col: from, ..pos },
+            head: Pos {
+                col: to.saturating_sub(1),
+                ..pos
+            },
+        });
+    }
+
+    /// Select the whole logical line under `pos`: every row it wraps to.
+    fn select_line(&mut self, pos: Pos) {
+        let layout = self.layout(pos.block);
+        let logical = layout.rows[pos.row].logical;
+        let (mut first, mut last) = (pos.row, pos.row);
+        if logical != crate::blocks::NONE {
+            while first > 0 && layout.rows[first - 1].logical == logical {
+                first -= 1;
+            }
+            while last + 1 < layout.rows.len() && layout.rows[last + 1].logical == logical {
+                last += 1;
+            }
+        }
+        self.selection = Some(Selection {
+            anchor: Pos {
+                row: first,
+                col: 0,
+                ..pos
+            },
+            head: Pos {
+                row: last,
+                col: usize::MAX / 2,
+                ..pos
+            },
+        });
+    }
+
+    fn copy_selection(&mut self) -> Action {
+        let text = self.selected_text();
+        if text.is_empty() {
+            return Action::None;
+        }
+        Action::Copy(text)
+    }
+
+    pub fn toast(&mut self, text: String) {
+        self.toast = Some((text, Instant::now()));
+        self.anims.push(Anim {
+            target: Target::Toast,
+            effect: fx::sequence(&[
+                fx::fade_from_fg(theme::BG, (180, Interpolation::QuadOut)),
+                fx::sleep(TOAST.as_millis() as u32 - 600),
+                fx::fade_to_fg(theme::BG, (400, Interpolation::QuadIn)),
+            ]),
+        });
+        self.dirty = true;
+    }
+
+    pub fn toast_expired(&mut self) -> bool {
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() >= TOAST)
+        {
+            self.toast = None;
+            self.dirty = true;
+            return true;
+        }
+        false
+    }
+
+    pub fn toast_due(&self) -> Option<Instant> {
+        self.toast.as_ref().map(|(_, at)| *at + TOAST)
+    }
+
+    pub fn toggle(&mut self, b: usize) {
+        if !self.blocks.get(b).is_some_and(Block::toggleable) {
+            return;
+        }
+        let heading = self.layout(b).heading.unwrap_or(0);
+        let screen_row = self
+            .map
+            .rows
+            .iter()
+            .position(|row| *row == Some((b, heading)));
+        let block = &mut self.blocks[b];
+        block.expanded = !block.expanded;
+        block.invalidate();
+        let (expanded, id) = (block.expanded, block.id);
+        // The heading stays where it was on screen; the rows open below it.
+        if let Some(y) = screen_row {
+            self.top = (b, heading);
+            self.scroll = Scroll::At(b, heading);
+            self.scroll_by(-(y as i64));
+        }
+        if expanded {
+            self.anims.push(Anim {
+                target: Target::Block {
+                    id,
+                    from: heading + 1,
+                    to: usize::MAX,
+                },
+                effect: fx::sweep_in(
+                    tachyonfx::Motion::UpToDown,
+                    6,
+                    0,
+                    theme::CARD,
+                    (240, Interpolation::QuadOut),
+                ),
+            });
+        }
+        self.selection = None;
+        self.dirty = true;
+    }
+
+    fn focus_block(&mut self, b: usize) {
+        if self.focused == Some(b) {
+            return;
+        }
+        self.focused = Some(b);
+        let id = self.blocks[b].id;
+        self.anims.push(Anim {
+            target: Target::Block {
+                id,
+                from: 0,
+                to: usize::MAX,
+            },
+            effect: fx::fade_from(theme::TEXT, theme::FLASH, (220, Interpolation::QuadOut)),
+        });
+        self.reveal(b);
+    }
+
+    // ----------------------------------------------------------------- input
+
+    pub fn event(&mut self, event: Event) -> Action {
+        self.dirty = true;
+        match event {
+            Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
+            Event::Mouse(mouse) => self.mouse(mouse),
+            Event::Paste(text) => {
+                self.focus = Focus::Composer;
+                self.composer.paste(&text);
+                Action::None
+            }
+            Event::Resize(columns, _) => {
+                self.resize(columns);
+                Action::None
+            }
+            _ => Action::None,
+        }
+    }
+
+    fn quit_choice(&mut self, key: KeyEvent) -> Action {
+        let choice = match key.code {
+            KeyCode::Char(c) => c.to_ascii_lowercase(),
+            KeyCode::Esc => 'c',
+            _ => ' ',
+        };
+        match choice {
+            'b' => {
+                self.quit.prompt = false;
+                Action::QuitBackground
+            }
+            's' => {
+                self.quit.prompt = false;
+                Action::QuitStop
+            }
+            'c' => {
+                self.quit.prompt = false;
+                self.message = Some("not quitting".into());
+                Action::None
+            }
+            _ => Action::None,
+        }
+    }
+
+    pub fn key(&mut self, key: KeyEvent) -> Action {
+        if self.quit.prompt {
+            return self.quit_choice(key);
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        self.message = None;
+        match key.code {
+            KeyCode::Char('d') if ctrl => return Action::Quit,
+            KeyCode::Char('c') | KeyCode::Char('C') if ctrl && shift => {
+                return self.copy_selection();
+            }
+            KeyCode::Char('c') if ctrl => {
+                if self.composer.is_empty() {
+                    return Action::Quit;
+                }
+                self.composer.clear();
+                return Action::None;
+            }
+            KeyCode::Char('m') if alt => return Action::ToggleMouse,
+            KeyCode::PageUp => {
+                self.scroll_by(-(self.height.saturating_sub(2).max(1) as i64));
+                return Action::None;
+            }
+            KeyCode::PageDown => {
+                self.scroll_by(self.height.saturating_sub(2).max(1) as i64);
+                return Action::None;
+            }
+            KeyCode::Up if shift || ctrl => {
+                self.scroll_by(-1);
+                return Action::None;
+            }
+            KeyCode::Down if shift || ctrl => {
+                self.scroll_by(1);
+                return Action::None;
+            }
+            KeyCode::Home if ctrl => {
+                self.jump_top();
+                return Action::None;
+            }
+            KeyCode::End if ctrl => {
+                self.follow_tail();
+                return Action::None;
+            }
+            KeyCode::Esc => {
+                if self.selection.take().is_some() {
+                    return Action::None;
+                }
+                if self.running_turn.is_some() {
+                    self.message = Some("stopping…".into());
+                    return Action::Stop;
+                }
+                self.focus = Focus::Composer;
+                return Action::None;
+            }
+            _ => {}
+        }
+        match self.focus {
+            Focus::Composer => self.composer_key(key, ctrl, alt, shift),
+            Focus::Transcript => self.transcript_key(key),
+        }
+    }
+
+    fn composer_key(&mut self, key: KeyEvent, ctrl: bool, alt: bool, shift: bool) -> Action {
+        match key.code {
+            KeyCode::Enter if shift || alt => self.composer.insert("\n"),
+            KeyCode::Char('j') if ctrl => self.composer.insert("\n"),
+            KeyCode::Enter => {
+                let text = self.composer.text().to_string();
+                if text.trim().is_empty() {
+                    return Action::None;
+                }
+                if matches!(text.trim(), ":q" | ":quit") {
+                    self.composer.clear();
+                    return Action::Quit;
+                }
+                self.composer.clear();
+                self.selection = None;
+                return Action::Submit(text);
+            }
+            KeyCode::Backspace => self.composer.backspace(),
+            KeyCode::Delete => self.composer.delete(),
+            KeyCode::Left => self.composer.left(),
+            KeyCode::Right => self.composer.right(),
+            KeyCode::Home => self.composer.home(),
+            KeyCode::End => self.composer.end(),
+            KeyCode::Char('a') if ctrl => self.composer.home(),
+            KeyCode::Char('e') if ctrl => self.composer.end(),
+            KeyCode::Char('u') if ctrl => self.composer.clear(),
+            KeyCode::Char('w') if ctrl => self.composer.delete_word(),
+            KeyCode::Up => {
+                if !self.composer.up() {
+                    if self.composer.is_empty() && !self.mouse {
+                        // A wheel with mouse reporting off arrives as arrows.
+                        self.scroll_by(-NOTCH);
+                    } else if self.composer.is_empty() && !self.blocks.is_empty() {
+                        self.focus = Focus::Transcript;
+                        self.focus_block(self.blocks.len() - 1);
+                    }
+                }
+            }
+            KeyCode::Down => {
+                if !self.composer.down() && self.composer.is_empty() && !self.mouse {
+                    self.scroll_by(NOTCH);
+                }
+            }
+            KeyCode::Tab if !self.blocks.is_empty() => {
+                self.focus = Focus::Transcript;
+                let b = self
+                    .focused
+                    .unwrap_or(self.bottom.0)
+                    .min(self.blocks.len() - 1);
+                self.focused = None;
+                self.focus_block(b);
+            }
+            KeyCode::Char(c) if !ctrl => {
+                let mut buf = [0u8; 4];
+                self.composer.insert(c.encode_utf8(&mut buf));
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    fn transcript_key(&mut self, key: KeyEvent) -> Action {
+        let last = self.blocks.len().saturating_sub(1);
+        let focused = self.focused.unwrap_or(last).min(last);
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => self.focus_block((focused + 1).min(last)),
+            KeyCode::Char('k') | KeyCode::Up => self.focus_block(focused.saturating_sub(1)),
+            KeyCode::Char('g') | KeyCode::Home => {
+                self.jump_top();
+                self.focus_block(0);
+            }
+            KeyCode::Char('G') | KeyCode::End => {
+                self.follow_tail();
+                self.focus_block(last);
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => self.toggle(focused),
+            KeyCode::Char('y') => {
+                if self.selection.is_some() {
+                    return self.copy_selection();
+                }
+                return Action::Copy(self.blocks[focused].copy_all());
+            }
+            KeyCode::Char('c') => return Action::Copy(self.blocks[focused].copy_all()),
+            KeyCode::Tab | KeyCode::Char('i') => self.focus = Focus::Composer,
+            KeyCode::Char(c) => {
+                self.focus = Focus::Composer;
+                let mut buf = [0u8; 4];
+                self.composer.insert(c.encode_utf8(&mut buf));
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    fn marker_at(&self, x: u16, y: u16) -> Option<Marker> {
+        self.map
+            .markers
+            .iter()
+            .find(|(rect, _)| rect.contains((x, y).into()))
+            .map(|(_, marker)| *marker)
+    }
+
+    pub fn mouse(&mut self, mouse: MouseEvent) -> Action {
+        let (x, y) = (mouse.column, mouse.row);
+        let shift = mouse.modifiers.contains(KeyModifiers::SHIFT);
+        match mouse.kind {
+            MouseEventKind::ScrollUp => self.wheel(-1),
+            MouseEventKind::ScrollDown => self.wheel(1),
+            MouseEventKind::Down(MouseButton::Left) => {
+                if let Some(marker) = self.marker_at(x, y) {
+                    self.selecting = false;
+                    self.clicked = false;
+                    self.press = None;
+                    return match marker {
+                        Marker::CopyRun(b, run) => {
+                            let text = self.layout(b).runs.get(run).map(|run| run.text.clone());
+                            text.map_or(Action::None, Action::Copy)
+                        }
+                        Marker::CopyBlock(b) => Action::Copy(self.blocks[b].copy_all()),
+                        Marker::Toggle(b) => {
+                            self.toggle(b);
+                            Action::None
+                        }
+                    };
+                }
+                if self.map.below.is_some_and(|r| r.contains((x, y).into())) {
+                    self.follow_tail();
+                    return Action::None;
+                }
+                if self.map.composer.contains((x, y).into()) {
+                    self.focus = Focus::Composer;
+                    return Action::None;
+                }
+                let Some(pos) = self.pos_at(x, y, false) else {
+                    return Action::None;
+                };
+                if shift && let Some(selection) = &mut self.selection {
+                    selection.head = pos;
+                    return self.copy_selection();
+                }
+                let again = self
+                    .clicks
+                    .at
+                    .is_some_and(|(at, cx, cy)| at.elapsed() < MULTI_CLICK && cx == x && cy == y);
+                self.clicks.count = if again {
+                    (self.clicks.count % 3) + 1
+                } else {
+                    1
+                };
+                self.clicks.at = Some((Instant::now(), x, y));
+                match self.clicks.count {
+                    1 => {
+                        self.selection = None;
+                        self.press = Some(pos);
+                        self.clicked = true;
+                        self.focused = Some(pos.block);
+                    }
+                    2 => {
+                        self.press = None;
+                        self.selecting = true;
+                        self.select_word(pos);
+                    }
+                    _ => {
+                        self.press = None;
+                        self.selecting = true;
+                        self.select_line(pos);
+                    }
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let Some(press) = self.press else {
+                    return Action::None;
+                };
+                let area = self.map.transcript;
+                self.autoscroll = if y < area.y {
+                    -1
+                } else if y >= area.y + area.height {
+                    1
+                } else {
+                    0
+                };
+                if let Some(head) = self.pos_at(x, y, true) {
+                    if head != press {
+                        self.clicked = false;
+                        self.selecting = true;
+                    }
+                    self.selection = Some(Selection {
+                        anchor: press,
+                        head,
+                    });
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.autoscroll = 0;
+                let press = self.press.take();
+                if self.clicked {
+                    self.clicked = false;
+                    if let Some(press) = press
+                        && self.blocks.get(press.block).is_some_and(Block::toggleable)
+                        && self.layout(press.block).heading == Some(press.row)
+                    {
+                        self.toggle(press.block);
+                    }
+                    return Action::None;
+                }
+                if std::mem::take(&mut self.selecting) && self.selection.is_some() {
+                    return self.copy_selection();
+                }
+            }
+            MouseEventKind::Down(MouseButton::Right) => {
+                // xterm's extend: where Shift-click is the terminal's own.
+                let pos = self.pos_at(x, y, true);
+                if let (Some(selection), Some(pos)) = (&mut self.selection, pos) {
+                    let (a, b) = selection.ordered();
+                    *selection = if pos < a {
+                        Selection {
+                            anchor: b,
+                            head: pos,
+                        }
+                    } else {
+                        Selection {
+                            anchor: a,
+                            head: pos,
+                        }
+                    };
+                    return self.copy_selection();
+                }
+            }
+            MouseEventKind::Moved => {
+                let hover = self.pos_at(x, y, false).map(|pos| pos.block);
+                if hover == self.hover {
+                    self.dirty = false;
+                }
+                self.hover = hover;
+            }
+            _ => self.dirty = false,
+        }
+        Action::None
+    }
+
+    /// Dragging past an edge: scroll, and extend the selection to the edge.
+    pub fn autoscroll_tick(&mut self) {
+        if self.autoscroll == 0 {
+            return;
+        }
+        self.scroll_by(self.autoscroll * 2);
+        if let (Some(press), Some(selection)) = (self.press, &mut self.selection) {
+            selection.anchor = press;
+            selection.head = if self.autoscroll < 0 {
+                Pos {
+                    block: self.top.0,
+                    row: self.top.1,
+                    col: 0,
+                }
+            } else {
+                Pos {
+                    block: self.bottom.0,
+                    row: self.bottom.1,
+                    col: usize::MAX / 2,
+                }
+            };
+        }
+    }
+
+    pub fn animating(&self) -> bool {
+        !self.anims.is_empty() || self.pending_scroll != 0
+    }
+
+    /// Messages typed while a turn runs wait in the queue.
+    pub fn exit_ready(&self) -> bool {
+        self.quit.requested && self.running_turn.is_none()
+    }
+}
+
+/// Every span of `line` in `colour`, keeping its modifiers.
+fn restyle(mut line: Line<'static>, colour: ratatui::style::Color) -> Line<'static> {
+    line.style = Style::default();
+    for span in &mut line.spans {
+        span.style = span.style.fg(colour).remove_modifier(Modifier::DIM);
+    }
+    line
+}

@@ -66,6 +66,74 @@ pub use view::{
     SyntaxPalette, TurnPalette, clip_columns,
 };
 
+/// The rows this terminal draws, for other terminal frontends to draw the
+/// same: the full-screen renderers (`--renderer`) lay these out in a
+/// viewport of their own instead of native scrollback.
+pub mod kit {
+    use bruh_proto::pb;
+    use ratatui::text::Line;
+
+    pub use crate::command::Places;
+    pub use crate::output::OutputRow;
+    pub use crate::view::{
+        md_lines_with_palette, phase, pwd, step_usage, tool_exchange_lines, turn_footer,
+    };
+
+    /// A call's heading as the transcript names it: `Explored …`, `Read …`.
+    pub fn tool_heading(name: &str, args: &str, places: &Places) -> Line<'static> {
+        crate::view::tool_heading(name, args, places)
+    }
+
+    /// A script call's source, from its arguments.
+    pub fn script_source(name: &str, args: &str) -> Option<String> {
+        crate::execution::source_from_args(name, args)
+    }
+
+    /// Source code, highlighted as the file `path` names would be: its
+    /// lines' spans, unclipped and without a gutter.
+    pub fn highlighted(
+        path: &str,
+        source: &str,
+        syntax: &crate::SyntaxPalette,
+    ) -> Vec<Vec<ratatui::text::Span<'static>>> {
+        crate::highlight::lines(path, source, syntax).unwrap_or_else(|| {
+            source
+                .lines()
+                .map(|line| vec![ratatui::text::Span::raw(line.to_string())])
+                .collect()
+        })
+    }
+
+    /// A script's calls, every one, repeats folded into runs as the
+    /// transcript folds them.
+    pub fn call_rows(
+        calls: &[bruh_core::tool::ExecutionCall],
+        places: &Places,
+    ) -> Vec<Line<'static>> {
+        crate::view::call_runs(calls, places)
+            .into_iter()
+            .flat_map(|(start, len)| {
+                crate::view::call_run_lines(&calls[start..start + len], places)
+            })
+            .collect()
+    }
+
+    /// What `now` added to `base`: a turn's cost.
+    pub fn turn_cost(now: &pb::Cost, base: &pb::Cost) -> pb::Cost {
+        crate::tokens::since(now, base)
+    }
+
+    /// Whole-prompt input across the session, as the status bar counts it.
+    pub fn input_tokens(cost: &pb::Cost) -> u64 {
+        crate::tokens::input(cost)
+    }
+
+    /// The running-call spinner's glyph for `frame`.
+    pub fn spinner(frame: usize) -> &'static str {
+        crate::view::SPINNER[frame % crate::view::SPINNER.len()]
+    }
+}
+
 use std::collections::VecDeque;
 use std::future::Future;
 use std::path::Path;
