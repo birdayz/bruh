@@ -7,8 +7,8 @@ fails when one of them depends on an axiom other than the three Lean's own libra
 `native_decide` adds an axiom per use, so both fail here, as does an `axiom` of our own.
 
 `#print axioms` on a list of theorems checks the theorems somebody listed. This checks all of
-them. A new area is imported here; `proofs/citations.py check` refuses a module under `Bruh/`
-that this file does not reach.
+them, after checking itself on a planted axiom. A new area is imported here;
+`proofs/citations.py check` refuses a module under `Bruh/` that this file does not reach.
 -/
 import Lean
 import Bruh.Config
@@ -43,6 +43,29 @@ partial def foreign (env : Environment) (name : Name) :
   modify (·.insert name found)
   return found
 
+/-- Proof-side: `foreign` on declarations made for the occasion and gone afterwards: an axiom, a
+    theorem that reaches it through another, and a theorem that uses nothing. A walk that finds
+    no axiom there would find none anywhere, and the check below would pass for that reason. -/
+elab "#bruh_axioms_find_a_planted_one" : command => withoutModifyingEnv do
+  let planted := `Bruh.Check.planted
+  let through := `Bruh.Check.through
+  let reaches := `Bruh.Check.reaches
+  let clean := `Bruh.Check.clean
+  let proved (name : Name) (type value : Expr) : Declaration :=
+    .thmDecl { name, levelParams := [], type, value }
+  liftCoreM do
+    addDecl <| .axiomDecl
+      { name := planted, levelParams := [], type := mkConst ``False, isUnsafe := false }
+    addDecl <| proved through (mkConst ``False) (mkConst planted)
+    addDecl <| proved reaches (mkConst ``False) (mkConst through)
+    addDecl <| proved clean (mkConst ``True) (mkConst ``True.intro)
+  let env ← getEnv
+  let found (name : Name) : Array Name := ((foreign env name).run' {}).run
+  unless found reaches == #[planted] && found clean == #[] do
+    throwError "the walk does not find a planted axiom: {found reaches}, {found clean}"
+
+#bruh_axioms_find_a_planted_one
+
 /-- Proof-side: fails unless every declaration of the `Bruh.*` modules rests on `standard`. -/
 elab "#bruh_axioms" : command => do
   let env ← getEnv
@@ -51,6 +74,8 @@ elab "#bruh_axioms" : command => do
     match env.getModuleIdxFor? name with
     | some idx => if (`Bruh).isPrefixOf modules[idx.toNat]! then acc.push name else acc
     | none => acc
+  if declared.isEmpty then
+    throwError "no declaration of a Bruh module was found: nothing was checked"
   let walk : StateM (Std.HashMap Name (Array Name)) (Array (Name × Array Name)) :=
     declared.foldlM (init := #[]) fun bad name => do
       let found ← foreign env name
