@@ -162,8 +162,8 @@ async fn file_reload_changes_existing_agent_engine_and_output_mode_and_rejects_i
         error.message
     );
     assert_eq!(
-        components.compactor.pin().unwrap().trigger(),
-        bruh_core::compaction::Trigger::default()
+        *components.compactor.pin().unwrap().triggers(),
+        bruh_core::compaction::Triggers::default()
     );
     fixture.seen.lock().unwrap().clear();
     agent.resume(history()).unwrap();

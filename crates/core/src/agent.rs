@@ -1770,12 +1770,13 @@ impl Agent {
             self.validate_startup_effort(tx).await?;
             let model = self.state.model().to_string();
             let provider = self.provider.clone();
-            let (context_window, request_limits) = self
+            let (context_window, request_limits, compaction) = self
                 .during_controls(
                     async {
                         tokio::join!(
                             provider.context_window(&model),
-                            provider.request_limits(&model)
+                            provider.request_limits(&model),
+                            provider.compaction_trigger(&model)
                         )
                     },
                     tx,
@@ -1826,10 +1827,12 @@ impl Agent {
             // belongs to the next model step, never half of this one.
             let catalog = self.tools.snapshot();
             let call = ModelCall {
+                provider: provider.id(),
                 model_info: ModelInfo {
                     context_window,
                     last_input_tokens: self.state.last_input_tokens(),
                     request_limits,
+                    compaction,
                 },
                 model,
                 effort: self.state.effort().map(String::from),

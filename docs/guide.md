@@ -158,6 +158,10 @@ compaction:
   structured_output: false # optional strict JSON summary (Anthropic/OpenAI-compatible)
   trigger_percent: 80      # compact at this share of the context window (1-100)
   trigger_tokens: 366000   # optional: also compact at this many input tokens, if lower
+  overrides:               # optional, per provider type, instance and/or model
+    - provider: {type: claude-subscription}
+      model: claude-sonnet-5-6
+      trigger_tokens: 366000
 ```
 
 Both engines preserve the latest instruction/recent exchanges and only replace

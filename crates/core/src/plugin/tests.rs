@@ -350,6 +350,7 @@ async fn every_middleware_leaf_sees_generated_context_and_accounts_its_own_usage
             _: &mut dyn InterceptorCx,
         ) -> Result<Response> {
             let first = ModelCall {
+                provider: call.provider.clone(),
                 model: call.model.clone(),
                 model_info: call.model_info,
                 effort: call.effort.clone(),

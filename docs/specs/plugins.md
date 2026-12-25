@@ -256,7 +256,38 @@ bounds that without tying it to a window size. Invalid values (a percentage
 outside 1–100, a zero token cap) are rejected as configuration errors. A cap
 belongs well above what a compacted history measures (system prompt, tools,
 checkpoint, latest instruction and recent suffix): below it, every step would
-summarize again. The size is what
+summarize again.
+
+The trigger is resolved for each request from the provider instance and model
+it is about to call, the percentage and the token cap separately, the most
+specific setting first:
+
+1. a `compaction.overrides` entry naming the provider type, instance name and model;
+2. one naming the type and model;
+3. one naming the type and instance name;
+4. one naming only the type;
+5. the global `compaction.trigger_percent` / `compaction.trigger_tokens`;
+6. the provider's own default for that model (`Provider::compaction_trigger`);
+7. 80%, with no token cap.
+
+```yaml
+compaction:
+  trigger_tokens: 400000            # every provider
+  overrides:
+    - provider: {type: claude-subscription}          # all its instances
+      trigger_tokens: 366000
+    - provider: {type: deepseek, name: deepinfra}
+      model: deepseek-v4
+      trigger_percent: 60
+```
+
+Matching is exact on type, name and model id; an entry needs a type, and may
+not repeat another entry's provider and model. The provider default lets a
+provider whose models have a large window bound what each request resends
+without every user configuring it, and any user setting wins over it. Like the
+window, it is per model. Overrides and provider defaults change when a session
+switches provider or model, from its next request. A provider default that is
+out of range is ignored, not applied. The size is what
 history serializes to plus its image data — each image as fitted for that
 provider ([core tools](core-tools.md#images)), not as history holds it — the
 system prompt and the tool definitions, leaving out provider-native payloads minted for another model,

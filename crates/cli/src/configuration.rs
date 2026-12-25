@@ -36,7 +36,7 @@ impl Components {
         let compactor = runtime
             .register(
                 "compaction",
-                |c| c.compaction,
+                |c| c.compaction.clone(),
                 Values(|config: compaction::Config| {
                     config.validate()?;
                     Ok(compaction::build(config))

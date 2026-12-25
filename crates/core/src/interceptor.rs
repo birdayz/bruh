@@ -18,10 +18,14 @@ pub struct ModelInfo {
     pub last_input_tokens: Option<u64>,
     /// Limits on all the images one request may carry.
     pub request_limits: RequestLimits,
+    /// The provider's own compaction trigger for this model, if it has one.
+    pub compaction: crate::compaction::TriggerSettings,
 }
 
 /// One model invocation before it is encoded for a provider.
 pub struct ModelCall {
+    /// The provider instance the call goes to.
+    pub provider: crate::provider::ProviderId,
     pub model: String,
     pub model_info: ModelInfo,
     pub effort: Option<String>,

@@ -420,6 +420,13 @@ pub trait Provider: Send + Sync {
         RequestLimits::default()
     }
 
+    /// When automatic compaction should run for `model` unless the user
+    /// configured it: a share of the window and/or an input-token cap. None by
+    /// default, which leaves the built-in 80% of the window.
+    async fn compaction_trigger(&self, _model: &str) -> crate::compaction::TriggerSettings {
+        crate::compaction::TriggerSettings::default()
+    }
+
     /// Named reasoning efforts accepted by `model`, in increasing order.
     async fn effort_options(&self, _model: &str) -> EffortOptions {
         EffortOptions::default()
