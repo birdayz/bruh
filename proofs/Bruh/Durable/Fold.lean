@@ -1,0 +1,448 @@
+/-
+# The journal as a state machine: the fold
+
+"An agent's execution state is a fold over its journal" (RFC 0035, principle 1).
+This module is that fold: `Durable::fold` and the part of the conversation
+projection that recovery reads (which calls are unanswered, and whether the
+model still owes an answer).
+
+Code modelled:
+
+* `crates/core/src/durable.rs:38-70`    `Fact`
+* `crates/core/src/durable.rs:98-118`   `Durable`
+* `crates/core/src/durable.rs:123-190`  `Durable::fold` / `Durable::apply`
+* `crates/core/src/durable.rs:196-203`  `needs_work`, `may_resume`
+* `crates/core/src/durable.rs:253-262`  `needs_work_at`
+* `crates/core/src/state.rs:230-250`    `State::recovered` (phase from history)
+* `crates/core/src/state.rs:452-470`    `State::pending`
+* `crates/core/src/item.rs:273-278`     `Item::is_progress`
+-/
+
+namespace Bruh.Durable
+
+/-- Identifiers (call ids, durable input ids, request ids, task handles).
+Strings in the code; only equality matters. (`crates/core/src/durable.rs:44`). -/
+abbrev Id := Nat
+
+/-- Models `Outcome` (`crates/core/src/durable.rs:23-33`). The failure reason is dropped. -/
+inductive Outcome where
+  | done | stopped | failed
+  deriving DecidableEq, Repr
+
+/-- What a tool result item says about its call.
+
+* `real`: the tool returned it (`Agent::run_calls`, `crates/core/src/agent.rs:2186`).
+* `lost`: recovery answered a call that may have run (`durable::LOST`,
+  `crates/core/src/agent.rs:1152-1158`, `Synthetic::MayHaveRun`).
+* `interrupted`: a repair invented for a turn that was ended, not continued
+  (`State::repair_with`, `crates/core/src/state.rs:484-504`).
+* `cutOff`: a supervised command's own report that it started and never
+  finished (`crates/core/src/tools/bash.rs:930-938`). -/
+inductive Res where
+  | real | lost | interrupted | cutOff
+  deriving DecidableEq, Repr
+
+/-- Models `Fact` (`crates/core/src/durable.rs:38-70`). A task fact keeps only the task's
+handle and whether this journal wrote it (`StartedTask::journal`,
+`crates/core/src/durable.rs:84-86`). -/
+inductive Fact where
+  | turnStarted
+  | callsStarted (ids : List Id)
+  | turnEnded (o : Outcome)
+  | resumed (attempt : Nat)
+  | inputAccepted (ids : List Id)
+  | requestAccepted (src : Id) (id : Id)
+  | replied (id : Id)
+  | requestHeld (id : Id) (task : Id)
+  | taskStarted (id : Id) (own : Bool)
+  | taskNotified (ids : List Id)
+  | taskSettled (ids : List Id)
+
+/-- Models `SessionRecord` (`crates/core/src/session.rs:153-163`) as far as
+execution reads it.
+
+* `user`: a user-role message item (human, agent or runtime input). Not
+  progress (`crates/core/src/item.rs:275`).
+* `assistant calls`: the items of one model step, among them the tool calls
+  `calls`. Progress.
+* `results ids k`: tool result items for `ids`, each of kind `k`. Progress
+  when there is one.
+* `compacted`: a compaction replacement.
+* `other`: usage, plugin, auxiliary and execution records. -/
+inductive Rec where
+  | fact (f : Fact)
+  | user
+  | assistant (calls : List Id)
+  | results (ids : List Id) (k : Res)
+  | compacted
+  | other
+
+/-- An open background task as the fold keeps it (`OpenTask`, `crates/core/src/durable.rs:90-95`). -/
+structure OpenTask where
+  own : Bool
+  notified : Bool
+  deriving DecidableEq, Repr
+
+/-- Proof-side. Point update of a function (core has no `Function.update`). -/
+def upd {β : Type} (f : Id → β) (a : Id) (b : β) : Id → β :=
+  fun x => if x = a then b else f x
+
+@[simp] theorem upd_same {β : Type} (f : Id → β) (a : Id) (b : β) : upd f a b a = b := by
+  simp [upd]
+
+@[simp] theorem upd_other {β : Type} (f : Id → β) (a x : Id) (b : β) (h : x ≠ a) :
+    upd f a b x = f x := by
+  simp [upd, h]
+
+/-- What the journal says about execution.
+
+The first group of fields models `Durable` (`crates/core/src/durable.rs:98-118`); maps and sets
+are functions. `ever` is a ghost: every call id any `CallsStarted` ever named
+(the code clears `started` at turn boundaries and keeps no such set). The last
+group is the conversation projection recovery reads: `called`/`answer` give
+`State::pending` (`crates/core/src/state.rs:452-470`, assuming call ids are unique in a
+journal), `mustAnswer` is `State::recovered`'s `owed` (`crates/core/src/state.rs:232-239`:
+history is non-empty and its last item is not an assistant message). -/
+structure D where
+  working : Bool
+  attempts : Nat
+  started : Id → Bool
+  accepted : Id → Bool
+  last : Option Outcome
+  owed : Id → Option Id
+  held : Id → Option Id
+  tasks : Id → Option OpenTask
+  issued : Id → Bool
+  ever : Id → Bool
+  called : Id → Bool
+  answer : Id → Option Res
+  mustAnswer : Bool
+
+/-- The fold of the empty journal (`Durable::default`, an empty history). (`crates/core/src/durable.rs:98`). -/
+def D.init : D where
+  working := false
+  attempts := 0
+  started := fun _ => false
+  accepted := fun _ => false
+  last := none
+  owed := fun _ => none
+  held := fun _ => none
+  tasks := fun _ => none
+  issued := fun _ => false
+  ever := fun _ => false
+  called := fun _ => false
+  answer := fun _ => none
+  mustAnswer := false
+
+/-- Models `Durable::apply` (`crates/core/src/durable.rs:131-190`) and the item projection.
+
+Compaction is taken to change no unanswered call: it is only committed over
+complete history (`commit_projection`, `crates/core/src/agent.rs:3389-3423`, refuses malformed
+history; `State::replace_history`, `crates/core/src/state.rs:277-287`, refuses while tools
+run), so the calls it drops are answered ones. -/
+def D.apply (d : D) : Rec → D
+  | .fact .turnStarted =>
+    { d with working := true, attempts := 0, started := fun _ => false }
+  | .fact (.callsStarted ids) =>
+    { d with started := fun c => d.started c || ids.contains c,
+             ever := fun c => d.ever c || ids.contains c,
+             attempts := 0 }
+  | .fact (.turnEnded o) =>
+    { d with working := false, attempts := 0, started := fun _ => false, last := some o }
+  | .fact (.resumed n) => { d with attempts := n }
+  | .fact (.inputAccepted ids) =>
+    { d with accepted := fun i => d.accepted i || ids.contains i }
+  | .fact (.requestAccepted src id) => { d with owed := upd d.owed id (some src) }
+  | .fact (.replied id) => { d with owed := upd d.owed id none, held := upd d.held id none }
+  | .fact (.requestHeld id task) =>
+    if (d.owed id).isSome then { d with held := upd d.held id (some task) } else d
+  | .fact (.taskStarted id own) =>
+    { d with issued := upd d.issued id true,
+             tasks := if (d.tasks id).isSome then d.tasks else upd d.tasks id (some ⟨own, false⟩) }
+  | .fact (.taskNotified ids) =>
+    { d with tasks := fun t =>
+        (d.tasks t).map fun o => if ids.contains t then { o with notified := true } else o }
+  | .fact (.taskSettled ids) =>
+    { d with tasks := fun t => if ids.contains t then none else d.tasks t }
+  | .user => { d with mustAnswer := true }
+  | .assistant calls =>
+    { d with attempts := 0,
+             called := fun c => d.called c || calls.contains c,
+             mustAnswer := !calls.isEmpty }
+  | .results ids k =>
+    { d with attempts := if ids.isEmpty then d.attempts else 0,
+             answer := fun c => if ids.contains c then some k else d.answer c,
+             mustAnswer := d.mustAnswer || !ids.isEmpty }
+  | .compacted => { d with attempts := 0 }
+  | .other => d
+
+/-- Models `Durable::fold` (`crates/core/src/durable.rs:123-129`), from any starting state. -/
+def D.run (d : D) (rs : List Rec) : D := rs.foldl D.apply d
+
+/-- The fold of a journal. (`crates/core/src/durable.rs:123`). -/
+def fold (rs : List Rec) : D := D.init.run rs
+
+/-- Models `MAX_ATTEMPTS` (`crates/core/src/durable.rs:18`). -/
+def maxAttempts : Nat := 3
+
+/-- Models `Durable::needs_work` (`crates/core/src/durable.rs:196-198`). -/
+def D.needsWork (d : D) : Prop := d.working = true ∨ ∃ id, (d.owed id).isSome
+
+/-- Models `Durable::may_resume` (`crates/core/src/durable.rs:201-203`). -/
+def D.mayResume (d : D) : Bool := d.working && decide (d.attempts < maxAttempts)
+
+/-- Models `Durable::needs_work_at` (`crates/core/src/durable.rs:253-262`): besides a turn or a
+reply, an own open task whose completion notice is still owed. -/
+def D.needsWorkAt (d : D) : Prop :=
+  d.needsWork ∨ ∃ t o, d.tasks t = some o ∧ o.own = true ∧ o.notified = false
+
+/-- An unanswered call: `State::pending` (`crates/core/src/state.rs:452-470`). -/
+def D.pending (d : D) (c : Id) : Prop := d.called c = true ∧ d.answer c = none
+
+/-! ## Replay is a function of the journal, and composes -/
+
+@[simp] theorem D.run_nil (d : D) : d.run [] = d := rfl
+
+@[simp] theorem D.run_cons (d : D) (r : Rec) (rs : List Rec) :
+    d.run (r :: rs) = (d.apply r).run rs := rfl
+
+/-- **Replay composes**: folding a journal and then a batch is folding the
+journal with the batch appended. This is why the state a live agent holds
+after committing a batch is the state a later executor rebuilds from the
+journal, and why replaying a prefix and continuing is the same as replaying
+the whole. -/
+theorem D.run_append (d : D) (rs ss : List Rec) : d.run (rs ++ ss) = (d.run rs).run ss := by
+  simp [D.run, List.foldl_append]
+
+theorem fold_append (rs ss : List Rec) : fold (rs ++ ss) = (fold rs).run ss :=
+  D.run_append _ _ _
+
+/-- **Replay is deterministic**: equal journals fold to equal states. (The fold
+is a function: it reads nothing but the records.) -/
+theorem fold_deterministic (rs ss : List Rec) (h : rs = ss) : fold rs = fold ss := by
+  rw [h]
+
+/-! ## What the folded fields mean -/
+
+/-- Proof-side. The last turn boundary in a list of records: `some true` for `TurnStarted`,
+`some false` for `TurnEnded`. -/
+def lastBoundary : List Rec → Option Bool
+  | [] => none
+  | r :: rs =>
+    match lastBoundary rs with
+    | some b => some b
+    | none =>
+      match r with
+      | .fact .turnStarted => some true
+      | .fact (.turnEnded _) => some false
+      | _ => none
+
+theorem lastBoundary_cons (r : Rec) (rs : List Rec) :
+    lastBoundary (r :: rs) =
+      match lastBoundary rs with
+      | some b => some b
+      | none =>
+        match r with
+        | .fact .turnStarted => some true
+        | .fact (.turnEnded _) => some false
+        | _ => none := rfl
+
+/-- `working` is decided by the last turn boundary. -/
+theorem run_working (d : D) (rs : List Rec) :
+    (d.run rs).working = (lastBoundary rs).getD d.working := by
+  induction rs generalizing d with
+  | nil => rfl
+  | cons r rs ih =>
+    rw [D.run_cons, ih, lastBoundary_cons]
+    cases h : lastBoundary rs with
+    | some b => simp
+    | none =>
+      simp only [Option.getD_none]
+      cases r with
+      | fact f =>
+        cases f <;> simp [D.apply]
+        case requestHeld id task => split <;> rfl
+      | _ => simp [D.apply]
+
+/-- **A turn is running exactly when the journal's last turn boundary is
+`TurnStarted`.** A journal with no durable facts is not working, so sessions
+written before the facts existed never resume. -/
+theorem fold_working (rs : List Rec) :
+    (fold rs).working = true ↔ lastBoundary rs = some true := by
+  unfold fold
+  rw [run_working]
+  cases lastBoundary rs with
+  | none => simp [D.init]
+  | some b => simp
+
+/-- Proof-side. The last word on request `id`: `some (some src)` when it was accepted from
+`src`, `some none` when it was replied to. -/
+def lastRequest (id : Id) : List Rec → Option (Option Id)
+  | [] => none
+  | r :: rs =>
+    match lastRequest id rs with
+    | some x => some x
+    | none =>
+      match r with
+      | .fact (.requestAccepted src i) => if i = id then some (some src) else none
+      | .fact (.replied i) => if i = id then some none else none
+      | _ => none
+
+theorem lastRequest_cons (id : Id) (r : Rec) (rs : List Rec) :
+    lastRequest id (r :: rs) =
+      match lastRequest id rs with
+      | some x => some x
+      | none =>
+        match r with
+        | .fact (.requestAccepted src i) => if i = id then some (some src) else none
+        | .fact (.replied i) => if i = id then some none else none
+        | _ => none := rfl
+
+theorem run_owed (d : D) (rs : List Rec) (id : Id) :
+    (d.run rs).owed id = (lastRequest id rs).getD (d.owed id) := by
+  induction rs generalizing d with
+  | nil => rfl
+  | cons r rs ih =>
+    rw [D.run_cons, ih, lastRequest_cons]
+    cases h : lastRequest id rs with
+    | some b => simp
+    | none =>
+      simp only [Option.getD_none]
+      cases r with
+      | fact f =>
+        cases f <;> simp [D.apply]
+        case requestAccepted src i =>
+          by_cases hi : i = id
+          · subst hi; simp
+          · have : id ≠ i := fun e => hi e.symm
+            simp [hi, upd, this]
+        case replied i =>
+          by_cases hi : i = id
+          · subst hi; simp
+          · have : id ≠ i := fun e => hi e.symm
+            simp [hi, upd, this]
+        case requestHeld i task => split <;> rfl
+      | _ => simp [D.apply]
+
+/-- **A reply is owed for request `id` exactly when the last
+`RequestAccepted`/`Replied` fact about `id` is `RequestAccepted`**, and it is
+owed to the agent that fact names. -/
+theorem fold_owed (rs : List Rec) (id src : Id) :
+    (fold rs).owed id = some src ↔ lastRequest id rs = some (some src) := by
+  unfold fold
+  rw [run_owed]
+  cases lastRequest id rs with
+  | none => simp [D.init]
+  | some b => simp
+
+/-- A held request is an owed one (`crates/core/src/durable.rs:160-164`, `156-159`). -/
+theorem run_held_owed (d : D) (rs : List Rec)
+    (h : ∀ id, (d.held id).isSome → (d.owed id).isSome) :
+    ∀ id, ((d.run rs).held id).isSome → ((d.run rs).owed id).isSome := by
+  induction rs generalizing d with
+  | nil => exact h
+  | cons r rs ih =>
+    rw [D.run_cons]
+    apply ih
+    intro id
+    cases r with
+    | fact f =>
+      cases f <;> simp only [D.apply] <;> try exact h id
+      case requestAccepted src i =>
+        by_cases hi : id = i
+        · subst hi; simp
+        · simp only [upd, hi, ↓reduceIte]; exact h id
+      case replied i =>
+        by_cases hi : id = i
+        · subst hi; simp
+        · simp only [upd, hi, ↓reduceIte]; exact h id
+      case requestHeld i task =>
+        split
+        · rename_i ho
+          by_cases hi : id = i
+          · subst hi; intro _; exact ho
+          · simp only [upd, hi, ↓reduceIte]; exact h id
+        · exact h id
+    | _ => exact h id
+
+/-- **Every held request is owed.** -/
+theorem fold_held_owed (rs : List Rec) (id : Id) :
+    ((fold rs).held id).isSome → ((fold rs).owed id).isSome :=
+  run_held_owed D.init rs (by simp [D.init]) id
+
+/-- Proof-side. Whether some `InputAccepted` fact in the list names `i`. -/
+def acceptedIn (i : Id) : List Rec → Bool
+  | [] => false
+  | .fact (.inputAccepted ids) :: rs => ids.contains i || acceptedIn i rs
+  | _ :: rs => acceptedIn i rs
+
+theorem run_accepted (d : D) (rs : List Rec) (i : Id) :
+    (d.run rs).accepted i = (d.accepted i || acceptedIn i rs) := by
+  induction rs generalizing d with
+  | nil => simp [acceptedIn]
+  | cons r rs ih =>
+    rw [D.run_cons, ih]
+    cases r with
+    | fact f =>
+      cases f <;> simp [D.apply, acceptedIn, Bool.or_assoc]
+      case requestHeld id task => split <;> rfl
+    | _ => simp [D.apply, acceptedIn]
+
+/-- **A durable input id is accepted exactly when some `InputAccepted` fact
+names it**; acceptance is never undone (turn boundaries, compaction and
+recovery do not clear it). -/
+theorem fold_accepted (rs : List Rec) (i : Id) :
+    (fold rs).accepted i = acceptedIn i rs := by
+  unfold fold
+  rw [run_accepted]
+  simp [D.init]
+
+/-- Proof-side. Whether some `CallsStarted` fact in the list names call `c`. -/
+def namedIn (c : Id) : List Rec → Bool
+  | [] => false
+  | .fact (.callsStarted ids) :: rs => ids.contains c || namedIn c rs
+  | _ :: rs => namedIn c rs
+
+theorem run_ever (d : D) (rs : List Rec) (c : Id) :
+    (d.run rs).ever c = (d.ever c || namedIn c rs) := by
+  induction rs generalizing d with
+  | nil => simp [namedIn]
+  | cons r rs ih =>
+    rw [D.run_cons, ih]
+    cases r with
+    | fact f =>
+      cases f <;> simp [D.apply, namedIn, Bool.or_assoc]
+      case requestHeld id task => split <;> rfl
+    | _ => simp [D.apply, namedIn]
+
+/-- **The ghost `ever` is the journal's own record**: a call id is in it exactly
+when some `CallsStarted` fact in the journal names it. -/
+theorem fold_ever (rs : List Rec) (c : Id) : (fold rs).ever c = namedIn c rs := by
+  unfold fold
+  rw [run_ever]
+  simp [D.init]
+
+/-- Proof-side. The resume count never exceeds the largest `Resumed` attempt recorded. -/
+def maxResumed : List Rec → Nat
+  | [] => 0
+  | .fact (.resumed n) :: rs => max n (maxResumed rs)
+  | _ :: rs => maxResumed rs
+
+theorem run_attempts_le (d : D) (rs : List Rec) :
+    (d.run rs).attempts ≤ max d.attempts (maxResumed rs) := by
+  induction rs generalizing d with
+  | nil => simp [maxResumed]
+  | cons r rs ih =>
+    rw [D.run_cons]
+    have := ih (d.apply r)
+    cases r with
+    | fact f =>
+      cases f <;> simp only [D.apply, maxResumed] at this ⊢ <;> try omega
+      case requestHeld id task =>
+        by_cases h : (d.owed id).isSome = true <;> simp only [h, ↓reduceIte, Bool.false_eq_true] at this ⊢ <;> omega
+    | results ids k =>
+      simp only [D.apply, maxResumed] at this ⊢
+      by_cases h : ids.isEmpty = true <;> simp only [h, ↓reduceIte, Bool.false_eq_true] at this ⊢ <;> omega
+    | _ => simp only [D.apply, maxResumed] at this ⊢; omega
+
+end Bruh.Durable
