@@ -37,8 +37,8 @@ What the model hides
 
 namespace Bruh.Loop.Requests
 
-abbrev ReqId := Nat
-abbrev AgentId := Nat
+/- Request numbers (`Request::id`, the `N` of `[request #N from X]`) and agent identities are
+natural numbers. -/
 
 /-- Models `answer::State` (crates/agents/src/answer.rs:45-54), with `none` for a request nobody
 awaits (`Request::waiter` is `None`, lib.rs:699). -/
@@ -57,8 +57,8 @@ inductive Cell where
 
 /-- Models `Request` (crates/agents/src/lib.rs:693-708). -/
 structure Req where
-  id : ReqId
-  sender : AgentId
+  id : Nat
+  sender : Nat
   /-- Accepted by an earlier life of the agent (lib.rs:700-702). -/
   carried : Bool
   /-- Held for a background task (lib.rs:703-707). -/
@@ -86,31 +86,31 @@ structure Slot where
   /-- `Slot::pending` (lib.rs:646). -/
   pending : List Req
   /-- The request envelopes still queued in the agent's inbox, in order. -/
-  inbox : List ReqId
+  inbox : List Nat
   /-- `TurnReply::ids` of the running turn (lib.rs:2882). -/
-  consumed : List ReqId
+  consumed : List Nat
   /-- `Table::next_request` (lib.rs:546). -/
-  next : ReqId
+  next : Nat
   /-- The `Answer` cell of each request. -/
-  cell : ReqId → Cell
+  cell : Nat → Cell
   /-- Ghost: inbox replies delivered to the requester for this request. -/
-  inboxed : ReqId → Nat
+  inboxed : Nat → Nat
   /-- Ghost: times the holder of the `Answer` received the outcome. -/
-  taken : ReqId → Nat
+  taken : Nat → Nat
   /-- Ghost: the reply was dropped because its requester has no inbox any more or the session
   ended (lib.rs:2498-2500, answer.rs:268-271, answer.rs:101-108). -/
-  lost : ReqId → Bool
+  lost : Nat → Bool
 
 /-- Models `reply_to` for one request (crates/agents/src/lib.rs:2463-2471, 2497-2509). -/
-def replyOne (gone : AgentId → Bool) (s : Slot) (r : Req) : Slot :=
+def replyOne (gone : Nat → Bool) (s : Slot) (r : Req) : Slot :=
   if s.cell r.id = .waiting then { s with cell := upd s.cell r.id .ready }
   else if gone r.sender = true then { s with lost := upd s.lost r.id true }
   else { s with inboxed := upd s.inboxed r.id (s.inboxed r.id + 1) }
 
 /-- Models `reply_to` (crates/agents/src/lib.rs:2461-2479). -/
-def replyAll (gone : AgentId → Bool) (s : Slot) (rs : List Req) : Slot := rs.foldl (replyOne gone) s
+def replyAll (gone : Nat → Bool) (s : Slot) (rs : List Req) : Slot := rs.foldl (replyOne gone) s
 
-theorem replyOne_frame (gone : AgentId → Bool) (s : Slot) (r : Req) :
+theorem replyOne_frame (gone : Nat → Bool) (s : Slot) (r : Req) :
     (replyOne gone s r).alive = s.alive ∧ (replyOne gone s r).running = s.running ∧
     (replyOne gone s r).paused = s.paused ∧ (replyOne gone s r).pending = s.pending ∧
     (replyOne gone s r).inbox = s.inbox ∧ (replyOne gone s r).consumed = s.consumed ∧
@@ -120,7 +120,7 @@ theorem replyOne_frame (gone : AgentId → Bool) (s : Slot) (r : Req) :
   · simp
   · split <;> simp
 
-theorem replyAll_frame (gone : AgentId → Bool) (s : Slot) (rs : List Req) :
+theorem replyAll_frame (gone : Nat → Bool) (s : Slot) (rs : List Req) :
     (replyAll gone s rs).alive = s.alive ∧ (replyAll gone s rs).running = s.running ∧
     (replyAll gone s rs).paused = s.paused ∧ (replyAll gone s rs).pending = s.pending ∧
     (replyAll gone s rs).inbox = s.inbox ∧ (replyAll gone s rs).consumed = s.consumed ∧
@@ -135,7 +135,7 @@ theorem replyAll_frame (gone : AgentId → Bool) (s : Slot) (rs : List Req) :
       h2.2.2.2.2.1.trans h1.2.2.2.2.1, h2.2.2.2.2.2.1.trans h1.2.2.2.2.2.1,
       h2.2.2.2.2.2.2.1.trans h1.2.2.2.2.2.2.1, h2.2.2.2.2.2.2.2.trans h1.2.2.2.2.2.2.2⟩
 
-theorem replyOne_other (gone : AgentId → Bool) (s : Slot) (r : Req) {i : ReqId} (h : i ≠ r.id) :
+theorem replyOne_other (gone : Nat → Bool) (s : Slot) (r : Req) {i : Nat} (h : i ≠ r.id) :
     (replyOne gone s r).cell i = s.cell i ∧ (replyOne gone s r).inboxed i = s.inboxed i ∧
     (replyOne gone s r).lost i = s.lost i := by
   unfold replyOne
@@ -144,7 +144,7 @@ theorem replyOne_other (gone : AgentId → Bool) (s : Slot) (r : Req) {i : ReqId
   · split <;> simp [h]
 
 /-- Replying leaves every other request's answer untouched. -/
-theorem replyAll_other (gone : AgentId → Bool) (s : Slot) (rs : List Req) {i : ReqId}
+theorem replyAll_other (gone : Nat → Bool) (s : Slot) (rs : List Req) {i : Nat}
     (h : ∀ r ∈ rs, i ≠ r.id) :
     (replyAll gone s rs).cell i = s.cell i ∧ (replyAll gone s rs).inboxed i = s.inboxed i ∧
     (replyAll gone s rs).lost i = s.lost i := by
@@ -157,7 +157,7 @@ theorem replyAll_other (gone : AgentId → Bool) (s : Slot) (rs : List Req) {i :
     exact ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.trans h1.2.2⟩
 
 /-- What replying does to one request's answer (crates/agents/src/lib.rs:2463-2478). -/
-theorem replyOne_self (gone : AgentId → Bool) (s : Slot) (r : Req) :
+theorem replyOne_self (gone : Nat → Bool) (s : Slot) (r : Req) :
     ((replyOne gone s r).cell r.id = if s.cell r.id = .waiting then .ready else s.cell r.id) ∧
     ((replyOne gone s r).inboxed r.id =
       if s.cell r.id ≠ .waiting ∧ gone r.sender = false then s.inboxed r.id + 1 else s.inboxed r.id) ∧
@@ -171,7 +171,7 @@ theorem replyOne_self (gone : AgentId → Bool) (s : Slot) (r : Req) :
     · simp [hw, hg]
 
 /-- Each request in a reply is answered exactly once, in exactly one place. -/
-theorem replyAll_mem (gone : AgentId → Bool) (s : Slot) (rs : List Req)
+theorem replyAll_mem (gone : Nat → Bool) (s : Slot) (rs : List Req)
     (hn : (rs.map Req.id).Nodup) {r : Req} (hr : r ∈ rs) :
     ((replyAll gone s rs).cell r.id = if s.cell r.id = .waiting then .ready else s.cell r.id) ∧
     ((replyAll gone s rs).inboxed r.id =
@@ -196,5 +196,856 @@ theorem replyAll_mem (gone : AgentId → Bool) (s : Slot) (rs : List Req)
       simp only [replyAll] at h2
       rw [h1.1, h1.2.1, h1.2.2] at h2
       exact h2
+
+/-! ## The slot as a system -/
+
+/-- The request numbers of a list of requests. -/
+def ids (rs : List Req) : List Nat := rs.map Req.id
+
+theorem mem_ids {rs : List Req} {i : Nat} : i ∈ ids rs ↔ ∃ r ∈ rs, r.id = i := by
+  simp [ids]
+
+/-- The ending turn serves this request (crates/agents/src/lib.rs:3489-3491): it was carried over
+a restart, is held for a task, or the turn consumed it. -/
+def served (s : Slot) (r : Req) : Bool := r.carried || r.held || decide (r.id ∈ s.consumed)
+
+/-- `request.held = Some(task)` (crates/agents/src/lib.rs:3500-3503). -/
+def hold (r : Req) : Req := { r with held := true }
+
+/-- Models `cancel_requests` (crates/agents/src/lib.rs:2539-2548) followed by `reply_to`: every
+request the agent holds is answered, and those it had not read leave its queue. -/
+def answerAll (gone : Nat → Bool) (s : Slot) : Slot :=
+  replyAll gone
+    { s with pending := [], inbox := s.inbox.filter (fun i => decide (i ∉ ids s.pending)) } s.pending
+
+/-- Models the answer block of a turn that ended normally (crates/agents/src/lib.rs:3486-3514,
+3562). `waited` is `slot.operations.waited_on().is_some()` (task.rs:388-395). -/
+def endOk (gone : Nat → Bool) (s : Slot) (waited : Bool) : Slot :=
+  if s.pending.filter (served s) ≠ [] ∧ waited = true then
+    { s with
+      pending := (s.pending.filter (served s)).map hold ++ s.pending.filter (fun r => !served s r),
+      running := false }
+  else
+    replyAll gone { s with pending := s.pending.filter (fun r => !served s r), running := false }
+      (s.pending.filter (served s))
+
+/-- Models the slot being dropped with the table (`Shared::close`, crates/agents/src/lib.rs:451-463;
+`attach_root`, lib.rs:977): nothing is replied; `Waiter::drop` rejects an `Answer` still waiting
+(answer.rs:101-108). -/
+def closeAll (s : Slot) : Slot :=
+  { s with
+    alive := false, running := false, pending := [], inbox := [],
+    cell := fun i => if i ∈ ids s.pending ∧ s.cell i = .waiting then .ready else s.cell i,
+    lost := fun i => if i ∈ ids s.pending ∧ s.cell i ≠ .waiting then true else s.lost i }
+
+/-- Models `Answer::drop` (crates/agents/src/answer.rs:186-203): an unresolved answer is let go; a
+resolved one never taken goes to the requester's inbox (`late_reply`, answer.rs:266-280), unless
+the table generation changed or the requester is gone (`deliverable = false`). -/
+def dropAnswer (s : Slot) (i : Nat) (deliverable : Bool) : Slot :=
+  if s.cell i = .ready then
+    if deliverable = true then
+      { s with cell := upd s.cell i .released, inboxed := upd s.inboxed i (s.inboxed i + 1) }
+    else { s with cell := upd s.cell i .released, lost := upd s.lost i true }
+  else { s with cell := upd s.cell i .released }
+
+/-- The transitions of one slot. Each is one critical section of the table lock. -/
+inductive Step : Slot → Slot → Prop
+  /-- `Agents::queue` (lib.rs:1877-1949): an ancestor's request, refused while paused
+  (lib.rs:1901-1907); `awaited` when it came through `ask_at` (lib.rs:1860-1873). -/
+  | send (s : Slot) (sender : Nat) (awaited : Bool) : s.alive = true → s.paused = false →
+      Step s { s with
+        pending := s.pending ++ [⟨s.next, sender, false, false⟩], inbox := s.inbox ++ [s.next],
+        cell := upd s.cell s.next (if awaited = true then .waiting else .none), next := s.next + 1 }
+  /-- A request a reopened agent still owes (`recovered_requests`, lib.rs:1316-1339): carried by
+  the turn it continues, or still held for a task. Nobody awaits it. -/
+  | restore (s : Slot) (sender : Nat) (carried held : Bool) : s.alive = true →
+      s.running = false → carried = true ∨ held = true →
+      Step s { s with pending := s.pending ++ [⟨s.next, sender, carried, held⟩], next := s.next + 1 }
+  /-- The driver starts a turn (lib.rs:3139-3173). -/
+  | start (s : Slot) : s.alive = true → s.running = false → s.paused = false →
+      Step s { s with running := true, consumed := [] }
+  /-- The running turn accepts the first `k` queued requests at a boundary; the watcher records
+  their ids (lib.rs:2902-2912, 3207). -/
+  | accept (s : Slot) (k : Nat) : s.alive = true → s.running = true →
+      Step s { s with consumed := s.consumed ++ s.inbox.take k, inbox := s.inbox.drop k }
+  /-- The turn ended normally (lib.rs:3454-3455, 3486-3514). -/
+  | endOk (s : Slot) (gone : Nat → Bool) (waited : Bool) : s.alive = true → s.running = true →
+      Step s (endOk gone s waited)
+  /-- The turn failed or was stopped (lib.rs:3456-3464, 3515); `pause`: it failed before reading
+  anything with input still queued (lib.rs:3566-3571). -/
+  | endErr (s : Slot) (gone : Nat → Bool) (pause : Bool) : s.alive = true → s.running = true →
+      Step s { answerAll gone s with running := false, paused := pause }
+  /-- The agent cannot accept input: it pauses, answering what it holds (lib.rs:3150-3156,
+  2559-2585). -/
+  | pauseIdle (s : Slot) (gone : Nat → Bool) : s.alive = true → s.running = false →
+      Step s { answerAll gone s with paused := true }
+  /-- Stopped while idle holding requests for a task (lib.rs:3093-3125). -/
+  | stopHeld (s : Slot) (gone : Nat → Bool) : s.alive = true → s.running = false →
+      (∃ r ∈ s.pending, r.held = true) → Step s (answerAll gone s)
+  /-- `Agents::delete_as` (lib.rs:2037-2106): the slot leaves the table and everything it holds is
+  answered `was deleted`, in one critical section. -/
+  | delete (s : Slot) (gone : Nat → Bool) : s.alive = true →
+      Step s { answerAll gone s with alive := false, running := false }
+  /-- The table ends (`Shared::close`, lib.rs:451-463; `attach_root`, lib.rs:965-977). -/
+  | close (s : Slot) : s.alive = true → Step s (closeAll s)
+  /-- `Agents::human_input` (lib.rs:2109-2119). -/
+  | resume (s : Slot) : Step s { s with paused := false }
+  /-- The holder takes a resolved answer (`Answer::poll`, answer.rs:170-183; through
+  `Handoffs::poll`, core/src/execution/handoffs.rs:98-116). -/
+  | poll (s : Slot) (i : Nat) : s.cell i = .ready →
+      Step s { s with cell := upd s.cell i .taken, taken := upd s.taken i (s.taken i + 1) }
+  /-- The holder drops its `Answer` (answer.rs:186-203; `Handoffs::finish` / `cancel`,
+  handoffs.rs:136-147). -/
+  | drop (s : Slot) (i : Nat) (deliverable : Bool) : s.cell i = .waiting ∨ s.cell i = .ready →
+      Step s (dropAnswer s i deliverable)
+
+/-- A new slot (`Agents::install`, lib.rs:1663-1689). -/
+def Slot.init : Slot :=
+  { alive := true, running := false, paused := false, pending := [], inbox := [], consumed := [],
+    next := 0, cell := fun _ => .none, inboxed := fun _ => 0, taken := fun _ => 0,
+    lost := fun _ => false }
+
+inductive Reach : Slot → Prop
+  | init : Reach Slot.init
+  | step {s t : Slot} : Reach s → Step s t → Reach t
+
+/-! ## The invariant -/
+
+/-- A request still owed: nothing was delivered for it, and its `Answer`, if any, is unresolved
+or was let go. -/
+def OwedV (c : Cell) (ib tk : Nat) (lo : Bool) : Prop :=
+  (c = .none ∨ c = .waiting ∨ c = .released) ∧ ib = 0 ∧ tk = 0 ∧ lo = false
+
+/-- A request number that is not owed: never used, or answered in exactly one place. -/
+def SettledV (fresh : Prop) (c : Cell) (ib tk : Nat) (lo : Bool) : Prop :=
+  (fresh ∧ c = .none ∧ ib = 0 ∧ tk = 0 ∧ lo = false) ∨
+  (¬fresh ∧
+    (((c = .none ∨ c = .released) ∧ ib = 1 ∧ tk = 0 ∧ lo = false) ∨   -- one inbox reply
+     (c = .ready ∧ ib = 0 ∧ tk = 0 ∧ lo = false) ∨                    -- resolved, waiting to be taken
+     (c = .taken ∧ ib = 0 ∧ tk = 1 ∧ lo = false) ∨                    -- taken by its holder
+     ((c = .none ∨ c = .released) ∧ ib = 0 ∧ tk = 0 ∧ lo = true)))    -- dropped: nobody to tell
+
+def Owed (s : Slot) (i : Nat) : Prop := OwedV (s.cell i) (s.inboxed i) (s.taken i) (s.lost i)
+
+def Settled (s : Slot) (i : Nat) : Prop :=
+  SettledV (s.next ≤ i) (s.cell i) (s.inboxed i) (s.taken i) (s.lost i)
+
+/-- The invariant of a slot. -/
+structure Inv (s : Slot) : Prop where
+  nodup : (ids s.pending).Nodup
+  lt : ∀ r ∈ s.pending, r.id < s.next
+  inbox_nodup : s.inbox.Nodup
+  /-- A queued request is still owed and was not read. -/
+  inbox_owed : ∀ i ∈ s.inbox, ∃ r ∈ s.pending, r.id = i ∧ r.held = false ∧ r.carried = false
+  inbox_fresh : ∀ i ∈ s.inbox, i ∉ s.consumed
+  consumed_lt : ∀ i ∈ s.consumed, i < s.next
+  /-- An owed request is held for a task, carried by the continued turn, still queued, or being
+  served by the running turn: something will end with it answered. -/
+  reachable : ∀ r ∈ s.pending,
+    r.held = true ∨ r.carried = true ∨ r.id ∈ s.inbox ∨ (s.running = true ∧ r.id ∈ s.consumed)
+  owed : ∀ r ∈ s.pending, Owed s r.id
+  settled : ∀ i, i ∉ ids s.pending → Settled s i
+  /-- A slot that left the table owes nothing and has nothing queued. -/
+  dead : s.alive = false → s.pending = [] ∧ s.inbox = []
+
+/-- What `reply_to` does to an owed request settles it, in exactly one place. -/
+theorem reply_settles {c : Cell} {ib tk : Nat} {lo : Bool} (g : Bool) (h : OwedV c ib tk lo) :
+    SettledV False (if c = .waiting then .ready else c)
+      (if c ≠ .waiting ∧ g = false then ib + 1 else ib) tk
+      (if c ≠ .waiting ∧ g = true then true else lo) := by
+  obtain ⟨hc, rfl, rfl, rfl⟩ := h
+  right
+  refine ⟨fun h => h, ?_⟩
+  rcases hc with rfl | rfl | rfl <;> cases g <;> simp
+
+theorem settled_mono {P Q : Prop} {c : Cell} {ib tk : Nat} {lo : Bool} (hpq : P → Q) (hqp : ¬P → ¬Q)
+    (h : SettledV P c ib tk lo) : SettledV Q c ib tk lo := by
+  rcases h with ⟨hp, h⟩ | ⟨hp, h⟩
+  · exact Or.inl ⟨hpq hp, h⟩
+  · exact Or.inr ⟨hqp hp, h⟩
+
+theorem eq_of_nodup_ids {rs : List Req} (hn : (ids rs).Nodup) {a b : Req} (ha : a ∈ rs) (hb : b ∈ rs)
+    (h : a.id = b.id) : a = b := by
+  induction rs with
+  | nil => simp at ha
+  | cons x rest ih =>
+    simp only [ids, List.map_cons, List.nodup_cons] at hn
+    rcases List.mem_cons.mp ha with rfl | ha' <;> rcases List.mem_cons.mp hb with rfl | hb'
+    · rfl
+    · exact absurd (List.mem_map.mpr ⟨b, hb', h.symm⟩) hn.1
+    · exact absurd (List.mem_map.mpr ⟨a, ha', h⟩) hn.1
+    · exact ih hn.2 ha' hb'
+
+theorem not_mem_ids_filter {rs : List Req} {p : Req → Bool} {i : Nat} (hn : (ids rs).Nodup)
+    (hi : i ∈ ids (rs.filter p)) : i ∉ ids (rs.filter (fun r => !p r)) := by
+  intro h2
+  rcases mem_ids.mp hi with ⟨r, hr, rfl⟩
+  rcases mem_ids.mp h2 with ⟨r', hr', heq⟩
+  simp only [List.mem_filter] at hr hr'
+  have : r' = r := eq_of_nodup_ids hn hr'.1 hr.1 heq
+  subst this
+  simp [hr.2] at hr'
+
+theorem ids_filter_sublist (rs : List Req) (p : Req → Bool) : (ids (rs.filter p)).Sublist (ids rs) :=
+  List.filter_sublist.map _
+
+theorem mem_ids_split {rs : List Req} (p : Req → Bool) {i : Nat} (h : i ∈ ids rs) :
+    i ∈ ids (rs.filter p) ∨ i ∈ ids (rs.filter (fun r => !p r)) := by
+  rcases mem_ids.mp h with ⟨r, hr, rfl⟩
+  by_cases hp : p r = true
+  · exact Or.inl (mem_ids.mpr ⟨r, by simp [hr, hp], rfl⟩)
+  · exact Or.inr (mem_ids.mpr ⟨r, by simp [hr, hp], rfl⟩)
+
+/-- A state that owes nothing and has nothing queued satisfies the invariant once every request
+number is settled. -/
+theorem inv_of_empty {t : Slot} (hp : t.pending = []) (hi : t.inbox = [])
+    (hc : ∀ i ∈ t.consumed, i < t.next) (hs : ∀ i, Settled t i) : Inv t := by
+  refine ⟨by simp [hp, ids], by simp [hp], by simp [hi], by simp [hi], by simp [hi], hc,
+    by simp [hp], by simp [hp], fun i _ => hs i, fun _ => ⟨hp, hi⟩⟩
+
+/-- Answering everything settles every request number. -/
+theorem answerAll_spec (gone : Nat → Bool) (s : Slot) (inv : Inv s) :
+    (answerAll gone s).pending = [] ∧ (answerAll gone s).inbox = [] ∧
+    (answerAll gone s).next = s.next ∧ (answerAll gone s).consumed = s.consumed ∧
+    (answerAll gone s).alive = s.alive ∧ (answerAll gone s).running = s.running ∧
+    (answerAll gone s).paused = s.paused ∧ (∀ i, Settled (answerAll gone s) i) := by
+  have hf := replyAll_frame gone
+    { s with pending := [], inbox := s.inbox.filter (fun i => decide (i ∉ ids s.pending)) } s.pending
+  have hinbox : s.inbox.filter (fun i => decide (i ∉ ids s.pending)) = [] := by
+    rw [List.filter_eq_nil_iff]
+    intro i hi
+    rcases inv.inbox_owed i hi with ⟨r, hr, rfl, _⟩
+    simp [mem_ids.mpr ⟨r, hr, rfl⟩]
+  refine ⟨hf.2.2.2.1, ?_, hf.2.2.2.2.2.2.1, hf.2.2.2.2.2.1, hf.1, hf.2.1, hf.2.2.1, ?_⟩
+  · unfold answerAll
+    rw [hf.2.2.2.2.1]
+    exact hinbox
+  · intro i
+    unfold Settled
+    unfold answerAll
+    rw [hf.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2]
+    by_cases hi : i ∈ ids s.pending
+    · rcases mem_ids.mp hi with ⟨r, hr, rfl⟩
+      have hm := replyAll_mem gone
+        { s with pending := [], inbox := s.inbox.filter (fun i => decide (i ∉ ids s.pending)) }
+        s.pending inv.nodup hr
+      rw [hm.1, hm.2.1, hm.2.2]
+      have := reply_settles (gone r.sender) (inv.owed r hr)
+      exact settled_mono (fun h => h.elim) (fun _ h => Nat.not_le.mpr (inv.lt r hr) h) this
+    · have ho := replyAll_other gone
+        { s with pending := [], inbox := s.inbox.filter (fun i => decide (i ∉ ids s.pending)) }
+        s.pending (i := i) (fun r hr heq => hi (mem_ids.mpr ⟨r, hr, heq.symm⟩))
+      rw [ho.1, ho.2.1, ho.2.2]
+      exact inv.settled i hi
+
+theorem nodup_take_drop {l : List Nat} (h : l.Nodup) (k : Nat) {i : Nat} (hi : i ∈ l.drop k) :
+    i ∉ l.take k := by
+  intro ht
+  have := List.take_append_drop k l
+  rw [← this, List.nodup_append] at h
+  exact h.2.2 i ht i hi rfl
+
+theorem step_inv {s t : Slot} (h : Step s t) (inv : Inv s) : Inv t := by
+  cases h with
+  | send sender awaited halive hpaused =>
+    have hnext : s.next ∉ ids s.pending := fun hm => by
+      rcases mem_ids.mp hm with ⟨r, hr, heq⟩
+      have := inv.lt r hr
+      omega
+    have hset := inv.settled s.next hnext
+    have hfresh : s.cell s.next = .none ∧ s.inboxed s.next = 0 ∧ s.taken s.next = 0 ∧ s.lost s.next = false := by
+      rcases hset with ⟨_, h⟩ | ⟨hn, _⟩
+      · exact h
+      · exact absurd (Nat.le_refl _) hn
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · simp only [ids, List.map_append, List.map_cons, List.map_nil]
+      rw [List.nodup_append]
+      refine ⟨inv.nodup, by simp, ?_⟩
+      intro a ha b hb
+      simp only [List.mem_singleton] at hb
+      subst hb
+      intro heq
+      subst heq
+      exact hnext ha
+    · intro r hr
+      simp only [List.mem_append, List.mem_singleton] at hr
+      rcases hr with hr | rfl
+      · exact Nat.lt_succ_of_lt (inv.lt r hr)
+      · exact Nat.lt_succ_self _
+    · rw [List.nodup_append]
+      refine ⟨inv.inbox_nodup, by simp, ?_⟩
+      intro a ha b hb
+      simp only [List.mem_singleton] at hb
+      subst hb
+      intro heq
+      subst heq
+      rcases inv.inbox_owed _ ha with ⟨r, hr, heq, _⟩
+      exact hnext (mem_ids.mpr ⟨r, hr, heq⟩)
+    · intro i hi
+      simp only [List.mem_append, List.mem_singleton] at hi
+      rcases hi with hi | rfl
+      · rcases inv.inbox_owed i hi with ⟨r, hr, h1, h2, h3⟩
+        exact ⟨r, List.mem_append_left _ hr, h1, h2, h3⟩
+      · exact ⟨⟨s.next, sender, false, false⟩, by simp, rfl, rfl, rfl⟩
+    · intro i hi
+      simp only [List.mem_append, List.mem_singleton] at hi
+      rcases hi with hi | rfl
+      · exact inv.inbox_fresh i hi
+      · intro hc
+        have := inv.consumed_lt _ hc
+        omega
+    · intro i hi
+      exact Nat.lt_succ_of_lt (inv.consumed_lt i hi)
+    · intro r hr
+      simp only [List.mem_append, List.mem_singleton] at hr
+      rcases hr with hr | rfl
+      · rcases inv.reachable r hr with h | h | h | h
+        · exact Or.inl h
+        · exact Or.inr (Or.inl h)
+        · exact Or.inr (Or.inr (Or.inl (List.mem_append_left _ h)))
+        · exact Or.inr (Or.inr (Or.inr h))
+      · exact Or.inr (Or.inr (Or.inl (by simp)))
+    · intro r hr
+      simp only [List.mem_append, List.mem_singleton] at hr
+      rcases hr with hr | rfl
+      · have hne : r.id ≠ s.next := Nat.ne_of_lt (inv.lt r hr)
+        have := inv.owed r hr
+        simpa [Owed, upd_other _ _ hne] using this
+      · simp only [Owed, upd_same]
+        refine ⟨?_, hfresh.2.1, hfresh.2.2.1, hfresh.2.2.2⟩
+        cases awaited <;> simp
+    · intro i hi
+      have hi' : i ∉ ids s.pending ∧ i ≠ s.next := by
+        simp only [ids, List.map_append, List.map_cons, List.map_nil, List.mem_append,
+          List.mem_singleton, not_or] at hi
+        exact ⟨hi.1, hi.2⟩
+      have := inv.settled i hi'.1
+      simp only [Settled, upd_other _ _ hi'.2]
+      exact settled_mono (fun h => by omega) (fun h => by omega) this
+    · intro hd
+      simp [halive] at hd
+  | restore sender carried held halive hrun hch =>
+    have hnext : s.next ∉ ids s.pending := fun hm => by
+      rcases mem_ids.mp hm with ⟨r, hr, heq⟩
+      have := inv.lt r hr
+      omega
+    have hset := inv.settled s.next hnext
+    have hfresh : s.cell s.next = .none ∧ s.inboxed s.next = 0 ∧ s.taken s.next = 0 ∧ s.lost s.next = false := by
+      rcases hset with ⟨_, h⟩ | ⟨hn, _⟩
+      · exact h
+      · exact absurd (Nat.le_refl _) hn
+    refine ⟨?_, ?_, inv.inbox_nodup, ?_, inv.inbox_fresh, ?_, ?_, ?_, ?_, ?_⟩
+    · simp only [ids, List.map_append, List.map_cons, List.map_nil]
+      rw [List.nodup_append]
+      refine ⟨inv.nodup, by simp, ?_⟩
+      intro a ha b hb
+      simp only [List.mem_singleton] at hb
+      subst hb
+      intro heq
+      subst heq
+      exact hnext ha
+    · intro r hr
+      simp only [List.mem_append, List.mem_singleton] at hr
+      rcases hr with hr | rfl
+      · exact Nat.lt_succ_of_lt (inv.lt r hr)
+      · exact Nat.lt_succ_self _
+    · intro i hi
+      rcases inv.inbox_owed i hi with ⟨r, hr, h1, h2, h3⟩
+      exact ⟨r, List.mem_append_left _ hr, h1, h2, h3⟩
+    · intro i hi
+      exact Nat.lt_succ_of_lt (inv.consumed_lt i hi)
+    · intro r hr
+      simp only [List.mem_append, List.mem_singleton] at hr
+      rcases hr with hr | rfl
+      · exact inv.reachable r hr
+      · rcases hch with h | h
+        · exact Or.inr (Or.inl h)
+        · exact Or.inl h
+    · intro r hr
+      simp only [List.mem_append, List.mem_singleton] at hr
+      rcases hr with hr | rfl
+      · exact inv.owed r hr
+      · exact ⟨Or.inl hfresh.1, hfresh.2.1, hfresh.2.2.1, hfresh.2.2.2⟩
+    · intro i hi
+      have hi' : i ∉ ids s.pending ∧ i ≠ s.next := by
+        simp only [ids, List.map_append, List.map_cons, List.map_nil, List.mem_append,
+          List.mem_singleton, not_or] at hi
+        exact ⟨hi.1, hi.2⟩
+      have := inv.settled i hi'.1
+      exact settled_mono (P := s.next ≤ i) (Q := s.next + 1 ≤ i) (fun h => by omega) (fun h => by omega) this
+    · intro hd
+      simp [halive] at hd
+  | start halive hrun hpaused =>
+    refine ⟨inv.nodup, inv.lt, inv.inbox_nodup, inv.inbox_owed, by simp, by simp, ?_, inv.owed,
+      inv.settled, inv.dead⟩
+    intro r hr
+    rcases inv.reachable r hr with h | h | h | h
+    · exact Or.inl h
+    · exact Or.inr (Or.inl h)
+    · exact Or.inr (Or.inr (Or.inl h))
+    · simp [hrun] at h
+  | accept k halive hrun =>
+    refine ⟨inv.nodup, inv.lt, inv.inbox_nodup.sublist (List.drop_sublist _ _), ?_, ?_, ?_, ?_,
+      inv.owed, inv.settled, ?_⟩
+    · intro i hi
+      exact inv.inbox_owed i (List.mem_of_mem_drop hi)
+    · intro i hi hc
+      simp only [List.mem_append] at hc
+      rcases hc with hc | hc
+      · exact inv.inbox_fresh i (List.mem_of_mem_drop hi) hc
+      · exact nodup_take_drop inv.inbox_nodup k hi hc
+    · intro i hi
+      simp only [List.mem_append] at hi
+      rcases hi with hi | hi
+      · exact inv.consumed_lt i hi
+      · rcases inv.inbox_owed i (List.mem_of_mem_take hi) with ⟨r, hr, rfl, _⟩
+        exact inv.lt r hr
+    · intro r hr
+      rcases inv.reachable r hr with h | h | h | h
+      · exact Or.inl h
+      · exact Or.inr (Or.inl h)
+      · have : r.id ∈ s.inbox.take k ++ s.inbox.drop k := by rw [List.take_append_drop]; exact h
+        rcases List.mem_append.mp this with h | h
+        · exact Or.inr (Or.inr (Or.inr ⟨hrun, List.mem_append_right _ h⟩))
+        · exact Or.inr (Or.inr (Or.inl h))
+      · exact Or.inr (Or.inr (Or.inr ⟨h.1, List.mem_append_left _ h.2⟩))
+    · intro hd
+      simp [halive] at hd
+  | endOk gone waited halive hrun =>
+    -- facts shared by both branches
+    have hkeep_reach : ∀ r ∈ s.pending.filter (fun r => !served s r), r.id ∈ s.inbox := by
+      intro r hr
+      simp only [List.mem_filter, served, Bool.not_eq_true', Bool.or_eq_false_iff,
+        decide_eq_false_iff_not] at hr
+      rcases inv.reachable r hr.1 with h | h | h | h
+      · simp [hr.2.1.2] at h
+      · simp [hr.2.1.1] at h
+      · exact h
+      · exact absurd h.2 hr.2.2
+    have hinbox_keep : ∀ i ∈ s.inbox, ∃ r ∈ s.pending.filter (fun r => !served s r),
+        r.id = i ∧ r.held = false ∧ r.carried = false := by
+      intro i hi
+      rcases inv.inbox_owed i hi with ⟨r, hr, rfl, h2, h3⟩
+      refine ⟨r, ?_, rfl, h2, h3⟩
+      simp only [List.mem_filter, served, Bool.not_eq_true', Bool.or_eq_false_iff,
+        decide_eq_false_iff_not]
+      exact ⟨hr, ⟨h3, h2⟩, inv.inbox_fresh _ hi⟩
+    unfold endOk
+    split
+    · -- held for the waited-on task
+      have hids : ids ((s.pending.filter (served s)).map hold ++ s.pending.filter (fun r => !served s r))
+          = ids (s.pending.filter (served s)) ++ ids (s.pending.filter (fun r => !served s r)) := by
+        simp [ids, hold, Function.comp_def]
+      have hperm : (ids (s.pending.filter (served s)) ++ ids (s.pending.filter (fun r => !served s r))).Perm
+          (ids s.pending) := by
+        have := List.filter_append_perm (served s) s.pending
+        simpa [ids] using this.map Req.id
+      refine ⟨?_, ?_, inv.inbox_nodup, ?_, inv.inbox_fresh, inv.consumed_lt, ?_, ?_, ?_, ?_⟩
+      · rw [hids]
+        exact hperm.nodup_iff.mpr inv.nodup
+      · intro r hr
+        simp only [List.mem_append, List.mem_map, List.mem_filter] at hr
+        rcases hr with ⟨r', hr', rfl⟩ | hr
+        · exact inv.lt r' hr'.1
+        · exact inv.lt r hr.1
+      · intro i hi
+        rcases hinbox_keep i hi with ⟨r, hr, h1, h2, h3⟩
+        exact ⟨r, List.mem_append_right _ hr, h1, h2, h3⟩
+      · intro r hr
+        simp only [List.mem_append, List.mem_map] at hr
+        rcases hr with ⟨r', _, rfl⟩ | hr
+        · exact Or.inl rfl
+        · exact Or.inr (Or.inr (Or.inl (hkeep_reach r hr)))
+      · intro r hr
+        have hmem : r.id ∈ ids s.pending := by
+          have : r.id ∈ ids ((s.pending.filter (served s)).map hold ++ s.pending.filter (fun r => !served s r)) :=
+            mem_ids.mpr ⟨r, hr, rfl⟩
+          rw [hids] at this
+          exact hperm.mem_iff.mp this
+        rcases mem_ids.mp hmem with ⟨r0, hr0, heq⟩
+        have := inv.owed r0 hr0
+        rw [heq] at this
+        exact this
+      · intro i hi
+        have : i ∉ ids s.pending := by
+          intro hm
+          apply hi
+          rw [hids]
+          exact hperm.mem_iff.mpr hm
+        exact inv.settled i this
+      · intro hd
+        simp [halive] at hd
+    · -- answered
+      have hf := replyAll_frame gone
+        { s with pending := s.pending.filter (fun r => !served s r), running := false }
+        (s.pending.filter (served s))
+      have hnd : (ids (s.pending.filter (served s))).Nodup := inv.nodup.sublist (ids_filter_sublist _ _)
+      refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      · rw [hf.2.2.2.1]
+        exact inv.nodup.sublist (ids_filter_sublist _ _)
+      · rw [hf.2.2.2.1, hf.2.2.2.2.2.2.1]
+        intro r hr
+        exact inv.lt r (List.mem_filter.mp hr).1
+      · rw [hf.2.2.2.2.1]
+        exact inv.inbox_nodup
+      · rw [hf.2.2.2.1, hf.2.2.2.2.1]
+        exact hinbox_keep
+      · rw [hf.2.2.2.2.1, hf.2.2.2.2.2.1]
+        exact inv.inbox_fresh
+      · rw [hf.2.2.2.2.2.1, hf.2.2.2.2.2.2.1]
+        exact inv.consumed_lt
+      · rw [hf.2.2.2.1, hf.2.2.2.2.1]
+        intro r hr
+        exact Or.inr (Or.inr (Or.inl (hkeep_reach r hr)))
+      · rw [hf.2.2.2.1]
+        intro r hr
+        have hne : ∀ r' ∈ s.pending.filter (served s), r.id ≠ r'.id := by
+          intro r' hr' heq
+          have h1 : r.id ∈ ids (s.pending.filter (served s)) := mem_ids.mpr ⟨r', hr', heq.symm⟩
+          exact not_mem_ids_filter inv.nodup h1 (mem_ids.mpr ⟨r, hr, rfl⟩)
+        have ho := replyAll_other gone
+          { s with pending := s.pending.filter (fun r => !served s r), running := false }
+          (s.pending.filter (served s)) hne
+        unfold Owed
+        rw [ho.1, ho.2.1, ho.2.2, hf.2.2.2.2.2.2.2]
+        exact inv.owed r (List.mem_filter.mp hr).1
+      · rw [hf.2.2.2.1]
+        intro i hi
+        unfold Settled
+        rw [hf.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2]
+        by_cases hp : i ∈ ids s.pending
+        · rcases mem_ids_split (served s) hp with h1 | h1
+          · rcases mem_ids.mp h1 with ⟨r, hr, rfl⟩
+            have hm := replyAll_mem gone
+              { s with pending := s.pending.filter (fun r => !served s r), running := false }
+              (s.pending.filter (served s)) hnd hr
+            rw [hm.1, hm.2.1, hm.2.2]
+            have hr0 := (List.mem_filter.mp hr).1
+            have := reply_settles (gone r.sender) (inv.owed r hr0)
+            exact settled_mono (fun h => h.elim) (fun _ h => Nat.not_le.mpr (inv.lt r hr0) h) this
+          · exact absurd h1 hi
+        · have ho := replyAll_other gone
+            { s with pending := s.pending.filter (fun r => !served s r), running := false }
+            (s.pending.filter (served s)) (i := i)
+            (fun r hr heq => hp (mem_ids.mpr ⟨r, (List.mem_filter.mp hr).1, heq.symm⟩))
+          rw [ho.1, ho.2.1, ho.2.2]
+          exact inv.settled i hp
+      · intro hd
+        rw [hf.1] at hd
+        simp [halive] at hd
+  | endErr gone pause halive hrun =>
+    have hs := answerAll_spec gone s inv
+    refine inv_of_empty hs.1 hs.2.1 ?_ hs.2.2.2.2.2.2.2
+    show ∀ i ∈ (answerAll gone s).consumed, i < (answerAll gone s).next
+    rw [hs.2.2.2.1, hs.2.2.1]
+    exact inv.consumed_lt
+  | pauseIdle gone halive hrun =>
+    have hs := answerAll_spec gone s inv
+    refine inv_of_empty hs.1 hs.2.1 ?_ hs.2.2.2.2.2.2.2
+    show ∀ i ∈ (answerAll gone s).consumed, i < (answerAll gone s).next
+    rw [hs.2.2.2.1, hs.2.2.1]
+    exact inv.consumed_lt
+  | stopHeld gone halive hrun hheld =>
+    have hs := answerAll_spec gone s inv
+    refine inv_of_empty hs.1 hs.2.1 ?_ hs.2.2.2.2.2.2.2
+    rw [hs.2.2.2.1, hs.2.2.1]
+    exact inv.consumed_lt
+  | delete gone halive =>
+    have hs := answerAll_spec gone s inv
+    refine inv_of_empty hs.1 hs.2.1 ?_ hs.2.2.2.2.2.2.2
+    show ∀ i ∈ (answerAll gone s).consumed, i < (answerAll gone s).next
+    rw [hs.2.2.2.1, hs.2.2.1]
+    exact inv.consumed_lt
+  | close halive =>
+    refine inv_of_empty rfl rfl inv.consumed_lt ?_
+    intro i
+    show SettledV (s.next ≤ i) (if i ∈ ids s.pending ∧ s.cell i = .waiting then .ready else s.cell i)
+      (s.inboxed i) (s.taken i) (if i ∈ ids s.pending ∧ s.cell i ≠ .waiting then true else s.lost i)
+    by_cases hp : i ∈ ids s.pending
+    · rcases mem_ids.mp hp with ⟨r, hr, rfl⟩
+      obtain ⟨hc, h1, h2, h3⟩ := inv.owed r hr
+      have hlt := inv.lt r hr
+      right
+      refine ⟨by omega, ?_⟩
+      rcases hc with hc | hc | hc <;> simp [hp, hc, h1, h2, h3]
+    · simp only [hp, false_and, ite_false]
+      exact inv.settled i hp
+  | resume =>
+    exact ⟨inv.nodup, inv.lt, inv.inbox_nodup, inv.inbox_owed, inv.inbox_fresh, inv.consumed_lt,
+      inv.reachable, inv.owed, inv.settled, inv.dead⟩
+  | poll i hready =>
+    have hnp : i ∉ ids s.pending := by
+      intro hm
+      rcases mem_ids.mp hm with ⟨r, hr, rfl⟩
+      obtain ⟨hc, _⟩ := inv.owed r hr
+      rcases hc with hc | hc | hc <;> simp [hc] at hready
+    refine ⟨inv.nodup, inv.lt, inv.inbox_nodup, inv.inbox_owed, inv.inbox_fresh, inv.consumed_lt,
+      inv.reachable, ?_, ?_, inv.dead⟩
+    · intro r hr
+      have hne : r.id ≠ i := fun heq => hnp (mem_ids.mpr ⟨r, hr, heq⟩)
+      have := inv.owed r hr
+      simpa [Owed, upd_other _ _ hne] using this
+    · intro j hj
+      by_cases hji : j = i
+      · subst hji
+        have := inv.settled j hj
+        simp only [Settled, upd_same]
+        rcases this with ⟨_, hc, _⟩ | ⟨hn, h⟩
+        · simp [hc] at hready
+        · right
+          refine ⟨hn, ?_⟩
+          rcases h with ⟨hc, _⟩ | ⟨_, h1, h2, h3⟩ | ⟨hc, _⟩ | ⟨hc, _⟩
+          · rcases hc with hc | hc <;> simp [hc] at hready
+          · simp [h1, h2, h3]
+          · simp [hc] at hready
+          · rcases hc with hc | hc <;> simp [hc] at hready
+      · have := inv.settled j hj
+        simpa [Settled, upd_other _ _ hji] using this
+  | drop i deliverable hcell =>
+    unfold dropAnswer
+    by_cases hready : s.cell i = .ready
+    · have hnp : i ∉ ids s.pending := by
+        intro hm
+        rcases mem_ids.mp hm with ⟨r, hr, rfl⟩
+        obtain ⟨hc, _⟩ := inv.owed r hr
+        rcases hc with hc | hc | hc <;> simp [hc] at hready
+      have hset := inv.settled i hnp
+      have hres : ¬ s.next ≤ i ∧ s.inboxed i = 0 ∧ s.taken i = 0 ∧ s.lost i = false := by
+        rcases hset with ⟨_, hc, _⟩ | ⟨hn, h⟩
+        · simp [hc] at hready
+        · rcases h with ⟨hc, _⟩ | ⟨_, h1, h2, h3⟩ | ⟨hc, _⟩ | ⟨hc, _⟩
+          · rcases hc with hc | hc <;> simp [hc] at hready
+          · exact ⟨hn, h1, h2, h3⟩
+          · simp [hc] at hready
+          · rcases hc with hc | hc <;> simp [hc] at hready
+      simp only [hready, ite_true]
+      split
+      · refine ⟨inv.nodup, inv.lt, inv.inbox_nodup, inv.inbox_owed, inv.inbox_fresh, inv.consumed_lt,
+          inv.reachable, ?_, ?_, inv.dead⟩
+        · intro r hr
+          have hne : r.id ≠ i := fun heq => hnp (mem_ids.mpr ⟨r, hr, heq⟩)
+          have := inv.owed r hr
+          simpa [Owed, upd_other _ _ hne] using this
+        · intro j hj
+          by_cases hji : j = i
+          · subst hji
+            simp only [Settled, upd_same]
+            right
+            exact ⟨hres.1, Or.inl ⟨Or.inr rfl, by simp [hres.2.1], hres.2.2.1, hres.2.2.2⟩⟩
+          · have := inv.settled j hj
+            simpa [Settled, upd_other _ _ hji] using this
+      · refine ⟨inv.nodup, inv.lt, inv.inbox_nodup, inv.inbox_owed, inv.inbox_fresh, inv.consumed_lt,
+          inv.reachable, ?_, ?_, inv.dead⟩
+        · intro r hr
+          have hne : r.id ≠ i := fun heq => hnp (mem_ids.mpr ⟨r, hr, heq⟩)
+          have := inv.owed r hr
+          simpa [Owed, upd_other _ _ hne] using this
+        · intro j hj
+          by_cases hji : j = i
+          · subst hji
+            simp only [Settled, upd_same]
+            right
+            exact ⟨hres.1, Or.inr (Or.inr (Or.inr ⟨Or.inr rfl, hres.2.1, hres.2.2.1, rfl⟩))⟩
+          · have := inv.settled j hj
+            simpa [Settled, upd_other _ _ hji] using this
+    · have hwait : s.cell i = .waiting := by
+        rcases hcell with h | h
+        · exact h
+        · exact absurd h hready
+      have hp : i ∈ ids s.pending := by
+        apply Classical.byContradiction
+        intro hnp
+        rcases inv.settled i hnp with ⟨_, hc, _⟩ | ⟨_, h⟩
+        · simp [hc] at hwait
+        · rcases h with ⟨hc, _⟩ | ⟨hc, _⟩ | ⟨hc, _⟩ | ⟨hc, _⟩
+          · rcases hc with hc | hc <;> simp [hc] at hwait
+          · simp [hc] at hwait
+          · simp [hc] at hwait
+          · rcases hc with hc | hc <;> simp [hc] at hwait
+      simp only [hready, ite_false]
+      refine ⟨inv.nodup, inv.lt, inv.inbox_nodup, inv.inbox_owed, inv.inbox_fresh, inv.consumed_lt,
+        inv.reachable, ?_, ?_, inv.dead⟩
+      · intro r hr
+        by_cases hri : r.id = i
+        · obtain ⟨_, h1, h2, h3⟩ := inv.owed r hr
+          simp only [Owed, hri, upd_same]
+          rw [hri] at h1 h2 h3
+          exact ⟨Or.inr (Or.inr rfl), h1, h2, h3⟩
+        · have := inv.owed r hr
+          simpa [Owed, upd_other _ _ hri] using this
+      · intro j hj
+        have hji : j ≠ i := fun heq => hj (heq ▸ hp)
+        have := inv.settled j hj
+        simpa [Settled, upd_other _ _ hji] using this
+
+theorem inv_init : Inv Slot.init := by
+  refine ⟨by simp [Slot.init, ids], by simp [Slot.init], by simp [Slot.init], by simp [Slot.init],
+    by simp [Slot.init], by simp [Slot.init], by simp [Slot.init], by simp [Slot.init], ?_,
+    by simp [Slot.init]⟩
+  intro i _
+  exact Or.inl ⟨Nat.zero_le _, rfl, rfl, rfl, rfl⟩
+
+/-- The slot invariant holds in every reachable state. -/
+theorem reach_inv {s : Slot} (h : Reach s) : Inv s := by
+  induction h with
+  | init => exact inv_init
+  | step _ hs ih => exact step_inv hs ih
+
+/-! ## Property 2: every request gets exactly one reply, or an explicit failure -/
+
+/-- **At most once.** No request is ever answered twice: the inbox replies delivered for it and
+the times its `Answer` was taken add up to at most one. In particular an answer never reaches
+both its `Answer` and the requester's inbox. -/
+theorem at_most_once {s : Slot} (h : Reach s) (i : Nat) : s.inboxed i + s.taken i ≤ 1 := by
+  have inv := reach_inv h
+  by_cases hp : i ∈ ids s.pending
+  · rcases mem_ids.mp hp with ⟨r, hr, rfl⟩
+    obtain ⟨_, h1, h2, _⟩ := inv.owed r hr
+    omega
+  · rcases inv.settled i hp with ⟨_, _, h1, h2, _⟩ | ⟨_, h⟩
+    · omega
+    · rcases h with ⟨_, h1, h2, _⟩ | ⟨_, h1, h2, _⟩ | ⟨_, h1, h2, _⟩ | ⟨_, h1, h2, _⟩ <;> omega
+
+/-- **Never silently lost.** Every request ever sent is still owed, or was answered exactly once
+(one inbox reply, or its `Answer` taken once), or is resolved in its `Answer` waiting to be taken
+or dropped, or was dropped for an explicit reason: its requester has no inbox any more, or the
+session ended. There is no other state. -/
+theorem never_silently_lost {s : Slot} (h : Reach s) {i : Nat} (hi : i < s.next) :
+    i ∈ ids s.pending ∨ s.inboxed i + s.taken i = 1 ∨ s.cell i = .ready ∨ s.lost i = true := by
+  have inv := reach_inv h
+  by_cases hp : i ∈ ids s.pending
+  · exact Or.inl hp
+  · right
+    rcases inv.settled i hp with ⟨hn, _⟩ | ⟨_, h⟩
+    · omega
+    · rcases h with ⟨_, h1, h2, _⟩ | ⟨hc, _⟩ | ⟨_, h1, h2, _⟩ | ⟨_, _, _, hl⟩
+      · exact Or.inl (by omega)
+      · exact Or.inr (Or.inl hc)
+      · exact Or.inl (by omega)
+      · exact Or.inr (Or.inr hl)
+
+/-- A request whose reply was dropped was never also delivered. -/
+theorem lost_not_delivered {s : Slot} (h : Reach s) {i : Nat} (hl : s.lost i = true) :
+    s.inboxed i = 0 ∧ s.taken i = 0 := by
+  have inv := reach_inv h
+  by_cases hp : i ∈ ids s.pending
+  · rcases mem_ids.mp hp with ⟨r, hr, rfl⟩
+    obtain ⟨_, _, _, h3⟩ := inv.owed r hr
+    simp [h3] at hl
+  · rcases inv.settled i hp with ⟨_, _, _, _, h3⟩ | ⟨_, h⟩
+    · simp [h3] at hl
+    · rcases h with ⟨_, _, _, h3⟩ | ⟨_, _, _, h3⟩ | ⟨_, _, _, h3⟩ | ⟨_, h1, h2, _⟩
+      · simp [h3] at hl
+      · simp [h3] at hl
+      · simp [h3] at hl
+      · exact ⟨h1, h2⟩
+
+/-- **An answered request never runs.** A request still queued in the agent's inbox is still
+owed; once a request was answered its envelope is no longer queued, so no later turn reads it. -/
+theorem answered_never_runs {s : Slot} (h : Reach s) : ∀ i ∈ s.inbox, i ∈ ids s.pending := by
+  intro i hi
+  rcases (reach_inv h).inbox_owed i hi with ⟨r, hr, heq, _⟩
+  exact mem_ids.mpr ⟨r, hr, heq⟩
+
+/-- **An owed request is not stranded.** Every request still owed is held for a background task,
+carried by the turn recovery continues, still queued in the agent's inbox (which wakes it), or
+was consumed by the turn now running (whose end answers or holds it). -/
+theorem owed_request_reachable {s : Slot} (h : Reach s) :
+    ∀ r ∈ s.pending,
+      r.held = true ∨ r.carried = true ∨ r.id ∈ s.inbox ∨ (s.running = true ∧ r.id ∈ s.consumed) :=
+  (reach_inv h).reachable
+
+/-- An `Answer` that is still waiting belongs to a request that is still owed. -/
+theorem waiting_answer_is_owed {s : Slot} (h : Reach s) {i : Nat} (hw : s.cell i = .waiting) :
+    i ∈ ids s.pending := by
+  have inv := reach_inv h
+  apply Classical.byContradiction
+  intro hnp
+  rcases inv.settled i hnp with ⟨_, hc, _⟩ | ⟨_, h⟩
+  · simp [hc] at hw
+  · rcases h with ⟨hc, _⟩ | ⟨hc, _⟩ | ⟨hc, _⟩ | ⟨hc, _⟩
+    · rcases hc with hc | hc <;> simp [hc] at hw
+    · simp [hc] at hw
+    · simp [hc] at hw
+    · rcases hc with hc | hc <;> simp [hc] at hw
+
+/-- **No wait outlives its request.** When nothing is owed, no `Answer` is waiting. -/
+theorem no_waiting_when_nothing_owed {s : Slot} (h : Reach s) (hp : s.pending = []) (i : Nat) :
+    s.cell i ≠ .waiting := by
+  intro hw
+  have := waiting_answer_is_owed h hw
+  simp [hp, ids] at this
+
+/-- **Teardown resolves every wait.** A slot that left the table (deleted, or its table closed)
+owes nothing, has nothing queued, and has no `Answer` left waiting: each was resolved with its
+reply or with a failure. -/
+theorem dead_slot_resolved {s : Slot} (h : Reach s) (hd : s.alive = false) :
+    s.pending = [] ∧ s.inbox = [] ∧ ∀ i, s.cell i ≠ .waiting := by
+  have := (reach_inv h).dead hd
+  exact ⟨this.1, this.2, no_waiting_when_nothing_owed h this.1⟩
+
+/-- **A failed or stopped turn answers everything.** After a turn fails or is stopped, after a
+pause, after a stop of an agent holding requests, and after a deletion, nothing is owed, nothing
+is queued and no `Answer` is waiting. -/
+theorem failure_answers_everything {s : Slot} (h : Reach s) (gone : Nat → Bool) :
+    (answerAll gone s).pending = [] ∧ (answerAll gone s).inbox = [] ∧
+      ∀ i, (answerAll gone s).cell i ≠ .waiting := by
+  have hs := answerAll_spec gone s (reach_inv h)
+  refine ⟨hs.1, hs.2.1, fun i hw => ?_⟩
+  rcases hs.2.2.2.2.2.2.2 i with ⟨_, hc, _⟩ | ⟨_, h⟩
+  · simp [hc] at hw
+  · rcases h with ⟨hc, _⟩ | ⟨hc, _⟩ | ⟨hc, _⟩ | ⟨hc, _⟩
+    · rcases hc with hc | hc <;> simp [hc] at hw
+    · simp [hc] at hw
+    · simp [hc] at hw
+    · rcases hc with hc | hc <;> simp [hc] at hw
+
+/-- **A finished turn answers what it served.** A turn that ends normally with no waited-on task
+outstanding leaves owed exactly the requests it did not serve. -/
+theorem ok_turn_answers_served (gone : Nat → Bool) (s : Slot) :
+    (endOk gone s false).pending = s.pending.filter (fun r => !served s r) := by
+  unfold endOk
+  simp only [Bool.false_eq_true, and_false, ite_false]
+  exact (replyAll_frame gone _ _).2.2.2.1
+
+/-- **A turn waiting on a task answers nothing.** What it would have answered stays owed, held. -/
+theorem waiting_turn_holds_served (gone : Nat → Bool) (s : Slot)
+    (hne : s.pending.filter (served s) ≠ []) :
+    (endOk gone s true).pending =
+      (s.pending.filter (served s)).map hold ++ s.pending.filter (fun r => !served s r) ∧
+    (endOk gone s true).cell = s.cell ∧ (endOk gone s true).inboxed = s.inboxed := by
+  unfold endOk
+  simp [hne]
+
+/-! ## What breaks the "not stranded" invariant (refutation under a core discard) -/
+
+/-- The slot together with the one core behaviour the agents table is never told about: core
+drops a drained request without accepting it. `Agent::accept_inbox` does so for an entry of an
+older generation (crates/core/src/agent.rs:2863-2872) and for input a plugin's preflight rejects
+(agent.rs:2891-2902); neither path tells the request's owner (`Slot::pending` keeps the request,
+and `Request::input` names an envelope that no longer exists). -/
+inductive XStep : Slot → Slot → Prop
+  | ok {s t : Slot} : Step s t → XStep s t
+  | discardUnread (s : Slot) (k : Nat) : s.running = true →
+      XStep s { s with inbox := s.inbox.eraseIdx k }
+
+inductive XReach : Slot → Prop
+  | init : XReach Slot.init
+  | step {s t : Slot} : XReach s → XStep s t → XReach t
+
+/-- **Refuted under a core discard: "an owed request is never stranded".** A request is sent;
+its turn starts; core discards the queued envelope instead of accepting it; the turn ends
+normally having consumed nothing. The request is then still owed, not held, not carried, not
+queued, and the agent is idle: nothing will ever answer it except a later failure, stop of a
+running turn, pause or deletion. -/
+theorem discarded_request_is_stranded :
+    ∃ s : Slot, XReach s ∧ s.running = false ∧ s.alive = true ∧
+      ∃ r ∈ s.pending, r.held = false ∧ r.carried = false ∧ r.id ∉ s.inbox := by
+  refine ⟨_, XReach.step (XReach.step (XReach.step (XReach.step XReach.init
+    (XStep.ok (Step.send Slot.init 7 false rfl rfl)))
+    (XStep.ok (Step.start _ rfl rfl rfl)))
+    (XStep.discardUnread _ 0 rfl))
+    (XStep.ok (Step.endOk _ (fun _ => false) false rfl rfl)), ?_⟩
+  refine ⟨by decide, by decide, ⟨0, 7, false, false⟩, by decide, rfl, rfl, by decide⟩
 
 end Bruh.Loop.Requests
