@@ -35,7 +35,7 @@ inductive Phase where
   | checkingStop
   deriving DecidableEq, Repr
 
-/-- Models `Item` (crates/core/src/item.rs) up to what the turn machine distinguishes. -/
+/-- Models `Item` (crates/core/src/item.rs:99) up to what the turn machine distinguishes. -/
 inductive Item where
   /-- A user-role message: accepted inbox input of any origin. -/
   | user (id : Nat)
@@ -65,10 +65,10 @@ structure St where
   phase : Phase
   items : List Item
 
-/-- A provider response: assistant items and tool calls. -/
+/-- Proof-side: a provider response holds assistant items and tool calls only. -/
 def IsResponse (resp : List Item) : Prop := ∀ i ∈ resp, i = .assistant ∨ ∃ id, i = .call id
 
-/-- The transitions of `State`. -/
+/-- The transitions of `State` (crates/core/src/state.rs:87-100, 277-442). -/
 inductive Step : St → St → Prop
   /-- `State::accept_unowed_input` (state.rs:329-344): refused in `RunningTools`. -/
   | acceptInput (s : St) (u : Nat) : s.phase ≠ .runningTools →
@@ -92,12 +92,13 @@ inductive Step : St → St → Prop
   call gets a synthetic result. Legal in any phase. -/
   | interrupt (s : St) : Step s ⟨.idle, s.items ++ (pending s.items).map .result⟩
 
+/-- Proof-side: reachable from the empty history at rest. -/
 inductive Reach : St → Prop
   | init : Reach ⟨.idle, []⟩
   | step {s t : St} : Reach s → Step s t → Reach t
 
-/-- No user item sits between a call and its result: wherever a user item is in the history,
-every call before it had been answered. -/
+/-- Proof-side: no user item sits between a call and its result. Wherever a user item is in the
+history, every call before it had been answered. -/
 def NoSplit (items : List Item) : Prop :=
   ∀ pre u post, items = pre ++ .user u :: post → pending pre = []
 
@@ -144,7 +145,7 @@ theorem noSplit_append_nonuser {items ys : List Item} (h : NoSplit items)
       simp at h2
       exact h pre v xs (by rw [h1, h2.1])
 
-/-- The invariant of the turn machine. -/
+/-- Proof-side: the invariant of the turn machine. -/
 structure Inv (s : St) : Prop where
   /-- `State::is_well_formed` (state.rs:476-478) holds in every phase but `RunningTools`. -/
   wellFormed : s.phase ≠ .runningTools → pending s.items = []

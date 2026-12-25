@@ -37,7 +37,8 @@ What the model hides, and the assumptions the theorems rest on
 
 namespace Bruh.Loop.Deadlock
 
-/-- One awaited request. -/
+/-- One awaited request: a `Request` whose `Waiter` an `Answer` holds
+(crates/agents/src/lib.rs:693-708, crates/agents/src/answer.rs:81-99). -/
 structure Wait where
   requester : Nat
   target : Nat
@@ -47,6 +48,7 @@ structure Wait where
   consumed : Bool
   deriving DecidableEq, Repr
 
+/-- The agents table as far as waiting goes (crates/agents/src/lib.rs:522-552, 629-660). -/
 structure Sys where
   /-- Requests agents can still send. -/
   fuel : Nat
@@ -54,14 +56,18 @@ structure Sys where
   active : List Nat
   waits : List Wait
 
-/-- Nothing runs and nothing is awaited. -/
+/-- Proof-side: nothing runs and nothing is awaited. -/
 def Sys.quiescent (s : Sys) : Prop := s.active = [] ∧ s.waits = []
 
-/-- The target's turn consumes the selected queued requests addressed to it. -/
+/-- The target's turn consumes the selected queued requests addressed to it
+(crates/core/src/agent.rs:2861-2913; recorded at crates/agents/src/lib.rs:2902-2912). -/
 def consume (b : Nat) (sel : Wait → Bool) (w : Wait) : Wait :=
   if w.target = b ∧ w.consumed = false ∧ sel w = true then { w with consumed := true } else w
 
-/-- The transitions. `guard a b`: `a` may await `b`. `deadlines`: waits can time out. -/
+/-- The transitions. `guard a b`: `a` may await `b`. `deadlines`: waits can time out.
+`ask`: crates/agents/src/lib.rs:1877-1949; `start`, `accept`: lib.rs:3139-3173 and
+crates/core/src/agent.rs:2825-2934; `finish`: lib.rs:3486-3514; `timeout`:
+crates/core/src/scheduling.rs:107-118. -/
 inductive Step (guard : Nat → Nat → Prop) (deadlines : Bool) : Sys → Sys → Prop
   | ask (s : Sys) (a b : Nat) (blocking : Bool) (f : Nat) :
       a ∈ s.active → guard a b → s.fuel = f + 1 →
@@ -81,12 +87,12 @@ inductive Step (guard : Nat → Nat → Prop) (deadlines : Bool) : Sys → Sys �
       deadlines = true → s.waits = pre ++ w :: post → w.blocking = true →
       Step guard deadlines s { s with waits := pre ++ { w with blocking := false } :: post }
 
-/-- Reachable from some agents' turns running with nothing awaited yet. -/
+/-- Proof-side: reachable from some agents' turns running with nothing awaited yet. -/
 inductive Reach (guard : Nat → Nat → Prop) (deadlines : Bool) : Sys → Prop
   | init (fuel : Nat) (active : List Nat) : active.Nodup → Reach guard deadlines ⟨fuel, active, []⟩
   | step {s t : Sys} : Reach guard deadlines s → Step guard deadlines s t → Reach guard deadlines t
 
-/-- The invariant. -/
+/-- Proof-side: the invariant. -/
 structure Inv (guard : Nat → Nat → Prop) (s : Sys) : Prop where
   /-- A blocked requester is active. -/
   blocked_active : ∀ w ∈ s.waits, w.blocking = true → w.requester ∈ s.active
@@ -309,13 +315,14 @@ theorem no_deadlock_with_deadlines {guard : Nat → Nat → Prop} {s : Sys}
 
 /-! ## Termination: every wait ends -/
 
-/-- The weight of a wait: queued requests weigh more than consumed ones, blocking ones more
-than those whose requester moved on. -/
+/-- Proof-side: the weight of a wait. Queued requests weigh more than consumed ones, blocking
+ones more than those whose requester moved on. -/
 def weight (w : Wait) : Nat := (if w.consumed = true then 1 else 3) + (if w.blocking = true then 1 else 0)
 
+/-- Proof-side: the total weight of the waits. -/
 def weights (ws : List Wait) : Nat := (ws.map weight).sum
 
-/-- The measure: it strictly decreases with every step. -/
+/-- Proof-side: the measure. It strictly decreases with every step. -/
 def measure (s : Sys) : Nat := 5 * s.fuel + weights s.waits + s.active.length
 
 theorem weight_consume_le (b : Nat) (sel : Wait → Bool) (w : Wait) :
@@ -398,7 +405,7 @@ theorem step_decreases {guard : Nat → Nat → Prop} {deadlines : Bool} {s t : 
     simp only [measure]
     omega
 
-/-- `Run n s t`: `t` is reached from `s` in `n` steps. -/
+/-- Proof-side: `Run n s t` says `t` is reached from `s` in `n` steps. -/
 inductive Run (guard : Nat → Nat → Prop) (deadlines : Bool) : Nat → Sys → Sys → Prop
   | refl (s : Sys) : Run guard deadlines 0 s s
   | step {n : Nat} {s t u : Sys} :
@@ -439,7 +446,8 @@ theorem waits_end (depth : Nat → Nat) {guard : Nat → Nat → Prop}
 
 /-! ## Across sessions the guard does not order agents: a deadlock exists -/
 
-/-- Two sessions' roots, each awaiting the other in the foreground, both requests consumed. -/
+/-- Proof-side: two sessions' roots, each awaiting the other in the foreground, both requests
+consumed. -/
 def crossed : Sys :=
   ⟨0, [0, 1], [⟨1, 0, true, true⟩, ⟨0, 1, true, true⟩]⟩
 

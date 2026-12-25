@@ -63,11 +63,12 @@ structure Entry where
   bytes : Nat
   deriving DecidableEq, Repr
 
-/-- The user-intent ordering class: human input and idle-only commands (scheduling.md,
-"Ordering and commands", class 1). -/
+/-- The user-intent ordering class: human input and idle-only commands
+(docs/specs/scheduling.md:191; the complement of crates/core/src/inbox.rs:1689-1690). -/
 def Entry.intent (e : Entry) : Bool := !e.kind.passes
 
-/-- The current-work-feedback class plus stale entries (class 2). -/
+/-- The current-work-feedback class plus stale entries (docs/specs/scheduling.md:195;
+crates/core/src/inbox.rs:1689-1690). -/
 def Entry.passes (e : Entry) : Bool := e.kind.passes
 
 /--
@@ -283,7 +284,7 @@ theorem drainAux_length (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Entry) :
             simp only [List.length_cons]
             omega
 
-/-- Sum of the byte counts of a slice. -/
+/-- Proof-side: sum of the byte counts of a slice. -/
 def bytesOf (l : List Entry) : Nat := (l.map Entry.bytes).sum
 
 /-- The byte bound of one boundary (`MAX_DRAIN_BYTES`, inbox.rs:21, 1700): once the slice is
@@ -310,7 +311,7 @@ theorem drainAux_bytes (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Entry) (hn
             simp only [bytesOf, List.map_cons, List.sum_cons] at this ⊢
             omega
 
-/-- Whether a scan from this state reaches an entry it may take. -/
+/-- Proof-side: whether a scan from this state reaches an entry it may take. -/
 def hasEligible : Bool → List Entry → Bool
   | _, [] => false
   | b, e :: rest =>
@@ -433,7 +434,7 @@ theorem drainAux_position_lt (M B : Nat) (b : Bool) (by_ : Nat) (pre post : List
 /-! ## The queue as a system -/
 
 /-- The strict FIFO part of the user-intent class: human input and every command except a
-compaction, which `context.compact` may expedite (docs/specs/input.md, "Queued commands"). -/
+compaction, which `context.compact` may expedite (crates/core/src/inbox.rs:1450-1464). -/
 def Entry.fifo (e : Entry) : Bool := e.intent && e.kind != .compact
 
 /-- Authoritative queue state (`Queue`, crates/core/src/inbox.rs:117-140) with ghost history. -/
@@ -455,11 +456,13 @@ structure Sys where
   /-- Next enqueue sequence (`Ledger::next_input`, delivery.rs:156). -/
   next : Nat := 0
 
+/-- Proof-side: the kind of a step, so runs can count boundaries. -/
 inductive Label where
   | enqueue | drain | startAction | startCompaction | finishAction | withdraw
   deriving DecidableEq, Repr
 
-/-- The transitions of the queue. Each is one critical section of `Inner.queue`. -/
+/-- The transitions of the queue. Each is one critical section of `Inner.queue`
+(crates/core/src/inbox.rs:349). -/
 inductive Step (M B : Nat) : Sys → Label → Sys → Prop
   /-- A producer enqueues at the back (`Queue::enqueue_stored`, inbox.rs:147-168). -/
   | enqueue (s : Sys) (k : Kind) (by_ : Nat) :
@@ -488,7 +491,7 @@ inductive Step (M B : Nat) : Sys → Label → Sys → Prop
       s.queue = pre ++ e :: post →
       Step M B s .withdraw { s with queue := pre ++ post, withdrawn := s.withdrawn ++ [e] }
 
-/-- States reachable from the empty queue. -/
+/-- Proof-side: states reachable from the empty queue. -/
 inductive Reach (M B : Nat) : Sys → Prop
   | init : Reach M B {}
   | step {s t : Sys} {l : Label} : Reach M B s → Step M B s l t → Reach M B t
@@ -531,7 +534,7 @@ theorem filter_all_false {p : Entry → Bool} {l : List Entry} (h : ∀ e ∈ l,
   intro e he
   simp [h e he]
 
-/-- The invariant of the queue. -/
+/-- Proof-side: the invariant of the queue. -/
 structure Inv (s : Sys) : Prop where
   /-- Nothing is duplicated and nothing vanishes: what was sent is exactly what was taken, what
   is still queued, and what was withdrawn or dropped with a disposition. -/
@@ -829,7 +832,8 @@ theorem drain_step_position {M B : Nat} (hM : 0 < M) {s t : Sys} (h : Step M B s
     · exact Or.inl (List.mem_append_right _ h)
     · exact Or.inr ⟨p, q, h1, h2⟩
 
-/-- `Run k s t`: `t` is reached from `s` by steps of which exactly `k` are boundary drains. -/
+/-- Proof-side: `Run k s t` says `t` is reached from `s` by steps of which exactly `k` are
+boundary drains. -/
 inductive Run (M B : Nat) : Nat → Sys → Sys → Prop
   | refl (s : Sys) : Run M B 0 s s
   | drain {k : Nat} {s t u : Sys} : Run M B k s t → Step M B t .drain u → Run M B (k + 1) s u
@@ -886,6 +890,7 @@ inductive FStep (M B : Nat) : Sys → Sys → Prop
         log := s.log ++ (drain M B s.running s.queue).1.take k,
         dropped := s.dropped ++ (drain M B s.running s.queue).1.drop k }
 
+/-- Proof-side: states reachable when commits can fail. -/
 inductive FReach (M B : Nat) : Sys → Prop
   | init : FReach M B {}
   | step {s t : Sys} : FReach M B s → FStep M B s t → FReach M B t

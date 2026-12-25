@@ -44,7 +44,8 @@ inductive Kind where
   | request
   deriving DecidableEq, Repr
 
-/-- Where a message's inbox entry is. -/
+/-- Where a message's inbox entry is: in `Queue::entries` (crates/core/src/inbox.rs:118), taken
+by `drain_tracked` (inbox.rs:1704), or gone. -/
 inductive Loc where
   /-- In `Queue::entries`. -/
   | queued
@@ -64,7 +65,8 @@ inductive Pend where
   | no
   deriving DecidableEq, Repr
 
-/-- One admitted message with its ghost history. -/
+/-- One admitted message (`Pending`, crates/core/src/messaging.rs:148-152, and its queue entry,
+crates/core/src/inbox.rs:492-496) with its ghost history. -/
 structure Msg where
   kind : Kind
   /-- The generation it was admitted under: `Receipt::recipient.generation` and the entry's tag. -/
@@ -79,7 +81,8 @@ structure Msg where
   journaled : Option Nat
   deriving DecidableEq, Repr
 
-/-- The inbox owner's messaging state. -/
+/-- The inbox owner's messaging state (crates/core/src/inbox.rs:117-140,
+crates/core/src/messaging.rs:168-173). -/
 structure Sys where
   /-- `Queue::generation` (inbox.rs:127). -/
   gen : Nat
@@ -88,6 +91,7 @@ structure Sys where
   /-- Messages by request id. -/
   msg : Nat → Option Msg
 
+/-- Proof-side: pointwise update. -/
 def set (f : Nat → Option Msg) (k : Nat) (v : Msg) : Nat → Option Msg :=
   fun i => if i = k then some v else f i
 
@@ -96,14 +100,16 @@ queued entry is withdrawn (`queue.entries.retain`, inbox.rs:606-608). -/
 def settleOne (m : Msg) : Msg :=
   { m with pend := .no, finN := m.finN + 1, entry := if m.entry = .queued then .gone else m.entry }
 
-/-- `Ledger::settle(.., queued = true, notes = true)`: everything pending. -/
+/-- `Ledger::settle(.., queued = true, notes = true)` (crates/core/src/messaging.rs:274-321):
+everything pending. -/
 def settleAll (m : Msg) : Msg := if m.pend = .no then m else settleOne m
 
-/-- `Ledger::settle(Completed, .., queued = false, ..)`: accepted requests only. -/
+/-- `Ledger::settle(Completed, .., queued = false, ..)` (crates/core/src/messaging.rs:274-321):
+accepted requests only. -/
 def settleCompleted (m : Msg) : Msg := if m.pend = .accepted then settleOne m else m
 
-/-- `Ledger::settle(Failed | Stopped, .., queued = true, notes = false)`: accepted requests and
-unread requests; notes stay. -/
+/-- `Ledger::settle(Failed | Stopped, .., queued = true, notes = false)`
+(crates/core/src/messaging.rs:274-321): accepted requests and unread requests; notes stay. -/
 def settleFailed (m : Msg) : Msg :=
   if m.pend = .accepted ∨ (m.pend = .unaccepted ∧ m.kind = .request) then settleOne m else m
 
@@ -146,6 +152,8 @@ def commitOne (gen : Nat) (m : Msg) : Msg :=
     -- committed, but its outcome was already published by a racing revocation: no notice
     { m with entry := .gone, journaled := some gen }
 
+/-- The transitions of the messaging state. Admission, acceptance, settlement and replacement
+are critical sections of the queue lock (crates/core/src/inbox.rs:349). -/
 inductive Step : Sys → Sys → Prop
   | admit (s : Sys) (g id : Nat) (kind : Kind) : Step s (admit s g id kind)
   /-- `drain_tracked` takes the entry (inbox.rs:1704). -/
@@ -161,6 +169,7 @@ inductive Step : Sys → Sys → Prop
   | close (s : Sys) : Step s (close s)
   | replace (s : Sys) : Step s (replace s)
 
+/-- Proof-side: reachable from a fresh inbox. -/
 inductive Reach : Sys → Prop
   | init : Reach ⟨0, true, fun _ => none⟩
   | step {s t : Sys} : Reach s → Step s t → Reach t
@@ -189,7 +198,7 @@ theorem stale_entry_is_never_committed (gen : Nat) (m : Msg) (h : m.gen ≠ gen)
   simp only [h, ne_eq, not_false_eq_true, ite_true]
   split <;> rfl
 
-/-- What holds for every admitted message. -/
+/-- Proof-side: what holds for every admitted message. -/
 structure Good (gen : Nat) (live : Bool) (m : Msg) : Prop where
   /-- A pending message belongs to the current, live incarnation. -/
   current : m.pend ≠ .no → m.gen = gen ∧ live = true
@@ -213,6 +222,7 @@ structure Good (gen : Nat) (live : Bool) (m : Msg) : Prop where
   /-- An entry not yet committed was neither journaled nor accepted. -/
   fresh : m.entry ≠ .gone → m.journaled = none ∧ m.accN = 0 ∧ m.pend ≠ .accepted
 
+/-- Proof-side: the invariant. -/
 def Inv (s : Sys) : Prop := ∀ i m, s.msg i = some m → Good s.gen s.live m
 
 theorem pend_cases (p : Pend) : p = .unaccepted ∨ p = .accepted ∨ p = .no := by

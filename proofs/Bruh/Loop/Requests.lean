@@ -65,7 +65,7 @@ structure Req where
   held : Bool
   deriving DecidableEq, Repr
 
-/-- Pointwise update. -/
+/-- Proof-side: pointwise update. -/
 def upd {α : Type} (f : Nat → α) (k : Nat) (v : α) : Nat → α := fun i => if i = k then v else f i
 
 @[simp] theorem upd_same {α : Type} (f : Nat → α) (k : Nat) (v : α) : upd f k v k = v := by
@@ -199,7 +199,7 @@ theorem replyAll_mem (gone : Nat → Bool) (s : Slot) (rs : List Req)
 
 /-! ## The slot as a system -/
 
-/-- The request numbers of a list of requests. -/
+/-- Proof-side: the request numbers of a list of requests. -/
 def ids (rs : List Req) : List Nat := rs.map Req.id
 
 theorem mem_ids {rs : List Req} {i : Nat} : i ∈ ids rs ↔ ∃ r ∈ rs, r.id = i := by
@@ -248,7 +248,8 @@ def dropAnswer (s : Slot) (i : Nat) (deliverable : Bool) : Slot :=
     else { s with cell := upd s.cell i .released, lost := upd s.lost i true }
   else { s with cell := upd s.cell i .released }
 
-/-- The transitions of one slot. Each is one critical section of the table lock. -/
+/-- The transitions of one slot. Each is one critical section of the table lock
+(crates/agents/src/lib.rs:430). -/
 inductive Step : Slot → Slot → Prop
   /-- `Agents::queue` (lib.rs:1877-1949): an ancestor's request, refused while paused
   (lib.rs:1901-1907); `awaited` when it came through `ask_at` (lib.rs:1860-1873). -/
@@ -305,18 +306,20 @@ def Slot.init : Slot :=
     next := 0, cell := fun _ => .none, inboxed := fun _ => 0, taken := fun _ => 0,
     lost := fun _ => false }
 
+/-- Proof-side: reachable from a new slot. -/
 inductive Reach : Slot → Prop
   | init : Reach Slot.init
   | step {s t : Slot} : Reach s → Step s t → Reach t
 
 /-! ## The invariant -/
 
-/-- A request still owed: nothing was delivered for it, and its `Answer`, if any, is unresolved
-or was let go. -/
+/-- Proof-side: a request still owed. Nothing was delivered for it, and its `Answer`, if any,
+is unresolved or was let go. -/
 def OwedV (c : Cell) (ib tk : Nat) (lo : Bool) : Prop :=
   (c = .none ∨ c = .waiting ∨ c = .released) ∧ ib = 0 ∧ tk = 0 ∧ lo = false
 
-/-- A request number that is not owed: never used, or answered in exactly one place. -/
+/-- Proof-side: a request number that is not owed. Never used, or answered in exactly one
+place. -/
 def SettledV (fresh : Prop) (c : Cell) (ib tk : Nat) (lo : Bool) : Prop :=
   (fresh ∧ c = .none ∧ ib = 0 ∧ tk = 0 ∧ lo = false) ∨
   (¬fresh ∧
@@ -325,12 +328,14 @@ def SettledV (fresh : Prop) (c : Cell) (ib tk : Nat) (lo : Bool) : Prop :=
      (c = .taken ∧ ib = 0 ∧ tk = 1 ∧ lo = false) ∨                    -- taken by its holder
      ((c = .none ∨ c = .released) ∧ ib = 0 ∧ tk = 0 ∧ lo = true)))    -- dropped: nobody to tell
 
+/-- Proof-side: `OwedV` of a slot's request. -/
 def Owed (s : Slot) (i : Nat) : Prop := OwedV (s.cell i) (s.inboxed i) (s.taken i) (s.lost i)
 
+/-- Proof-side: `SettledV` of a slot's request number. -/
 def Settled (s : Slot) (i : Nat) : Prop :=
   SettledV (s.next ≤ i) (s.cell i) (s.inboxed i) (s.taken i) (s.lost i)
 
-/-- The invariant of a slot. -/
+/-- Proof-side: the invariant of a slot. -/
 structure Inv (s : Slot) : Prop where
   nodup : (ids s.pending).Nodup
   lt : ∀ r ∈ s.pending, r.id < s.next
@@ -1029,6 +1034,7 @@ inductive XStep : Slot → Slot → Prop
   | discardUnread (s : Slot) (k : Nat) : s.running = true →
       XStep s { s with inbox := s.inbox.eraseIdx k }
 
+/-- Proof-side: reachable when core may discard a drained request. -/
 inductive XReach : Slot → Prop
   | init : XReach Slot.init
   | step {s t : Slot} : XReach s → XStep s t → XReach t

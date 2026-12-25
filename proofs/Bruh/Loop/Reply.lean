@@ -25,7 +25,9 @@ What the model hides
 
 namespace Bruh.Loop.Reply
 
-/-- What happens in a turn, as far as its answer text is concerned. -/
+/-- What happens in a turn, as far as its answer text is concerned: the items and final-response
+events the watcher folds (crates/agents/src/lib.rs:2892-2927, 3206-3209) and the silent step
+(crates/core/src/agent.rs:1935-1941). -/
 inductive Ev where
   /-- A request is accepted into the turn. -/
   | request
@@ -59,8 +61,8 @@ def step (final : Option Nat) : Ev → Option Nat
 `none` is the text `(no reply)`. -/
 def answer (evs : List Ev) : Option Nat := evs.foldl step none
 
-/-- The specs' reading: the answer is the final assistant message of the turn that consumed the
-request. Reading a request starts over; a later final (blank or not) replaces an earlier one;
+/-- The specs' reading (docs/specs/agents.md:107, docs/specs/session-messaging.md:12): the answer
+is the final assistant message of the turn that consumed the request. Reading a request starts over; a later final (blank or not) replaces an earlier one;
 accepting a note or a reply, running tools, and saying nothing do not unsay what was said. -/
 def intendedStep (final : Option Nat) : Ev → Option Nat
   | .request => none
@@ -68,6 +70,7 @@ def intendedStep (final : Option Nat) : Ev → Option Nat
   | .blank => none
   | _ => final
 
+/-- Proof-side: the answer under the specs' reading. -/
 def intended (evs : List Ev) : Option Nat := evs.foldl intendedStep none
 
 /-- The code and the specs' reading agree on every turn without a silent step and without a
@@ -87,8 +90,8 @@ theorem answer_is_final_without_silence (evs : List Ev)
 
 /-- **Refuted: "the final assistant message of the turn that consumes a request is its
 answer".** A request is consumed and answered with a final message; a note joins the same turn;
-the model says nothing to it. The requester receives `(no reply)`. Reproduced against the code:
-`audit/lean/repro`. -/
+the model says nothing to it. The requester receives `(no reply)`. Reproduced against the code
+(issue #108; the tests are on branch `audit/lean-loop` under `audit/lean/repro`). -/
 theorem silent_step_erases_the_answer :
     answer [.request, .final 42, .note, .silent] = none ∧
       intended [.request, .final 42, .note, .silent] = some 42 := by
