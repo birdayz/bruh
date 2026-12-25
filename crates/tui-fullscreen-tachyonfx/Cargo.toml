@@ -1,0 +1,24 @@
+[package]
+name = "bruh-tui-fullscreen-tachyonfx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Prototype A of a full-screen terminal renderer: ratatui + tachyonfx"
+
+[dependencies]
+bruh-core.workspace = true
+bruh-md.workspace = true
+bruh-proto.workspace = true
+bruh-tui.workspace = true
+
+anyhow.workspace = true
+futures-util.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+ratatui = "0.30"
+crossterm = { version = "0.29", features = ["event-stream", "osc52", "use-dev-tty"] }
+# Effects only; its DSL parser is not needed. `sendable` keeps effects `Send`,
+# so the terminal's future can move between the runtime's threads.
+tachyonfx = { version = "0.25", default-features = false, features = ["std", "sendable"] }
+unicode-segmentation = "1"
+unicode-width = "0.2"
