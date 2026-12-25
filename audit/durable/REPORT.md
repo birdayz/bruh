@@ -842,6 +842,24 @@ Passed on to `fix-96-97`:
   and `Attached` is committed in the first `commit_state` batch, of any kind,
   after the attached computer differs from the last one journaled.
 
+**Review of the fix, PR #123 at `c21d9fe7`** (by reading; sent to `fix-96-97`).
+The code matches the model of section 10.1 in every transition but one:
+
+- *The spool test misses background commands.* `replay_continuing` tests
+  `<journal>.calls/<dir_name(id)>` only (`crates/core/src/agent.rs:1182-1186`
+  in the PR). A `bash` call with `background: true` keeps its state in
+  `<dir_name(id)>.task` (`tools/bash.rs:476-480`, `spool.rs:118-119`), so a
+  started background command whose receipt is not journaled yet is now
+  answered lost, where before it was run again and reattached. `TaskStarted`
+  rides with the receipt, so nothing takes the command back: after a daemon
+  hand-off it runs on with no owner and no notice, and its spool is never
+  collected. With F5 the window is as long as the slowest call of the group.
+  Safe, but it breaks `lost_only_when_unsafe`. Fix: test both names
+  (`spool::task_spools`), which is the model's `spooled`.
+- Open question: a live agent connected to a computer that replays a journal
+  which says `local` stays attached (`restore_attachment` acts only when the
+  journal names a computer). No path found that does this.
+
 ### 10.4 Still open
 
 - **TLA+.** `DurableExecution.tla` is not updated yet. The changes are the ones
