@@ -14,6 +14,7 @@ mod daemon;
 mod interrupted;
 mod lifecycle;
 mod render;
+mod renderer;
 mod review_cmd;
 mod secrets;
 #[cfg(target_os = "linux")]
@@ -97,6 +98,7 @@ Options:
       --no-session        Do not write a session file
       --think             Show reasoning summaries
       --plain             Stream to stdout instead of the terminal UI
+      --renderer <r>      inline (default) | fullscreen-tachyonfx | fullscreen-iocraft
       --prompt-stdin      Read one UTF-8 prompt from stdin through EOF, not argv
       --goal              With a prompt: once it is answered, check it as the
                           session goal (see :goal) and keep working until
@@ -278,6 +280,8 @@ struct Opts {
     storage: Storage,
     think: bool,
     plain: bool,
+    /// How the interactive terminal draws (`--renderer`).
+    renderer: renderer::Renderer,
     browser: Option<PathBuf>,
     browser_profile: Option<PathBuf>,
     browser_viewport: Option<String>,
@@ -334,6 +338,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
         storage: Storage::SqliteJsonl,
         think: false,
         plain: false,
+        renderer: renderer::Renderer::Inline,
         browser: None,
         browser_profile: None,
         browser_viewport: None,
@@ -408,6 +413,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
             }
             "--cwd" => o.server_cwd = Some(next("--cwd")?.into()),
             "--attach" => o.attach = true,
+            "--renderer" => o.renderer = renderer::Renderer::parse(&next("--renderer")?)?,
             "--socket" => o.socket = Some(next("--socket")?.into()),
             "--web" | "--http" => o.http = true,
             "--allow-host" => o.allow_hosts.push(next("--allow-host")?),
@@ -616,7 +622,7 @@ fn auto_attach_args(args: impl IntoIterator<Item = String>) -> bool {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--socket" | "--resume" | "--provider" | "--model" | "-m" | "--effort"
-            | "--browser-profile" => {
+            | "--browser-profile" | "--renderer" => {
                 if args.next().is_none() {
                     return false;
                 }

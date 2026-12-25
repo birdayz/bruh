@@ -139,6 +139,8 @@ pub struct Session {
     /// Another bruh to run than this build's, with environment of its own:
     /// a baseline to measure against.
     program: Option<(std::path::PathBuf, Vec<(String, String)>)>,
+    /// More arguments, after the harness's own.
+    args: Vec<String>,
 }
 
 impl Session {
@@ -164,7 +166,15 @@ impl Session {
             journal: None,
             wrapper: Vec::new(),
             program: None,
+            args: Vec::new(),
         }
+    }
+
+    /// Pass `args` too (`--renderer fullscreen-iocraft`).
+    #[allow(dead_code)]
+    pub fn args(mut self, args: &[&str]) -> Self {
+        self.args.extend(args.iter().map(|arg| arg.to_string()));
+        self
     }
 
     pub fn size(mut self, cols: u16, rows: u16) -> Self {
@@ -387,6 +397,7 @@ impl Session {
         if self.no_context {
             cmd.arg("--no-context-files");
         }
+        cmd.args(&self.args);
         cmd.env(bruh_core::mock::SCRIPT_ENV, &script);
         cmd.env("HOME", &dir);
         // A daemon of whoever runs the tests must not adopt the terminal.

@@ -31,6 +31,7 @@ pub use frame::{Accepted, Frame};
 pub mod computers;
 mod input;
 mod keys;
+pub mod kit;
 pub mod link;
 mod live;
 pub use link::SecretControl;

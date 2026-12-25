@@ -65,7 +65,9 @@ mod seal;
 mod style;
 mod wrap;
 
-pub use render::{Groups, Highlighter, options, render, render_with};
+pub use render::{
+    Groups, Highlighter, Join, RowSource, options, render, render_with, render_with_sources,
+};
 pub use seal::boundary;
 pub use style::{Color, Row, Span, Style, plain, sketch};
 

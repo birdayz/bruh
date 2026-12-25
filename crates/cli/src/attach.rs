@@ -33,6 +33,7 @@ use tokio::sync::{mpsc, watch};
 type TaskTx = mpsc::UnboundedSender<pb::TaskUpdate>;
 
 use crate::Opts;
+use crate::renderer::Renderer;
 
 #[cfg(test)]
 #[path = "attach_proxy_tests.rs"]
@@ -352,14 +353,30 @@ async fn run_on(
         // detaches.
         options.daemon = Some(embedded.daemon);
         options.exit = Some(embedded.exit);
-        let ended = bruh_tui::run_embedded(start, root, options).await;
+        let ended = match opts.renderer {
+            Renderer::Inline => bruh_tui::run_embedded(start, root, options).await,
+            Renderer::FullscreenIocraft => {
+                bruh_tui_fullscreen_iocraft::run_embedded(start, root, options).await
+            }
+            Renderer::FullscreenTachyonfx => {
+                bail!("--renderer fullscreen-tachyonfx is not built in this binary")
+            }
+        };
         let _ = tokio::time::timeout(Duration::from_secs(2), pump).await;
         // Freeing a long conversation's cache is not worth waiting for on exit.
         let state = std::mem::take(&mut *link.state.lock().unwrap());
         std::thread::spawn(move || drop(state));
         return ended.map(Some);
     }
-    let result = bruh_tui::run_attached(start, root, options).await;
+    let result = match opts.renderer {
+        Renderer::Inline => bruh_tui::run_attached(start, root, options).await,
+        Renderer::FullscreenIocraft => {
+            bruh_tui_fullscreen_iocraft::run_attached(start, root, options).await
+        }
+        Renderer::FullscreenTachyonfx => {
+            bail!("--renderer fullscreen-tachyonfx is not built in this binary")
+        }
+    };
     let _ = tokio::time::timeout(Duration::from_secs(2), pump).await;
     let me = std::env::args().next().unwrap_or_else(|| "bruh".into());
     let socket = opts

@@ -1691,7 +1691,12 @@ pub(crate) const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴"
 
 /// A running call's heading and the rows of its command under it, drawn as
 /// they will be when it finishes.
-fn tool_running(name: &str, args: &str, frame: usize, places: &Places) -> Vec<Line<'static>> {
+pub(crate) fn tool_running(
+    name: &str,
+    args: &str,
+    frame: usize,
+    places: &Places,
+) -> Vec<Line<'static>> {
     let glyph = SPINNER[frame % SPINNER.len()];
     tool_rows(glyph, TOOL, name, args, places, &places.markdown.syntax)
 }

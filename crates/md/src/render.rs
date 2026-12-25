@@ -69,6 +69,45 @@ pub fn render_with(src: &str, width: usize, highlighter: Option<&dyn Highlighter
     render_with_tables(src, width, highlighter, &TableLayouts::new())
 }
 
+/// How a rendered row continues its source, for a frontend that copies
+/// selected rows as text: a wrapped paragraph is one line again, a code line
+/// is itself, without the indent the layout gave it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RowSource {
+    /// How this row joins the one before it.
+    pub join: Join,
+    /// Columns of container prefix (indent, list marker, quote bar, code
+    /// indent) this row starts with.
+    pub prefix: usize,
+    /// A row of a fenced or indented code block.
+    pub code: bool,
+}
+
+/// How a row joins the row before it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Join {
+    /// A new source line.
+    #[default]
+    Line,
+    /// The same paragraph, wrapped at a space.
+    Space,
+    /// The same line, broken where it did not fit (code).
+    Glued,
+}
+
+/// [`render_with`], with each row's [`RowSource`].
+pub fn render_with_sources(
+    src: &str,
+    width: usize,
+    highlighter: Option<&dyn Highlighter>,
+) -> Vec<(Row, RowSource)> {
+    let tables = TableLayouts::new();
+    let mut r = renderer(src, width, highlighter, Some(&tables), 0);
+    r.render_document();
+    debug_assert_eq!(r.rows.len(), r.sources.len());
+    r.rows.into_iter().zip(r.sources).collect()
+}
+
 /// Column allocations keyed by the table's byte offset in its layout source.
 pub(crate) type TableLayouts = BTreeMap<usize, Vec<usize>>;
 
@@ -141,6 +180,8 @@ fn renderer<'s>(
         i: 0,
         width: width.max(1),
         rows: Vec::new(),
+        sources: Vec::new(),
+        pending: RowSource::default(),
         prefix: Vec::new(),
         list_depth: 0,
         highlighter,
@@ -172,6 +213,10 @@ struct R<'s> {
     i: usize,
     width: usize,
     rows: Vec<Row>,
+    /// Beside `rows`, one each.
+    sources: Vec<RowSource>,
+    /// What the next row emitted is of its source.
+    pending: RowSource,
     prefix: Vec<Level>,
     list_depth: usize,
     highlighter: Option<&'s dyn Highlighter>,
@@ -259,6 +304,7 @@ impl<'s> R<'s> {
         if content && prefix_width > allowed {
             prefix = cut_front(prefix, prefix_width - allowed);
         }
+        let prefix_columns = prefix.iter().map(|s| s.text.width()).sum();
         let mut row = prefix;
         row.extend(spans);
         while let Some(last) = row.last_mut() {
@@ -274,6 +320,11 @@ impl<'s> R<'s> {
         self.rows.push(Row {
             spans: clip(row, self.width),
         });
+        self.sources.push(RowSource {
+            prefix: prefix_columns,
+            ..self.pending
+        });
+        self.pending.join = Join::Line;
     }
 
     fn blank(&mut self) {
@@ -292,7 +343,10 @@ impl<'s> R<'s> {
             })
             .collect();
         let width = self.content_width();
-        for row in wrap(&spans, width) {
+        for (n, row) in wrap(&spans, width).into_iter().enumerate() {
+            if n > 0 {
+                self.pending.join = Join::Space;
+            }
             self.emit(row);
         }
     }
@@ -550,9 +604,14 @@ impl<'s> R<'s> {
                 Some(groups) => hard_wrap_spans(highlighted(line, &groups[at]), width),
                 None => hard_wrap(&sanitize(line), CODE, width),
             };
-            for row in rows {
+            self.pending.code = true;
+            for (n, row) in rows.into_iter().enumerate() {
+                if n > 0 {
+                    self.pending.join = Join::Glued;
+                }
                 self.emit(row);
             }
+            self.pending.code = false;
         }
         self.prefix.pop();
     }
