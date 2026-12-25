@@ -116,7 +116,14 @@ fn keystroke_to_frame_while_streaming() {
             let mut pty = with(Session::new(&script).size(100, 30), renderer).start();
             pty.type_text("stream please");
             pty.send(key::ENTER);
-            pty.until_volatile(|vt| vt.screen().contains("Line 20 of"));
+            // Wrapped where the renderer's width puts it: words, not rows.
+            pty.until_volatile(|vt| {
+                vt.screen()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .contains("Line 20 of")
+            });
             let mut typed = String::new();
             for i in 0..30 {
                 let c = char::from(b'a' + (i % 26) as u8);
