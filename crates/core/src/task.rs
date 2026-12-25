@@ -28,7 +28,12 @@ const OUTPUTS_KEPT: usize = 100;
 /// Each agent gives foreground work (`slots`) and background work
 /// (`background_slots`) separate pools of this size so long-running background
 /// services cannot starve foreground calls, allowing up to `2 * MAX_RUNNING`
-/// total concurrent operations per agent.
+/// operations per agent to hold a permit at once. Foreground work handed off
+/// to the background after its foreground wait gives its foreground permit
+/// back and keeps running in neither pool (it cannot queue, already running,
+/// behind the background pool); handed off before it started, it waits for a
+/// background permit instead. Either way a handed-off server or watcher never
+/// holds a foreground slot.
 ///
 /// This is not how many may be accepted. A model that can defer can defer
 /// fifty, and fifty compilers at once helps nobody — but refusing the
@@ -98,6 +103,10 @@ pub struct Task {
     /// collected it since. A request the turn serves waits for it
     /// (`docs/specs/agents.md`, "A request waits for the task its turn waits on").
     awaited: bool,
+    /// Foreground work only: set when it is handed off to the background, so
+    /// its worker gives back the foreground permit it holds (or stops waiting
+    /// for one).
+    handoff: Option<tokio::sync::watch::Sender<bool>>,
 }
 
 impl Task {
@@ -544,7 +553,11 @@ struct Origin {
 /// `request #7`, or `requests #7, #8`.
 pub fn requests_named(ids: &[u64]) -> String {
     let list: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
-    let noun = if ids.len() == 1 { "request" } else { "requests" };
+    let noun = if ids.len() == 1 {
+        "request"
+    } else {
+        "requests"
+    };
     format!("{noun} {}", list.join(", "))
 }
 
@@ -851,6 +864,7 @@ impl Tasks {
                     lost: !open.notified,
                     receipt_call: None,
                     awaited: false,
+                    handoff: None,
                 },
             );
             g.aliases.insert(open.task.id.clone(), id);
@@ -919,7 +933,9 @@ impl Tasks {
     }
 
     /// Own foreground work without announcing it as a background task. A later
-    /// promotion only changes visibility; it never queues or polls work again.
+    /// promotion changes visibility and gives back the foreground permit (a
+    /// queued call waits for a background one instead); it never polls work
+    /// again or queues work that already runs.
     pub(crate) fn spawn_foreground(
         &self,
         tool: impl Into<String>,
@@ -973,6 +989,16 @@ impl Tasks {
         let journal = origin
             .journal
             .unwrap_or_else(crate::process::Journal::current);
+        // Foreground work learns of its handoff through this, to give its
+        // foreground permit back.
+        let (handoff, handed_off) = match &slots {
+            Some(pool) if Arc::ptr_eq(pool, &self.slots) => {
+                let (tx, rx) = tokio::sync::watch::channel(false);
+                (Some(tx), Some(rx))
+            }
+            _ => (None, None),
+        };
+        let background_slots = self.background_slots.clone();
         // Reserve the entry before polling, including its foreground ownership.
         let (id, guard) = {
             let mut g = self.inner.lock().unwrap();
@@ -1017,6 +1043,7 @@ impl Tasks {
                         .clone()
                         .or_else(|| journal.call().map(str::to_owned)),
                     awaited: false,
+                    handoff,
                 },
             );
             forget_old_outputs(&mut g);
@@ -1058,9 +1085,27 @@ impl Tasks {
         let public_id = self.public_id(id);
         let future = async move {
             let _ended = ended;
-            let _slot = match slots {
-                Some(slots) => Some(slots.acquire_owned().await.expect("task slots stay open")),
-                None => None,
+            // Promoted while queued, foreground work stops waiting for a
+            // foreground permit and waits for a background one: it has not
+            // started, so it is queued work like any background task.
+            let mut handed_off = handed_off;
+            let mut slot = match (slots, handed_off.as_mut()) {
+                (None, _) => None,
+                (Some(slots), None) => {
+                    Some(slots.acquire_owned().await.expect("task slots stay open"))
+                }
+                (Some(slots), Some(handoff)) => {
+                    let promoted = async { handoff.wait_for(|promoted| *promoted).await.is_ok() };
+                    let permit = tokio::select! {
+                        biased;
+                        permit = slots.acquire_owned() => permit,
+                        true = promoted => {
+                            handed_off = None;
+                            background_slots.acquire_owned().await
+                        }
+                    };
+                    Some(permit.expect("task slots stay open"))
+                }
             };
             {
                 let Some(inner) = inner.upgrade() else { return };
@@ -1081,7 +1126,28 @@ impl Tasks {
             }
             changes.send_replace(());
 
-            let mut done = match AssertUnwindSafe(fut).catch_unwind().await {
+            let run = AssertUnwindSafe(fut).catch_unwind();
+            tokio::pin!(run);
+            // Handed off while running, it gives its foreground permit back
+            // and keeps running here, polled by the same worker: a server
+            // handed off must not hold a foreground slot for as long as it
+            // lives. It does not queue for a background permit, being already
+            // running.
+            let mut outcome = None;
+            if let Some(mut handoff) = handed_off {
+                let promoted = async { handoff.wait_for(|promoted| *promoted).await.is_ok() };
+                tokio::select! {
+                    biased;
+                    done = &mut run => outcome = Some(done),
+                    true = promoted => drop(slot.take()),
+                }
+            }
+            let outcome = match outcome {
+                Some(outcome) => outcome,
+                None => run.await,
+            };
+            drop(slot);
+            let mut done = match outcome {
                 Ok(done) => done,
                 Err(panic) => {
                     let message = panic
@@ -1374,6 +1440,9 @@ impl Tasks {
                 return Self::unavailable(task);
             }
             let notify = !task.visible && task.result.is_some();
+            if let Some(handoff) = task.handoff.take() {
+                handoff.send_replace(true);
+            }
             if !task.visible {
                 task.visible = true;
                 Self::announce(&self.tx, id, &task.tool, task.state, task.result.as_ref());
@@ -1663,7 +1732,10 @@ mod tests {
             Done::ok("built")
         });
         state_is(&tasks, id, State::Running).await;
-        let output = tasks.activity().output(id).expect("a visible task has output");
+        let output = tasks
+            .activity()
+            .output(id)
+            .expect("a visible task has output");
         let mut changes = output.subscribe();
         tokio::time::timeout(Duration::from_secs(2), async {
             while output.read(0).end == 0 {
@@ -2240,6 +2312,69 @@ mod tests {
         assert_eq!(executions.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(tasks.slots.available_permits(), 1);
         drop(slots);
+    }
+
+    /// Issue #101: promotion gives back the foreground permit of running work.
+    #[tokio::test]
+    async fn handed_off_running_work_gives_back_its_foreground_permit() {
+        let tasks = Tasks::new();
+        let mut ids = Vec::new();
+        for _ in 0..MAX_RUNNING {
+            let id = tasks.spawn_foreground(
+                "bash",
+                "serve",
+                futures_util::future::pending::<Done>(),
+                Instant::now(),
+            );
+            state_is(&tasks, id, State::Running).await;
+            ids.push(id);
+        }
+        assert_eq!(tasks.slots.available_permits(), 0);
+        for &id in &ids {
+            assert!(!tasks.promote(id).is_error);
+        }
+        let next =
+            tasks.spawn_foreground("bash", "next", async { Done::ok("ran") }, Instant::now());
+        let done = tokio::time::timeout(Duration::from_secs(2), tasks.wait_result(next))
+            .await
+            .expect("handed-off work kept its foreground permits");
+        assert_eq!(done.text, "ran");
+        // Handed-off work counts against neither pool, and still runs.
+        assert_eq!(tasks.background_slots.available_permits(), MAX_RUNNING);
+        for &id in &ids {
+            assert_eq!(tasks.state(id), Some(State::Running));
+        }
+    }
+
+    /// Promoted before it started, foreground work waits for a background
+    /// permit instead of a foreground one.
+    #[tokio::test]
+    async fn handed_off_queued_work_waits_for_a_background_permit() {
+        let tasks = Tasks::new();
+        let foreground = tasks
+            .slots
+            .clone()
+            .acquire_many_owned(MAX_RUNNING as u32)
+            .await
+            .unwrap();
+        let background = tasks
+            .background_slots
+            .clone()
+            .acquire_many_owned(MAX_RUNNING as u32)
+            .await
+            .unwrap();
+        let id = tasks.spawn_foreground("bash", "late", async { Done::ok("ran") }, Instant::now());
+        let receipt: serde_json::Value = serde_json::from_str(&tasks.promote(id).text).unwrap();
+        assert_eq!(receipt["status"], "queued");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(tasks.state(id), Some(State::Queued));
+        drop(background);
+        let done = tokio::time::timeout(Duration::from_secs(2), tasks.wait_result(id))
+            .await
+            .expect("handed-off queued work still waited for a foreground permit");
+        assert_eq!(done.text, "ran");
+        assert_eq!(tasks.slots.available_permits(), 0);
+        drop(foreground);
     }
 
     #[tokio::test]

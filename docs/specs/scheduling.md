@@ -89,8 +89,15 @@ gating and resource acquisition must not run twice.
 Execution capacity and observers are accounted separately. A parked observer
 must not occupy a worker slot required by the operation it observes. Background
 ownership cannot acquire a second execution permit, queue already-running work
-behind another semaphore, or suspend supervision of its process. There is no
-agent-wide tool-execution lock: owned background work cannot exclude later tool
+behind another semaphore, or suspend supervision of its process. Foreground and
+background work have separate execution pools so background work cannot starve
+foreground calls, and that includes work handed off after its foreground wait:
+the handoff gives its foreground permit back at once. Already running, it keeps
+running uncounted by either pool; not yet started (every foreground slot was
+busy), it leaves the foreground queue to wait for a background permit, and its
+receipt says it had not started rather than that it was still running. Handed-off
+servers and watchers therefore never keep later foreground calls from starting.
+There is no agent-wide tool-execution lock: owned background work cannot exclude later tool
 calls merely because it is still running. Direct response batches retain their
 declared ordering; nested and cross-agent I/O remain optimistic rather than
 acquiring shared edit/file locks.
