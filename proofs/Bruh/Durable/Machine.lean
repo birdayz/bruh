@@ -14,7 +14,7 @@ Code modelled:
 * `crates/core/src/agent.rs:2023-2041`  the model step's commit
 * `crates/core/src/agent.rs:2083-2271`  `Agent::run_calls`
 * `crates/core/src/agent.rs:1428-1475`  `Agent::interrupt` / `repair_interrupt`
-* `crates/core/src/agent.rs:1750-1764`, `3128-3136` the end of a turn
+* `crates/core/src/agent.rs:1750-1764`, `agent.rs:3128-3136` the end of a turn
 * `crates/core/src/agent.rs:716-775`    `Agent::recover`
 * `crates/core/src/agent.rs:1073-1115`  `Agent::replay_ending`
 * `crates/core/src/agent.rs:1121-1172`  `Agent::replay_continuing`
@@ -43,7 +43,7 @@ inductive Spool where
   session's process. Nothing about it is persisted" (`docs/specs/computers.md`).
 * `todo`: calls this executor still has to start: the calls a model step
   returned (`crates/core/src/agent.rs:2077`) or the calls recovery decided to run again
-  (`Agent::recovering`, `crates/core/src/agent.rs:770`, `1712-1717`).
+  (`Agent::recovering`, `crates/core/src/agent.rs:770`, `agent.rs:1712-1717`).
 * `flying`: the group being run: its `CallsStarted` is committed, its results
   are not (`crates/core/src/agent.rs:2089-2166`).
 * `launched`: the tool of this call was invoked by this executor.
@@ -113,7 +113,7 @@ inductive Step (eff : Bool → Id → Effect) : St → St → Prop
   | accept (s : St) (ha : s.v.alive = true) (hp : s.d.noPending) :
       Step eff s (s.commit ((if s.d.working then [] else [.fact .turnStarted]) ++ [.user]))
   /-- The provider answered: its items are committed, and the calls it asked
-  for are to be run (`crates/core/src/agent.rs:2023-2041`, `2077`). Call ids are new. -/
+  for are to be run (`crates/core/src/agent.rs:2023-2041`, `agent.rs:2077`). Call ids are new. -/
   | step (s : St) (cs : List Id) (ha : s.v.alive = true) (hw : s.d.working = true)
       (hp : s.d.noPending) (hm : s.d.mustAnswer = true)
       (hf : ∀ c, c ∈ cs → s.d.called c = false) :
@@ -147,7 +147,7 @@ inductive Step (eff : Bool → Id → Effect) : St → St → Prop
       (hs : s.w.spool c = .running ∨ s.w.spool c = .exited) :
       Step eff s { s with v := { s.v with launched := upd s.v.launched c true } }
   /-- A supervised command whose spool has neither is reported cut off, and is
-  not started (`crates/core/src/tools/bash.rs:502-503`, `930-938`). -/
+  not started (`crates/core/src/tools/bash.rs:502-503`, `bash.rs:930-938`). -/
   | foundCutOff (s : St) (c : Id) (ha : s.v.alive = true) (hf : s.v.flying c = true)
       (hl : s.v.launched c = false) (he : eff s.v.att c = .detached)
       (hs : s.w.spool c = .cutOff) :
@@ -174,7 +174,7 @@ inductive Step (eff : Bool → Id → Effect) : St → St → Prop
   | collect (s : St) (c : Id) (ha : s.v.alive = true) (hr : s.d.answer c ≠ none) :
       Step eff s { s with w := { s.w with spool := upd s.w.spool c .none } }
   /-- The model answered and nothing is queued: the turn ends
-  (`crates/core/src/agent.rs:1750-1764`, `3128-3136`). -/
+  (`crates/core/src/agent.rs:1750-1764`, `agent.rs:3128-3136`). -/
   | endTurn (s : St) (ha : s.v.alive = true) (hw : s.d.working = true) (hp : s.d.noPending)
       (hm : s.d.mustAnswer = false) :
       Step eff s (s.commit [.fact (.turnEnded .done)])

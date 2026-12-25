@@ -2,7 +2,7 @@
   Bruh.Lifecycle.Tree — the agents table as an ownership tree.
 
   Models `bruh_agents::Agents` (crates/agents/src/lib.rs): the table of live
-  agents of one session (`Table::slots`, 522-552), creation in two critical
+  agents of one session (`Table::slots`, lib.rs:522-552), creation in two critical
   sections around an await (`build_agent` lib.rs:1461-1599: `reserve` lib.rs:2730-2738, then
   `install` lib.rs:1602-1693), `delete_as` (lib.rs:2037-2106), `Shared::close` (lib.rs:451-463) and
   `attach_root` (lib.rs:965-1004).
@@ -76,7 +76,7 @@ inductive Act where
   | reserve (name creator : Nat)
   /-- `install`: the creation of `name` completes. -/
   | install (name : Nat)
-  /-- The creation fails or is dropped (`Reservation::drop`, 2748-2763). -/
+  /-- The creation fails or is dropped (`Reservation::drop`, lib.rs:2748-2763). -/
   | abandon (name : Nat)
   | delete (name : Nat)
   /-- `Shared::close`: `Agents::shutdown`, `suspend`, the last owner's drop. -/
@@ -121,8 +121,8 @@ def below (a : Nat) (s : Slot) : Bool := s.ancestors.contains a
 def doomed (a : Nat) (s : Slot) : Bool := s.name == a || below a s
 
 /-- The table's step function: one case per critical section of
-    crates/agents/src/lib.rs:1461-1693 (creation), 2037-2106 (deletion),
-    451-463 (close) and 965-1004 (session switch), as listed at `Act`. -/
+    crates/agents/src/lib.rs:1461-1693 (creation), lib.rs:2037-2106 (deletion),
+    lib.rs:451-463 (close) and lib.rs:965-1004 (session switch), as listed at `Act`. -/
 def apply (t : Table) : Act → Table
   | .reserve name creator =>
     if name != 0 && !taken t name && live t creator then

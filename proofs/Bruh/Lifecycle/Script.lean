@@ -195,7 +195,7 @@ inductive Phase where
   /-- Only waiting for host calls or answers: gave its admission up
       (`Admission::release`, lib.rs:1509). -/
   | idle
-  /-- Has work again, waiting to take an admission (`reacquire`, 1039-1073). -/
+  /-- Has work again, waiting to take an admission (`reacquire`, lib.rs:1039-1073). -/
   | reacquiring
   /-- Blocked in `execSync`/`execFileSync` (`wait_sync`, lib.rs:1899-1938):
       keeps its admission, as scripting.md says. -/

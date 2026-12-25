@@ -129,7 +129,7 @@ inductive Act where
   deriving DecidableEq, Repr
 
 /-- Teardown leaves a detached group alone once the process is suspending
-    (`teardown_groups`, process.rs:283-289; `Drop for Group`, 631-633). -/
+    (`teardown_groups`, process.rs:283-289; `Drop for Group`, process.rs:631-633). -/
 def Group.exempt (suspended : Bool) (g : Group) : Bool := suspended && g.detached
 
 /-- `adopt_with`, first half (process.rs:560-565): the group is inserted into
@@ -553,7 +553,7 @@ inductive Act where
   | die (i : Nat)
   /-- Stop `k` runs `Stopping::signal` on group `i` (process.rs:467-477). -/
   | signal (k i : Nat)
-  /-- Stop `k` ends, however it ends (`Drop for Stopping`, 482-489). -/
+  /-- Stop `k` ends, however it ends (`Drop for Stopping`, process.rs:482-489). -/
   | endStop (k : Nat)
   deriving DecidableEq, Repr
 

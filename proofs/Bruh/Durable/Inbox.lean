@@ -31,7 +31,7 @@ namespace Bruh.Durable.Inbox
 * `count`: how many times it was accepted into history (a ghost).
 * `put`: it was ever put (a ghost).
 * `discarded`: it was explicitly dropped: withdrawn, cleared, or its
-  conversation was replaced (`crates/core/src/inbox.rs:938-951`, `1122-1131`, `1636-1645`).
+  conversation was replaced (`crates/core/src/inbox.rs:938-951`, `inbox.rs:1122-1131`, `inbox.rs:1636-1645`).
 * `queued`: it is in the executor's in-memory queue.
 * `alive`: an executor has the journal open. -/
 structure St where
@@ -57,14 +57,14 @@ inductive Step : St → St → Prop
       Step s { s with stored := upd s.stored i true, put := upd s.put i true,
                       queued := upd s.queued i true }
   /-- The entry is accepted: one batch commits the input and
-  `InputAccepted {ids: [i]}` (`crates/core/src/agent.rs:2843-2844`, `2890-2904`, `3197-3212`). -/
+  `InputAccepted {ids: [i]}` (`crates/core/src/agent.rs:2843-2844`, `agent.rs:2890-2904`, `agent.rs:3197-3212`). -/
   | accept (s : St) (i : Id) (ha : s.alive = true) (hq : s.queued i = true) :
       Step s { s with accepted := upd s.accepted i true, count := upd s.count i (s.count i + 1),
                       queued := upd s.queued i false }
   /-- After the commit the entry is removed from the store, best effort
   (`Stored::forget`, `crates/core/src/inbox.rs:88-107`, called at `crates/core/src/agent.rs:2845`,
-  `2905`; also what `restore_durable` does with accepted entries,
-  `crates/core/src/inbox.rs:864-867`, `891-893`). -/
+  `agent.rs:2905`; also what `restore_durable` does with accepted entries,
+  `crates/core/src/inbox.rs:864-867`, `inbox.rs:891-893`). -/
   | forget (s : St) (i : Id) (hacc : s.accepted i = true) :
       Step s { s with stored := upd s.stored i false }
   /-- Queued input is dropped on purpose, and its entry with it

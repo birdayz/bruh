@@ -12,7 +12,7 @@
     another model step and runs another tool.
   * `fixed_deleted_agent_is_silent`: stopping the turn in the same critical
     section that removes the slot (what `Agents::shutdown_observed` already
-    does with `slot.stop.notify_one()`, 874-876) makes every later step
+    does with `slot.stop.notify_one()`, lib.rs:874-876) makes every later step
     impossible.
 -/
 import Bruh.Lifecycle.Basic
@@ -25,7 +25,7 @@ open Bruh.Lifecycle
 structure S where
   /-- The slot left the table: `delete` returned to its caller. -/
   deleted : Bool := false
-  /-- The driver still polls the agent's turn (`agent.run_pending`, 3435). -/
+  /-- The driver still polls the agent's turn (`agent.run_pending`, lib.rs:3435). -/
   polled : Bool := true
   /-- `retire` signalled the agent's process groups (lib.rs:485-490). -/
   signalled : Bool := false
@@ -65,7 +65,7 @@ theorem code_deleted_agent_acts :
 
 /-- The repair: `delete` also stops the turn (the driver's biased select takes
     the stop before it polls the turn again, crates/agents/src/lib.rs:3428-3436;
-    `shutdown_observed` already does this, 874-876). -/
+    `shutdown_observed` already does this, lib.rs:874-876). -/
 def applyFixed (s : S) : Act → S
   | .delete => { s with deleted := true, polled := false }
   | .signal => if s.deleted then { s with signalled := true } else s

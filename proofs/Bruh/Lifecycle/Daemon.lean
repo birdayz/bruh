@@ -2,10 +2,10 @@
   Bruh.Lifecycle.Daemon — what a terminal that closes leaves running.
 
   Models one conversation hosted by a daemon (`Conversation`,
-  crates/web/src/conversation.rs): its watchers (`WatcherGuard`, 3214-3218,
-  3604-3611), the leases RPCs hold on it (`ConversationLease`, 3283-3286,
-  3613-3643), the hub's idle reaper (`Hub::reap`, 4240-4259; `idle_for`,
-  3488-3502), and the root loop's numbered turns with their `Stopper`
+  crates/web/src/conversation.rs): its watchers (`WatcherGuard`, conversation.rs:3214-3218,
+  3604-3611), the leases RPCs hold on it (`ConversationLease`, conversation.rs:3283-3286,
+  3613-3643), the hub's idle reaper (`Hub::reap`, conversation.rs:4240-4259; `idle_for`,
+  conversation.rs:3488-3502), and the root loop's numbered turns with their `Stopper`
   (crates/core/src/driver.rs:50-74, 293-314).
 
   Proved:

@@ -28,7 +28,7 @@ inductive Fate where
   | waiting
   /-- `Handoffs::poll` returned it to the execution (handoffs.rs:98-116). -/
   | taken
-  /-- Dropped with the table (`finish`/`cancel`, 136-147). What dropping means
+  /-- Dropped with the table (`finish`/`cancel`, handoffs.rs:136-147). What dropping means
       is the value's business: an `Answer` goes to its requester's inbox. -/
   | dropped
   /-- `put` refused it: the execution had ended (handoffs.rs:73-82). The producer disposes
@@ -103,8 +103,8 @@ def Value.drop (v : Value) : Value :=
 def isEnded (s : State) : Bool := s.ended != .running
 
 /-- The table's step function: one case per section under its lock
-    (handoffs.rs:73-82 `put`, 85-92 `hold`, 98-116 `poll`, 136-142 `finish`,
-    145-147 `cancel`). -/
+    (handoffs.rs:73-82 `put`, handoffs.rs:85-92 `hold`, handoffs.rs:98-116 `poll`, handoffs.rs:136-142 `finish`,
+    handoffs.rs:145-147 `cancel`). -/
 def apply (s : State) : Act → State
   | .put =>
     if isEnded s then { s with values := s.values ++ [{ fate := .givenBack, settled := 1 }] }

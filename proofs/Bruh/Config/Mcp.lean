@@ -91,7 +91,7 @@ inductive Step : State → State → Prop where
         setups := upd s.setups (s.gen + 1) (s.setups (s.gen + 1) + 1)
         published := none }
   /-- `reconcile` removes an entry that has no connection (mcp/src/lib.rs:962-994;
-  also 800-801 and 901-916): close the source, cancel the setup, abort the
+  also lib.rs:800-801 and lib.rs:901-916): close the source, cancel the setup, abort the
   timer. The cancelled task still finishes; the timer may already have fired. -/
   | removeIdle {s : State} {e : Entry} (hr : s.running = some e) (hn : e.conn = none) :
       Step s { s with running := none, published := none }
@@ -860,7 +860,7 @@ The daemon mounts one reconciler's sources into every conversation's registry
 set, publishes it into each mount (`publish_all`, mcp/src/shared.rs:201-229) and returns
 the *first* rejection while the other mounts keep what they were given. The
 reconciler takes that `Err` as the failure of the generation and revokes the
-connection (mcp/src/lib.rs:1285, 1363-1380; mcp/src/lib.rs:768-778 with 1484-1534).
+connection (mcp/src/lib.rs:1285, 1363-1380; mcp/src/lib.rs:768-778 with lib.rs:1484-1534).
 
 Reproduced against the code: `audit/config/repro/tests/mcp_mounts.rs`.
 -/

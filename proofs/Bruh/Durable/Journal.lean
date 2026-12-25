@@ -67,18 +67,18 @@ variable {α ρ : Type}
 
 /-- Scan the remaining bytes; `cur` is the line read so far.
 
-Models the loop of `scan_with`/`decode_share` (`crates/session-store/src/journal.rs:415-433`, `535-556`):
+Models the loop of `scan_with`/`decode_share` (`crates/session-store/src/journal.rs:415-433`, `journal.rs:535-556`):
 
 * a line that ends in a newline must decode, or the scan fails
   (`crates/session-store/src/journal.rs:423-427`: "invalid journal record");
 * a final line with no newline that decodes is a record, and is remembered as
-  unterminated (`crates/session-store/src/journal.rs:420`, `429-430`);
+  unterminated (`crates/session-store/src/journal.rs:420`, `journal.rs:429-430`);
 * a final line with no newline that is incomplete ends the scan: it is the torn
   tail (`crates/session-store/src/journal.rs:422`);
 * a final line with no newline that is malformed fails the scan.
 
 The parallel decoding of shares is not modelled: it visits lines in file order
-and stops at the first failure (`crates/session-store/src/journal.rs:388`, `393-395`). -/
+and stops at the first failure (`crates/session-store/src/journal.rs:388`, `journal.rs:393-395`). -/
 def scanAux [DecidableEq α] (c : Codec α ρ) : List α → List α → Scan α ρ → Option (Scan α ρ)
   | [], [], s => some s
   | [], cur@(_ :: _), s =>

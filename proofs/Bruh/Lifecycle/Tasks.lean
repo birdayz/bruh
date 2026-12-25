@@ -44,7 +44,7 @@ inductive Pool where
     `waiting`: at `slots.acquire_owned().await` (task.rs:1061-1064).
     `body`: at `fut.catch_unwind().await` (task.rs:1084).
     `epilogue`: recorded a visible result, about to push its completion marker
-    (1122-1127; no await point, so it cannot be cancelled there).
+    (task.rs:1122-1127; no await point, so it cannot be cancelled there).
     `gone`: returned, or dropped by the runtime after an abort. -/
 inductive Worker where
   | none | waiting | body | epilogue | gone
@@ -87,7 +87,7 @@ structure Task where
   /-- `JoinHandle::abort` was called on the worker. -/
   aborted : Bool := false
   /-- Between the two critical sections of `spawn_owned` (task.rs:977-1027
-      and 1134-1143): the worker is spawned, its handle not yet installed. -/
+      and task.rs:1134-1143): the worker is spawned, its handle not yet installed. -/
   installing : Bool := false
   /-- The worker holds a permit of `pool` (`_slot`, task.rs:1061-1064). -/
   holds : Bool := false
@@ -184,7 +184,7 @@ def Task.push (t : Task) : Task :=
   else t
 
 /-- The runtime drops an aborted worker at an await point (`spawn_owned` has
-    two: task.rs:1061-1064 and 1084): the tool's future and everything it owns
+    two: task.rs:1061-1064 and task.rs:1084): the tool's future and everything it owns
     (its process groups) go with it. The aborts are `Tasks::cancel`
     (task.rs:1480-1505) and `close_inner` (task.rs:417-428). -/
 def Task.dropWorker (t : Task) : Task :=
@@ -270,7 +270,7 @@ def Task.closeOne (t : Task) : Task :=
 
 /-- The table's actions, one per critical section of task.rs. Each is named
     after the operation above that cites its code; admission is
-    task.rs:744-760, 923-939 and 941-957. -/
+    task.rs:744-760, 923-939 and task.rs:941-957. -/
 inductive Act where
   /-- Admit work (`spawn_foreground`, `spawn_with`, `spawn_coordinator`). -/
   | spawn (pool : Pool) (visible : Bool)

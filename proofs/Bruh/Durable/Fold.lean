@@ -335,7 +335,7 @@ theorem fold_owed (rs : List Rec) (id src : Id) :
   | none => simp [D.init]
   | some b => simp
 
-/-- A held request is an owed one (`crates/core/src/durable.rs:160-164`, `156-159`). -/
+/-- A held request is an owed one (`crates/core/src/durable.rs:160-164`, `durable.rs:156-159`). -/
 theorem run_held_owed (d : D) (rs : List Rec)
     (h : ∀ id, (d.held id).isSome → (d.owed id).isSome) :
     ∀ id, ((d.run rs).held id).isSome → ((d.run rs).owed id).isSome := by
