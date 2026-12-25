@@ -3,13 +3,13 @@
 
   Models `bruh_agents::Agents` (crates/agents/src/lib.rs): the table of live
   agents of one session (`Table::slots`, 522-552), creation in two critical
-  sections around an await (`build_agent` 1461-1599: `reserve` 2730-2738, then
-  `install` 1602-1693), `delete_as` (2037-2106), `Shared::close` (451-463) and
-  `attach_root` (965-1004).
+  sections around an await (`build_agent` lib.rs:1461-1599: `reserve` lib.rs:2730-2738, then
+  `install` lib.rs:1602-1693), `delete_as` (lib.rs:2037-2106), `Shared::close` (lib.rs:451-463) and
+  `attach_root` (lib.rs:965-1004).
 
   The root is agent `0`; it has no slot and is always live. A slot records its
   chain of ancestors, parent first, ending in the root: the abstraction of the
-  parent-name walk of `is_descendant` (2676-2689), justified by
+  parent-name walk of `is_descendant` (lib.rs:2676-2689), justified by
   `tree_is_closed`, which says the walk only ever meets live slots.
 
   Proved, for every interleaving of creations, deletions, closes and session
@@ -49,9 +49,9 @@ structure Slot where
 structure Build where
   name : Nat
   creator : Nat
-  /-- The creator's incarnation, for `check_life` (577-592); none for the root. -/
+  /-- The creator's incarnation, for `check_life` (lib.rs:577-592); none for the root. -/
   creatorLife : Option Nat
-  /-- `Life::generation` of the build (2732-2735). -/
+  /-- `Life::generation` of the build (lib.rs:2732-2735). -/
   gen : Nat
   deriving DecidableEq, Repr
 
@@ -313,7 +313,7 @@ theorem delete_removes_subtree (t : Table) (a : Nat) (hopen : t.closed = false)
 
 /-- **`closed_table_is_empty`.** Once `Shared::close` ran, the table holds no
     agent, in that state and every later one: a creation still in flight
-    cannot install (1612-1618). -/
+    cannot install (lib.rs:1612-1618). -/
 theorem closed_table_is_empty (acts more : List Act)
     (hc : (run apply {} acts).closed = true) :
     (run apply (run apply {} acts) more).slots = [] := by

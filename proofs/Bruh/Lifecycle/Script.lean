@@ -7,7 +7,7 @@
     in flight, the rest queued in submission order (`Submitter`,
     crates/script/src/lib.rs:1712-1793);
   * the interpreter admissions: at most four interpreters execute at once,
-    process-wide (crates/script/src/lib.rs:642-648, `Admission` 1027-1074);
+    process-wide (crates/script/src/lib.rs:642-648, `Admission` lib.rs:1027-1074);
   * the execution permits of the agent's operation table
     (`Bruh.Lifecycle.Tasks.slots_bounded`).
 
@@ -69,7 +69,7 @@ def refill (maxPending : Nat) : Nat → Nat → Nat → Nat × Nat
     else (inFlight, queued)
 
 /-- The window's step function: `submit` (crates/script/src/lib.rs:1728-1775),
-    `received` (1779-1792), delivery to the guest (1532-1571). -/
+    `received` (lib.rs:1779-1792), delivery to the guest (lib.rs:1532-1571). -/
 def apply (s : S) : Act → S
   | .submit =>
     if s.count ≥ s.maxCalls then s

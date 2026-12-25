@@ -2,10 +2,10 @@
 # bruh's own writers of the configuration file
 
 Model of the read-modify-write every in-process writer performs
-(`crates/config/src/schema.rs`): `save_selection` (1426-1444),
-`save_mcp_enabled` (1446-1467), `update_mcp_server` (1474-1501),
-`save_mcp_settings` (1506-1550), `save_computer_provider` (1565-1584),
-`remove_computer_provider` (1587-1613).
+(`crates/config/src/schema.rs`): `save_selection` (schema.rs:1426-1444),
+`save_mcp_enabled` (schema.rs:1446-1467), `update_mcp_server` (schema.rs:1474-1501),
+`save_mcp_settings` (schema.rs:1506-1550), `save_computer_provider` (schema.rs:1565-1584),
+`remove_computer_provider` (schema.rs:1587-1613).
 
 Each one takes the advisory lock on `<path>.lock` (`config_write_lock`,
 config/src/schema.rs:1760-1774), reads the file at that point (`read_config_text`,

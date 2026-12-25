@@ -4,9 +4,9 @@ import Bruh.Config.Basic
 # The MCP reconciler: generations, fencing, connection ownership
 
 Model of the drive loop of `crates/mcp/src/lib.rs:690-936` for one configured
-server id (`reconcile` 939-1070, `start_setup` 1072-1101, `schedule_retry`
-1103-1115, `retry_generation` 1117-1144, `finish` 1232-1414, `publish_catalog`
-1417-1453, `unhealthy_generation` 1484-1534). Server ids are independent in the
+server id (`reconcile` lib.rs:939-1070, `start_setup` lib.rs:1072-1101, `schedule_retry`
+lib.rs:1103-1115, `retry_generation` lib.rs:1117-1144, `finish` lib.rs:1232-1414, `publish_catalog`
+lib.rs:1417-1453, `unhealthy_generation` lib.rs:1484-1534). Server ids are independent in the
 code except through tool-name collisions, which appear here as a rejected
 publication.
 

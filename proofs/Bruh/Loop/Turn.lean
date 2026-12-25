@@ -12,8 +12,9 @@ What is modelled
   with its id.
 * Every transition of `State` that changes phase or history: `accept_unowed_input`
   (state.rs:329-344, used by `accept_input`, `accept_input_from`, `begin_turn`), `begin_work`
-  (290-296), `provider_returned` (353-368), `provider_silent` (384-394), `tool_finished`
-  (410-429), `begin_stop_check` / `finish_stop_check` (396-406), `interrupt` (436-442, 484-504).
+  (state.rs:290-296), `provider_returned` (state.rs:353-368), `provider_silent`
+  (state.rs:384-394), `tool_finished` (state.rs:410-429), `begin_stop_check` /
+  `finish_stop_check` (state.rs:396-406), `interrupt` (state.rs:436-442, 484-504).
 
 What the model hides
 * Item payloads; `owed`; cost; model and effort.

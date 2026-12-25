@@ -31,7 +31,7 @@ inductive Fate where
   /-- Dropped with the table (`finish`/`cancel`, 136-147). What dropping means
       is the value's business: an `Answer` goes to its requester's inbox. -/
   | dropped
-  /-- `put` refused it: the execution had ended (73-82). The producer disposes
+  /-- `put` refused it: the execution had ended (handoffs.rs:73-82). The producer disposes
       of it, which for an `Answer` is again its requester's inbox. -/
   | givenBack
   deriving DecidableEq, Repr
@@ -73,17 +73,18 @@ structure State where
     line ranges below are in crates/core/src/execution/handoffs.rs (`put` is
     handoffs.rs:73-82). -/
 inductive Act where
-  /-- `Handoffs::put` (73-82). -/
+  /-- `Handoffs::put` (handoffs.rs:73-82). -/
   | put
   /-- The value's future becomes ready (the environment). -/
   | arrive (i : Nat)
-  /-- `Handoffs::poll` (98-116), by the interpreter. -/
+  /-- `Handoffs::poll` (handoffs.rs:98-116), by the interpreter. -/
   | poll (i : Nat)
-  /-- `Handoffs::hold` (85-92). -/
+  /-- `Handoffs::hold` (handoffs.rs:85-92). -/
   | hold
-  /-- `Handoffs::finish` (136-142): the execution returned, failed or hit a limit. -/
+  /-- `Handoffs::finish` (handoffs.rs:136-142): the execution returned, failed or hit a limit. -/
   | finish
-  /-- `Handoffs::cancel` (145-147): `Ending` dropped without `finish` (181-187). -/
+  /-- `Handoffs::cancel` (handoffs.rs:145-147): `Ending` dropped without `finish`
+      (handoffs.rs:181-187). -/
   | cancel
   deriving DecidableEq, Repr
 

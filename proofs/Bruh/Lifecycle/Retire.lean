@@ -2,10 +2,10 @@
   Bruh.Lifecycle.Retire — what a deleted agent still does.
 
   `Agents::delete_as` (crates/agents/src/lib.rs:2037-2106) removes the agent
-  from the table and hands its slot to `retire_later` (509-519). `retire`
-  (481-505) first gives the agent's process groups their grace *while its
-  driver keeps polling the turn* (485-490), and only then closes its
-  operations and aborts the driver (491-496).
+  from the table and hands its slot to `retire_later` (lib.rs:509-519). `retire`
+  (lib.rs:481-505) first gives the agent's process groups their grace *while its
+  driver keeps polling the turn* (lib.rs:485-490), and only then closes its
+  operations and aborts the driver (lib.rs:491-496).
 
   * `code_deleted_agent_acts` (refuted property, reproduced): in that grace a
     call whose process was signalled returns, and the deleted agent takes
@@ -27,7 +27,7 @@ structure S where
   deleted : Bool := false
   /-- The driver still polls the agent's turn (`agent.run_pending`, 3435). -/
   polled : Bool := true
-  /-- `retire` signalled the agent's process groups (485-490). -/
+  /-- `retire` signalled the agent's process groups (lib.rs:485-490). -/
   signalled : Bool := false
   /-- Ghost: model steps and tool calls the agent made after `deleted`. -/
   lateSteps : Nat := 0

@@ -33,16 +33,16 @@ def St.isOpen : St → Bool
   | _ => false
 
 /-- Which execution pool a worker draws its permit from: `Tasks::slots`
-    (foreground, task.rs:572-574, `spawn_foreground` 923-939),
-    `Tasks::background_slots` (task.rs:575-577, `spawn_with` 744-760), or none
+    (foreground, task.rs:572-574, `spawn_foreground` task.rs:923-939),
+    `Tasks::background_slots` (task.rs:575-577, `spawn_with` task.rs:744-760), or none
     for a coordinator (`spawn_coordinator`, task.rs:941-957). -/
 inductive Pool where
   | fg | bg | coord
   deriving DecidableEq, Repr
 
 /-- Where the worker future of `spawn_owned` is (task.rs:1059-1128).
-    `waiting`: at `slots.acquire_owned().await` (1061-1064).
-    `body`: at `fut.catch_unwind().await` (1084).
+    `waiting`: at `slots.acquire_owned().await` (task.rs:1061-1064).
+    `body`: at `fut.catch_unwind().await` (task.rs:1084).
     `epilogue`: recorded a visible result, about to push its completion marker
     (1122-1127; no await point, so it cannot be cancelled there).
     `gone`: returned, or dropped by the runtime after an abort. -/

@@ -31,9 +31,9 @@ open Bruh.Lifecycle
 inductive APc where
   /-- The child is spawned; `adopt` has not inserted it yet. -/
   | spawned
-  /-- `root.insert` / `scope.insert` done (560-565); `closed` not read yet. -/
+  /-- `root.insert` / `scope.insert` done (process.rs:560-565); `closed` not read yet. -/
   | inserted
-  /-- `closed` read (577-579): the guard exists. -/
+  /-- `closed` read (process.rs:577-579): the guard exists. -/
   | adopted
   deriving DecidableEq, Repr
 
@@ -44,10 +44,10 @@ inductive TPc where
   | closed
   /-- `self.teardown_groups()` read. -/
   | snapped
-  /-- `Stopping::signal` done (464-479). -/
+  /-- `Stopping::signal` done (process.rs:464-479). -/
   | signalled
   /-- Returned: every group it waited on is gone, or the deadline passed and
-      the rest were sent `SIGKILL` (501-510). -/
+      the rest were sent `SIGKILL` (process.rs:501-510). -/
   | done
   deriving DecidableEq, Repr
 

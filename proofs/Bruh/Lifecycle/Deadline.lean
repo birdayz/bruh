@@ -226,8 +226,8 @@ def tasksShutdown : D := .seq terminate (.seq .instant settle)
 def interruptAndShutdown : D := .seq .instant (.seq terminate (.seq .instant settle))
 
 /-- `retire` (crates/agents/src/lib.rs:481-505) for `n` agents: their scopes
-    terminated at once (485-490), then closed and aborted, then one shared
-    deadline for every driver and worker (497-504). -/
+    terminated at once (lib.rs:485-490), then closed and aborted, then one shared
+    deadline for every driver and worker (lib.rs:497-504). -/
 def retire (n : Nat) : D :=
   .seq (.all n terminate) (.seq .instant (.timeout GRACE (.each n (.seq .unbounded .unbounded))))
 
@@ -248,7 +248,7 @@ def conversationSuspend (n : Nat) (r : D) : D :=
   .seq (agentsSuspend n) (.seq .instant (sessionClose r))
 
 /-- `Conversation::close_as(false)` (crates/web/src/conversation.rs:3561-3601):
-    the root's processes and the agents at once (3580-3586), then the same
+    the root's processes and the agents at once (conversation.rs:3580-3586), then the same
     ending. -/
 def conversationClose (n : Nat) (r : D) : D :=
   .seq (.par terminate (agentsShutdown n)) (.seq .instant (sessionClose r))
