@@ -1,0 +1,78 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 17.26s
+     Running tests/child_agent_mcp.rs (<scratch>/repro-target/debug/deps/child_agent_mcp-c3603a7e48642303)
+running 1 test
+test a_child_agents_mcp_tools_fail_forever_after_the_server_reconnects ... before: root -> pid 1857045, child -> pid 1857045
+after reconnect: root -> pid 1857789
+after reconnect: child attempt 0 -> error=true: MCP server was removed or reconfigured
+after reconnect: child attempt 1 -> error=true: MCP server was removed or reconfigured
+after reconnect: child attempt 2 -> error=true: MCP server was removed or reconfigured
+ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.06s
+     Running tests/compaction_reload.rs (<scratch>/repro-target/debug/deps/compaction_reload-f1956436146f463d)
+running 2 tests
+test a_fresh_engine_repeats_the_summary_requests_the_old_one_had_completed ... first attempt: compaction stopped after 195479 of 540183 transcript bytes; retry to resume: overloaded: fixture failure
+summary requests: resumed = 6, restarted = 9
+ok
+test a_trigger_only_edit_replaces_the_compactor_generation_and_its_engine ... after trigger_percent 80 -> 70: same instance = false
+ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s
+     Running tests/mcp_mounts.rs (<scratch>/repro-target/debug/deps/mcp_mounts-6ebb1995fd32b1db)
+running 3 tests
+test a_later_colliding_mount_takes_a_ready_server_down_at_its_next_catalog ... status after refresh: Degraded { summary: "two tools are both called `docs.query`" }
+plain registry: []
+ok
+test a_registry_mounted_after_the_rejection_receives_the_revoked_tools ... registry mounted after the rejection: ["docs.query"]
+ok
+test one_colliding_mount_fails_the_generation_and_leaves_revoked_tools_published ... status after first setup: Degraded { summary: "two tools are both called `docs.query`" }
+plain registry: ["docs.query"]
+colliding registry: ["docs.query"]
+connection revoked: true
+status after second setup: Degraded { summary: "two tools are both called `docs.query`" }
+ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+     Running tests/mcp_orphan.rs (<scratch>/repro-target/debug/deps/mcp_orphan-2d856633bb385924)
+running 1 test
+test a_grandchild_that_ignores_sigterm_survives_hot_removal_and_shutdown ... teardown returned after 1.002219513s
+leader 1858809 alive: false; worker 1858812 alive: true; worker parent: Some(2128561)
+ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.02s
+     Running tests/mcp_setup_panic.rs (<scratch>/repro-target/debug/deps/mcp_setup_panic-77ae68efd1ec60c5)
+running 1 test
+test a_panicking_setup_leaves_the_generation_applying_and_settle_never_returns ... 
+thread 'a_panicking_setup_leaves_the_generation_applying_and_settle_never_returns' (1860701) panicked at tests/mcp_setup_panic.rs:27:9:
+a bug in a connector or in the SDK under it
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+after 3 s: settle returned = false, state = Applying
+ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.01s
+     Running tests/read_cap_global.rs (<scratch>/repro-target/debug/deps/read_cap_global-b071e64e3844f422)
+running 1 test
+test the_read_cap_changes_under_a_pinned_step_and_can_regress ... A's pinned step: read returned 1000 bytes, then 51000 bytes
+B's pinned step after A's next snapshot: read returned 1000 bytes
+ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+     Running tests/runtime_close_and_writers.rs (<scratch>/repro-target/debug/deps/runtime_close_and_writers-d9e4cb473d860b68)
+running 2 tests
+test runtime_close_waits_for_every_lease ... with a lease outstanding, close() finished: false
+ok
+test the_toggle_writer_writes_a_file_the_hub_rejects ... save_mcp_enabled: Ok(())
+update_mcp_server: Err("agents.max_live must be positive")
+ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.89s
+     Running tests/shared_compactor.rs (<scratch>/repro-target/debug/deps/shared_compactor-1605e8b8e528a990)
+running 1 test
+test agents_sharing_the_handle_serialize_on_one_engine ... while the root's compaction runs: ["start"]
+ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+     Running tests/torn_compaction_request.rs (<scratch>/repro-target/debug/deps/torn_compaction_request-c5ef4534af35926b)
+running 1 test
+test a_reload_between_the_two_snapshots_tears_the_compaction_request ... standard mode offers ["bash", "script", "tasks"]; script mode offers ["script"]
+torn request: system prompt of `script` mode, tools of `standard` mode: ["bash", "script", "tasks"]
+ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.06s
+     Running unittests src/lib.rs (<scratch>/repro-target/debug/deps/bruh_cli-83b9563be84c80d7)
+running 1 test
+test daemon::tests::providers::audit_a_superseded_provider_build_is_published ... hub revision 3 has no `temp`; registry offers `temp`: true
+ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 252 filtered out; finished in 0.45s

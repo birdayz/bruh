@@ -1,0 +1,26 @@
+[package]
+name = "audit-config-repro"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+
+[dev-dependencies]
+bruh-mcp = { path = "../../../crates/mcp" }
+bruh-core = { path = "../../../crates/core" }
+bruh-config = { path = "../../../crates/config" }
+tokio = { version = "1", features = ["full", "test-util"] }
+async-trait = "0.1"
+serde_json = "1"
+libc = "0.2"
+bruh-agents = { path = "../../../crates/agents" }
+bruh-session-store = { path = "../../../crates/session-store" }
+bruh-script = { path = "../../../crates/script" }
+anyhow = "1"
+tempfile = "3"
+
+[patch.crates-io]
+rquickjs-sys = { path = "../../../third_party/rquickjs-sys" }
