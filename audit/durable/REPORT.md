@@ -823,6 +823,25 @@ Passed on to `fix-96-97`:
    was run ("no spool proves never started"). Safe. The RFC's recovery row for
    a started detached call should drop "spawn it if it never started".
 
+`fix-96-97` answered (not checked against a PR yet; none is open):
+
+- Points 1, 2 and 4 are taken into the RFC text of the fix: the spool rule as
+  load-bearing, the residual of point 2 stated, "spawn it if it never started"
+  removed for started detached calls.
+- Point 3: no test pins it. Their argument: groups run one after another, so
+  what is open at an exit is the rest of the last started group `G` and the
+  unstarted calls after it; `G` ended because it is one exclusive call or
+  because the next call is exclusive, and either way an exclusive call stands
+  between the started and the unstarted ones in the list recovery batches
+  again. The argument needs one more premise, which the model also takes: a
+  tool has the same scheduling class (parallel or exclusive) when the list is
+  batched at recovery as when the step was batched.
+- The two assumptions of the model are confirmed: `compute.attach` on a
+  restored agent connects afresh and is from then on the agent's own choice
+  (attach and detach happen only inside a script call, or by a pin at spawn);
+  and `Attached` is committed in the first `commit_state` batch, of any kind,
+  after the attached computer differs from the last one journaled.
+
 ### 10.4 Still open
 
 - **TLA+.** `DurableExecution.tla` is not updated yet. The changes are the ones
