@@ -340,6 +340,31 @@ theorem notice_lost_when_drained_observed :
     [(true, true, false, 0, 0, Worker.gone)] := by
   decide
 
+/-! ### Observing is not owning -/
+
+/-- **`dropping_an_observer_cancels_nothing`.** An observation that ends —
+    a blocking collect interrupted, a foreground wait whose turn was stopped
+    after its work was handed off — leaves the task exactly as it was: same
+    state, same worker, same handle, not aborted. "Cancelling an observer of an
+    existing task does not cancel that task" (scheduling.md § Terms). -/
+theorem dropping_an_observer_cancels_nothing (t : Task) :
+    t.unobserve.st = t.st ∧ t.unobserve.worker = t.worker ∧ t.unobserve.handle = t.handle ∧
+    t.unobserve.aborted = t.aborted ∧ t.unobserve.result = t.result ∧
+    t.unobserve.present = t.present := by
+  unfold Task.unobserve
+  split <;> simp
+
+/-- **`collecting_open_work_changes_nothing`.** A collect that finds the
+    task still queued or running (`tasks collect` with `now` or `wait_ms`, a
+    bounded wait that ran out) reports its state and changes nothing: it does
+    not consume, restart or stop the work. -/
+theorem collecting_open_work_changes_nothing (t : Task) (h : t.st.isOpen = true) :
+    t.collect = t := by
+  unfold Task.collect
+  split
+  · rfl
+  · rfl
+
 /-! ### Terminal states are final -/
 
 theorem getElem?_append_some {α : Type} {l : List α} {j : Nat} {t : α} (x : List α)

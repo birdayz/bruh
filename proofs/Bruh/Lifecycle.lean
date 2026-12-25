@@ -10,7 +10,7 @@
   | module | models | headline theorems |
   |---|---|---|
   | `Tasks`, `TasksOwn` | `task::Tasks` (operation table) | `tasks_owned`, `open_task_is_supervised`, `no_orphan_future`, `close_cancels_everything`, `wait_resolves_after_close`, `coordinator_holds_no_permit` |
-  | `TasksResults` | results, notices, journal facts per task | `terminal_is_final`, `result_delivered_once`, `one_notice`, `background_task_accounted`, `notice_is_owed`, `journal_facts_once`; refuted without its hypothesis: `notice_lost_when_drained_observed` |
+  | `TasksResults` | results, notices, journal facts per task | `terminal_is_final`, `result_delivered_once`, `one_notice`, `background_task_accounted`, `notice_is_owed`, `journal_facts_once`, `dropping_an_observer_cancels_nothing`, `collecting_open_work_changes_nothing`; refuted without its hypothesis: `notice_lost_when_drained_observed` |
   | `TasksSlots` | execution permits | `slots_bounded`; refuted: `handed_off_work_keeps_its_foreground_permit`, `foreground_starvation` |
   | `TasksTeardown` | after `close_inner` | `pending_never_grows`, `a_worker_can_always_go`, `workers_settle_after_close`, `settle_schedule_exists`, `interrupt_window` |
   | `TaskFacts` | `take_facts` / `commit_state` | refuted: `code_settled_before_started`, `code_start_never_journaled`, `code_spool_removed_before_result`; the repair: `fixed_started_first`, `fixed_start_is_released`, `fixed_spool_after_result` |

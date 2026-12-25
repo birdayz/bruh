@@ -20,6 +20,8 @@ open Bruh.Lifecycle
 #print axioms Tasks.notice_is_owed
 #print axioms Tasks.notice_lost_when_drained_observed
 #print axioms Tasks.journal_facts_once
+#print axioms Tasks.dropping_an_observer_cancels_nothing
+#print axioms Tasks.collecting_open_work_changes_nothing
 #print axioms Tasks.slots_bounded
 #print axioms Tasks.handed_off_work_keeps_its_foreground_permit
 #print axioms Tasks.foreground_starvation

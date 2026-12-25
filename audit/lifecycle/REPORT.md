@@ -9,7 +9,7 @@ Audited at `05f323f7` (origin/main). Advisory: no code or spec of bruh was chang
   `proofs/lean-toolchain`) is byte-identical to the other auditors', so the
   four areas merge without conflicts.
 - Check everything: `audit/lifecycle/check.sh` builds the proofs, fails on any
-  `sorry`, and prints the axioms of the 68 headline theorems (only `propext`,
+  `sorry`, and prints the axioms of the 70 headline theorems (only `propext`,
   `Classical.choice`, `Quot.sound`). About 75 s cold, seconds warm.
 - Reproductions of every refuted property the code can show:
   `audit/lifecycle/repro/` (`run.sh` applies them to a throwaway worktree).
@@ -53,9 +53,10 @@ it, the reproduction, and the smallest fix.
 
 ### F1. Handed-off foreground work keeps its foreground permit (medium-high)
 
-**Property refuted.** "Each agent gives foreground work and background work
-separate pools … so long-running background services cannot starve foreground
-calls" (`crates/core/src/task.rs:28-31`); scheduling.md § Work admission:
+**Property refuted.** "Each agent gives foreground work (`slots`) and
+background work (`background_slots`) separate pools of this size so
+long-running background services cannot starve foreground calls"
+(`crates/core/src/task.rs:28-31`); scheduling.md § Work admission:
 "owned background work cannot exclude later tool calls merely because it is
 still running".
 
@@ -124,7 +125,7 @@ code's own comment at `execution.rs:1508-1509`.
    continuation without it, the fact stays in `Inner::started` and is never in
    the journal.
 
-**Reproduction.** `audit_g1_…` in `repro/task_reattach_g1_g2_g3.rs`: after
+**Reproduction.** `audit_g1_…` in `repro/task_reattach_g1_g2_g3_n2.rs`: after
 two more turns the journal holds `TaskStarted` for the script only; after
 `recover` the nested task's handle resolves to "belongs to a different or
 expired task owner … did not record its tasks". The receipt had said "You will
@@ -371,6 +372,15 @@ Model: `Tasks` (`crates/core/src/task.rs`), with the worker future of
     (`cancel_attached`, task.rs:1510-1516), and `close_inner` racing admission.
 - `terminal_is_final`: once finished, failed or cancelled, no action changes a
   task's state. One outcome per operation.
+- The handoff of foreground work to the background is inside this: the call
+  disarms its guard and promotes with no await between
+  (`scheduling.rs:114-116`), and the model lets `cancelAttached` and `promote`
+  come in either order. Whichever is first, the work has one owner after it:
+  the table as a background task, or nobody because it was cancelled and its
+  hidden entry removed.
+- `dropping_an_observer_cancels_nothing`, `collecting_open_work_changes_nothing`:
+  observing is not owning. An observation that ends, and a collect that finds
+  the work still open, change nothing about it.
 - Process groups: `Process.no_group_outlives_teardown` (below) is the ownership
   statement for `Group` and `Scope`.
 - Agents: `Tree.tree_is_closed`: every live agent's parent is the root or a
@@ -714,6 +724,14 @@ accounted separately":**
 > **Proved:** at most `MAX_RUNNING` operations hold a permit of each pool
 > ([`slots_bounded`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)) and a
 > coordinator holds none (`coordinator_holds_no_permit`).
+
+**In "Terms and invariants", at "Wait: observation of an operation …":**
+
+> **Proved:** an observation that ends leaves the operation's state, worker
+> and handle as they were
+> ([`dropping_an_observer_cancels_nothing`](../../proofs/Bruh/Lifecycle/TasksResults.lean)),
+> and a collect that finds the work still queued or running changes nothing
+> (`collecting_open_work_changes_nothing`).
 
 **In "Races, completion and failure", at "Several waiters cannot consume the
 same final result twice":**
