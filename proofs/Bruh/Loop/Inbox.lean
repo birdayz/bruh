@@ -453,7 +453,7 @@ structure Sys where
   dropped : List Entry := []
   /-- `Queue::running` is a command of this generation (inbox.rs:229-233). -/
   running : Bool := false
-  /-- Next enqueue sequence (`Ledger::next_input`, delivery.rs:156). -/
+  /-- Next enqueue sequence (`Ledger::next_input`, crates/core/src/delivery.rs:156). -/
   next : Nat := 0
 
 /-- Proof-side: the kind of a step, so runs can count boundaries. -/
