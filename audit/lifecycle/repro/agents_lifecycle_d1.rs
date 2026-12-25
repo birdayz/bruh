@@ -15,7 +15,14 @@ async fn audit_d1_a_deleted_agent_takes_another_step_and_writes_a_file() {
         "echo $$ > \"{p}.tmp\"; mv \"{p}.tmp\" \"{p}\"; sleep 300",
         p = pgid_file.display()
     );
-    let stubborn = "trap '' TERM; while :; do sleep 1; done";
+    // The command that holds the grace open: it ignores SIGTERM, and says so
+    // only once it does (a SIGTERM before the trap would end it at once and
+    // the grace with it).
+    let stubborn_file = dir.path().join("stubborn.pgid");
+    let stubborn = format!(
+        "trap '' TERM; echo $$ > \"{p}.tmp\"; mv \"{p}.tmp\" \"{p}\"; while :; do sleep 1; done",
+        p = stubborn_file.display()
+    );
     let provider: Arc<dyn bruh_core::Provider> = script(serde_json::json!([
         {"agent": "worker", "calls": [
             {
@@ -55,12 +62,15 @@ async fn audit_d1_a_deleted_agent_takes_another_step_and_writes_a_file() {
     agents.create(ROOT, request).await.unwrap();
     agents.send(ROOT, "worker", "start it").unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !pgid_file.exists() {
-        assert!(Instant::now() < deadline, "the command never started");
+    while !pgid_file.exists() || !stubborn_file.exists() {
+        assert!(Instant::now() < deadline, "the commands never started");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let pgid: i32 = std::fs::read_to_string(&pgid_file).unwrap().trim().parse().unwrap();
+    let stubborn_pgid: i32 =
+        std::fs::read_to_string(&stubborn_file).unwrap().trim().parse().unwrap();
     assert!(group_exists(pgid));
+    assert!(group_exists(stubborn_pgid));
     assert!(!after.exists());
 
     let deleted_at = Instant::now();
@@ -71,12 +81,29 @@ async fn audit_d1_a_deleted_agent_takes_another_step_and_writes_a_file() {
         agents.entry("worker").is_some(),
         after.exists()
     );
-    // Give the background retirement its whole bound.
-    tokio::time::sleep(GRACE * 2 + Duration::from_millis(500)).await;
+    // Give the background retirement its whole bound, and note when things
+    // happen in it.
+    let (mut long_gone, mut stubborn_gone, mut written) = (None, None, None);
+    while deleted_at.elapsed() < GRACE * 2 + Duration::from_millis(500) {
+        if long_gone.is_none() && !group_exists(pgid) {
+            long_gone = Some(deleted_at.elapsed());
+        }
+        if stubborn_gone.is_none() && !group_exists(stubborn_pgid) {
+            stubborn_gone = Some(deleted_at.elapsed());
+        }
+        if written.is_none() && after.exists() {
+            written = Some(deleted_at.elapsed());
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     eprintln!(
-        "AUDIT-D1 {:?} after delete: process group alive: {}; file written by the deleted agent exists: {}",
+        "AUDIT-D1 after delete: the killed command was gone at {long_gone:?}, the file appeared at {written:?}, the SIGTERM-ignoring command was gone (SIGKILL at the end of the grace) at {stubborn_gone:?}"
+    );
+    eprintln!(
+        "AUDIT-D1 {:?} after delete: process groups alive: {} {}; file written by the deleted agent exists: {}",
         deleted_at.elapsed(),
         group_exists(pgid),
+        group_exists(stubborn_pgid),
         after.exists()
     );
     if after.exists() {

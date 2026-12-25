@@ -183,7 +183,8 @@ async fn audit_g2_task_settled_is_journaled_before_task_started() {
     let (tx, _rx) = crate::event::channel();
     assert!(next.run_pending(&tx).await.unwrap());
     let (_, notice) = seen(&provider);
-    eprintln!("AUDIT-G2 notice after restart: {notice}");
+    // On one line, so that a filter on the prefix keeps all of it.
+    eprintln!("AUDIT-G2 notice after restart: {}", notice.replace('\n', " | "));
     assert!(notice.contains(crate::durable::TASK_LOST), "{notice}");
 }
 

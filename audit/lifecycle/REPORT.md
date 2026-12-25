@@ -208,9 +208,10 @@ watchdog (`crates/cli/src/lifecycle.rs:175-191`). The specified concurrent
 close is 2.02 s.
 
 **Reproduction** (`repro/audit_w1.rs`, real `bruh daemon`, mock provider,
-script mode, `SIGTERM`): 1 conversation 5.4 s exit 0; 3 conversations 7.0 s
-exit 0; 8 conversations 15.2 s, **exit 1**, stderr `bruh: teardown took over
-15s; exiting`. About 2 s per conversation on a 5 s floor (the service drain
+script mode, `SIGTERM`; three runs): 1 conversation 5.1 to 5.4 s, exit 0;
+3 conversations 6.3 to 7.0 s, exit 0; 8 conversations 15.1 to 15.2 s,
+**exit 1**, stderr `bruh: teardown took over 15s; exiting`. About 2 s per
+conversation on a 5 s floor (the service drain
 that runs beside it, `crates/web/src/lib.rs:555`). The command in each
 conversation is one a script started, so it has a temporary spool and is an
 ordinary group: `suspend_detached` does not exempt it. In script mode every
@@ -247,10 +248,15 @@ again, a tool runs). Only then `abort` (lib.rs:491-496).
 
 **Reproduction.** `repro/agents_lifecycle_d1.rs`: the worker runs a
 foreground `bash` and a background command that ignores `SIGTERM` (so the
-grace stays open). `delete` returns in 31 ms with the worker gone from the
-table and no file; 4.5 s later the file `written by an agent that had been
-deleted` exists. Without a process holding the grace open the window is one
-20 ms poll and the step usually does not fit.
+grace stays open; the test waits until that command says its trap is set).
+`delete` returns in 25 to 60 ms with the worker gone from the table and no
+file; the killed foreground command is gone at the same moment; the file
+`written by an agent that had been deleted` appears 0.23 to 1.1 s after the
+delete (six runs, all showing it); the `SIGTERM`-ignoring command gets its
+`SIGKILL` at the end of the grace, 2.0 s after the delete. Without a process
+holding the grace open the window is one 20 ms poll and the step does not fit:
+in one run on a loaded machine the `SIGTERM` arrived before the command had
+set its trap, the grace ended at once, and no file was written.
 
 **Scope.** The same order is in `Agents::shutdown` and in the web
 `Conversation::close` for the root's turn (`conversation.rs:3544-3547,

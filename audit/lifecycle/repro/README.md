@@ -36,7 +36,7 @@ AUDIT-G2 journal order: ["ToolResult(f1)", "TaskSettled x1", "ToolResult(s2)", "
 AUDIT-G2 live state of the task: Some(Cancelled); journal fold says open: true
 AUDIT-G2 needs_work_at (keeps the journal in the working index): true
 AUDIT-G2 after restart the cancelled task is: Some(Failed)
-AUDIT-G2 notice after restart: … - Task …:3 (`hang`) was lost in a restart of bruh: it ran inside bruh, so it was stopped and its result is gone. It may have partly run: check its effects before repeating it.
+AUDIT-G2 notice after restart: Background task notification. The following tasks you started have finished. … |  | - Task …:3 (`hang`) was lost in a restart of bruh: it ran inside bruh, so it was stopped and its result is gone. It may have partly run: check its effects before repeating it.
 
 AUDIT-G3 batch of x1 = #9 (TaskSettled in it: true), batch of x2 (the collect) = #10 (TaskSettled in it: false)
 AUDIT-G3 spool existed when x1's batch was written: true; when x2's batch was written: false
@@ -47,15 +47,27 @@ AUDIT-G3 recovery's answer to the collect call x2: ["(interrupted: bruh restarte
 AUDIT-N2 process started by deferred work: in the agent's scope: true; in the root scope: true
 AUDIT-N2 process started inside Tool::run: in the agent's scope: false; in the root scope: true
 
-AUDIT-D1 delete returned ["worker"] after 31ms; worker still listed: false; file exists at return: false
-AUDIT-D1 4.5s after delete: process group alive: false; file written by the deleted agent exists: true
+AUDIT-D1 delete returned ["worker"] after 25.293903ms; worker still listed: false; file exists at return: false
+AUDIT-D1 after delete: the killed command was gone at Some(25.358285ms), the file appeared at Some(229.940414ms), the SIGTERM-ignoring command was gone (SIGKILL at the end of the grace) at Some(2.008447323s)
+AUDIT-D1 4.505477878s after delete: process groups alive: false false; file written by the deleted agent exists: true
 AUDIT-D1 file content: "written by an agent that had been deleted"
 
-AUDIT-W1 conversations=1 exit_after=5.4s status=Some(0) watchdog_fired=false commands_left=0
-AUDIT-W1 conversations=3 exit_after=7.0s status=Some(0) watchdog_fired=false commands_left=0
+AUDIT-W1 conversations=1 exit_after=5.2s status=Some(0) watchdog_fired=false commands_left=0
+AUDIT-W1 conversations=3 exit_after=6.3s status=Some(0) watchdog_fired=false commands_left=0
 AUDIT-W1 conversations=8 exit_after=15.2s status=Some(1) watchdog_fired=true commands_left=0
 AUDIT-W1   daemon stderr: bruh: teardown took over 15s; exiting
 ```
+
+`run.sh` was run end to end twice against a fresh worktree and a third time
+against the same one; the block above is from the last run. The tests print
+and assert little: read the lines.
+
+D1 needs the grace to stay open, so its background command ignores `SIGTERM`
+and writes its pgid only once the trap is set; the test waits for that file.
+(An earlier version did not wait. On a machine under heavy load the `SIGTERM`
+then arrived before the trap, the command died, the grace ended at once and
+no file was written: the finding is a race the stubborn process makes wide,
+not an unconditional one.)
 
 The F1 test uses a 30 ms foreground wait where the product uses 120 s
 (`FOREGROUND_WAIT`, `crates/core/src/tool.rs:1133`); the receipt's wording
