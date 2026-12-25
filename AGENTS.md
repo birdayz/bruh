@@ -117,3 +117,13 @@ Three kinds of document, three jobs:
   [0036](docs/rfcs/0036-script-activity.md) what a script did, at a glance: its calls summarized by kind,
   [0037](docs/rfcs/0037-terminal-client.md) the terminal is always a client of `BruhService`, in process too.
 - [`docs/TODO.md`](docs/TODO.md) — the work queue. Not a design anywhere.
+
+## Proofs
+
+`proofs/` holds Lean models of the agent loop, durable execution, the
+configuration runtime and lifecycle, with machine-checked theorems that the
+specs cite by name. `proofs/check.sh` builds and checks them (it needs elan; CI
+runs it as the job `proofs`). A model cites the code it was read from by file
+and line: a change to cited code is read against its model, and CI reports the
+citations a pull request touches. [`proofs/README.md`](proofs/README.md) says
+how.
