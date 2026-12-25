@@ -68,16 +68,19 @@ def St.init : St :=
 
 inductive Step : St → St → Prop
   /-- A call returns a receipt: its result and `TaskStarted` in one batch
-  (H-receipt). A supervised command has its spool before it starts. -/
+  (H-receipt; `Tasks::promote`, `task.rs:1365-1409`; `take_facts`,
+  `task.rs:908-919`). A supervised command has its spool before it starts
+  (`bash.rs:476-493`). -/
   | start (s : St) (t : Id) (sup : Bool) (ha : s.alive = true) (hf : s.started t = false) :
       Step s { s with started := upd s.started t true, opened := upd s.opened t true,
                       supervised := upd s.supervised t sup, spool := upd s.spool t sup,
                       table := upd s.table t (some .running) }
-  /-- The task's work ends. -/
+  /-- The task's work ends (the operation's future completes in the table). -/
   | finish (s : St) (t : Id) (ha : s.alive = true) (hr : s.table t = some .running) :
       Step s { s with table := upd s.table t (some .finished) }
   /-- Its completion notice is accepted: the notice and `TaskNotified` in one
-  batch (H-report). -/
+  batch (H-report; `take_notification`, `task.rs:1450-1472`;
+  `append_task_notifications`, `agent.rs:2937-2984`). -/
   | notify (s : St) (t : Id) (ha : s.alive = true) (hr : s.table t = some .finished)
       (ho : s.opened t = true) (hn : s.notified t = false) :
       Step s { s with notified := upd s.notified t true, told := upd s.told t true,
@@ -89,23 +92,27 @@ inductive Step : St → St → Prop
       Step s { s with opened := upd s.opened t false, told := upd s.told t true,
                       tells := upd s.tells t (s.tells t + 1) }
   /-- The model collects it: the collect's result and `TaskSettled` in one
-  batch (H-report). A lost task's result says it was lost. -/
+  batch (H-report; `Tasks::take` and `result_or_state`, `task.rs:1185-1265`).
+  A lost task's result says it was lost (`restore_lost`, `task.rs:827-831`). -/
   | collect (s : St) (t : Id) (ha : s.alive = true)
       (hr : s.table t = some .finished ∨ s.table t = some .lost) (ho : s.opened t = true) :
       Step s { s with opened := upd s.opened t false, collected := upd s.collected t true }
-  /-- The model cancels it: the cancel's result and `TaskSettled` in one batch. -/
+  /-- The model cancels it: the cancel's result and `TaskSettled` in one batch
+  (`Tasks::cancel`, `task.rs:1480-1500`). -/
   | cancel (s : St) (t : Id) (ha : s.alive = true) (ho : s.opened t = true) :
       Step s { s with opened := upd s.opened t false, cancelled := upd s.cancelled t true,
                       table := upd s.table t none }
-  /-- A settled task's spool is removed (`collect_dirs`, after the batch). -/
+  /-- A settled task's spool is removed (`collect_dirs`, after the batch:
+  `agent.rs:3171-3180`; or at the next replay, `agent.rs:808-818`). -/
   | dropSpool (s : St) (t : Id) (ho : s.opened t = false) :
       Step s { s with spool := upd s.spool t false }
-  /-- The executor exits: the table is gone. -/
+  /-- The executor exits: the table (`task::Inner::tasks`, `task.rs:237`) is gone. -/
   | crash (s : St) (ha : s.alive = true) :
       Step s { s with alive := false, table := fun _ => none }
-  /-- Replay (`reattach_tasks`): every open task of this journal is registered
-  again under its handle; one whose spool is here runs its call again, which
-  reattaches; any other is lost. -/
+  /-- Replay (`reattach_tasks`, `agent.rs:800-878`): every open task of this
+  journal is registered again under its handle; one whose spool is here runs
+  its call again, which reattaches (`Tasks::reattach`, `task.rs:788-810`); any
+  other is lost (`Tasks::restore_lost`, `task.rs:816-866`). -/
   | recover (s : St) (ha : s.alive = false) :
       Step s { s with alive := true,
                       table := fun t => if s.opened t then

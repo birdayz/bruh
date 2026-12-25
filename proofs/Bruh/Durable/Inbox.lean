@@ -48,29 +48,37 @@ def St.init : St :=
 
 inductive Step : St → St → Prop
   /-- A producer queues input: the entry is written durably, then queued
-  (`persist` then `push_stored`). Ids are fresh (a UUID). -/
+  (`persist` then `push_stored`, `core/src/inbox.rs:782-807`;
+  `FileInbox::put`, `session-store/src/inbox.rs:190-203`). Ids are fresh
+  (a UUID, `inbox.rs:788`). -/
   | put (s : St) (i : Id) (ha : s.alive = true) (hf : s.put i = false) :
       Step s { s with stored := upd s.stored i true, put := upd s.put i true,
                       queued := upd s.queued i true }
   /-- The entry is accepted: one batch commits the input and
-  `InputAccepted {ids: [i]}`. -/
+  `InputAccepted {ids: [i]}` (`agent.rs:2843-2844`, `2890-2904`, `3197-3212`). -/
   | accept (s : St) (i : Id) (ha : s.alive = true) (hq : s.queued i = true) :
       Step s { s with accepted := upd s.accepted i true, count := upd s.count i (s.count i + 1),
                       queued := upd s.queued i false }
   /-- After the commit the entry is removed from the store, best effort
-  (`Stored::forget`; also what `restore_durable` does with accepted entries). -/
+  (`Stored::forget`, `core/src/inbox.rs:88-107`, called at `agent.rs:2845`,
+  `2905`; also what `restore_durable` does with accepted entries,
+  `inbox.rs:864-867`, `891-893`). -/
   | forget (s : St) (i : Id) (hacc : s.accepted i = true) :
       Step s { s with stored := upd s.stored i false }
-  /-- Queued input is dropped on purpose, and its entry with it. -/
+  /-- Queued input is dropped on purpose, and its entry with it
+  (`Inbox::withdraw`, `core/src/inbox.rs:938-951`; a replaced conversation,
+  `inbox.rs:1122-1131`, `agent.rs:2863-2871`; a cleared queue, `inbox.rs:1636-1645`). -/
   | discard (s : St) (i : Id) (ha : s.alive = true) (hq : s.queued i = true) :
       Step s { s with stored := upd s.stored i false, discarded := upd s.discarded i true,
                       queued := upd s.queued i false }
-  /-- The executor exits: the in-memory queue is gone. -/
+  /-- The executor exits: the in-memory queue (`Queue::entries`,
+  `core/src/inbox.rs:117-118`) is gone. -/
   | crash (s : St) (ha : s.alive = true) :
       Step s { s with queued := fun _ => false, alive := false }
   /-- The next executor restores the queue from the store: entries the journal
-  already accepted are removed, the others are queued (`restore_durable`), into
-  an empty queue. -/
+  already accepted are removed, the others are queued (`restore_durable`,
+  `core/src/inbox.rs:856-895`, from `Agent::restore_inbox`, `agent.rs:881-896`),
+  into an empty queue. -/
   | restore (s : St) (ha : s.alive = false) :
       Step s { s with stored := fun i => s.stored i && !s.accepted i,
                       queued := fun i => s.stored i && !s.accepted i, alive := true }
