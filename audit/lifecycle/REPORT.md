@@ -252,7 +252,7 @@ grace stays open; the test waits until that command says its trap is set).
 `delete` returns in 25 to 60 ms with the worker gone from the table and no
 file; the killed foreground command is gone at the same moment; the file
 `written by an agent that had been deleted` appears 0.23 to 1.1 s after the
-delete (six runs, all showing it); the `SIGTERM`-ignoring command gets its
+delete (five runs, all showing it); the `SIGTERM`-ignoring command gets its
 `SIGKILL` at the end of the grace, 2.0 s after the delete. Without a process
 holding the grace open the window is one 20 ms poll and the step does not fit:
 in one run on a loaded machine the `SIGTERM` arrived before the command had

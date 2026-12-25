@@ -58,9 +58,10 @@ AUDIT-W1 conversations=8 exit_after=15.2s status=Some(1) watchdog_fired=true com
 AUDIT-W1   daemon stderr: bruh: teardown took over 15s; exiting
 ```
 
-`run.sh` was run end to end twice against a fresh worktree and a third time
-against the same one; the block above is from the last run. The tests print
-and assert little: read the lines.
+`run.sh` was run end to end against a fresh worktree, and again against the
+same one after the D1 and G2 tests were revised (re-applied by hand,
+byte-identical to what `run.sh` appends); the D1 and W1 lines above are from
+those runs. The tests print and assert little: read the lines.
 
 D1 needs the grace to stay open, so its background command ignores `SIGTERM`
 and writes its pgid only once the trap is set; the test waits for that file.
