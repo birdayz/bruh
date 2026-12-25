@@ -629,12 +629,12 @@ chunk = 10
 
 [arms.cmp3-default]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-R3BUILD-x", config = { compaction = { trigger_tokens = 100000 } } }
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-c0e11cd3-x", config = { compaction = { trigger_tokens = 100000 } } }
 
 [arms.cmp3-reground]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-R3BUILD-x", config = { compaction = { trigger_tokens = 100000, reground = true } } }
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-c0e11cd3-x", config = { compaction = { trigger_tokens = 100000, reground = true } } }
 
 [arms.cmp3-mask]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-R3BUILD-x", config = { compaction = { trigger_tokens = 100000, mask = true } } }
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-c0e11cd3-x", config = { compaction = { trigger_tokens = 100000, mask = true } } }
