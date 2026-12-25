@@ -24,7 +24,7 @@ Audited at `05f323f7` (origin/main). Advisory: no code or spec of bruh was chang
 | F1 | medium-high (liveness) | Foreground work handed to the background after the 120 s wait keeps its *foreground* execution permit. Eight never-ending commands and no foreground operation of that agent starts again. | refuted in Lean, reproduced | [#101](https://github.com/birdayz/bruh/issues/101) |
 | G1 | medium | A background task started by a *background* script is never journaled. After a restart it is forgotten, not reported lost. | refuted in Lean, reproduced | [#102](https://github.com/birdayz/bruh/issues/102) |
 | G2 | medium-low | `TaskSettled` can be journaled before the task's `TaskStarted`; the fold keeps the task open for ever and a restart announces a cancelled task as lost. | refuted in Lean, reproduced | [#103](https://github.com/birdayz/bruh/issues/103) |
-| G3 | medium-low | A collected task is settled and its spool removed by a batch that does not hold the collecting call's result: a crash between two commits loses a finished command's output. (Found by audit-durable; modelled and reproduced here.) | refuted in Lean, reproduced | #103 (note) |
+| G3 | medium-low | A collected task is settled and its spool removed by a batch that does not hold the collecting call's result: a crash between two commits loses a finished command's output. (Found by audit-durable; modelled and reproduced here.) | refuted in Lean, reproduced | [#114](https://github.com/birdayz/bruh/issues/114) |
 | W1 | medium-low | The daemon closes its conversations one after another, not concurrently as lifecycle.md says. Eight busy conversations exceed the 15 s watchdog: exit 1, no grace for the rest. | refuted in Lean, reproduced with the real binary | [#109](https://github.com/birdayz/bruh/issues/109) |
 | D1 | low-medium | After `agents delete` returned, the deleted agent's turn is still polled while its processes get their grace: it takes another model step and runs another tool (it wrote a file). | refuted in Lean, reproduced | [#117](https://github.com/birdayz/bruh/issues/117) |
 | H1 | low (latent) | A completion marker drained while its task is observed is discarded and never re-queued. No code path does that today. | refuted in Lean (unreachable in the code) | [#117](https://github.com/birdayz/bruh/issues/117) |
@@ -601,6 +601,25 @@ result again, marked (core-tools.md:533); `close_inner` does not settle
 
 ## 5. Proposed spec changes
 
+**As landed.** The text proposed for the spec PR is the branch
+`spec/lifecycle` (one commit on `05f323f7`, `docs/specs` only), in the form
+the integrator set for all four areas: guarantees that hold today, each with
+its fully qualified theorem name, a link and a sentence on what the model
+hides; and where the code falls short of a sentence that states the intent,
+that sentence kept and followed by the one line `Known gap: #N.`, with no
+text for behaviour the code does not have yet. It differs from the drafts
+below in four ways. The Known gap lines are that one line, not the sentences
+drafted here. The "last sweep" row is part of the paragraph on process groups.
+"Each wait has a deadline" (lifecycle.md 65-67) also carries `Known gap:
+#109.`, for the close of a session's resources (N5). And "Background tasks
+across a restart" carries audit-durable's paragraph
+(`Bruh.Durable.Tasks.owed_notice_needs_work`) and its lines for #98 and #114.
+The branch also corrects one sentence of scripting.md (734-737), which said
+that only an explicit background invocation returns a receipt.
+
+What follows is the audit's own draft, kept as the reasoning behind that
+branch.
+
 Draft text. Each paragraph states a guarantee the proofs establish, names the
 abstraction, and gives the theorem to link (`proofs/Bruh/Lifecycle/…`). Text
 marked *after the fix* states a property that is false today and proved for
@@ -632,7 +651,7 @@ drafts (`../../proofs/…`) resolve from `docs/specs/` as they do from here.
 | lifecycle.md, after 197 | no group outlives a completed stop of its scope | `no_group_outlives_teardown`, `closed_scope_admits_nothing`, `closed_scope_kills_on_adoption`, `waited_group_is_gone_or_killed`, `one_live_graceful_signal`, `suspended_detached_is_left_alone` | now |
 | lifecycle.md, after 130 | background tasks, for the live table | `background_task_accounted`, `result_delivered_once`, `one_notice`, `notice_is_owed` | now |
 | lifecycle.md, after 130 | background tasks, for the journal: the last sentence | `journal_facts_once` | now |
-| lifecycle.md, after 130 | background tasks, for the journal: the three clauses before it | `fixed_started_first`, `fixed_start_is_released`, `fixed_spool_after_result` | with #102 and #103 |
+| lifecycle.md, after 130 | background tasks, for the journal: the three clauses before it | `fixed_started_first`, `fixed_start_is_released`, `fixed_spool_after_result` | with #102, #103 and #114 |
 | lifecycle.md, 273 | the last sweep | `hard_kill_reaches_every_owned_group`, `closed_scope_kills_on_adoption` | now |
 | lifecycle.md, 267-269 | no stop that ends a turn polls it | `fixed_deleted_agent_is_silent` | with #117 (D1) |
 | lifecycle.md, 296-298 | sessions close concurrently: the sentence stays (decided) | refuted today: `end_all_is_sequential`, `sequential_close_exceeds_watchdog` | true with #109; until then the Known gap line after 299, now |
@@ -650,7 +669,7 @@ drafts (`../../proofs/…`) resolve from `docs/specs/` as they do from here.
 | daemon.md, 624-628 | the stale paragraph (V2) | none | now: a correction of the spec alone |
 | agents.md, 34 | `delete` stops turns first | `fixed_deleted_agent_is_silent` | with #117 (D1) |
 | agents.md, 426-429 | the tree | `delete_removes_subtree`, `closed_table_is_empty`, `stale_build_cannot_install`, `dead_creator_cannot_install`, `tree_is_closed` | now |
-| lifecycle.md, after 130 | Known gap: task facts (proposed) | refuted today: `code_start_never_journaled`, `code_settled_before_started`, `code_spool_removed_before_result` | now; removed with #102 and #103 |
+| lifecycle.md, after 130 | Known gap: task facts (proposed) | refuted today: `code_start_never_journaled`, `code_settled_before_started`, `code_spool_removed_before_result` | now; removed with #102, #103 and #114 |
 | scheduling.md, after 96 | Known gap: the permit at a handoff (proposed) | refuted today: `foreground_starvation` | now; removed with #101 |
 | lifecycle.md, after 194 | Known gap: the scope of a process started inside a tool (proposed) | none (reproduced) | now; removed with #117 (N2) |
 | agents.md, after 34 | Known gap: a deleted agent's turn (proposed) | refuted today: `code_deleted_agent_acts` | now; removed with #117 (D1) |
@@ -928,7 +947,8 @@ paragraph says a task is recorded "as durable facts committed in the same
 batch as the result that names it"):
 
 > **Known gap ([#102](https://github.com/birdayz/bruh/issues/102),
-> [#103](https://github.com/birdayz/bruh/issues/103)):** a task that a
+> [#103](https://github.com/birdayz/bruh/issues/103),
+> [#114](https://github.com/birdayz/bruh/issues/114)):** a task that a
 > background script starts after its own receipt was committed is not
 > journaled; a task's `TaskSettled` can be journaled before its
 > `TaskStarted`; and a collected task's spool can be removed before the

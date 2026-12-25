@@ -258,8 +258,8 @@ theorem background_task_accounted (acts : List Act) (t : Task)
     scheduling discipline of the code. `accept_inbox` runs only between model
     steps (agent.rs:1789), after every call of the previous response has
     settled (`run_calls`, agent.rs:2083-2164), and an `Observation` lives only
-    inside such a call (scheduling.rs:95; execution.rs:1534, on a hidden
-    task). -/
+    inside such a call (crates/core/src/scheduling.rs:95;
+    crates/core/src/execution.rs:1534, on a hidden task). -/
 def Disciplined (acts : List Act) : Prop := ∀ a ∈ acts, ∀ i, a ≠ .drainObserved i
 
 theorem no_hazard_step (s : State) (a : Act) (ha : ∀ i, a ≠ .drainObserved i)

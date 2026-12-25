@@ -263,15 +263,15 @@ def endAll (k : Nat) (c : D) : D := .each k c
 def endAllSpec (k : Nat) (c : D) : D := .all k c
 
 /-- The teardown of the frontends that own their work, under its deadline
-    (crates/cli/src/lib.rs:2069-2112; daemon/embedded.rs:209-224), then the
+    (crates/cli/src/lib.rs:2069-2112; crates/cli/src/daemon/embedded.rs:209-224), then the
     runtime's bounded shutdown (crates/cli/src/lib.rs:1269). -/
 def frontendExit (teardown : D) : D :=
   .seq (.timeout TEARDOWN teardown) (.within RUNTIME_SHUTDOWN)
 
 /-- `lifecycle::watchdog` (crates/cli/src/lifecycle.rs:175-188): a thread
     outside the runtime that kills every owned group and exits after
-    `EXIT_LIMIT`, armed as teardown begins (cli/src/lib.rs:2044,
-    daemon.rs:82, daemon/embedded.rs:200). -/
+    `EXIT_LIMIT`, armed as teardown begins (crates/cli/src/lib.rs:2044,
+    crates/cli/src/daemon.rs:82, crates/cli/src/daemon/embedded.rs:200). -/
 def watchdog (everything : D) : D := .timeout EXIT_LIMIT everything
 
 /-! ## The bounds -/

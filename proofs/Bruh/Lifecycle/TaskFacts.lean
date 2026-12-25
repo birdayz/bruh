@@ -165,7 +165,7 @@ theorem heldOk_code (q : Q) (a : Act) (h : HeldOk q) : HeldOk (applyCode q a) :=
 /-- **`code_start_never_journaled`** (G1). A background script (call `1`)
     gets its receipt committed at once (`commit [1]`). When it later starts a
     background task of its own, `promote` keys that task's `TaskStarted` on
-    call `1` (execution.rs:1510-1518). No later batch holds the result of call
+    call `1` (crates/core/src/execution.rs:1510-1518). No later batch holds the result of call
     `1`, so the fact is never journaled, whatever else happens. After a restart
     the task is unknown: not reattached, not reported lost. -/
 theorem code_start_never_journaled (more : List Act) (h : NoLaterResult 1 more) :

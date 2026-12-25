@@ -99,7 +99,7 @@ structure Task where
   starts : Nat := 0
   /-- Ghost: `TaskSettled` facts produced (`Inner::settle`, task.rs:266-281). -/
   settles : Nat := 0
-  /-- `TaskFinished(id)` markers in the inbox (inbox.rs:1652-1654). -/
+  /-- `TaskFinished(id)` markers in the inbox (crates/core/src/inbox.rs:1652-1654). -/
   markers : Nat := 0
   /-- Ghost: one of its markers was discarded while something observed it. -/
   hazard : Bool := false

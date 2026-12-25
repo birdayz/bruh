@@ -6,7 +6,7 @@
   * `handed_off_work_keeps_its_foreground_permit` and `foreground_starvation`:
     the refutation of "background work cannot starve foreground calls"
     (task.rs:28-31). Foreground work that a direct call hands to the
-    background after its foreground wait (scheduling.rs:107-117) keeps its
+    background after its foreground wait (crates/core/src/scheduling.rs:107-117) keeps its
     *foreground* permit: `promote` only changes visibility (task.rs:1365-1409).
     Eight such never-ending commands exhaust the pool, and then no foreground
     operation of that agent starts again until one of them ends.
@@ -95,12 +95,12 @@ theorem slots_bounded (acts : List Act) (p : Pool) : used p (run apply init acts
 
 /-- A direct foreground call that is still running after its foreground wait:
     admitted hidden in the foreground pool (`spawn_foreground`), started, then
-    handed to the background (`promote`, scheduling.rs:111-117). -/
+    handed to the background (`promote`, crates/core/src/scheduling.rs:111-117). -/
 def handOff (i : Nat) : List Act := [.spawn .fg false, .install i, .start i, .promote i]
 
 /-- Eight such calls (eight servers, watchers or long builds the model
     started with a plain `bash` call), then a ninth foreground call. A trace
-    of `handOff` (scheduling.rs:107-117); the reproduction
+    of `handOff` (crates/core/src/scheduling.rs:107-117); the reproduction
     `audit/lifecycle/repro/scheduling_tests_f1.rs` runs it against the code. -/
 def starvationTrace : List Act :=
   handOff 0 ++ handOff 1 ++ handOff 2 ++ handOff 3 ++ handOff 4 ++ handOff 5 ++ handOff 6 ++
@@ -259,7 +259,7 @@ theorem starved_step (s : State) (a : Act) (ha : releasesFirst8 a = false) (h : 
     yet — the ninth foreground operation never starts, as long as none of the
     eight handed-off commands ends or has its aborted worker dropped. A direct
     call returns a `queued` receipt after its foreground wait; a call nested
-    in a script, which never yields (execution.rs:1491-1499), waits for ever. -/
+    in a script, which never yields (crates/core/src/execution.rs:1491-1499), waits for ever. -/
 theorem foreground_starvation (more : List Act) (hm : ∀ a ∈ more, releasesFirst8 a = false) :
     ∃ t, (run apply (run apply init starvationTrace) more).tasks[8]? = some t ∧
       t.st ≠ .running := by
