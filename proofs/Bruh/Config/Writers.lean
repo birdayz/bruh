@@ -8,10 +8,10 @@ Model of the read-modify-write every in-process writer performs
 `remove_computer_provider` (1587-1613).
 
 Each one takes the advisory lock on `<path>.lock` (`config_write_lock`,
-schema.rs:1760-1774), reads the file at that point (`read_config_text`,
-schema.rs:1776-1782), computes the new content, validates it where it does
-(`validate_for_write`, schema.rs:1553-1561) and replaces the file by a
-temporary file and `rename` (`write_private`, schema.rs:2429-2446).
+config/src/schema.rs:1760-1774), reads the file at that point (`read_config_text`,
+config/src/schema.rs:1776-1782), computes the new content, validates it where it does
+(`validate_for_write`, config/src/schema.rs:1553-1561) and replaces the file by a
+temporary file and `rename` (`write_private`, config/src/schema.rs:2429-2446).
 
 `V` is the file's content, `f` an edit, `ok` what the writer checks before it
 writes. An editor or any other program writes without the lock (`external`).
@@ -19,31 +19,35 @@ writes. An editor or any other program writes without the lock (`external`).
 
 namespace Bruh.Config.Writers
 
+/-- The file and the advisory lock on `<path>.lock`
+(`config/src/schema.rs:1760-1774`). -/
 structure State (V : Type) where
   /-- The configuration file. -/
   file : V
-  /-- Holder of the lock on `<path>.lock` (schema.rs:1771-1773). -/
+  /-- Holder of the lock on `<path>.lock` (config/src/schema.rs:1771-1773). -/
   lock : Option Nat
-  /-- What the holder read (schema.rs:1430, 1448, 1480, 1513). -/
+  /-- What the holder read (config/src/schema.rs:1430, 1448, 1480, 1513). -/
   snap : Option V
   /-- Ghost: a program without the lock wrote the file after the holder read it. -/
   overtaken : Bool
 
 variable {V : Type}
 
+/-- A writer's read-modify-write (`config/src/schema.rs:1474-1501` shows the
+pattern), and a write by a program that does not take the lock. -/
 inductive Step (ok : V → Prop) : State V → State V → Prop where
-  /-- `config_write_lock` returns (schema.rs:1760-1774). -/
+  /-- `config_write_lock` returns (config/src/schema.rs:1760-1774). -/
   | acquire {s : State V} (i : Nat) (h : s.lock = none) :
       Step ok s { s with lock := some i, snap := none, overtaken := false }
-  /-- The holder reads the file at the write point (schema.rs:1776-1782). -/
+  /-- The holder reads the file at the write point (config/src/schema.rs:1776-1782). -/
   | read {s : State V} {i : Nat} (h : s.lock = some i) (hs : s.snap = none) :
       Step ok s { s with snap := some s.file, overtaken := false }
   /-- The edited content passes the writer's checks and replaces the file
-  atomically (schema.rs:2429-2446); the lock is released on return. -/
+  atomically (config/src/schema.rs:2429-2446); the lock is released on return. -/
   | commit {s : State V} {i : Nat} {r : V} (f : V → V) (h : s.lock = some i)
       (hs : s.snap = some r) (hok : ok (f r)) :
       Step ok s { s with file := f r, lock := none, snap := none }
-  /-- The edited content is refused: nothing is written (schema.rs:1494, 1539,
+  /-- The edited content is refused: nothing is written (config/src/schema.rs:1494, 1539,
   1576, 1609: every check precedes `write_private`). -/
   | refuse {s : State V} {i : Nat} {r : V} (f : V → V) (h : s.lock = some i)
       (hs : s.snap = some r) (hbad : ¬ ok (f r)) :
@@ -51,8 +55,10 @@ inductive Step (ok : V → Prop) : State V → State V → Prop where
   /-- A program that does not take the lock writes the file. -/
   | external {s : State V} (v : V) : Step ok s { s with file := v, overtaken := true }
 
+/-- Proof-side: no writer holds the lock. -/
 def Init (s : State V) : Prop := s.lock = none ∧ s.snap = none
 
+/-- Proof-side: states reachable from an `Init` state. -/
 inductive Reachable (ok : V → Prop) : State V → Prop where
   | init {s : State V} : Init s → Reachable ok s
   | step {s s' : State V} : Reachable ok s → Step ok s s' → Reachable ok s'

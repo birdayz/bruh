@@ -9,17 +9,17 @@ a replaced generation (`crates/config/src/runtime.rs:498-511`).
 
 What is abstracted away:
 
-* A generation's value. `Generation.value` (managed.rs:11) is only ever handed
-  out as `&T` (managed.rs:41, managed.rs:67), so a generation is identified here
+* A generation's value. `Generation.value` (core/src/managed.rs:11) is only ever handed
+  out as `&T` (core/src/managed.rs:41, core/src/managed.rs:67), so a generation is identified here
   by its allocation index. Interior mutability inside `T` (the compactor's
-  `engine: Mutex<..>`, compaction.rs:281) is *not* covered: "one generation"
+  `engine: Mutex<..>`, core/src/compaction.rs:281) is *not* covered: "one generation"
   means one `T`, not one frozen heap.
 * Atomics are modelled as sequentially consistent. The lease counter is only
-  touched by `fetch_add`/`fetch_sub`/`load` (managed.rs:33, 47, 61); read-modify-
+  touched by `fetch_add`/`fetch_sub`/`load` (core/src/managed.rs:33, 47, 61); read-modify-
   write operations on one atomic are totally ordered, and `pin` runs under the
-  slot's read lock while `replace`/`close` hold its write lock (managed.rs:29,
+  slot's read lock while `replace`/`close` hold its write lock (core/src/managed.rs:29,
   75, 81), which is the only ordering the proofs below rely on.
-* `Lease` is not `Clone` and its `Drop` decrements exactly once (managed.rs:38,
+* `Lease` is not `Clone` and its `Drop` decrements exactly once (core/src/managed.rs:38,
   45-51); a lease is therefore a linear token, modelled by a fresh identifier.
 -/
 
@@ -35,64 +35,65 @@ inductive Mode where
   deriving DecidableEq, Repr
 
 /-! Generations and leases are identified by natural numbers: a generation index
-stands for one `Arc<Generation<T>>` (managed.rs:10-14, 84-90) in allocation
-order, a lease index for one `Lease<T>` value (managed.rs:38). -/
+stands for one `Arc<Generation<T>>` (core/src/managed.rs:10-14, 84-90) in allocation
+order, a lease index for one `Lease<T>` value (core/src/managed.rs:38). -/
 
 /-- Models the state reachable through one `Managed<T>` handle and its
-`Publisher` (managed.rs:16, 53), plus the retirement bookkeeping of
-`runtime.rs:179, 498-511`. -/
+`Publisher` (core/src/managed.rs:16, 53), plus the retirement bookkeeping of
+`config/src/runtime.rs:179, 498-511`. -/
 structure State where
-  /-- `Factory::retirement()` (runtime.rs:31); fixed per component. -/
+  /-- `Factory::retirement()` (config/src/runtime.rs:31); fixed per component. -/
   mode : Mode
   /-- Next unused generation index (model-only allocation counter). -/
   nextGen : Nat
-  /-- The slot `RwLock<Option<Arc<Generation<T>>>>` (managed.rs:16). -/
+  /-- The slot `RwLock<Option<Arc<Generation<T>>>>` (core/src/managed.rs:16). -/
   current : Option Nat
-  /-- `Publisher::close` has run (managed.rs:80; runtime.rs:245). -/
+  /-- `Publisher::close` has run (core/src/managed.rs:80; config/src/runtime.rs:245). -/
   closed : Bool
-  /-- `Generation.leases` (managed.rs:12). -/
+  /-- `Generation.leases` (core/src/managed.rs:12). -/
   count : Nat → Nat
   /-- A `Retired<T>` exists for the generation: `replace`/`close` took it out
-  of the slot (managed.rs:72-82). -/
+  of the slot (core/src/managed.rs:72-82). -/
   retired : Nat → Bool
-  /-- `Factory::retire` has been invoked for the generation (runtime.rs:509). -/
+  /-- `Factory::retire` has been invoked for the generation (config/src/runtime.rs:509). -/
   cleaned : Nat → Bool
   /-- Outstanding `Lease` values and the generation each one pins
-  (managed.rs:34: `Lease(generation.clone())`). -/
+  (core/src/managed.rs:34: `Lease(generation.clone())`). -/
   holder : Nat → Option Nat
   /-- Next unused lease identifier (model-only). -/
   nextLease : Nat
 
-/-- The transitions of the model. -/
+/-- The transitions of the model: the operations of `core/src/managed.rs:28-82`
+and the retirement job of `config/src/runtime.rs:498-511`. -/
 inductive Event where
-  /-- `Managed::pin` succeeding (managed.rs:28-35). -/
+  /-- `Managed::pin` succeeding (core/src/managed.rs:28-35). -/
   | pin
-  /-- `Drop for Lease` (managed.rs:45-51). -/
+  /-- `Drop for Lease` (core/src/managed.rs:45-51). -/
   | release (l : Nat)
-  /-- `Publisher::replace` (managed.rs:72-79), called by the section task at
-  `runtime.rs:211`. -/
+  /-- `Publisher::replace` (core/src/managed.rs:72-79), called by the section task at
+  `config/src/runtime.rs:211`. -/
   | replace
-  /-- `Publisher::close` (managed.rs:80-82), called at `runtime.rs:245`. -/
+  /-- `Publisher::close` (core/src/managed.rs:80-82), called at `config/src/runtime.rs:245`. -/
   | close
   /-- The retirement job reaching `factory.retire(old.value())`
-  (runtime.rs:505-510). -/
+  (config/src/runtime.rs:505-510). -/
   | cleanup (g : Nat)
 
 /-- `cleanup g` may run: a `Retired` handle exists, its job has not run yet
-(the job owns the handle, runtime.rs:505), and under `Drain` the counter read
-by `Retired::drained` is zero (runtime.rs:506-508, managed.rs:61). -/
+(the job owns the handle, config/src/runtime.rs:505), and under `Drain` the counter read
+by `Retired::drained` is zero (config/src/runtime.rs:506-508, core/src/managed.rs:61). -/
 @[reducible] def CleanupEnabled (s : State) (g : Nat) : Prop :=
   s.retired g = true ∧ s.cleaned g = false ∧ (s.mode = .drain → s.count g = 0)
 
 /-- One transition of the model.
 
-* `pin` needs an open slot (managed.rs:30-32) and increments the counter of
-  the generation found there while holding the read lock (managed.rs:29-34).
-* `release` is `Drop for Lease` (managed.rs:45-51).
+* `pin` needs an open slot (core/src/managed.rs:30-32) and increments the counter of
+  the generation found there while holding the read lock (core/src/managed.rs:29-34).
+* `release` is `Drop for Lease` (core/src/managed.rs:45-51).
 * `replace`/`close` swap the slot under the write lock and return the old
-  generation as `Retired` (managed.rs:72-82). `replace` is only issued by the
-  section task before it closes the publisher (runtime.rs:180-245).
-* `cleanup` is `factory.retire` in the retirement job (runtime.rs:505-510). -/
+  generation as `Retired` (core/src/managed.rs:72-82). `replace` is only issued by the
+  section task before it closes the publisher (config/src/runtime.rs:180-245).
+* `cleanup` is `factory.retire` in the retirement job (config/src/runtime.rs:505-510). -/
 inductive Step : State → Event → State → Prop where
   | pin {s : State} {g : Nat} (hc : s.current = some g) :
       Step s .pin { s with
@@ -116,7 +117,7 @@ inductive Step : State → Event → State → Prop where
   | cleanup {s : State} {g : Nat} (he : CleanupEnabled s g) :
       Step s (.cleanup g) { s with cleaned := upd s.cleaned g true }
 
-/-- `managed::channel(value)` (managed.rs:91-94): one current generation, no leases. -/
+/-- `managed::channel(value)` (core/src/managed.rs:91-94): one current generation, no leases. -/
 def init (m : Mode) : State where
   mode := m
   nextGen := 1
@@ -128,14 +129,14 @@ def init (m : Mode) : State where
   holder := fun _ => none
   nextLease := 0
 
-/-- States reachable from `init m`. -/
+/-- Proof-side: states reachable from `init m`. -/
 inductive Reachable (m : Mode) : State → Prop where
   | init : Reachable m (init m)
   | step {s s' : State} {e : Event} : Reachable m s → Step s e s' → Reachable m s'
 
 /-! ## Counting outstanding leases -/
 
-/-- Number of lease identifiers below `n` that pin generation `g`. -/
+/-- Proof-side: number of lease identifiers below `n` that pin generation `g`. -/
 def held (h : Nat → Option Nat) (g : Nat) : Nat → Nat
   | 0 => 0
   | n + 1 => held h g n + (if h n = some g then 1 else 0)
@@ -192,7 +193,7 @@ theorem held_upd_release (h : Nat → Option Nat) (g g0 : Nat) (k : Nat) (hk : h
 
 /-! ## The invariant -/
 
-/-- Everything the proofs below need about a reachable state. -/
+/-- Proof-side: everything the proofs below need about a reachable state. -/
 structure Inv (m : Mode) (s : State) : Prop where
   mode_eq : s.mode = m
   /-- The atomic counter equals the number of `Lease` values alive. -/
@@ -408,7 +409,7 @@ theorem lease_count_exact {m : Mode} {s : State} (h : Reachable m s) (g : Nat) :
     exact hall l hl
 
 /-- **`pin` hands out the generation current at that instant**, under a fresh
-lease (managed.rs:28-35). -/
+lease (core/src/managed.rs:28-35). -/
 theorem pin_gets_current {s s' : State} (hs : Step s .pin s') :
     ∃ g, s.current = some g ∧ s'.holder s.nextLease = some g := by
   cases hs with
@@ -472,8 +473,8 @@ theorem cleaned_mono {s s' : State} {e : Event} (hs : Step s e s') {g : Nat}
 
 /-- **No new lease on a retired generation.** Once `replace`/`close` has taken a
 generation out of the slot, `pin` can no longer reach it, so its counter never
-grows again (it is the write lock of managed.rs:75/81 against the read lock of
-managed.rs:29 that makes this hold in the code). -/
+grows again (it is the write lock of core/src/managed.rs:75/81 against the read lock of
+core/src/managed.rs:29 that makes this hold in the code). -/
 theorem retired_count_nonincreasing {m : Mode} {s s' : State} {e : Event} (hr : Reachable m s)
     (hs : Step s e s') {g : Nat} (hret : s.retired g = true) : s'.count g ≤ s.count g := by
   have hi := inv_of_reachable hr
@@ -532,7 +533,7 @@ theorem drain_no_use_after_cleanup {s : State} (h : Reachable .drain s) {l : Nat
     exact absurd hl ((lease_count_exact h g).mp hz l)
 
 /-- **Revoke: use after cleanup is reachable.** Under `Retirement::Revoke` the
-cleanup hook may run while a lease is outstanding (runtime.rs:506 skips the
+cleanup hook may run while a lease is outstanding (config/src/runtime.rs:506 skips the
 drain). Trace: `pin`, `replace`, `cleanup 0`. The component itself must fence
 its own use; the runtime gives no protection. -/
 theorem revoke_use_after_cleanup_reachable :
@@ -545,8 +546,8 @@ theorem revoke_use_after_cleanup_reachable :
   exact ⟨_, 0, 0, r3, by simp [init, upd], by simp [upd]⟩
 
 /-- **A closed component hands out nothing.** After `Publisher::close`
-(runtime.rs:245) `pin` is not enabled: `Managed::pin` returns
-"component is closed" (managed.rs:32). -/
+(config/src/runtime.rs:245) `pin` is not enabled: `Managed::pin` returns
+"component is closed" (core/src/managed.rs:32). -/
 theorem closed_no_pin {m : Mode} {s s' : State} (hr : Reachable m s) (hc : s.closed = true) :
     ¬ Step s .pin s' := by
   intro hs
@@ -577,14 +578,14 @@ stutter) from the previous one. Two fairness assumptions are explicit:
 
 * `LeasesReleased`: every lease is eventually dropped, i.e. every operation that
   pinned a generation ends. This is an obligation on the *users* of a handle.
-* `CleanupFair`: weak fairness of the retirement job (runtime.rs:505-510): if
+* `CleanupFair`: weak fairness of the retirement job (config/src/runtime.rs:505-510): if
   `factory.retire` stays enabled it eventually runs. For `Drain` this needs
-  `Retired::drained` (managed.rs:56-66) to return once the counter is zero, which
+  `Retired::drained` (core/src/managed.rs:56-66) to return once the counter is zero, which
   `Bruh.Config.Drained.no_lost_wakeup` establishes, and the section task to keep
-  polling its `JoinSet` (runtime.rs:183, 246).
+  polling its `JoinSet` (config/src/runtime.rs:183, 246).
 -/
 
-/-- An infinite execution of the model, with stuttering. -/
+/-- Proof-side: an infinite execution of the model, with stuttering. -/
 structure Exec (m : Mode) where
   σ : Nat → State
   start : Reachable m (σ 0)
@@ -637,11 +638,13 @@ theorem not_held_le {g : Nat} {l : Nat} : ∀ {n k : Nat}, n ≤ k →
     · rw [he]; exact ih hret h
     · exact no_new_lease_on_retired (x.reachable k) he (x.retired_le hk hret) (ih hret h)
 
-/-- Every lease is eventually dropped. -/
+/-- Proof-side: the fairness assumption on the users of a handle. Every lease
+is eventually dropped. -/
 def LeasesReleased : Prop :=
   ∀ n l g, (x.σ n).holder l = some g → ∃ k, n ≤ k ∧ (x.σ k).holder l ≠ some g
 
-/-- Weak fairness of the retirement job. -/
+/-- Weak fairness of the retirement job (`config/src/runtime.rs:505-510`): if
+`factory.retire` stays enabled, it eventually runs. -/
 def CleanupFair : Prop :=
   ∀ n g, (∀ k, n ≤ k → CleanupEnabled (x.σ k) g) → ∃ k, n ≤ k ∧ (x.σ k).cleaned g = true
 

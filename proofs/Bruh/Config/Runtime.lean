@@ -6,20 +6,20 @@ import Bruh.Config.Basic
 Model of one managed section's task (`crates/config/src/runtime.rs:153-252`,
 `Runtime::register`) running against the configuration hub
 (`crates/config/src/hub.rs:387-417`, `apply`) and the runtime's `desired` watch
-(`runtime.rs:96`, forwarded by `attach` at `runtime.rs:395-440`).
+(`config/src/runtime.rs:96`, forwarded by `attach` at `config/src/runtime.rs:395-440`).
 
 Abstraction:
 
 * `S` is the section's typed settings, i.e. the result of the registered
-  selector (`select`, runtime.rs:156). The hub is seen only through that
+  selector (`select`, config/src/runtime.rs:156). The hub is seen only through that
   selector: `hub` is `select(current.value)`. Two accepted snapshots may have
   the same section value (an unrelated edit).
-* A build (`prepare`, runtime.rs:472-482) is one opaque step that ends in
-  success or failure; the 30 s deadline (runtime.rs:16) and a factory panic are
+* A build (`prepare`, config/src/runtime.rs:472-482) is one opaque step that ends in
+  success or failure; the 30 s deadline (config/src/runtime.rs:16) and a factory panic are
   both "failure".
 * The final check and the swap happen under the hub's acceptance lock
-  (runtime.rs:213-218 calls `ConfigHandle::with_current`, hub.rs:167-169; the hub
-  replaces `current` under the same mutex, hub.rs:405-416), so `built*` is one
+  (config/src/runtime.rs:213-218 calls `ConfigHandle::with_current`, config/src/hub.rs:167-169; the hub
+  replaces `current` under the same mutex, config/src/hub.rs:405-416), so `built*` is one
   atomic step that reads `hub`.
 * The generations a publication retires are the subject of
   `Bruh.Config.Managed`; here a publication is just "the slot now holds a
@@ -30,103 +30,107 @@ namespace Bruh.Config.Runtime
 
 open Bruh.Config (upd upd_same upd_other)
 
-/-- The hub, the `desired` watch, one section task and its `Managed` slot. -/
+/-- The hub (`config/src/hub.rs:124-130`), the `desired` watch
+(`config/src/runtime.rs:96`), one section task (`config/src/runtime.rs:175-249`)
+and its `Managed` slot. -/
 structure State (S : Type) where
   /-- `select(current.value)`: this section in the latest accepted snapshot
-  (hub.rs:155, 405-416). -/
+  (config/src/hub.rs:155, 405-416). -/
   hub : S
-  /-- `current.revision` (hub.rs:126, 410). -/
+  /-- `current.revision` (config/src/hub.rs:126, 410). -/
   hubRev : Nat
   /-- Ghost: this section's value in every accepted revision. -/
   hist : Nat → S
-  /-- The section of the value last sent on the `desired` watch (runtime.rs:96,
+  /-- The section of the value last sent on the `desired` watch (config/src/runtime.rs:96,
   409-412, 421-423). -/
   seen : S
-  /-- Its revision (`Desired.revision`, runtime.rs:64). -/
+  /-- Its revision (`Desired.revision`, config/src/runtime.rs:64). -/
   seenRev : Nat
   /-- The section task's receiver has a value it has not observed yet
-  (`updates.changed()` is ready, runtime.rs:186-188). -/
+  (`updates.changed()` is ready, config/src/runtime.rs:186-188). -/
   unseen : Bool
-  /-- Task local `active`: the settings it believes are published (runtime.rs:176). -/
+  /-- Task local `active`: the settings it believes are published (config/src/runtime.rs:176). -/
   active : S
-  /-- Task local `selected`: the settings it last decided on (runtime.rs:177). -/
+  /-- Task local `selected`: the settings it last decided on (config/src/runtime.rs:177). -/
   selected : S
-  /-- Task local `failure.is_some()` (runtime.rs:178). -/
+  /-- Task local `failure.is_some()` (config/src/runtime.rs:178). -/
   failure : Bool
   /-- A construction in flight: the settings it is for and the revision the
-  task observed (runtime.rs:188-205). -/
+  task observed (config/src/runtime.rs:188-205). -/
   building : Option (S × Nat)
   /-- The settings the generation in the `Managed` slot was built from. -/
   published : S
-  /-- Number of `publisher.replace` calls (runtime.rs:211). -/
+  /-- Number of `publisher.replace` calls (config/src/runtime.rs:211). -/
   gens : Nat
-  /-- Built candidates retired without ever being published (runtime.rs:219-225). -/
+  /-- Built candidates retired without ever being published (config/src/runtime.rs:219-225). -/
   discarded : Nat
-  /-- `Applied.revision` (runtime.rs:68-71), what `Runtime::settle` waits on
-  (runtime.rs:444-461). -/
+  /-- `Applied.revision` (config/src/runtime.rs:68-71), what `Runtime::settle` waits on
+  (config/src/runtime.rs:444-461). -/
   ackRev : Nat
   /-- `Applied.error.is_some()`. -/
   ackErr : Bool
 
 variable {S : Type}
 
-/-- The hub accepts a snapshot whose section is `v` (hub.rs:405-416). `v` may
+/-- The hub accepts a snapshot whose section is `v` (config/src/hub.rs:405-416). `v` may
 equal the current section: the hub compares whole configurations, the task
 compares sections. -/
 def accept (s : State S) (v : S) : State S :=
   { s with hub := v, hubRev := s.hubRev + 1, hist := upd s.hist (s.hubRev + 1) v }
 
-/-- Steps of the runtime itself. -/
+/-- Steps of the runtime itself: the forwarder (`config/src/runtime.rs:415-438`)
+and the section task (`config/src/runtime.rs:180-244`). -/
 inductive Task : State S → State S → Prop where
   /-- The forwarder copies the hub's current snapshot into the `desired` watch
-  (runtime.rs:409-412 at attach, runtime.rs:419-423 afterwards). A watch keeps
+  (config/src/runtime.rs:409-412 at attach, config/src/runtime.rs:419-423 afterwards). A watch keeps
   only the latest value, so revisions may be skipped. -/
   | forward {s : State S} (h : s.seenRev ≠ s.hubRev) :
       Task s { s with seen := s.hub, seenRev := s.hubRev, unseen := true }
-  /-- `next == selected` (runtime.rs:190-193): nothing to do, also when
+  /-- `next == selected` (config/src/runtime.rs:190-193): nothing to do, also when
   `selected` is the settings that failed. -/
   | observeSame {s : State S} (hu : s.unseen = true) (hb : s.building = none)
       (h : s.seen = s.selected) :
       Task s { s with unseen := false, ackRev := s.seenRev, ackErr := s.failure }
-  /-- `next == active` (runtime.rs:194-199): back to the published settings. -/
+  /-- `next == active` (config/src/runtime.rs:194-199): back to the published settings. -/
   | observeRevert {s : State S} (hu : s.unseen = true) (hb : s.building = none)
       (h1 : s.seen ≠ s.selected) (h2 : s.seen = s.active) :
       Task s { s with
         unseen := false, selected := s.seen, failure := false
         ackRev := s.seenRev, ackErr := false }
-  /-- Otherwise start constructing a replacement (runtime.rs:200-205). -/
+  /-- Otherwise start constructing a replacement (config/src/runtime.rs:200-205). -/
   | observeBuild {s : State S} (hu : s.unseen = true) (hb : s.building = none)
       (h1 : s.seen ≠ s.selected) (h2 : s.seen ≠ s.active) :
       Task s { s with unseen := false, building := some (s.seen, s.seenRev) }
   /-- The construction ended (`ok` or not) but the hub has moved on:
-  `select(latest) != next` (runtime.rs:210). Nothing is published, nothing is
-  acknowledged, a built candidate is retired (runtime.rs:219-225). -/
+  `select(latest) != next` (config/src/runtime.rs:210). Nothing is published, nothing is
+  acknowledged, a built candidate is retired (config/src/runtime.rs:219-225). -/
   | builtStale {s : State S} {next : S} {rev : Nat} (ok : Bool)
       (hb : s.building = some (next, rev)) (h : s.hub ≠ next) :
       Task s { s with building := none, discarded := s.discarded + (if ok then 1 else 0) }
   /-- The construction succeeded and its settings are still the hub's:
-  `publisher.replace` (runtime.rs:211, 226-234, 241). -/
+  `publisher.replace` (config/src/runtime.rs:211, 226-234, 241). -/
   | builtPublish {s : State S} {next : S} {rev : Nat}
       (hb : s.building = some (next, rev)) (h : s.hub = next) :
       Task s { s with
         building := none, published := next, active := next, selected := next
         failure := false, gens := s.gens + 1, ackRev := rev, ackErr := false }
   /-- The construction failed for settings that are still the hub's
-  (runtime.rs:235-241): remember them, keep the active generation. -/
+  (config/src/runtime.rs:235-241): remember them, keep the active generation. -/
   | builtFail {s : State S} {next : S} {rev : Nat}
       (hb : s.building = some (next, rev)) (h : s.hub = next) :
       Task s { s with
         building := none, selected := next, failure := true
         ackRev := rev, ackErr := true }
 
-/-- One step of the whole system. -/
+/-- One step of the whole system: the hub accepts a snapshot
+(`config/src/hub.rs:405-416`) or the runtime moves. -/
 inductive Step : State S → State S → Prop where
   | env {s : State S} (v : S) : Step s (accept s v)
   | task {s s' : State S} : Task s s' → Step s s'
 
-/-- After `Runtime::register` (runtime.rs:163-178) and before `attach`: the slot
+/-- After `Runtime::register` (config/src/runtime.rs:163-178) and before `attach`: the slot
 holds the generation built from the startup settings, the task has seen nothing,
-and the hub is at some revision `≥ 1` (hub.rs:217) with any value. -/
+and the hub is at some revision `≥ 1` (config/src/hub.rs:217) with any value. -/
 structure Init (s : State S) : Prop where
   hub_pos : 1 ≤ s.hubRev
   hist_hub : s.hist s.hubRev = s.hub
@@ -139,17 +143,18 @@ structure Init (s : State S) : Prop where
   ack0 : s.ackRev = 0
   ackErr0 : s.ackErr = false
 
+/-- Proof-side: states reachable from an `Init` state. -/
 inductive Reachable : State S → Prop where
   | init {s : State S} : Init s → Reachable s
   | step {s s' : State S} : Reachable s → Step s s' → Reachable s'
 
 /-- Nothing is pending anywhere: the watch carries the hub's revision, the task
 has observed it, and no construction is in flight. This is the state
-`Runtime::settle` waits for (runtime.rs:444-461). -/
+`Runtime::settle` waits for (config/src/runtime.rs:444-461). -/
 def Quiescent (s : State S) : Prop :=
   s.seenRev = s.hubRev ∧ s.unseen = false ∧ s.building = none
 
-/-- The inductive invariant. -/
+/-- Proof-side: the inductive invariant. -/
 structure Inv (s : State S) : Prop where
   hub_pos : 1 ≤ s.hubRev
   seen_le : s.seenRev ≤ s.hubRev
@@ -345,7 +350,7 @@ theorem inv_of_reachable {s : State S} (h : Reachable s) : Inv s := by
 /-- **Only current settings are published.** Whenever the generation in the slot
 changes, the new one was built from exactly the section of the hub's current
 snapshot at that instant: an obsolete build cannot overwrite a newer selection,
-and a superseded candidate is never published (runtime.rs:209-218). -/
+and a superseded candidate is never published (config/src/runtime.rs:209-218). -/
 theorem publish_only_current {s s' : State S} (hs : Step s s')
     (hc : s'.published ≠ s.published ∨ s'.gens ≠ s.gens) :
     s'.published = s'.hub ∧ s'.gens = s.gens + 1 ∧ s'.failure = false := by
@@ -362,7 +367,7 @@ theorem publish_only_current {s s' : State S} (hs : Step s s')
     | builtFail _ _ => rcases hc with h | h <;> exact absurd rfl h
 
 /-- **A failed construction keeps the active generation.** A step that records
-a failure leaves the slot exactly as it was (runtime.rs:235-239). -/
+a failure leaves the slot exactly as it was (config/src/runtime.rs:235-239). -/
 theorem failure_keeps_generation {s s' : State S} (hs : Task s s')
     (hf : s.failure = false) (hf' : s'.failure = true) :
     s'.published = s.published ∧ s'.gens = s.gens ∧ s'.selected = s.hub := by
@@ -377,7 +382,7 @@ theorem failure_keeps_generation {s s' : State S} (hs : Task s s')
 
 /-- **Settings that failed are not retried on an unrelated edit.** Observing a
 value equal to `selected` starts no construction, whether or not `selected` is a
-failure (runtime.rs:190-193). -/
+failure (config/src/runtime.rs:190-193). -/
 theorem same_settings_not_rebuilt {s s' : State S} (hs : Task s s')
     (hb : s.building = none) (h : s.seen = s.selected) :
     s'.building = none ∧ s'.gens = s.gens ∧ s'.failure = s.failure := by
@@ -391,7 +396,7 @@ theorem same_settings_not_rebuilt {s s' : State S} (hs : Task s s')
   | builtFail hb' _ => rw [hb] at hb'; cases hb'
 
 /-- **Reverting to the active settings clears a failure without rebuilding**
-(runtime.rs:194-199). -/
+(config/src/runtime.rs:194-199). -/
 theorem revert_clears_failure {s s' : State S} (hs : Task s s')
     (hb : s.building = none) (h1 : s.seen ≠ s.selected) (h2 : s.seen = s.active)
     (hne : s.seenRev = s.hubRev) :
@@ -417,7 +422,7 @@ theorem quiescent_current {s : State S} (h : Reachable s) (hq : Quiescent s) :
   intro hf
   rw [← hi.active_pub, ← hi.fail_sel hf, hsel]
 
-/-- **The settle barrier is sound.** `Runtime::settle` (runtime.rs:444-461)
+/-- **The settle barrier is sound.** `Runtime::settle` (config/src/runtime.rs:444-461)
 returns `Ok` for target revision `r` once `Applied.revision ≥ r` with no error.
 Then the generation in the slot was built from the section of some accepted
 revision `q` with `r ≤ q`, and it still is at every later moment until the
@@ -438,11 +443,11 @@ theorem ack_error_is_failure {s : State S} (h : Reachable s) : s.ackErr = s.fail
 With no further acceptance by the hub, the runtime's own steps terminate in a
 quiescent state after at most seven of them. Liveness follows under weak
 fairness of the forwarder and the section task, and termination of every
-construction (the 30 s deadline, runtime.rs:16, 477-481).
+construction (the 30 s deadline, config/src/runtime.rs:16, 477-481).
 -/
 
-/-- Work left: the watch lags (4), a value is unobserved (2), a construction is
-in flight (1). -/
+/-- Proof-side: work left. The watch lags (4), a value is unobserved (2), a
+construction is in flight (1). -/
 def rank (s : State S) : Nat :=
   (if s.seenRev = s.hubRev then 0 else 4) + (if s.unseen = true then 2 else 0)
     + (if s.building = none then 0 else 1)
@@ -514,7 +519,8 @@ theorem quiescent_or_enabled (s : State S) : Quiescent s ∨ ∃ s', Task s s' :
           · exact ⟨_, Task.observeBuild hu hb hs ha⟩
   · right; exact ⟨_, Task.forward h1⟩
 
-/-- A run of `n` runtime steps, with no acceptance by the hub in between. -/
+/-- Proof-side: a run of `n` runtime steps, with no acceptance by the hub in
+between. -/
 inductive TaskRun : Nat → State S → State S → Prop where
   | nil {s : State S} : TaskRun 0 s s
   | cons {n : Nat} {s s' s'' : State S} : Task s s' → TaskRun n s' s'' → TaskRun (n + 1) s s''

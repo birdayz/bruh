@@ -6,7 +6,8 @@ Core Lean only; no Mathlib.
 
 namespace Bruh.Config
 
-/-- Pointwise update of a function on naturals (core Lean has no `Function.update`). -/
+/-- Proof-side: pointwise update of a function on naturals (core Lean has no
+`Function.update`). -/
 def upd {β : Type} (f : Nat → β) (k : Nat) (v : β) : Nat → β :=
   fun x => if x = k then v else f x
 

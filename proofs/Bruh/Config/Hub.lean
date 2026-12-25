@@ -2,66 +2,68 @@
 # The configuration hub: acceptance, last-known-good, convergence
 
 Model of the hub driver (`crates/config/src/hub.rs:270-417`: `drive`, `refresh`,
-`apply`) reading one source through a `ConfigLoader` (`hub.rs:117-121`; the file
+`apply`) reading one source through a `ConfigLoader` (`config/src/hub.rs:117-121`; the file
 loader is `crates/config/src/file.rs:97-205`).
 
 Abstraction:
 
 * `V` is everything a load can produce: a decoded value, or an unreadable /
   undecodable / invalid one. `valid v` holds when the load of `v` succeeds *and*
-  the validator accepts it (hub.rs:391-404); the two failure paths behave the
+  the validator accepts it (config/src/hub.rs:391-404); the two failure paths behave the
   same (a diagnostic, nothing else).
 * The source is one cell `file`. A load reads it at one instant (`read`): the
-  file loader's bounded stable read (file.rs:97-139) returns the content of one
-  inode, and bruh's own writers replace the file by `rename` (schema.rs:2429-2446).
+  file loader's bounded stable read (config/src/file.rs:97-139) returns the content of one
+  inode, and bruh's own writers replace the file by `rename` (config/src/schema.rs:2429-2446).
 * Assumption `W` (watcher): every change of the source is followed by an
-  `Invalidated` edge on the loader's stream (file.rs:39; inotify on Linux, kqueue
+  `Invalidated` edge on the loader's stream (config/src/file.rs:39; inotify on Linux, kqueue
   plus a 5 s comparison on macOS). Edges coalesce, so one Boolean suffices.
   Spurious edges are `edit` with the same content.
 -/
 
 namespace Bruh.Config.Hub
 
-/-- Where the driver is. -/
+/-- Where the driver is: waiting in `drive` (`config/src/hub.rs:270-312`) or
+inside `refresh` (`config/src/hub.rs:316-369`). -/
 inductive Phase (V : Type) where
-  /-- `drive` waits for an edge or a command (hub.rs:275-307). -/
+  /-- `drive` waits for an edge or a command (config/src/hub.rs:275-307). -/
   | idle
-  /-- `refresh` started a load that has not read the source yet (hub.rs:323-328). -/
+  /-- `refresh` started a load that has not read the source yet (config/src/hub.rs:323-328). -/
   | reading
   /-- The load has read `v`; `apply` has not run (the load future is pending). -/
   | loaded (v : V)
 
-/-- The source, the loader's edge, the driver and the accepted snapshot. -/
+/-- The source, the loader's edge, the driver (`config/src/hub.rs:260-268`) and
+the accepted snapshot (`config/src/hub.rs:124-130`). -/
 structure State (V : Type) where
   /-- The source's content. -/
   file : V
   /-- Ghost: number of writes to the source so far. -/
   writes : Nat
-  /-- An `Invalidated` edge is queued on the change stream (hub.rs:262). -/
+  /-- An `Invalidated` edge is queued on the change stream (config/src/hub.rs:262). -/
   pending : Bool
   phase : Phase V
-  /-- `dirty` of `refresh` (hub.rs:320-343). -/
+  /-- `dirty` of `refresh` (config/src/hub.rs:320-343). -/
   dirty : Bool
   /-- Ghost: `writes` when the load in flight read the source. -/
   readW : Nat
-  /-- `current.value` (hub.rs:155). -/
+  /-- `current.value` (config/src/hub.rs:155). -/
   current : V
-  /-- `current.revision` (hub.rs:126). -/
+  /-- `current.revision` (config/src/hub.rs:126). -/
   rev : Nat
-  /-- Ghost: the value most recently handed to `apply` (hub.rs:387). -/
+  /-- Ghost: the value most recently handed to `apply` (config/src/hub.rs:387). -/
   last : V
   /-- Ghost: `writes` when `last` was read. -/
   lastW : Nat
-  /-- Ghost: a `settle` waiter (hub.rs:274, 300-302, 340-343) and `writes` when
+  /-- Ghost: a `settle` waiter (config/src/hub.rs:274, 300-302, 340-343) and `writes` when
   the driver received its command. With several waiters this is the latest
   command's count, which bounds the earlier ones: all are released together
-  (hub.rs:365-367). -/
+  (config/src/hub.rs:365-367). -/
   waiter : Option Nat
 
 variable {V : Type}
 
-/-- What `apply` does with a loaded value (hub.rs:387-417), then how `refresh`
-goes on (hub.rs:352-369). `again = true`: an edge arrived during the load
+/-- What `apply` does with a loaded value (config/src/hub.rs:387-417), then how `refresh`
+goes on (config/src/hub.rs:352-369). `again = true`: an edge arrived during the load
 (`dirty`) or is ready now (the `now_or_never` drain), so read once more;
 `again = false`: return to `drive` and release the settle waiters. -/
 def finish (s : State V) (v : V) (again : Bool) (accepted : Bool) : State V :=
@@ -75,46 +77,46 @@ def finish (s : State V) (v : V) (again : Bool) (accepted : Bool) : State V :=
     dirty := false
     waiter := if again then s.waiter else none }
 
-/-- One step. `valid` is load success plus the validator (hub.rs:391-404). -/
+/-- One step. `valid` is load success plus the validator (config/src/hub.rs:391-404). -/
 inductive Step (valid : V → Prop) : State V → State V → Prop where
   /-- Anyone writes the source; the watcher will report it (assumption `W`). -/
   | edit {s : State V} (v : V) :
       Step valid s { s with file := v, writes := s.writes + 1, pending := true }
-  /-- `drive` takes an `Invalidated` edge and enters `refresh` (hub.rs:277-279). -/
+  /-- `drive` takes an `Invalidated` edge and enters `refresh` (config/src/hub.rs:277-279). -/
   | wake {s : State V} (hp : s.phase = .idle) (he : s.pending = true) :
       Step valid s { s with pending := false, phase := .reading, dirty := false }
-  /-- `drive` takes a `Settle` command and enters `refresh` (hub.rs:300-302). -/
+  /-- `drive` takes a `Settle` command and enters `refresh` (config/src/hub.rs:300-302). -/
   | settle {s : State V} (hp : s.phase = .idle) :
       Step valid s { s with phase := .reading, dirty := false, waiter := some s.writes }
-  /-- The load reads the source (file.rs:163-164). -/
+  /-- The load reads the source (config/src/file.rs:163-164). -/
   | read {s : State V} (hp : s.phase = .reading) :
       Step valid s { s with phase := .loaded s.file, readW := s.writes }
-  /-- An edge arrives while a load is in flight: `dirty = true` (hub.rs:332-333). -/
+  /-- An edge arrives while a load is in flight: `dirty = true` (config/src/hub.rs:332-333). -/
   | edgeDuring {s : State V} (hp : s.phase ≠ .idle) (he : s.pending = true) :
       Step valid s { s with pending := false, dirty := true }
   /-- A `Settle` command arrives while a load is in flight: it joins the
-  barrier and forces another read (hub.rs:339-343). -/
+  barrier and forces another read (config/src/hub.rs:339-343). -/
   | settleDuring {s : State V} (hp : s.phase ≠ .idle) :
       Step valid s { s with dirty := true, waiter := some s.writes }
   /-- The load resolves with a valid value that differs from `current`: a new
-  revision (hub.rs:405-416). -/
+  revision (config/src/hub.rs:405-416). -/
   | applyAccept {s : State V} {v : V} (again : Bool) (hp : s.phase = .loaded v)
       (hv : valid v) (hne : v ≠ s.current)
       (ha : again = true → s.dirty = true ∨ s.pending = true) (hi : again = false → s.dirty = false) :
       Step valid s (finish s v again true)
-  /-- The load resolves with the value already current: no revision (hub.rs:406-408). -/
+  /-- The load resolves with the value already current: no revision (config/src/hub.rs:406-408). -/
   | applySame {s : State V} {v : V} (again : Bool) (hp : s.phase = .loaded v)
       (he : v = s.current)
       (ha : again = true → s.dirty = true ∨ s.pending = true) (hi : again = false → s.dirty = false) :
       Step valid s (finish s v again false)
   /-- The load failed or the validator refused the value: a diagnostic and
-  nothing else (hub.rs:391-404). -/
+  nothing else (config/src/hub.rs:391-404). -/
   | applyReject {s : State V} {v : V} (again : Bool) (hp : s.phase = .loaded v)
       (hv : ¬ valid v)
       (ha : again = true → s.dirty = true ∨ s.pending = true) (hi : again = false → s.dirty = false) :
       Step valid s (finish s v again false)
 
-/-- `ConfigHub::start_validated` (hub.rs:206-245): the stream is armed first,
+/-- `ConfigHub::start_validated` (config/src/hub.rs:206-245): the stream is armed first,
 then one load is validated and becomes revision 1. Edits during that first
 load leave an edge (`pending` is arbitrary). -/
 structure Init (valid : V → Prop) (s : State V) : Prop where
@@ -129,11 +131,12 @@ structure Init (valid : V → Prop) (s : State V) : Prop where
   readW_le : s.readW ≤ s.writes
   waiter0 : s.waiter = none
 
+/-- Proof-side: states reachable from an `Init` state. -/
 inductive Reachable (valid : V → Prop) : State V → Prop where
   | init {s : State V} : Init valid s → Reachable valid s
   | step {s s' : State V} : Reachable valid s → Step valid s s' → Reachable valid s'
 
-/-- The inductive invariant. -/
+/-- Proof-side: the inductive invariant. -/
 structure Inv (valid : V → Prop) (s : State V) : Prop where
   /-- Last-known-good: the accepted snapshot always passed validation. -/
   current_valid : valid s.current
@@ -270,14 +273,14 @@ theorem inv_of_reachable {valid : V → Prop} {s : State V} (h : Reachable valid
 /-! ## Safety theorems -/
 
 /-- **Last-known-good.** Whatever the source holds, the accepted snapshot is a
-value the validator accepted (hub.rs:214, 398-404). -/
+value the validator accepted (config/src/hub.rs:214, 398-404). -/
 theorem current_always_valid {valid : V → Prop} {s : State V} (h : Reachable valid s) :
     valid s.current :=
   (inv_of_reachable h).current_valid
 
 /-- **A revision is a change of value, and only a valid load makes one.** Every
 step either leaves the accepted value and revision alone, or installs a
-different, valid value under the next revision (hub.rs:405-416). -/
+different, valid value under the next revision (config/src/hub.rs:405-416). -/
 theorem revision_tracks_value {valid : V → Prop} {s s' : State V} (hs : Step valid s s') :
     (s'.current = s.current ∧ s'.rev = s.rev) ∨
       (s'.current ≠ s.current ∧ s'.rev = s.rev + 1 ∧ valid s'.current) := by
@@ -294,7 +297,7 @@ theorem revision_tracks_value {valid : V → Prop} {s s' : State V} (hs : Step v
 
 /-- **A rejected candidate has no effect.** While the load in flight carries a
 value that fails to load or validate, no step changes the accepted snapshot: a
-rejected edit is never applied, in whole or in part (hub.rs:391-404). -/
+rejected edit is never applied, in whole or in part (config/src/hub.rs:391-404). -/
 theorem rejected_candidate_is_noop {valid : V → Prop} {s s' : State V} (hs : Step valid s s')
     {v : V} (hp : s.phase = .loaded v) (hv : ¬ valid v) :
     s'.current = s.current ∧ s'.rev = s.rev := by
@@ -310,7 +313,8 @@ theorem rejected_candidate_is_noop {valid : V → Prop} {s s' : State V} (hs : S
   | applySame again hp' he ha hd => exact ⟨rfl, rfl⟩
   | applyReject again hp' hv' ha hd => exact ⟨rfl, rfl⟩
 
-/-- The driver is at rest and no edge is queued. -/
+/-- The driver is at rest in `drive` (`config/src/hub.rs:275-307`) and no edge
+is queued. -/
 def Quiescent (s : State V) : Prop := s.phase = .idle ∧ s.pending = false
 
 /-- **Convergence (safety half).** At rest, the last value the hub examined is
@@ -334,7 +338,7 @@ theorem quiescent_matches_source {valid : V → Prop} {s : State V} (h : Reachab
   rw [← hlast] at hv
   rw [hi.last_current hv, hlast]
 
-/-- **`settle` is a causal barrier** (hub.rs:179-189, 314-369). When the driver
+/-- **`settle` is a causal barrier** (config/src/hub.rs:179-189, 314-369). When the driver
 releases a settle waiter, the value it examined last was read from the source
 no earlier than the moment the driver received that command: every write made
 before `settle()` was called has been accepted or rejected. -/
@@ -374,8 +378,8 @@ The driver's own steps, with no further writes and no further `settle`
 commands, terminate at rest after at most nine of them.
 -/
 
-/-- The driver's own steps: everything except a write to the source and the
-arrival of a `settle` command. -/
+/-- The driver's own steps (`config/src/hub.rs:270-417`): everything except a
+write to the source and the arrival of a `settle` command. -/
 inductive Driver (valid : V → Prop) : State V → State V → Prop where
   | wake {s : State V} (hp : s.phase = .idle) (he : s.pending = true) :
       Driver valid s { s with pending := false, phase := .reading, dirty := false }
@@ -387,12 +391,14 @@ inductive Driver (valid : V → Prop) : State V → State V → Prop where
       (ha : again = true → s.dirty = true ∨ s.pending = true) (hi : again = false → s.dirty = false) :
       Driver valid s (finish s v again accepted)
 
-/-- Work left for the driver. -/
+/-- Proof-side: work left for the driver in each phase. -/
 def phaseRank : Phase V → Nat
   | .idle => 0
   | .reading => 2
   | .loaded _ => 1
 
+/-- Proof-side: work left for the driver: a queued edge (4), a pending re-read
+(3), the phase of the load. -/
 def rank (s : State V) : Nat :=
   (if s.pending = true then 4 else 0) + (if s.dirty = true then 3 else 0) + phaseRank s.phase
 
