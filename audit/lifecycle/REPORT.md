@@ -584,14 +584,14 @@ teardown stays open in its journal and is taken back after a restart; a local
 
 | # | spec says | code does | change |
 |---|---|---|---|
-| V1 | lifecycle.md § Signals: sessions close concurrently, "one grace, not one per session" | `Hub::end_all` closes sequentially (W1) | **code** |
+| V1 | lifecycle.md § Signals: sessions close concurrently, "one grace, not one per session" | `Hub::end_all` closes sequentially (W1) | **code** (decided: join the closes and put a deadline on `resources.close()`, #109) |
 | V2 | daemon.md:624-628: "Restarting the daemon closes its conversations and ends their work … nothing resumes the work that was cut off. Handoff and draining are not implemented." | daemon.md:315-362 and lifecycle.md describe, and the code implements, suspension and adoption by the next daemon | **spec**: delete the paragraph or replace it by a pointer to § Continuing work after a restart |
 | V3 | lifecycle.md § Signals item 1: a turn is not polled while its processes are signalled | `retire` and `Conversation::close` poll it during the grace (D1) | **code** (stop the turn first, as `shutdown_observed` does), and **spec**: state the rule for every stop that ends a turn, and in agents.md:34 say "their turns are stopped, then their processes get `SIGTERM` …" |
 | V4 | lifecycle.md § Background tasks across a restart: every task the model holds a receipt for is recorded and, if it cannot survive, reported lost | not recorded for a background script's later tasks (G1) | **code** |
 | V5 | durable.rs:62-63 "Committed in the same batch as the result that names it"; the fold assumes start before settle | `TaskSettled`/`TaskNotified` ride any batch (G2, G3) | **code**; then **spec**: add the ordering as a stated guarantee (§ 5) |
 | V6 | task.rs:28-31 and scheduling.md § Work admission: background work cannot starve or exclude foreground calls | handed-off work keeps a foreground permit (F1) | **code**; **spec**: scheduling.md should say what happens to the permit at handoff (§ 5) |
 | V7 | lifecycle.md § Process groups and scopes: code that spawns processes from a spawned task "captures the scope first" | the admission task of `admit_with_trace` does not (N2) | **code** (enter the scope as `admit_process` does) |
-| V8 | lifecycle.md ownership tree: "MCP sessions ─ stdio server process groups"; "after it, every owned group is `SIGKILL`ed" | MCP groups are not in the root scope; `kill_all` and the reaper miss them (N3) | **code** (adopt them), or **spec**: say that the final sweep covers `process::Group`s only |
+| V8 | lifecycle.md ownership tree: "MCP sessions ─ stdio server process groups"; "after it, every owned group is `SIGKILL`ed" | MCP groups are not in the root scope; `kill_all` and the reaper miss them (N3) | **code** (decided: adopt them with `Group::adopt` and end them with `Group::terminate`, which also puts them in the root scope, #100) |
 | V9 | scheduling.md § Foreground, background: a receipt "clearly says that it acknowledges ownership, not completed work" | a queued call's receipt says "still running after Ns" (N4) | **code** (say "still queued") |
 
 Not divergences, checked: a synchronous `execSync` keeps its interpreter
@@ -605,8 +605,9 @@ Draft text. Each paragraph states a guarantee the proofs establish, names the
 abstraction, and gives the theorem to link (`proofs/Bruh/Lifecycle/…`). Text
 marked *after the fix* states a property that is false today and proved for
 the repaired model. Every headline theorem that states a guarantee (59 of the
-70) is named in a paragraph below. The other eleven are counterexamples and
-belong to the findings of § 2: the five `code_…` traces,
+70) is named in a paragraph below. The other eleven are counterexamples: they
+belong to the findings of § 2, and the Known gap lines cite them. They are
+the five `code_…` traces,
 `handed_off_work_keeps_its_foreground_permit`, `foreground_starvation`
 (quoted below as the reason for a change), `end_all_is_sequential`,
 `sequential_close_exceeds_watchdog`, `notice_lost_when_drained_observed` and
@@ -618,8 +619,11 @@ Line numbers are those of `05f323f7`, which was still `origin/main` when this
 was written. A paragraph that lands **now** is true of today's code and can go
 into a spec PR as it stands. A paragraph that lands **with #N** describes the
 repaired behaviour and belongs in the PR that fixes that issue: earlier it
-would put a false sentence into a spec. The links in the drafts
-(`../../proofs/…`) resolve from `docs/specs/` as they do from here.
+would put a false sentence into a spec. A **Known gap** line is the other
+half: where a spec sentence states the intent and the code does not meet it
+yet, the sentence stays and a line beside it says what the code does today.
+It lands now, and the PR that fixes the issue removes it. The links in the
+drafts (`../../proofs/…`) resolve from `docs/specs/` as they do from here.
 
 | spec, lines | paragraph below | theorems | lands |
 |---|---|---|---|
@@ -631,8 +635,8 @@ would put a false sentence into a spec. The links in the drafts
 | lifecycle.md, after 130 | background tasks, for the journal: the three clauses before it | `fixed_started_first`, `fixed_start_is_released`, `fixed_spool_after_result` | with #102 and #103 |
 | lifecycle.md, 273 | the last sweep | `hard_kill_reaches_every_owned_group`, `closed_scope_kills_on_adoption` | now |
 | lifecycle.md, 267-269 | no stop that ends a turn polls it | `fixed_deleted_agent_is_silent` | with #117 (D1) |
-| lifecycle.md, 296-298 | sessions close one after another | none (the spec's sentence is refuted) | not at all if #109 is fixed in the code, which is the recommendation; the interim sentence only if the spec is to describe today's code |
-| lifecycle.md, 23 | MCP groups and the final sweep | none | only if #100 is not fixed by adopting the groups |
+| lifecycle.md, 296-298 | sessions close concurrently: the sentence stays (decided) | refuted today: `end_all_is_sequential`, `sequential_close_exceeds_watchdog` | true with #109; until then the Known gap line after 299, now |
+| lifecycle.md, 23 | MCP stdio groups are owned groups: the line stays (decided) | none | true with #100; until then the Known gap line after 26, now |
 | scheduling.md, 89-94 | the capacity bound; explicit background work | `slots_bounded`, `coordinator_holds_no_permit`, `explicit_background_leaves_foreground_free` | now |
 | scheduling.md, 92-94 | the permit at a handoff | none (the repair is not modelled) | with #101 |
 | scheduling.md, 43-44 | observing is not owning | `dropping_an_observer_cancels_nothing`, `collecting_open_work_changes_nothing` | now |
@@ -646,6 +650,10 @@ would put a false sentence into a spec. The links in the drafts
 | daemon.md, 624-628 | the stale paragraph (V2) | none | now: a correction of the spec alone |
 | agents.md, 34 | `delete` stops turns first | `fixed_deleted_agent_is_silent` | with #117 (D1) |
 | agents.md, 426-429 | the tree | `delete_removes_subtree`, `closed_table_is_empty`, `stale_build_cannot_install`, `dead_creator_cannot_install`, `tree_is_closed` | now |
+| lifecycle.md, after 130 | Known gap: task facts (proposed) | refuted today: `code_start_never_journaled`, `code_settled_before_started`, `code_spool_removed_before_result` | now; removed with #102 and #103 |
+| scheduling.md, after 96 | Known gap: the permit at a handoff (proposed) | refuted today: `foreground_starvation` | now; removed with #101 |
+| lifecycle.md, after 194 | Known gap: the scope of a process started inside a tool (proposed) | none (reproduced) | now; removed with #117 (N2) |
+| agents.md, after 34 | Known gap: a deleted agent's turn (proposed) | refuted today: `code_deleted_agent_acts` | now; removed with #117 (D1) |
 
 ### docs/specs/lifecycle.md
 
@@ -720,13 +728,18 @@ would put a false sentence into a spec. The links in the drafts
 > (`suspended_detached_is_left_alone`). Assumed: a signal reaches the group
 > (`sudo` processes are outside), and a pgid is not reused while it is listed.
 
-**In "Signals", replace** "every session closes gracefully (concurrently, so
-the bound is one grace, not one per session)" **only once the code does it.**
-Until then the true sentence is:
+**In "Signals", lines 296-298** ("every session closes gracefully
+(concurrently, so the bound is one grace, not one per session)"): **the
+sentence stays.** Decided: #109 is fixed in the code, by joining the closes
+and putting a deadline on `resources.close()`. Until that lands, after line
+299:
 
-> every session closes gracefully, one after another; the bound is the
-> watchdog's (`EXIT_LIMIT`), after which every owned group is `SIGKILL`ed and
-> the process exits 1.
+> **Known gap ([#109](https://github.com/birdayz/bruh/issues/109)):** the
+> sessions are closed one after another, so the bound is one grace per
+> session, and a daemon with enough busy sessions is ended by its watchdog
+> after `EXIT_LIMIT` with exit status 1
+> ([`end_all_is_sequential`, `sequential_close_exceeds_watchdog`](../../proofs/Bruh/Lifecycle/Deadline.lean)).
+> Outside a host shutdown nothing bounds the close of a session's resources.
 
 **In "Signals", item 1, generalize (after the fix of D1):**
 
@@ -766,9 +779,16 @@ first sentence holds today; the second *after the fix* of G1 to G3):
 > (`closed_scope_kills_on_adoption`). It covers `process::Group`s: detached
 > groups are left once the process is suspending.
 
-**In the ownership tree, on MCP** (if the code is not changed, V8): say that
-MCP stdio groups are killed by their session's close and drop, not by the
-final sweep or the reaper.
+**In "The ownership tree", line 23** ("MCP sessions … ─ stdio server process
+groups"): **the line stays.** Decided: #100 is fixed by adopting MCP stdio
+groups with `Group::adopt` and ending them with `Group::terminate`, which also
+puts them in the root scope. Until that lands, after the tree (line 26):
+
+> **Known gap ([#100](https://github.com/birdayz/bruh/issues/100)):** MCP
+> stdio server groups are not `process::Group`s yet. Their session's close
+> and drop end them, waiting for the server process rather than for its
+> group; the final sweep, the watchdog and the crash reaper do not reach
+> them.
 
 ### docs/specs/scheduling.md
 
@@ -896,6 +916,51 @@ gracefully …".
 > (`dead_creator_cannot_install`). The model records each agent's chain of
 > ancestors and takes `is_descendant`'s walk to follow it, which
 > `tree_is_closed` justifies.
+
+### Known gap lines for the other open issues (proposed)
+
+The two lines above are decided. The same treatment fits the other places
+where a sentence of a spec is the intent and the code falls short of it today.
+These four are proposals; each lands now and goes with its fix.
+
+**lifecycle.md, "Background tasks across a restart", after line 130** (the
+paragraph says a task is recorded "as durable facts committed in the same
+batch as the result that names it"):
+
+> **Known gap ([#102](https://github.com/birdayz/bruh/issues/102),
+> [#103](https://github.com/birdayz/bruh/issues/103)):** a task that a
+> background script starts after its own receipt was committed is not
+> journaled; a task's `TaskSettled` can be journaled before its
+> `TaskStarted`; and a collected task's spool can be removed before the
+> result of the collecting call is journaled
+> ([`code_start_never_journaled`, `code_settled_before_started`,
+> `code_spool_removed_before_result`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)).
+
+**scheduling.md, "Work admission and ownership", after line 96** ("owned
+background work cannot exclude later tool calls merely because it is still
+running"):
+
+> **Known gap ([#101](https://github.com/birdayz/bruh/issues/101)):** work
+> that a call hands to the background after its foreground wait keeps its
+> foreground permit, so eight such commands that do not end keep every later
+> foreground operation of that agent queued
+> ([`foreground_starvation`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)).
+
+**lifecycle.md, "Process groups and scopes", after line 194** ("code that
+spawns processes from such tasks captures the scope first"):
+
+> **Known gap ([#117](https://github.com/birdayz/bruh/issues/117)):** the
+> admission step of a nested call runs the tool on a task that does not carry
+> the scope, so a process a tool starts before it returns is in the root scope
+> only: a session-scoped stop neither signals nor counts it.
+
+**agents.md, after the operations table (line 34)**:
+
+> **Known gap ([#117](https://github.com/birdayz/bruh/issues/117)):** between
+> its removal and its driver's stop a deleted agent's turn is still polled: a
+> call whose process was signalled returns to it, and it can take another
+> model step and run another tool during the grace
+> ([`code_deleted_agent_acts`](../../proofs/Bruh/Lifecycle/Retire.lean)).
 
 ## 6. Assumptions and limits
 
