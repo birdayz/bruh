@@ -399,6 +399,7 @@ async fn unsupported_structured_compaction_is_rejected_before_provider_io() {
                     Config {
                         engine,
                         structured_output: true,
+                        ..Default::default()
                     },
                 )
             })

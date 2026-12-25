@@ -554,7 +554,7 @@ pub struct PluginHost {
     pub(crate) factory: Option<Factory>,
     pub(crate) interceptors: Vec<Box<dyn ModelInterceptor>>,
     pub(crate) gates: Vec<Arc<dyn ToolGate>>,
-    pub(crate) compactor: Option<(SharedCompactor, u64)>,
+    pub(crate) compactor: Option<SharedCompactor>,
     pub(crate) stop_policy: Option<Box<dyn crate::stop::StopPolicy>>,
 }
 
@@ -711,10 +711,7 @@ impl PluginHost {
             self.compactor.is_none(),
             "plugin already registered a compactor"
         );
-        self.compactor = Some((
-            SharedCompactor(compactor),
-            crate::compaction::DEFAULT_TRIGGER_PERCENT,
-        ));
+        self.compactor = Some(SharedCompactor(compactor));
         Ok(())
     }
     pub fn compactor(&mut self, compactor: impl Compactor + 'static) -> Result<()> {
@@ -733,7 +730,13 @@ impl PluginHost {
             self.compactor.is_none(),
             "plugin already registered a compactor"
         );
-        self.compactor = Some((SharedCompactor::new(compactor), percent));
+        self.compactor = Some(SharedCompactor::new(
+            compactor,
+            crate::compaction::Trigger {
+                percent,
+                tokens: None,
+            },
+        ));
         Ok(())
     }
 }

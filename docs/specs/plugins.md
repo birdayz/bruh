@@ -203,7 +203,7 @@ can supply other implementations of the same trait.
 Application compactor instances are managed by the shared
 [configuration runtime](configuration.md), not by a compactor-specific watcher.
 Automatic and manual compaction pin the same managed handle for the entire
-operation. Engine/output-mode changes build a replacement for subsequent work;
+operation. Engine/output-mode/trigger changes build a replacement for subsequent work;
 in-flight fragments continue unchanged. Unrelated settings retain the existing
 instance and its resumable checkpoints. Each session owns its own generations.
 
@@ -238,10 +238,19 @@ still drops it immediately. Failure or an oversized checkpoint aborts the
 operation without replacing history. Completed auxiliary work remains accounted
 when a later request is cancelled; incomplete summaries never enter history.
 
-Automatic compaction runs when any level reaches the trigger percentage (80 by
-default) of its limit: the last measured input against the model's window, the
-images in history against the provider's image count, or the request's size
-against its byte limit (both from `Provider::request_limits`). The size is what
+Automatic compaction runs when any level reaches its trigger: the last measured
+input against the model's window, the images in history against the provider's
+image count, or the request's size against its byte limit (both from
+`Provider::request_limits`). Every level triggers at `compaction.trigger_percent`
+of its limit (1–100, 80 when unset). The token level also triggers at
+`compaction.trigger_tokens` measured input tokens when that is set, whichever
+comes first; it applies even when the model reports no window. It is unset by
+default, so a 1M-token window compacts at 800k. The cap exists because the window
+is the limit, not the cost: every request resends the whole context, so a long
+task on a 1M window pays for up to 800k tokens per request before the first
+compaction, where a smaller window would have compacted several times. The cap
+bounds that without tying it to a window size. Invalid values (a percentage
+outside 1–100, a zero token cap) are rejected as configuration errors. The size is what
 history serializes to plus its image data — each image as fitted for that
 provider ([core tools](core-tools.md#images)), not as history holds it — the
 system prompt and the tool definitions, leaving out provider-native payloads minted for another model,

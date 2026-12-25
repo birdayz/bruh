@@ -465,12 +465,9 @@ impl Agent {
         }
         self.model_interceptors.extend(host.interceptors);
         self.tool_gates.extend(host.gates);
-        if let Some((compactor, percent)) = host.compactor {
+        if let Some(compactor) = host.compactor {
             self.model_interceptors
-                .push(Box::new(CompactorInterceptor::shared(
-                    compactor.clone(),
-                    percent,
-                )));
+                .push(Box::new(CompactorInterceptor::shared(compactor.clone())));
             self.compactor = Some(compactor);
         }
         Ok(self)

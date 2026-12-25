@@ -156,6 +156,8 @@ provider-controlled; generation still takes time. Select the engine in config:
 compaction:
   engine: default          # one request; chunked is the explicit bounded alternative
   structured_output: false # optional strict JSON summary (Anthropic/OpenAI-compatible)
+  trigger_percent: 80      # compact at this share of the context window (1-100)
+  trigger_tokens: 366000   # optional: also compact at this many input tokens, if lower
 ```
 
 Both engines preserve the latest instruction/recent exchanges and only replace
@@ -476,8 +478,11 @@ Neither collects nor cancels: that stays with the model.
 ## Compaction
 
 `:compact` compacts completed history immediately. The same engine runs
-automatically, through a model interceptor, once the serialized history reaches
-300 KiB. Manual and automatic compaction do not have separate algorithms.
+automatically, through a model interceptor, once the last request's input reaches
+`compaction.trigger_percent` of the model's context window (80 by default), or
+`compaction.trigger_tokens` input tokens if that is set and lower. Image count and
+request size against the provider's limits trigger it at the same percentage.
+Manual and automatic compaction do not have separate algorithms.
 
 The built-in engine is a hybrid, not just “send everything to an LLM and ask it
 to be shorter”:

@@ -43,10 +43,58 @@ pub enum Engine {
 pub struct Config {
     pub engine: Engine,
     pub structured_output: bool,
+    /// Share of each limit (1–100) at which automatic compaction runs;
+    /// [`DEFAULT_TRIGGER_PERCENT`] when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger_percent: Option<u64>,
+    /// Measured input tokens at which automatic compaction also runs, if that
+    /// comes before the percentage of the window.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger_tokens: Option<u64>,
+}
+
+impl Config {
+    pub fn validate(&self) -> Result<()> {
+        if let Some(percent) = self.trigger_percent {
+            anyhow::ensure!(
+                (1..=100).contains(&percent),
+                "compaction.trigger_percent must be 1..=100, not {percent}"
+            );
+        }
+        anyhow::ensure!(
+            self.trigger_tokens != Some(0),
+            "compaction.trigger_tokens must be positive"
+        );
+        Ok(())
+    }
+
+    pub fn trigger(&self) -> Trigger {
+        Trigger {
+            percent: self.trigger_percent.unwrap_or(DEFAULT_TRIGGER_PERCENT),
+            tokens: self.trigger_tokens,
+        }
+    }
 }
 
 /// Percentage of the model context at which automatic compaction runs.
 pub const DEFAULT_TRIGGER_PERCENT: u64 = 80;
+
+/// When automatic compaction runs: at `percent` of any level's limit, or once
+/// the measured input reaches `tokens`, whichever comes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Trigger {
+    pub percent: u64,
+    pub tokens: Option<u64>,
+}
+
+impl Default for Trigger {
+    fn default() -> Self {
+        Trigger {
+            percent: DEFAULT_TRIGGER_PERCENT,
+            tokens: None,
+        }
+    }
+}
 
 /// The result of an explicit compaction request.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,16 +122,42 @@ pub trait Compactor: Send {
     ) -> Result<Option<Vec<Item>>>;
 }
 
-pub type Instance = Mutex<Box<dyn Compactor>>;
+/// One managed compactor generation: the engine and when it runs.
+pub struct Instance {
+    trigger: Trigger,
+    engine: Mutex<Box<dyn Compactor>>,
+}
+
+impl Instance {
+    pub fn new(engine: impl Compactor + 'static, trigger: Trigger) -> Self {
+        Self::boxed(Box::new(engine), trigger)
+    }
+
+    fn boxed(engine: Box<dyn Compactor>, trigger: Trigger) -> Self {
+        Instance {
+            trigger,
+            engine: Mutex::new(engine),
+        }
+    }
+
+    pub fn trigger(&self) -> Trigger {
+        self.trigger
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn lock(&self) -> tokio::sync::MutexGuard<'_, Box<dyn Compactor>> {
+        self.engine.lock().await
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct SharedCompactor(pub(crate) crate::managed::Managed<Instance>);
 
 impl SharedCompactor {
-    pub(crate) fn new(compactor: impl Compactor + 'static) -> Self {
-        SharedCompactor(crate::managed::Managed::fixed(Mutex::new(Box::new(
-            compactor,
-        ))))
+    pub(crate) fn new(compactor: impl Compactor + 'static, trigger: Trigger) -> Self {
+        SharedCompactor(crate::managed::Managed::fixed(Instance::new(
+            compactor, trigger,
+        )))
     }
 
     pub(crate) async fn compact(
@@ -91,43 +165,50 @@ impl SharedCompactor {
         history: &[Item],
         cx: &mut dyn InterceptorCx,
     ) -> Result<Option<Vec<Item>>> {
-        let engine = self.0.pin()?;
-        engine.lock().await.compact(history, cx).await
+        let instance = self.0.pin()?;
+        instance.engine.lock().await.compact(history, cx).await
+    }
+
+    fn trigger(&self) -> Result<Trigger> {
+        Ok(self.0.pin()?.trigger)
     }
 }
 
 /// Adapts any [`Compactor`] to the model-interceptor seam.
 pub(crate) struct CompactorInterceptor {
     compactor: SharedCompactor,
-    trigger_percent: u64,
 }
 
 impl CompactorInterceptor {
     #[cfg(test)]
     fn new(compactor: impl Compactor + 'static) -> Self {
-        Self::at_percent(compactor, DEFAULT_TRIGGER_PERCENT)
+        Self::with_trigger(compactor, Trigger::default())
     }
 
     #[cfg(test)]
-    fn at_percent(compactor: impl Compactor + 'static, trigger_percent: u64) -> Self {
+    fn with_trigger(compactor: impl Compactor + 'static, trigger: Trigger) -> Self {
         CompactorInterceptor {
-            compactor: SharedCompactor::new(compactor),
-            trigger_percent,
+            compactor: SharedCompactor::new(compactor, trigger),
         }
     }
 
-    pub(crate) fn shared(compactor: SharedCompactor, trigger_percent: u64) -> Self {
-        CompactorInterceptor {
-            compactor,
-            trigger_percent,
-        }
+    pub(crate) fn shared(compactor: SharedCompactor) -> Self {
+        CompactorInterceptor { compactor }
     }
 
+    #[cfg(test)]
     fn should_compact(&self, call: &ModelCall) -> bool {
-        levels(call)
-            .iter()
-            .any(|level| level.reaches(self.trigger_percent))
+        should_compact(call, self.compactor.trigger().unwrap())
     }
+}
+
+fn should_compact(call: &ModelCall, trigger: Trigger) -> bool {
+    let levels = levels(call);
+    let tokens = levels[0]
+        .used
+        .zip(trigger.tokens)
+        .is_some_and(|(used, cap)| used >= cap);
+    tokens || levels.iter().any(|level| level.reaches(trigger.percent))
 }
 
 /// One quantity a request must keep under its provider's limit.
@@ -147,8 +228,8 @@ impl Level {
     }
 }
 
-/// Everything automatic compaction watches: the last measured input against
-/// the window, and the request about to be sent against the provider's request
+/// Everything automatic compaction watches, the token level first: the last
+/// measured input against the window, and the request about to be sent against the provider's request
 /// limits. The request levels are counted from this call, so unlike the token
 /// level they are never stale.
 fn levels(call: &ModelCall) -> [Level; 3] {
@@ -297,7 +378,7 @@ impl ModelInterceptor for CompactorInterceptor {
                 .await,
             tools: call.tools.clone(),
         };
-        if self.should_compact(&sent) {
+        if should_compact(&sent, self.compactor.trigger()?) {
             let history = self
                 .compactor
                 .compact(&call.history, cx)
@@ -324,10 +405,12 @@ pub fn install(host: &mut crate::plugin::PluginHost) -> Result<()> {
 }
 
 pub fn install_with_config(host: &mut crate::plugin::PluginHost, config: Config) -> Result<()> {
+    config.validate()?;
     host.managed_compactor(crate::managed::Managed::fixed(build(config)))
 }
 
-/// Pure construction from one configuration snapshot. Reload is runtime-owned.
+/// Pure construction from one configuration snapshot, validated by
+/// [`Config::validate`]. Reload is runtime-owned.
 pub fn build(config: Config) -> Instance {
     let engine: Box<dyn Compactor> = match config.engine {
         Engine::Default => Box::new(LlmCompactor {
@@ -338,7 +421,7 @@ pub fn build(config: Config) -> Instance {
             ..Default::default()
         }),
     };
-    Mutex::new(engine)
+    Instance::boxed(engine, config.trigger())
 }
 
 /// One generation over the unchanged current conversation plus a summary request.
@@ -1360,6 +1443,74 @@ mod tests {
         assert!(interceptor.should_compact(&call(Some(160), Some(200))));
         assert!(!interceptor.should_compact(&call(Some(80), None)));
         assert!(!interceptor.should_compact(&call(None, Some(100))));
+    }
+
+    #[test]
+    fn a_token_cap_compacts_before_the_percentage_whichever_comes_first() {
+        let capped = |percent, tokens| {
+            CompactorInterceptor::with_trigger(
+                ChunkedCompactor::default(),
+                Trigger {
+                    percent,
+                    tokens: Some(tokens),
+                },
+            )
+        };
+        let interceptor = capped(80, 366_000);
+        assert!(!interceptor.should_compact(&call(Some(365_999), Some(1_000_000))));
+        assert!(interceptor.should_compact(&call(Some(366_000), Some(1_000_000))));
+        // A small window still compacts at its percentage, below the cap.
+        assert!(interceptor.should_compact(&call(Some(160_000), Some(200_000))));
+        assert!(!interceptor.should_compact(&call(Some(159_999), Some(200_000))));
+        // The cap needs no window, only a measurement.
+        assert!(interceptor.should_compact(&call(Some(400_000), None)));
+        assert!(!interceptor.should_compact(&call(None, None)));
+        // The percentage is configurable on its own.
+        let low = CompactorInterceptor::with_trigger(
+            ChunkedCompactor::default(),
+            Trigger {
+                percent: 50,
+                tokens: None,
+            },
+        );
+        assert!(low.should_compact(&call(Some(50), Some(100))));
+        assert!(!low.should_compact(&call(Some(49), Some(100))));
+    }
+
+    #[test]
+    fn trigger_settings_default_to_80_percent_and_are_validated() {
+        assert_eq!(Config::default().trigger(), Trigger::default());
+        assert_eq!(Trigger::default().percent, DEFAULT_TRIGGER_PERCENT);
+        assert_eq!(Trigger::default().tokens, None);
+        let config = Config {
+            trigger_percent: Some(60),
+            trigger_tokens: Some(366_000),
+            ..Default::default()
+        };
+        config.validate().unwrap();
+        assert_eq!(
+            build(config).trigger(),
+            Trigger {
+                percent: 60,
+                tokens: Some(366_000)
+            }
+        );
+        for bad in [
+            Config {
+                trigger_percent: Some(0),
+                ..Default::default()
+            },
+            Config {
+                trigger_percent: Some(101),
+                ..Default::default()
+            },
+            Config {
+                trigger_tokens: Some(0),
+                ..Default::default()
+            },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
     }
 
     /// A call far from its window, carrying `count` images of `bytes` each.

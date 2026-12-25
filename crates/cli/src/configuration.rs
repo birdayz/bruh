@@ -37,7 +37,10 @@ impl Components {
             .register(
                 "compaction",
                 |c| c.compaction,
-                Values(|config| Ok(compaction::build(config))),
+                Values(|config: compaction::Config| {
+                    config.validate()?;
+                    Ok(compaction::build(config))
+                }),
             )
             .await?;
         let retry = runtime

@@ -2469,7 +2469,7 @@ mod tests {
         let path = dir.path().join("config.yaml");
         std::fs::write(
             &path,
-            "compaction: {engine: chunked, structured_output: true}\n",
+            "compaction: {engine: chunked, structured_output: true, trigger_tokens: 366000}\n",
         )
         .unwrap();
         assert_eq!(
@@ -2477,6 +2477,8 @@ mod tests {
             Compaction {
                 engine: Engine::Chunked,
                 structured_output: true,
+                trigger_percent: None,
+                trigger_tokens: Some(366_000),
             }
         );
         save_selection(
@@ -2490,6 +2492,11 @@ mod tests {
         .unwrap();
         assert_eq!(load(&path).unwrap().compaction.engine, Engine::Chunked);
         assert!(load(&path).unwrap().compaction.structured_output);
+        assert_eq!(
+            load(&path).unwrap().compaction.trigger_tokens,
+            Some(366_000)
+        );
+        assert_eq!(load(&path).unwrap().compaction.trigger_percent, None);
         for settings in ["{engine: typo}", "{engine: default, unexpected: true}"] {
             std::fs::write(&path, format!("compaction: {settings}\n")).unwrap();
             assert!(load(&path).is_err());
