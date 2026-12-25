@@ -4,12 +4,13 @@ Part of the correctness initiative ([#95](https://github.com/birdayz/bruh/issues
 Audited at `05f323f7` (origin/main). Advisory: no code or spec of bruh was changed.
 
 - Lean 4 proofs: `proofs/Bruh/Lifecycle.lean` and `proofs/Bruh/Lifecycle/*.lean`
-  (namespace `Bruh.Lifecycle`, 4,800 lines, toolchain `leanprover/lean4:v4.37.1`,
+  (namespace `Bruh.Lifecycle`, 4,900 lines, toolchain `leanprover/lean4:v4.37.1`,
   no Mathlib, no dependencies). The scaffolding (`proofs/lakefile.toml`,
   `proofs/lean-toolchain`) is byte-identical to the other auditors', so the
   four areas merge without conflicts.
 - Check everything: `audit/lifecycle/check.sh` builds the proofs, fails on any
-  `sorry`, and prints the axioms of the 70 headline theorems (only `propext`,
+  `sorry`, fails on any definition that does not cite the code it models, and
+  prints the axioms of the 70 headline theorems (only `propext`,
   `Classical.choice`, `Quot.sound`). About 75 s cold, seconds warm.
 - Reproductions of every refuted property the code can show:
   `audit/lifecycle/repro/` (`run.sh` applies them to a throwaway worktree).
@@ -861,8 +862,13 @@ and replies (lean-audit); configuration generations (audit-config).
 
 ## 7. Model to code
 
-Every definition in the Lean files carries the file and lines it abstracts in
-its doc comment. The main ones:
+Every definition in the Lean files says in its own doc comment which code it
+models, as `file:lines`, or that it exists for the proofs only
+("Proof-side"); `check.sh` fails otherwise. Of 174 definitions, 147 cite code
+and 27 are proof-side: the generic kit of `Basic.lean`, the invariants and
+ranks, and the await algebra of `Deadline.lean` (whose terms each cite the
+function they transcribe). Line numbers are those of `05f323f7`. The main
+ones:
 
 | Lean | code |
 |---|---|

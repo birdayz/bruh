@@ -12,7 +12,7 @@
 -/
 namespace Bruh.Lifecycle
 
-/-- Run a list of actions from a state. -/
+/-- Proof-side kit: run a list of actions from a state. -/
 def run {σ α : Type} (apply : σ → α → σ) : σ → List α → σ
   | s, [] => s
   | s, a :: as => run apply (apply s a) as
@@ -51,7 +51,7 @@ theorem invariant_run_of {σ α : Type} (apply : σ → α → σ) (P : σ → P
 
 /-! ### Lists updated in place -/
 
-/-- Update the element at index `i`, if there is one. -/
+/-- Proof-side kit: update the element at index `i`, if there is one. -/
 def modAt {α : Type} : List α → Nat → (α → α) → List α
   | [], _, _ => []
   | x :: xs, 0, f => f x :: xs
@@ -163,7 +163,7 @@ theorem countP_modAt_mono {α : Type} (p : α → Bool) (l : List α) (i : Nat) 
 
 /-! ### Sums of a per-element measure -/
 
-/-- The sum of `g` over a list. -/
+/-- Proof-side kit: the sum of `g` over a list. -/
 def sumOf {α : Type} (g : α → Nat) : List α → Nat
   | [] => 0
   | x :: xs => g x + sumOf g xs
@@ -276,11 +276,13 @@ theorem le_countP_of_prefix {α : Type} (p : α → Bool) :
   work left (`m`) never grows, and while any is left some *helpful* step is
   enabled. If the scheduler is fair to helpful steps, the work reaches zero. -/
 
-/-- An infinite execution: each state follows from the previous by some action. -/
+/-- Proof-side kit: an infinite execution, each state following from the
+    previous by some action. -/
 def IsRun {σ α : Type} (apply : σ → α → σ) (r : Nat → σ) : Prop :=
   ∀ n, ∃ a, r (n + 1) = apply (r n) a
 
-/-- Fairness to progress: while work is left, some later step reduces it.
+/-- Proof-side kit: fairness to progress. While work is left, some later step
+    reduces it.
     (Weak fairness to the helpful actions implies this when a helpful action
     stays enabled until taken, which is what each model proves.) -/
 def FairTo {σ : Type} (m : σ → Nat) (r : Nat → σ) : Prop :=

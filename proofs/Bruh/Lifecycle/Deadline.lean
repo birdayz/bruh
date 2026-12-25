@@ -23,7 +23,8 @@ import Bruh.Lifecycle.Basic
 
 namespace Bruh.Lifecycle.Deadline
 
-/-- The await structure of a piece of teardown. Times are milliseconds. -/
+/-- Proof-side algebra: the await structure of a piece of teardown. The terms
+    further down cite the functions they transcribe. Times are milliseconds. -/
 inductive D where
   /-- Synchronous code: no await. -/
   | instant
@@ -43,8 +44,9 @@ inductive D where
   | all (n : Nat) (a : D)
   deriving Repr
 
-/-- `Takes d t`: some execution of `d` takes `t` ms. The adversary picks how
-    long every unbounded await takes and how early every bounded one ends. -/
+/-- Proof-side semantics. `Takes d t`: some execution of `d` takes `t` ms.
+    The adversary picks how long every unbounded await takes and how early
+    every bounded one ends. -/
 inductive Takes : D → Nat → Prop where
   | instant : Takes .instant 0
   | within {ms t : Nat} : t ≤ ms → Takes (.within ms) t
@@ -59,7 +61,7 @@ inductive Takes : D → Nat → Prop where
   | all_succ {a : D} {n t₁ t₂ : Nat} :
       Takes a t₁ → Takes (.all n a) t₂ → Takes (.all (n + 1) a) (max t₁ t₂)
 
-/-- The worst case, when there is one. -/
+/-- Proof-side: the worst case, when there is one. -/
 def bound : D → Option Nat
   | .instant => some 0
   | .within ms => some ms
@@ -245,8 +247,9 @@ def sessionClose (r : D) : D := .seq tasksShutdown (.seq .instant r)
 def conversationSuspend (n : Nat) (r : D) : D :=
   .seq (agentsSuspend n) (.seq .instant (sessionClose r))
 
-/-- `Conversation::close_as(false)`: the root's processes and the agents at
-    once (3582), then the same ending. -/
+/-- `Conversation::close_as(false)` (crates/web/src/conversation.rs:3561-3601):
+    the root's processes and the agents at once (3580-3586), then the same
+    ending. -/
 def conversationClose (n : Nat) (r : D) : D :=
   .seq (.par terminate (agentsShutdown n)) (.seq .instant (sessionClose r))
 
@@ -254,9 +257,9 @@ def conversationClose (n : Nat) (r : D) : D :=
     `for conversation in all { conversation.suspend().await }`. -/
 def endAll (k : Nat) (c : D) : D := .each k c
 
-/-- `Hub::end_all` as lifecycle.md states it ("every session closes
-    gracefully (concurrently, so the bound is one grace, not one per
-    session)"). -/
+/-- `Hub::end_all` as docs/specs/lifecycle.md:296-298 states it ("every
+    session closes gracefully (concurrently, so the bound is one grace, not
+    one per session)"). -/
 def endAllSpec (k : Nat) (c : D) : D := .all k c
 
 /-- The teardown of the frontends that own their work, under its deadline
@@ -332,8 +335,9 @@ theorem end_all_is_sequential (k x : Nat) (c : D) (hc : bound c = some x) :
   simp [endAll, endAllSpec, bound, hc]
 
 /-- The least a conversation costs when one process of its root does not die
-    on `SIGTERM`: one grace loop (`SessionAgent::close` → `Tasks::shutdown` →
-    `Scope::terminate`). -/
+    on `SIGTERM`: one grace loop (`SessionAgent::close`,
+    crates/web/src/runtime.rs:29-44 → `Tasks::shutdown`, task.rs:1588-1592 →
+    `Scope::terminate`, process.rs:321-328). -/
 def stubbornConversation : D := terminate
 
 /-- A stubborn process really takes the whole loop: the adversary may use the

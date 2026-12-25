@@ -22,7 +22,7 @@ namespace Bruh.Lifecycle.Tasks
 
 open Bruh.Lifecycle
 
-/-- The result invariant of one task id. -/
+/-- Proof-side: the result invariant of one task id. -/
 structure Res (t : Task) : Prop where
   open_no_result : t.st.isOpen = true → t.result = false ∧ t.delivered = 0
   delivered_le : t.delivered ≤ 1
@@ -134,6 +134,7 @@ theorem res_closeOne {t : Task} (r : Res t) : Res t.closeOne := by
 
 /-! ### The table -/
 
+/-- Proof-side: `Res` for every task of the table. -/
 def ResAll (s : State) : Prop := ∀ t ∈ s.tasks, Res t
 
 theorem resAll_step (s : State) (a : Act) (inv : ResAll s) : ResAll (apply s a) := by
@@ -205,7 +206,8 @@ theorem journal_facts_once (acts : List Act) (t : Task)
   have b := r.journal_closed
   cases h : t.openJ <;> simp_all <;> omega
 
-/-- The four conditions a background task can be in. -/
+/-- The four conditions a background task can be in, read off `task::State`
+    (task.rs:41-49) and `Task::result`/`Task::collected` (task.rs:76-78). -/
 inductive Fate where
   /-- Queued or running: owned, cancellable. -/
   | running
@@ -216,6 +218,7 @@ inductive Fate where
   | cancelled
   deriving DecidableEq, Repr
 
+/-- The condition of `t` (task.rs:41-49, 76-78). -/
 def Task.fate (t : Task) : Fate :=
   if t.st.isOpen then .running
   else if t.st = .cancelled then .cancelled

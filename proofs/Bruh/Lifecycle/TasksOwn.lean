@@ -17,8 +17,8 @@ namespace Bruh.Lifecycle.Tasks
 
 open Bruh.Lifecycle
 
-/-- The ownership invariant of one task id. `closed`/`hard` are the table's
-    flags. -/
+/-- Proof-side: the ownership invariant of one task id. `closed`/`hard` are
+    the table's flags. -/
 structure Own (closed hard : Bool) (t : Task) : Prop where
   /-- An open task of an open table is supervised: live worker, not aborted,
       and a handle that can cancel it. -/
@@ -149,7 +149,7 @@ theorem own_interruptClose {c h : Bool} {t : Task} (o : Own c h t) : Own true h 
 
 /-! ### The table -/
 
-/-- The ownership invariant of the whole table. -/
+/-- Proof-side: the ownership invariant of the whole table. -/
 def OwnAll (s : State) : Prop :=
   (s.hard = true → s.closed = true) ∧ ∀ t ∈ s.tasks, Own s.closed s.hard t
 

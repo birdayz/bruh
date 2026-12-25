@@ -25,6 +25,8 @@ namespace Bruh.Lifecycle.Daemon
 
 open Bruh.Lifecycle
 
+/-- One conversation hosted by a daemon (`Conversation`,
+    crates/web/src/conversation.rs:47). -/
 structure Conv where
   /-- In `Hub::live` (conversation.rs:3958-3966). -/
   live : Bool := true
@@ -50,6 +52,9 @@ structure Conv where
   stopped : Nat := 0
   deriving DecidableEq, Repr
 
+/-- What clients, the root loop and the hub do to one conversation
+    (conversation.rs:3989-3998 leases, conversation.rs:4240-4259 the reaper,
+    driver.rs:60-66 stops). -/
 inductive Act where
   /-- An RPC takes a lease (`acquire_or_with`, conversation.rs:3989-3998). -/
   | lease
@@ -80,6 +85,11 @@ inductive Act where
 def Conv.idle (c : Conv) : Bool :=
   c.watchers == 0 && c.leases == 0 && !c.running && !c.work && c.quiet
 
+/-- The conversation's step function. Leases and watchers:
+    crates/web/src/conversation.rs:3989-3998, 3613-3643, 3604-3611; `Send`:
+    conversation.rs:3289-3304; the root loop's turns and `Stopper`:
+    crates/core/src/driver.rs:50-74, 293-314; `Hub::reap`:
+    conversation.rs:4240-4259. -/
 def apply (c : Conv) : Act → Conv
   | .lease => if c.live && !c.closing then { c with leases := c.leases + 1 } else c
   | .unlease => if c.leases > 0 then { c with leases := c.leases - 1, quiet := false } else c
@@ -134,7 +144,7 @@ theorem watched_is_never_reaped (c : Conv) (h : c.watchers > 0 ∨ c.leases > 0)
     omega
   · rfl
 
-/-- A reaped conversation is at rest. -/
+/-- Proof-side: a reaped conversation is at rest. -/
 def AtRest (c : Conv) : Prop := c.reaped = true → (c.running = false ∧ c.work = false ∧ c.closing = true)
 
 theorem atRest_step (c : Conv) (a : Act) (h : AtRest c) : AtRest (apply c a) := by

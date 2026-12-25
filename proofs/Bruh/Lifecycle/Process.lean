@@ -51,17 +51,19 @@ inductive TPc where
   | done
   deriving DecidableEq, Repr
 
-/-- The snapshot has been taken. -/
+/-- The snapshot has been taken (`teardown_groups`, process.rs:283-289, read
+    by `terminate_with`, process.rs:325-328). -/
 def TPc.snapped? : TPc → Bool
   | .snapped | .signalled | .done => true
   | _ => false
 
-/-- `Stopping::signal` has run. -/
+/-- `Stopping::signal` has run (process.rs:464-479). -/
 def TPc.signalled? : TPc → Bool
   | .signalled | .done => true
   | _ => false
 
-/-- One process group and what this scope and this stop know of it. -/
+/-- One process group (an entry of `ScopeInner::groups`, process.rs:235) and
+    what this scope and this stop know of it. -/
 structure Group where
   apc : APc := .spawned
   /-- In the scope's `groups` map: a `Group` guard owns it (process.rs:296-308). -/
@@ -84,6 +86,8 @@ structure Group where
   late : Bool := false
   deriving DecidableEq, Repr
 
+/-- One scope (`ScopeInner`, process.rs:232-238), the process-wide `SUSPENDED`
+    flag (process.rs:153) and one stop of that scope. -/
 structure State where
   /-- `ScopeInner::closed` (process.rs:237). -/
   closed : Bool := false
@@ -93,6 +97,10 @@ structure State where
   groups : List Group := []
   deriving DecidableEq, Repr
 
+/-- What can happen to a scope and its groups: adoption (process.rs:549-585),
+    release and drop of a guard (process.rs:611-613, 629-641),
+    `suspend_detached` (process.rs:163-170), the stop (process.rs:325-328,
+    495-513) and `Scope::kill` (process.rs:331-336). -/
 inductive Act where
   /-- A command is spawned in its own process group (`isolate`). -/
   | spawn (detached : Bool)
@@ -124,20 +132,28 @@ inductive Act where
     (`teardown_groups`, process.rs:283-289; `Drop for Group`, 631-633). -/
 def Group.exempt (suspended : Bool) (g : Group) : Bool := suspended && g.detached
 
+/-- `adopt_with`, first half (process.rs:560-565): the group is inserted into
+    the scope and the root. `late`: after this stop took its snapshot. -/
 def Group.insert (snapped : Bool) (g : Group) : Group :=
   if g.apc == .spawned then { g with apc := .inserted, member := true, late := snapped } else g
 
+/-- `adopt_with`, second half (process.rs:577-579): `closed` is read, and a
+    closed scope kills the group at once. -/
 def Group.check (closed : Bool) (g : Group) : Group :=
   if g.apc == .inserted then { g with apc := .adopted, killed := g.killed || closed } else g
 
+/-- `Group::release` (process.rs:611-613): the guard goes, no signal is sent. -/
 def Group.release (g : Group) : Group :=
   if g.apc == .adopted then { g with member := false } else g
 
+/-- `Drop for Group` (process.rs:629-641): the group leaves the scope and is
+    sent `SIGKILL`, unless it is exempt. -/
 def Group.dropGuard (suspended : Bool) (g : Group) : Group :=
   if g.apc == .adopted && g.member then
     { g with member := false, killed := g.killed || !g.exempt suspended }
   else g
 
+/-- `teardown_groups` (process.rs:283-289): the groups this stop will signal. -/
 def Group.snapshot (suspended : Bool) (g : Group) : Group :=
   { g with inSnap := g.member && !g.exempt suspended }
 
@@ -155,9 +171,15 @@ def Group.signal (g : Group) : Group :=
 def Group.finish (g : Group) : Group :=
   if g.waiting && g.alive then { g with killed := true } else g
 
+/-- `Scope::kill` on one group (process.rs:331-336). -/
 def Group.scopeKill (suspended : Bool) (g : Group) : Group :=
   if g.member && !g.exempt suspended then { g with killed := true } else g
 
+/-- The scope's step function: one case per lock or atomic access of
+    process.rs. `tClose`, `tSnapshot`, `tSignal` and `tFinish` are the steps
+    of `Scope::terminate_with` (process.rs:325-328) and of the
+    `terminate_groups` it calls (process.rs:495-513); the other cases delegate
+    to the operations above. -/
 def apply (s : State) : Act → State
   | .spawn d => { s with groups := s.groups ++ [{ detached := d }] }
   | .insert i => { s with groups := modAt s.groups i (Group.insert s.tpc.snapped?) }
@@ -181,11 +203,13 @@ def apply (s : State) : Act → State
     else s
   | .scopeKill => { s with closed := true, groups := s.groups.map (Group.scopeKill s.suspended) }
 
+/-- A fresh scope: no group, not closed (`Scope::new`, process.rs:243-245). -/
 def init : State := {}
 
 /-! ## The invariant -/
 
-/-- What holds of every group, given the scope's and the stop's state. -/
+/-- Proof-side: what holds of every group, given the scope's and the stop's
+    state. -/
 structure Inv (closed suspended : Bool) (tpc : TPc) (g : Group) : Prop where
   /-- A group inserted after the snapshot was inserted into a closed scope… -/
   late_closed : g.late = true → closed = true
@@ -202,6 +226,7 @@ structure Inv (closed suspended : Bool) (tpc : TPc) (g : Group) : Prop where
   snap_before : tpc.snapped? = false → (g.inSnap = false ∧ g.late = false)
   wait_snap : g.waiting = true → (g.inSnap = true ∧ tpc.signalled? = true)
 
+/-- Proof-side: `Inv` for every group; a stop under way has closed the scope. -/
 def InvAll (s : State) : Prop :=
   (s.tpc ≠ .idle → s.closed = true) ∧ ∀ g ∈ s.groups, Inv s.closed s.suspended s.tpc g
 
@@ -407,8 +432,9 @@ theorem closed_scope_admits_nothing (acts : List Act) (g : Group)
 
 /-! ## Suspended detached groups -/
 
-/-- The actions of teardown: the stop's own steps, `Scope::kill`, and a guard
-    dropped with its owner. -/
+/-- The actions of teardown: the stop's own steps (process.rs:325-328),
+    `Scope::kill` (process.rs:331-336), and a guard dropped with its owner
+    (process.rs:629-641). -/
 def Act.teardown : Act → Bool
   | .tClose | .tSnapshot | .tSignal | .tFinish | .scopeKill | .dropGuard _ => true
   | _ => false
@@ -521,6 +547,7 @@ structure G where
   total : Nat := 0
   deriving DecidableEq, Repr
 
+/-- What happens to the registry (`STOPPING`, process.rs:455-489). -/
 inductive Act where
   | spawn
   | die (i : Nat)
@@ -530,21 +557,26 @@ inductive Act where
   | endStop (k : Nat)
   deriving DecidableEq, Repr
 
+/-- `Stopping::signal` on one group (process.rs:467-477): a group some stop
+    already listed is left to that stop. -/
 def G.signal (k : Nat) (g : G) : G :=
   if g.listed.isSome then g
   else if g.alive then { g with listed := some k, live := g.live + 1, total := g.total + 1 }
   else g
 
+/-- `Drop for Stopping` (process.rs:482-489): the stop's groups leave the
+    registry. -/
 def G.endStop (k : Nat) (g : G) : G :=
   if g.listed = some k then { g with listed := none, live := g.live - 1 } else g
 
+/-- The registry's step function (`STOPPING`, process.rs:455-489). -/
 def apply (s : List G) : Act → List G
   | .spawn => s ++ [{}]
   | .die i => modAt s i (fun g => { g with alive := false })
   | .signal k i => modAt s i (G.signal k)
   | .endStop k => s.map (G.endStop k)
 
-/-- Listed exactly when one unfinished stop has signalled it. -/
+/-- Proof-side: listed exactly when one unfinished stop has signalled it. -/
 def Ok (g : G) : Prop := g.live = if g.listed.isSome then 1 else 0
 
 theorem ok_step (s : List G) (a : Act) (h : ∀ g ∈ s, Ok g) : ∀ g ∈ apply s a, Ok g := by
@@ -594,18 +626,21 @@ structure L where
   iters : Nat := 0
   deriving DecidableEq, Repr
 
-/-- One iteration: `anyAlive` is what `alive.retain(group_exists)` leaves. -/
+/-- One iteration (process.rs:497-512): `anyAlive` is what
+    `alive.retain(group_exists)` leaves. -/
 def step (grace poll : Nat) (l : L) (anyAlive : Bool) : L :=
   if l.done then l
   else if !anyAlive then { l with done := true, iters := l.iters + 1 }
   else if l.now ≥ grace then { l with done := true, killed := true, iters := l.iters + 1 }
   else { l with now := l.now + poll, iters := l.iters + 1 }
 
-/-- Run the loop against any behaviour of the processes. -/
+/-- Run the loop (`terminate_groups`, process.rs:495-513) against any
+    behaviour of the processes. -/
 def runLoop (grace poll : Nat) : L → List Bool → L
   | l, [] => l
   | l, o :: os => runLoop grace poll (step grace poll l o) os
 
+/-- Proof-side: the loop's invariant. -/
 structure LInv (grace poll : Nat) (l : L) : Prop where
   time : l.now < grace + poll
   running : l.done = false → l.now = l.iters * poll

@@ -50,6 +50,7 @@ structure S where
   stashed : Nat := 0
   deriving DecidableEq, Repr
 
+/-- What happens to the window (`Submitter`, crates/script/src/lib.rs:1712-1793). -/
 inductive Act where
   /-- `Submitter::submit` (lib.rs:1728-1775). -/
   | submit
@@ -59,13 +60,16 @@ inductive Act where
   | delivered
   deriving DecidableEq, Repr
 
-/-- `received`'s loop: send queued requests while there is room. -/
+/-- `received`'s loop (crates/script/src/lib.rs:1779-1792): send queued
+    requests while there is room. -/
 def refill (maxPending : Nat) : Nat → Nat → Nat → Nat × Nat
   | 0, inFlight, queued => (inFlight, queued)
   | fuel + 1, inFlight, queued =>
     if inFlight < maxPending ∧ 0 < queued then refill maxPending fuel (inFlight + 1) (queued - 1)
     else (inFlight, queued)
 
+/-- The window's step function: `submit` (crates/script/src/lib.rs:1728-1775),
+    `received` (1779-1792), delivery to the guest (1532-1571). -/
 def apply (s : S) : Act → S
   | .submit =>
     if s.count ≥ s.maxCalls then s
@@ -105,6 +109,7 @@ theorem refill_spec (m : Nat) : ∀ (fuel i q : Nat), i ≤ m → q ≤ fuel →
       simp only at hq0 ⊢
       omega
 
+/-- Proof-side: the window's invariant. -/
 structure Inv (s : S) : Prop where
   bounded : s.inFlight ≤ s.maxPending
   full : s.queued > 0 → s.inFlight = s.maxPending
@@ -180,7 +185,8 @@ end Submitter
 
 namespace Admission
 
-/-- Where a script's interpreter is. -/
+/-- Where a script's interpreter is with respect to its admission
+    (`Admission`, crates/script/src/lib.rs:1027-1074). -/
 inductive Phase where
   /-- Waiting for its first admission (`acquire_owned().await`, lib.rs:643-648). -/
   | queued
@@ -197,6 +203,8 @@ inductive Phase where
   | done
   deriving DecidableEq, Repr
 
+/-- The phases in which an interpreter holds an admission (`Admission`,
+    crates/script/src/lib.rs:1027-1035). -/
 def Phase.holds : Phase → Bool
   | .running | .syncWait => true
   | _ => false
@@ -204,8 +212,12 @@ def Phase.holds : Phase → Bool
 /-- The process-wide admissions (lib.rs:644). -/
 def admissions : Nat := 4
 
+/-- Admissions held (the semaphore of crates/script/src/lib.rs:642-648). -/
 def used (s : List Phase) : Nat := s.countP Phase.holds
 
+/-- The steps of an interpreter: the first admission
+    (crates/script/src/lib.rs:643-648), the yield (lib.rs:1509), `reacquire`
+    (lib.rs:1039-1073), `wait_sync` (lib.rs:1899-1938). -/
 inductive Act where
   | start
   | admit (i : Nat)
@@ -220,6 +232,10 @@ inductive Act where
   | finish (i : Nat)
   deriving DecidableEq, Repr
 
+/-- The admissions' step function: the first admission
+    (crates/script/src/lib.rs:643-648), `Admission::release` once the script
+    only waits (lib.rs:1033-1035, called at lib.rs:1509), `reacquire`
+    (lib.rs:1039-1073), `wait_sync` (lib.rs:1899-1938). -/
 def apply (s : List Phase) : Act → List Phase
   | .start => s ++ [.queued]
   | .admit i =>
@@ -281,7 +297,7 @@ end Admission
 
 /-! ## No deadlock among permits and admissions -/
 
-/-- Reachability along a relation: one step or more. -/
+/-- Proof-side: reachability along a relation, one step or more. -/
 inductive Reach {α : Type} (r : α → α → Prop) : α → α → Prop where
   | single {a b : α} : r a b → Reach r a b
   | step {a b c : α} : r a b → Reach r b c → Reach r a c
@@ -298,7 +314,8 @@ theorem ranked_acyclic {α : Type} (r : α → α → Prop) (rank : α → Nat)
     admission. A coordinator awaiting its nested calls and a turn awaiting its
     batch hold neither (`Tasks.coordinator_holds_no_permit`,
     `Admission.waiting_script_holds_no_admission`), so nothing can wait for
-    them through a resource. -/
+    them through a resource. The permits are task.rs:1061-1064, the admissions
+    crates/script/src/lib.rs:642-648. -/
 inductive Party where
   /-- The outside world: a process exits, a provider, an MCP server or a
       computer answers, the kernel, a timer. Waits for nothing in bruh. -/
@@ -319,7 +336,8 @@ inductive Party where
   | interpreterWaiting
   deriving DecidableEq, Repr
 
-/-- Who may wait for whom, and where the code says so. -/
+/-- Who may wait for whom, and where the code says so (each edge cites its
+    lines; the first is the tool's future, task.rs:1084). -/
 inductive WaitsFor : Party → Party → Prop where
   /-- A running tool waits for its own work: `bash` for its process, an MCP
       tool for its server (the tool's future, task.rs:1084). -/
@@ -340,6 +358,7 @@ inductive WaitsFor : Party → Party → Prop where
   | waiting_running : WaitsFor .interpreterWaiting .interpreterRunning
   | waiting_sync : WaitsFor .interpreterWaiting .interpreterSync
 
+/-- Proof-side: the rank that every wait strictly lowers. -/
 def rank : Party → Nat
   | .external => 0
   | .permitHolder => 1

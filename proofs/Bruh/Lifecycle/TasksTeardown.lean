@@ -23,11 +23,13 @@ namespace Bruh.Lifecycle.Tasks
 
 open Bruh.Lifecycle
 
-/-- What `settled()` still waits for, per task: a worker whose future is not
-    dropped yet, and a `spawn_owned` that has not run its second section. -/
+/-- What `Tasks::settled` (task.rs:1604-1611) still waits for, per task: a
+    worker whose future is not dropped yet, and a `spawn_owned` that has not
+    run its second section (task.rs:1134-1143). -/
 def pendingT (t : Task) : Nat :=
   (if t.worker.alive then 1 else 0) + (if t.installing then 1 else 0)
 
+/-- What `Tasks::settled` waits for over the whole table (task.rs:1604-1611). -/
 def pending (s : State) : Nat := sumOf pendingT s.tasks
 
 /-- **`pending_never_grows`.** In a closed table no action adds a worker:
@@ -188,7 +190,8 @@ theorem settle_schedule_exists (acts : List Act) (hh : (run apply init acts).har
   with no worker left to run it. -/
 
 /-- A foreground call is queued behind a full pool; the one-shot closes
-    admission; a permit frees and the worker finds the table closed. -/
+    admission (`interrupt_and_shutdown`, task.rs:1597-1601); a permit frees
+    and the worker finds the table closed. -/
 def interruptWindowTrace : List Act :=
   [.spawn .fg false, .install 0, .interruptClose, .start 0]
 

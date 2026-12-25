@@ -33,7 +33,7 @@ inductive Kind where
   | started | notified | settled
   deriving DecidableEq, Repr
 
-/-- Where the task's `TaskStarted` is. -/
+/-- Where the task's `TaskStarted` is (`Inner::started`, task.rs:245-247). -/
 inductive Start where
   /-- Not promoted yet: no receipt was given. -/
   | none
@@ -43,7 +43,8 @@ inductive Start where
   | journaled
   deriving DecidableEq, Repr
 
-/-- One task's share of the fact queue and of the journal. -/
+/-- One task's share of the fact queue (`Inner::facts` and `Inner::started`,
+    task.rs:243-247) and of the journal. -/
 structure Q where
   start : Start := .none
   /-- Its facts in `Inner::facts` (task.rs:243-244), oldest first, each with
@@ -61,6 +62,8 @@ structure Q where
   gate : Option Nat := none
   deriving DecidableEq, Repr
 
+/-- What produces a task's facts (task.rs:1385-1400, 1466-1470, 266-281) and
+    what commits them (`Agent::commit_state`, agent.rs:3139-3192). -/
 inductive Act where
   /-- `promote` queues `TaskStarted` for the receipt held by call `key`
       (task.rs:1399-1400). -/
@@ -74,7 +77,8 @@ inductive Act where
   | commit (results : List Nat)
   deriving DecidableEq, Repr
 
-/-- The call `key` is among `calls` (no call: always). -/
+/-- The call `key` is among `calls` (no call: always): the test by which
+    `take_facts` releases a `TaskStarted` (task.rs:908-919). -/
 def keyOk (calls : List Nat) : Option Nat → Bool
   | none => true
   | some c => calls.contains c
@@ -129,12 +133,13 @@ theorem code_settled_before_started_folds_open :
       = true := by
   decide
 
-/-- A call's result is committed once: after the batch of call `c`, no later
-    batch holds it again. -/
+/-- Proof-side hypothesis: a call's result is committed once. After the batch
+    of call `c`, no later batch holds it again. -/
 def NoLaterResult (c : Nat) (acts : List Act) : Prop :=
   ∀ a ∈ acts, ∀ rs, a = .commit rs → rs.contains c = false
 
-/-- Only `TaskNotified` and `TaskSettled` wait in `Inner::facts`. -/
+/-- Proof-side: only `TaskNotified` and `TaskSettled` wait in `Inner::facts`
+    (task.rs:243-244). -/
 def HeldOk (q : Q) : Prop := ∀ p ∈ q.held, p.2 ≠ .started
 
 theorem heldOk_code (q : Q) (a : Act) (h : HeldOk q) : HeldOk (applyCode q a) := by
@@ -214,17 +219,20 @@ theorem code_spool_removed_before_result :
 
 /-! ## The repaired queue -/
 
-/-- The longest prefix of held facts whose justifying call is committed. -/
+/-- Part of the repair (no such code yet; it would replace the whole-queue
+    take of `take_facts`, task.rs:908-919): the longest prefix of held facts
+    whose justifying call is committed. -/
 def releasable (calls : List Nat) : List (Option Nat × Kind) → List (Option Nat × Kind)
   | [] => []
   | p :: rest => if keyOk calls p.1 then p :: releasable calls rest else []
 
-/-- What stays queued. -/
+/-- Part of the repair (as `releasable`; task.rs:908-919): what stays queued. -/
 def remaining (calls : List Nat) : List (Option Nat × Kind) → List (Option Nat × Kind)
   | [] => []
   | p :: rest => if keyOk calls p.1 then remaining calls rest else p :: rest
 
-/-- The repair, three small changes to `promote` and `take_facts`:
+/-- The repair, three small changes to `promote` (task.rs:1365-1409) and
+    `take_facts` (task.rs:908-919):
     1. a `TaskStarted` whose receipt's call is already committed waits for no
        call (`promote`);
     2. a task's other facts are released only once its `TaskStarted` is, in
@@ -303,7 +311,7 @@ theorem mem_remaining (calls : List Nat) (l : List (Option Nat × Kind)) :
     · exact List.mem_cons_of_mem _ (ih p hp)
     · exact hp
 
-/-- The invariant of the repaired queue. -/
+/-- Proof-side: the invariant of the repaired queue. -/
 structure FInv (q : Q) : Prop where
   /-- The journal has nothing of the task before its `TaskStarted`, and that
       fact once. -/

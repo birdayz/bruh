@@ -44,7 +44,8 @@ structure Slot where
   ancestors : List Nat
   deriving DecidableEq, Repr
 
-/-- A creation in flight: between `reserve` and `install`. -/
+/-- A creation in flight: between `reserve` (crates/agents/src/lib.rs:2730-2738)
+    and `install` (crates/agents/src/lib.rs:1602-1693). -/
 structure Build where
   name : Nat
   creator : Nat
@@ -54,6 +55,8 @@ structure Build where
   gen : Nat
   deriving DecidableEq, Repr
 
+/-- The agents table (`Table`, crates/agents/src/lib.rs:522-552) with
+    `Shared::closed`. -/
 structure Table where
   /-- `Table::generation`, bumped by `attach_root`. -/
   gen : Nat := 0
@@ -65,6 +68,9 @@ structure Table where
   nextLife : Nat := 0
   deriving DecidableEq, Repr
 
+/-- The table's operations: `reserve` (crates/agents/src/lib.rs:2730-2738),
+    `install` (lib.rs:1602-1693), `delete_as` (lib.rs:2037-2106),
+    `Shared::close` (lib.rs:451-463), `attach_root` (lib.rs:965-1004). -/
 inductive Act where
   /-- `build_agent`'s first critical section: `creator` reserves `name`. -/
   | reserve (name creator : Nat)
@@ -79,16 +85,19 @@ inductive Act where
   | attachRoot
   deriving DecidableEq, Repr
 
+/-- The slot of `name` in `Table::slots` (crates/agents/src/lib.rs:522-552). -/
 def slotOf (t : Table) (name : Nat) : Option Slot := t.slots.find? (fun s => s.name == name)
 
-/-- `name` is live: the root, or it has a slot. -/
+/-- `name` is live: the root, or it has a slot (`Table::slots`,
+    crates/agents/src/lib.rs:522-552). -/
 def live (t : Table) (name : Nat) : Bool := name == 0 || (slotOf t name).isSome
 
-/-- `name_taken` (2694-2707): a slot, or a creation of this generation. -/
+/-- `name_taken` (crates/agents/src/lib.rs:2694-2707): a slot, or a creation
+    of this generation. -/
 def taken (t : Table) (name : Nat) : Bool :=
   (slotOf t name).isSome || t.builds.any (fun b => b.name == name && b.gen == t.gen)
 
-/-- `install`'s admission (1611-1634) for build `b`. -/
+/-- `install`'s admission (crates/agents/src/lib.rs:1611-1634) for build `b`. -/
 def admits (t : Table) (b : Build) : Bool :=
   !t.closed && b.gen == t.gen &&
   (match b.creatorLife with
@@ -96,17 +105,24 @@ def admits (t : Table) (b : Build) : Bool :=
    | some l => (slotOf t b.creator).any (fun s => s.life == l)) &&
   !(slotOf t b.name).isSome && b.name != 0
 
+/-- The chain a new slot records: its creator, then the creator's own chain.
+    The abstraction of the parent-name walk of `is_descendant`
+    (crates/agents/src/lib.rs:2676-2689). -/
 def ancestorsOf (t : Table) (creator : Nat) : List Nat :=
   match slotOf t creator with
   | some s => creator :: s.ancestors
   | none => [creator]
 
-/-- `is_descendant` (2676-2689): `name` is below `a`. -/
+/-- `is_descendant` (crates/agents/src/lib.rs:2676-2689): `name` is below `a`. -/
 def below (a : Nat) (s : Slot) : Bool := s.ancestors.contains a
 
-/-- The slots `delete_as` retires: `a` and everything below it (2065-2077). -/
+/-- The slots `delete_as` retires: `a` and everything below it
+    (crates/agents/src/lib.rs:2065-2077). -/
 def doomed (a : Nat) (s : Slot) : Bool := s.name == a || below a s
 
+/-- The table's step function: one case per critical section of
+    crates/agents/src/lib.rs:1461-1693 (creation), 2037-2106 (deletion),
+    451-463 (close) and 965-1004 (session switch), as listed at `Act`. -/
 def apply (t : Table) : Act → Table
   | .reserve name creator =>
     if name != 0 && !taken t name && live t creator then
@@ -134,6 +150,7 @@ def apply (t : Table) : Act → Table
 
 /-! ## The invariant -/
 
+/-- Proof-side: the table's invariant. -/
 structure Wf (t : Table) : Prop where
   /-- No slot is the root, and lives were all issued by this table. -/
   named : ∀ s ∈ t.slots, s.name ≠ 0 ∧ s.life ≤ t.nextLife

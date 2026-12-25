@@ -18,7 +18,7 @@ namespace Bruh.Lifecycle.Tasks
 
 open Bruh.Lifecycle
 
-/-- Both pools respect `MAX_RUNNING`. -/
+/-- Proof-side: both pools respect `MAX_RUNNING` (task.rs:39). -/
 def SlotsOk (s : State) : Prop := ∀ p, used p s ≤ maxRunning
 
 /-- Starting is the only operation that takes a permit; without a free permit
@@ -99,7 +99,9 @@ theorem slots_bounded (acts : List Act) (p : Pool) : used p (run apply init acts
 def handOff (i : Nat) : List Act := [.spawn .fg false, .install i, .start i, .promote i]
 
 /-- Eight such calls (eight servers, watchers or long builds the model
-    started with a plain `bash` call), then a ninth foreground call. -/
+    started with a plain `bash` call), then a ninth foreground call. A trace
+    of `handOff` (scheduling.rs:107-117); the reproduction
+    `audit/lifecycle/repro/scheduling_tests_f1.rs` runs it against the code. -/
 def starvationTrace : List Act :=
   handOff 0 ++ handOff 1 ++ handOff 2 ++ handOff 3 ++ handOff 4 ++ handOff 5 ++ handOff 6 ++
     handOff 7 ++ [.spawn .fg false, .install 8, .start 8]
@@ -114,19 +116,21 @@ theorem handed_off_work_keeps_its_foreground_permit :
   decide
 
 /-- The only ways a permit comes back: the command ends (`finish`, then
-    `push`), or its aborted worker is dropped (`cancel` then `dropWorker`). -/
+    `push`), or its aborted worker is dropped (`cancel` then `dropWorker`).
+    The permit lives in the worker's frame (`_slot`, task.rs:1061-1064). -/
 def releasesFirst8 : Act → Bool
   | .finish i _ => decide (i < 8)
   | .dropWorker i => decide (i < 8)
   | .push i => decide (i < 8)
   | _ => false
 
-/-- Tasks 0..7 hold foreground permits; task 8 is a foreground task that is
-    not running. -/
+/-- Proof-side: tasks 0..7 hold foreground permits; task 8 is a foreground
+    task that is not running. -/
 structure Starved (s : State) : Prop where
   services : ∀ i, i < 8 → ∃ t, s.tasks[i]? = some t ∧ t.holds = true ∧ t.pool = .fg
   ninth : ∃ t, s.tasks[8]? = some t ∧ t.pool = .fg ∧ t.st ≠ .running
 
+/-- Proof-side: `Starved`, decidable. -/
 def starvedB (s : State) : Bool :=
   (List.range 8).all (fun i =>
     match s.tasks[i]? with
@@ -270,6 +274,8 @@ theorem foreground_starvation (more : List Act) (hm : ∀ a ∈ more, releasesFi
     (`background_tasks_do_not_starve_foreground_calls`, task.rs:2825-2850). -/
 def explicitBackground (i : Nat) : List Act := [.spawn .bg true, .install i, .start i, .promote i]
 
+/-- Proof-side trace: eight `explicitBackground` (`spawn_with`,
+    task.rs:744-760), then a foreground call. -/
 def controlTrace : List Act :=
   explicitBackground 0 ++ explicitBackground 1 ++ explicitBackground 2 ++ explicitBackground 3 ++
     explicitBackground 4 ++ explicitBackground 5 ++ explicitBackground 6 ++ explicitBackground 7 ++

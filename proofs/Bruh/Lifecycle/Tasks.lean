@@ -50,11 +50,14 @@ inductive Worker where
   | none | waiting | body | epilogue | gone
   deriving DecidableEq, Repr
 
+/-- The worker's future still exists: it has not returned and the runtime has
+    not dropped it (`spawn_owned`, task.rs:1059-1128). -/
 def Worker.alive : Worker → Bool
   | .waiting | .body | .epilogue => true
   | _ => false
 
-/-- One task id: its table entry and its worker. -/
+/-- One task id: its table entry (`Task`, task.rs:64-101) and its worker
+    (`spawn_owned`, task.rs:1059-1128). -/
 structure Task where
   /-- The entry is in `Inner::tasks` (hidden entries are removed once consumed
       or cancelled: task.rs:1256-1260, 1510-1516). -/
@@ -102,7 +105,7 @@ structure Task where
   hazard : Bool := false
   deriving DecidableEq, Repr
 
-/-- The table. -/
+/-- The table (`Inner`, task.rs:235-238). -/
 structure State where
   /-- `Inner::closed` (task.rs:238). -/
   closed : Bool := false
@@ -114,10 +117,11 @@ structure State where
 /-- `MAX_RUNNING` (task.rs:39). -/
 def maxRunning : Nat := 8
 
-/-- The worker of `t` holds a permit of pool `p`. -/
+/-- The worker of `t` holds a permit of pool `p` (`_slot`, task.rs:1061-1064). -/
 def holdsIn (p : Pool) (t : Task) : Bool := t.holds && t.pool == p
 
-/-- Permits of pool `p` held. -/
+/-- Permits of pool `p` held: what its semaphore has given out (`Tasks::slots`,
+    task.rs:572-574; `Tasks::background_slots`, task.rs:575-577). -/
 def used (p : Pool) (s : State) : Nat := s.tasks.countP (holdsIn p)
 
 /-! ## The operations, one task at a time -/
@@ -179,8 +183,10 @@ def Task.push (t : Task) : Task :=
   if t.worker == .epilogue then { t with worker := .gone, holds := false, markers := t.markers + 1 }
   else t
 
-/-- The runtime drops an aborted worker at an await point: the tool's future
-    and everything it owns (its process groups) go with it. -/
+/-- The runtime drops an aborted worker at an await point (`spawn_owned` has
+    two: task.rs:1061-1064 and 1084): the tool's future and everything it owns
+    (its process groups) go with it. The aborts are `Tasks::cancel`
+    (task.rs:1480-1505) and `close_inner` (task.rs:417-428). -/
 def Task.dropWorker (t : Task) : Task :=
   if t.aborted && (t.worker == .waiting || t.worker == .body) then
     { t with worker := .gone, holds := false }
@@ -262,6 +268,9 @@ def Task.closeOne (t : Task) : Task :=
 
 /-! ## The table's actions -/
 
+/-- The table's actions, one per critical section of task.rs. Each is named
+    after the operation above that cites its code; admission is
+    task.rs:744-760, 923-939 and 941-957. -/
 inductive Act where
   /-- Admit work (`spawn_foreground`, `spawn_with`, `spawn_coordinator`). -/
   | spawn (pool : Pool) (visible : Bool)
@@ -286,7 +295,7 @@ inductive Act where
   | interruptClose
   deriving DecidableEq, Repr
 
-/-- The pool of task `i`, for the permit check of `start`. -/
+/-- The pool of task `i`, for the permit check of `start` (task.rs:1061-1064). -/
 def poolOf (s : State) (i : Nat) : Pool :=
   match s.tasks[i]? with
   | some t => t.pool
@@ -296,6 +305,10 @@ def poolOf (s : State) (i : Nat) : Pool :=
 def hasPermit (s : State) (i : Nat) : Bool :=
   decide (used (poolOf s i) s < maxRunning)
 
+/-- The table's step function: one case per critical section of task.rs (one
+    `inner.lock()`), each delegating to the operation above that cites its
+    code. `close` is `close_inner` (task.rs:412-443); `interruptClose` is the
+    first step of `interrupt_and_shutdown` (task.rs:1597-1601). -/
 def apply (s : State) : Act → State
   | .spawn pool visible => { s with tasks := s.tasks ++ [Task.spawned s.closed pool visible] }
   | .reattach n => { s with tasks := s.tasks ++ [Task.reattached s.closed n] }
@@ -319,7 +332,7 @@ def apply (s : State) : Act → State
 /-- A fresh table (`Tasks::with_inbox`, task.rs:639-667). -/
 def init : State := {}
 
-/-- The states the table can be in. -/
+/-- Proof-side: the states the table can be in. -/
 def Reachable (s : State) : Prop := ∃ acts, s = run apply init acts
 
 end Bruh.Lifecycle.Tasks
