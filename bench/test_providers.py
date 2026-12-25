@@ -467,6 +467,56 @@ class HarborProviders(unittest.TestCase):
                     self.assertEqual(argv[argv.index("--skills-dir") + 1], expected)
                     self.assertLess(argv.index("--skills-dir"), argv.index("--session"))
 
+    def test_task_mcp_servers_reach_bruh(self):
+        from harbor.models.task.config import MCPServerConfig
+
+        # Harbor refuses a task with MCP servers for an agent without the capability,
+        # and one with HTTP headers without mcp_http_headers, which bruh cannot honour.
+        self.assertTrue(harbor.Bruh.capabilities.mcp_servers)
+        self.assertFalse(harbor.Bruh.capabilities.mcp_http_headers)
+        servers = [
+            # TB 4.1 medical-claims-processing, verbatim.
+            MCPServerConfig(name="playwright", transport="sse", url="http://playwright-mcp:3080/sse"),
+            MCPServerConfig(name="local", transport="streamable-http", url="http://127.0.0.1:8931/mcp"),
+            MCPServerConfig(name="tool", transport="stdio", command="npx", args=["-y", "server", "--flag"]),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "guest"
+            home.mkdir()
+            agent, launched = self.guest_agent(home, "anthropic/default", mcp_servers=servers,
+                                               config={"mcp": {"other": {"stdio": {"command": "x"}}}})
+            asyncio.run(agent.run("do the task", object(), types.SimpleNamespace()))
+            config = json.loads(launched[0]["config"])
+            self.assertEqual(config["mcp"]["servers"], {
+                "other": {"stdio": {"command": "x"}},
+                "playwright": {"http": {"url": "http://playwright-mcp:3080/sse", "transport": "sse",
+                                        "allow_insecure_http": True}},
+                "local": {"http": {"url": "http://127.0.0.1:8931/mcp", "transport": "streamable_http"}},
+                "tool": {"stdio": {"command": "npx", "args": ["-y", "server", "--flag"]}},
+            })
+            if BRUH_BINARY.is_file():
+                # bruh itself accepts it: a rejected config stops it before the
+                # prompt. Disabled servers are validated but never started, so
+                # this spawns nothing and resolves no host.
+                for server in config["mcp"]["servers"].values():
+                    server["enabled"] = False
+                (home / ".bruh/config.yaml").write_text(json.dumps(config))
+                done = subprocess.run([str(BRUH_BINARY), "--provider", "anthropic/default", "--model", "m",
+                                       "--session", str(home / "s.jsonl")],
+                                      stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+                                      env={**os.environ, "HOME": str(home), "ANTHROPIC_API_KEY": "test-key"})
+                self.assertNotIn("configuration rejected", done.stdout + done.stderr)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        clash = self.agent(env={"ANTHROPIC_API_KEY": "test-key"}, mcp_servers=servers[:1],
+                           config={"mcp": {"servers": {"playwright": {"stdio": {"command": "x"}}}}})
+        with self.assertRaisesRegex(ValueError, "playwright"):
+            clash.guest_config()
+        headed = self.agent(env={"ANTHROPIC_API_KEY": "test-key"}, mcp_servers=[MCPServerConfig(
+            name="auth", url="https://mcp.example/mcp", headers={"Authorization": "Bearer ${TOKEN}"})])
+        with self.assertRaisesRegex(ValueError, "headers"):
+            headed.guest_config()
+        self.assertIsNone(self.agent().guest_config())
+
     def test_context_metadata_reads_a_v3_journal(self):
         agent = self.agent(env={"BRUH_PROVIDER": "openai-compat/work"})
         session = agent.logs_dir / "bruh" / "session.jsonl"

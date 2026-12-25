@@ -29,6 +29,7 @@ import shlex
 import uuid
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal, override
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import Field
@@ -106,7 +107,13 @@ class Bruh(BaseInstalledAgent):
 
     # skills: a task that ships skills (task.toml `skills_dir`) gets them, as
     # Claude Code does. Harbor refuses such a trial for an agent without it.
-    capabilities = AgentCapabilities(reasoning_effort=True, native_config=True, skills=True)
+    # mcp_servers: likewise a task's MCP servers (see _mcp_servers). Not
+    # mcp_http_headers: Harbor hands header values over as private exec env
+    # variables, which bruh's config cannot reference, so Harbor keeps refusing
+    # a server with headers rather than bruh running without them.
+    capabilities = AgentCapabilities(
+        reasoning_effort=True, native_config=True, skills=True, mcp_servers=True
+    )
     options_model = BruhOptions
     options: BruhOptions
 
@@ -359,10 +366,59 @@ class Bruh(BaseInstalledAgent):
             instances.setdefault(provider["name"], {})
         if self.options.tool_mode is not None:
             config.setdefault("tools", {})["mode"] = self.options.tool_mode
+        if servers := self._mcp_servers():
+            mcp = config.setdefault("mcp", {})
+            if not isinstance(mcp, dict):
+                raise ValueError("bruh config `mcp` must be a mapping")
+            if mcp and "servers" not in mcp:
+                # The old shape, where `mcp` is the server map itself.
+                mcp = config["mcp"] = {"servers": mcp}
+            existing = mcp.setdefault("servers", {})
+            if clash := sorted(set(existing) & set(servers)):
+                raise ValueError(f"the arm's config already defines MCP server(s) {clash}, "
+                                 f"which the task also configures")
+            existing.update(servers)
         if not config:
             return None
         config.setdefault("version", 1)
         return config
+
+    def _mcp_servers(self) -> dict[str, dict[str, Any]]:
+        """The task's MCP servers (task.toml `[[environment.mcp_servers]]`) as
+        bruh's `mcp.servers` entries.
+
+        The same servers Harbor's Claude Code adapter writes into its
+        `.claude.json`: stdio as command and args, sse and streamable-http as
+        the URL with that transport pinned (no auto-detection, as there). A task
+        server usually lives on the compose network (`http://playwright-mcp:3080/sse`),
+        so plain HTTP to a non-loopback host is allowed explicitly, which bruh
+        otherwise refuses.
+        """
+        servers: dict[str, dict[str, Any]] = {}
+        for server in self.mcp_servers:
+            if server.transport == "stdio":
+                if not server.command:
+                    raise ValueError(f"MCP server {server.name!r}: stdio without a command")
+                stdio: dict[str, Any] = {"command": server.command}
+                if server.args:
+                    stdio["args"] = list(server.args)
+                servers[server.name] = {"stdio": stdio}
+                continue
+            if not server.url:
+                raise ValueError(f"MCP server {server.name!r}: {server.transport} without a url")
+            if server.headers:
+                # Harbor refuses this before setup (no mcp_http_headers); never
+                # connect without headers the task said the server needs.
+                raise ValueError(f"MCP server {server.name!r}: HTTP headers are not supported")
+            http: dict[str, Any] = {
+                "url": server.url,
+                "transport": "sse" if server.transport == "sse" else "streamable_http",
+            }
+            parsed = urlsplit(server.url)
+            if parsed.scheme == "http" and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+                http["allow_insecure_http"] = True
+            servers[server.name] = {"http": http}
+        return servers
 
     async def _install_config(
         self, environment: BaseEnvironment, home: str, config: dict[str, Any]
@@ -484,6 +540,7 @@ class Bruh(BaseInstalledAgent):
             "toolchain_present": self._present,
             "build": self._build_info(),
             "skills_dir": self.skills_dir,
+            "mcp_servers": sorted(self._mcp_servers()),
             "session_found": stats is not None,
         }
         if stats is not None:

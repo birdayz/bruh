@@ -105,6 +105,15 @@ bruh's own discovery would miss it, since a task may keep it below the working
 directory. In Terminal-Bench 4.1 only `cumulative-layout-shift` has one; no
 Terminal-Bench 2.1 or DeepSWE task does.
 
+Likewise a task's MCP servers (`[[environment.mcp_servers]]`): Claude Code's
+adapter writes them into its `.claude.json`, bruh's into the guest config's
+`mcp.servers` (stdio as `stdio`, sse and streamable-http as `http` with that
+transport pinned; plain HTTP to a compose-network host is allowed explicitly).
+Servers with HTTP headers are refused by Harbor for bruh: their values arrive
+as exec environment variables, which bruh's config cannot reference. In
+Terminal-Bench 4.1 only `medical-claims-processing` has one (`playwright`, sse,
+no headers).
+
 ### What comes back
 
 Each run is a directory, `bench/runs/<timestamp>-<suite>[-label]/`, holding the
