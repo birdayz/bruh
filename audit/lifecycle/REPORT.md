@@ -332,7 +332,13 @@ marker for a ready, unnotified task when the last observer goes.
   the runtime drops the aborted worker (`Tasks.workers_settle_after_close`,
   under fairness), and `Tasks::shutdown` stops waiting for that after one
   grace. Outside a host shutdown nothing bounds a conversation's close, and
-  the idle reaper closes sequentially (`conversation.rs:4256-4258`).
+  the idle reaper closes sequentially (`conversation.rs:4256-4258`). What the
+  unbounded await covers, in order (`crates/cli/src/daemon.rs:1219-1233`):
+  compute ports and mounts, the computer runtime, every MCP close job
+  (`crates/mcp/src/lib.rs:935`), every lease of every configuration
+  generation (`crates/config/src/runtime.rs:462-467`; a script holds its
+  `Lease<script::Limits>` for the whole execution,
+  `crates/script/src/lib.rs:294-297`), and the two diagnostics tasks.
 - **N6, scripts waiting on each other.** `Script.no_resource_deadlock` covers
   permits and admissions. A script may still `tasks.collect` itself or another
   script that collects it (handles are `<uuid>:<n>` with consecutive `n`):
@@ -888,4 +894,11 @@ its doc comment. The main ones:
 - **audit-config** (configuration, MCP): their lease finding is the other half
   of N5; their MCP teardown finding (#100) is N3's neighbour. Told them what
   `workers_settle_after_close` does and does not discharge of "every lease is
-  eventually dropped".
+  eventually dropped": it does for a turn's future (dropped before
+  `SessionAgent::close` can run) and, under F-drop, for an operation's future;
+  it does not say the lease is gone when `resources.close()` starts, because
+  `Tasks::shutdown` stops waiting after one grace. Their third finding is a
+  wait at startup, not teardown, and not modelled here: an MCP setup task that
+  panics is dropped by the reconciler's loop
+  (`crates/mcp/src/lib.rs:840-852`) and `Reconciler::settle` never returns,
+  so a one-shot would hang before its first model step.
