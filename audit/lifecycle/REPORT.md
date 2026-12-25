@@ -26,15 +26,17 @@ Audited at `05f323f7` (origin/main). Advisory: no code or spec of bruh was chang
 | G2 | medium-low | `TaskSettled` can be journaled before the task's `TaskStarted`; the fold keeps the task open for ever and a restart announces a cancelled task as lost. | refuted in Lean, reproduced | [#103](https://github.com/birdayz/bruh/issues/103) |
 | G3 | medium-low | A collected task is settled and its spool removed by a batch that does not hold the collecting call's result: a crash between two commits loses a finished command's output. (Found by audit-durable; modelled and reproduced here.) | refuted in Lean, reproduced | #103 (note) |
 | W1 | medium-low | The daemon closes its conversations one after another, not concurrently as lifecycle.md says. Eight busy conversations exceed the 15 s watchdog: exit 1, no grace for the rest. | refuted in Lean, reproduced with the real binary | [#109](https://github.com/birdayz/bruh/issues/109) |
-| D1 | low-medium | After `agents delete` returned, the deleted agent's turn is still polled while its processes get their grace: it takes another model step and runs another tool (it wrote a file). | refuted in Lean, reproduced | not filed |
-| H1 | low (latent) | A completion marker drained while its task is observed is discarded and never re-queued. No code path does that today. | refuted in Lean (unreachable in the code) | not filed |
+| D1 | low-medium | After `agents delete` returned, the deleted agent's turn is still polled while its processes get their grace: it takes another model step and runs another tool (it wrote a file). | refuted in Lean, reproduced | [#117](https://github.com/birdayz/bruh/issues/117) |
+| H1 | low (latent) | A completion marker drained while its task is observed is discarded and never re-queued. No code path does that today. | refuted in Lean (unreachable in the code) | [#117](https://github.com/birdayz/bruh/issues/117) |
 
 Notes without a failing property (§ 2.8): N1 the one-shot's two-step close;
-N2 processes started inside `Tool::run` are in the root scope only (reproduced); N3 MCP stdio
-groups are outside `process::Scope`; N4 a queued handoff says "still running";
-N5 `SessionAgent::close` has no deadline around its resources; N6 scripts can
-wait on each other through `tasks.collect`; N7 uncollected results pin a
-conversation.
+N2 processes started inside `Tool::run` are in the root scope only
+(reproduced; [#117](https://github.com/birdayz/bruh/issues/117));
+N3 MCP stdio groups are outside `process::Scope` (noted on [#100](https://github.com/birdayz/bruh/issues/100));
+N4 a queued handoff says "still running" ([#117](https://github.com/birdayz/bruh/issues/117));
+N5 `SessionAgent::close` has no deadline around its resources (noted on
+[#109](https://github.com/birdayz/bruh/issues/109)); N6 scripts can wait on each other through `tasks.collect`; N7
+uncollected results pin a conversation.
 
 ### The six properties asked for
 
@@ -319,7 +321,7 @@ marker for a ready, unnotified task when the last observer goes.
   (`agents delete`, a conversation's close) does not signal it and does not
   count it. lifecycle.md says such code "captures the scope first".
   `audit_n2_…` shows it: started inside `run`, in the root scope and not in
-  the agent's; started by the deferred work, in both.
+  the agent's; started by the deferred work, in both. Filed in [#117](https://github.com/birdayz/bruh/issues/117).
 - **N3, MCP stdio servers.** They lead their own groups with their own
   `SIGTERM`/2 s/`SIGKILL` (`crates/mcp/src/stdio.rs:666-731`) and are not
   `process::Group`s: `kill_all` (the watchdog, the second signal, the final
@@ -327,10 +329,11 @@ marker for a ready, unnotified task when the last observer goes.
   them; they rely on stdin end-of-file. lifecycle.md admits this for the
   reaper only. audit-config found that their `terminate` waits on the leader,
   not the group ([#100](https://github.com/birdayz/bruh/issues/100)); adopting
-  them with `Group::adopt` fixes both.
+  them with `Group::adopt` fixes both. The missing sweep is noted on the same
+  issue.
 - **N4, the handoff receipt's wording.** `moved_to_background`
   (`scheduling.rs:128-145`) says "still running after Ns" for a call that is
-  `queued` and never ran.
+  `queued` and never ran. Filed in [#117](https://github.com/birdayz/bruh/issues/117).
 - **N5, no deadline around a session's resources.** `SessionAgent::close`
   awaits `resources.close()` unbounded (`crates/web/src/runtime.rs:41-43`),
   and `Conversation::close_as` awaits the root task unbounded
@@ -345,7 +348,8 @@ marker for a ready, unnotified task when the last observer goes.
   (`crates/mcp/src/lib.rs:935`), every lease of every configuration
   generation (`crates/config/src/runtime.rs:462-467`; a script holds its
   `Lease<script::Limits>` for the whole execution,
-  `crates/script/src/lib.rs:294-297`), and the two diagnostics tasks.
+  `crates/script/src/lib.rs:294-297`), and the two diagnostics tasks. Noted
+  on [#109](https://github.com/birdayz/bruh/issues/109).
 - **N6, scripts waiting on each other.** `Script.no_resource_deadlock` covers
   permits and admissions. A script may still `tasks.collect` itself or another
   script that collects it (handles are `<uuid>:<n>` with consecutive `n`):
