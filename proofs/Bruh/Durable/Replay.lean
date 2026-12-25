@@ -7,47 +7,55 @@ a journal that already holds those records. This module shows it then invents
 nothing more: the conversation a second recovery leaves is the one the first
 left, and it runs the same calls again. Only the attempt count moves.
 
-Code modelled:
-
-* `crates/core/src/agent.rs:1121-1172`  `Agent::replay_continuing`
-* `crates/core/src/agent.rs:1073-1115`  `Agent::replay_ending`
+Code modelled: `Agent::replay_continuing`, `Agent::replay_ending`
+(`crates/core/src/agent.rs`), `Recover::of` (`crates/core/src/durable.rs`).
 -/
 import Bruh.Durable.Machine
 
 namespace Bruh.Durable
 
-variable {eff : Bool → Id → Effect}
+variable {T : Tools}
 
-/-- The calls `replay_continuing` answers as lost in a journal folding to `d`:
-open, started, effectful (`agent.rs:1149-1160`). -/
-def IsLost (eff : Bool → Id → Effect) (d : D) (lost : List Id) : Prop :=
-  ∀ c, c ∈ lost ↔ (d.called c = true ∧ d.answer c = none ∧ d.started c = true
-    ∧ eff false c = .effectful)
+/-- The calls `replay_continuing` answers as lost in a journal folding to `d`,
+with the spools `sp` beside it: open, and lost by `Recover::of`. -/
+def IsLost (T : Tools) (d : D) (sp : Id → Spool) (lost : List Id) : Prop :=
+  ∀ c, c ∈ lost ↔ (d.called c = true ∧ d.answer c = none ∧ lostNow T d sp c = true)
 
-/-- The batch `replay_continuing` commits (`agent.rs:1167-1170`). -/
+/-- The batch `replay_continuing` commits. -/
 def resumeBatch (d : D) (lost : List Id) : List Rec :=
   [.fact (.resumed (d.attempts + 1)), .results lost .lost]
 
 /-- **A second recovery answers nothing more and runs the same calls again.**
 Let a recovery of a journal folding to `d` answer `lost`, and let the next
-recovery, of the journal with the first one's batch, answer `lost'`. Then
-`lost'` is empty, its batch changes no answer, and the calls to run again are
-the same as the first time. -/
-theorem recover_twice (d : D) (lost lost' : List Id) (h : IsLost eff d lost)
-    (h' : IsLost eff (d.run (resumeBatch d lost)) lost') :
+recovery, of the journal with the first one's batch, answer `lost'`; in
+between no spool appeared or went (nothing was started, nothing collected).
+Then `lost'` is empty, its batch changes no answer, and the calls to run again
+are the same as the first time. -/
+theorem recover_twice (d : D) (sp sp' : Id → Spool) (lost lost' : List Id)
+    (h : IsLost T d sp lost) (hsp : ∀ c, sp' c = .none ↔ sp c = .none)
+    (h' : IsLost T (d.run (resumeBatch d lost)) sp' lost') :
     lost' = [] ∧
     (∀ c, ((d.run (resumeBatch d lost)).run
         (resumeBatch (d.run (resumeBatch d lost)) lost')).answer c
       = (d.run (resumeBatch d lost)).answer c) ∧
-    (∀ c, rerun eff (d.run (resumeBatch d lost)) c = rerun eff d c) := by
+    (∀ c, rerun T (d.run (resumeBatch d lost)) sp' c = rerun T d sp c) := by
+  have hsame : ∀ c, lostNow T (d.run (resumeBatch d lost)) sp' c = lostNow T d sp c := by
+    intro c
+    have hd : decide (sp' c = Spool.none) = decide (sp c = Spool.none) :=
+      decide_eq_decide.mpr (hsp c)
+    show lostNow T (d.run (resumeBatch d lost)) sp' c = lostNow T d sp c
+    unfold lostNow
+    rw [hd]
+    rfl
   have hnil : lost' = [] := by
     cases lost' with
     | nil => rfl
     | cons x xs =>
       exfalso
       have hx := (h' x).mp (by simp)
-      simp only [resumeBatch, D.run, List.foldl, D.apply] at hx
+      rw [hsame] at hx
       have hxl := h x
+      simp only [resumeBatch, D.run, List.foldl, D.apply] at hx
       grind
   subst hnil
   refine ⟨rfl, ?_, ?_⟩
@@ -55,7 +63,8 @@ theorem recover_twice (d : D) (lost lost' : List Id) (h : IsLost eff d lost)
     simp [resumeBatch, D.run, D.apply]
   · intro c
     have hc := h c
-    simp only [resumeBatch, D.run, List.foldl, D.apply, rerun]
+    simp only [rerun, hsame]
+    simp only [resumeBatch, D.run, List.foldl, D.apply]
     by_cases hm : c ∈ lost
     · have := hc.mp hm
       simp [hm, this]

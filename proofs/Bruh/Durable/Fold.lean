@@ -37,14 +37,18 @@ inductive Outcome where
 * `interrupted`: a repair invented for a turn that was ended, not continued
   (`State::repair_with`, `state.rs:484-504`).
 * `cutOff`: a supervised command's own report that it started and never
-  finished (`bash.rs:930-938`). -/
+  finished (`bash.rs:930-938`).
+* `refused`: the router's report that the call did not run, because the
+  computer the agent is attached to is not connected (`Routed::target`,
+  `crates/computers/src/lib.rs:1334-1391`). -/
 inductive Res where
-  | real | lost | interrupted | cutOff
+  | real | lost | interrupted | cutOff | refused
   deriving DecidableEq, Repr
 
 /-- Models `Fact` (`durable.rs:38-70`). A task fact keeps only the task's
 handle and whether this journal wrote it (`StartedTask::journal`,
-`durable.rs:84-86`). -/
+`durable.rs:84-86`). `attached remote` is `Fact::Attached { computer }` (the fix
+for #96): where the agent's calls run from here on, `false` for `"local"`. -/
 inductive Fact where
   | turnStarted
   | callsStarted (ids : List Id)
@@ -57,6 +61,7 @@ inductive Fact where
   | taskStarted (id : Id) (own : Bool)
   | taskNotified (ids : List Id)
   | taskSettled (ids : List Id)
+  | attached (remote : Bool)
 
 /-- Models `SessionRecord` (`crates/core/src/session.rs:153-163`) as far as
 execution reads it.
@@ -97,7 +102,8 @@ def upd {β : Type} (f : Id → β) (a : Id) (b : β) : Id → β :=
 /-- What the journal says about execution.
 
 The first group of fields models `Durable` (`durable.rs:98-118`); maps and sets
-are functions. `ever` is a ghost: every call id any `CallsStarted` ever named
+are functions. `computer` is `Durable::computer` (the fix for #96): whether the
+journal last recorded an attached computer; it outlives turns. `ever` is a ghost: every call id any `CallsStarted` ever named
 (the code clears `started` at turn boundaries and keeps no such set). The last
 group is the conversation projection recovery reads: `called`/`answer` give
 `State::pending` (`state.rs:452-470`, assuming call ids are unique in a
@@ -117,6 +123,7 @@ structure D where
   called : Id → Bool
   answer : Id → Option Res
   mustAnswer : Bool
+  computer : Bool
 
 /-- The fold of the empty journal (`Durable::default`, an empty history). -/
 def D.init : D where
@@ -133,8 +140,12 @@ def D.init : D where
   called := fun _ => false
   answer := fun _ => none
   mustAnswer := false
+  computer := false
 
 /-- Models `Durable::apply` (`durable.rs:131-190`) and the item projection.
+
+`CallsStarted` resets the attempt count only when it names a call that was not
+started before (the fix for #97): a rerun's `CallsStarted` is not progress.
 
 Compaction is taken to change no unanswered call: it is only committed over
 complete history (`commit_projection`, `agent.rs:3389-3423`, refuses malformed
@@ -146,7 +157,7 @@ def D.apply (d : D) : Rec → D
   | .fact (.callsStarted ids) =>
     { d with started := fun c => d.started c || ids.contains c,
              ever := fun c => d.ever c || ids.contains c,
-             attempts := 0 }
+             attempts := if ids.all d.started then d.attempts else 0 }
   | .fact (.turnEnded o) =>
     { d with working := false, attempts := 0, started := fun _ => false, last := some o }
   | .fact (.resumed n) => { d with attempts := n }
@@ -164,6 +175,7 @@ def D.apply (d : D) : Rec → D
         (d.tasks t).map fun o => if ids.contains t then { o with notified := true } else o }
   | .fact (.taskSettled ids) =>
     { d with tasks := fun t => if ids.contains t then none else d.tasks t }
+  | .fact (.attached remote) => { d with computer := remote }
   | .user => { d with mustAnswer := true }
   | .assistant calls =>
     { d with attempts := 0,
@@ -438,6 +450,9 @@ theorem run_attempts_le (d : D) (rs : List Rec) :
     cases r with
     | fact f =>
       cases f <;> simp only [D.apply, maxResumed] at this ⊢ <;> try omega
+      case callsStarted ids =>
+        by_cases h : ids.all d.started = true <;>
+          simp only [h, ↓reduceIte, Bool.false_eq_true] at this ⊢ <;> omega
       case requestHeld id task =>
         by_cases h : (d.owed id).isSome = true <;> simp only [h, ↓reduceIte, Bool.false_eq_true] at this ⊢ <;> omega
     | results ids k =>

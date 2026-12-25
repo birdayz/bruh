@@ -5,12 +5,18 @@ Correctness initiative, tracking issue
 Advisory: nothing in `crates/` or `docs/` was changed.
 
 - Code audited: `origin/main` at `05f323f7`.
+- **Two states of the model.** Sections 1 to 8 are the audit of that code; the
+  Lean tree they cite is commit `860010b7` of this branch (it contains the two
+  counterexamples). The tree at the head of the branch models the code *with
+  the fixes for #96 and #97* as designed by `fix-96-97`: section 10. Section 9
+  (draft spec text) is written for the fixed code.
 - Lean: `proofs/Bruh/Durable.lean` and `proofs/Bruh/Durable/*.lean`
   (namespace `Bruh.Durable`), Lean 4.37.1, no Mathlib, no dependencies, the
   scaffold shared with the other auditors (`proofs/lakefile.toml`,
-  `proofs/lean-toolchain`). 11 modules, about 2600 lines, 85 theorems, no
-  `sorry`. `Bruh/Durable.lean` checks with `#guard_msgs` that each of 42
-  headline theorems depends on Lean's standard axioms only. Build:
+  `proofs/lean-toolchain`). At `860010b7`: 11 modules, about 2600 lines, 85
+  theorems, no `sorry`, 42 headline theorems guarded. At the head: 12 modules,
+  48 headline theorems guarded. `Bruh/Durable.lean` checks with `#guard_msgs`
+  that each headline theorem depends on Lean's standard axioms only. Build:
   `cd proofs && lake build` (a clean build takes about a minute and a half of
   CPU time, nearly all of it the invariant in `Safety.lean`; no warnings).
 - Reproductions: `audit/durable/repro/` (throwaway tests, run in a scratch copy
@@ -606,19 +612,24 @@ noted. Nothing in `docs/specs` was edited. Each guarantee names its theorem in
 > command is started at most once: a later run of its call finds its spool and
 > reattaches, reads the recorded exit, or reports it cut off. Read-only and
 > idempotent calls may be run again.
-> *Assumes:* the catalog reports for the call the effect class it had when it
-> ran; tool-call ids are unique in a journal; a supervised command's spool
-> exists before the command starts.
-> *Proved:* `at_most_once_effectful`, `at_most_once_detached`.
-> *Known not to hold today* when the agent was attached to a computer (#96).
+> This holds wherever the agent is attached and however that changes: the two
+> counts are of starts on the controller and on a computer together.
+> *Assumes:* tool-call ids are unique in a journal; a supervised command's spool
+> exists before the command starts; a call that can attach is a script
+> (effectful, not a machine tool); a recovered turn runs its started calls
+> before, and never in a group with, calls that had not started.
+> *Proved:* `at_most_once_effectful`, `at_most_once_detached` (with the fix
+> for #96; before it, see #96).
 >
-> **Honest results.** A call answered with its tool's own result was run. Only
-> a started effectful call is answered "interrupted: may have partly run"; only
-> a supervised command is answered "cut off". An unanswered call that was
-> started is in the fold's `started` set, so recovery never runs a started
-> effectful call again.
-> *Proved:* `honest_result`, `lost_only_started_effectful`,
-> `cut_off_only_detached`, `started_if_ran`.
+> **Honest results.** A call answered with its tool's own result was run. A
+> call is answered "interrupted: may have partly run" only if `CallsStarted`
+> names it and its tool is effectful, supervised or a machine tool; only a
+> supervised command is answered "cut off"; only a machine tool is answered
+> "its computer is not connected, this call did not run". An unanswered call
+> that was started is in the fold's `started` set, so recovery never runs a
+> started effectful call again.
+> *Proved:* `honest_result`, `lost_only_when_unsafe`, `cut_off_only_detached`,
+> `refused_only_routed`, `started_if_ran`.
 >
 > **Terminal is terminal.** A journal with no running turn starts working
 > again only by accepting input, in the batch that carries `TurnStarted` (or,
@@ -637,13 +648,15 @@ noted. Nothing in `docs/specs` was edited. Each guarantee names its theorem in
 > replay writes nothing to.
 > *Proved:* `nothing_survives_exit`, `recover_twice`, `replay_ending_settles`.
 >
-> **The resume bound.** The attempt count never exceeds `MAX_ATTEMPTS`. If
-> every executor that takes the turn exits before writing anything but
-> `Resumed`, the turn ends as failed at the recovery after the `MAX_ATTEMPTS`th.
-> *Proved:* `attempts_bounded`, `provider_crash_loop_bounded`,
-> `provider_crash_loop_ends`.
-> *Known not to hold today* when recovery runs a call again (#97); the text
-> "progress facts are finite" in RFC 0035 should wait for that fix.
+> **The resume bound.** Progress is a model step, a tool result, a turn
+> boundary, or the start of a call that had not started; accepting input and
+> starting a call again are not. A step without progress leaves the attempt
+> count alone, except an executor taking the journal, which adds one. So in any
+> stretch of execution without progress the turn is recovered at most
+> `MAX_ATTEMPTS` times, whatever the executor does in between, and the next
+> executor that takes it ends it as failed.
+> *Proved:* `attempts_bounded`, `no_progress_step`, `crash_loop_bounded`,
+> `exhausted_recovery_fails` (with the fix for #97; before it, see #97).
 >
 > **A resumed turn waits for what the live one waited for.** After every
 > accepted input, provider response and tool result, the phase derived from
@@ -704,3 +717,114 @@ notice is owed, queued input) is listed".
   does not exist (D8).
 - `docs/specs/computers.md`, Attachment: say what a restart means for an
   attached agent, once F1 is decided.
+
+### 9.9 Where calls run (for `docs/specs/computers.md`, "Attachment", and `docs/specs/lifecycle.md`)
+
+> **A resumed agent is where the journal says.** The journal records the
+> agent's target (`Attached`), in the first batch committed after its routed
+> tools report another one. Whoever opens the journal restores it: until the
+> agent attaches or detaches by itself, its target is the one the journal last
+> recorded, and if that is a computer it is not connected.
+> *Proved:* `resumed_target`.
+>
+> **A resumed attached agent starts nothing on the controller**, and nothing
+> on the computer either until it attaches it again: calls that had not started
+> are refused ("did not run"), started ones are answered "may have partly
+> run". A machine tool starts on the controller only when the agent's target is
+> `local`; a start on a computer is always a first start, by an agent that
+> attached the computer in this process.
+> *Proved:* `resumed_attached_starts_nothing_here`, `controller_start_is_local`,
+> `remote_start_is_first`, `remote_at_most_once`.
+>
+> **Never on both.** A call that was started on a computer is started on the
+> controller only if the agent's target was changed while that call was in
+> flight; an effectful or supervised one not even then.
+> *Proved:* `never_both_unless_moved`, `at_most_once_effectful`,
+> `at_most_once_detached`.
+
+## 10. After the fixes for #96 and #97
+
+`fix-96-97` sent the final design; the Lean tree at the head of this branch
+models it. The fix itself was not merged when this was written, so the new
+definitions cite functions, not lines.
+
+### 10.1 The design as modelled
+
+- **`Fact::Attached { computer }`** (`"local"` after a detach), fold field
+  `Durable::computer`; it outlives turns. `commit_state` adds it to the first
+  batch after the agent's routed tools report another target than the journal
+  last recorded (`targetFact`, `St.commitT`). Recovery's own batches do not
+  carry it.
+- **Restore.** Every replay (`recover` and plain `resume`) restores the
+  attachment as *attached, not connected* (`Vol.restored`).
+- **Classification.** `Recover::of(started, effect, spooled)` with the effect
+  class on the restored target (`effOf`, `lostNow`): a started effectful call is
+  lost; a machine tool on a computer is effectful; a started supervised command
+  is run again only if its spool exists, else lost. Calls that had not started
+  are run again; the router refuses a machine tool whose computer is not
+  connected (`Step.refuse`, result kind `refused`: "did not run").
+- **Later calls** of the resumed agent are refused the same way until it
+  attaches or detaches (`Step.attach`, which needs a running script).
+- **#97.** `CallsStarted` resets the attempt count only if it names a call not
+  already started (`D.apply`).
+
+Two things the model takes from the code as it is, and that the proofs need:
+a call that can attach is a script (`Tools.WF`); and a recovered turn runs the
+calls that had started before, and never in a group with, calls that had not
+(`hmix` of `Step.startGroup`: `drive_inner` runs the open calls first in
+history order, and `batches` cannot join what is left of the group in flight
+with the call after it, which is exclusive or follows an exclusive call).
+
+### 10.2 What is proved now
+
+The invariant has 46 parts and holds with **no assumption about the catalog**
+(`Step.inv`, `Reach.inv`); `Stable eff` is gone.
+
+| Before | Now |
+|---|---|
+| `at_most_once_effectful`, `at_most_once_detached` under A-eff | the same theorems, unconditional: at most one start, controller and computer together, wherever and however the attachment changes |
+| `ran_there_then_here` (counterexample, F1) | `resumed_attached_starts_nothing_here`, `controller_start_is_local`, `remote_start_is_first`, `remote_at_most_once`, `never_both_unless_moved`, `resumed_target` |
+| `rerun_crash_loop_unbounded` (counterexample, F2); `provider_crash_loop_bounded` for one kind of loop | `no_progress_step`, `crash_loop_bounded`, `exhausted_recovery_fails`: the bound for every stretch without progress, reruns included |
+| `lost_only_started_effectful` | `lost_only_when_unsafe`, `refused_only_routed` |
+| `recover_twice` | the same, with the spool test (no spool appeared or went in between) |
+| `calls_answered` and the rest of `Liveness` | the same, with the refusal and the remote start among the internal steps |
+
+### 10.3 What the model says about the design
+
+Passed on to `fix-96-97`:
+
+1. **The design is sound in the model.** In particular the spool rule
+   ("a started supervised command is run again only if its spool exists") is
+   what keeps `bash` at most once when the journal has not yet recorded an
+   attach: the attaching script and a `bash` call can share a group, the `bash`
+   then runs on the computer under a journal that still says `local`, and after
+   an exit it has no spool and is answered lost.
+2. **Residual, low.** The `Attached` fact is committed with the *next* batch,
+   not before the new target is used. A machine tool that is neither effectful
+   nor supervised and is in flight when the target changes can therefore be run
+   again on the journal's (old) target after an exit. Only `write` (idempotent)
+   and `read` (read-only, no effect) are such tools, and `write` is exclusive,
+   so the change has to come from a background script that attaches while a
+   `write` is in flight. `never_both_unless_moved` is the exact statement. To
+   close it, journal `Attached` before the target is used (write ahead), or
+   have a routed tool refuse to run on a target the journal does not record yet.
+3. **Reliance on grouping.** Reattaching, rather than starting on a computer, a
+   call that had started here relies on no script attaching while it is rerun,
+   which holds because started and unstarted calls never share a group. A
+   regression test for that property of `batches` on a recovered list would pin
+   it; so would making `Routed::run` reattach whenever the call's spool exists.
+4. **Precision.** A local `bash` whose `CallsStarted` was committed and whose
+   spool was not yet created at the exit is now answered lost, where before it
+   was run ("no spool proves never started"). Safe. The RFC's recovery row for
+   a started detached call should drop "spawn it if it never started".
+
+### 10.4 Still open
+
+- **TLA+.** `DurableExecution.tla` is not updated yet. The changes are the ones
+  of section 5 plus this design: an `Attached` fact and a volatile attachment,
+  a refused result, the spool test in `Spawn`, `Retry` writing `CallsStarted`
+  with the new progress rule, no `Progress` in `Accept`, no `Sample`. TLC is not
+  installed on this machine (no Java), so the four configurations and the
+  mutation table of the RFC have to be re-run wherever it is.
+- **Line numbers** for the new code, once the fix is merged.
+- F3 (#98) and F4 to F8 (#114) are unaffected by these fixes.
