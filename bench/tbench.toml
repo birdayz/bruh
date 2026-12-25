@@ -441,6 +441,16 @@ kwargs = { tool_mode = "script", binary = "bench/dist/bruh-6919dce5-x", config =
 agent = "bench.harbor.bruh_agent:Bruh"
 kwargs = { tool_mode = "script", binary = "bench/dist/bruh-6919dce5-x", config = { prompt = { integrity = "off" }, providers = { claude-subscription = { default = { cache_ttl = "1h" } } } } }
 
+# Round 7 held-out confirmation: integrity on vs off, on main with bruh-extras
+# #1 (renew a revoked subscription token) and #71, one binary, config arms.
+[arms.hc7ho-off]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-b990b5d1-x", config = { prompt = { integrity = "off" } } }
+
+[arms.hc7ho-integrity]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-b990b5d1-x", config = { prompt = { integrity = "on" } } }
+
 
 [datasets.tb41]
 # Terminal-Bench 4.1 (harbor-framework/terminal-bench, tag v4.1.0): 66 tasks,
