@@ -61,6 +61,13 @@ class Repository(unittest.TestCase):
         models.mkdir(parents=True, exist_ok=True)
         citations.PIN_FILE.write_text(self.first + "\n")
         self.git("checkout", "-q", "--detach", self.third)
+        # Not the report a CI runner would ask for, and not the user's git settings.
+        environment = mock.patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        for name in list(os.environ):
+            if name.startswith(("GITHUB_", "GIT_CONFIG")):
+                del os.environ[name]
 
     @classmethod
     def git(cls, *args):
@@ -139,6 +146,11 @@ class Grammar(Repository):
         self.assertEqual(
             bare(text), ["73-82", "98-116", "12-14", "15-16", "17-18", "19-20"]
         )
+        # Below line 10; after a quoted path; after a file of a kind that is not checked.
+        self.assertEqual(
+            bare("(`f`, 7-11), `crates/x/src/a.rs`:3-4, ci.yml:147-155, lines:5-6"),
+            ["7-11", "3-4", "147-155", "5-6"],
+        )
         self.assertEqual(bare("(a.rs:13-14, 16,\n  2-3), at most (16) calls, 64-bit, x-12-13"), [])
 
     def test_a_definition_needs_its_own_doc_comment(self):
@@ -215,18 +227,19 @@ class Check(Repository):
     def test_names_lists_declarations_and_not_modules(self):
         self.model(self.GOOD)
         self.model("import Bruh.Model\n", "Check")
-        (self.root / "docs").mkdir(exist_ok=True)
-        (self.root / "docs" / "spec.md").write_text(
+        (self.root / "docs" / "specs").mkdir(parents=True, exist_ok=True)
+        (self.root / "docs" / "specs" / "spec.md").write_text(
             "[`Bruh.Model.exactly_once`](x) and `Bruh.Model`, `Bruh.Model.Inner.thm'`, "
             "`Bruh.<Area>`"
         )
-        (self.root / "proofs" / "README.md").write_text("`Bruh.Model.exactly_once`, `Bruh.Check`")
-        (self.root / "AGENTS.md").write_text("")
+        (self.root / "proofs" / "README.md").write_text("`Bruh.Model.in_readme`, `Bruh.Check`")
+        (self.root / "AGENTS.md").write_text("`Bruh.Model.in_agents`")
         self.assertEqual(self.output(citations.names).splitlines(), [
             "import Bruh.Check", "import Bruh.Model", "",
             "-- An unknown name here is a theorem that the specs or the README still cite.",
             "def cited : List Lean.Name := [",
-            "  ``Bruh.Model.Inner.thm',", "  ``Bruh.Model.exactly_once,", "]",
+            "  ``Bruh.Model.Inner.thm',", "  ``Bruh.Model.exactly_once,",
+            "  ``Bruh.Model.in_agents,", "  ``Bruh.Model.in_readme,", "]",
         ])
 
 
@@ -248,9 +261,15 @@ class Moves(Repository):
         self.assertFalse(self.touched("a.rs:16-20"))
         self.assertFalse(self.touched("x/src/lib.rs:1-20"))
 
-    def test_the_users_diff_program_is_not_asked(self):
-        with mock.patch.dict(os.environ, {"GIT_EXTERNAL_DIFF": "echo"}):
+    def test_the_users_git_settings_do_not_change_the_diff(self):
+        merged = {
+            "GIT_EXTERNAL_DIFF": "echo", "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "diff.interHunkContext", "GIT_CONFIG_VALUE_0": "3",
+        }
+        with mock.patch.dict(os.environ, merged):
             self.assertTrue(self.touched("a.rs:15"))
+            self.assertFalse(self.touched("a.rs:12-14"))
+            self.assertEqual(self.changes().moved(20, A), 20)
 
     def test_where_an_unchanged_line_goes(self):
         changes = self.changes()

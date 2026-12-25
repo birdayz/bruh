@@ -89,11 +89,11 @@ the counterexample refuted is proved in its place.
 | `Bruh.Durable.ran_there_then_here` | #96 |
 | `Bruh.Durable.rerun_crash_loop_unbounded` | #97 |
 | `Bruh.Config.Mcp.Mounts.collision_leaves_revoked_tools_published` | #99 |
-| `Bruh.Lifecycle.Tasks.foreground_starvation`, `handed_off_work_keeps_its_foreground_permit` | #101 |
+| `Bruh.Lifecycle.Tasks.foreground_starvation`, `Bruh.Lifecycle.Tasks.handed_off_work_keeps_its_foreground_permit` | #101 |
 | `Bruh.Lifecycle.TaskFacts.code_start_never_journaled` | #102 |
 | `Bruh.Lifecycle.TaskFacts.code_settled_before_started` | #103 |
 | `Bruh.Loop.Reply.silent_step_erases_the_answer` | #108 |
-| `Bruh.Lifecycle.Deadline.end_all_is_sequential`, `sequential_close_exceeds_watchdog` | #109 |
+| `Bruh.Lifecycle.Deadline.end_all_is_sequential`, `Bruh.Lifecycle.Deadline.sequential_close_exceeds_watchdog` | #109 |
 | `Bruh.Loop.Deadlock.cross_session_ask_cycle_deadlocks` | #111 |
 | `Bruh.Loop.Inbox.commit_failure_discards_slice_tail` | #112 |
 | `Bruh.Config.Providers.superseded_build_is_published` | #113 |
@@ -130,7 +130,8 @@ things:
    it.
 3. The citations follow the rules below (`citations.py check`).
 4. Every `Bruh.` name that the specs, this file and `AGENTS.md` write in
-   backticks is a declaration (`citations.py names`, elaborated by Lean).
+   backticks is a declaration (`citations.py names`, elaborated by Lean). A name
+   written without `Bruh.`, as in the tables of the root modules, is not checked.
 
 CI runs it as the job `proofs` on every pull request.
 

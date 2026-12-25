@@ -21,8 +21,9 @@ the full path.
   1. A `def`, `structure`, `inductive` or `abbrev` has a doc comment directly above it that
      cites code or says `Proof-side`.
   2. A citation names a file of the cited commit and lines that file has.
-  3. A line range is never bare: `120-140` is written `file.rs:120-140`. (A single bare
-     line number cannot be told from any other number: nothing checks or moves it.)
+  3. A line range is never bare: `120-140` is written `file.rs:120-140`, with a file of a
+     kind rule 2 can check. (A single bare line number cannot be told from any other
+     number: nothing checks or moves it.)
   4. Bruh/Check.lean imports every module under Bruh/, so the axiom check covers it.
 
 See proofs/README.md.
@@ -47,7 +48,7 @@ PATH = re.compile(
     rf"(?::({RANGE}(?:,\s*{RANGE}(?![\w/-]*\.\w|\w))*))?"
 )
 # A range of lines; bare when it is not part of a citation.
-LINES = re.compile(r"(?<![\w.:/-])\d{2,}-\d+(?![\w-])")
+LINES = re.compile(r"(?<![\w./-])\d+-\d+(?![\w-])")
 DEFINITION = re.compile(
     r"^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|partial|unsafe|nonrec)\s+)*"
     r"(?:def|structure|inductive|abbrev)\s"
@@ -257,27 +258,30 @@ class Changes:
         self.hunks = {}
 
     def of(self, name):
-        """(first old line, old lines, the new lines) per changed run; None if the file is gone.
+        """(first old line, old lines, new lines, their text) per changed run.
 
-        A run with no old lines was inserted after the line it names.
+        None if the file is gone. A run with no old lines was inserted after the line it
+        names.
         """
         if name not in self.hunks:
             if git("cat-file", "-e", f"{self.to}:{name}", check=False).returncode != 0:
                 self.hunks[name] = None
                 return None
-            # Whatever the user's git is configured to show, this reads a plain unified diff.
+            # Whatever the user's git is configured to show, this reads a plain unified diff
+            # with no context: one run per change.
             diff = git(
-                "diff", "-U0", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color",
-                self.pin, self.to, "--", name,
+                "diff", "-U0", "--inter-hunk-context=0", "--no-renames", "--no-ext-diff",
+                "--no-textconv", "--no-color", self.pin, self.to, "--", name,
             ).stdout
             runs = []
             for line in diff.splitlines():
-                header = re.match(r"@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@", line)
+                header = re.match(r"@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@", line)
                 if header:
-                    runs.append((int(header.group(1)), int(header.group(2) or 1), []))
+                    old, olds, news = header.groups()
+                    runs.append((int(old), int(olds or 1), int(news or 1), []))
                 elif runs and line.startswith("+"):
-                    runs[-1][2].append(line[1:])
-            self.hunks[name] = [(old, olds, tuple(new)) for old, olds, new in runs]
+                    runs[-1][3].append(line[1:])
+            self.hunks[name] = [(old, olds, news, tuple(text)) for old, olds, news, text in runs]
         return self.hunks[name]
 
     def touching(self, cited):
@@ -286,7 +290,7 @@ class Changes:
         if hunks is None:
             return "gone"
         found = []
-        for old, olds, new in hunks:
+        for old, olds, news, text in hunks:
             for first, last in cited.spans:
                 # Lines inserted after `old` are inside a span only between two of its lines.
                 if olds == 0:
@@ -294,16 +298,16 @@ class Changes:
                 else:
                     inside = old <= last and first <= old + olds - 1
                 if inside:
-                    found.append((old, olds, new))
+                    found.append((old, olds, news, text))
                     break
         return found
 
     def moved(self, line, name):
         """Where a line is in the other commit, counting the runs that end above it."""
         shift = 0
-        for old, olds, new in self.of(name):
+        for old, olds, news, _ in self.of(name):
             if (old if olds == 0 else old + olds - 1) < line:
-                shift += len(new) - olds
+                shift += news - olds
         return line + shift
 
 
