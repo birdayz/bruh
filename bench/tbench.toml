@@ -493,8 +493,8 @@ prune = false
 chunk = 10
 
 [arms.bruh-script-claude-ctx-off]
-# bruh-script-claude at the compaction-trigger commit, default trigger (80% of
-# the window): the A/B baseline.
+# bruh-script-claude at the cache-fix commit (71515000), default trigger (80%
+# of the window): the A/B baseline.
 agent = "bench.harbor.bruh_agent:Bruh"
 kwargs = { tool_mode = "script", binary = "bench/dist/bruh-71515000-x" }
 env = { BRUH_PROVIDER = "claude-subscription/default" }
