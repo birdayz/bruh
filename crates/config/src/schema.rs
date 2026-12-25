@@ -2531,6 +2531,7 @@ mod tests {
                     trigger_percent: Some(50),
                     trigger_tokens: None,
                 }],
+                ..Default::default()
             }
         );
         save_selection(
