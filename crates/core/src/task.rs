@@ -553,11 +553,7 @@ struct Origin {
 /// `request #7`, or `requests #7, #8`.
 pub fn requests_named(ids: &[u64]) -> String {
     let list: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
-    let noun = if ids.len() == 1 {
-        "request"
-    } else {
-        "requests"
-    };
+    let noun = if ids.len() == 1 { "request" } else { "requests" };
     format!("{noun} {}", list.join(", "))
 }
 
@@ -570,6 +566,16 @@ fn is_open(s: State) -> bool {
 ///
 /// Cloneable because the spawned future needs to write its result back, and
 /// because `Drop` on the last handle is what stops everything.
+/// Which execution pool an operation waits in before it starts.
+#[derive(Clone, Copy)]
+enum Pool {
+    /// A coordinator: it holds no execution permit.
+    None,
+    /// Foreground work. A handoff to the background gives its permit back.
+    Foreground,
+    Background,
+}
+
 #[derive(Clone)]
 pub struct Tasks {
     inner: Arc<Mutex<Inner>>,
@@ -767,7 +773,7 @@ impl Tasks {
             fut,
             started,
             true,
-            Some(self.background_slots.clone()),
+            Pool::Background,
             Origin::default(),
         )
     }
@@ -789,7 +795,7 @@ impl Tasks {
             fut,
             started,
             true,
-            Some(self.background_slots.clone()),
+            Pool::Background,
             Origin {
                 journal: Some(journal),
                 receipt_call: Some(receipt_call.to_owned()),
@@ -812,7 +818,7 @@ impl Tasks {
             fut,
             Instant::now(),
             true,
-            Some(self.background_slots.clone()),
+            Pool::Background,
             Origin {
                 journal: Some(journal),
                 handle: Some(open.task.id.clone()),
@@ -949,7 +955,7 @@ impl Tasks {
             fut,
             started,
             false,
-            Some(self.slots.clone()),
+            Pool::Foreground,
             Origin::default(),
         )
     }
@@ -967,7 +973,7 @@ impl Tasks {
             fut,
             started,
             false,
-            None,
+            Pool::None,
             Origin::default(),
         )
     }
@@ -980,7 +986,7 @@ impl Tasks {
         fut: impl std::future::Future<Output = Done> + Send + 'static,
         started: Instant,
         visible: bool,
-        slots: Option<Arc<tokio::sync::Semaphore>>,
+        pool: Pool,
         origin: Origin,
     ) -> u64 {
         // Created here, where the admitting operation is still current, so a
@@ -991,12 +997,17 @@ impl Tasks {
             .unwrap_or_else(crate::process::Journal::current);
         // Foreground work learns of its handoff through this, to give its
         // foreground permit back.
-        let (handoff, handed_off) = match &slots {
-            Some(pool) if Arc::ptr_eq(pool, &self.slots) => {
+        let (handoff, handed_off) = match pool {
+            Pool::Foreground => {
                 let (tx, rx) = tokio::sync::watch::channel(false);
                 (Some(tx), Some(rx))
             }
-            _ => (None, None),
+            Pool::Background | Pool::None => (None, None),
+        };
+        let slots = match pool {
+            Pool::Foreground => Some(self.slots.clone()),
+            Pool::Background => Some(self.background_slots.clone()),
+            Pool::None => None,
         };
         let background_slots = self.background_slots.clone();
         // Reserve the entry before polling, including its foreground ownership.
@@ -1427,7 +1438,9 @@ impl Tasks {
 
     /// Make explicitly backgrounded work visible, without a second admission or
     /// execution. Even an already-ready background invocation receives a
-    /// receipt, leaving its outcome for a new collection invocation.
+    /// receipt, leaving its outcome for a new collection invocation. Foreground
+    /// work handed off this way also gives back its foreground permit, or,
+    /// still queued, waits for a background permit instead.
     pub(crate) fn promote(&self, id: u64) -> Done {
         let (done, notify) = {
             let mut g = self.inner.lock().unwrap();
@@ -1732,10 +1745,7 @@ mod tests {
             Done::ok("built")
         });
         state_is(&tasks, id, State::Running).await;
-        let output = tasks
-            .activity()
-            .output(id)
-            .expect("a visible task has output");
+        let output = tasks.activity().output(id).expect("a visible task has output");
         let mut changes = output.subscribe();
         tokio::time::timeout(Duration::from_secs(2), async {
             while output.read(0).end == 0 {

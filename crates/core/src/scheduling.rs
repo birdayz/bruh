@@ -109,8 +109,9 @@ impl Batch {
                 tokio::select! {
                     done = tasks.wait_result(id) => done,
                     _ = tokio::time::sleep(remaining) => {
-                        // Still running: hand it to the background rather than
-                        // stop it, and tell the model so.
+                        // Not finished (running, or still queued for a slot):
+                        // hand it to the background rather than stop it, and
+                        // tell the model so.
                         cancellation.armed = false;
                         waiting.preparing();
                         return moved_to_background(tasks.promote(id), after);
