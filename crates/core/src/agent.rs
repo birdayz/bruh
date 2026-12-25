@@ -1524,6 +1524,7 @@ impl Agent {
             default_model: self.state.model().to_string(),
             conversation: Some(Arc::new(AuxiliaryRequest {
                 model: Some(self.state.model().to_string()),
+                effort: self.state.effort().map(String::from),
                 system: self.system_for(&self.tools.snapshot().specs()),
                 items: self.plugins.materialize()?,
                 tools: self.tools.snapshot().specs(),
@@ -3663,6 +3664,7 @@ impl ModelNext for ModelChain<'_, '_> {
                 if call.history == host.state.items() {
                     Some(Arc::new(AuxiliaryRequest {
                         model: Some(call.model.clone()),
+                        effort: call.effort.clone(),
                         system: call.system.clone(),
                         items: host.plugins.materialize()?,
                         tools: call.tools.clone(),

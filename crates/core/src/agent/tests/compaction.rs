@@ -98,10 +98,13 @@ async fn configured_engines_share_manual_and_automatic_compaction_and_commit() {
                 assert_eq!(output.tool_choice, ToolChoice::None);
                 assert!(output.json_schema.is_none());
             }
+            // The default engine resends the conversation, effort included, to
+            // read its prompt cache; chunked requests are a different prompt.
+            let effort = (engine == Engine::Default).then(|| "high".to_string());
             assert!(
                 p.efforts.lock().unwrap()[..summaries]
                     .iter()
-                    .all(Option::is_none)
+                    .all(|sent| *sent == effort)
             );
             assert!(a.items().contains(&Item::user("latest instruction")));
             assert!(

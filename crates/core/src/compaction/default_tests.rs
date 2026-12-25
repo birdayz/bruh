@@ -127,9 +127,9 @@ async fn default_uses_one_generation_with_the_full_unchanged_prefix() {
     );
     assert_eq!(sent.output.tool_choice, ToolChoice::None);
     assert!(sent.output.json_schema.is_none());
-    assert!(
-        sent.effort.is_none(),
-        "do not inherit expensive main-turn reasoning"
+    assert_eq!(
+        sent.effort, cx.conversation.effort,
+        "the conversation's effort keeps the summary request on its prompt cache"
     );
     assert!(compacted.contains(&Item::user("Finish the current work")));
     assert!(compacted.ends_with(&history[5..]));

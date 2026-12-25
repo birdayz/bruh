@@ -446,7 +446,9 @@ impl Compactor for LlmCompactor {
             .cloned()
             .context("default compactor requires the current conversation request")?;
         request.purpose = "compaction".into();
-        request.effort = None;
+        // The conversation's effort stays: it is part of the cached prefix.
+        // Without it, a turn at effort max had its summary request miss the
+        // whole message cache and write the context again.
         request.output = summary_output(self.structured_output, cx)?;
         let format_instruction = if self.structured_output {
             "Return a JSON object with the summary field."
