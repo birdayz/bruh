@@ -4,6 +4,7 @@
 #           main, manual runs and pull requests labelled "macos"
 #   static  the static musl release binary builds and runs Linux
 #   scripts shellcheck on the installer and release scripts; actionlint
+#   proofs  the Lean proofs build and cite existing code   Linux
 #
 # release.yml builds the release artifacts on a tag; publish.yml updates the AUR
 # on a published release. See docs/releasing.md.
@@ -100,7 +101,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - run: shellcheck packaging/install.sh scripts/release/*.sh
+      - run: shellcheck packaging/install.sh scripts/release/*.sh proofs/check.sh
       - name: The installer installs a local release and uninstalls it
         run: scripts/release/test-installer.sh
       - name: actionlint
@@ -108,3 +109,54 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color \
             .github/workflows/ci.yml .github/workflows/release.yml .github/workflows/publish.yml
+
+  proofs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ELAN_VERSION: 4.5.0
+      ELAN_SHA256: 797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Restore the Lean toolchain
+        id: lean
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.elan
+          key: lean-${{ runner.os }}-${{ runner.arch }}-elan${{ env.ELAN_VERSION }}-${{ hashFiles('proofs/lean-toolchain') }}
+      - name: Install elan and the toolchain proofs/lean-toolchain names
+        if: steps.lean.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors -o elan.tar.gz \
+            "https://github.com/leanprover/elan/releases/download/v${ELAN_VERSION}/elan-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${ELAN_SHA256}  elan.tar.gz" | sha256sum --check
+          tar -xzf elan.tar.gz
+          ./elan-init -y --no-modify-path --default-toolchain none
+          rm elan.tar.gz elan-init
+          # elan fetches a toolchain when it is first used.
+          cd proofs && "$HOME/.elan/bin/lake" --version
+      - name: Save the Lean toolchain
+        if: env.SAVE_CACHE == 'true' && steps.lean.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.elan
+          key: ${{ steps.lean.outputs.cache-primary-key }}
+      - run: echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Fetch the commit the citations name, and the one this change starts from
+        env:
+          SINCE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          git fetch --no-tags --depth 1 origin "$(cat proofs/cited-at)"
+          # A new branch and a manual run start from no commit.
+          if [ -n "${SINCE//0/}" ] && git fetch --no-tags --depth 1 origin "$SINCE"; then
+            echo "SINCE=$SINCE" >> "$GITHUB_ENV"
+          fi
+      - name: The citation checker's own tests
+        run: python3 proofs/test_citations.py
+      - name: The proofs build, rest on Lean's standard axioms only, and cite code that exists
+        run: proofs/check.sh
+      - name: Report the citations whose code this change touches
+        # A report, never a failure: proofs/README.md says what to do with it.
+        run: python3 proofs/citations.py drift HEAD ${SINCE:+--since "$SINCE"}
