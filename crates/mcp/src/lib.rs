@@ -27,6 +27,8 @@ const TTL_REFRESH_BOUND: Duration = Duration::from_secs(5);
 mod catalog;
 #[cfg(test)]
 mod catalog_tests;
+#[cfg(all(test, unix))]
+mod child_agent_tests;
 pub mod elicitation;
 mod http;
 mod oauth;

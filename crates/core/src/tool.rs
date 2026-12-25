@@ -2134,6 +2134,12 @@ impl ToolSet {
         self
     }
 
+    /// Keep only the bindings whose definition `keep` accepts.
+    pub fn filter(mut self, mut keep: impl FnMut(&ToolDef) -> bool) -> Self {
+        self.bindings.retain(|binding| keep(&binding.def));
+        self
+    }
+
     /// Replace every executor, keeping its definition: how a source owner
     /// wraps tools it did not build, such as capping their output.
     pub fn map_tools(
@@ -2340,11 +2346,33 @@ pub trait CatalogRefresher: Send + Sync {
     async fn refresh(&self) -> Vec<String>;
 }
 
+/// A producer that follows its own sources into every registry derived from
+/// the one it publishes into, instead of having the bindings of the moment
+/// copied: an MCP hub mount, whose executors a reconnect replaces. See
+/// `docs/specs/tools.md#exposure`.
+pub trait Inherited: Send + Sync {
+    /// Whether `tool`, bound as `name` in the registry this producer is
+    /// registered on, is one of its publications.
+    fn publishes(&self, name: &str, tool: &dyn Tool) -> bool;
+
+    /// Publish into `child`, a registry derived for the agent `agent`,
+    /// keeping only `keep` when given, and follow later publications until
+    /// the returned guard is dropped.
+    fn mount_for_agent(
+        &self,
+        child: &Registry,
+        agent: &str,
+        keep: Option<&BTreeSet<String>>,
+    ) -> Box<dyn std::any::Any + Send + Sync>;
+}
+
 #[derive(Default)]
 struct Inner {
     next_source: u64,
     /// Weak, so dropping a refresher's owner unregisters it.
     refreshers: Vec<(String, Weak<dyn CatalogRefresher>)>,
+    /// Weak, so dropping a producer's mount unregisters it.
+    inherited: Vec<Weak<dyn Inherited>>,
     sources: BTreeMap<u64, BTreeMap<String, Arc<Entry>>>,
     /// Sources published with non-default exposure.
     exposures: BTreeMap<u64, Exposure>,
@@ -2537,6 +2565,26 @@ impl Registry {
             .refreshers
             .retain(|(_, refresher)| refresher.strong_count() > 0);
         inner.refreshers.push((source.into(), refresher));
+    }
+
+    /// Register an [`Inherited`] producer: a registry derived from this one
+    /// for a child agent mounts it instead of copying its tools. Held weakly:
+    /// dropping it unregisters it.
+    pub fn add_inherited(&self, producer: Weak<dyn Inherited>) {
+        let mut inner = self.inner.lock().unwrap();
+        inner
+            .inherited
+            .retain(|producer| producer.strong_count() > 0);
+        inner.inherited.push(producer);
+    }
+
+    /// The live [`Inherited`] producers registered on this registry.
+    pub fn inherited(&self) -> Vec<Arc<dyn Inherited>> {
+        let mut inner = self.inner.lock().unwrap();
+        inner
+            .inherited
+            .retain(|producer| producer.strong_count() > 0);
+        inner.inherited.iter().filter_map(Weak::upgrade).collect()
     }
 
     /// Run every live refresher concurrently, before a model step. Returns their

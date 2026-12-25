@@ -78,8 +78,8 @@ pub use provider::{Instance, Provider, ProviderId, Request, Response, ResponseFa
 pub use session::SessionRecord;
 pub use snapshot::{SessionSnapshot, SnapshotHandle};
 pub use tool::{
-    CatalogRefresher, Definition, Definitions, Exposure, Registry, Tool, ToolCtx, ToolDef, ToolOut,
-    ToolSet, ToolSummary,
+    CatalogRefresher, Definition, Definitions, Exposure, Inherited, Registry, Tool, ToolCtx,
+    ToolDef, ToolOut, ToolSet, ToolSummary,
 };
 
 /// Create `path` and any missing parent directories with owner-only mode

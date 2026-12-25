@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use async_trait::async_trait;
 use bruh_core::tool::Rejected;
-use bruh_core::{CatalogRefresher, Definitions, Exposure, Registry, ToolSet};
+use bruh_core::{CatalogRefresher, Definitions, Exposure, Inherited, Registry, Tool, ToolSet};
 use bruh_secrets::SecretBroker;
 
 /// Where a reconciler publishes. Cheap to clone.
@@ -41,6 +41,11 @@ struct Published {
 struct Mounted {
     registry: Registry,
     secrets: Option<Arc<SecretBroker>>,
+    /// The child agent this mount serves, whose executors are forked for it;
+    /// `None` for a conversation's own registry.
+    agent: Option<String>,
+    /// The child's tool selection, when it has one.
+    keep: Option<BTreeSet<String>>,
     sources: BTreeMap<u64, Definitions>,
     /// Sources this registry currently refuses, by name collision. Local to
     /// this mount: the server and every other mount are unaffected.
@@ -134,6 +139,14 @@ impl Mounted {
             limit,
             self.secrets.as_ref(),
         );
+        let tools = match &self.keep {
+            Some(keep) => tools.filter(|def| keep.contains(&def.name)),
+            None => tools,
+        };
+        let tools = match &self.agent {
+            Some(agent) => tools.map_tools(|_, tool| tool.fork_for_agent(agent).unwrap_or(tool)),
+            None => tools,
+        };
         match self.sources.get(&id) {
             Some(source) => source.set(tools)?,
             None => {
@@ -197,10 +210,47 @@ impl Hub {
 
     /// Publish every current source into `registry`, and every later change.
     pub(crate) fn mount(&self, registry: &Registry, secrets: Option<Arc<SecretBroker>>) -> Mount {
+        self.mount_with(registry, secrets, None, None)
+    }
+
+    /// Whether some server currently publishes `name`.
+    fn publishes(&self, name: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .sources
+            .values()
+            .any(|published| {
+                published
+                    .tools
+                    .described()
+                    .iter()
+                    .any(|tool| tool.name == name)
+            })
+    }
+
+    /// [`Self::mount`], for the child agent `agent` when given and narrowed
+    /// to `keep`. The mount registers itself on `registry` as inherited, so a
+    /// child derived from it gets a mount of its own rather than a copy.
+    fn mount_with(
+        &self,
+        registry: &Registry,
+        secrets: Option<Arc<SecretBroker>>,
+        agent: Option<String>,
+        keep: Option<BTreeSet<String>>,
+    ) -> Mount {
+        let inheritance = Arc::new(Inheritance {
+            hub: self.clone(),
+            secrets: secrets.clone(),
+        });
+        let weak: Weak<dyn Inherited> = Arc::downgrade(&inheritance) as _;
+        registry.add_inherited(weak);
         let mut inner = self.inner.lock().unwrap();
         let mut mounted = Mounted {
             registry: registry.clone(),
             secrets,
+            agent,
+            keep,
             sources: BTreeMap::new(),
             rejections: BTreeMap::new(),
         };
@@ -224,6 +274,7 @@ impl Hub {
             hub: self.clone(),
             id,
             _refresher: refresher,
+            _inheritance: inheritance,
         }
     }
 }
@@ -319,6 +370,36 @@ pub struct Mount {
     id: u64,
     /// Registered weakly on the registry: dropping the mount unregisters it.
     _refresher: Arc<MountRefresher>,
+    /// Likewise: how a child agent's registry gets a mount of its own.
+    _inheritance: Arc<Inheritance>,
+}
+
+/// A mount's offer to child agents derived from its registry: a mount of
+/// their own with the same secrets (`docs/specs/mcp.md`), never a copy of
+/// executors that the next reconnect leaves bound to a closed connection.
+struct Inheritance {
+    hub: Hub,
+    secrets: Option<Arc<SecretBroker>>,
+}
+
+impl Inherited for Inheritance {
+    fn publishes(&self, name: &str, tool: &dyn Tool) -> bool {
+        tool.mcp_origin().is_some() && self.hub.publishes(name)
+    }
+
+    fn mount_for_agent(
+        &self,
+        child: &Registry,
+        agent: &str,
+        keep: Option<&BTreeSet<String>>,
+    ) -> Box<dyn std::any::Any + Send + Sync> {
+        Box::new(self.hub.mount_with(
+            child,
+            self.secrets.clone(),
+            Some(agent.to_owned()),
+            keep.cloned(),
+        ))
+    }
 }
 
 impl Drop for Mount {

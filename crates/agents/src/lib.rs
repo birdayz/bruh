@@ -626,6 +626,10 @@ struct ActiveTool {
     started: Instant,
 }
 
+/// Keeps an inherited producer's mount in an agent's registry: see
+/// [`bruh_core::Inherited`].
+type Mount = Box<dyn std::any::Any + Send + Sync>;
+
 struct Slot {
     spec: SlotSpec,
     life: u64,
@@ -657,6 +661,8 @@ struct Slot {
     /// What the turn that held its requests for a task said last, for a stop
     /// that answers them while it is idle.
     held_said: Option<String>,
+    /// This agent's mounts of inherited producers (MCP): dropped with it.
+    _mounts: Vec<Mount>,
 }
 
 impl Slot {
@@ -1187,7 +1193,7 @@ impl Agents {
             bail!("the session changed while the agent was being restored");
         }
         let creator = creator.snapshot();
-        let tools = self.tools_for(spec, life, &creator)?;
+        let (tools, mounts) = self.child_tools(spec, life, &creator)?;
         let mut build_spec = spec.clone();
         build_spec.plugin_tools = Some(Self::plugin_scope(spec, &creator));
         let mut spec = spec.clone();
@@ -1249,7 +1255,7 @@ impl Agents {
         let origin = Origin::Restored {
             pending: owed.pending,
         };
-        self.install(spec, life, depth, agent, &limits, origin)?;
+        self.install(spec, life, depth, agent, mounts, &limits, origin)?;
         let mut table = self.shared.table.lock().unwrap();
         if let Some(slot) = slot_mut(&mut table, &name) {
             slot.turns = turns;
@@ -1562,7 +1568,7 @@ impl Agents {
             created,
         };
         spec.plugin_tools = Some(Self::plugin_scope(&spec, &creator_catalog));
-        let registry = self.tools_for(&spec, life, &creator_catalog)?;
+        let (registry, mounts) = self.child_tools(&spec, life, &creator_catalog)?;
         let mut agent = self
             .shared
             .factory
@@ -1593,18 +1599,20 @@ impl Agents {
             creator,
             life: creator_life,
         };
-        self.install(spec.clone(), life, depth, agent, &limits, origin)?;
+        self.install(spec.clone(), life, depth, agent, mounts, &limits, origin)?;
         self.save();
         Ok((self.entry(&spec.name).expect("just installed"), life))
     }
 
     /// Put a built agent in the table and start its driver.
+    #[allow(clippy::too_many_arguments)]
     fn install(
         &self,
         spec: Spec,
         life: Life,
         depth: usize,
         agent: Agent,
+        mounts: Vec<Mount>,
         limits: &Limits,
         origin: Origin<'_>,
     ) -> Result<()> {
@@ -1686,6 +1694,7 @@ impl Agents {
             snapshots,
             colour,
             held_said: None,
+            _mounts: mounts,
         });
         drop(table);
         self.touch();
@@ -1757,13 +1766,21 @@ impl Agents {
 
     /// The tools an agent built from `spec` gets: the root's, less those each
     /// agent registers itself, narrowed to `spec.tools`, without `sudo`, and
-    /// with its own `agents`.
-    fn tools_for(&self, spec: &Spec, life: Life, creator: &CatalogSnapshot) -> Result<Registry> {
+    /// with its own `agents`. Tools of a producer that follows its own sources
+    /// (MCP) are not copied: the producer mounts itself into the registry, and
+    /// the returned guards keep those mounts for as long as the agent lives.
+    fn child_tools(
+        &self,
+        spec: &Spec,
+        life: Life,
+        creator: &CatalogSnapshot,
+    ) -> Result<(Registry, Vec<Mount>)> {
         let root = (spec.parent != ROOT).then(|| self.shared.base.snapshot());
         let base = root.as_ref().unwrap_or(creator);
         let own = self.own_tool_names();
         let registry = Registry::new();
         registry.inherit_exposure_policy(&self.shared.base);
+        let inherited = self.shared.base.inherited();
         // Own definitions and source exposure, not the advertisement or the
         // current application policy: both are recomposed for the child.
         for tool in base.all_specs() {
@@ -1782,6 +1799,12 @@ impl Agents {
             let Some(implementation) = base.get(&tool.name) else {
                 continue;
             };
+            if inherited
+                .iter()
+                .any(|producer| producer.publishes(&tool.name, implementation.as_ref()))
+            {
+                continue;
+            }
             let owner = implementation.plugin_namespace();
             if creator
                 .get(&tool.name)
@@ -1827,8 +1850,22 @@ impl Agents {
                 .register(implementation, def)?
                 .set_exposure(exposure)?;
         }
+        let keep: Option<BTreeSet<String>> = spec
+            .tools
+            .as_ref()
+            .map(|tools| tools.iter().cloned().collect());
+        let mounts = inherited
+            .iter()
+            .map(|producer| producer.mount_for_agent(&registry, &spec.name, keep.as_ref()))
+            .collect();
         script::register(&registry, &self.handle(), &spec.name, Some(life))?;
-        Ok(registry)
+        Ok((registry, mounts))
+    }
+
+    /// [`Self::child_tools`] without its mounts, for tests of the copied part.
+    #[cfg(test)]
+    fn tools_for(&self, spec: &Spec, life: Life, creator: &CatalogSnapshot) -> Result<Registry> {
+        Ok(self.child_tools(spec, life, creator)?.0)
     }
 
     /// Send `text` from `from` to `to`: a request when `to` is one of `from`'s
