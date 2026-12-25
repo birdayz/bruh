@@ -539,15 +539,13 @@ def prune_ready(images: list[str], before: dict[str, str]) -> None:
 
 
 # Waits between tries of a failed `docker pull`: a registry or the network
-# fails for a moment now and then, and one failed pull used to end the run.
+# fails for a moment now and then; a pull that still fails skips only its job.
 PULL_RETRY_DELAYS = (15, 60, 180)
 
 
 def pull_image(base: str, delays: tuple[int, ...] = PULL_RETRY_DELAYS) -> None:
     """Pull a task's image, trying again after each delay; ReadyImageError (the job is not run,
     the others are) with the last error once every try has failed."""
-    import time
-
     for attempt in range(len(delays) + 1):
         done = subprocess.run(["docker", "pull", "-q", base], capture_output=True, text=True)
         if done.returncode == 0:

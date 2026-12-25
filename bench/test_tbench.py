@@ -484,6 +484,22 @@ class PullImage(unittest.TestCase):
         with self.assertRaisesRegex(tbench.ReadyImageError, "failed 3 times: toomanyrequests"):
             self.run_pulls([(1, "toomanyrequests")] * 3)
 
+    def test_preparing_a_missing_image_pulls_through_the_retrying_pull(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            task = Path(tmp) / "a"
+            task.mkdir()
+            (task / "task.toml").write_text('[environment]\ndocker_image = "x:1"\n')
+            plan = {"dataset": {"name": "tb"}}
+            with mock.patch.object(tbench, "dataset_tasks", return_value={"a": task}), \
+                 mock.patch.object(tbench, "claude_versions", return_value=[]), \
+                 mock.patch.object(tbench, "docker_inspect", return_value=None), \
+                 mock.patch.object(tbench, "pull_image", side_effect=tbench.ReadyImageError("down")) as pull, \
+                 mock.patch.object(tbench.subprocess, "run") as run, mock.patch("time.sleep"), mock.patch("sys.stderr"), \
+                 self.assertRaisesRegex(tbench.ReadyImageError, "down"):
+                tbench.prepare_images(plan, ["a"], {})
+            pull.assert_called_once_with("x:1")
+            run.assert_not_called()
+
     def test_a_pull_is_tried_once_per_delay_plus_one(self):
         calls = []
 
