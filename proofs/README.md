@@ -130,8 +130,9 @@ things:
    it.
 3. The citations follow the rules below (`citations.py check`).
 4. Every `Bruh.` name that the specs, this file and `AGENTS.md` write in
-   backticks is a declaration (`citations.py names`, elaborated by Lean). A name
-   written without `Bruh.`, as in the tables of the root modules, is not checked.
+   backticks is a declaration (`citations.py names`, elaborated by Lean). In that
+   prose a name written without `Bruh.` is not checked, and the comments of the
+   Lean files, such as the tables of the root modules, are not read.
 
 CI runs it as the job `proofs` on every pull request.
 

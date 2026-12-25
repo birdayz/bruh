@@ -220,8 +220,8 @@ def check():
                 )
         for number, lines in bare_ranges(text, cited):
             problems.append(
-                f"{shown(path)}:{number}: {lines}: a line range without its file; write "
-                f"file.rs:{lines}"
+                f"{shown(path)}:{number}: {lines}: a line range without a file this check "
+                f"reads (.rs, .md); write file.rs:{lines}"
             )
     for name in unreachable_modules():
         problems.append(f"{name} is not imported by Bruh.Check, so its axioms are not checked")

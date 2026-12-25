@@ -214,7 +214,7 @@ class Check(Repository):
             f"Model.lean:4: a.rs:0: {A} has 20 lines",
             "Model.lean:4: missing.rs:1: no such file at the cited commit",
             "Model.lean:4: lib.rs:2: 2 files are called lib.rs",
-            "Model.lean:4: 12-14: a line range without its file",
+            "Model.lean:4: 12-14: a line range without a file this check reads",
             "Bruh.Alone is not imported by Bruh.Check",
         ):
             self.assertIn(expected, report)
