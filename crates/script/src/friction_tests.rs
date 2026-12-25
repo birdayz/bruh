@@ -167,8 +167,8 @@ async fn shell_commands_keep_the_backslashes_javascript_would_drop() {
     assert_eq!(command("tagged"), r"rg -n 'func New\(' 'a.go'");
     assert_eq!(command("called"), r#"rg -c 'a\.b\b' f && grep "x\|y" f"#);
     assert_eq!(command("quoted"), r"sed -E 's/(a)\(/\1/'");
-    // A template is the command as written: only \` and \${ unescape.
-    assert_eq!(command("escaped"), r"rg 'New\\(' ` ${HOME} \n");
+    // A template is the command as written: only \`, \${ and \\ unescape.
+    assert_eq!(command("escaped"), r"rg 'New\(' ` ${HOME} \n");
     assert_eq!(command("quoted_tag"), r#"grep -E "a|\"User|b" 'a.go'"#);
     assert_eq!(command("background"), r#"grep "x\|y" f"#);
     assert_eq!(value["background"]["args"]["background"], true);
@@ -470,4 +470,51 @@ async fn semantic_errors_after_kept_text_show_the_script_as_written() {
         assert!(kept_error.contains("already been declared"), "{kept_error}");
         assert_eq!(kept_error.replace(r"\1", "x1"), plain_error, "{tail}");
     }
+}
+
+/// Commands from the bench transcripts where the model doubled a backslash out
+/// of JavaScript habit. Since #46 the shell got both, and grep, printf, sed and
+/// awk silently matched or printed a literal backslash.
+#[tokio::test]
+async fn a_doubled_backslash_in_a_shell_template_is_one() {
+    let value = run(r#"
+        const p = 'dist/chunk.js';
+        const grep = await bash(`grep -n 'srcaddr\\|cirrus_src' hw/display/cirrus_vga_rop2.h | head`);
+        const printf = await bash(`printf 'module e\\n\\ngo 1.21\\n' > go.mod`);
+        const sed = await bash`sed -n '/async _doBatch\\|private.*_doBatch/,+60p' ${p}`;
+        const awk = await bash({command: `awk '{o=gsub(/\\(/,"(");c=gsub(/\\)/,")")} 1' f`});
+        const gitGrep = await bash(`git grep -lE '\\b(n|np|numpy)\\.(int|float)\\b'`);
+        const four = await bash(`printf '%s\n' '\\\\server\\share'`);
+        const single = await bash(`grep -E 'a\.b|\(x\)' f && sed 's/(a)/\1/' g && printf '\x41\n'`);
+        return { grep, printf, sed, awk, gitGrep, four, single };
+    "#)
+    .await;
+    let command = |key: &str| value[key]["args"]["command"].as_str().unwrap().to_owned();
+    assert_eq!(
+        command("grep"),
+        r"grep -n 'srcaddr\|cirrus_src' hw/display/cirrus_vga_rop2.h | head"
+    );
+    assert_eq!(
+        command("printf"),
+        r"printf 'module e\n\ngo 1.21\n' > go.mod"
+    );
+    assert_eq!(
+        command("sed"),
+        r"sed -n '/async _doBatch\|private.*_doBatch/,+60p' 'dist/chunk.js'"
+    );
+    assert_eq!(
+        command("awk"),
+        r#"awk '{o=gsub(/\(/,"(");c=gsub(/\)/,")")} 1' f"#
+    );
+    assert_eq!(
+        command("gitGrep"),
+        r"git grep -lE '\b(n|np|numpy)\.(int|float)\b'"
+    );
+    // Four are two, as in JavaScript.
+    assert_eq!(command("four"), r"printf '%s\n' '\\server\share'");
+    // Single backslashes still reach the shell as written (#46).
+    assert_eq!(
+        command("single"),
+        r"grep -E 'a\.b|\(x\)' f && sed 's/(a)/\1/' g && printf '\x41\n'"
+    );
 }

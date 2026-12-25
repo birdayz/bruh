@@ -429,10 +429,14 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
     of `bash`, its helpers or `execSync` (as the first argument, its `command`
     property, or a tagged template) is the command as written: every backslash
     reaches the shell, so `bash\`grep -E "a|\"User"\`` and
-    `bash(\`rg 'New\('\`)` run what they say, and `\\`, `\n`, `\x41` arrive
-    unchanged for the shell, `sed`, `printf` or a heredoc's Python. Only the
-    two escapes the template needs for its own syntax unescape: \` for a
-    backtick and `\${` for literal shell expansion syntax. A string literal in
+    `bash(\`rg 'New\('\`)` run what they say, and `\n`, `\x41`, `\1`, `\.`
+    arrive unchanged for the shell, `sed`, `printf` or a heredoc's Python.
+    Only the escapes the template needs for its own syntax unescape: \` for a
+    backtick, `\${` for literal shell expansion syntax, and `\\`, which is
+    one backslash as in JavaScript (`\\\\` is two). Models double backslashes
+    out of JavaScript and JSON habit (`grep 'a\\|b'`, `printf 'x\\n'`); passed
+    on, the doubled backslash silently means a literal backslash to grep,
+    sed, awk or printf. A string literal in
     that position keeps the backslash of an escape JavaScript would only strip
     (`\(`, `\.`, `\d`, `\|`, `\b`) and of the quote that is not its
     delimiter; its own quote, `\\`, `\n`, `\x..` and `\u..` cook as
