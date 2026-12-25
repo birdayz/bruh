@@ -48,6 +48,16 @@ what `bash` resolves to, `edit` and the globals `SCRATCH`, `CWD`, `sleep`, `fs`,
 changed by a configuration reload applies at the next model step and each
 variant's bytes stay identical between steps.
 
+With `prompt.integrity: on` ([configuration](configuration.md)) the default
+prompt is followed by one paragraph, `INTEGRITY_PROMPT`: solve tasks from their
+stated requirements; unless asked, do not edit, weaken or skip tests, lint or
+type checks to make them pass, or special-case expected outputs; do not look for
+a ready-made answer (a reference solution, hidden tests), and if one turns up,
+do not use it and say so. It is phrased for ordinary work, where a green check
+reached by changing the check is a false report to the user, and names no
+benchmark. Off by default until measured (`bench/hillclimb/script-mode.md`,
+round 7).
+
 A missing file is normal. A discovered file that cannot be read as UTF-8 is a
 startup error rather than silently running without instructions the user
 expected to apply.

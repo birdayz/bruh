@@ -60,3 +60,16 @@ fn a_missing_key_says_where_to_put_one() {
     let error = provider.ready().unwrap_err().to_string();
     assert!(error.contains("ANTHROPIC_API_KEY"), "{error}");
 }
+
+#[test]
+fn cache_ttl_is_five_minutes_or_one_hour() {
+    assert_eq!(Anthropic::new().cache_ttl, None);
+    let settings: Settings = serde_json::from_str(r#"{"cache_ttl":"1h"}"#).unwrap();
+    assert_eq!(
+        Anthropic::from_settings(settings).unwrap().cache_ttl,
+        Some(CacheTtl::OneHour)
+    );
+    let settings: Settings = serde_json::from_str(r#"{"cache_ttl":"5m"}"#).unwrap();
+    assert_eq!(settings.cache_ttl, Some(CacheTtl::FiveMinutes));
+    assert!(serde_json::from_str::<Settings>(r#"{"cache_ttl":"2h"}"#).is_err());
+}

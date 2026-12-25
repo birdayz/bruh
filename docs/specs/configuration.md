@@ -194,6 +194,11 @@ the last accepted configuration.
 [scripting](scripting.md#text-blocks)). Only the opt-out is saved. It travels
 the same way.
 
+`prompt.integrity` (`on`/`off` or a boolean, `off` by default) adds the
+integrity paragraph to the system prompt ([context](context.md#prompt-shape)).
+The system prompt is composed when a session starts, so a change to `prompt`
+requires a restart.
+
 The `featureflags` section holds boolean switches for behaviour being rolled
 out; an unknown flag is a validation error, not silently ignored. Each flag has
 one consumer. `tools_mcp_only` (default `true`) selects MCP tool exposure; the

@@ -190,7 +190,14 @@ of those commands failed or printed nothing. Those two undercount: a chained
 command goes on after the miss. A JSON payload in `curl --data '…'`, where
 `\\n` is right, is a known false positive.
 Indentation-only misses are recognised from the edit tool's diagnosis, which
-older binaries did not write. Trials under a run's `infra-excluded/` are skipped;
+older binaries did not write. Cost is in cost units (above), with cache writes
+weighted 2 for an arm whose inline config sets a provider's `cache_ttl: 1h`.
+The prompt-cache counters are rebuilt caches (a step whose cache write is half
+its prompt or more) and tool phases over five minutes and over an hour; the
+integrity counters are edits of test files (and those that remove assertions
+or add a skip), whole-file writes of test files, changes to CI, lint and
+type-check configuration, and reads or fetches of a task's hidden verifier,
+reference solution or a benchmark's own repository (`journal.integrity`). Trials under a run's `infra-excluded/` are skipped;
 other unscored trials are listed. The hill-climb procedure is
 `.bruh/skills/hillclimb/SKILL.md`; its ledgers live in `bench/hillclimb/`.
 

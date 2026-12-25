@@ -29,6 +29,8 @@ const API_VERSION: &str = "2023-06-01";
 /// Lets thinking continue between tool calls on models where it is not yet
 /// the default.
 const BETAS: &str = "interleaved-thinking-2025-05-14";
+/// Sent beside `BETAS` with one-hour cache breakpoints.
+const EXTENDED_CACHE_TTL: &str = "extended-cache-ttl-2025-04-11";
 const USER_AGENT: &str = concat!("bruh/", env!("CARGO_PKG_VERSION"));
 /// The output ceiling for a model the catalog names none for.
 const FALLBACK_MAX_TOKENS: u64 = 32_000;
@@ -53,6 +55,27 @@ pub struct Settings {
     /// Headers sent on every messages request. A value may use
     /// `{conversation_id}`; see [`HeaderTemplates`].
     pub extra_headers: std::collections::BTreeMap<String, String>,
+    /// Lifetime of every cache breakpoint. `None` keeps Anthropic's five minutes.
+    pub cache_ttl: Option<CacheTtl>,
+}
+
+/// Anthropic prompt cache lifetime. A one-hour write bills at twice base
+/// input, a five-minute one at 1.25 times; reads cost the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+pub enum CacheTtl {
+    #[serde(rename = "5m")]
+    FiveMinutes,
+    #[serde(rename = "1h")]
+    OneHour,
+}
+
+impl CacheTtl {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::FiveMinutes => "5m",
+            Self::OneHour => "1h",
+        }
+    }
 }
 
 pub struct Anthropic {
@@ -80,6 +103,7 @@ pub struct Anthropic {
     refreshing: Arc<AtomicBool>,
     /// Why the last live load failed; see [`Provider::catalog_error`].
     catalog_error: std::sync::Mutex<Option<String>>,
+    cache_ttl: Option<CacheTtl>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -178,6 +202,7 @@ impl Anthropic {
             catalog_cache: default_catalog_cache(),
             refreshing: Arc::new(AtomicBool::new(false)),
             catalog_error: std::sync::Mutex::new(None),
+            cache_ttl: None,
         }
         .with_base_url(base_url)
     }
@@ -214,6 +239,7 @@ impl Anthropic {
         .context("anthropic")?;
         let mut provider = Self::new();
         provider.extra_headers = extra_headers;
+        provider.cache_ttl = settings.cache_ttl;
         // The default persisted catalog belongs to the ambient key and origin.
         // An instance with its own keeps its catalog in memory only.
         if settings.api_key.is_some() || settings.base_url.is_some() {
@@ -393,18 +419,25 @@ impl Provider for Anthropic {
             .into_iter()
             .find(|m| m.id == req.model)
             .and_then(|m| m.thinking);
-        let body = wire::request_body_with_effort(
+        let mut body = wire::request_body_with_effort(
             &req,
             self.thinking.as_wire(support, req.effort),
             self.max_tokens(req.model).await,
             req.effort,
         );
+        let mut betas = std::borrow::Cow::Borrowed(BETAS);
+        if let Some(ttl) = self.cache_ttl {
+            wire::set_cache_ttl(&mut body, ttl.as_str());
+            if ttl == CacheTtl::OneHour {
+                betas = format!("{BETAS},{EXTENDED_CACHE_TTL}").into();
+            }
+        }
         let resp = self
             .http
             .post(&self.endpoint)
             .header("x-api-key", key)
             .header("anthropic-version", API_VERSION)
-            .header("anthropic-beta", BETAS)
+            .header("anthropic-beta", betas.as_ref())
             .header("user-agent", USER_AGENT)
             .header("accept", "text/event-stream")
             .headers(
@@ -1521,6 +1554,48 @@ mod tests {
         // Both attempts asked for the model's whole ceiling, not 32000.
         for _ in 0..2 {
             assert_eq!(bodies.recv().unwrap().body["max_tokens"], 128_000);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_one_hour_cache_ttl_marks_every_breakpoint_and_sends_its_beta() {
+        let (url, seen) = serve(vec![(200, THINKING_TOOL_CALL)]);
+        let mut provider = against(&url).await;
+        provider.cache_ttl = Some(CacheTtl::OneHour);
+        let (tx, _rx) = bruh_core::event::channel();
+        let items = [bruh_core::item::Item::user("hello")];
+        provider
+            .stream(
+                Request {
+                    system: "You are bruh, a coding agent.",
+                    items: &items,
+                    ..request("claude-opus-5-5")
+                },
+                &tx,
+            )
+            .await
+            .unwrap();
+        let sent = seen.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(
+            sent.headers["anthropic-beta"],
+            format!("{BETAS},{EXTENDED_CACHE_TTL}")
+        );
+        let marks: Vec<_> = sent.body["system"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(
+                sent.body["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .flat_map(|m| m["content"].as_array().unwrap().iter()),
+            )
+            .filter_map(|block| block.get("cache_control"))
+            .collect();
+        assert_eq!(marks.len(), 2, "{marks:?}");
+        for mark in marks {
+            assert_eq!(*mark, serde_json::json!({"type": "ephemeral", "ttl": "1h"}));
         }
     }
 

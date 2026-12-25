@@ -19,7 +19,7 @@ pub use schema::{
     AgentSettings, BitwardenVaultSettings, COLORSCHEMES, CatalogTtl, Config,
     DEFAULT_MCP_CATALOG_TTL, DEFAULT_MCP_MAX_OUTPUT_BYTES, DEFAULT_SECRETS_TTL_SECS, EditSettings,
     ExposeUsernamesMode, FeatureFlags, Highlight, HttpMcpServer, HttpMcpTransport,
-    MAX_SECRETS_TTL_SECS, MarkdownPalette, Mcp, McpServer, Palette, ResizeScrollback, Retired, Rgb,
+    MAX_SECRETS_TTL_SECS, MarkdownPalette, Mcp, McpServer, Palette, PromptSettings, ResizeScrollback, Retired, Rgb,
     ScriptSettings, SecretsSettings, Selection, SpeechServer, SpeechSettings, StatePalette,
     StateStylePalette, StatusPalette, StdioMcpServer, SyntaxPalette, ToolMode, ToolsSettings, Tui,
     TurnPalette, VaultSettings, WriteSettings, default_path, forget_sandbox, load, load_sandboxes,

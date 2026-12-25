@@ -35,7 +35,7 @@ use bruh_core::provider::{ProviderId, Providers};
 use bruh_core::session::Meta;
 use bruh_core::session_store::SessionStore;
 use bruh_core::tool::ToolCtx;
-use bruh_core::{Agent, SYSTEM_PROMPT, tools};
+use bruh_core::{Agent, tools};
 use is_terminal::IsTerminal;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -1645,7 +1645,8 @@ async fn app(extensions: Extensions) -> Result<()> {
     }
     let runtime_tools = toolbox.clone();
     let system = format!(
-        "{SYSTEM_PROMPT}\n\nMachine tools run on this agent's attached computer: local until you call await compute.attach({{computer}}) inside script, then everything runs there, never locally, until compute.detach({{}}). compute.list({{}}) shows computers, capabilities and working directories. Local startup instructions and skills describe the controller, not necessarily the selected remote project. Read remote project instructions explicitly. Never reinterpret a path from one computer as a path on another."
+        "{}\n\nMachine tools run on this agent's attached computer: local until you call await compute.attach({{computer}}) inside script, then everything runs there, never locally, until compute.detach({{}}). compute.list({{}}) shows computers, capabilities and working directories. Local startup instructions and skills describe the controller, not necessarily the selected remote project. Read remote project instructions explicitly. Never reinterpret a path from one computer as a path on another.",
+        bruh_core::system_prompt(components.prompt.integrity)
     );
     let home_dir = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))

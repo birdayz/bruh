@@ -1,4 +1,5 @@
 use super::*;
+use bruh_core::SYSTEM_PROMPT;
 use bruh_core::provider::{EffortOptions, Instance, ProviderId, Request, Response, ToolSpec};
 use bruh_web::{Factory as _, proto::bruh::web::v1 as pb};
 use std::sync::Mutex;
