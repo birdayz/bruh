@@ -600,7 +600,13 @@ result again, marked (core-tools.md:533); `close_inner` does not settle
 Draft text. Each paragraph states a guarantee the proofs establish, names the
 abstraction, and gives the theorem to link (`proofs/Bruh/Lifecycle/…`). Text
 marked *after the fix* states a property that is false today and proved for
-the repaired model.
+the repaired model. Every headline theorem that states a guarantee (59 of the
+70) is named in a paragraph below. The other eleven are counterexamples and
+belong to the findings of § 2: the five `code_…` traces,
+`handed_off_work_keeps_its_foreground_permit`, `foreground_starvation`
+(quoted below as the reason for a change), `end_all_is_sequential`,
+`sequential_close_exceeds_watchdog`, `notice_lost_when_drained_observed` and
+`interrupt_window`.
 
 ### docs/specs/lifecycle.md
 
@@ -617,8 +623,10 @@ the repaired model.
 > ([`no_orphan_future`](../../proofs/Bruh/Lifecycle/TasksOwn.lean)); and a
 > finished, failed or cancelled operation never changes state again
 > ([`terminal_is_final`](../../proofs/Bruh/Lifecycle/TasksResults.lean)). The
-> tool's future is opaque in the model; the runtime may drop an aborted worker
-> at any await point. For the agents table, every live agent's parent is the
+> first two are readings of one inductive invariant of the table
+> (`tasks_owned`). The tool's future is opaque in the model; the runtime may
+> drop an aborted worker at any await point. For the agents table, every live
+> agent's parent is the
 > root or a live agent
 > ([`tree_is_closed`](../../proofs/Bruh/Lifecycle/Tree.lean)).
 
@@ -635,6 +643,7 @@ the repaired model.
 > | `Tasks::shutdown` | 2·`GRACE` + `POLL` | `tasks_shutdown_bound` |
 > | `agents delete`, `Agents::shutdown`, any number of agents | 2·`GRACE` + `POLL` | `retire_bound` |
 > | `Agents::suspend` | 3·`GRACE` + `POLL` | `agents_suspend_bound` |
+> | suspension of a hosted conversation whose session resources close within `R` | 5·`GRACE` + 2·`POLL` + `R` | `conversation_suspend_bound` |
 > | exit of a frontend that owns its work | `TEARDOWN` + `RUNTIME_SHUTDOWN` (12 s) | `frontend_exit_bound` |
 > | any frontend once its watchdog is armed | `EXIT_LIMIT` (15 s) | `watchdog_bounds_exit` |
 >
@@ -646,7 +655,11 @@ the repaired model.
 > aborted task, every operation future is dropped with what it owns
 > ([`workers_settle_after_close`](../../proofs/Bruh/Lifecycle/TasksTeardown.lean)).
 > The wait for that last part is cut after one grace whether or not the
-> runtime is fair.
+> runtime is fair. Three facts under it need no assumption: a closed table
+> gains no worker (`pending_never_grows`); while a worker is left, a step of
+> the runtime that removes one is enabled (`a_worker_can_always_go`); and from
+> every closed state a finite schedule of such steps leaves none
+> (`settle_schedule_exists`).
 
 **In "Process groups and scopes", at the end:**
 
@@ -736,7 +749,12 @@ accounted separately":**
 
 > **Proved:** at most `MAX_RUNNING` operations hold a permit of each pool
 > ([`slots_bounded`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)) and a
-> coordinator holds none (`coordinator_holds_no_permit`).
+> coordinator holds none (`coordinator_holds_no_permit`). Work admitted as
+> background work draws on the background pool only: with eight background
+> commands that never end, a foreground call still starts at once
+> (`explicit_background_leaves_foreground_free`, a checked execution of the
+> model; in the code, `background_tasks_do_not_starve_foreground_calls`,
+> task.rs:2825-2850).
 
 **In "Terms and invariants", at "Wait: observation of an operation …":**
 
