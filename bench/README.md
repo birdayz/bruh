@@ -302,6 +302,12 @@ Read these before quoting a number at anyone.
   itself; it would not fit otherwise. A failed pull is tried again after 15 s,
   1 min and 3 min, each failure logged with docker's error; one that still fails
   skips only its job (a `tbench resume` runs it later), not the whole run.
+- **Egress control.** Harbor asks once per job whether Docker can enforce a
+  task's network allowlist, by starting a container with a 30 s timeout, and
+  reads a timeout as "no": on a loaded host every trial of the job then fails.
+  tbench runs the same probe first, allowing 5 min and two more tries, and
+  passes harbor the answer; a probe that never answers skips the job, with
+  docker's error.
 
 ### Single trials by hand
 

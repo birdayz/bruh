@@ -372,9 +372,67 @@ def prune(run_dir: Path, before: dict[str, str]) -> None:
         subprocess.run(["docker", "image", "rm", *doomed], capture_output=True, text=True)
 
 
+# Harbor's Docker environment asks once per process whether the daemon's kernel
+# can enforce an egress allowlist, by running a container under a 30 s timeout,
+# and takes a timeout for "no": on a loaded host every trial of the job then fails
+# ("cannot change network policy after start"). tbench asks first, with time to
+# answer, and hands harbor the answer in this variable ("1" or "0").
+EGRESS_ENV = "TBENCH_EGRESS_CONTROL"
+EGRESS_PROBE_TIMEOUT = 300
+EGRESS_PROBE_DELAYS = (30, 120)
+
+HARBOR_MAIN = f"""\
+import os, sys
+sys.argv[0] = 'harbor'
+support = os.environ.get({EGRESS_ENV!r})
+if support in ('0', '1'):
+    from harbor.environments.docker.docker import DockerEnvironment
+    DockerEnvironment._egress_control_kernel_support = classmethod(lambda cls, s=support == '1': s)
+from harbor.cli.main import app
+app()
+"""
+
+
 def harbor(args: list[str], env: dict[str, str]) -> int:
-    command = [sys.executable, "-c", "import sys; sys.argv[0] = 'harbor'; from harbor.cli.main import app; app()"]
+    command = [sys.executable, "-c", HARBOR_MAIN]
     return subprocess.run(command + args, cwd=ROOT, env=env).returncode
+
+
+class EgressProbeError(RuntimeError):
+    """Docker gave no answer to whether it can enforce an egress allowlist; the job is not run."""
+
+
+def egress_probe_command() -> list[str]:
+    """Harbor's own probe, taken from harbor so the two cannot drift apart."""
+    from harbor.environments.docker.docker import DockerEnvironment as D
+    return D._engine_cmd("container", "run", "--rm", D._EGRESS_CONTROL_KERNEL_PROBE_IMAGE,
+                         "sh", "-c", D._EGRESS_CONTROL_KERNEL_PROBE_SCRIPT)
+
+
+def egress_control_support(timeout: int = EGRESS_PROBE_TIMEOUT,
+                           delays: tuple[int, ...] = EGRESS_PROBE_DELAYS) -> bool:
+    """Whether the daemon's kernel can enforce an egress allowlist, by harbor's probe.
+
+    The probe's script exits 1 when the kernel lacks the rule (a real "no");
+    anything else that is not 0 (docker's own 125-127, a timeout) says nothing
+    about the kernel, so it is tried again, and EgressProbeError if it never answers.
+    """
+    command = egress_probe_command()
+    for attempt in range(len(delays) + 1):
+        try:
+            done = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            reason = f"no answer within {timeout}s"
+        else:
+            if done.returncode in (0, 1):
+                return done.returncode == 0
+            reason = (done.stderr or done.stdout or "").strip()[-600:] or f"exit status {done.returncode}"
+        if attempt == len(delays):
+            raise EgressProbeError(f"docker's egress-control probe failed {attempt + 1} times: {reason}")
+        print(f"tbench: docker's egress-control probe failed (try {attempt + 1} of {len(delays) + 1}), "
+              f"trying again in {delays[attempt]}s: {reason}", file=sys.stderr)
+        time.sleep(delays[attempt])
+    raise AssertionError("unreachable")
 
 
 # ----------------------------------------------------------- ready images
@@ -835,6 +893,11 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
                 images["images"].update(ready["images"])
                 manifest["ready_images"] = images
                 manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+        try:
+            env = {**env, EGRESS_ENV: "1" if egress_control_support() else "0"}
+        except EgressProbeError as e:
+            print(f"tbench: {name} not run: {e}", file=sys.stderr)
+            return 1
         code = harbor(["run", "-c", str(run_dir / f"{name}.json"), "--yes"], env)
         if prune_images:
             # Only this job's trials: another lane may still need its images.

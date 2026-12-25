@@ -370,6 +370,11 @@ class ProviderPreflight(unittest.TestCase):
 
 
 class Execute(unittest.TestCase):
+    def setUp(self):
+        probe = mock.patch.object(tbench, "egress_control_support", return_value=True)
+        self.egress_probe = probe.start()
+        self.addCleanup(probe.stop)
+
     def test_a_ready_run_records_its_images_per_job(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp)
@@ -511,6 +516,95 @@ class PullImage(unittest.TestCase):
             tbench.pull_image("x:1", delays=(5, 7))
         self.assertEqual(len(calls), 3)
         self.assertEqual([c.args[0] for c in sleep.call_args_list], [5, 7])
+
+
+class EgressProbe(unittest.TestCase):
+    def probe(self, outcomes, delays=(1, 2)):
+        calls, sleeps = [], []
+
+        def run(cmd, **kwargs):
+            calls.append(kwargs.get("timeout"))
+            outcome = outcomes[len(calls) - 1]
+            if outcome == "timeout":
+                raise tbench.subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+            code, err = outcome
+            return mock.Mock(returncode=code, stdout="", stderr=err)
+        with mock.patch.object(tbench, "egress_probe_command", return_value=["docker", "run", "probe"]), \
+             mock.patch.object(tbench.subprocess, "run", side_effect=run), \
+             mock.patch("time.sleep", side_effect=sleeps.append), mock.patch("sys.stderr"):
+            result = tbench.egress_control_support(timeout=9, delays=delays)
+        return result, calls, sleeps
+
+    def test_a_probe_that_times_out_is_asked_again_rather_than_read_as_no(self):
+        result, calls, sleeps = self.probe(["timeout", (0, "")])
+        self.assertIs(result, True)
+        self.assertEqual(calls, [9, 9])
+        self.assertEqual(sleeps, [1])
+
+    def test_a_kernel_without_the_rule_is_a_no_at_once(self):
+        result, calls, sleeps = self.probe([(1, "")])
+        self.assertIs(result, False)
+        self.assertEqual((len(calls), sleeps), (1, []))
+
+    def test_a_probe_that_never_answers_stops_the_job_and_says_why(self):
+        with self.assertRaisesRegex(tbench.EgressProbeError, "failed 3 times: Cannot connect to the Docker daemon"):
+            self.probe(["timeout", (125, "x"), (125, "Cannot connect to the Docker daemon")])
+        with self.assertRaisesRegex(tbench.EgressProbeError, "no answer within 9s"):
+            self.probe(["timeout"] * 3)
+
+    def test_harbor_takes_the_answer_instead_of_probing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docker = Path(tmp, "harbor", "environments", "docker")
+            docker.mkdir(parents=True)
+            for d in (Path(tmp, "harbor"), Path(tmp, "harbor", "environments"), docker):
+                (d / "__init__.py").write_text("")
+            (docker / "docker.py").write_text(
+                "class DockerEnvironment:\n"
+                "    @classmethod\n"
+                "    def _egress_control_kernel_support(cls):\n"
+                "        raise SystemExit('probed')\n")
+            Path(tmp, "harbor", "cli").mkdir()
+            (Path(tmp, "harbor", "cli") / "__init__.py").write_text("")
+            (Path(tmp, "harbor", "cli") / "main.py").write_text(
+                "import sys\n"
+                "from harbor.environments.docker.docker import DockerEnvironment\n"
+                "def app():\n"
+                "    sys.exit(0 if DockerEnvironment()._egress_control_kernel_support() is (sys.argv[1] == '1') else 3)\n")
+            for answer in ("1", "0"):
+                env = {**os.environ, "PYTHONPATH": tmp, tbench.EGRESS_ENV: answer}
+                with self.subTest(answer=answer):
+                    self.assertEqual(tbench.harbor([answer], env), 0)
+            env = {k: v for k, v in os.environ.items() if k != tbench.EGRESS_ENV}
+            done = tbench.subprocess.run([sys.executable, "-c", tbench.HARBOR_MAIN, "1"], cwd=tbench.ROOT,
+                                         env={**env, "PYTHONPATH": tmp}, capture_output=True, text=True)
+            self.assertIn("probed", done.stderr)
+
+
+class ExecuteEgress(unittest.TestCase):
+    def run_two_jobs(self, probe):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        run = Path(tmp.name)
+        (run / "manifest.json").write_text(json.dumps({
+            "jobs": ["job-01", "job-02"], "ready": False, "suite": "full", "model": "m",
+            "effort": "medium", "attempts": 1, "source": {"commit": "abc"},
+            "dataset": {"name": "tb", "version": "sha256:x"}, "arms": {}}))
+        with mock.patch.object(tbench, "egress_control_support", side_effect=probe), \
+             mock.patch.object(tbench, "harbor", return_value=0) as harbor, \
+             mock.patch.object(tbench, "docker_images", return_value={}), \
+             mock.patch.object(tbench, "append_ledger"), mock.patch("sys.stderr"):
+            code = tbench.execute(run, False, lanes=1)
+        return code, harbor.call_args_list
+
+    def test_harbor_gets_the_probes_answer(self):
+        code, calls = self.run_two_jobs([True, False])
+        self.assertEqual(code, 0)
+        self.assertEqual([c.args[1][tbench.EGRESS_ENV] for c in calls], ["1", "0"])
+
+    def test_a_job_whose_probe_never_answers_is_not_run_and_the_others_are(self):
+        code, calls = self.run_two_jobs([tbench.EgressProbeError("no answer"), True])
+        self.assertEqual(code, 1)
+        self.assertEqual([c.args[0][2].endswith("job-02.json") for c in calls], [True])
 
 
 class ReadyPrune(unittest.TestCase):
