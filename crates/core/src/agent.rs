@@ -646,12 +646,12 @@ impl Agent {
     pub fn with_session(mut self, session: Box<dyn SessionWriter>) -> Self {
         let path = Some(session.path().to_path_buf());
         if self.session.is_some() || self.session_detached {
-            self.inbox.new_session_at(path);
+            self.inbox.new_session_at(path, session.durable_inbox());
             self.session_detached = false;
         } else {
             self.inbox.set_session_path(path);
+            self.inbox.set_durable_inbox(session.durable_inbox());
         }
-        self.inbox.set_durable_inbox(session.durable_inbox());
         self.session = Some(session);
         self.refresh_scratchpad(None);
         self.attach_call_log();
@@ -1029,15 +1029,14 @@ impl Agent {
             self.session = writer;
             self.session_detached = false;
         }
-        self.inbox.set_durable_inbox(
+        self.inbox
+            .finish_message_turn(crate::messaging::OutcomeStatus::Completed, "");
+        self.inbox.new_session_at(
+            self.session_path().map(Path::to_path_buf),
             self.session
                 .as_ref()
                 .and_then(|session| session.durable_inbox()),
         );
-        self.inbox
-            .finish_message_turn(crate::messaging::OutcomeStatus::Completed, "");
-        self.inbox
-            .new_session_at(self.session_path().map(Path::to_path_buf));
         self.inbox.set_settings(self.settings());
         self.restore_inbox();
         let unpublished = self.publish_snapshot();
