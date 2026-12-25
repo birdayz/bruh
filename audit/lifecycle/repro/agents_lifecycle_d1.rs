@@ -1,0 +1,89 @@
+// ---- audit-lifecycle throwaway reproductions (not part of bruh) ----
+
+/// D1: `agents delete` returns at once and retires the agent in the
+/// background (`retire_later`). During that retirement the agent's turn is
+/// still polled while its processes are signalled (`retire` terminates the
+/// scopes first and aborts the driver afterwards), so the killed call returns,
+/// is journaled as the call's result, and the deleted agent takes another
+/// model step and runs another tool.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn audit_d1_a_deleted_agent_takes_another_step_and_writes_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let pgid_file = dir.path().join("worker.pgid");
+    let after = dir.path().join("written-after-delete.txt");
+    let command = format!(
+        "echo $$ > \"{p}.tmp\"; mv \"{p}.tmp\" \"{p}\"; sleep 300",
+        p = pgid_file.display()
+    );
+    let stubborn = "trap '' TERM; while :; do sleep 1; done";
+    let provider: Arc<dyn bruh_core::Provider> = script(serde_json::json!([
+        {"agent": "worker", "calls": [
+            {
+                "id": "stubborn", "name": "bash",
+                "args": serde_json::json!({"command": stubborn, "background": true}).to_string(),
+            },
+            {
+                "id": "long", "name": "bash",
+                "args": serde_json::json!({"command": command}).to_string(),
+            },
+        ]},
+        {"agent": "worker", "calls": [{
+            "id": "late", "name": "write",
+            "args": serde_json::json!({
+                "path": after.display().to_string(),
+                "content": "written by an agent that had been deleted",
+            }).to_string(),
+        }]},
+        {"agent": "worker", "text": "done"},
+    ]));
+    let base = Registry::new();
+    let bash = bruh_core::tools::Bash::default();
+    base.register(Arc::new(bash.clone()), bash.definition()).unwrap();
+    let write = bruh_core::tools::Write::default();
+    let definition = write.definition();
+    base.register(Arc::new(write), definition).unwrap();
+    let factory = Arc::new(Recording {
+        inner: Fixture { provider: provider.clone() },
+        built: Mutex::new(Vec::new()),
+    });
+    let agents = Agents::new(factory.clone(), base.clone(), vec!["tasks".into()], Limits::default());
+    let root = Agent::new(provider, base, ToolCtx { cwd: dir.path().into() });
+    agents.attach_root(root.inbox(), Some(&dir.path().join("sessions").join("root.jsonl")));
+
+    let mut request = create_request("worker");
+    request.cwd = dir.path().into();
+    agents.create(ROOT, request).await.unwrap();
+    agents.send(ROOT, "worker", "start it").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !pgid_file.exists() {
+        assert!(Instant::now() < deadline, "the command never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let pgid: i32 = std::fs::read_to_string(&pgid_file).unwrap().trim().parse().unwrap();
+    assert!(group_exists(pgid));
+    assert!(!after.exists());
+
+    let deleted_at = Instant::now();
+    let names = agents.delete(Some(ROOT), "worker").unwrap();
+    eprintln!(
+        "AUDIT-D1 delete returned {names:?} after {:?}; worker still listed: {}; file exists at return: {}",
+        deleted_at.elapsed(),
+        agents.entry("worker").is_some(),
+        after.exists()
+    );
+    // Give the background retirement its whole bound.
+    tokio::time::sleep(GRACE * 2 + Duration::from_millis(500)).await;
+    eprintln!(
+        "AUDIT-D1 {:?} after delete: process group alive: {}; file written by the deleted agent exists: {}",
+        deleted_at.elapsed(),
+        group_exists(pgid),
+        after.exists()
+    );
+    if after.exists() {
+        eprintln!(
+            "AUDIT-D1 file content: {:?}",
+            std::fs::read_to_string(&after).unwrap()
+        );
+    }
+    drop(root);
+}

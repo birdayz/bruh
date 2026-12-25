@@ -186,3 +186,127 @@ async fn audit_g2_task_settled_is_journaled_before_task_started() {
     eprintln!("AUDIT-G2 notice after restart: {notice}");
     assert!(notice.contains(crate::durable::TASK_LOST), "{notice}");
 }
+
+/// A journal that also records, at each batch, whether a spool still exists.
+struct Probed {
+    path: PathBuf,
+    batches: Arc<Mutex<Vec<Vec<SessionRecord>>>>,
+    spool: PathBuf,
+    seen: Arc<Mutex<Vec<bool>>>,
+}
+
+impl SessionWriter for Probed {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+    fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+        self.seen.lock().unwrap().push(self.spool.exists());
+        self.batches.lock().unwrap().push(records.to_vec());
+        Ok(())
+    }
+    fn sync(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn set_working(&mut self, _working: bool) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// G3: one response with an unrelated call and a `tasks collect`. The batch of
+/// the unrelated call journals the task's `TaskSettled` and removes its spool;
+/// the collected output is only in the collect's result, committed afterwards.
+#[tokio::test]
+async fn audit_g3_a_collected_task_is_settled_before_the_collecting_result_is_journaled() {
+    let session = Session::new();
+    let (first, ids) = session.first_run("echo precious-output", false).await;
+    let bash = ids[0].clone();
+    let spool = session.spool("c1");
+    eventually("the command never finished", || spool.join("exit").exists()).await;
+    drop(first);
+
+    // The successor: its journal writer notes, at every batch, whether the
+    // task's spool is still there.
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let tools = crate::tools::builtin();
+    let provider = Script::new(vec![
+        vec![bash_call("x1", "true", false), collect_call("x2", &bash)],
+        vec![Item::assistant("collected")],
+    ]);
+    let before = session.batches.lock().unwrap().len();
+    let mut next = Agent::new(
+        provider.clone(),
+        tools,
+        ToolCtx {
+            cwd: session.cwd.clone(),
+        },
+    )
+    .with_session(Box::new(Probed {
+        path: session.path.clone(),
+        batches: session.batches.clone(),
+        spool: spool.clone(),
+        seen: seen.clone(),
+    }));
+    next.recover(session.records()).unwrap();
+    let id = next.tasks().parse_public_id(&bash).unwrap();
+    eventually("the recorded result never arrived", || {
+        next.tasks().state(id) == Some(crate::task::State::Finished)
+    })
+    .await;
+    let (tx, _rx) = crate::event::channel();
+    assert!(next.run_pending(&tx).await.unwrap());
+
+    let batches = session.batches.lock().unwrap().clone();
+    let seen = seen.lock().unwrap().clone();
+    let has = |batch: &Vec<SessionRecord>, call: &str| {
+        batch.iter().any(
+            |record| matches!(record, SessionRecord::Item(Item::ToolResult { id, .. }) if id == call),
+        )
+    };
+    let settled = |batch: &Vec<SessionRecord>| {
+        batch
+            .iter()
+            .any(|record| matches!(record, SessionRecord::Durable(Fact::TaskSettled { .. })))
+    };
+    let x1 = batches.iter().position(|b| has(b, "x1")).expect("x1's batch");
+    let x2 = batches.iter().position(|b| has(b, "x2")).expect("x2's batch");
+    eprintln!(
+        "AUDIT-G3 batch of x1 = #{x1} (TaskSettled in it: {}), batch of x2 (the collect) = #{x2} (TaskSettled in it: {})",
+        settled(&batches[x1]),
+        settled(&batches[x2])
+    );
+    eprintln!(
+        "AUDIT-G3 spool existed when x1's batch was written: {}; when x2's batch was written: {}",
+        seen[x1 - before],
+        seen[x2 - before]
+    );
+    assert!(x1 < x2);
+    assert!(settled(&batches[x1]), "TaskSettled rode the unrelated call's batch");
+    assert!(seen[x1 - before], "the spool was there before");
+    assert!(!seen[x2 - before], "the spool was removed before the collect's result was journaled");
+
+    // A crash between the two batches: the journal ends with x1's batch.
+    drop(next);
+    let crashed: Vec<SessionRecord> = batches[..=x1].concat();
+    let fold = Durable::fold(&crashed);
+    eprintln!(
+        "AUDIT-G3 after a crash between the batches: task open in the journal: {}, spool exists: {}",
+        fold.tasks.iter().any(|open| open.task.id == bash),
+        spool.exists()
+    );
+    let (mut recovered, _) = session.agent(vec![vec![Item::assistant("noted")]]);
+    recovered.recover(crashed).unwrap();
+    eprintln!(
+        "AUDIT-G3 the recovered agent resolves the task's handle to: {:?}",
+        recovered.tasks().parse_public_id(&bash)
+    );
+    let answered: Vec<String> = recovered
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            Item::ToolResult { id, output, .. } if id == "x2" => Some(output.clone()),
+            _ => None,
+        })
+        .collect();
+    eprintln!("AUDIT-G3 recovery's answer to the collect call x2: {answered:?}");
+    assert!(!answered.iter().any(|o| o.contains("precious-output")));
+}

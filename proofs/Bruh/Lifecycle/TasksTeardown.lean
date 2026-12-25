@@ -180,4 +180,30 @@ theorem settle_schedule_exists (acts : List Act) (hh : (run apply init acts).har
         simpa using hm
   exact key _ acts hh (Nat.le_refl _)
 
+/-! ### The one-shot's two-step close
+
+  `Tasks::interrupt_and_shutdown` (task.rs:1597-1601) sets `closed` first, so
+  no queued operation starts while the processes get their `SIGINT` grace, and
+  only afterwards runs `close_inner`. In between an entry can say `queued`
+  with no worker left to run it. -/
+
+/-- A foreground call is queued behind a full pool; the one-shot closes
+    admission; a permit frees and the worker finds the table closed. -/
+def interruptWindowTrace : List Act :=
+  [.spawn .fg false, .install 0, .interruptClose, .start 0]
+
+/-- **`interrupt_window`.** Between the two steps the entry is still
+    `queued`, its worker has gone, and its `JoinHandle` is still held (so its
+    worker guard is too: `settled()` would wait). A waiter on it is not woken
+    yet. `close_inner`, the second step, resolves it: the entry is cancelled
+    and the handle dropped. So the window is bounded by one grace, provided the
+    future of `interrupt_and_shutdown` is not dropped half-way (its only
+    caller, the one-shot's exit, does not: crates/cli/src/lib.rs:2001-2006). -/
+theorem interrupt_window :
+    (run apply init interruptWindowTrace).tasks.map (fun t => (t.st, t.worker, t.handle)) =
+      [(St.queued, Worker.gone, true)] ∧
+    (run apply init (interruptWindowTrace ++ [.close])).tasks.map
+      (fun t => (t.st, t.worker, t.handle)) = [(St.cancelled, Worker.gone, false)] := by
+  decide
+
 end Bruh.Lifecycle.Tasks

@@ -386,6 +386,18 @@ theorem no_group_outlives_teardown (acts : List Act) (g : Group)
     · exact Or.inl h
   · exact Or.inr (inv.late_killed h hadopted)
 
+/-- **`waited_group_is_gone_or_killed`.** A group the stop signalled and found
+    alive is tracked until the stop returns, whether or not its guard was
+    released meanwhile (its leader exited on the signal): members that outlive
+    a signalled leader still get the `SIGKILL`. -/
+theorem waited_group_is_gone_or_killed (acts : List Act) (g : Group)
+    (hg : g ∈ (run apply init acts).groups)
+    (hdone : (run apply init acts).tpc = .done) (hw : g.waiting = true) :
+    g.alive = false ∨ g.killed = true := by
+  have inv := (inv_reachable acts).2 g hg
+  rw [hdone] at inv
+  exact inv.finished rfl hw
+
 /-- **`closed_scope_admits_nothing`.** A group whose adoption starts after the
     stop took its snapshot is killed by the adoption itself (process.rs:577). -/
 theorem closed_scope_admits_nothing (acts : List Act) (g : Group)
@@ -465,6 +477,34 @@ theorem suspended_detached_is_left_alone (acts : List Act) (a : Act) (j : Nat) (
   | suspend => simp [Act.teardown] at ha
   | otherStop i b => simp [Act.teardown] at ha
   | explicitKill i => simp [Act.teardown] at ha
+
+/-! ## The hard phase -/
+
+/-- **`hard_kill_reaches_every_owned_group`.** `Scope::kill` — `kill_all` on
+    the root scope, the last thing every exit path runs (crates/cli/src/lib.rs:1272;
+    lifecycle.rs:165, 180) — sends `SIGKILL` to every group the scope owns,
+    except detached ones once the process is suspending. -/
+theorem hard_kill_reaches_every_owned_group (s : State) (g : Group)
+    (hg : g ∈ (apply s .scopeKill).groups) (howned : g.member = true)
+    (hex : g.exempt s.suspended = false) : g.killed = true := by
+  simp only [apply, List.mem_map] at hg
+  obtain ⟨u, _, rfl⟩ := hg
+  unfold Group.scopeKill at howned hex ⊢
+  split
+  · rfl
+  · rename_i hne
+    split at howned <;> split at hex <;> simp_all [Group.exempt]
+
+/-- **`closed_scope_kills_on_adoption`.** A group whose adoption reads a closed
+    scope is sent `SIGKILL` by the adoption (process.rs:577-579), detached or
+    not: nothing started during teardown outlives it. -/
+theorem closed_scope_kills_on_adoption (s : State) (i : Nat) (g : Group)
+    (hi : s.groups[i]? = some g) (hpc : g.apc = .inserted) (hc : s.closed = true) :
+    ∃ g', (apply s (.check i)).groups[i]? = some g' ∧ g'.killed = true ∧ g'.apc = .adopted := by
+  refine ⟨Group.check s.closed g, ?_, ?_, ?_⟩
+  · simp [apply, getElem?_modAt_eq, hi]
+  · simp [Group.check, hpc, hc]
+  · simp [Group.check, hpc]
 
 /-! ## The `STOPPING` registry: one graceful signal at a time -/
 
