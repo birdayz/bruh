@@ -475,6 +475,42 @@ ready = false
 prune = true
 chunk = 12
 
+[suites.tb41-sonnet-long]
+# The compaction-trigger A/B (compaction.trigger_tokens): Sonnet 5.6 at effort
+# max on the TB 4.1 tasks where Claude Code auto-compacted (it does at ~366k) or
+# bruh's context passed ~335k in the tb41-sonnet runs of 2026-12-24/25. bruh,
+# compacting only at 80% of a 1M window, never compacted there and spent 1.23x
+# Claude Code's input. Both arms run the same pinned binary; only the config
+# differs. Images are not pruned: TB 4.1 runs sharing them may be in flight.
+dataset = "tb41-board"
+tasks = ["atrx-vep-crispr", "biped-contact-dynamics", "cumulative-layout-shift", "distributed-dedup", "formal-crypto", "freight-dispatch-shift", "ks-solver-cpp", "kv-live-surgery", "layout-config-recreation", "live-database-cutover"]
+model = "anthropic/claude-sonnet-5-6"
+effort = "max"
+arms = ["bruh-script-claude-ctx-off", "bruh-script-claude-cap366k"]
+attempts = 2
+ready = false
+prune = false
+chunk = 10
+
+[arms.bruh-script-claude-ctx-off]
+# bruh-script-claude at the compaction-trigger commit, default trigger (80% of
+# the window): the A/B baseline.
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-08d52653-x" }
+env = { BRUH_PROVIDER = "claude-subscription/default" }
+
+[arms.bruh-script-claude-cap366k]
+# The same binary, compacting at 366k input tokens, where Claude Code does.
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-08d52653-x", config = { compaction = { trigger_tokens = 366000 } } }
+env = { BRUH_PROVIDER = "claude-subscription/default" }
+
+[arms.bruh-script-claude-cap100k]
+# Smoke for the compactor itself: compacts early and often (100k).
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-08d52653-x", config = { compaction = { trigger_tokens = 100000 } } }
+env = { BRUH_PROVIDER = "claude-subscription/default" }
+
 [arms.claude-code-board]
 # Claude Code as the board ran it (Hub job 5559045d…): release 2.1.354, --effort
 # (the suite's: max), CLAUDE_CODE_MAX_OUTPUT_TOKENS=128000, no settings layer, the
