@@ -387,27 +387,32 @@ async fn attached_refresh_relists_instances_the_daemon_added_or_removed() {
     let fixture = Fixture::new(json!([]), None).await;
     let id = fixture.create(fixture.dir.path(), None).await;
     let attached = fixture.attach(&id).await;
-    let list = list_providers(&fixture.client).await.unwrap();
-    let (registry, login) = providers(&attached.link, list);
-    let login = login.unwrap();
+    let link = &attached.link;
     let source = fixture.factory.source.id();
-    let kept = registry.get(&source).unwrap();
+    let ids = |list: pb::ListProvidersResponse| -> Vec<ProviderId> {
+        list.providers
+            .iter()
+            .filter_map(|p| p.id.as_option().map(bruh_tui::link::provider_id))
+            .collect()
+    };
     let added = ProviderId::new("fixture-added", "personal");
-    assert!(registry.get(&added).is_none());
+    assert_eq!(ids(link.refresh().await.unwrap()), vec![source.clone()]);
 
-    // The daemon's configuration gains an instance: the next readiness
-    // refresh (Ctrl-P opens with one) lists it, and the known one keeps its
-    // handle.
+    // The host's configuration gains an instance: the next refresh (Ctrl-P
+    // opens with one) lists it, and the terminal's cached list follows.
     fixture.factory.added.lock().unwrap().push(added.clone());
-    login.refresh().await.unwrap();
-    assert!(registry.get(&added).unwrap().ready().is_err());
-    assert!(Arc::ptr_eq(&kept, &registry.get(&source).unwrap()));
+    link.refresh().await.unwrap();
+    assert_eq!(
+        ids(bruh_tui::link::Providers::list(&**link)),
+        vec![source.clone(), added.clone()]
+    );
 
     fixture.factory.added.lock().unwrap().clear();
-    login.refresh().await.unwrap();
-    assert!(registry.get(&added).is_none());
-    assert_eq!(registry.names(), vec![source.clone()]);
-    assert!(Arc::ptr_eq(&kept, &registry.get(&source).unwrap()));
+    link.refresh().await.unwrap();
+    assert_eq!(
+        ids(bruh_tui::link::Providers::list(&**link)),
+        vec![source.clone()]
+    );
 }
 
 #[tokio::test]
