@@ -55,8 +55,8 @@ type checks to make them pass, or special-case expected outputs; do not look for
 a ready-made answer (a reference solution, hidden tests), and if one turns up,
 do not use it and say so. It is phrased for ordinary work, where a green check
 reached by changing the check is a false report to the user, and names no
-benchmark. Off by default until measured (`bench/hillclimb/script-mode.md`,
-round 7).
+benchmark. Off by default; the measurements are in
+`bench/hillclimb/script-mode.md`, round 7.
 
 A missing file is normal. A discovered file that cannot be read as UTF-8 is a
 startup error rather than silently running without instructions the user

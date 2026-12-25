@@ -51,7 +51,9 @@ breakpoints carry no `ttl` and Anthropic keeps them five minutes. A one-hour
 write bills at twice base input against 1.25 times for five minutes; reads cost
 the same. One hour pays when calls are more than five minutes apart (a long
 build or test, a user reading before the next message), since each such gap
-otherwise rewrites the whole prefix.
+otherwise rewrites the whole prefix. Unset stays the default: on coding tasks
+run back to back (`bench/hillclimb/script-mode.md`, round 7) one hour cut
+uncached input to 0.77× but cost 1.06× more, since such gaps are rare there.
 
 ## Refusals
 
