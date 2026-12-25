@@ -1,0 +1,38 @@
+/-
+  Bruh.Lifecycle — lifecycle and cancellation, the proofs.
+
+  The models and theorems behind docs/specs/lifecycle.md, scripting.md
+  (§ Invocation and ownership), scheduling.md (§ Races, completion and failure)
+  and daemon.md (§ Losing the daemon, § The attached terminal). Every model
+  definition cites the code it abstracts; audit/lifecycle/REPORT.md says what
+  each theorem means, what is assumed, and what was refuted.
+
+  | module | models | headline theorems |
+  |---|---|---|
+  | `Tasks`, `TasksOwn` | `task::Tasks` (operation table) | `tasks_owned`, `open_task_is_supervised`, `no_orphan_future`, `close_cancels_everything`, `wait_resolves_after_close`, `coordinator_holds_no_permit` |
+  | `TasksResults` | results, notices, journal facts per task | `terminal_is_final`, `result_delivered_once`, `one_notice`, `background_task_accounted`, `notice_is_owed`, `journal_facts_once`, `dropping_an_observer_cancels_nothing`, `collecting_open_work_changes_nothing`; refuted without its hypothesis: `notice_lost_when_drained_observed` |
+  | `TasksSlots` | execution permits | `slots_bounded`; refuted: `handed_off_work_keeps_its_foreground_permit`, `foreground_starvation` |
+  | `TasksTeardown` | after `close_inner` | `pending_never_grows`, `a_worker_can_always_go`, `workers_settle_after_close`, `settle_schedule_exists`, `interrupt_window` |
+  | `TaskFacts` | `take_facts` / `commit_state` | refuted: `code_settled_before_started`, `code_start_never_journaled`, `code_spool_removed_before_result`; the repair: `fixed_started_first`, `fixed_start_is_released`, `fixed_spool_after_result` |
+  | `Process` | `process::Scope`, `Group`, `STOPPING`, the grace loop | `no_group_outlives_teardown`, `waited_group_is_gone_or_killed`, `closed_scope_admits_nothing`, `suspended_detached_is_left_alone`, `hard_kill_reaches_every_owned_group`, `closed_scope_kills_on_adoption`, `Registry.one_live_graceful_signal`, `GraceLoop.grace_loop_bound` |
+  | `Deadline` | the await structure of teardown | `bound_sound`, `tasks_shutdown_bound`, `retire_bound`, `agents_suspend_bound`, `frontend_exit_bound`, `watchdog_bounds_exit`; refuted: `end_all_is_sequential`, `sequential_close_exceeds_watchdog` |
+  | `Tree` | `agents::Agents` table | `tree_is_closed`, `delete_removes_subtree`, `closed_table_is_empty`, `stale_build_cannot_install`, `dead_creator_cannot_install` |
+  | `Retire` | `retire` after `delete` | refuted: `code_deleted_agent_acts`; the repair: `fixed_deleted_agent_is_silent` |
+  | `Handoffs` | `execution::Handoffs` | `value_has_one_fate`, `nothing_taken_after_end`, `hold_released_or_dropped` |
+  | `Script` | host-call window, interpreter admissions, wait-for ranks | `Submitter.in_flight_bounded`, `Submitter.queue_only_when_full`, `Submitter.pending_accounted`, `Admission.interpreters_bounded`, `Admission.waiting_script_holds_no_admission`, `no_resource_deadlock` |
+  | `Daemon` | a hosted conversation, its watchers and reaper, numbered stops | `detach_leaves_work_running`, `reap_only_at_rest`, `watched_is_never_reaped`, `reaped_stays_at_rest`, `stop_spares_later_turns`, `late_stop_is_harmless` |
+-/
+import Bruh.Lifecycle.Basic
+import Bruh.Lifecycle.Tasks
+import Bruh.Lifecycle.TasksOwn
+import Bruh.Lifecycle.TasksResults
+import Bruh.Lifecycle.TasksSlots
+import Bruh.Lifecycle.TasksTeardown
+import Bruh.Lifecycle.TaskFacts
+import Bruh.Lifecycle.Process
+import Bruh.Lifecycle.Deadline
+import Bruh.Lifecycle.Tree
+import Bruh.Lifecycle.Retire
+import Bruh.Lifecycle.Handoffs
+import Bruh.Lifecycle.Script
+import Bruh.Lifecycle.Daemon
