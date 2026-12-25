@@ -25,6 +25,8 @@ frontend session (TUI, plain, one-shot, a web conversation)
       └─ child Agent (its driver task) ─ the same subtree, recursively
 ```
 
+Known gap: #100 (the MCP sessions' stdio server process groups).
+
 A host supporting [live forks](forks.md) owns multiple such session subtrees.
 Fork provenance is a historical link, not an ownership edge to the source. A
 fork has its own driver, agents, task/process scopes, and frontend resource
@@ -37,6 +39,25 @@ are *not* ownership are explicit and non-owning: `task::Activity` (a weak view
 of an operation table), the `Agents` handles drivers and `agents` tools hold
 (including the root's own tool, which lives in the registry the table holds),
 and a `process::Scope` (a set of pgids; holding it keeps nothing alive).
+
+**Proved** for the operation table, with one step per critical section of
+`task.rs` and every interleaving of admission, the worker, cancellation,
+promotion, collection and close: an open operation of a table that is not
+closed has a worker that was not aborted and a handle that cancels it,
+installed or about to be by the admitting call
+([`Bruh.Lifecycle.Tasks.open_task_is_supervised`](../../proofs/Bruh/Lifecycle/TasksOwn.lean));
+a worker running a tool's future has an entry in state `running`, or has been
+aborted, or will be when its handle is installed
+([`Bruh.Lifecycle.Tasks.no_orphan_future`](../../proofs/Bruh/Lifecycle/TasksOwn.lean));
+and a finished, failed or cancelled operation never changes state again
+([`Bruh.Lifecycle.Tasks.terminal_is_final`](../../proofs/Bruh/Lifecycle/TasksResults.lean)).
+The first two read one inductive invariant
+([`Bruh.Lifecycle.Tasks.tasks_owned`](../../proofs/Bruh/Lifecycle/TasksOwn.lean)).
+For the agents table, every live agent's parent is the root or a live agent
+([`Bruh.Lifecycle.Tree.tree_is_closed`](../../proofs/Bruh/Lifecycle/Tree.lean)).
+The model keeps the tool's future opaque, lets the runtime drop an aborted
+worker at any await point, and records an agent's ancestors as a list where
+the code walks parent names.
 
 `Agents::new` returns the owning handle; its clones own too. When the last one
 drops, every agent is stopped and dropped. Without that rule a driver holding
@@ -64,7 +85,45 @@ mid-grace lets go of its groups, so the next stop signals them again
 Graceful paths: quit, end of input, a handled signal, `agents delete`, a session
 switch (`attach_root`), a web conversation's close. Each wait has a deadline;
 after it, the hard phase runs regardless of how the processes, tools, providers
-or MCP servers behave.
+or MCP servers behave. Known gap: #109.
+
+**Proved: the bounds.** The awaits of each stop are transcribed into a term
+whose worst case is calculated and proved sound against every behaviour of
+processes, tools, providers and servers
+([`Bruh.Lifecycle.Deadline.bound_sound`](../../proofs/Bruh/Lifecycle/Deadline.lean)).
+
+| Stop | Bound | Theorem |
+|---|---|---|
+| `Scope::terminate` | `GRACE` + `POLL` (2.02 s) | [`Bruh.Lifecycle.Process.GraceLoop.grace_loop_bound`](../../proofs/Bruh/Lifecycle/Process.lean) |
+| `Tasks::shutdown` | 2·`GRACE` + `POLL` | [`Bruh.Lifecycle.Deadline.tasks_shutdown_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean) |
+| `agents delete`, `Agents::shutdown`, any number of agents | 2·`GRACE` + `POLL` | [`Bruh.Lifecycle.Deadline.retire_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean) |
+| `Agents::suspend` | 3·`GRACE` + `POLL` | [`Bruh.Lifecycle.Deadline.agents_suspend_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean) |
+| Suspension of a hosted conversation whose session resources close within `R` | 5·`GRACE` + 2·`POLL` + `R` | [`Bruh.Lifecycle.Deadline.conversation_suspend_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean) |
+| Exit of a frontend that owns its work | `TEARDOWN` + `RUNTIME_SHUTDOWN` (12 s) | [`Bruh.Lifecycle.Deadline.frontend_exit_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean) |
+| Any frontend once its watchdog is armed | `EXIT_LIMIT` (15 s) | [`Bruh.Lifecycle.Deadline.watchdog_bounds_exit`](../../proofs/Bruh/Lifecycle/Deadline.lean) |
+
+`GRACE` is `process::GRACE` and `POLL` the 20 ms at which a stop looks again;
+`TEARDOWN` (10 s), `RUNTIME_SHUTDOWN` (2 s) and `EXIT_LIMIT` are the
+frontends'. The terms are transcribed by hand from the functions they name,
+and only awaits take time in the model: synchronous code and scheduling delay
+do not.
+
+**Proved: after the close, nothing is left waiting.** Once an operation table
+is closed no operation is open and none can become open
+([`Bruh.Lifecycle.Tasks.close_cancels_everything`](../../proofs/Bruh/Lifecycle/TasksOwn.lean)),
+and every wait on an operation's result is enabled to return and stays so
+([`Bruh.Lifecycle.Tasks.wait_resolves_after_close`](../../proofs/Bruh/Lifecycle/TasksOwn.lean)).
+If the runtime eventually drops an aborted task, every operation future is
+dropped with what it owns
+([`Bruh.Lifecycle.Tasks.workers_settle_after_close`](../../proofs/Bruh/Lifecycle/TasksTeardown.lean));
+`Tasks::shutdown` stops waiting for that after one grace whether or not the
+runtime does. Without that assumption: a closed table gains no worker
+([`Bruh.Lifecycle.Tasks.pending_never_grows`](../../proofs/Bruh/Lifecycle/TasksTeardown.lean)),
+while a worker is left a step of the runtime that removes one is enabled
+([`Bruh.Lifecycle.Tasks.a_worker_can_always_go`](../../proofs/Bruh/Lifecycle/TasksTeardown.lean)),
+and from every closed state a finite schedule of such steps leaves none
+([`Bruh.Lifecycle.Tasks.settle_schedule_exists`](../../proofs/Bruh/Lifecycle/TasksTeardown.lean)).
+A future that never yields is outside the model: the runtime cannot drop it.
 
 A process group is owned only while its leader runs: a leader that exits on its
 own releases the group (`Group::release`). What a command deliberately detached
@@ -123,11 +182,31 @@ facts committed in the same batch as the result that names it:
 `TaskStarted` (its `future_id`, tool, arguments, the call that started it and
 the journal that wrote the fact), `TaskNotified` when its completion notice is
 accepted into history, and `TaskSettled` once nothing more can be asked of it
-(its result was collected, it was cancelled, or its loss was reported). The
+(its result was collected, it was cancelled, or its loss was reported).
+Known gap: #102, #103, #114. The
 spool of a settled task is removed only after `TaskSettled` is journaled, and
 a call's own spool is not collected with its result while a task of that call
 (a command moved to the background after its foreground wait) is open, so a
 spool that is gone always means a task that is settled or never started.
+
+**Proved** for the live table, in every interleaving of collectors,
+completion, cancellation and close: a background task never leaves the table
+and is running, cancelled, ready with its result kept, or collected with its
+result handed out exactly once
+([`Bruh.Lifecycle.Tasks.background_task_accounted`](../../proofs/Bruh/Lifecycle/TasksResults.lean),
+[`Bruh.Lifecycle.Tasks.result_delivered_once`](../../proofs/Bruh/Lifecycle/TasksResults.lean));
+the agent accepts at most one completion notice per task
+([`Bruh.Lifecycle.Tasks.one_notice`](../../proofs/Bruh/Lifecycle/TasksResults.lean));
+a task that ended with an uncollected result and an undelivered notice has
+its completion marker queued or about to be, given that no marker is drained
+while its task is observed, which the agent's loop ensures by draining only
+between model steps
+([`Bruh.Lifecycle.Tasks.notice_is_owed`](../../proofs/Bruh/Lifecycle/TasksResults.lean));
+and the table produces at most one `TaskStarted` and one `TaskSettled` per
+task, never the second without the first
+([`Bruh.Lifecycle.Tasks.journal_facts_once`](../../proofs/Bruh/Lifecycle/TasksResults.lean)).
+The model has the table and each task's worker, not the journal: which batch
+carries a fact is outside it.
 
 Replaying a journal (`Agent::recover` and `Agent::resume`) re-registers every
 task the journal started and did not settle, under its original `future_id`,
@@ -159,14 +238,22 @@ already owns is left alone.
 A journal with a task open in it whose completion notice is still owed stays in
 the store's working index after its turn ends (`Durable::needs_work_at` counts
 the tasks it recorded itself), so a daemon restart adopts it like a running
-turn. It leaves the index once no turn runs and every open task has been
-settled or notified: a delivered notice leaves only the model's collect, which
-needs no executor, and opening the session later still takes the task back.
+turn. Known gap: #98. It leaves the index once no turn runs and every open
+task has been settled or notified: a delivered notice leaves only the model's
+collect, which needs no executor, and opening the session later still takes
+the task back.
+
+Proved for the fold: a journal state that holds an open task of its own with
+no notice recorded needs an executor, whether or not a turn runs
+([`Bruh.Durable.Tasks.owed_notice_needs_work`](../../proofs/Bruh/Durable/Tasks.lean)).
+The model is `Durable::fold` and `Durable::needs_work_at` transcribed; the
+working index itself (its marker files, and who removes one when) is not
+modelled.
 
 Whether a reattached command was still running depends on how the last process
 ended: a daemon's suspend leaves it running, so it is adopted; a frontend that
 owns its work stops it on exit, so `--resume` reports the task cut off. Either way
-the model hears about every task it was waiting for.
+the model hears about every task it was waiting for. Known gap: #102.
 
 ## Stop is not delete
 
@@ -191,10 +278,36 @@ of the agent whose operation is running (`Tasks` runs every operation inside its
 scope), else the process-wide root scope. Every group is also in the root scope.
 Task-locals are not inherited by `tokio::spawn`/`JoinSet`, so code that spawns
 processes from such tasks captures the scope first (`Scope::current()`,
-`Group::adopt_in`, `Scope::enter`).
+`Group::adopt_in`, `Scope::enter`). Known gap: #117.
 
 Escaping the group — `setsid`, a daemon double-fork, a container started through
 a daemon, `sudo` processes bruh may not signal — is outside this guarantee.
+
+**Proved: no group outlives a completed stop of its scope.** A scope's stop
+writes `closed` and then reads its groups; an adoption inserts its group and
+then reads `closed`. With one step per lock or atomic access and every
+interleaving of adoptions, releases, drops, exits, explicit kills, other
+stops and `suspend_detached`: when `Scope::terminate` has returned, every
+group whose adoption completed and that is still owned is gone or was sent
+`SIGKILL`
+([`Bruh.Lifecycle.Process.no_group_outlives_teardown`](../../proofs/Bruh/Lifecycle/Process.lean));
+a group adopted after the stop read the groups is killed by its adoption
+([`Bruh.Lifecycle.Process.closed_scope_admits_nothing`](../../proofs/Bruh/Lifecycle/Process.lean),
+[`Bruh.Lifecycle.Process.closed_scope_kills_on_adoption`](../../proofs/Bruh/Lifecycle/Process.lean));
+a group the stop signalled is tracked until it is empty even if its leader
+exited and released it
+([`Bruh.Lifecycle.Process.waited_group_is_gone_or_killed`](../../proofs/Bruh/Lifecycle/Process.lean));
+at any time at most one unfinished stop has sent a group its graceful signal
+([`Bruh.Lifecycle.Process.Registry.one_live_graceful_signal`](../../proofs/Bruh/Lifecycle/Process.lean));
+and the hard path (`Scope::kill`, `kill_all`) sends `SIGKILL` to every group
+its scope owns
+([`Bruh.Lifecycle.Process.hard_kill_reaches_every_owned_group`](../../proofs/Bruh/Lifecycle/Process.lean)).
+The exception is the one [detached commands](#detached-commands) make: once
+`suspend_detached` was called, no teardown path signals a detached group
+that no stop had already taken
+([`Bruh.Lifecycle.Process.suspended_detached_is_left_alone`](../../proofs/Bruh/Lifecycle/Process.lean)).
+The model takes a signal sent as a signal delivered and a pgid as not reused
+while it is listed; that a `SIGKILL`ed process is gone is the kernel's part.
 
 ## Out of memory: the command dies, not bruh
 
@@ -295,8 +408,8 @@ job that never returns cannot hold the exit; a final `kill_all` runs after it.
 
 `web` and `daemon` treat the same four signals as their normal stop: every
 session closes gracefully (concurrently, so the bound is one grace, not one per
-session), a final `process::shutdown` runs, and the process exits 0. A second
-signal exits at once.
+session), a final `process::shutdown` runs, and the process exits 0.
+Known gap: #109. A second signal exits at once.
 
 ## When bruh dies without running anything
 

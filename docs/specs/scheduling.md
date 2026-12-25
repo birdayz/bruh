@@ -42,6 +42,12 @@ contract applies to the root and every child, in every frontend.
   background receipt when background execution was requested.
 - **Wait:** observation of an operation, not execution of that operation.
   Cancelling an observer of an existing task does not cancel that task.
+  Proved: an observation that ends leaves the operation's state, worker and
+  handle as they were, and a collect that finds the work still queued or
+  running changes nothing
+  ([`Bruh.Lifecycle.Tasks.dropping_an_observer_cancels_nothing`](../../proofs/Bruh/Lifecycle/TasksResults.lean),
+  [`Bruh.Lifecycle.Tasks.collecting_open_work_changes_nothing`](../../proofs/Bruh/Lifecycle/TasksResults.lean)).
+  In the model an observer is only a count on its operation.
 - **Eligible input:** unaccepted conversation input that can legally be delivered
   to this agent in its current session at the next model boundary. An accepted
   immediate control's outstanding next-step request can schedule that boundary
@@ -102,6 +108,18 @@ calls merely because it is still running. Direct response batches retain their
 declared ordering; nested and cross-agent I/O remain optimistic rather than
 acquiring shared edit/file locks.
 
+**Proved:** at most `MAX_RUNNING` (8) operations hold a permit of each pool
+([`Bruh.Lifecycle.Tasks.slots_bounded`](../../proofs/Bruh/Lifecycle/TasksSlots.lean))
+and a coordinator holds none
+([`Bruh.Lifecycle.Tasks.coordinator_holds_no_permit`](../../proofs/Bruh/Lifecycle/TasksOwn.lean)).
+Work admitted as background work draws on the background pool only: with
+eight background commands that never end, a foreground call still starts at
+once
+([`Bruh.Lifecycle.Tasks.explicit_background_leaves_foreground_free`](../../proofs/Bruh/Lifecycle/TasksSlots.lean),
+one checked execution of the model). The model reduces each semaphore to a
+count of permits held and has no clock. It is of the code before a handoff gave
+its foreground permit back, so it does not show that return.
+
 ## Foreground, background and wait deadlines
 
 `background:false` is the default and observes the operation until completion
@@ -134,7 +152,8 @@ explicit coordinator execution deadline. The coordinator can still hand off
 if it continues running after the cutoff.
 
 A background receipt identifies the same operation throughout its life and
-clearly says that it acknowledges ownership, not completed work. For the existing
+clearly says that it acknowledges ownership, not completed work.
+Known gap: #117. For the existing
 tool vocabulary this means a `future_id` and a queued/running state. No
 `input_pending` receipt is produced. The `future_id` is an opaque string qualified
 by a fresh task-table UUID scope (`<uuid>:<local-id>`). Receipts, model completion
@@ -247,6 +266,10 @@ arrived. Success and failure are treated identically for waiting and batch order
   does not trigger an otherwise empty provider request.
 - Several waiters cannot consume the same final result twice. A losing collector
   receives the normal already-collected outcome, not a new operation.
+  Proved for every interleaving of collectors, completion, cancellation and
+  close: the stored result is handed out at most once
+  ([`Bruh.Lifecycle.Tasks.result_delivered_once`](../../proofs/Bruh/Lifecycle/TasksResults.lean)).
+  The model does not count the marked copy that a repeated collect returns.
 - Child failure, stop or deletion delivers a failure message to affected
   requesters through their inboxes, without creating a task.
 

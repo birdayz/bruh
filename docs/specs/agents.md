@@ -31,7 +31,7 @@ standalone `agents` tool is retired. Operations:
 | `list` | every live agent in tree order: state, model, turns, who it is answering (and the task a held request waits for, [below](#a-request-waits-for-the-task-its-turn-waits-on)), the first line of its last reply; then names still being created and saved agents that could not be reopened, with why. |
 | `models` | what agents can run on: every provider (ready, or why not), its default model, and each model's context window and effort levels, marking the caller's own; optional `provider` narrows it to one and lists all its models (otherwise 40 per provider). |
 | `stop` | cancels the agent's current turn and the calls attached to it; it keeps its conversation and every operation already handed off (background tasks keep running). |
-| `delete` | removes the agent and every agent below it at once, then ends them gracefully: their processes get `SIGTERM` and a grace, then `SIGKILL`, then their drivers stop ([lifecycle](lifecycle.md)); their journals stay. |
+| `delete` | removes the agent and every agent below it at once, then ends them gracefully: their processes get `SIGTERM` and a grace, then `SIGKILL`, then their drivers stop ([lifecycle](lifecycle.md)); their journals stay. Known gap: #117. |
 
 Every selectable provider is the structured pair `{type, name}`. `spawn` inputs,
 `models` filters/results, manifests, journal metadata and restored agent specs
@@ -427,6 +427,21 @@ One table decides whether a name exists, for every operation. A name is
 reserved from the moment `spawn` admits it until its agent is installed or the
 build fails or is abandoned; meanwhile `spawn`, `send`, `stop` and `delete` of
 it report that it is still being created, and `list` shows it.
+
+**Proved:** after `delete`, neither the agent nor any agent below it is in
+the table
+([`Bruh.Lifecycle.Tree.delete_removes_subtree`](../../proofs/Bruh/Lifecycle/Tree.lean));
+a closed table holds no agent and admits none
+([`Bruh.Lifecycle.Tree.closed_table_is_empty`](../../proofs/Bruh/Lifecycle/Tree.lean));
+a creation started before a session switch cannot install after it
+([`Bruh.Lifecycle.Tree.stale_build_cannot_install`](../../proofs/Bruh/Lifecycle/Tree.lean));
+and a creation whose creator was retired never installs, even after another
+agent took the creator's name
+([`Bruh.Lifecycle.Tree.dead_creator_cannot_install`](../../proofs/Bruh/Lifecycle/Tree.lean)).
+The model records each agent's chain of ancestors where the code walks
+parent names, which
+[`Bruh.Lifecycle.Tree.tree_is_closed`](../../proofs/Bruh/Lifecycle/Tree.lean)
+justifies; what an agent runs is not in it.
 
 An [attached terminal's session picker](daemon.md#the-attached-terminal) joins an
 already hosted root without reopening its agents. Switching away leaves that
