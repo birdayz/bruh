@@ -107,7 +107,7 @@ Reproduced (`read_cap_global.rs`): conversation A pins a step and reads 1,000 by
 
 Minimal fix: carry the cap in `BuiltinSettings` and configure `Read` the way `edit` and `write` are configured (`tool.rs:2685-2705`).
 
-### F8. The provider reconciler publishes a build the hub has overtaken (low)
+### F8. The provider reconciler publishes a build the hub has overtaken (low) — [#113](https://github.com/birdayz/bruh/issues/113)
 
 `LiveProviders::follow` (`crates/cli/src/configuration/providers/live.rs:123-168`) publishes right after the build (150-152) without comparing against the hub's current snapshot, unlike a managed section (`runtime.rs:209-218`).
 
@@ -115,7 +115,7 @@ Reproduced in-crate (`repro/in-crate/cli_daemon_tests_providers.rs`, appended to
 
 Minimal fix: before `publish`, skip a staged set whose `providers` section is no longer `config.current()`'s; the loop then builds the current one.
 
-### F9. A setup task that panics leaves the server APPLYING forever (low)
+### F9. A setup task that panics leaves the server APPLYING forever (low) — [#113](https://github.com/birdayz/bruh/issues/113)
 
 The drive loop handles only `Some(Ok(finished))` from `setups.join_next()` (`crates/mcp/src/lib.rs:840-852`). A panic in a connector loses the `Finished`: the entry keeps `setup: Some(..)`, no retry is scheduled, and `Reconciler::settle` (661-676), which a one-shot run awaits before its first model step, never returns.
 
@@ -162,8 +162,8 @@ Two results are worth a sentence because the code depends on them without saying
 | D1 | `mcp.md`: "never publishes a partial catalog"; `tools.md`: "A publication is all-or-nothing" | partial across mounts (F1) | **code** |
 | D2 | `mcp.md` Process ownership: "terminates the whole Unix process group, waits up to two seconds, escalates to `SIGKILL`, and reaps the direct child" | escalates only if the direct child is still alive (F2) | **code**; then word the spec as "no process of the group is left" |
 | D3 | `mcp.md`: "A conversation mounts the host's sources ... and follows later publications, exposure changes and revocations"; `tools.md`: a child's catalog copies its parent's sources | child agents hold a one-off copy and never follow (F7) | **code**; then state in both specs that a child's MCP tools follow the host like the root's |
-| D4 | `configuration.md`: "Each agent owns its own managed compactor generations" | one engine per conversation (F5) | **code** if agents should not stall each other (give each agent its engine, built from the pinned configuration); otherwise spec: "per conversation" |
-| D5 | `configuration.md`: "Engine changes discard its private resumable state only when that generation retires" | any edit of the section does (F6) | **code** (keep the engine while engine kind and output policy are unchanged), since #92 made trigger edits routine; otherwise spec |
+| D4 | `configuration.md`: "Each agent owns its own managed compactor generations" | one engine per conversation (F5) | **code** (decided, #105): each agent owns its engine, built from the configuration it pins; the spec sentence is reworded to match (section 5) |
+| D5 | `configuration.md`: "Engine changes discard its private resumable state only when that generation retires" | any edit of the section does (F6) | **code** (decided, #105): keep the engine while engine kind and output policy are unchanged; the spec sentence is reworded to match (section 5) |
 | D6 | `tools.md` Request boundary: one immutable snapshot per model step | the compaction request uses two (F3) | **code**; add to the spec that an auxiliary request carrying the conversation prefix uses one snapshot |
 | D7 | `configuration.md`: `tools.read_max_bytes` "is published with the exposure policy and taken up at the same next model-step snapshot" | process global, any registry's snapshot (F4) | **code** |
 | D8 | `configuration.md` Generations: "A superseded candidate is retired, never published"; providers: "only the reconciler publishes" | the provider reconciler publishes a superseded build (F8) | **code** (one comparison), or spec: say that provider builds are published in acceptance order |
@@ -202,11 +202,23 @@ Draft text, to be placed as indicated. Each guarantee names its theorem; the pat
 
 > bruh's own edits of the configuration file take an advisory lock, read the file at the write point, and replace it by rename. An edit made under the lock applies to the content at that moment, so concurrent edits by bruh serialize and none is lost; a refused edit writes nothing (`Writers.locked_edit_applies_to_latest`, `Writers.refused_edit_is_noop`). The lock does not bind other programs: a save by an editor between a writer's read and its rename is overwritten (`Writers.external_edit_can_be_lost`).
 
-And replace two sentences in "Generations":
+### `docs/specs/configuration.md`, "Generations": the compaction sentences, for the fixed behaviour
 
-> ~~Each agent owns its own managed compactor generations; separate sessions never share resumable checkpoints.~~ *(decide D4)* Either: "Each agent owns its compaction engine, built from the configuration generation it pins; agents and sessions never share an engine or a resumable checkpoint." Or: "The agents of one conversation share its compaction engine: their compactions run one at a time. Separate conversations never share one."
+F5 and F6 are to be fixed in code ([#105](https://github.com/birdayz/bruh/issues/105)). This text states the behaviour after both fixes and must land with them, not before. Today one engine serves every agent of a conversation and any edit of the section replaces it (`repro/tests/shared_compactor.rs`, `repro/tests/compaction_reload.rs`).
+
+It replaces, in the paragraph that begins "Reload changes publication, never conversation history", the sentences from "The application factory chooses the engine" up to and including "Engine changes discard its private resumable state only when that generation retires.":
+
+> *(depends on the fixes of F5 and F6)* The `compaction` section is published as one managed value: the triggers and their overrides, the engine kind, and the engine's output policy. Automatic and manual dispatch pin that value once per operation, so the trigger that decides and the engine kind and output policy that compact come from one generation (`Managed.pin_gets_current`, `Managed.lease_generation_stable`), and a multi-request compaction keeps them until it completes or is cancelled.
 >
-> ~~Engine changes discard its private resumable state only when that generation retires.~~ *(decide D5)* Either: "Changing the engine or its output policy discards the engine's resumable state when that generation retires; changing a trigger does not." Or: "Any change of the `compaction` section replaces the engine and discards its resumable state when the old generation retires."
+> The engine is not part of the managed value. Each agent owns its engine, built for the engine kind and output policy it last pinned. Agents never share an engine: one agent's compaction neither waits for another's nor touches its resumable state.
+>
+> An agent replaces its engine, and with it the engine's private resumable state, only when the engine kind or the output policy it pins differs from the one its engine was built for. It does so when it next starts a compaction, never during one. A change of a trigger or of an override alone publishes a new generation and keeps every engine and its resumable state: a compaction that stopped part-way resumes after such an edit.
+
+And in "Application wiring", replacing "Each agent owns its own managed compactor generations; separate sessions never share resumable checkpoints.":
+
+> *(depends on the fix of F5)* The agents of a conversation share its managed `compaction` value and each owns its engine. Separate agents, and separate sessions, never share an engine or a resumable checkpoint.
+
+What the fix has to keep for the proofs to carry over: the managed value stays a pure value with drain retirement and no cleanup, so `Bruh.Config.Managed` and `Bruh.Config.Runtime` apply to it unchanged. Engine state moves out of the slot, so generation retirement no longer decides when it is discarded; the rule above does, and it is a property of the agent, to be tested there (the two reproductions turn into its regression tests: `shared_compactor.rs` must see the second compaction start while the first runs, `compaction_reload.rs` must see the same number of summary requests after a trigger edit as without one).
 
 And for `tools.read_max_bytes` *(after the fix of F4)*: "It is part of the catalog snapshot: a read uses the cap of the snapshot its call was routed through."
 
