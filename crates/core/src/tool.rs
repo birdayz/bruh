@@ -2346,14 +2346,15 @@ pub trait CatalogRefresher: Send + Sync {
     async fn refresh(&self) -> Vec<String>;
 }
 
-/// A producer that follows its own sources into every registry derived from
-/// the one it publishes into, instead of having the bindings of the moment
-/// copied: an MCP hub mount, whose executors a reconnect replaces. See
-/// `docs/specs/tools.md#exposure`.
+/// A producer that follows its own sources into the registry of every child
+/// agent derived from the registry it publishes into, instead of having the
+/// bindings of the moment copied: an MCP hub mount, whose executors a
+/// reconnect replaces. See `docs/specs/tools.md#exposure`.
 pub trait Inherited: Send + Sync {
-    /// Whether `tool`, bound as `name` in the registry this producer is
-    /// registered on, is one of its publications.
-    fn publishes(&self, name: &str, tool: &dyn Tool) -> bool;
+    /// Whether `tool`, bound in the registry this producer is registered
+    /// on, is one of its publications (current or revoked), so not to be
+    /// copied.
+    fn publishes(&self, tool: &dyn Tool) -> bool;
 
     /// Publish into `child`, a registry derived for the agent `agent`,
     /// keeping only `keep` when given, and follow later publications until

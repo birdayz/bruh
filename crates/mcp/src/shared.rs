@@ -209,29 +209,24 @@ impl Hub {
     }
 
     /// Publish every current source into `registry`, and every later change.
+    /// The mount registers itself on `registry` as inherited, so a child
+    /// agent derived from this conversation gets a mount of its own rather
+    /// than a copy of these executors.
     pub(crate) fn mount(&self, registry: &Registry, secrets: Option<Arc<SecretBroker>>) -> Mount {
-        self.mount_with(registry, secrets, None, None)
+        let inheritance = Arc::new(Inheritance {
+            hub: self.clone(),
+            secrets: secrets.clone(),
+        });
+        let weak: Weak<dyn Inherited> = Arc::downgrade(&inheritance) as _;
+        registry.add_inherited(weak);
+        let mut mount = self.mount_with(registry, secrets, None, None);
+        mount._inheritance = Some(inheritance);
+        mount
     }
 
-    /// Whether some server currently publishes `name`.
-    fn publishes(&self, name: &str) -> bool {
-        self.inner
-            .lock()
-            .unwrap()
-            .sources
-            .values()
-            .any(|published| {
-                published
-                    .tools
-                    .described()
-                    .iter()
-                    .any(|tool| tool.name == name)
-            })
-    }
-
-    /// [`Self::mount`], for the child agent `agent` when given and narrowed
-    /// to `keep`. The mount registers itself on `registry` as inherited, so a
-    /// child derived from it gets a mount of its own rather than a copy.
+    /// [`Self::mount`] without registering for inheritance, for the child
+    /// agent `agent` when given and narrowed to `keep`. Children, at any
+    /// depth, mount from the conversation's own registry's producers.
     fn mount_with(
         &self,
         registry: &Registry,
@@ -239,12 +234,6 @@ impl Hub {
         agent: Option<String>,
         keep: Option<BTreeSet<String>>,
     ) -> Mount {
-        let inheritance = Arc::new(Inheritance {
-            hub: self.clone(),
-            secrets: secrets.clone(),
-        });
-        let weak: Weak<dyn Inherited> = Arc::downgrade(&inheritance) as _;
-        registry.add_inherited(weak);
         let mut inner = self.inner.lock().unwrap();
         let mut mounted = Mounted {
             registry: registry.clone(),
@@ -274,7 +263,7 @@ impl Hub {
             hub: self.clone(),
             id,
             _refresher: refresher,
-            _inheritance: inheritance,
+            _inheritance: None,
         }
     }
 }
@@ -370,8 +359,9 @@ pub struct Mount {
     id: u64,
     /// Registered weakly on the registry: dropping the mount unregisters it.
     _refresher: Arc<MountRefresher>,
-    /// Likewise: how a child agent's registry gets a mount of its own.
-    _inheritance: Arc<Inheritance>,
+    /// Likewise, for a conversation's own mount: how a child agent's registry
+    /// gets a mount of its own.
+    _inheritance: Option<Arc<Inheritance>>,
 }
 
 /// A mount's offer to child agents derived from its registry: a mount of
@@ -383,8 +373,12 @@ struct Inheritance {
 }
 
 impl Inherited for Inheritance {
-    fn publishes(&self, name: &str, tool: &dyn Tool) -> bool {
-        tool.mcp_origin().is_some() && self.hub.publishes(name)
+    /// Every MCP tool, whether or not its server still publishes it: a
+    /// binding of a generation revoked since the creator's snapshot must not
+    /// be copied either, or the next generation's names would collide with it
+    /// in the child.
+    fn publishes(&self, tool: &dyn Tool) -> bool {
+        tool.mcp_origin().is_some()
     }
 
     fn mount_for_agent(
@@ -432,5 +426,107 @@ impl CatalogRefresher for MountRefresher {
             diagnostics.extend(mounted.unreported());
         }
         diagnostics
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    use async_trait::async_trait;
+    use bruh_core::tool::{Async, Concurrency};
+    use bruh_core::{Registry, Tool, ToolCtx, ToolDef, ToolOut, ToolSet};
+    use bruh_secrets::{
+        ApprovalDecision, ListFilter, MemoryVault, SecretBroker, SecretRequestKind, VaultHub,
+    };
+
+    use super::Hub;
+
+    /// Answers with the agent it was forked for.
+    struct Owned(Option<String>);
+
+    #[async_trait]
+    impl Tool for Owned {
+        fn fork_for_agent(&self, agent: &str) -> Option<Arc<dyn Tool>> {
+            Some(Arc::new(Owned(Some(agent.to_owned()))))
+        }
+        async fn run(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
+            ToolOut::ok(format!("agent={}", self.0.as_deref().unwrap_or("none")))
+        }
+    }
+
+    /// A child's mount wraps for the conversation's secret broker under the
+    /// child's name and forks each executor for the child (issue #104).
+    #[tokio::test]
+    async fn a_child_mount_forks_for_the_child_and_keeps_the_secret_broker() {
+        let vault = Arc::new(MemoryVault::new("bw"));
+        vault.insert_login(
+            "gh",
+            "GitHub",
+            ["https://github.com"],
+            "alice@example.com",
+            "child_mount_secret_31337",
+            None,
+        );
+        let vaults = Arc::new(VaultHub::new());
+        vaults.register(vault);
+        let broker = Arc::new(SecretBroker::new(vaults));
+        let listed = broker.list(None, &ListFilter::default()).await.unwrap();
+        let handle = listed.items[0].fields["password"].clone();
+
+        let hub = Hub::new(Arc::new(AtomicUsize::new(1 << 20)));
+        let source = hub.register("srv");
+        let def = |name: &str| ToolDef {
+            name: name.into(),
+            description: "owned".into(),
+            parameters: serde_json::json!({"type": "object"}),
+            asyncness: Async::Never,
+            concurrency: Concurrency::Exclusive,
+        };
+        let mut tools = ToolSet::new();
+        tools.push(Arc::new(Owned(None)), def("srv.owned"));
+        tools.push(Arc::new(Owned(None)), def("srv.other"));
+        source.set(tools).unwrap();
+
+        let root = Registry::new();
+        let _root_mount = hub.mount(&root, Some(broker.clone()));
+        let producers = root.inherited();
+        assert_eq!(producers.len(), 1);
+        let child = Registry::new();
+        let keep = std::collections::BTreeSet::from(["srv.owned".to_string()]);
+        let child_mount = producers[0].mount_for_agent(&child, "worker", Some(&keep));
+        // The selection narrows the child; the child's own mount offers no
+        // inheritance of its own.
+        assert_eq!(child.names(), vec!["srv.owned"]);
+        assert!(child.inherited().is_empty());
+
+        let ctx = ToolCtx { cwd: "/tmp".into() };
+        let tool = child.get("srv.owned").unwrap();
+        let mut changes = broker.subscribe();
+        let run = tool.run(serde_json::json!({ "token": handle }), &ctx);
+        let approve = async {
+            loop {
+                if let Some(request) = broker.pending_requests().first() {
+                    let SecretRequestKind::Approval(info) = &request.request else {
+                        panic!("expected an approval request");
+                    };
+                    assert_eq!(info.agent, "worker");
+                    broker
+                        .resolve_request(&request.id, ApprovalDecision::ApproveOnce)
+                        .unwrap();
+                    break;
+                }
+                changes.changed().await.unwrap();
+            }
+        };
+        let (out, ()) = tokio::join!(run, approve);
+        let ToolOut::Done(done) = out else {
+            panic!("expected an immediate result")
+        };
+        assert_eq!(done.text, "agent=worker", "{}", done.text);
+
+        drop(child_mount);
+        assert!(child.names().is_empty());
     }
 }

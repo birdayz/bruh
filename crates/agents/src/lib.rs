@@ -1801,7 +1801,7 @@ impl Agents {
             };
             if inherited
                 .iter()
-                .any(|producer| producer.publishes(&tool.name, implementation.as_ref()))
+                .any(|producer| producer.publishes(implementation.as_ref()))
             {
                 continue;
             }
