@@ -372,9 +372,115 @@ def prune(run_dir: Path, before: dict[str, str]) -> None:
         subprocess.run(["docker", "image", "rm", *doomed], capture_output=True, text=True)
 
 
+# Harbor's Docker environment asks once per process whether the daemon's kernel
+# can enforce an egress allowlist, by running a container under a 30 s timeout,
+# and takes a timeout for "no": on a loaded host every trial of the job then fails
+# ("cannot change network policy after start"). tbench asks first, with time to
+# answer, and hands harbor the answer in this variable ("1" or "0").
+EGRESS_ENV = "TBENCH_EGRESS_CONTROL"
+EGRESS_PROBE_TIMEOUT = 300
+EGRESS_PROBE_DELAYS = (30, 120)
+
+HARBOR_MAIN = f"""\
+import os, sys
+sys.argv[0] = 'harbor'
+support = os.environ.get({EGRESS_ENV!r})
+if support in ('0', '1'):
+    from harbor.environments.docker.docker import DockerEnvironment
+    if '_egress_control_kernel_support' not in DockerEnvironment.__dict__:
+        sys.exit('tbench: this harbor has no DockerEnvironment._egress_control_kernel_support to answer; '
+                 'update the launcher in bench/tbench.py')
+    DockerEnvironment._egress_control_kernel_support = classmethod(lambda cls, s=support == '1': s)
+from harbor.cli.main import app
+app()
+"""
+
+
 def harbor(args: list[str], env: dict[str, str]) -> int:
-    command = [sys.executable, "-c", "import sys; sys.argv[0] = 'harbor'; from harbor.cli.main import app; app()"]
+    command = [sys.executable, "-c", HARBOR_MAIN]
     return subprocess.run(command + args, cwd=ROOT, env=env).returncode
+
+
+class EgressProbeError(RuntimeError):
+    """Docker gave no answer to whether it can enforce an egress allowlist; the job is not run."""
+
+
+def egress_probe_command() -> list[str]:
+    """Harbor's own probe, taken from harbor so the two cannot drift apart."""
+    from harbor.environments.docker.docker import DockerEnvironment as D
+    return D._engine_cmd("container", "run", "--rm", D._EGRESS_CONTROL_KERNEL_PROBE_IMAGE,
+                         "sh", "-c", D._EGRESS_CONTROL_KERNEL_PROBE_SCRIPT)
+
+
+def egress_control_support(timeout: int = EGRESS_PROBE_TIMEOUT,
+                           delays: tuple[int, ...] = EGRESS_PROBE_DELAYS) -> bool:
+    """Whether the daemon's kernel can enforce an egress allowlist, by harbor's probe.
+
+    The probe's script exits 1 when the kernel lacks the rule (a real "no");
+    anything else that is not 0 (docker's own 125-127, a timeout) says nothing
+    about the kernel, so it is tried again, and EgressProbeError if it never answers.
+    """
+    command = egress_probe_command()
+
+    def attempt() -> tuple[bool, Any]:
+        try:
+            done = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return False, f"no answer within {timeout}s"
+        if done.returncode in (0, 1):
+            return True, done.returncode == 0
+        return False, failure_reason(done)
+    return retried("docker's egress-control probe", attempt, delays, EgressProbeError)
+
+
+def needs_egress_control(task_dirs: list[Path]) -> bool:
+    """Whether harbor will ask about egress control for these tasks: one of them restricts a
+    phase's network (a `network_mode` other than public, or the old `allow_internet = false`)."""
+    def restricts(value: Any) -> bool:
+        if isinstance(value, dict):
+            return (value.get("network_mode", "public") != "public" or value.get("allow_internet") is False
+                    or any(restricts(v) for v in value.values()))
+        return isinstance(value, list) and any(restricts(v) for v in value)
+    return any(restricts(tomllib.loads((d / "task.toml").read_text())) for d in task_dirs)
+
+
+def job_dataset_tasks(manifest: dict[str, Any], run_dir: Path, name: str) -> tuple[dict[str, Any], list[str] | None]:
+    """A job's dataset and its task names (None: all of the dataset's)."""
+    job = json.loads((run_dir / f"{name}.json").read_text())
+    names = job["datasets"][0].get("task_names")
+    tasks = [t.split("/")[-1] for t in names] if names is not None else None
+    return (manifest.get("job_datasets") or {}).get(name, manifest["dataset"]), tasks
+
+
+def job_needs_egress_control(manifest: dict[str, Any], run_dir: Path, name: str, env: dict[str, str]) -> bool:
+    """Whether harbor will ask about egress control in this job; True when its tasks cannot be
+    read (probing a job that did not need it costs one container)."""
+    dataset, tasks = job_dataset_tasks(manifest, run_dir, name)
+    try:
+        dirs = dataset_tasks(dataset, env, tasks)
+    except (SystemExit, OSError, subprocess.CalledProcessError) as e:
+        print(f"tbench: {name}: cannot read its tasks ({e}); probing egress control anyway", file=sys.stderr)
+        return True
+    return needs_egress_control([d for t, d in dirs.items() if tasks is None or t in tasks])
+
+
+def failure_reason(done: subprocess.CompletedProcess) -> str:
+    return (done.stderr or done.stdout or "").strip()[-600:] or f"exit status {done.returncode}"
+
+
+def retried(what: str, attempt: Any, delays: tuple[int, ...], error: type[Exception]) -> Any:
+    """attempt() until it returns (True, value), trying again after each delay and logging each
+    failure's reason; `error` with the last reason once every try has failed."""
+    for n in range(len(delays) + 1):
+        ok, value = attempt()
+        if ok:
+            return value
+        if n == len(delays):
+            raise error(f"{what} failed {n + 1} times: {value}")
+        print(f"tbench: {what} failed (try {n + 1} of {len(delays) + 1}), "
+              f"trying again in {delays[n]}s: {value}", file=sys.stderr)
+        time.sleep(delays[n])
+    raise AssertionError("unreachable")
 
 
 # ----------------------------------------------------------- ready images
@@ -546,16 +652,10 @@ PULL_RETRY_DELAYS = (15, 60, 180)
 def pull_image(base: str, delays: tuple[int, ...] = PULL_RETRY_DELAYS) -> None:
     """Pull a task's image, trying again after each delay; ReadyImageError (the job is not run,
     the others are) with the last error once every try has failed."""
-    for attempt in range(len(delays) + 1):
+    def attempt() -> tuple[bool, Any]:
         done = subprocess.run(["docker", "pull", "-q", base], capture_output=True, text=True)
-        if done.returncode == 0:
-            return
-        reason = (done.stderr or done.stdout or "").strip()[-600:] or f"exit status {done.returncode}"
-        if attempt == len(delays):
-            raise ReadyImageError(f"pulling {base} failed {attempt + 1} times: {reason}")
-        print(f"tbench: pulling {base} failed (try {attempt + 1} of {len(delays) + 1}), "
-              f"trying again in {delays[attempt]}s: {reason}", file=sys.stderr)
-        time.sleep(delays[attempt])
+        return (True, None) if done.returncode == 0 else (False, failure_reason(done))
+    retried(f"pulling {base}", attempt, delays, ReadyImageError)
 
 
 class ReadyImageError(RuntimeError):
@@ -809,9 +909,16 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
             sys.exit(f"tbench: Claude sign-in: {error}")
     lanes = max(1, lanes or manifest.get("lanes") or 1)
     lock = threading.Lock()
+    # Decided here, one job after another: reading a job's tasks may download
+    # its dataset, which two lanes must not do into one directory at once.
+    # Reopens jobs with cancelled or credential-expired trials before job_done is asked, by the
+    # egress gate here and by run_job.
+    for name in manifest["jobs"]:
+        drop_cancelled(run_dir / name)
+    egress_jobs = {name: job_needs_egress_control(manifest, run_dir, name, harbor_env())
+                   for name in manifest["jobs"] if not job_done(run_dir / name)}
 
     def run_job(name: str) -> int:
-        drop_cancelled(run_dir / name)
         if job_done(run_dir / name):
             return 0
         env = harbor_env()
@@ -819,10 +926,7 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
         # exactly what this job pulled.
         before = docker_images()
         if manifest.get("ready"):
-            job = json.loads((run_dir / f"{name}.json").read_text())
-            names = job["datasets"][0].get("task_names")
-            tasks = [t.split("/")[-1] for t in names] if names is not None else None
-            dataset = (manifest.get("job_datasets") or {}).get(name, manifest["dataset"])
+            dataset, tasks = job_dataset_tasks(manifest, run_dir, name)
             plan = {"dataset": dataset, "arm_specs": manifest["arms"]}
             try:
                 ready = prepare_images(plan, tasks, env, parallel=4)
@@ -835,6 +939,12 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
                 images["images"].update(ready["images"])
                 manifest["ready_images"] = images
                 manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+        try:
+            if egress_jobs.get(name):
+                env = {**env, EGRESS_ENV: "1" if egress_control_support() else "0"}
+        except EgressProbeError as e:
+            print(f"tbench: {name} not run: {e}", file=sys.stderr)
+            return 1
         code = harbor(["run", "-c", str(run_dir / f"{name}.json"), "--yes"], env)
         if prune_images:
             # Only this job's trials: another lane may still need its images.

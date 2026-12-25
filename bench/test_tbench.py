@@ -370,6 +370,12 @@ class ProviderPreflight(unittest.TestCase):
 
 
 class Execute(unittest.TestCase):
+    def setUp(self):
+        for name in ("egress_control_support", "job_needs_egress_control"):
+            patch = mock.patch.object(tbench, name, return_value=True)
+            patch.start()
+            self.addCleanup(patch.stop)
+
     def test_a_ready_run_records_its_images_per_job(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp)
@@ -511,6 +517,186 @@ class PullImage(unittest.TestCase):
             tbench.pull_image("x:1", delays=(5, 7))
         self.assertEqual(len(calls), 3)
         self.assertEqual([c.args[0] for c in sleep.call_args_list], [5, 7])
+
+
+class EgressProbe(unittest.TestCase):
+    def probe(self, outcomes, delays=(1, 2)):
+        calls, sleeps = [], []
+
+        def run(cmd, **kwargs):
+            calls.append(kwargs.get("timeout"))
+            outcome = outcomes[len(calls) - 1]
+            if outcome == "timeout":
+                raise tbench.subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+            code, err = outcome
+            return mock.Mock(returncode=code, stdout="", stderr=err)
+        with mock.patch.object(tbench, "egress_probe_command", return_value=["docker", "run", "probe"]), \
+             mock.patch.object(tbench.subprocess, "run", side_effect=run), \
+             mock.patch("time.sleep", side_effect=sleeps.append), mock.patch("sys.stderr"):
+            result = tbench.egress_control_support(timeout=9, delays=delays)
+        return result, calls, sleeps
+
+    def test_a_probe_that_times_out_is_asked_again_rather_than_read_as_no(self):
+        result, calls, sleeps = self.probe(["timeout", (0, "")])
+        self.assertIs(result, True)
+        self.assertEqual(calls, [9, 9])
+        self.assertEqual(sleeps, [1])
+
+    def test_a_kernel_without_the_rule_is_a_no_at_once(self):
+        result, calls, sleeps = self.probe([(1, "")])
+        self.assertIs(result, False)
+        self.assertEqual((len(calls), sleeps), (1, []))
+
+    def test_a_probe_that_never_answers_stops_the_job_and_says_why(self):
+        with self.assertRaisesRegex(tbench.EgressProbeError, "failed 3 times: Cannot connect to the Docker daemon"):
+            self.probe(["timeout", (125, "x"), (125, "Cannot connect to the Docker daemon")])
+        with self.assertRaisesRegex(tbench.EgressProbeError, "no answer within 9s"):
+            self.probe(["timeout"] * 3)
+
+    def test_harbor_takes_the_answer_instead_of_probing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docker = Path(tmp, "harbor", "environments", "docker")
+            docker.mkdir(parents=True)
+            for d in (Path(tmp, "harbor"), Path(tmp, "harbor", "environments"), docker):
+                (d / "__init__.py").write_text("")
+            (docker / "docker.py").write_text(
+                "class DockerEnvironment:\n"
+                "    @classmethod\n"
+                "    def _egress_control_kernel_support(cls):\n"
+                "        raise SystemExit('probed')\n")
+            Path(tmp, "harbor", "cli").mkdir()
+            (Path(tmp, "harbor", "cli") / "__init__.py").write_text("")
+            (Path(tmp, "harbor", "cli") / "main.py").write_text(
+                "import sys\n"
+                "from harbor.environments.docker.docker import DockerEnvironment\n"
+                "def app():\n"
+                "    sys.exit(0 if DockerEnvironment()._egress_control_kernel_support() is (sys.argv[1] == '1') else 3)\n")
+            for answer in ("1", "0"):
+                env = {**os.environ, "PYTHONPATH": tmp, tbench.EGRESS_ENV: answer}
+                with self.subTest(answer=answer):
+                    self.assertEqual(tbench.harbor([answer], env), 0)
+            env = {k: v for k, v in os.environ.items() if k != tbench.EGRESS_ENV}
+            done = tbench.subprocess.run([sys.executable, "-c", tbench.HARBOR_MAIN, "1"], cwd=tbench.ROOT,
+                                         env={**env, "PYTHONPATH": tmp}, capture_output=True, text=True)
+            self.assertIn("probed", done.stderr)
+
+
+try:
+    from harbor.environments.docker.docker import DockerEnvironment as HarborDocker
+except ImportError:
+    HarborDocker = None
+
+
+@unittest.skipIf(HarborDocker is None, "needs harbor (just bench-test)")
+class EgressAgainstHarbor(unittest.TestCase):
+    def test_the_probe_is_harbors_and_the_launcher_answers_it(self):
+        command = tbench.egress_probe_command()
+        self.assertEqual(command[-1], HarborDocker._EGRESS_CONTROL_KERNEL_PROBE_SCRIPT)
+        self.assertIn(HarborDocker._EGRESS_CONTROL_KERNEL_PROBE_IMAGE, command)
+        check = tbench.HARBOR_MAIN.replace(
+            "from harbor.cli.main import app\napp()\n",
+            "from harbor.environments.docker.docker import DockerEnvironment as D\n"
+            "print(D._egress_control_kernel_support())\n")
+        for answer, printed in (("1", "True"), ("0", "False")):
+            done = tbench.subprocess.run([sys.executable, "-c", check], capture_output=True, text=True,
+                                         env={**os.environ, tbench.EGRESS_ENV: answer})
+            self.assertEqual(done.stdout.strip(), printed, done.stderr)
+
+
+class ExecuteEgress(unittest.TestCase):
+    def run_two_jobs(self, probe, needs=True):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        run = Path(tmp.name)
+        (run / "manifest.json").write_text(json.dumps({
+            "jobs": ["job-01", "job-02"], "ready": False, "suite": "full", "model": "m",
+            "effort": "medium", "attempts": 1, "source": {"commit": "abc"},
+            "dataset": {"name": "tb", "version": "sha256:x"}, "arms": {}}))
+        with mock.patch.object(tbench, "egress_control_support", side_effect=probe) as asked, \
+             mock.patch.object(tbench, "job_needs_egress_control", return_value=needs), \
+             mock.patch.object(tbench, "harbor", return_value=0) as harbor, \
+             mock.patch.object(tbench, "docker_images", return_value={}), \
+             mock.patch.object(tbench, "append_ledger"), mock.patch("sys.stderr"):
+            code = tbench.execute(run, False, lanes=1)
+        self.asked = asked.call_count
+        return code, harbor.call_args_list
+
+    def test_jobs_harbor_will_not_ask_about_are_not_probed(self):
+        code, calls = self.run_two_jobs([tbench.EgressProbeError("no answer")] * 2, needs=False)
+        self.assertEqual((code, self.asked), (0, 0))
+        self.assertEqual([tbench.EGRESS_ENV in c.args[1] for c in calls], [False, False])
+
+    def test_the_gate_runs_before_any_job_for_every_job_left_to_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            (run / "manifest.json").write_text(json.dumps({
+                "jobs": ["job-01", "job-02", "job-03"], "ready": False, "suite": "full", "model": "m",
+                "effort": "medium", "attempts": 1, "source": {"commit": "abc"},
+                "dataset": {"name": "tb", "version": "sha256:x"}, "arms": {}}))
+            for name, kind in (("job-01", None), ("job-03", "CancelledError")):
+                (run / name / "a__1").mkdir(parents=True)
+                (run / name / "result.json").write_text(json.dumps({"finished_at": "t", "n_total_trials": 1}))
+                info = {"exception_type": kind} if kind else None
+                (run / name / "a__1" / "result.json").write_text(json.dumps({"exception_info": info}))
+            events = []
+            with mock.patch.object(tbench, "job_needs_egress_control",
+                                   side_effect=lambda m, r, name, env: events.append(("gate", name)) or True), \
+                 mock.patch.object(tbench, "egress_control_support", return_value=True), \
+                 mock.patch.object(tbench, "harbor",
+                                   side_effect=lambda args, env: events.append(("run", env[tbench.EGRESS_ENV])) or 0), \
+                 mock.patch.object(tbench, "docker_images", return_value={}), \
+                 mock.patch.object(tbench, "append_ledger"), mock.patch("sys.stderr"):
+                self.assertEqual(tbench.execute(run, False, lanes=2), 0)
+            # job-01 is done; job-03 was reopened by its cancelled trial and is probed like job-02.
+            self.assertEqual(events[:2], [("gate", "job-02"), ("gate", "job-03")])
+            self.assertEqual(sorted(events[2:]), [("run", "1"), ("run", "1")])
+
+    def test_a_job_is_probed_when_one_of_its_tasks_restricts_the_network(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            for name in ("a", "b"):
+                Path(tmp, name).mkdir()
+            Path(tmp, "a", "task.toml").write_text('[agent]\nnetwork_mode = "public"\n')
+            Path(tmp, "b", "task.toml").write_text('[agent]\nnetwork_mode = "allowlist"\n')
+            dirs = {"a": Path(tmp, "a"), "b": Path(tmp, "b")}
+            manifest = {"dataset": {"name": "tb"}, "job_datasets": {"job-02": {"name": "swe"}}}
+            (run / "job-01.json").write_text(json.dumps({"datasets": [{"task_names": ["tb/a"]}]}))
+            (run / "job-02.json").write_text(json.dumps({"datasets": [{"task_names": ["swe/b"]}]}))
+            (run / "job-03.json").write_text(json.dumps({"datasets": [{"task_names": None}]}))
+            with mock.patch.object(tbench, "dataset_tasks", return_value=dirs) as tasks:
+                self.assertFalse(tbench.job_needs_egress_control(manifest, run, "job-01", {}))
+                self.assertTrue(tbench.job_needs_egress_control(manifest, run, "job-02", {}))
+                self.assertTrue(tbench.job_needs_egress_control(manifest, run, "job-03", {}))
+            self.assertEqual([c.args[0]["name"] for c in tasks.call_args_list], ["tb", "swe", "tb"])
+            self.assertEqual([c.args[2] for c in tasks.call_args_list], [["a"], ["b"], None])
+            with mock.patch.object(tbench, "dataset_tasks", side_effect=SystemExit("download failed")), \
+                 mock.patch("sys.stderr"):
+                self.assertTrue(tbench.job_needs_egress_control(manifest, run, "job-01", {}))
+
+    def test_which_tasks_need_egress_control(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def task(name, text):
+                Path(tmp, name).mkdir()
+                Path(tmp, name, "task.toml").write_text(text)
+                return Path(tmp, name)
+            public = task("public", '[agent]\nnetwork_mode = "public"\n[environment]\ncpus = 1\n')
+            allow = task("allow", '[agent]\nnetwork_mode = "allowlist"\nallowed_hosts = ["x"]\n')
+            offline = task("offline", '[environment]\nallow_internet = false\n')
+            verifier = task("verifier", '[[steps]]\n[steps.verifier]\nnetwork_mode = "no-network"\n')
+            self.assertFalse(tbench.needs_egress_control([public]))
+            for d in (allow, offline, verifier):
+                with self.subTest(task=d.name):
+                    self.assertTrue(tbench.needs_egress_control([public, d]))
+
+    def test_harbor_gets_the_probes_answer(self):
+        code, calls = self.run_two_jobs([True, False])
+        self.assertEqual(code, 0)
+        self.assertEqual([c.args[1][tbench.EGRESS_ENV] for c in calls], ["1", "0"])
+
+    def test_a_job_whose_probe_never_answers_is_not_run_and_the_others_are(self):
+        code, calls = self.run_two_jobs([tbench.EgressProbeError("no answer"), True])
+        self.assertEqual(code, 1)
+        self.assertEqual([c.args[0][2].endswith("job-02.json") for c in calls], [True])
 
 
 class ReadyPrune(unittest.TestCase):
