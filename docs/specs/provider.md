@@ -626,7 +626,8 @@ and they live with the code that declares them: each provider's
 `request_limits` states its values, the evidence for each, and how it was
 measured. Documented figures have been wrong in both directions, and a
 service's limits can differ by which model it routes to. A provider that has
-not measured declares nothing, and only its window triggers compaction.
+not measured declares nothing, and only its window (or a configured
+`compaction.trigger_tokens`) triggers compaction.
 
 Measuring cheaply: invalid base64 is refused before anything is processed, which
 is enough where an edge proxy enforces the size. Where image validation runs

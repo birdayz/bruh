@@ -148,6 +148,23 @@ async fn file_reload_changes_existing_agent_engine_and_output_mode_and_rejects_i
     let error = timeout(errors.recv()).await.unwrap();
     assert_eq!(error.section, "source");
     assert!(error.message.contains("misspelled"));
+    // A trigger out of range is refused too, keeping the generation in use.
+    std::fs::write(
+        &path,
+        "compaction: {engine: default, structured_output: true, trigger_percent: 0}\n",
+    )
+    .unwrap();
+    let error = timeout(errors.recv()).await.unwrap();
+    assert_eq!(error.section, "compaction");
+    assert!(
+        error.message.contains("trigger_percent"),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        components.compactor.pin().unwrap().trigger(),
+        bruh_core::compaction::Trigger::default()
+    );
     fixture.seen.lock().unwrap().clear();
     agent.resume(history()).unwrap();
     agent.compact(&tx).await.unwrap();

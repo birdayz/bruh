@@ -722,21 +722,16 @@ impl PluginHost {
         compactor: impl Compactor + 'static,
         percent: u64,
     ) -> Result<()> {
-        ensure!(
-            (1..=100).contains(&percent),
-            "compaction threshold must be 1..=100"
-        );
+        let trigger = crate::compaction::Trigger {
+            percent,
+            tokens: None,
+        };
+        trigger.validate()?;
         ensure!(
             self.compactor.is_none(),
             "plugin already registered a compactor"
         );
-        self.compactor = Some(SharedCompactor::new(
-            compactor,
-            crate::compaction::Trigger {
-                percent,
-                tokens: None,
-            },
-        ));
+        self.compactor = Some(SharedCompactor::new(compactor, trigger));
         Ok(())
     }
 }

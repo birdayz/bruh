@@ -55,17 +55,7 @@ pub struct Config {
 
 impl Config {
     pub fn validate(&self) -> Result<()> {
-        if let Some(percent) = self.trigger_percent {
-            anyhow::ensure!(
-                (1..=100).contains(&percent),
-                "compaction.trigger_percent must be 1..=100, not {percent}"
-            );
-        }
-        anyhow::ensure!(
-            self.trigger_tokens != Some(0),
-            "compaction.trigger_tokens must be positive"
-        );
-        Ok(())
+        self.trigger().validate()
     }
 
     pub fn trigger(&self) -> Trigger {
@@ -85,6 +75,21 @@ pub const DEFAULT_TRIGGER_PERCENT: u64 = 80;
 pub struct Trigger {
     pub percent: u64,
     pub tokens: Option<u64>,
+}
+
+impl Trigger {
+    pub fn validate(&self) -> Result<()> {
+        let percent = self.percent;
+        anyhow::ensure!(
+            (1..=100).contains(&percent),
+            "compaction.trigger_percent must be 1..=100, not {percent}"
+        );
+        anyhow::ensure!(
+            self.tokens != Some(0),
+            "compaction.trigger_tokens must be positive"
+        );
+        Ok(())
+    }
 }
 
 impl Default for Trigger {

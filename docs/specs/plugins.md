@@ -216,13 +216,11 @@ advertised to preserve the prompt prefix, but tool use is disabled. The response
 is private auxiliary work; neither its instruction nor its raw output becomes a
 conversation item. Only the validated checkpoint is committed. This preserves
 prefix-cache eligibility, not a guarantee of a cache hit or generation speed.
-It keeps the conversation's reasoning effort too, because the effort is part of
-what a provider caches: with the effort dropped, a turn at effort max had its
-summary request read only the system prompt from cache and write the rest of a
-28k context again, where with the same effort on both it read 21.7k of 27.5k
-(Sonnet 5.6, subscription). On a 366k context that miss costs more than the
-summary's own reasoning. The `chunked` engine sends a different prompt, with no
-prefix to share, and uses the provider's default effort.
+It keeps the conversation's reasoning effort too: a provider may cache the
+effort as part of the prefix, and a summary request at another effort then
+writes the whole context again instead of reading it. The `chunked` engine sends
+a different prompt, with no prefix to share, and uses the provider's default
+effort.
 
 The `chunked` engine is an explicit alternative for already oversized sessions.
 Its requests preview old tool output and omit native replay data; they are bounded
@@ -255,7 +253,10 @@ is the limit, not the cost: every request resends the whole context, so a long
 task on a 1M window pays for up to 800k tokens per request before the first
 compaction, where a smaller window would have compacted several times. The cap
 bounds that without tying it to a window size. Invalid values (a percentage
-outside 1–100, a zero token cap) are rejected as configuration errors. The size is what
+outside 1–100, a zero token cap) are rejected as configuration errors. A cap
+belongs well above what a compacted history measures (system prompt, tools,
+checkpoint, latest instruction and recent suffix): below it, every step would
+summarize again. The size is what
 history serializes to plus its image data — each image as fitted for that
 provider ([core tools](core-tools.md#images)), not as history holds it — the
 system prompt and the tool definitions, leaving out provider-native payloads minted for another model,
