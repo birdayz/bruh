@@ -494,19 +494,9 @@ class HarborProviders(unittest.TestCase):
                 "local": {"http": {"url": "http://127.0.0.1:8931/mcp", "transport": "streamable_http"}},
                 "tool": {"stdio": {"command": "npx", "args": ["-y", "server", "--flag"]}},
             })
-            if BRUH_BINARY.is_file():
-                # bruh itself accepts it: a rejected config stops it before the
-                # prompt. Disabled servers are validated but never started, so
-                # this spawns nothing and resolves no host.
-                for server in config["mcp"]["servers"].values():
-                    server["enabled"] = False
-                (home / ".bruh/config.yaml").write_text(json.dumps(config))
-                done = subprocess.run([str(BRUH_BINARY), "--provider", "anthropic/default", "--model", "m",
-                                       "--session", str(home / "s.jsonl")],
-                                      stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
-                                      env={**os.environ, "HOME": str(home), "ANTHROPIC_API_KEY": "test-key"})
-                self.assertNotIn("configuration rejected", done.stdout + done.stderr)
-                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            context = types.SimpleNamespace()
+            agent.populate_context_post_run(context)
+            self.assertEqual(context.metadata["mcp_servers"], ["local", "playwright", "tool"])
         clash = self.agent(env={"ANTHROPIC_API_KEY": "test-key"}, mcp_servers=servers[:1],
                            config={"mcp": {"servers": {"playwright": {"stdio": {"command": "x"}}}}})
         with self.assertRaisesRegex(ValueError, "playwright"):
@@ -516,6 +506,40 @@ class HarborProviders(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "headers"):
             headed.guest_config()
         self.assertIsNone(self.agent().guest_config())
+
+    @unittest.skipUnless(BRUH_BINARY.is_file(), "needs a bruh binary: set BRUH_TEST_BINARY")
+    def test_bruh_accepts_task_mcp_config(self):
+        from harbor.models.task.config import MCPServerConfig
+
+        agent = self.agent(env={"ANTHROPIC_API_KEY": "test-key"}, mcp_servers=[
+            MCPServerConfig(name="playwright", transport="sse", url="http://playwright-mcp:3080/sse"),
+            MCPServerConfig(name="tool", transport="stdio", command="npx", args=["-y", "server"]),
+        ])
+        config = agent.guest_config()
+        # Disabled servers are validated but never started: no process, no DNS.
+        for server in config["mcp"]["servers"].values():
+            server["enabled"] = False
+
+        def start(config):
+            with tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp)
+                (home / ".bruh").mkdir()
+                (home / ".bruh/config.yaml").write_text(json.dumps(config))
+                # No prompt on stdin: bruh loads the config, then exits at EOF
+                # without a model request. A rejected config stops it first.
+                return subprocess.run([str(BRUH_BINARY), "--provider", "anthropic/default", "--model", "m",
+                                       "--session", str(home / "s.jsonl")],
+                                      stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+                                      env={**os.environ, "HOME": str(home), "ANTHROPIC_API_KEY": "test-key"})
+
+        done = start(config)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        # The control: the same config without the opt-in is refused, so the run
+        # above did read and validate it.
+        del config["mcp"]["servers"]["playwright"]["http"]["allow_insecure_http"]
+        done = start(config)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("allow_insecure_http", done.stdout + done.stderr)
 
     def test_context_metadata_reads_a_v3_journal(self):
         agent = self.agent(env={"BRUH_PROVIDER": "openai-compat/work"})

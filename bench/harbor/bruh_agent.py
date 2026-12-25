@@ -348,7 +348,9 @@ class Bruh(BaseInstalledAgent):
         settings never leak in, so a run measures the configuration its job
         file names. Layers, later winning: the `config` kwarg (a YAML/JSON file
         or an inline object), then the selected non-default provider instance,
-        then `tool_mode`. YAML is a superset of JSON, so it is written as JSON.
+        then `tool_mode`, then the task's MCP servers (see _mcp_servers), added
+        to `mcp.servers`: a name the arm's config already defines is an error,
+        not an override. YAML is a superset of JSON, so it is written as JSON.
         """
         source = self.config_source
         if isinstance(source, Path):
@@ -540,7 +542,7 @@ class Bruh(BaseInstalledAgent):
             "toolchain_present": self._present,
             "build": self._build_info(),
             "skills_dir": self.skills_dir,
-            "mcp_servers": sorted(self._mcp_servers()),
+            "mcp_servers": sorted(server.name for server in self.mcp_servers),
             "session_found": stats is not None,
         }
         if stats is not None:
