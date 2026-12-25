@@ -626,6 +626,28 @@ class ExecuteEgress(unittest.TestCase):
         self.assertEqual((code, self.asked), (0, 0))
         self.assertEqual([tbench.EGRESS_ENV in c.args[1] for c in calls], [False, False])
 
+    def test_a_job_is_probed_when_one_of_its_tasks_restricts_the_network(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            for name in ("a", "b"):
+                Path(tmp, name).mkdir()
+            Path(tmp, "a", "task.toml").write_text('[agent]\nnetwork_mode = "public"\n')
+            Path(tmp, "b", "task.toml").write_text('[agent]\nnetwork_mode = "allowlist"\n')
+            dirs = {"a": Path(tmp, "a"), "b": Path(tmp, "b")}
+            manifest = {"dataset": {"name": "tb"}, "job_datasets": {"job-02": {"name": "swe"}}}
+            (run / "job-01.json").write_text(json.dumps({"datasets": [{"task_names": ["tb/a"]}]}))
+            (run / "job-02.json").write_text(json.dumps({"datasets": [{"task_names": ["swe/b"]}]}))
+            (run / "job-03.json").write_text(json.dumps({"datasets": [{"task_names": None}]}))
+            with mock.patch.object(tbench, "dataset_tasks", return_value=dirs) as tasks:
+                self.assertFalse(tbench.job_needs_egress_control(manifest, run, "job-01", {}))
+                self.assertTrue(tbench.job_needs_egress_control(manifest, run, "job-02", {}))
+                self.assertTrue(tbench.job_needs_egress_control(manifest, run, "job-03", {}))
+            self.assertEqual([c.args[0]["name"] for c in tasks.call_args_list], ["tb", "swe", "tb"])
+            self.assertEqual([c.args[2] for c in tasks.call_args_list], [["a"], ["b"], None])
+            with mock.patch.object(tbench, "dataset_tasks", side_effect=SystemExit("download failed")), \
+                 mock.patch("sys.stderr"):
+                self.assertTrue(tbench.job_needs_egress_control(manifest, run, "job-01", {}))
+
     def test_which_tasks_need_egress_control(self):
         with tempfile.TemporaryDirectory() as tmp:
             def task(name, text):

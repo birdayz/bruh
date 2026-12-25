@@ -444,11 +444,23 @@ def needs_egress_control(task_dirs: list[Path]) -> bool:
     return any(restricts(tomllib.loads((d / "task.toml").read_text())) for d in task_dirs)
 
 
-def job_needs_egress_control(manifest: dict[str, Any], run_dir: Path, name: str, env: dict[str, str]) -> bool:
+def job_dataset_tasks(manifest: dict[str, Any], run_dir: Path, name: str) -> tuple[dict[str, Any], list[str] | None]:
+    """A job's dataset and its task names (None: all of the dataset's)."""
     job = json.loads((run_dir / f"{name}.json").read_text())
     names = job["datasets"][0].get("task_names")
     tasks = [t.split("/")[-1] for t in names] if names is not None else None
-    dirs = dataset_tasks((manifest.get("job_datasets") or {}).get(name, manifest["dataset"]), env, tasks)
+    return (manifest.get("job_datasets") or {}).get(name, manifest["dataset"]), tasks
+
+
+def job_needs_egress_control(manifest: dict[str, Any], run_dir: Path, name: str, env: dict[str, str]) -> bool:
+    """Whether harbor will ask about egress control in this job; True when its tasks cannot be
+    read (probing a job that did not need it costs one container)."""
+    dataset, tasks = job_dataset_tasks(manifest, run_dir, name)
+    try:
+        dirs = dataset_tasks(dataset, env, tasks)
+    except (SystemExit, OSError, subprocess.CalledProcessError) as e:
+        print(f"tbench: {name}: cannot read its tasks ({e}); probing egress control anyway", file=sys.stderr)
+        return True
     return needs_egress_control([d for t, d in dirs.items() if tasks is None or t in tasks])
 
 
@@ -897,6 +909,10 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
             sys.exit(f"tbench: Claude sign-in: {error}")
     lanes = max(1, lanes or manifest.get("lanes") or 1)
     lock = threading.Lock()
+    # Decided here, one job after another: reading a job's tasks may download
+    # its dataset, which two lanes must not do into one directory at once.
+    egress_jobs = {name: job_needs_egress_control(manifest, run_dir, name, harbor_env())
+                   for name in manifest["jobs"] if not job_done(run_dir / name)}
 
     def run_job(name: str) -> int:
         drop_cancelled(run_dir / name)
@@ -907,10 +923,7 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
         # exactly what this job pulled.
         before = docker_images()
         if manifest.get("ready"):
-            job = json.loads((run_dir / f"{name}.json").read_text())
-            names = job["datasets"][0].get("task_names")
-            tasks = [t.split("/")[-1] for t in names] if names is not None else None
-            dataset = (manifest.get("job_datasets") or {}).get(name, manifest["dataset"])
+            dataset, tasks = job_dataset_tasks(manifest, run_dir, name)
             plan = {"dataset": dataset, "arm_specs": manifest["arms"]}
             try:
                 ready = prepare_images(plan, tasks, env, parallel=4)
@@ -924,7 +937,7 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
                 manifest["ready_images"] = images
                 manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
         try:
-            if job_needs_egress_control(manifest, run_dir, name, env):
+            if egress_jobs.get(name):
                 env = {**env, EGRESS_ENV: "1" if egress_control_support() else "0"}
         except EgressProbeError as e:
             print(f"tbench: {name} not run: {e}", file=sys.stderr)
