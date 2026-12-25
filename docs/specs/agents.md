@@ -107,7 +107,10 @@ other narrow workers rarely load skills.
   `[request #N from SENDER]` and the body; the final assistant message of the
   turn that consumes it is the answer, unless that turn ends waiting on a
   background task ([below](#a-request-waits-for-the-task-its-turn-waits-on)). A blank final message answers
-  `(no reply)`; earlier commentary in the turn is never promoted to the answer. Request numbers are unique within a
+  `(no reply)`; earlier commentary in the turn is never promoted to the answer.
+  The answer is the last final message the turn gave after it read the request:
+  a later step in which the model answers a note or a reply with silence does
+  not erase it. Known gap: #108. Request numbers are unique within a
   session and continue past every restored journal's highest.
 - To **anyone else** — the creator, a sibling, the root: a **note**,
   `[note from SENDER]`. Nothing comes back.
@@ -163,6 +166,29 @@ A child's `agents` tool acts only while that agent is live: once it is deleted
 or its session replaced, every action through it is refused, even if a new agent
 has taken the same name. The check and the action share one critical section.
 
+**Proved** for one agent's requests within one process lifetime: a request is
+answered at most once and in one place, an inbox reply to its requester or its
+`Answer`
+([`Bruh.Loop.Requests.at_most_once`](../../proofs/Bruh/Loop/Requests.lean));
+at every moment it is still owed, answered, resolved in its `Answer`, or dropped
+because its requester has no inbox any more or the session ended
+([`Bruh.Loop.Requests.never_silently_lost`](../../proofs/Bruh/Loop/Requests.lean));
+an answered request never runs
+([`Bruh.Loop.Requests.answered_never_runs`](../../proofs/Bruh/Loop/Requests.lean));
+a failed or stopped turn, a pause, a stop of an agent holding requests and a
+deletion answer everything the agent holds and leave no `Answer` waiting
+([`Bruh.Loop.Requests.failure_answers_everything`](../../proofs/Bruh/Loop/Requests.lean),
+[`Bruh.Loop.Requests.dead_slot_resolved`](../../proofs/Bruh/Loop/Requests.lean));
+and an owed request is held for a task, carried by a continued turn, still
+queued, or being served by the running turn
+([`Bruh.Loop.Requests.owed_request_reachable`](../../proofs/Bruh/Loop/Requests.lean)).
+The model is the agent's slot in the table, each step one critical section of
+the table's lock. It hides message text and what a turn does, and it assumes
+that core accepts every request it drains: no path discards one today, and
+[`Bruh.Loop.Requests.discarded_request_is_stranded`](../../proofs/Bruh/Loop/Requests.lean)
+is what would happen if one did. Across a restart, see
+[Durable agents](#durable-agents).
+
 ### A request waits for the task its turn waits on
 
 **implemented.** Ending a turn is how a child answers, so a turn that ends to
@@ -171,9 +197,10 @@ wait for its own background work must not answer with its waiting message
 work sat unfinished, and the real result, in a later turn with no requester,
 reached nobody).
 
-A background task is **waited on** when, during the turns serving the agent's
-requests, a collect of it came back not ready (`ready: false`: still pending,
-or a foreground handoff) and nothing has collected it since. It is
+A background task is **waited on** when a collect of it came back not ready
+(`ready: false`: still pending, or a foreground handoff) and nothing has
+collected it since, whoever collected: the turn itself, or a script of the
+agent's that runs in the background. It is
 **outstanding** while it runs, and after it ends until its completion notice is
 delivered. A turn that ends normally while a task it waits on is outstanding
 answers nothing: the requests it would have answered stay **held** for that
@@ -188,6 +215,11 @@ not hold it forever. A turn that starts with no held request forgets earlier
 waits, so a collect in a turn that served no request holds no later one.
 Cancelling the task ends the wait (a cancelled task is not outstanding), and an
 agent whose task table is gone was deleted, which answers anyway.
+Known gap: #112 (a hold ends only through a turn, so a task that the agent's own
+background script cancels leaves its requests held until other input arrives,
+and one that such a script collects is answered `(no reply)`; and the hold
+covers requests only, so a turn that would pass a descendant's result to its
+creator and ends waiting on a task sends its waiting message).
 
 Held requests are pending like any other and are answered at once by a stop
 (`NAME was stopped` with the held turn's last assistant message), a failure (as
@@ -332,6 +364,17 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   awaits the child. Sending without awaiting and going idle also permits that
   handshake ([scripting](scripting.md#awaiting-agents)).
 
+**Proved:** an agent awaits only agents below it, so the agents that wait for
+each other never form a cycle, every chain of waits ends at an agent that awaits
+nobody, and the waits end within a bounded number of steps
+([`Bruh.Loop.Deadlock.no_deadlock`](../../proofs/Bruh/Loop/Deadlock.lean),
+[`Bruh.Loop.Deadlock.waits_end`](../../proofs/Bruh/Loop/Deadlock.lean),
+[`Bruh.Loop.Deadlock.run_bounded`](../../proofs/Bruh/Loop/Deadlock.lean)).
+The model is the tree and who awaits whom. It assumes that a model sends
+finitely many requests and that a turn which awaits no agent ends; #101 is an
+execution in which one does not. A request held for a task lasts as long as the
+task.
+
 Tests cover an answer resolving its `Answer` and never the inbox, a released
 `Answer` (before and after arrival) delivering to the inbox once, unawaited
 requests in the same turn, stop/failure/deletion/session end rejecting, and
@@ -468,10 +511,12 @@ keeps one for the root's current conversation, not one for a conversation the
 root has since replaced, which is never delivered), so a restart while the
 recipient is mid-turn does not lose them. Delivery is at least once: an exit between the
 reply and `Replied` delivers it again on restore.
+Known gap: #110.
 
 - **Restore** uses `Agent::recover`, not `resume`: a child that was mid-turn
   continues on its own (its driver starts on the runtime note recovery queues),
-  rerunning safe calls and answering effectful ones as lost. The requests it
+  rerunning safe calls and answering effectful ones as lost. Known gap: #96.
+  The requests it
   had accepted are answered when that continued turn ends, whatever the
   outcome, even though this process never read them. Requests still queued in its
   durable inbox run as usual, and new request numbers continue past all of them.
@@ -488,7 +533,7 @@ reply and `Replied` delivers it again on restore.
   `shutdown` and closing keep their behaviour: requesters are answered, and a
   stop or pause records `Replied` for what it answered.
 - Awaiting an `Answer` is in-process only. After a restart an owed reply goes to
-  the requester's inbox, as if its `Answer` had been released.
+  the requester's inbox, as if its `Answer` had been released. Known gap: #110.
 - **Held requests** ([above](#a-request-waits-for-the-task-its-turn-waits-on))
   record `RequestHeld{id, task}` after the turn that holds them ends. On
   restore, a child that is not working keeps an owed request held for a task

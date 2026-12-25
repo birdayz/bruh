@@ -208,6 +208,12 @@ awaiting coordinator was explicitly backgrounded; a foreground coordinator may
 have to finish, time out or be explicitly cancelled first. The UI identifies the
 actual active blocker rather than labelling queued input delivered.
 
+**Proved:** an agent message, runtime input or task marker with `n` entries
+queued ahead of it is accepted within `n + 1` boundaries, whatever commands and
+blocked human input are among them
+([`Bruh.Loop.Inbox.feedback_accepted_within`](../../proofs/Bruh/Loop/Inbox.lean)).
+The model counts boundaries and has no clock.
+
 ## Ordering and commands
 
 There is one core-owned input authority, not a frontend queue or a second root
@@ -249,6 +255,20 @@ must consume an eligible entry or wait for a real state change; ineligible
 commands, stale task markers and duplicate wakeups cannot cause a provider-request
 spin. Entries already queued cannot be overtaken by later entries of their class.
 No content-based dropping or coalescing of explicit agent notes is allowed.
+
+**Proved:** within each class, entries are accepted in enqueue order and none
+is overtaken by a later entry of its class
+([`Bruh.Loop.Inbox.taken_in_order`](../../proofs/Bruh/Loop/Inbox.lean),
+[`Bruh.Loop.Inbox.no_overtaking`](../../proofs/Bruh/Loop/Inbox.lean));
+human input queued behind a running command is not accepted before the command
+finishes
+([`Bruh.Loop.Inbox.running_command_blocks_human_input`](../../proofs/Bruh/Loop/Inbox.lean));
+and a session message queued under another generation of the conversation is
+discarded, never committed
+([`Bruh.Loop.Fencing.stale_entry_is_never_committed`](../../proofs/Bruh/Loop/Fencing.lean)).
+The models are the queue and one inbox owner with its generation; each step is
+one critical section of the queue's lock. [Input](input.md#draining-and-waking)
+has the rest.
 
 ## Races, completion and failure
 
@@ -335,7 +355,14 @@ Acceptance is published only after the corresponding journal commit succeeds.
 Adjacent task markers may share one accepted Item but retain separate input IDs.
 Rejected plugin input, stale generations and obsolete task markers receive an
 explicit disposition. An input removed for acceptance is still queued until it
-commits; a failed commit must not leave it falsely labelled accepted. Queued
+commits; a failed commit must not leave it falsely labelled accepted. After a
+failed commit the rest of the drained slice is labelled discarded, not left
+queued ([input](input.md#draining-and-waking), #112). The label of a session
+message records what its sender can know: one whose owner handle is revoked
+between its drain and its commit is committed, and still gets no acceptance
+and the outcome interrupted
+([`Bruh.Loop.Fencing.revoked_yet_delivered`](../../proofs/Bruh/Loop/Fencing.lean)).
+Queued
 previews disappear on acceptance, not on provider submission, so they cannot
 appear beside a second copy of their durable message.
 
