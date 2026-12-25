@@ -559,7 +559,7 @@ def pull_image(base: str, delays: tuple[int, ...] = PULL_RETRY_DELAYS) -> None:
 
 
 class ReadyImageError(RuntimeError):
-    """A ready image could not be built; the job that needs it cannot run."""
+    """A task's image could not be pulled or its ready image built; the job that needs it cannot run."""
 
 
 def prepare_images(plan: dict[str, Any], tasks: list[str] | None, env: dict[str, str],
