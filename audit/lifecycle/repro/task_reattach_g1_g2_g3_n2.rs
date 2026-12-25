@@ -310,3 +310,80 @@ async fn audit_g3_a_collected_task_is_settled_before_the_collecting_result_is_jo
     eprintln!("AUDIT-G3 recovery's answer to the collect call x2: {answered:?}");
     assert!(!answered.iter().any(|o| o.contains("precious-output")));
 }
+
+/// What a tool sees when it starts a process: in `run` itself (`in_run`), or
+/// in the work it hands back (`deferred`).
+struct StartsAProcess {
+    in_run: bool,
+    table: crate::process::Scope,
+    seen: Arc<Mutex<Vec<(bool, bool, bool)>>>,
+}
+
+async fn start_and_look(
+    table: crate::process::Scope,
+    seen: Arc<Mutex<Vec<(bool, bool, bool)>>>,
+    in_run: bool,
+) -> Done {
+    let mut cmd = tokio::process::Command::new("sleep");
+    cmd.arg("5");
+    crate::process::isolate(&mut cmd);
+    let mut child = cmd.spawn().unwrap();
+    let group = crate::process::Group::adopt(child.id());
+    let pgid = group.pgid().unwrap();
+    seen.lock().unwrap().push((
+        in_run,
+        table.groups().contains(&pgid),
+        crate::process::Scope::root().groups().contains(&pgid),
+    ));
+    drop(group);
+    let _ = child.wait().await;
+    Done::ok("looked")
+}
+
+#[async_trait]
+impl Tool for StartsAProcess {
+    async fn run(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
+        if self.in_run {
+            ToolOut::Done(start_and_look(self.table.clone(), self.seen.clone(), true).await)
+        } else {
+            ToolOut::foreground(start_and_look(self.table.clone(), self.seen.clone(), false))
+        }
+    }
+}
+
+/// N2: a process a tool starts inside `Tool::run` is adopted into the root
+/// scope only; one started by the work it hands back is in the agent's scope.
+#[tokio::test]
+async fn audit_n2_a_process_started_inside_run_is_not_in_the_agents_scope() {
+    let session = Session::new();
+    let (mut agent, _) = session.agent(vec![
+        vec![call("p1", "inrun", "{}"), call("p2", "deferred", "{}")],
+        vec![Item::assistant("looked")],
+    ]);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let table = agent.tasks().scope().clone();
+    for (name, in_run) in [("inrun", true), ("deferred", false)] {
+        agent
+            .tool_registry()
+            .register(
+                Arc::new(StartsAProcess {
+                    in_run,
+                    table: table.clone(),
+                    seen: seen.clone(),
+                }),
+                definition(name, Async::Never),
+            )
+            .unwrap();
+    }
+    let (tx, _rx) = crate::event::channel();
+    agent.run("go", &tx).await.unwrap();
+    let mut seen = seen.lock().unwrap().clone();
+    seen.sort();
+    for (in_run, in_table, in_root) in &seen {
+        eprintln!(
+            "AUDIT-N2 process started {}: in the agent's scope: {in_table}; in the root scope: {in_root}",
+            if *in_run { "inside Tool::run" } else { "by deferred work" }
+        );
+    }
+    assert_eq!(seen, vec![(false, true, true), (true, false, true)]);
+}

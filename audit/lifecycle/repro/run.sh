@@ -18,7 +18,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$dest/target}"
 if [ ! -d "$tree" ]; then
   git -C "$repo" worktree add --detach "$tree" "$rev"
   cat "$here/scheduling_tests_f1.rs" >> "$tree/crates/core/src/scheduling_tests.rs"
-  cat "$here/task_reattach_g1_g2_g3.rs" >> "$tree/crates/core/src/agent/tests/task_reattach.rs"
+  cat "$here/task_reattach_g1_g2_g3_n2.rs" >> "$tree/crates/core/src/agent/tests/task_reattach.rs"
   cat "$here/agents_lifecycle_d1.rs" >> "$tree/crates/agents/src/tests/lifecycle.rs"
   cp "$here/audit_w1.rs" "$tree/crates/cli/tests/audit_w1.rs"
 fi
@@ -29,6 +29,9 @@ cargo test --locked -p bruh-core --lib audit_f1 -- --nocapture 2>&1 | grep -E 'A
 
 echo "== G1, G2, G3: task facts in the journal"
 cargo test --locked -p bruh-core --lib audit_g -- --nocapture --test-threads=1 2>&1 | grep -E 'AUDIT|test result'
+
+echo "== N2: a process started inside Tool::run is not in the agent's scope"
+cargo test --locked -p bruh-core --lib audit_n2 -- --nocapture --test-threads=1 2>&1 | grep -E 'AUDIT|test result'
 
 echo "== D1: a deleted agent takes another model step and writes a file"
 cargo test --locked -p bruh-agents --lib audit_d1 -- --nocapture --test-threads=1 2>&1 | grep -E 'AUDIT|test result'

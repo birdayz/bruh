@@ -13,7 +13,7 @@ audit/lifecycle/repro/run.sh /some/dir  # reuse a directory (and its target/)
 | file | applied to | finding | Lean counterpart |
 |---|---|---|---|
 | `scheduling_tests_f1.rs` | appended to `crates/core/src/scheduling_tests.rs` | F1: foreground work handed to the background keeps its foreground permit; eight such commands starve every later foreground call | `Tasks.handed_off_work_keeps_its_foreground_permit`, `Tasks.foreground_starvation` |
-| `task_reattach_g1_g2_g3.rs` | appended to `crates/core/src/agent/tests/task_reattach.rs` | G1: a background script's later background task is never journaled; G2: `TaskSettled` is journaled before `TaskStarted`; G3: a collected task is settled and its spool removed before the collecting call's result is journaled | `TaskFacts.code_start_never_journaled`, `TaskFacts.code_settled_before_started`, `TaskFacts.code_spool_removed_before_result` |
+| `task_reattach_g1_g2_g3_n2.rs` | appended to `crates/core/src/agent/tests/task_reattach.rs` | G1: a background script's later background task is never journaled; G2: `TaskSettled` is journaled before `TaskStarted`; G3: a collected task is settled and its spool removed before the collecting call's result is journaled | `TaskFacts.code_start_never_journaled`, `TaskFacts.code_settled_before_started`, `TaskFacts.code_spool_removed_before_result` (N2, in the same file: a process started inside `Tool::run` is in the root scope only; no Lean counterpart) |
 | `agents_lifecycle_d1.rs` | appended to `crates/agents/src/tests/lifecycle.rs` | D1: after `agents delete` returned, the deleted agent takes another model step and writes a file | `Retire.code_deleted_agent_acts` |
 | `audit_w1.rs` | added as `crates/cli/tests/audit_w1.rs` | W1: `Hub::end_all` closes conversations one after another; eight busy conversations exceed the 15 s exit watchdog | `Deadline.end_all_is_sequential`, `Deadline.sequential_close_exceeds_watchdog` |
 
@@ -43,6 +43,9 @@ AUDIT-G3 spool existed when x1's batch was written: true; when x2's batch was wr
 AUDIT-G3 after a crash between the batches: task open in the journal: false, spool exists: false
 AUDIT-G3 the recovered agent resolves the task's handle to: Err("task future_id …:1 predates a restart of this session, and that task was not kept: its result was collected, it was cancelled, or its loss was reported")
 AUDIT-G3 recovery's answer to the collect call x2: ["(interrupted: bruh restarted while this call was running. It may have partly run: check its effects before repeating it.)"]
+
+AUDIT-N2 process started by deferred work: in the agent's scope: true; in the root scope: true
+AUDIT-N2 process started inside Tool::run: in the agent's scope: false; in the root scope: true
 
 AUDIT-D1 delete returned ["worker"] after 31ms; worker still listed: false; file exists at return: false
 AUDIT-D1 4.5s after delete: process group alive: false; file written by the deleted agent exists: true
