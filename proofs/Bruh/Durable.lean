@@ -3,29 +3,22 @@
 
 The area module of the durable-execution audit. Models and theorems:
 
-* `Bruh.Durable.Journal`    the journal file: torn tails, atomic batches
-* `Bruh.Durable.Fold`       `Durable::fold` and what its fields mean
-* `Bruh.Durable.Machine`    the executor state machine, with exits
-* `Bruh.Durable.Safety`     its invariant
-* `Bruh.Durable.Guarantees` the guarantees that follow from it
-* `Bruh.Durable.Replay`     recovery is idempotent
-* `Bruh.Durable.CrashLoop`  the resume bound
-* `Bruh.Durable.Target`     where calls run: a resumed agent and its computer
-* `Bruh.Durable.Phase`      a resumed turn waits for what the live one did
-* `Bruh.Durable.Inbox`      the durable inbox: accepted once, never lost
-* `Bruh.Durable.Tasks`      background tasks across a restart
-* `Bruh.Durable.Liveness`   progress under explicit fairness assumptions
-
-`Machine` and what builds on it model the code with the fixes for #96 and #97.
-The model of the code before them, with the two counterexamples
-(`ran_there_then_here`, `rerun_crash_loop_unbounded`), is at commit `860010b7`
-of branch `audit/audit-durable`.
+* `Bruh.Durable.Journal`   the journal file: torn tails, atomic batches
+* `Bruh.Durable.Fold`      `Durable::fold` and what its fields mean
+* `Bruh.Durable.Machine`   the executor state machine, with exits
+* `Bruh.Durable.Safety`    its invariant and the guarantees that follow
+* `Bruh.Durable.Replay`    recovery is idempotent
+* `Bruh.Durable.CrashLoop` the resume bound: where it holds, where it fails
+* `Bruh.Durable.Target`    at-most-once across an attachment: a counterexample
+* `Bruh.Durable.Phase`     a resumed turn waits for what the live one did
+* `Bruh.Durable.Inbox`     the durable inbox: accepted once, never lost
+* `Bruh.Durable.Tasks`     background tasks across a restart
+* `Bruh.Durable.Liveness`  progress under explicit fairness assumptions
 -/
 import Bruh.Durable.Journal
 import Bruh.Durable.Fold
 import Bruh.Durable.Machine
 import Bruh.Durable.Safety
-import Bruh.Durable.Guarantees
 import Bruh.Durable.Replay
 import Bruh.Durable.CrashLoop
 import Bruh.Durable.Target
@@ -108,17 +101,13 @@ checks below fail the build if that changes (a `sorry` would show as
 #guard_msgs in
 #print axioms Bruh.Durable.honest_result
 
-/-- info: 'Bruh.Durable.lost_only_when_unsafe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Bruh.Durable.lost_only_started_effectful' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
-#print axioms Bruh.Durable.lost_only_when_unsafe
+#print axioms Bruh.Durable.lost_only_started_effectful
 
 /-- info: 'Bruh.Durable.cut_off_only_detached' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Bruh.Durable.cut_off_only_detached
-
-/-- info: 'Bruh.Durable.refused_only_routed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms Bruh.Durable.refused_only_routed
 
 /-- info: 'Bruh.Durable.attempts_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
@@ -144,41 +133,21 @@ checks below fail the build if that changes (a `sorry` would show as
 #guard_msgs in
 #print axioms Bruh.Durable.replay_ending_settles
 
-/-- info: 'Bruh.Durable.no_progress_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Bruh.Durable.provider_crash_loop_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
-#print axioms Bruh.Durable.no_progress_step
+#print axioms Bruh.Durable.provider_crash_loop_bounded
 
-/-- info: 'Bruh.Durable.crash_loop_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Bruh.Durable.provider_crash_loop_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
-#print axioms Bruh.Durable.crash_loop_bounded
+#print axioms Bruh.Durable.provider_crash_loop_ends
 
-/-- info: 'Bruh.Durable.exhausted_recovery_fails' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Bruh.Durable.rerun_crash_loop_unbounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
-#print axioms Bruh.Durable.exhausted_recovery_fails
+#print axioms Bruh.Durable.rerun_crash_loop_unbounded
 
-/-- info: 'Bruh.Durable.resumed_target' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Bruh.Durable.ran_there_then_here' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
-#print axioms Bruh.Durable.resumed_target
-
-/-- info: 'Bruh.Durable.controller_start_is_local' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms Bruh.Durable.controller_start_is_local
-
-/-- info: 'Bruh.Durable.resumed_attached_starts_nothing_here' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms Bruh.Durable.resumed_attached_starts_nothing_here
-
-/-- info: 'Bruh.Durable.remote_start_is_first' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms Bruh.Durable.remote_start_is_first
-
-/-- info: 'Bruh.Durable.remote_at_most_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms Bruh.Durable.remote_at_most_once
-
-/-- info: 'Bruh.Durable.never_both_unless_moved' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms Bruh.Durable.never_both_unless_moved
+#print axioms Bruh.Durable.ran_there_then_here
 
 /-- info: 'Bruh.Durable.Phase.recovered_eq_live' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in
@@ -216,7 +185,7 @@ checks below fail the build if that changes (a `sorry` would show as
 #guard_msgs in
 #print axioms Bruh.Durable.internal_decreases
 
-/-- info: 'Bruh.Durable.quiescent_complete' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Bruh.Durable.quiescent_complete' depends on axioms: [propext] -/
 #guard_msgs in
 #print axioms Bruh.Durable.quiescent_complete
 
@@ -228,7 +197,7 @@ checks below fail the build if that changes (a `sorry` would show as
 #guard_msgs in
 #print axioms Bruh.Durable.recovery_enabled
 
-/-- info: 'Bruh.Durable.turn_can_end' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Bruh.Durable.turn_can_end' depends on axioms: [propext] -/
 #guard_msgs in
 #print axioms Bruh.Durable.turn_can_end
 

@@ -17,8 +17,8 @@ Code modelled:
 * `crates/session-store/src/inbox.rs:189-247` `FileInbox::{put, remove, list}`
 
 Not modelled: order. `restore_durable` re-queues in ascending `(seq, id)`
-(`session-store/src/inbox.rs:245`), where `seq` is wall-clock nanoseconds made
-strictly increasing within one process (`core/src/inbox.rs:1732-1746`).
+(`crates/session-store/src/inbox.rs:245`), where `seq` is wall-clock nanoseconds made
+strictly increasing within one process (`crates/core/src/inbox.rs:1732-1746`).
 -/
 import Bruh.Durable.Fold
 
@@ -31,7 +31,7 @@ namespace Bruh.Durable.Inbox
 * `count`: how many times it was accepted into history (a ghost).
 * `put`: it was ever put (a ghost).
 * `discarded`: it was explicitly dropped: withdrawn, cleared, or its
-  conversation was replaced (`inbox.rs:938-951`, `1122-1131`, `1636-1645`).
+  conversation was replaced (`crates/core/src/inbox.rs:938-951`, `1122-1131`, `1636-1645`).
 * `queued`: it is in the executor's in-memory queue.
 * `alive`: an executor has the journal open. -/
 structure St where
@@ -43,50 +43,54 @@ structure St where
   queued : Id → Bool
   alive : Bool
 
+/-- Proof-side. The inbox of a new journal, with an executor. -/
 def St.init : St :=
   ⟨fun _ => false, fun _ => false, fun _ => 0, fun _ => false, fun _ => false, fun _ => false, true⟩
 
+/-- The transitions of one journal's inbox: producers, the executor's acceptance, exits and restores (`crates/core/src/inbox.rs:770`). -/
 inductive Step : St → St → Prop
   /-- A producer queues input: the entry is written durably, then queued
-  (`persist` then `push_stored`, `core/src/inbox.rs:782-807`;
-  `FileInbox::put`, `session-store/src/inbox.rs:190-203`). Ids are fresh
-  (a UUID, `inbox.rs:788`). -/
+  (`persist` then `push_stored`, `crates/core/src/inbox.rs:782-807`;
+  `FileInbox::put`, `crates/session-store/src/inbox.rs:190-203`). Ids are fresh
+  (a UUID, `crates/core/src/inbox.rs:788`). -/
   | put (s : St) (i : Id) (ha : s.alive = true) (hf : s.put i = false) :
       Step s { s with stored := upd s.stored i true, put := upd s.put i true,
                       queued := upd s.queued i true }
   /-- The entry is accepted: one batch commits the input and
-  `InputAccepted {ids: [i]}` (`agent.rs:2843-2844`, `2890-2904`, `3197-3212`). -/
+  `InputAccepted {ids: [i]}` (`crates/core/src/agent.rs:2843-2844`, `2890-2904`, `3197-3212`). -/
   | accept (s : St) (i : Id) (ha : s.alive = true) (hq : s.queued i = true) :
       Step s { s with accepted := upd s.accepted i true, count := upd s.count i (s.count i + 1),
                       queued := upd s.queued i false }
   /-- After the commit the entry is removed from the store, best effort
-  (`Stored::forget`, `core/src/inbox.rs:88-107`, called at `agent.rs:2845`,
+  (`Stored::forget`, `crates/core/src/inbox.rs:88-107`, called at `crates/core/src/agent.rs:2845`,
   `2905`; also what `restore_durable` does with accepted entries,
-  `inbox.rs:864-867`, `891-893`). -/
+  `crates/core/src/inbox.rs:864-867`, `891-893`). -/
   | forget (s : St) (i : Id) (hacc : s.accepted i = true) :
       Step s { s with stored := upd s.stored i false }
   /-- Queued input is dropped on purpose, and its entry with it
-  (`Inbox::withdraw`, `core/src/inbox.rs:938-951`; a replaced conversation,
-  `inbox.rs:1122-1131`, `agent.rs:2863-2871`; a cleared queue, `inbox.rs:1636-1645`). -/
+  (`Inbox::withdraw`, `crates/core/src/inbox.rs:938-951`; a replaced conversation,
+  `crates/core/src/inbox.rs:1122-1131`, `crates/core/src/agent.rs:2863-2871`; a cleared queue, `crates/core/src/inbox.rs:1636-1645`). -/
   | discard (s : St) (i : Id) (ha : s.alive = true) (hq : s.queued i = true) :
       Step s { s with stored := upd s.stored i false, discarded := upd s.discarded i true,
                       queued := upd s.queued i false }
   /-- The executor exits: the in-memory queue (`Queue::entries`,
-  `core/src/inbox.rs:117-118`) is gone. -/
+  `crates/core/src/inbox.rs:117-118`) is gone. -/
   | crash (s : St) (ha : s.alive = true) :
       Step s { s with queued := fun _ => false, alive := false }
   /-- The next executor restores the queue from the store: entries the journal
   already accepted are removed, the others are queued (`restore_durable`,
-  `core/src/inbox.rs:856-895`, from `Agent::restore_inbox`, `agent.rs:881-896`),
+  `crates/core/src/inbox.rs:856-895`, from `Agent::restore_inbox`, `crates/core/src/agent.rs:881-896`),
   into an empty queue. -/
   | restore (s : St) (ha : s.alive = false) :
       Step s { s with stored := fun i => s.stored i && !s.accepted i,
                       queued := fun i => s.stored i && !s.accepted i, alive := true }
 
+/-- Proof-side. The states an inbox can reach. -/
 inductive Reach : St → Prop
   | init : Reach St.init
   | step {s s' : St} : Reach s → Step s s' → Reach s'
 
+/-- Proof-side. The inductive invariant of the inbox. -/
 structure Inv (s : St) : Prop where
   qs : ∀ i, s.queued i = true → s.stored i = true ∧ s.accepted i = false
   sq : s.alive = true → ∀ i, s.stored i = true → s.accepted i = false → s.queued i = true

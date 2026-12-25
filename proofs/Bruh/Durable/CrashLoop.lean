@@ -1,151 +1,198 @@
 /-
-# Crash loops: the resume bound
+# Crash loops: when the resume bound holds, and when it does not
 
 RFC 0035, Bounds: "A turn resumed `MaxAttempts` (3) times without a progress
 fact ends `Failed: kept crashing` ... With unbounded crashes this still
 terminates, because progress facts are finite."
 
-This module proves it for the code with the fix for #97: the attempt count is
-reset only by progress that shows in the fold (a model step, a tool result, a
-turn boundary, or the start of a call that had not started), every recovery
-without such progress counts one, and the count is bounded.
-
-Before the fix `Durable::apply` reset the count on every `CallsStarted`, and a
-rerun commits `CallsStarted` again: the theorem `rerun_crash_loop_unbounded` at
-commit `860010b7` of this branch is the execution in which a turn is recovered
-for ever (issue #97).
-
-Code modelled: `Durable::apply`, `Durable::may_resume`
-(`crates/core/src/durable.rs`), `Agent::recover`, `Agent::replay_continuing`,
-`Agent::run_calls` (`crates/core/src/agent.rs`).
+* `provider_crash_loop_bounded`: true when the executor keeps dying in the
+  provider request: nothing is written between two recoveries but `Resumed`.
+* `rerun_crash_loop_unbounded`: false when it keeps dying in a call that
+  recovery runs again. The rerun commits `CallsStarted` again
+  (`Agent::run_calls`, `crates/core/src/agent.rs:2092-2095`), and
+  `Durable::apply` resets the attempt count on `CallsStarted`
+  (`crates/core/src/durable.rs:139-142`), so every recovery is attempt 1.
 -/
-import Bruh.Durable.Guarantees
+import Bruh.Durable.Safety
 
 namespace Bruh.Durable
 
-variable {T : Tools}
+variable {eff : Bool → Id → Effect}
 
-/-- A step made no progress the fold can see: no new call, no new answer, no
-turn boundary, an owed answer still owed (no model step), and no call newly
-started. Accepting input is not progress (`durable.rs`: "Input, including the
-note recovery itself queues, is not"). -/
-def NoProgress (s s' : St) : Prop :=
-  (∀ c, s'.d.called c = s.d.called c) ∧ (∀ c, s'.d.answer c = s.d.answer c) ∧
-  s'.d.working = s.d.working ∧ (s.d.mustAnswer = true → s'.d.mustAnswer = true) ∧
-  (∀ c, s'.d.started c = true → s.d.started c = true)
+/-! ## Bounded: dying in the provider request -/
 
-/-- **Only progress resets the count; only a recovery raises it, by one.** A
-step that makes no progress leaves the attempt count alone, unless it is an
-executor taking the journal, which adds one. -/
-theorem no_progress_step (hwf : T.WF) {s s' : St} (h : Reach T s) (st : Step T s s')
-    (hw : s.d.working = true) (hn : NoProgress s s') :
-    s'.d.attempts
-      = s.d.attempts + (if s.v.alive = false ∧ s'.v.alive = true then 1 else 0) := by
-  have hi := Reach.inv hwf h
-  obtain ⟨hcall, hans, hwk, hmust, hstart⟩ := hn
+/-- Proof-side. No executor, a running turn, complete history, an answer owed: the turn
+was cut off while the provider request was in flight. -/
+def Sampling (s : St) : Prop :=
+  s.v.alive = false ∧ s.d.working = true ∧ s.d.noPending ∧ s.d.mustAnswer = true
+
+/-- Proof-side. One restart with nothing done: an executor takes the journal (`s → s1`)
+and exits before anything else happens. -/
+def Restart (eff : Bool → Id → Effect) (s s2 : St) : Prop :=
+  ∃ s1 b, Step eff s s1 ∧ s1.v.alive = true ∧
+    s2 = { s1 with v := Vol.dead, w := { s1.w with spool := exitSpools b s1.w.spool } }
+
+/-- Proof-side. `k` such restarts in a row. -/
+inductive Restarts (eff : Bool → Id → Effect) : Nat → St → St → Prop
+  | zero (s : St) : Restarts eff 0 s s
+  | succ {k : Nat} {s s1 s2 : St} : Restart eff s s1 → Restarts eff k s1 s2 → Restarts eff (k + 1) s s2
+
+/-- Taking a turn cut off in the provider request counts one attempt and
+changes nothing else. -/
+theorem sampling_resume {s s' : St} (st : Step eff s s') (hs : Sampling s)
+    (ha : s'.v.alive = true) (hn : s.d.attempts < maxAttempts) :
+    s'.d.attempts = s.d.attempts + 1 ∧ s'.d.working = true ∧ s'.d.noPending ∧
+      s'.d.mustAnswer = true := by
+  obtain ⟨hd, hw, hp, hm⟩ := hs
   cases st
-  case accept ha hp =>
-    simp [St.commitT_d, hw, D.run, D.apply, ha]
-  case step cs ha hw' hp hm hf =>
-    exfalso
-    cases cs with
-    | nil =>
-      have := hmust hm
-      simp [St.commitT_d, D.run, D.apply] at this
-    | cons c cs =>
-      have h1 := hcall c
-      have h2 := hf c (by simp)
-      simp [St.commitT_d, D.run, D.apply, h2] at h1
-  case startGroup g b ha hne hg hf hmix =>
-    by_cases hall : g.all s.d.started = true
-    · simp [St.commitT_d, D.run, D.apply, hall, ha]
-    · exfalso
-      apply hall
-      rw [List.all_eq_true]
-      intro x hx
-      have := hstart x
-      simp [St.commitT_d, D.run, D.apply, hx] at this
-      exact this
-  case commitResult c k ha hf hall hr =>
-    exfalso
-    have h1 := hans c
-    have h2 := (hi.fp c hf).2.1
-    simp [St.commitT_d, D.run, D.apply, h2] at h1
-  case endTurn ha hw' hp hm =>
-    exfalso
-    simp [St.commitT_d, D.run, D.apply, hw] at hwk
-  case stop ids o ha hw' hi' =>
-    exfalso
-    simp [St.commitT_d, D.run, D.apply, hw] at hwk
-  case recoverIdle ha hw' =>
-    rw [hw] at hw'
-    exact absurd hw' (by simp)
-  case recoverFail ids ha hw' hn' hi' =>
-    exfalso
-    simp [St.commit, D.run, D.apply, hw] at hwk
-  case recoverEnd ha hw' hn' hp hm =>
-    exfalso
-    simp [St.commit, D.run, D.apply, hw] at hwk
-  case recoverContinue lost ha hw' hn' hc hl =>
+  case recoverContinue lost _ _ _ _ hl =>
     have hnil : lost = [] := by
       cases lost with
       | nil => rfl
       | cons x xs =>
-        exfalso
-        have h1 := hans x
-        have h2 := ((hl x).mp (by simp)).2.1
-        simp [St.commit, D.run, D.apply, h2] at h1
+        have := (hl x).mp (by simp)
+        exact absurd this.2.1 (hp x this.1)
     subst hnil
-    simp [St.commit, D.run, D.apply, ha, Vol.restored]
-  all_goals first | (simp_all; done) | (cases hal : s.v.alive <;> simp_all [Vol.dead])
+    simp_all [St.commit, D.run, D.apply, D.noPending]
+  all_goals simp_all [St.commit, D.run, D.apply, Vol.fresh, D.noPending]
+  all_goals omega
 
-/-- A stretch of execution without progress, with `k` recoveries in it. -/
-inductive Stalled (T : Tools) : Nat → St → St → Prop
-  | refl (s : St) : Stalled T 0 s s
-  | quiet {k : Nat} {s s1 s2 : St} : Step T s s1 → NoProgress s s1 →
-      ¬ (s.v.alive = false ∧ s1.v.alive = true) → Stalled T k s1 s2 → Stalled T k s s2
-  | resume {k : Nat} {s s1 s2 : St} : Step T s s1 → NoProgress s s1 →
-      s.v.alive = false → s1.v.alive = true → Stalled T k s1 s2 → Stalled T (k + 1) s s2
+/-- Once the count is exhausted, taking the turn fails it. -/
+theorem sampling_give_up {s s' : St} (st : Step eff s s') (hs : Sampling s)
+    (ha : s'.v.alive = true) (hn : maxAttempts ≤ s.d.attempts) : s'.d.working = false := by
+  obtain ⟨hd, hw, hp, hm⟩ := hs
+  cases st
+  all_goals simp_all [St.commit, D.run, D.apply, Vol.fresh, D.noPending]
+  all_goals omega
 
-/-- Without progress, the attempt count is the number of recoveries. -/
-theorem stalled_attempts (hwf : T.WF) {k : Nat} {s s' : St} (r : Stalled T k s s')
-    (h : Reach T s) (hw : s.d.working = true) :
-    s'.d.attempts = s.d.attempts + k ∧ s'.d.working = true ∧ Reach T s' := by
+/-- A journal with no running turn is not made working by a restart. -/
+theorem idle_restart {s s2 : St} (r : Restart eff s s2) (hd : s.v.alive = false)
+    (hw : s.d.working = false) : s2.v.alive = false ∧ s2.d.working = false := by
+  obtain ⟨s1, b, st, ha, rfl⟩ := r
+  refine ⟨rfl, ?_⟩
+  cases st
+  all_goals simp_all [Vol.fresh]
+
+theorem idle_restarts {k : Nat} {s s' : St} (r : Restarts eff k s s') (hd : s.v.alive = false)
+    (hw : s.d.working = false) : s'.d.working = false := by
   induction r with
-  | refl s => exact ⟨by simp, hw, h⟩
-  | quiet st hn hq _ ih =>
-    have hw1 := hn.2.2.1
-    have key := no_progress_step hwf h st hw hn
-    simp only [hq, ↓reduceIte, Nat.add_zero] at key
-    have := ih (Reach.step h st) (by rw [hw1]; exact hw)
-    rw [key] at this
-    exact this
-  | resume st hn hd ha _ ih =>
-    have hw1 := hn.2.2.1
-    have key := no_progress_step hwf h st hw hn
-    simp only [hd, ha, and_self, ↓reduceIte] at key
-    have := ih (Reach.step h st) (by rw [hw1]; exact hw)
-    refine ⟨?_, this.2⟩
-    have := this.1
+  | zero s => exact hw
+  | succ r _ ih =>
+    obtain ⟨hd1, hw1⟩ := idle_restart r hd hw
+    exact ih hd1 hw1
+
+/-- **The resume bound, where it holds.** If the executor dies in the provider
+request every time, the turn is still running after `k` restarts only if `k`
+fits in what is left of `MAX_ATTEMPTS`, and each restart counted one attempt.
+So after `MAX_ATTEMPTS` such restarts the next one fails the turn. -/
+theorem provider_crash_loop_bounded {k : Nat} {s s' : St} (r : Restarts eff k s s')
+    (hs : Sampling s) (hb : s.d.attempts ≤ maxAttempts) (hw' : s'.d.working = true) :
+    s.d.attempts + k ≤ maxAttempts ∧ s'.d.attempts = s.d.attempts + k := by
+  induction r with
+  | zero s => exact ⟨by simpa using hb, by simp⟩
+  | succ r rest ih =>
+    rename_i k s s1 s2
+    obtain ⟨sm, b, st, ha, rfl⟩ := r
+    by_cases hn : s.d.attempts < maxAttempts
+    · obtain ⟨h1, h2, h3, h4⟩ := sampling_resume st hs ha hn
+      have key : sm.d.attempts + k ≤ maxAttempts ∧ s2.d.attempts = sm.d.attempts + k :=
+        ih ⟨rfl, h2, h3, h4⟩ (show sm.d.attempts ≤ maxAttempts by omega) hw'
+      omega
+    · have hf := sampling_give_up st hs ha (by omega)
+      have := idle_restarts rest rfl hf
+      rw [this] at hw'
+      exact absurd hw' (by simp)
+
+/-- After `MAX_ATTEMPTS + 1` restarts in the provider request the turn has
+ended (as `Failed`). -/
+theorem provider_crash_loop_ends {s s' : St} (r : Restarts eff (maxAttempts + 1) s s')
+    (hs : Sampling s) (hb : s.d.attempts ≤ maxAttempts) : s'.d.working = false := by
+  cases hw : s'.d.working with
+  | false => rfl
+  | true =>
+    have := (provider_crash_loop_bounded r hs hb hw).1
     omega
 
-/-- **The resume bound.** A turn is recovered at most `MAX_ATTEMPTS` times
-without progress: in any stretch of execution with no model step, no tool
-result, no turn boundary and no call newly started, the number of recoveries
-plus the count the stretch began with is at most `MAX_ATTEMPTS`. Whatever the
-executor does in between, including running calls again, does not matter. -/
-theorem crash_loop_bounded (hwf : T.WF) {k : Nat} {s s' : St} (r : Stalled T k s s')
-    (h : Reach T s) (hw : s.d.working = true) : s.d.attempts + k ≤ maxAttempts := by
-  obtain ⟨he, _, hr⟩ := stalled_attempts hwf r h hw
-  have := attempts_bounded hwf hr
-  omega
+/-! ## Unbounded: dying in a call that recovery runs again -/
 
-/-- **Then it fails.** Once the count is exhausted, the executor that takes the
-journal ends the turn. -/
-theorem exhausted_recovery_fails {s s' : St} (st : Step T s s') (hd : s.v.alive = false)
-    (ha : s'.v.alive = true) (hw : s.d.working = true) (hn : maxAttempts ≤ s.d.attempts) :
-    s'.d.working = false := by
-  cases st <;> simp_all [St.commit, D.run, D.apply, Vol.restored]
-  all_goals omega
+/-- Proof-side. The executor is in the middle of running call `c`, the only call there is,
+with the attempt count at zero. -/
+def Looping (c : Id) (s : St) : Prop :=
+  s.v.alive = true ∧ s.v.att = false ∧ s.d.working = true ∧ s.d.attempts = 0 ∧
+  s.d.called c = true ∧ s.d.answer c = none ∧ s.d.started c = true ∧
+  (∀ x, s.d.called x = true → x = c) ∧ s.v.flying c = true ∧ s.v.launched c = true
+
+/-- A turn reaches the middle of its one call. -/
+theorem loop_base (c : Id) (hc : eff false c ≠ .detached) :
+    ∃ s, Reach eff s ∧ Looping c s ∧ s.w.runs c = 1 := by
+  have r1 := Reach.step (Reach.init (eff := eff))
+    (Step.accept _ rfl (by simp [St.init, D.init, D.noPending]))
+  have r2 := Reach.step r1
+    (Step.step _ [c] rfl (by simp [St.init, St.commit, D.init, D.run, D.apply])
+      (by simp [St.init, St.commit, D.init, D.run, D.apply, D.noPending])
+      (by simp [St.init, St.commit, D.init, D.run, D.apply])
+      (by simp [St.init, St.commit, D.init, D.run, D.apply]))
+  have r3 := Reach.step r2
+    (Step.startGroup _ [c] rfl (by simp) (by simp) (by simp [St.init, St.commit, Vol.fresh]))
+  have r4 := Reach.step r3
+    (Step.launch _ c rfl (by simp) (by simp [St.init, St.commit, Vol.fresh])
+      (by simpa [St.init, St.commit, Vol.fresh] using hc))
+  refine ⟨_, r4, ?_, ?_⟩
+  · simp [Looping, St.init, St.commit, D.init, D.run, D.apply, Vol.fresh]
+  · simp [St.init, St.commit]
+
+/-- **One more round**: the executor dies in the call, the next one recovers,
+writes `Resumed {attempt: 1}`, commits `CallsStarted` again and runs the call
+again; the attempt count is back at zero. -/
+theorem loop_step (c : Id) (hc : eff false c = .readOnly ∨ eff false c = .idempotent)
+    {s : St} (h : Reach eff s) (hl : Looping c s) :
+    ∃ s', Reach eff s' ∧ Looping c s' ∧ s'.w.runs c = s.w.runs c + 1 := by
+  obtain ⟨ha, hatt, hw, hat, hcal, hans, hsta, honly, hfly, hlau⟩ := hl
+  have hne : eff false c ≠ .effectful := by cases hc <;> simp_all
+  have hnd : eff false c ≠ .detached := by cases hc <;> simp_all
+  have r1 := Reach.step h (Step.crash s false ha)
+  have r2 := Reach.step r1
+    (Step.recoverContinue _ [] rfl (by simpa using hw) (by simp [hat, maxAttempts])
+      (by
+        simp only [D.noPending]
+        intro hx
+        exact hx.1 c hcal hans)
+      (by
+        intro x
+        simp only [List.not_mem_nil, false_iff]
+        intro hx
+        have := honly x hx.1
+        subst this
+        exact hne hx.2.2.2))
+  have r3 := Reach.step r2
+    (Step.startGroup _ [c] rfl (by simp)
+      (by simp [rerun, hcal, hans, hne])
+      (by simp [Vol.fresh]))
+  have r4 := Reach.step r3
+    (Step.launch _ c rfl (by simp) (by simp [Vol.fresh])
+      (by simpa [Vol.fresh] using hnd))
+  refine ⟨_, r4, ?_, ?_⟩
+  · simp [Looping, St.commit, D.run, D.apply, Vol.fresh, hw, hcal, hans]
+    exact honly
+  · simp [St.commit]
+
+/-- **The resume bound, where it fails.** Let `c` be a call recovery runs
+again (read-only or idempotent). For every `n` there is an execution in which
+the executor has died `n` times while running `c`, the call has been started
+`n + 1` times, and the turn is still running with its attempt count at zero:
+it never ends as `Failed`. -/
+theorem rerun_crash_loop_unbounded (c : Id)
+    (hc : eff false c = .readOnly ∨ eff false c = .idempotent) (n : Nat) :
+    ∃ s, Reach eff s ∧ s.d.working = true ∧ s.d.attempts = 0 ∧ s.w.runs c = n + 1 := by
+  have hnd : eff false c ≠ .detached := by cases hc <;> simp_all
+  suffices ∃ s, Reach eff s ∧ Looping c s ∧ s.w.runs c = n + 1 by
+    obtain ⟨s, r, l, hr⟩ := this
+    exact ⟨s, r, l.2.2.1, l.2.2.2.1, hr⟩
+  induction n with
+  | zero => exact loop_base c hnd
+  | succ n ih =>
+    obtain ⟨s, r, l, hr⟩ := ih
+    obtain ⟨s', r', l', hr'⟩ := loop_step c hc r l
+    exact ⟨s', r', l', by omega⟩
 
 end Bruh.Durable

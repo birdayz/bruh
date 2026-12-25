@@ -5,18 +5,23 @@ Correctness initiative, tracking issue
 Advisory: nothing in `crates/` or `docs/` was changed.
 
 - Code audited: `origin/main` at `05f323f7`.
-- **Two states of the model.** Sections 1 to 8 are the audit of that code; the
-  Lean tree they cite is commit `860010b7` of this branch (it contains the two
-  counterexamples). The tree at the head of the branch models the code *with
-  the fixes for #96 and #97* as designed by `fix-96-97`: section 10. Section 9
-  (draft spec text) is written for the fixed code.
+- **Two models, two branches.** Sections 1 to 8 are the audit of that code, and
+  the Lean tree on this branch (`audit/audit-durable`) models it: every theorem
+  there is about today's code, the two counterexamples included. The model of
+  the code *with the fixes for #96 and #97*, as designed by `fix-96-97`, is on
+  branch `audit/audit-durable-fixed` (`bcb47b68`): section 10. Section 9 (draft
+  spec text) is written for the fixed code; the spec PR takes from it only what
+  is true today.
 - Lean: `proofs/Bruh/Durable.lean` and `proofs/Bruh/Durable/*.lean`
   (namespace `Bruh.Durable`), Lean 4.37.1, no Mathlib, no dependencies, the
   scaffold shared with the other auditors (`proofs/lakefile.toml`,
-  `proofs/lean-toolchain`). At `860010b7`: 11 modules, about 2600 lines, 85
-  theorems, no `sorry`, 42 headline theorems guarded. At the head: 12 modules,
-  48 headline theorems guarded. `Bruh/Durable.lean` checks with `#guard_msgs`
-  that each headline theorem depends on Lean's standard axioms only. Build:
+  `proofs/lean-toolchain`). On this branch: 11 modules, about 2600 lines, 85
+  theorems, no `sorry`, 42 headline theorems guarded. On
+  `audit/audit-durable-fixed`: 12 modules, 86 theorems, 48 guarded.
+  `Bruh/Durable.lean` checks with `#guard_msgs` that each headline theorem
+  depends on Lean's standard axioms only. Every definition cites the code it
+  models as `crates/…/file.rs:LINE` at the audited commit, or is marked
+  "Proof-side". Build:
   `cd proofs && lake build` (a clean build takes about a minute and a half of
   CPU time, nearly all of it the invariant in `Safety.lean`; no warnings).
 - Reproductions: `audit/durable/repro/` (throwaway tests, run in a scratch copy
@@ -744,8 +749,8 @@ notice is owed, queued input) is listed".
 
 ## 10. After the fixes for #96 and #97
 
-`fix-96-97` sent the final design; the Lean tree at the head of this branch
-models it. The fix itself was not merged when this was written, so the new
+`fix-96-97` sent the final design; the Lean tree on branch
+`audit/audit-durable-fixed` models it. The fix itself was not merged when this was written, so the new
 definitions cite functions, not lines.
 
 ### 10.1 The design as modelled
