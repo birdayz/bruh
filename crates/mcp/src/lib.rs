@@ -1893,6 +1893,69 @@ mod tests {
         hub.close().await;
     }
 
+    /// Issue #99: a conversation opened onto a READY server while it owns one
+    /// of the server's names keeps its own tool, is told once, and leaves the
+    /// server alone; once the name is free, the server's next publication
+    /// reaches it there.
+    #[tokio::test]
+    async fn a_mount_opened_with_a_colliding_name_is_told_and_retried() {
+        let (loader, hub, plain, reconciler, mut requests) = fixture().await;
+        let mut statuses = reconciler.statuses();
+        loader.publish(configured(&[("docs", "one")]));
+        hub.handle().settle().await.unwrap();
+        let request = wait_for_catalog_test_event("MCP setup request", requests.recv())
+            .await
+            .expect("MCP connector request channel closed");
+        let closes = Arc::new(AtomicUsize::new(0));
+        let (updates, catalogs) = mpsc::channel::<Catalog>(1);
+        request
+            .answer
+            .send(Ok(Connected::new(
+                tools("docs.query"),
+                Arc::new(FakeConnection {
+                    closes: closes.clone(),
+                }),
+            )
+            .with_catalogs(catalogs)))
+            .ok()
+            .unwrap();
+        next_state(&mut statuses, "docs", |state| {
+            matches!(state, ApplyState::Ready { .. })
+        })
+        .await;
+
+        let later = Registry::new();
+        let own = later.register_set(tools("docs.query")).unwrap();
+        let _mount = reconciler.mount(&later, None);
+        assert_eq!(later.names(), ["docs.query"]);
+        assert!(later.get("docs.query").unwrap().mcp_origin().is_none());
+        assert_eq!(plain.names(), ["docs.query"]);
+        let notices = mcp_notices(&later).await;
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("`docs.query`"));
+        assert!(mcp_notices(&plain).await.is_empty());
+
+        // The name is freed; the server's next catalog arrives there.
+        own.close();
+        updates
+            .send(Catalog::from(tools("docs.query")))
+            .await
+            .unwrap();
+        next_state(&mut statuses, "docs", |state| {
+            matches!(state, ApplyState::Ready { .. })
+        })
+        .await;
+        assert_eq!(later.names(), ["docs.query"]);
+        assert!(later.get("docs.query").unwrap().mcp_origin().is_some());
+        assert!(mcp_notices(&later).await.is_empty());
+        assert_eq!(closes.load(Ordering::SeqCst), 0);
+        assert!(requests.try_recv().is_err());
+
+        drop(updates);
+        wait_for_catalog_test_event("catalog reconciler shutdown", reconciler.close()).await;
+        hub.close().await;
+    }
+
     /// Issue #99: a conversation opened later, owning one of the names a
     /// READY server publishes next, withdraws the server from its own registry
     /// and never takes the healthy connection down for anyone else. The

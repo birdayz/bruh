@@ -47,6 +47,15 @@ struct Mounted {
     rejections: BTreeMap<u64, Rejection>,
 }
 
+/// Why a mount can no longer follow a source. A name collision is not here:
+/// it stays the mount's own diagnostic.
+enum Gone {
+    /// The mount's registry was dropped.
+    Registry,
+    /// This registry closed the mount's source.
+    Source,
+}
+
 /// Why one mount keeps a source out of its registry.
 struct Rejection {
     message: String,
@@ -58,14 +67,13 @@ impl Mounted {
     /// Follow `published` in this mount. A name collision with another
     /// source of this registry withdraws the server here and is recorded as
     /// this mount's diagnostic; it is never returned, so it cannot fail the
-    /// generation for every other mount. Only `RegistryDropped` and
-    /// `SourceClosed` come back.
+    /// generation for every other mount.
     fn follow(
         &mut self,
         id: u64,
         published: &Published,
         limit: &Arc<AtomicUsize>,
-    ) -> Result<(), Rejected> {
+    ) -> Result<(), Gone> {
         match self.publish(id, published, limit) {
             Ok(()) => {
                 self.rejections.remove(&id);
@@ -95,7 +103,8 @@ impl Mounted {
                 }
                 Ok(())
             }
-            Err(error) => Err(error),
+            Err(Rejected::RegistryDropped) => Err(Gone::Registry),
+            Err(Rejected::SourceClosed) => Err(Gone::Source),
         }
     }
 
@@ -290,10 +299,8 @@ fn publish_all(
     for (mount, mounted) in mounts.iter_mut() {
         match mounted.follow(id, published, limit) {
             Ok(()) => {}
-            Err(Rejected::RegistryDropped) => dropped.push(*mount),
-            // `follow` keeps collisions in the mount; what is left is a
-            // source this registry closed.
-            Err(Rejected::SourceClosed | Rejected::DuplicateName(_)) => {
+            Err(Gone::Registry) => dropped.push(*mount),
+            Err(Gone::Source) => {
                 mounted.sources.remove(&id);
             }
         }

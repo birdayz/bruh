@@ -55,8 +55,12 @@ the server out of its registry: it withdraws the server's tools there, reports
 the collision once as a notice before the conversation's next model step, and
 retries at the server's next publication. Every other mount publishes the
 catalog as usual; the generation stays READY, its connection is not revoked
-and no other conversation sees the collision. Only a catalog that is invalid on
-its own (two tools with one name) fails the generation.
+and conversations without the collision are unaffected. A collision present in
+every mount, such as two servers whose names meet (`github` publishing
+`issues.list` and `github.issues` publishing `list`), is reported the same
+way, as each conversation's notice; the server stays READY rather than
+reconnecting in a loop it cannot win. Only a catalog that is invalid on its own
+(two tools with one name) fails the generation.
 
 What depends on the caller stays per conversation. Each mount wraps the tools
 it publishes with that conversation's secret broker, inside the output cap, so
