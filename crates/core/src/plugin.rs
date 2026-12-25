@@ -722,10 +722,7 @@ impl PluginHost {
         compactor: impl Compactor + 'static,
         percent: u64,
     ) -> Result<()> {
-        let trigger = crate::compaction::Trigger {
-            percent,
-            tokens: None,
-        };
+        let trigger = crate::compaction::Trigger::Percent(percent);
         trigger.validate()?;
         ensure!(
             self.compactor.is_none(),

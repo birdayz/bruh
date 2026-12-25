@@ -1770,13 +1770,12 @@ impl Agent {
             self.validate_startup_effort(tx).await?;
             let model = self.state.model().to_string();
             let provider = self.provider.clone();
-            let (context_window, request_limits, compaction) = self
+            let (context_window, request_limits) = self
                 .during_controls(
                     async {
                         tokio::join!(
                             provider.context_window(&model),
-                            provider.request_limits(&model),
-                            provider.compaction_trigger(&model)
+                            provider.request_limits(&model)
                         )
                     },
                     tx,
@@ -1832,7 +1831,6 @@ impl Agent {
                     context_window,
                     last_input_tokens: self.state.last_input_tokens(),
                     request_limits,
-                    compaction,
                 },
                 model,
                 effort: self.state.effort().map(String::from),

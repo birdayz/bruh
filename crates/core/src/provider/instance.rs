@@ -96,10 +96,6 @@ impl Provider for Instance {
         self.provider.request_limits(model).await
     }
 
-    async fn compaction_trigger(&self, model: &str) -> crate::compaction::TriggerSettings {
-        self.provider.compaction_trigger(model).await
-    }
-
     async fn effort_options(&self, model: &str) -> EffortOptions {
         self.provider.effort_options(model).await
     }

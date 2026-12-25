@@ -156,12 +156,16 @@ provider-controlled; generation still takes time. Select the engine in config:
 compaction:
   engine: default          # one request; chunked is the explicit bounded alternative
   structured_output: false # optional strict JSON summary (Anthropic/OpenAI-compatible)
-  trigger_percent: 80      # compact at this share of the context window (1-100)
-  trigger_tokens: 366000   # optional: also compact at this many input tokens, if lower
-  overrides:               # optional, per provider type, instance and/or model
+  # When automatic compaction runs: one of
+  #   trigger_percent: 80      (of the model's max input; the default)
+  #   trigger_tokens: 366000   (measured input tokens, at most 90% of the window)
+  trigger_percent: 80
+  overrides:               # optional; model entries beat provider entries
     - provider: {type: claude-subscription}
-      model: claude-sonnet-5-6
       trigger_tokens: 366000
+    - provider: {type: claude-subscription}
+      model: claude-haiku-5-5
+      trigger_percent: 70
 ```
 
 Both engines preserve the latest instruction/recent exchanges and only replace
@@ -483,10 +487,13 @@ Neither collects nor cancels: that stays with the model.
 
 `:compact` compacts completed history immediately. The same engine runs
 automatically, through a model interceptor, once the last request's input reaches
-`compaction.trigger_percent` of the model's context window (80 by default), or
-`compaction.trigger_tokens` input tokens if that is set and lower. Image count and
-request size against the provider's limits trigger it at the same percentage.
-Manual and automatic compaction do not have separate algorithms.
+80% of the model's context window, unless configured otherwise: a different
+percentage or a fixed number of input tokens, globally or per provider and model
+(see the configuration above), never above 90% of the window. A configuration
+change applies to running sessions from their next model step. Image count and
+request size against the provider's limits trigger it at the same percentage (80%
+with a token trigger). Manual and automatic compaction do not have separate
+algorithms.
 
 The built-in engine is a hybrid, not just “send everything to an LLM and ask it
 to be shorter”:

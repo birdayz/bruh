@@ -43,22 +43,23 @@ pub enum Engine {
 pub struct Config {
     pub engine: Engine,
     pub structured_output: bool,
-    /// Share of each limit (1–100) at which automatic compaction runs;
-    /// [`DEFAULT_TRIGGER_PERCENT`] when unset.
+    /// The global trigger: at most one of `trigger_percent` and
+    /// `trigger_tokens`. Nothing set means 80%.
+    ///
+    /// Share of each limit (1–100), the model's max input tokens among them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger_percent: Option<u64>,
-    /// Measured input tokens at which automatic compaction also runs, if that
-    /// comes before the percentage of the window.
+    /// Measured input tokens.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger_tokens: Option<u64>,
-    /// Trigger settings for a provider type, instance and/or model.
+    /// Triggers for a provider type, instance and/or model.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<Override>,
 }
 
 impl Config {
     pub fn validate(&self) -> Result<()> {
-        self.settings().validate("compaction")?;
+        self.settings().trigger("compaction")?;
         let mut seen = std::collections::BTreeSet::new();
         for (i, entry) in self.overrides.iter().enumerate() {
             let at = format!("compaction.overrides[{i}]");
@@ -70,7 +71,10 @@ impl Config {
                 entry.provider.name.as_deref() != Some("") && entry.model.as_deref() != Some(""),
                 "{at}: a provider name or model, when given, must not be empty"
             );
-            entry.settings().validate(&at)?;
+            anyhow::ensure!(
+                entry.settings().trigger(&at)?.is_some(),
+                "{at} sets no trigger: give trigger_percent or trigger_tokens"
+            );
             anyhow::ensure!(
                 seen.insert((&entry.provider.kind, &entry.provider.name, &entry.model)),
                 "{at} repeats an earlier entry's provider and model"
@@ -79,24 +83,57 @@ impl Config {
         Ok(())
     }
 
-    /// Everything that decides when this configuration compacts.
+    /// Everything that decides when this configuration compacts, validated.
     pub fn triggers(&self) -> Triggers {
+        let resolved = |settings: TriggerSettings| settings.trigger("").ok().flatten();
         Triggers {
-            global: self.settings(),
-            overrides: self.overrides.clone(),
+            global: resolved(self.settings()),
+            overrides: self
+                .overrides
+                .iter()
+                .filter_map(|entry| Some((entry.clone(), resolved(entry.settings())?)))
+                .collect(),
         }
     }
 
     fn settings(&self) -> TriggerSettings {
         TriggerSettings {
-            percent: self.trigger_percent,
-            tokens: self.trigger_tokens,
+            trigger_percent: self.trigger_percent,
+            trigger_tokens: self.trigger_tokens,
         }
     }
 }
 
-/// Trigger settings for the provider type `provider.type`, narrowed to one
-/// instance by `provider.name` and/or to one model by `model`.
+/// One trigger as configured: at most one of a percentage and a token count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct TriggerSettings {
+    trigger_percent: Option<u64>,
+    trigger_tokens: Option<u64>,
+}
+
+impl TriggerSettings {
+    /// The trigger these settings name, `None` when they name none, or an
+    /// error when they name more than one or a value out of range.
+    fn trigger(&self, at: &str) -> Result<Option<Trigger>> {
+        let trigger = match (self.trigger_percent, self.trigger_tokens) {
+            (None, None) => None,
+            (Some(percent), None) => Some(Trigger::Percent(percent)),
+            (None, Some(tokens)) => Some(Trigger::Tokens(tokens)),
+            (Some(_), Some(_)) => {
+                anyhow::bail!("{at}: set trigger_percent or trigger_tokens, not both")
+            }
+        };
+        if let Some(trigger) = trigger {
+            trigger
+                .validate()
+                .map_err(|error| anyhow::anyhow!("{at}: {error}"))?;
+        }
+        Ok(trigger)
+    }
+}
+
+/// A trigger for the provider type `provider.type`, narrowed to one instance
+/// by `provider.name` and/or to one model by `model`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Override {
@@ -112,8 +149,8 @@ pub struct Override {
 impl Override {
     fn settings(&self) -> TriggerSettings {
         TriggerSettings {
-            percent: self.trigger_percent,
-            tokens: self.trigger_tokens,
+            trigger_percent: self.trigger_percent,
+            trigger_tokens: self.trigger_tokens,
         }
     }
 
@@ -127,9 +164,9 @@ impl Override {
             && self.model.as_ref().is_none_or(|m| m == model)
     }
 
-    /// Type and model before type and instance before type alone.
-    fn specificity(&self) -> u8 {
-        u8::from(self.provider.name.is_some()) + 2 * u8::from(self.model.is_some())
+    /// A model entry beats a provider entry; naming the instance breaks ties.
+    fn specificity(&self) -> (bool, bool) {
+        (self.model.is_some(), self.provider.name.is_some())
     }
 }
 
@@ -143,126 +180,72 @@ pub struct ProviderMatch {
     pub name: Option<String>,
 }
 
-/// Trigger fields as configured, or as a provider supplies them for a model.
-/// An unset field falls through to the next, less specific setting.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct TriggerSettings {
-    pub percent: Option<u64>,
-    pub tokens: Option<u64>,
-}
-
-impl TriggerSettings {
-    fn or(self, base: TriggerSettings) -> TriggerSettings {
-        TriggerSettings {
-            percent: self.percent.or(base.percent),
-            tokens: self.tokens.or(base.tokens),
-        }
-    }
-
-    fn validate(self, at: &str) -> Result<()> {
-        if let Some(percent) = self.percent {
-            anyhow::ensure!(
-                (1..=100).contains(&percent),
-                "{at}.trigger_percent must be 1..=100, not {percent}"
-            );
-        }
-        anyhow::ensure!(
-            self.tokens != Some(0),
-            "{at}.trigger_tokens must be positive"
-        );
-        Ok(())
-    }
-
-    /// Only the fields in range: a provider's out-of-range default is ignored.
-    fn sane(self) -> TriggerSettings {
-        TriggerSettings {
-            percent: self.percent.filter(|p| (1..=100).contains(p)),
-            tokens: self.tokens.filter(|t| *t > 0),
-        }
-    }
-}
-
 /// All the trigger configuration of one compactor generation, resolved per
 /// request for the provider instance and model it calls.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Triggers {
-    global: TriggerSettings,
-    overrides: Vec<Override>,
+    global: Option<Trigger>,
+    overrides: Vec<(Override, Trigger)>,
 }
 
 impl Triggers {
-    /// The same trigger for every provider and model, provider defaults aside.
+    /// The same trigger for every provider and model.
     pub fn fixed(trigger: Trigger) -> Self {
         Triggers {
-            global: TriggerSettings {
-                percent: Some(trigger.percent),
-                tokens: trigger.tokens,
-            },
+            global: Some(trigger),
             overrides: Vec::new(),
         }
     }
 
-    /// Field by field, the most specific setting first: overrides for type,
-    /// instance and model; then type and model; type and instance; type; the
-    /// global settings; the provider's default for the model; 80% and no cap.
-    pub fn resolve(
-        &self,
-        provider: &crate::provider::ProviderId,
-        model: &str,
-        provider_default: TriggerSettings,
-    ) -> Trigger {
-        let mut matching: Vec<&Override> = self
-            .overrides
+    /// The most specific setting that applies: a model entry, then a provider
+    /// entry, then the global setting, then 80%.
+    pub fn resolve(&self, provider: &crate::provider::ProviderId, model: &str) -> Trigger {
+        self.overrides
             .iter()
-            .filter(|entry| entry.matches(provider, model))
-            .collect();
-        matching.sort_by_key(|entry| std::cmp::Reverse(entry.specificity()));
-        let settings = matching
-            .iter()
-            .fold(TriggerSettings::default(), |acc, entry| {
-                acc.or(entry.settings())
-            })
+            .filter(|(entry, _)| entry.matches(provider, model))
+            .max_by_key(|(entry, _)| entry.specificity())
+            .map(|(_, trigger)| *trigger)
             .or(self.global)
-            .or(provider_default.sane());
-        Trigger {
-            percent: settings.percent.unwrap_or(DEFAULT_TRIGGER_PERCENT),
-            tokens: settings.tokens,
-        }
+            .unwrap_or_default()
     }
 }
 
-/// Percentage of the model context at which automatic compaction runs.
+/// Percentage of each limit at which automatic compaction runs by default.
 pub const DEFAULT_TRIGGER_PERCENT: u64 = 80;
 
-/// When automatic compaction runs: at `percent` of any level's limit, or once
-/// the measured input reaches `tokens`, whichever comes first.
+/// The latest any trigger fires, as a percentage of its limit: the summary
+/// request reads the whole context plus the last step's growth, then writes
+/// the summary, and all of it has to fit the window.
+pub const CEILING_PERCENT: u64 = 90;
+
+/// When automatic compaction runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Trigger {
-    pub percent: u64,
-    pub tokens: Option<u64>,
+pub enum Trigger {
+    /// At this percentage of each limit: the window, image count, request size.
+    Percent(u64),
+    /// Once the measured input reaches this many tokens; the request limits at
+    /// the default percentage.
+    Tokens(u64),
 }
 
 impl Trigger {
     pub fn validate(&self) -> Result<()> {
-        let percent = self.percent;
-        anyhow::ensure!(
-            (1..=100).contains(&percent),
-            "compaction.trigger_percent must be 1..=100, not {percent}"
-        );
-        anyhow::ensure!(
-            self.tokens != Some(0),
-            "compaction.trigger_tokens must be positive"
-        );
+        match *self {
+            Trigger::Percent(percent) => anyhow::ensure!(
+                (1..=100).contains(&percent),
+                "trigger_percent must be 1..=100, not {percent}"
+            ),
+            Trigger::Tokens(tokens) => {
+                anyhow::ensure!(tokens > 0, "trigger_tokens must be positive")
+            }
+        }
         Ok(())
     }
 }
 
 impl Default for Trigger {
     fn default() -> Self {
-        Trigger {
-            percent: DEFAULT_TRIGGER_PERCENT,
-            tokens: None,
-        }
+        Trigger::Percent(DEFAULT_TRIGGER_PERCENT)
     }
 }
 
@@ -341,12 +324,9 @@ impl SharedCompactor {
     }
 
     /// The trigger for the provider instance and model this call goes to.
+    #[cfg(test)]
     fn trigger(&self, call: &ModelCall) -> Result<Trigger> {
-        Ok(self
-            .0
-            .pin()?
-            .triggers
-            .resolve(&call.provider, &call.model, call.model_info.compaction))
+        Ok(self.0.pin()?.triggers.resolve(&call.provider, &call.model))
     }
 }
 
@@ -378,13 +358,29 @@ impl CompactorInterceptor {
     }
 }
 
+/// Whether `trigger` fires for this call, never later than the ceiling: a
+/// percentage above it is taken as the ceiling, and a token count is clamped
+/// to the ceiling's share of the window when the window is known.
 fn should_compact(call: &ModelCall, trigger: Trigger) -> bool {
     let levels = levels(call);
-    let tokens = levels[0]
-        .used
-        .zip(trigger.tokens)
-        .is_some_and(|(used, cap)| used >= cap);
-    tokens || levels.iter().any(|level| level.reaches(trigger.percent))
+    match trigger {
+        Trigger::Percent(percent) => {
+            let percent = percent.min(CEILING_PERCENT);
+            levels.iter().any(|level| level.reaches(percent))
+        }
+        Trigger::Tokens(tokens) => {
+            let ceiling = levels[0]
+                .limit
+                .map(|window| u128::from(window) * u128::from(CEILING_PERCENT) / 100);
+            let tokens = ceiling.map_or(u128::from(tokens), |c| c.min(u128::from(tokens)));
+            levels[0]
+                .used
+                .is_some_and(|used| u128::from(used) >= tokens)
+                || levels[1..]
+                    .iter()
+                    .any(|level| level.reaches(DEFAULT_TRIGGER_PERCENT))
+        }
+    }
 }
 
 /// One quantity a request must keep under its provider's limit.
@@ -555,9 +551,15 @@ impl ModelInterceptor for CompactorInterceptor {
                 .await,
             tools: call.tools.clone(),
         };
-        if should_compact(&sent, self.compactor.trigger(&sent)?) {
-            let history = self
-                .compactor
+        // One generation for the decision and the compaction it starts: a
+        // reload meanwhile applies from the next step.
+        let instance = self.compactor.0.pin()?;
+        let trigger = instance.triggers.resolve(&sent.provider, &sent.model);
+        if should_compact(&sent, trigger) {
+            let history = instance
+                .engine
+                .lock()
+                .await
                 .compact(&call.history, cx)
                 .await
                 .context("automatic compaction failed")?
@@ -1606,7 +1608,6 @@ mod tests {
                 context_window: window,
                 last_input_tokens: used,
                 request_limits: Default::default(),
-                compaction: Default::default(),
             },
             effort: None,
             system: String::new(),
@@ -1627,46 +1628,57 @@ mod tests {
     }
 
     #[test]
-    fn a_token_cap_compacts_before_the_percentage_whichever_comes_first() {
-        let capped = |percent, tokens| {
-            CompactorInterceptor::with_trigger(
-                ChunkedCompactor::default(),
-                Trigger {
-                    percent,
-                    tokens: Some(tokens),
-                },
-            )
-        };
-        let interceptor = capped(80, 366_000);
+    fn a_token_trigger_compacts_at_its_count_whatever_the_window() {
+        let tokens =
+            |n| CompactorInterceptor::with_trigger(ChunkedCompactor::default(), Trigger::Tokens(n));
+        let interceptor = tokens(366_000);
         assert!(!interceptor.should_compact(&call(Some(365_999), Some(1_000_000))));
         assert!(interceptor.should_compact(&call(Some(366_000), Some(1_000_000))));
-        // A small window still compacts at its percentage, below the cap.
-        assert!(interceptor.should_compact(&call(Some(160_000), Some(200_000))));
-        assert!(!interceptor.should_compact(&call(Some(159_999), Some(200_000))));
-        // The cap needs no window, only a measurement.
+        // A token trigger is not also a percentage: 85% of a small window does
+        // not fire it (its ceiling there is 90%, 180k).
+        assert!(!interceptor.should_compact(&call(Some(170_000), Some(200_000))));
+        // It needs no window, only a measurement.
         assert!(interceptor.should_compact(&call(Some(400_000), None)));
         assert!(!interceptor.should_compact(&call(None, None)));
-        // The percentage is configurable on its own.
-        let low = CompactorInterceptor::with_trigger(
-            ChunkedCompactor::default(),
-            Trigger {
-                percent: 50,
-                tokens: None,
+        // The request limits still fire at the default percentage.
+        let mut images = with_images(
+            80,
+            1,
+            crate::provider::RequestLimits {
+                images: Some(100),
+                bytes: None,
+                ..Default::default()
             },
         );
+        images.model_info.last_input_tokens = Some(1);
+        assert!(interceptor.should_compact(&images));
+        // A percentage is configurable on its own.
+        let low =
+            CompactorInterceptor::with_trigger(ChunkedCompactor::default(), Trigger::Percent(50));
         assert!(low.should_compact(&call(Some(50), Some(100))));
         assert!(!low.should_compact(&call(Some(49), Some(100))));
+        // Never later than the ceiling, 90% of the window: a count above it,
+        // even above the window itself, is clamped there, per request.
+        let big = tokens(2_000_000);
+        assert!(!big.should_compact(&call(Some(899_999), Some(1_000_000))));
+        assert!(big.should_compact(&call(Some(900_000), Some(1_000_000))));
+        let provider_wide = tokens(366_000);
+        assert!(!provider_wide.should_compact(&call(Some(179_999), Some(200_000))));
+        assert!(provider_wide.should_compact(&call(Some(180_000), Some(200_000))));
+        // A percentage near 100 is taken as the ceiling too.
+        let full =
+            CompactorInterceptor::with_trigger(ChunkedCompactor::default(), Trigger::Percent(100));
+        assert!(!full.should_compact(&call(Some(89), Some(100))));
+        assert!(full.should_compact(&call(Some(90), Some(100))));
     }
 
     fn resolve(config: &Config, kind: &str, name: &str, model: &str) -> Trigger {
-        config.triggers().resolve(
-            &crate::provider::ProviderId::new(kind, name),
-            model,
-            TriggerSettings::default(),
-        )
+        config
+            .triggers()
+            .resolve(&crate::provider::ProviderId::new(kind, name), model)
     }
 
-    fn entry(kind: &str, name: Option<&str>, model: Option<&str>, tokens: u64) -> Override {
+    fn entry(kind: &str, name: Option<&str>, model: Option<&str>) -> Override {
         Override {
             provider: ProviderMatch {
                 kind: kind.into(),
@@ -1674,49 +1686,63 @@ mod tests {
             },
             model: model.map(Into::into),
             trigger_percent: None,
-            trigger_tokens: Some(tokens),
+            trigger_tokens: None,
+        }
+    }
+
+    fn tokens(entry: Override, n: u64) -> Override {
+        Override {
+            trigger_tokens: Some(n),
+            ..entry
         }
     }
 
     #[test]
-    fn trigger_settings_default_to_80_percent_and_are_validated() {
+    fn the_default_is_80_percent_and_triggers_are_validated() {
         assert_eq!(
             resolve(&Config::default(), "a", "x", "m"),
-            Trigger::default()
+            Trigger::Percent(80)
         );
-        assert_eq!(Trigger::default().percent, DEFAULT_TRIGGER_PERCENT);
-        assert_eq!(Trigger::default().tokens, None);
-        let config = Config {
-            trigger_percent: Some(60),
-            trigger_tokens: Some(366_000),
-            ..Default::default()
-        };
-        config.validate().unwrap();
         assert_eq!(
-            build(config.clone()).triggers().resolve(
-                &crate::provider::ProviderId::new("a", "x"),
-                "m",
-                TriggerSettings::default()
-            ),
-            Trigger {
-                percent: 60,
-                tokens: Some(366_000)
-            }
+            Trigger::default(),
+            Trigger::Percent(DEFAULT_TRIGGER_PERCENT)
         );
+        for (config, trigger) in [
+            (
+                Config {
+                    trigger_tokens: Some(366_000),
+                    ..Default::default()
+                },
+                Trigger::Tokens(366_000),
+            ),
+            (
+                Config {
+                    trigger_percent: Some(60),
+                    ..Default::default()
+                },
+                Trigger::Percent(60),
+            ),
+            (Config::default(), Trigger::Percent(80)),
+        ] {
+            config.validate().unwrap();
+            assert_eq!(
+                build(config.clone())
+                    .triggers()
+                    .resolve(&crate::provider::ProviderId::new("a", "x"), "m"),
+                trigger,
+                "{config:?}"
+            );
+        }
         let with = |overrides| Config {
             overrides,
             ..Default::default()
         };
-        let repeated = with(vec![
-            entry("a", None, Some("m"), 1),
-            entry("a", None, Some("m"), 2),
-        ]);
-        let nameless = with(vec![entry("", None, None, 1)]);
-        let zero = with(vec![entry("a", Some("x"), None, 0)]);
-        for bad in [repeated, nameless, zero] {
-            assert!(bad.validate().is_err(), "{bad:?}");
-        }
         for bad in [
+            Config {
+                trigger_percent: Some(80),
+                trigger_tokens: Some(366_000),
+                ..Default::default()
+            },
             Config {
                 trigger_percent: Some(0),
                 ..Default::default()
@@ -1729,98 +1755,72 @@ mod tests {
                 trigger_tokens: Some(0),
                 ..Default::default()
             },
+            with(vec![
+                tokens(entry("a", None, Some("m")), 1),
+                tokens(entry("a", None, Some("m")), 2),
+            ]),
+            with(vec![tokens(entry("", None, None), 1)]),
+            with(vec![entry("a", None, None)]),
+            with(vec![Override {
+                trigger_percent: Some(50),
+                ..tokens(entry("a", None, None), 1)
+            }]),
         ] {
             assert!(bad.validate().is_err(), "{bad:?}");
         }
     }
 
-    /// Each field resolves on its own, the most specific setting first; the
-    /// provider's default only fills what the user left unset.
+    /// A model entry beats a provider entry, which beats the global setting;
+    /// an entry replaces the whole trigger.
     #[test]
-    fn triggers_resolve_per_provider_and_model_most_specific_first() {
+    fn triggers_resolve_model_over_provider_over_global() {
         let config = Config {
             trigger_tokens: Some(400_000),
             overrides: vec![
-                entry("sub", None, None, 366_000),
-                entry("sub", Some("work"), None, 300_000),
-                entry("sub", None, Some("big"), 250_000),
-                entry("sub", Some("work"), Some("big"), 200_000),
+                tokens(entry("sub", None, None), 366_000),
+                tokens(entry("sub", Some("work"), None), 300_000),
                 Override {
-                    trigger_percent: Some(60),
-                    trigger_tokens: None,
-                    ..entry("sub", Some("home"), None, 1)
+                    trigger_percent: Some(70),
+                    ..entry("sub", None, Some("big"))
+                },
+                tokens(entry("sub", Some("work"), Some("big")), 200_000),
+                Override {
+                    trigger_percent: Some(50),
+                    ..entry("sub", Some("home"), Some("tiny"))
                 },
             ],
             ..Default::default()
         };
         config.validate().unwrap();
-        let tokens = |kind, name, model| resolve(&config, kind, name, model).tokens;
-        assert_eq!(tokens("other", "default", "big"), Some(400_000));
-        assert_eq!(tokens("sub", "default", "small"), Some(366_000));
-        assert_eq!(tokens("sub", "work", "small"), Some(300_000));
-        assert_eq!(tokens("sub", "default", "big"), Some(250_000));
-        assert_eq!(tokens("sub", "work", "big"), Some(200_000));
-        // An entry that sets only the percentage leaves the cap to the next one.
+        let at = |kind, name, model| resolve(&config, kind, name, model);
+        assert_eq!(at("other", "default", "big"), Trigger::Tokens(400_000));
+        assert_eq!(at("sub", "default", "small"), Trigger::Tokens(366_000));
+        assert_eq!(at("sub", "work", "small"), Trigger::Tokens(300_000));
+        assert_eq!(at("sub", "default", "big"), Trigger::Percent(70));
         assert_eq!(
-            resolve(&config, "sub", "home", "small"),
-            Trigger {
-                percent: 60,
-                tokens: Some(366_000)
-            }
+            at("sub", "work", "big"),
+            Trigger::Tokens(200_000),
+            "model and instance beat model alone"
         );
-
-        let provider_default = TriggerSettings {
-            percent: Some(70),
-            tokens: Some(500_000),
-        };
-        let id = crate::provider::ProviderId::new("sub", "default");
+        let mut no_combined = config.clone();
+        no_combined.overrides.remove(3);
         assert_eq!(
-            Config::default()
-                .triggers()
-                .resolve(&id, "m", provider_default),
-            Trigger {
-                percent: 70,
-                tokens: Some(500_000)
-            },
-            "with nothing configured the provider's default applies"
+            resolve(&no_combined, "sub", "work", "big"),
+            Trigger::Percent(70),
+            "model beats instance"
         );
-        assert_eq!(
-            config.triggers().resolve(&id, "small", provider_default),
-            Trigger {
-                percent: 70,
-                tokens: Some(366_000)
-            },
-            "any user setting wins over the provider's"
-        );
-        assert_eq!(
-            Config::default().triggers().resolve(
-                &id,
-                "m",
-                TriggerSettings {
-                    percent: Some(0),
-                    tokens: Some(0)
-                }
-            ),
-            Trigger::default(),
-            "an out-of-range provider default is ignored"
-        );
+        assert_eq!(at("sub", "home", "tiny"), Trigger::Percent(50));
+        assert_eq!(at("sub", "home", "small"), Trigger::Tokens(366_000));
     }
 
-    /// The interceptor resolves against the call's provider, model and the
-    /// provider default it carries.
+    /// The interceptor resolves against the call's provider and model.
     #[test]
-    fn the_interceptor_uses_the_calls_provider_default_and_overrides() {
-        let interceptor = CompactorInterceptor::new(ChunkedCompactor::default());
-        let mut capped = call(Some(366_000), Some(1_000_000));
-        assert!(!interceptor.should_compact(&capped));
-        capped.model_info.compaction = TriggerSettings {
-            percent: None,
-            tokens: Some(366_000),
-        };
-        assert!(interceptor.should_compact(&capped));
-
+    fn the_interceptor_uses_the_calls_provider_and_model() {
         let config = Config {
-            overrides: vec![entry("test", Some("default"), Some("test-model"), 100_000)],
+            overrides: vec![tokens(
+                entry("test", Some("default"), Some("test-model")),
+                100_000,
+            )],
             ..Default::default()
         };
         let configured = CompactorInterceptor {
@@ -1830,6 +1830,11 @@ mod tests {
         let mut elsewhere = call(Some(100_000), Some(1_000_000));
         elsewhere.provider = crate::provider::ProviderId::new("test", "other");
         assert!(!configured.should_compact(&elsewhere));
+        elsewhere.model_info.last_input_tokens = Some(800_000);
+        assert!(
+            configured.should_compact(&elsewhere),
+            "elsewhere, the default 80%"
+        );
     }
 
     /// A call far from its window, carrying `count` images of `bytes` each.

@@ -627,15 +627,7 @@ and they live with the code that declares them: each provider's
 measured. Documented figures have been wrong in both directions, and a
 service's limits can differ by which model it routes to. A provider that has
 not measured declares nothing, and only its window (or a configured
-`compaction.trigger_tokens`) triggers compaction.
-
-A provider may also supply its own compaction trigger for a model,
-`compaction_trigger(model)`: a percentage of the window and/or a token cap,
-used when the user configured neither for it (see [plugins](plugins.md)). The
-default is none, which leaves the built-in 80% of the window. It is how a
-provider whose models have a very large window keeps each request from resending
-most of it before the first compaction; its value and the measurement behind it
-belong in that provider's crate.
+token trigger) triggers compaction.
 
 Measuring cheaply: invalid base64 is refused before anything is processed, which
 is enough where an edge proxy enforces the size. Where image validation runs
