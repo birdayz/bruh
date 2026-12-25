@@ -418,9 +418,14 @@ From the other auditors (their theorems, their branches):
   (their finding).
 - L2 (audit-lifecycle): stop and delete reach `reply_to` exactly once per held request; the end
   of the table replies to nobody and rejects waiting `Answer`s.
-- C (audit-config): a configuration reload neither drops nor re-delivers queued input. Not
-  confirmed by them; nothing in the queue code reads configuration except the tool catalog
-  snapshot per model step.
+- C (audit-config, confirmed by their reading): a configuration reload neither drops nor
+  re-delivers queued input. Nothing in `crates/config`, the tool registry, `core/src/managed.rs`
+  or the MCP reconciler references the inbox; a publication only changes what the next snapshot
+  holds. Per model step the loop takes one tool catalog snapshot (core/src/agent.rs:1827; their
+  `Bruh.Config.Tools.calls_resolve_against_advertised`), copies the retry policy
+  (agent.rs:1841), and the compaction interceptor holds the compactor generation through the
+  provider request (core/src/compaction.rs:556-577, their reference). None of these touch the
+  queue.
 
 Of the models:
 
