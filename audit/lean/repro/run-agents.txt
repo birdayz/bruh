@@ -1,0 +1,39 @@
+START Fri Dec 25 06:28:43 PM CET 2026
+     Running unittests src/lib.rs (<scratch>/repro/target/debug/deps/bruh_agents-9af89a53c750db60)
+
+running 2 tests
+test tests::repro_audit::repro_finding1_a_reply_to_the_root_is_lost_across_a_restart ... REPRO1 root durable inbox (/tmp/.tmpjn3AQH/sessions/root.jsonl.inbox): [
+    "{\"id\":\"87d74a6e-181f-4490-8c26-2c5f10cc92ed\",\"seq\":1798219914331676279,\"kind\":\"user\",\"text\":\"typed while the root is busy\"}",
+]
+REPRO1 after restart: root inbox=["typed while the root is busy"] child owes={}
+
+thread 'tests::repro_audit::repro_finding1_a_reply_to_the_root_is_lost_across_a_restart' (1328203) panicked at crates/agents/src/tests/repro_audit.rs:200:5:
+assertion `left == right` failed: a reply the child recorded as delivered survives the restart
+  left: ["typed while the root is busy"]
+ right: ["typed while the root is busy", "[reply from worker to #1]\nthe answer"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test tests::repro_audit::repro_finding2_silent_step_after_a_joined_note_erases_the_answer ... REPRO2 helper turns=1 last_reply=None
+REPRO2 helper journal=[
+    "User: [request #1 from root]\nwhat is the answer?",
+    "Assistant: The answer is 42.",
+    "User: [note from peer]\nfyi: unrelated",
+]
+REPRO2 root inbox=["[reply from helper to #1]\n(no reply)"]
+
+thread 'tests::repro_audit::repro_finding2_silent_step_after_a_joined_note_erases_the_answer' (1328912) panicked at crates/agents/src/tests/repro_audit.rs:80:5:
+assertion `left == right` failed: the requester gets the final message of the turn that consumed its request
+  left: ["[reply from helper to #1]\n(no reply)"]
+ right: ["[reply from helper to #1]\nThe answer is 42."]
+FAILED
+
+failures:
+
+failures:
+    tests::repro_audit::repro_finding1_a_reply_to_the_root_is_lost_across_a_restart
+    tests::repro_audit::repro_finding2_silent_step_after_a_joined_note_erases_the_answer
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 135 filtered out; finished in 1.58s
+
+error: test failed, to rerun pass `-p bruh-agents --lib`
+EXIT 101 Fri Dec 25 06:31:55 PM CET 2026
