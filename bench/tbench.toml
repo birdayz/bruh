@@ -496,19 +496,19 @@ chunk = 10
 # bruh-script-claude at the compaction-trigger commit, default trigger (80% of
 # the window): the A/B baseline.
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-08d52653-x" }
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-71515000-x" }
 env = { BRUH_PROVIDER = "claude-subscription/default" }
 
 [arms.bruh-script-claude-cap366k]
 # The same binary, compacting at 366k input tokens, where Claude Code does.
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-08d52653-x", config = { compaction = { trigger_tokens = 366000 } } }
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-71515000-x", config = { compaction = { trigger_tokens = 366000 } } }
 env = { BRUH_PROVIDER = "claude-subscription/default" }
 
 [arms.bruh-script-claude-cap100k]
 # Smoke for the compactor itself: compacts early and often (100k).
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-08d52653-x", config = { compaction = { trigger_tokens = 100000 } } }
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-71515000-x", config = { compaction = { trigger_tokens = 100000 } } }
 env = { BRUH_PROVIDER = "claude-subscription/default" }
 
 [arms.claude-code-board]
