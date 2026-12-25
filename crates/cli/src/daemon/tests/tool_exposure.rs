@@ -25,7 +25,6 @@ async fn all_frontend_builds_apply_minimal_mode_and_existing_children_follow_rel
         let factory = CliFactory {
             provider: provider.clone(),
             providers,
-            provider_config: hub.handle().current().value.clone(),
             session_plugins: Default::default(),
             provider_login: None,
             config: hub.handle(),
@@ -208,7 +207,6 @@ async fn all_frontend_builds_apply_script_mode_exposing_only_script() {
         let factory = CliFactory {
             provider: provider.clone(),
             providers,
-            provider_config: hub.handle().current().value.clone(),
             session_plugins: Default::default(),
             provider_login: None,
             config: hub.handle(),

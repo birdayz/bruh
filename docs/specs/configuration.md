@@ -11,10 +11,11 @@ typed selector and one of three contracts:
   Factory failure, panic or a 30-second preparation deadline preserves the active
   generation and reports a diagnostic.
 - **Reconciled**: an existing stateful controller receives a typed section handle
-  and owns application and revocation (MCP and SSH computer providers). This is an explicit
-  lifecycle delegation, not an implicit permission to ignore updates.
+  and owns application and revocation (MCP, SSH computer providers, and model
+  provider instances). This is an explicit lifecycle delegation, not an
+  implicit permission to ignore updates.
 - **Restart required**: changes are diagnosed and do not claim to have been applied.
-  Startup selection and provider settings currently use this contract.
+  Startup selection currently uses this contract.
 
 Registration is sealed before attachment to the live source. Missing/duplicate
 owners are errors; the application schema's section inventory is exhaustive.
@@ -23,10 +24,11 @@ settings. Stateless embedders may explicitly construct fixed handles. Pure view
 projections have section ownership and value-based publication too; their selectors
 and projection functions must be fast, total, and free of I/O.
 
-## Startup provider settings
+## Provider settings
 
-The compiled provider factories construct a startup registry in CLI/TUI and
-web. `providers` groups named instances by implementation kind:
+The compiled provider factories construct the process's provider registry at
+startup, and it is reconciled on reload (below). `providers` groups named
+instances by implementation kind:
 
 ```yaml
 providers:
@@ -59,7 +61,8 @@ An omitted kind retains its built-in `default` instance, so an absent or empty
 with exactly its named instances; an empty map disables it. There are no bare-kind
 aliases or implicit first-account selection. A selected
 instance that no longer exists is unavailable, not silently replaced by another
-account. Unknown kinds, malformed instance maps and invalid settings fail startup.
+account. Unknown kinds, malformed instance maps and invalid settings fail startup,
+and are rejected without effect when they arrive by reload.
 The old `providers.<kind>.<setting>` shape is not supported.
 
 Providers that call a model API over HTTP accept an `extra_headers` map of header
@@ -80,10 +83,28 @@ README, not the shared schema. Named instances are the foundation for future
 routing features; this change does not infer quota exhaustion or automatically
 switch accounts, and passive quota metadata remains independent of inference.
 
-Provider definitions are restart-only. Editing the section reports a
-restart-required diagnostic, not replacement of the active registry or a change
-to an in-flight request. Every session and child agent retains its startup
-instances until the process restarts.
+Provider definitions are reconciled live. One reconciler per process (the
+daemon, the [embedded host](daemon.md#the-embedded-host) of an interactive
+terminal, or the plain line reader) owns the registry; every conversation, model
+picker (Ctrl-P, the web UI's model selector), child-agent factory, resume and
+fork shares it, and a session's own components only acknowledge the section.
+An accepted edit builds the next set of instances off the async executor: an
+instance whose settings are unchanged keeps its handle (its clients, quota cache
+and sign-in state), an added or changed one is constructed, a removed one leaves
+the registry. Publication orders the settings plugins decode and the sign-in
+bindings before the registry, so an instance anyone can find already has both;
+only the reconciler publishes, so a build abandoned at the deadline that finishes
+later changes nothing. A factory error, panic or the 30-second deadline keeps
+the whole active registry and reports one diagnostic; identical failed settings
+are not retried on unrelated edits.
+
+Reload changes what later selections find, never an operation in flight. A
+running conversation keeps the instance it holds until it selects one again; a
+new conversation, child agent, resume or fork resolves its instance at that
+moment. A removed instance stays usable by whoever holds it and is unavailable
+to everything else. A terminal's provider list is a cache of its host's,
+re-listed with every readiness refresh, so an open picker adds instances
+configured since it was opened.
 
 ## Generations
 

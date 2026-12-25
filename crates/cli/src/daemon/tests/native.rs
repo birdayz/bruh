@@ -77,7 +77,6 @@ fn factory(
         CliFactory {
             provider: daemon_instance,
             providers,
-            provider_config: hub.handle().current().value.clone(),
             session_plugins: Default::default(),
             provider_login: None,
             config: hub.handle(),
@@ -539,7 +538,6 @@ async fn daemon_conversation_creation_defers_effort_validation_without_waiting_o
     let factory = CliFactory {
         provider,
         providers,
-        provider_config: hub.handle().current().value.clone(),
         session_plugins: Default::default(),
         provider_login: None,
         config: hub.handle(),

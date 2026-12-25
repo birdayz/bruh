@@ -4090,6 +4090,7 @@ impl Ui {
         let refresh = providers.refresh();
         tokio::pin!(refresh);
         let mut refreshing = true;
+        let mut names = names.to_vec();
         let mut fetch = futures_util::stream::FuturesUnordered::new();
 
         let mut quota = quota::Pane::default();
@@ -4132,12 +4133,21 @@ impl Ui {
                     match result {
                         // Load independent catalogs concurrently, so a held
                         // lookup never keeps the others on "loading…".
-                        Ok(list) => fetch.extend(names.iter().cloned().map(|name| {
-                            let entry = listed(&list, &name).cloned();
-                            load_catalog(providers.clone(), entry, name)
-                        })),
+                        Ok(list) => {
+                            // Instances the host's configuration added or
+                            // removed since the picker opened.
+                            let current = provider_names(&list);
+                            if current != names {
+                                picker.sync(current.clone());
+                                names = current;
+                            }
+                            fetch.extend(names.iter().cloned().map(|name| {
+                                let entry = listed(&list, &name).cloned();
+                                load_catalog(providers.clone(), entry, name)
+                            }))
+                        }
                         Err(error) => {
-                            for name in names {
+                            for name in &names {
                                 picker.set_unavailable(name, error.to_string());
                             }
                         }

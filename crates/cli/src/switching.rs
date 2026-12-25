@@ -16,8 +16,6 @@ use crate::configuration::plugins::session::SessionPlugins;
 pub(crate) struct Switcher {
     opts: crate::Opts,
     providers: Providers,
-    // Late sessions compose clients from the same startup generation.
-    provider_config: Arc<bruh_config::Config>,
     session_plugins: SessionPlugins,
     config: bruh_config::ConfigHandle<bruh_config::Config>,
     store: Option<Arc<dyn SessionStore>>,
@@ -37,7 +35,6 @@ impl Switcher {
     pub(crate) fn new(
         opts: crate::Opts,
         providers: Providers,
-        provider_config: Arc<bruh_config::Config>,
         session_plugins: SessionPlugins,
         config: bruh_config::ConfigHandle<bruh_config::Config>,
         store: Option<Arc<dyn SessionStore>>,
@@ -47,7 +44,6 @@ impl Switcher {
         Self {
             opts,
             providers,
-            provider_config,
             session_plugins,
             config,
             store,
@@ -83,16 +79,12 @@ impl Switcher {
             "invalid_cwd: target session working directory does not exist ({})",
             loaded.meta.cwd
         );
-        let provider = self
-            .providers
-            .get(&loaded.meta.provider)
-            .cloned()
-            .with_context(|| {
-                format!(
-                    "provider_unavailable: session needs unavailable provider `{}`",
-                    loaded.meta.provider
-                )
-            })?;
+        let provider = self.providers.get(&loaded.meta.provider).with_context(|| {
+            format!(
+                "provider_unavailable: session needs unavailable provider `{}`",
+                loaded.meta.provider
+            )
+        })?;
         provider.ready()?;
         let mut opts = self.opts.clone();
         opts.provider = loaded.meta.provider.clone();
@@ -105,7 +97,6 @@ impl Switcher {
         let factory = crate::daemon::CliFactory::for_switches_with_vault_hub(
             provider,
             self.providers.clone(),
-            self.provider_config.clone(),
             self.session_plugins.clone(),
             self.config.clone(),
             opts,

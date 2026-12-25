@@ -59,11 +59,11 @@ pub async fn run(
             }
         }
     }
-    let providers = crate::providers(process, &config)?;
-    let provider_login = process.providers.interactive_logins(&config, &providers)?;
+    let live_providers = crate::live_providers(process, &config)?;
+    let providers = live_providers.registry();
+    let provider_login = live_providers.login();
     let provider = providers
         .get(&opts.provider)
-        .cloned()
         .ok_or_else(|| anyhow::anyhow!("unknown provider `{}`", opts.provider))?;
     let root = default_sessions_dir()
         .parent()
@@ -107,25 +107,30 @@ pub async fn run(
     let log: Notice = Arc::new(|message| {
         eprintln!("{}", crate::render::diagnostic_text(&message));
     });
-    let host_mcp = match host_mcp::HostMcp::start(&hub.handle(), options.cwd.clone(), log).await {
-        Ok(host) => Arc::new(host),
-        Err(error) => {
-            hub.close().await;
-            loader.close().await;
-            return Err(error);
-        }
-    };
-    let provider_config = Arc::new(config);
+    let host_mcp =
+        match host_mcp::HostMcp::start(&hub.handle(), options.cwd.clone(), log.clone()).await {
+            Ok(host) => Arc::new(host),
+            Err(error) => {
+                hub.close().await;
+                loader.close().await;
+                return Err(error);
+            }
+        };
+    // Every conversation, picker and child agent shares this registry; the
+    // task follows `providers` until the daemon ends.
+    let provider_log = log.clone();
+    let _following_providers = live_providers
+        .clone()
+        .follow(hub.handle(), move |message| provider_log(message));
     let session_plugins = SessionPlugins::new(
         process.clone(),
-        provider_config.clone(),
+        live_providers.applied(),
         opts.only.as_deref(),
     );
     let factory = Arc::new(CliFactory {
         provider,
         providers,
         provider_login,
-        provider_config,
         session_plugins,
         config: hub.handle(),
         vault_hub,
@@ -227,8 +232,6 @@ pub(crate) struct CliFactory {
     provider: Arc<dyn Provider>,
     providers: bruh_core::provider::Providers,
     provider_login: Option<Arc<dyn bruh_core::provider::ProviderLogin>>,
-    // Provider clients are restart-only, even for sessions created after reload.
-    provider_config: Arc<bruh_config::Config>,
     session_plugins: SessionPlugins,
     config: bruh_config::ConfigHandle<bruh_config::Config>,
     vault_hub: Arc<bruh_secrets::VaultHub>,
@@ -274,7 +277,7 @@ impl CliFactory {
 
     fn resume_selection(&self, meta: &bruh_core::session::Meta) -> Result<Self> {
         let mut factory = self.clone();
-        factory.provider = self.providers.get(&meta.provider).cloned().ok_or_else(|| {
+        factory.provider = self.providers.get(&meta.provider).ok_or_else(|| {
             anyhow::anyhow!("session needs unavailable provider `{}`", meta.provider)
         })?;
         factory.opts.provider = meta.provider.clone();
@@ -290,7 +293,6 @@ impl CliFactory {
     pub(crate) fn for_switches(
         provider: Arc<dyn Provider>,
         providers: bruh_core::provider::Providers,
-        provider_config: Arc<bruh_config::Config>,
         config: bruh_config::ConfigHandle<bruh_config::Config>,
         opts: Opts,
     ) -> Self {
@@ -299,7 +301,6 @@ impl CliFactory {
         Self::for_switches_with_vault_hub(
             provider,
             providers,
-            provider_config,
             SessionPlugins::default(),
             config,
             opts,
@@ -312,7 +313,6 @@ impl CliFactory {
     pub(crate) fn for_switches_with_vault_hub(
         provider: Arc<dyn Provider>,
         providers: bruh_core::provider::Providers,
-        provider_config: Arc<bruh_config::Config>,
         session_plugins: SessionPlugins,
         config: bruh_config::ConfigHandle<bruh_config::Config>,
         opts: Opts,
@@ -323,7 +323,6 @@ impl CliFactory {
             provider,
             providers,
             provider_login: None,
-            provider_config,
             session_plugins,
             config,
             vault_hub,
@@ -380,7 +379,6 @@ impl CliFactory {
             factory.provider = self
                 .providers
                 .get(&id)
-                .cloned()
                 .ok_or_else(|| anyhow::anyhow!("unknown provider `{id}`"))?;
             opts.provider = id;
             opts.provider_explicit = true;
@@ -551,14 +549,21 @@ impl CliFactory {
         fork: bool,
         browsers: Option<bruh_browser::BrowserCatalog>,
     ) -> Result<TerminalSession> {
+        // The selected instance as the registry has it now: settings edited
+        // since this factory chose it apply to the new conversation, and a
+        // removed instance is unavailable (docs/specs/configuration.md).
+        let provider = self
+            .providers
+            .get(&self.provider.id())
+            .ok_or_else(|| anyhow::anyhow!("unknown provider `{}`", self.provider.id()))?;
         // A frontend can open an unauthenticated account solely to sign in.
         // Other unready providers still fail before constructing resources.
         if !self
             .provider_login
             .as_ref()
-            .is_some_and(|login| login.supports(&self.provider.id()))
+            .is_some_and(|login| login.supports(&provider.id()))
         {
-            self.provider.ready()?;
+            provider.ready()?;
         }
         let terminal = terminal_notice.is_some();
         // An embedded host shares its terminal's screen: every conversation
@@ -668,8 +673,7 @@ impl CliFactory {
             );
             toolbox.register(widgets.clone(), widgets.definition())?;
         }
-        let mut component_config = (*initial.value).clone();
-        component_config.providers = self.provider_config.providers.clone();
+        let component_config = (*initial.value).clone();
         let mut components = crate::configuration::Components::new(component_config).await?;
         toolbox.set_exposure_policy(components.tool_exposure.clone());
         let mut script =
@@ -740,7 +744,7 @@ impl CliFactory {
             session_agents.add_agent_tools(Arc::new(elicitation));
         }
         session_agents.register_tools(&toolbox, bruh_agents::ROOT)?;
-        let mut agent = Agent::new(self.provider.clone(), toolbox, ToolCtx { cwd: cwd.clone() })
+        let mut agent = Agent::new(provider, toolbox, ToolCtx { cwd: cwd.clone() })
             .with_automatic_names(crate::automatic_names::enabled())
             .with_managed_retry(components.retry.clone())?
             .with_system(system)
@@ -1309,7 +1313,6 @@ impl bruh_web::Factory for CliFactory {
         let id = id.unwrap_or(&default);
         self.providers
             .get(id)
-            .cloned()
             .ok_or_else(|| anyhow::anyhow!("Unknown provider `{id}`"))
     }
     fn provider_login(&self) -> Option<Arc<dyn bruh_core::provider::ProviderLogin>> {
@@ -1318,11 +1321,11 @@ impl bruh_web::Factory for CliFactory {
 
     fn providers(&self) -> Vec<bruh_web::ProviderChoice> {
         self.providers
-            .names()
+            .instances()
             .into_iter()
-            .map(|id| bruh_web::ProviderChoice {
-                id: id.clone(),
-                available: self.providers.get(id).unwrap().ready().is_ok(),
+            .map(|provider| bruh_web::ProviderChoice {
+                id: provider.id(),
+                available: provider.ready().is_ok(),
             })
             .collect()
     }

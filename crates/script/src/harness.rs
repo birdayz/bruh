@@ -169,11 +169,11 @@ impl HarnessHost {
                     .transpose()
                     .map_err(|error| error.to_string())?;
                 let mut rows = Vec::new();
-                for name in self.providers.names() {
+                for provider in self.providers.instances() {
+                    let name = &provider.id();
                     if selected.as_ref().is_some_and(|provider| provider != name) {
                         continue;
                     }
-                    let provider = self.providers.get(name).expect("registered");
                     for model in provider.models().await {
                         if [&name.kind, &name.name, &model]
                             .into_iter()

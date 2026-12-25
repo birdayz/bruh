@@ -203,13 +203,7 @@ async fn chart_prompts_are_web_only_for_roots_children_resumes_and_forks() {
         };
         opts.no_browser = true;
         opts.no_desktop = true;
-        let factory = CliFactory::for_switches(
-            provider.clone(),
-            providers,
-            hub.handle().current().value.clone(),
-            hub.handle(),
-            opts,
-        );
+        let factory = CliFactory::for_switches(provider.clone(), providers, hub.handle(), opts);
         let meta = bruh_core::session::Meta {
             provider: provider.id(),
             model: provider.default_model().into(),

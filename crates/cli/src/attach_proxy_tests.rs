@@ -155,6 +155,8 @@ struct FixtureFactory {
     options: Mutex<Vec<pb::ConversationOptions>>,
     work: Option<Arc<HeldWork>>,
     login: Mutex<Option<Arc<dyn ProviderLogin>>>,
+    /// Instances configured after the fixture started, listed as unavailable.
+    added: Mutex<Vec<ProviderId>>,
 }
 
 #[async_trait]
@@ -243,10 +245,21 @@ impl bruh_web::Factory for FixtureFactory {
         Ok(self.source.clone())
     }
     fn providers(&self) -> Vec<bruh_web::ProviderChoice> {
-        vec![bruh_web::ProviderChoice {
+        let mut choices = vec![bruh_web::ProviderChoice {
             id: self.source.id(),
             available: self.source.ready().is_ok(),
-        }]
+        }];
+        choices.extend(
+            self.added
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|id| bruh_web::ProviderChoice {
+                    id: id.clone(),
+                    available: false,
+                }),
+        );
+        choices
     }
     fn provider_login(&self) -> Option<Arc<dyn ProviderLogin>> {
         self.login.lock().unwrap().clone()
@@ -272,6 +285,7 @@ impl Fixture {
             options: Mutex::new(Vec::new()),
             work,
             login: Mutex::new(None),
+            added: Mutex::new(Vec::new()),
         });
         let options = bruh_web::Options::new(
             "127.0.0.1:7777".parse().unwrap(),
@@ -366,6 +380,39 @@ impl ProviderLogin for LoginFixture {
             Ok(())
         })
     }
+}
+
+#[tokio::test]
+async fn attached_refresh_relists_instances_the_daemon_added_or_removed() {
+    let fixture = Fixture::new(json!([]), None).await;
+    let id = fixture.create(fixture.dir.path(), None).await;
+    let attached = fixture.attach(&id).await;
+    let link = &attached.link;
+    let source = fixture.factory.source.id();
+    let ids = |list: pb::ListProvidersResponse| -> Vec<ProviderId> {
+        list.providers
+            .iter()
+            .filter_map(|p| p.id.as_option().map(bruh_tui::link::provider_id))
+            .collect()
+    };
+    let added = ProviderId::new("fixture-added", "personal");
+    assert_eq!(ids(link.refresh().await.unwrap()), vec![source.clone()]);
+
+    // The host's configuration gains an instance: the next refresh (Ctrl-P
+    // opens with one) lists it, and the terminal's cached list follows.
+    fixture.factory.added.lock().unwrap().push(added.clone());
+    link.refresh().await.unwrap();
+    assert_eq!(
+        ids(bruh_tui::link::Providers::list(&**link)),
+        vec![source.clone(), added.clone()]
+    );
+
+    fixture.factory.added.lock().unwrap().clear();
+    link.refresh().await.unwrap();
+    assert_eq!(
+        ids(bruh_tui::link::Providers::list(&**link)),
+        vec![source.clone()]
+    );
 }
 
 #[tokio::test]

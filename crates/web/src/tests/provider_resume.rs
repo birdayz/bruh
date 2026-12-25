@@ -203,7 +203,6 @@ impl Factory for DefaultResumeFactory {
         let startup = ProviderId::new("preflight", "startup");
         self.providers
             .get(id.unwrap_or(&startup))
-            .cloned()
             .ok_or_else(|| anyhow::anyhow!("Unknown saved provider instance"))
     }
 

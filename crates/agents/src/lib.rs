@@ -2151,14 +2151,14 @@ impl Agents {
                         providers
                             .names()
                             .into_iter()
-                            .map(ToString::to_string)
+                            .map(|id| id.to_string())
                             .collect::<Vec<_>>()
                             .join(", ")
                     );
                 }
                 vec![name.clone()]
             }
-            None => providers.names().into_iter().cloned().collect(),
+            None => providers.names(),
         };
         let mut out = String::new();
         if let Some(settings) = &mine {

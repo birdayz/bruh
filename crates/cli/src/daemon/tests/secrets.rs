@@ -65,7 +65,6 @@ async fn cli_factory_shares_vault_hub_isolates_brokers_and_guards_tools() {
     let factory = CliFactory {
         provider: provider.clone(),
         providers: providers.clone(),
-        provider_config: hub.handle().current().value.clone(),
         session_plugins: Default::default(),
         provider_login: None,
         config: hub.handle(),
@@ -189,7 +188,6 @@ async fn cli_factory_shares_vault_hub_isolates_brokers_and_guards_tools() {
     let disabled_factory = CliFactory {
         provider,
         providers,
-        provider_config: hub.handle().current().value.clone(),
         session_plugins: Default::default(),
         provider_login: None,
         config: hub.handle(),

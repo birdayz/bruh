@@ -34,9 +34,9 @@ impl crate::link::Providers for LocalProviders {
                 .names()
                 .into_iter()
                 .filter_map(|id| {
-                    let provider = self.0.get(id)?;
+                    let provider = self.0.get(&id)?;
                     Some(pb::Provider {
-                        id: identity(id).into(),
+                        id: identity(&id).into(),
                         available: provider.ready().is_ok(),
                         default_model: provider.default_model().into(),
                         ..Default::default()
@@ -57,7 +57,7 @@ impl crate::link::Providers for LocalProviders {
         provider: &ProviderId,
         model: &str,
     ) -> BoxFuture<'static, Result<pb::GetModelInfoResponse>> {
-        let source = self.0.get(provider).cloned();
+        let source = self.0.get(provider);
         let provider = provider.clone();
         let model = model.to_string();
         Box::pin(async move {

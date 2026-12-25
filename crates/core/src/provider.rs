@@ -652,15 +652,22 @@ pub fn parse_retry_after_secs(value: &str) -> Option<Duration> {
     value.trim().parse::<u64>().ok().map(Duration::from_secs)
 }
 
+type ProviderEntries = std::collections::BTreeMap<ProviderId, Arc<dyn Provider>>;
+
 /// The provider instances this harness can select, keyed by their full identity.
 ///
 /// Core cannot name a provider — the crates that implement them depend on this
 /// one, not the other way round — so the binary fills this in with raw compiled
 /// providers or named [`Instance`] wrappers. Unknown identities do not alias a
 /// default instance or fall back to another type/name pair.
+///
+/// A live registry: clones share it, so a configuration reconciler that
+/// [`replace`](Self::replace)s the instances is seen by every session, picker
+/// and child-agent factory holding a clone. Lookups return owned handles; an
+/// operation that already holds an instance keeps it across a replacement.
 #[derive(Default, Clone)]
 pub struct Providers {
-    entries: std::collections::BTreeMap<ProviderId, Arc<dyn Provider>>,
+    entries: Arc<std::sync::RwLock<Arc<ProviderEntries>>>,
 }
 
 impl Providers {
@@ -668,31 +675,63 @@ impl Providers {
         Self::default()
     }
 
+    fn current(&self) -> Arc<ProviderEntries> {
+        self.entries
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Keyed by the provider's own structured `id()`, never by its wire name.
     /// Registration does not change provider-owned Items or opaque namespaces.
+    /// Every clone of this registry sees the new instance.
     pub fn register(&mut self, provider: Arc<dyn Provider>) -> &mut Self {
-        self.entries.insert(provider.id(), provider);
+        let mut entries = self
+            .entries
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::make_mut(&mut entries).insert(provider.id(), provider);
+        drop(entries);
         self
     }
 
-    pub fn get(&self, id: &ProviderId) -> Option<&Arc<dyn Provider>> {
-        self.entries.get(id)
+    /// Atomically replace every instance, for every clone. Instances that a
+    /// caller wants to keep (unchanged settings) are passed again by handle.
+    pub fn replace(&self, providers: impl IntoIterator<Item = Arc<dyn Provider>>) {
+        let entries: ProviderEntries = providers
+            .into_iter()
+            .map(|provider| (provider.id(), provider))
+            .collect();
+        *self
+            .entries
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(entries);
     }
 
-    pub fn names(&self) -> Vec<&ProviderId> {
-        self.entries.keys().collect()
+    pub fn get(&self, id: &ProviderId) -> Option<Arc<dyn Provider>> {
+        self.current().get(id).cloned()
+    }
+
+    pub fn names(&self) -> Vec<ProviderId> {
+        self.current().keys().cloned().collect()
+    }
+
+    /// Every instance at this moment, in identity order.
+    pub fn instances(&self) -> Vec<Arc<dyn Provider>> {
+        self.current().values().cloned().collect()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.current().is_empty()
     }
 
     /// The one after `id`, wrapping. What a cycle key binds to.
-    pub fn next_after(&self, id: &ProviderId) -> Option<&Arc<dyn Provider>> {
-        let names = self.names();
+    pub fn next_after(&self, id: &ProviderId) -> Option<Arc<dyn Provider>> {
+        let entries = self.current();
+        let names: Vec<_> = entries.keys().collect();
         let at = names.iter().position(|entry| *entry == id)?;
         let next = names[(at + 1) % names.len()];
-        self.get(next)
+        entries.get(next).cloned()
     }
 }
 
@@ -782,8 +821,8 @@ mod registry_tests {
         assert_eq!(
             r.names(),
             [
-                &ProviderId::default_instance("anthropic"),
-                &ProviderId::default_instance("openai-compat"),
+                ProviderId::default_instance("anthropic"),
+                ProviderId::default_instance("openai-compat"),
             ]
         );
         assert_eq!(
@@ -794,6 +833,31 @@ mod registry_tests {
         );
         // The error path a misspelled --provider takes.
         assert!(r.get(&ProviderId::default_instance("codux")).is_none());
+    }
+
+    #[test]
+    fn clones_share_one_live_registry() {
+        let r = registry();
+        let held = r.get(&ProviderId::default_instance("anthropic")).unwrap();
+        let view = r.clone();
+        r.replace([
+            r.get(&ProviderId::default_instance("openai-compat"))
+                .unwrap(),
+            Arc::new(Fake("added", vec!["new-model"])) as Arc<dyn Provider>,
+        ]);
+        assert_eq!(
+            view.names(),
+            [
+                ProviderId::default_instance("added"),
+                ProviderId::default_instance("openai-compat"),
+            ]
+        );
+        assert!(
+            view.get(&ProviderId::default_instance("anthropic"))
+                .is_none()
+        );
+        // What an operation already holds outlives its removal.
+        assert_eq!(held.name(), "anthropic");
     }
 
     #[test]

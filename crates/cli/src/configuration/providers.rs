@@ -12,7 +12,10 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub(super) mod builtins;
+mod live;
 mod login;
+
+pub(crate) use live::{AppliedConfig, LiveProviders};
 
 use login::ConfiguredLogins;
 pub use login::LoginFlow;
@@ -48,6 +51,20 @@ impl ProviderKinds {
     }
 
     pub(crate) fn instances(&self, config: &Config) -> Result<Providers> {
+        let mut providers = Providers::new();
+        for provider in self.build(config, |_, _| None)? {
+            providers.register(provider);
+        }
+        Ok(providers)
+    }
+
+    /// Construct every instance `config` names, asking `reuse` first for an
+    /// existing instance with exactly these settings. All or nothing.
+    fn build(
+        &self,
+        config: &Config,
+        reuse: impl Fn(&ProviderId, &Value) -> Option<Arc<dyn Provider>>,
+    ) -> Result<Vec<Arc<dyn Provider>>> {
         for kind in config.providers.keys() {
             ensure!(
                 self.kind(kind).is_some(),
@@ -59,9 +76,17 @@ impl ProviderKinds {
                     .join(", ")
             );
         }
-        let mut providers = Providers::new();
+        let mut providers = Vec::new();
         for kind in &self.providers {
             let name = kind.name();
+            let mut add = |id: ProviderId, settings: Value| -> Result<()> {
+                let provider = match reuse(&id, &settings) {
+                    Some(provider) => provider,
+                    None => build_instance(kind.as_ref(), id, settings)?,
+                };
+                providers.push(provider);
+                Ok(())
+            };
             match config.providers.get(name) {
                 Some(instances) => {
                     for (instance, settings) in instances {
@@ -69,20 +94,31 @@ impl ProviderKinds {
                         id.validate()?;
                         let settings = serde_json::to_value(settings)
                             .with_context(|| settings_context(&id))?;
-                        providers.register(build_instance(kind.as_ref(), id, settings)?);
+                        add(id, settings)?;
                     }
                 }
-                None if kind.has_default() => {
-                    providers.register(build_instance(
-                        kind.as_ref(),
-                        ProviderId::default_instance(name),
-                        Value::Null,
-                    )?);
-                }
+                None if kind.has_default() => add(ProviderId::default_instance(name), Value::Null)?,
                 None => {}
             }
         }
         Ok(providers)
+    }
+
+    /// The instances for `next`, keeping every instance of `current` whose
+    /// settings are the same in `previous` (its quota cache, sign-in state and
+    /// clients survive), and constructing only added or changed ones.
+    pub(crate) fn rebuild(
+        &self,
+        previous: &Config,
+        next: &Config,
+        current: &Providers,
+    ) -> Result<Vec<Arc<dyn Provider>>> {
+        self.build(next, |id, settings| {
+            let unchanged = self
+                .settings(previous, id)
+                .is_ok_and(|before| before == *settings);
+            unchanged.then(|| current.get(id)).flatten()
+        })
     }
 
     /// Resolve settings for an exact, registered instance; never pick an
@@ -104,21 +140,36 @@ impl ProviderKinds {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn interactive_logins(
         &self,
         config: &Config,
         providers: &Providers,
     ) -> Result<Option<Arc<dyn ProviderLogin>>> {
-        let mut logins = ConfiguredLogins::default();
+        let logins = ConfiguredLogins::default();
+        logins.replace(self.login_bindings(config, providers)?);
+        Ok(self.shared_logins(logins))
+    }
+
+    /// A login handle whenever this binary can sign in to some kind, so an
+    /// instance configured later is offered sign-in without a restart.
+    fn shared_logins(&self, logins: ConfiguredLogins) -> Option<Arc<dyn ProviderLogin>> {
+        (self.providers.iter().any(|kind| kind.has_interactive()) || !logins.is_empty())
+            .then(|| Arc::new(logins) as Arc<dyn ProviderLogin>)
+    }
+
+    fn login_bindings(&self, config: &Config, providers: &Providers) -> Result<login::Bindings> {
+        let mut bindings = login::Bindings::new();
         for id in providers.names() {
             if let Some(kind) = self.kind(&id.kind).filter(|kind| kind.has_interactive()) {
                 // The deterministic mock overlay is not a configured account.
-                if has_instance(kind.as_ref(), config, id) {
-                    logins.insert(id.clone(), kind.clone(), self.settings(config, id)?);
+                if has_instance(kind.as_ref(), config, &id) {
+                    let settings = self.settings(config, &id)?;
+                    bindings.insert(id, (kind.clone(), settings));
                 }
             }
         }
-        Ok(logins.shared())
+        Ok(bindings)
     }
 
     pub(crate) async fn action(
@@ -142,8 +193,8 @@ impl ProviderKinds {
             return result.await;
         }
         if action == "login" && kind.has_interactive() {
-            let mut configured = ConfiguredLogins::default();
-            configured.insert(id.clone(), kind.clone(), settings);
+            let configured = ConfiguredLogins::default();
+            configured.replace([(id.clone(), (kind.clone(), settings))].into());
             login::terminal(&configured, id).await?;
             eprintln!("Signed in to {id}.");
             return Ok(());

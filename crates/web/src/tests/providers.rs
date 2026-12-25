@@ -318,7 +318,6 @@ impl Factory for RegisteredFactory {
     fn provider(&self, id: Option<&ProviderId>) -> Result<Arc<dyn Provider>> {
         self.0
             .get(id.unwrap_or(&ProviderId::default_instance("mock")))
-            .cloned()
             .ok_or_else(|| anyhow::anyhow!("Unknown provider"))
     }
 

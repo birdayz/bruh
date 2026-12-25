@@ -656,13 +656,29 @@ mod auto_attach_tests {
 /// Construct each startup instance from the settings owned by its provider.
 fn providers(process: &ProcessPlugins, config: &bruh_config::Config) -> Result<Providers> {
     let mut r = process.providers.instances(config)?;
+    for extra in provider_extras()? {
+        r.register(extra);
+    }
+    Ok(r)
+}
+
+/// Instances not from configuration, kept across every provider reload.
+fn provider_extras() -> Result<Vec<Arc<dyn bruh_core::Provider>>> {
     // Only when a script names it. Registered here rather than behind a build
     // flag because a frontend tested in a binary that was compiled differently
     // is a frontend nobody tested — see `bruh_core::mock`.
-    if let Some(mock) = bruh_core::mock::Mock::from_env()? {
-        r.register(Arc::new(mock));
-    }
-    Ok(r)
+    Ok(bruh_core::mock::Mock::from_env()?
+        .map(|mock| Arc::new(mock) as Arc<dyn bruh_core::Provider>)
+        .into_iter()
+        .collect())
+}
+
+/// The live registry following `providers` (docs/specs/configuration.md).
+fn live_providers(
+    process: &Arc<ProcessPlugins>,
+    config: &bruh_config::Config,
+) -> Result<configuration::providers::LiveProviders> {
+    configuration::providers::LiveProviders::start(process.clone(), config, provider_extras()?)
 }
 
 /// Resume is more specific than the global picker choice. Explicit provider
@@ -1530,14 +1546,14 @@ async fn app(extensions: Extensions) -> Result<()> {
     }
 
     // Fail before the first request rather than after it.
-    let registry = providers(&process, &config)?;
-    let startup_config = Arc::new(config.clone());
+    let live_providers = live_providers(&process, &config)?;
+    let registry = live_providers.registry();
     let session_plugins = configuration::plugins::session::SessionPlugins::new(
         process.clone(),
-        startup_config.clone(),
+        live_providers.applied(),
         opts.only.as_deref(),
     );
-    let Some(provider) = registry.get(&opts.provider).cloned() else {
+    let Some(provider) = registry.get(&opts.provider) else {
         bail!(
             "unknown provider `{}` (have: {})",
             opts.provider,
@@ -1886,6 +1902,10 @@ async fn app(extensions: Extensions) -> Result<()> {
         |c| c.mcp.clone(),
         bruh_config::runtime::Retirement::Revoke,
     )?;
+    let provider_notice = notice.clone();
+    let _following_providers = live_providers.follow(config_handle.clone(), move |message| {
+        provider_notice(message)
+    });
     let config_diagnostics = configuration::diagnostics(&components.runtime, notice);
     components.runtime.attach(config_handle.clone())?;
     components.runtime.settle(&config_handle).await?;
@@ -1952,7 +1972,6 @@ async fn app(extensions: Extensions) -> Result<()> {
     let switcher = Arc::new(switching::Switcher::new(
         opts.clone(),
         registry.clone(),
-        startup_config,
         session_plugins,
         switch_config,
         base_session_store.clone(),
