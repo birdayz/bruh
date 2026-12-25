@@ -538,8 +538,28 @@ def prune_ready(images: list[str], before: dict[str, str]) -> None:
         subprocess.run(["docker", "image", "rm", *doomed], capture_output=True, text=True)
 
 
+# Waits between tries of a failed `docker pull`: a registry or the network
+# fails for a moment now and then; a pull that still fails skips only its job.
+PULL_RETRY_DELAYS = (15, 60, 180)
+
+
+def pull_image(base: str, delays: tuple[int, ...] = PULL_RETRY_DELAYS) -> None:
+    """Pull a task's image, trying again after each delay; ReadyImageError (the job is not run,
+    the others are) with the last error once every try has failed."""
+    for attempt in range(len(delays) + 1):
+        done = subprocess.run(["docker", "pull", "-q", base], capture_output=True, text=True)
+        if done.returncode == 0:
+            return
+        reason = (done.stderr or done.stdout or "").strip()[-600:] or f"exit status {done.returncode}"
+        if attempt == len(delays):
+            raise ReadyImageError(f"pulling {base} failed {attempt + 1} times: {reason}")
+        print(f"tbench: pulling {base} failed (try {attempt + 1} of {len(delays) + 1}), "
+              f"trying again in {delays[attempt]}s: {reason}", file=sys.stderr)
+        time.sleep(delays[attempt])
+
+
 class ReadyImageError(RuntimeError):
-    """A ready image could not be built; the job that needs it cannot run."""
+    """A task's image could not be pulled or its ready image built; the job that needs it cannot run."""
 
 
 def prepare_images(plan: dict[str, Any], tasks: list[str] | None, env: dict[str, str],
@@ -572,7 +592,7 @@ def prepare_images(plan: dict[str, Any], tasks: list[str] | None, env: dict[str,
         if docker_inspect(ready, '{{index .Config.Labels "tbench.recipe"}}') == label:
             return base, "cached"
         if docker_inspect(base, "{{.Id}}") is None:
-            subprocess.run(["docker", "pull", "-q", base], check=True, capture_output=True)
+            pull_image(base)
         user = docker_inspect(base, "{{.Config.User}}") or "root"
         # Package mirrors fail for minutes at a time (a security pool that
         # 404s while its index is already updated), so try a few times.
