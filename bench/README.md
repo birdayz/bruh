@@ -307,7 +307,8 @@ Read these before quoting a number at anyone.
   reads a timeout as "no": on a loaded host every trial of the job then fails.
   tbench runs the same probe first, allowing 5 min and two more tries, and
   passes harbor the answer; a probe that never answers skips the job, with
-  docker's error.
+  docker's error. Only a job with a task that restricts some phase's network
+  (the only kind harbor asks about) is probed.
 
 ### Single trials by hand
 

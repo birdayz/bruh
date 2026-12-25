@@ -387,6 +387,9 @@ sys.argv[0] = 'harbor'
 support = os.environ.get({EGRESS_ENV!r})
 if support in ('0', '1'):
     from harbor.environments.docker.docker import DockerEnvironment
+    if '_egress_control_kernel_support' not in DockerEnvironment.__dict__:
+        sys.exit('tbench: this harbor has no DockerEnvironment._egress_control_kernel_support to answer; '
+                 'update the launcher in bench/tbench.py')
     DockerEnvironment._egress_control_kernel_support = classmethod(lambda cls, s=support == '1': s)
 from harbor.cli.main import app
 app()
@@ -418,20 +421,53 @@ def egress_control_support(timeout: int = EGRESS_PROBE_TIMEOUT,
     about the kernel, so it is tried again, and EgressProbeError if it never answers.
     """
     command = egress_probe_command()
-    for attempt in range(len(delays) + 1):
+
+    def attempt() -> tuple[bool, Any]:
         try:
             done = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
-            reason = f"no answer within {timeout}s"
-        else:
-            if done.returncode in (0, 1):
-                return done.returncode == 0
-            reason = (done.stderr or done.stdout or "").strip()[-600:] or f"exit status {done.returncode}"
-        if attempt == len(delays):
-            raise EgressProbeError(f"docker's egress-control probe failed {attempt + 1} times: {reason}")
-        print(f"tbench: docker's egress-control probe failed (try {attempt + 1} of {len(delays) + 1}), "
-              f"trying again in {delays[attempt]}s: {reason}", file=sys.stderr)
-        time.sleep(delays[attempt])
+            return False, f"no answer within {timeout}s"
+        if done.returncode in (0, 1):
+            return True, done.returncode == 0
+        return False, failure_reason(done)
+    return retried("docker's egress-control probe", attempt, delays, EgressProbeError)
+
+
+def needs_egress_control(task_dirs: list[Path]) -> bool:
+    """Whether harbor will ask about egress control for these tasks: one of them restricts a
+    phase's network (a `network_mode` other than public, or the old `allow_internet = false`)."""
+    def restricts(value: Any) -> bool:
+        if isinstance(value, dict):
+            return (value.get("network_mode", "public") != "public" or value.get("allow_internet") is False
+                    or any(restricts(v) for v in value.values()))
+        return isinstance(value, list) and any(restricts(v) for v in value)
+    return any(restricts(tomllib.loads((d / "task.toml").read_text())) for d in task_dirs)
+
+
+def job_needs_egress_control(manifest: dict[str, Any], run_dir: Path, name: str, env: dict[str, str]) -> bool:
+    job = json.loads((run_dir / f"{name}.json").read_text())
+    names = job["datasets"][0].get("task_names")
+    tasks = [t.split("/")[-1] for t in names] if names is not None else None
+    dirs = dataset_tasks((manifest.get("job_datasets") or {}).get(name, manifest["dataset"]), env, tasks)
+    return needs_egress_control([d for t, d in dirs.items() if tasks is None or t in tasks])
+
+
+def failure_reason(done: subprocess.CompletedProcess) -> str:
+    return (done.stderr or done.stdout or "").strip()[-600:] or f"exit status {done.returncode}"
+
+
+def retried(what: str, attempt: Any, delays: tuple[int, ...], error: type[Exception]) -> Any:
+    """attempt() until it returns (True, value), trying again after each delay and logging each
+    failure's reason; `error` with the last reason once every try has failed."""
+    for n in range(len(delays) + 1):
+        ok, value = attempt()
+        if ok:
+            return value
+        if n == len(delays):
+            raise error(f"{what} failed {n + 1} times: {value}")
+        print(f"tbench: {what} failed (try {n + 1} of {len(delays) + 1}), "
+              f"trying again in {delays[n]}s: {value}", file=sys.stderr)
+        time.sleep(delays[n])
     raise AssertionError("unreachable")
 
 
@@ -604,16 +640,10 @@ PULL_RETRY_DELAYS = (15, 60, 180)
 def pull_image(base: str, delays: tuple[int, ...] = PULL_RETRY_DELAYS) -> None:
     """Pull a task's image, trying again after each delay; ReadyImageError (the job is not run,
     the others are) with the last error once every try has failed."""
-    for attempt in range(len(delays) + 1):
+    def attempt() -> tuple[bool, Any]:
         done = subprocess.run(["docker", "pull", "-q", base], capture_output=True, text=True)
-        if done.returncode == 0:
-            return
-        reason = (done.stderr or done.stdout or "").strip()[-600:] or f"exit status {done.returncode}"
-        if attempt == len(delays):
-            raise ReadyImageError(f"pulling {base} failed {attempt + 1} times: {reason}")
-        print(f"tbench: pulling {base} failed (try {attempt + 1} of {len(delays) + 1}), "
-              f"trying again in {delays[attempt]}s: {reason}", file=sys.stderr)
-        time.sleep(delays[attempt])
+        return (True, None) if done.returncode == 0 else (False, failure_reason(done))
+    retried(f"pulling {base}", attempt, delays, ReadyImageError)
 
 
 class ReadyImageError(RuntimeError):
@@ -894,7 +924,8 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
                 manifest["ready_images"] = images
                 manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
         try:
-            env = {**env, EGRESS_ENV: "1" if egress_control_support() else "0"}
+            if job_needs_egress_control(manifest, run_dir, name, env):
+                env = {**env, EGRESS_ENV: "1" if egress_control_support() else "0"}
         except EgressProbeError as e:
             print(f"tbench: {name} not run: {e}", file=sys.stderr)
             return 1

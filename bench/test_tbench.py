@@ -371,9 +371,10 @@ class ProviderPreflight(unittest.TestCase):
 
 class Execute(unittest.TestCase):
     def setUp(self):
-        probe = mock.patch.object(tbench, "egress_control_support", return_value=True)
-        self.egress_probe = probe.start()
-        self.addCleanup(probe.stop)
+        for name in ("egress_control_support", "job_needs_egress_control"):
+            patch = mock.patch.object(tbench, name, return_value=True)
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def test_a_ready_run_records_its_images_per_job(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -580,8 +581,30 @@ class EgressProbe(unittest.TestCase):
             self.assertIn("probed", done.stderr)
 
 
+try:
+    from harbor.environments.docker.docker import DockerEnvironment as HarborDocker
+except ImportError:
+    HarborDocker = None
+
+
+@unittest.skipIf(HarborDocker is None, "needs harbor (just bench-test)")
+class EgressAgainstHarbor(unittest.TestCase):
+    def test_the_probe_is_harbors_and_the_launcher_answers_it(self):
+        command = tbench.egress_probe_command()
+        self.assertEqual(command[-1], HarborDocker._EGRESS_CONTROL_KERNEL_PROBE_SCRIPT)
+        self.assertIn(HarborDocker._EGRESS_CONTROL_KERNEL_PROBE_IMAGE, command)
+        check = tbench.HARBOR_MAIN.replace(
+            "from harbor.cli.main import app\napp()\n",
+            "from harbor.environments.docker.docker import DockerEnvironment as D\n"
+            "print(D._egress_control_kernel_support())\n")
+        for answer, printed in (("1", "True"), ("0", "False")):
+            done = tbench.subprocess.run([sys.executable, "-c", check], capture_output=True, text=True,
+                                         env={**os.environ, tbench.EGRESS_ENV: answer})
+            self.assertEqual(done.stdout.strip(), printed, done.stderr)
+
+
 class ExecuteEgress(unittest.TestCase):
-    def run_two_jobs(self, probe):
+    def run_two_jobs(self, probe, needs=True):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         run = Path(tmp.name)
@@ -589,12 +612,34 @@ class ExecuteEgress(unittest.TestCase):
             "jobs": ["job-01", "job-02"], "ready": False, "suite": "full", "model": "m",
             "effort": "medium", "attempts": 1, "source": {"commit": "abc"},
             "dataset": {"name": "tb", "version": "sha256:x"}, "arms": {}}))
-        with mock.patch.object(tbench, "egress_control_support", side_effect=probe), \
+        with mock.patch.object(tbench, "egress_control_support", side_effect=probe) as asked, \
+             mock.patch.object(tbench, "job_needs_egress_control", return_value=needs), \
              mock.patch.object(tbench, "harbor", return_value=0) as harbor, \
              mock.patch.object(tbench, "docker_images", return_value={}), \
              mock.patch.object(tbench, "append_ledger"), mock.patch("sys.stderr"):
             code = tbench.execute(run, False, lanes=1)
+        self.asked = asked.call_count
         return code, harbor.call_args_list
+
+    def test_jobs_harbor_will_not_ask_about_are_not_probed(self):
+        code, calls = self.run_two_jobs([tbench.EgressProbeError("no answer")] * 2, needs=False)
+        self.assertEqual((code, self.asked), (0, 0))
+        self.assertEqual([tbench.EGRESS_ENV in c.args[1] for c in calls], [False, False])
+
+    def test_which_tasks_need_egress_control(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def task(name, text):
+                Path(tmp, name).mkdir()
+                Path(tmp, name, "task.toml").write_text(text)
+                return Path(tmp, name)
+            public = task("public", '[agent]\nnetwork_mode = "public"\n[environment]\ncpus = 1\n')
+            allow = task("allow", '[agent]\nnetwork_mode = "allowlist"\nallowed_hosts = ["x"]\n')
+            offline = task("offline", '[environment]\nallow_internet = false\n')
+            verifier = task("verifier", '[[steps]]\n[steps.verifier]\nnetwork_mode = "no-network"\n')
+            self.assertFalse(tbench.needs_egress_control([public]))
+            for d in (allow, offline, verifier):
+                with self.subTest(task=d.name):
+                    self.assertTrue(tbench.needs_egress_control([public, d]))
 
     def test_harbor_gets_the_probes_answer(self):
         code, calls = self.run_two_jobs([True, False])
