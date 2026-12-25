@@ -56,6 +56,12 @@ pub(crate) struct Envelope {
     pub stored: Option<Stored>,
 }
 
+/// A conversation's journal path and its durable inbox, replaced together.
+type SessionIdentity = (
+    Option<std::path::PathBuf>,
+    Option<Arc<dyn crate::session::DurableInbox>>,
+);
+
 /// A queued entry's place in a journal's durable inbox.
 #[derive(Clone)]
 pub(crate) struct Stored {
@@ -1116,13 +1122,7 @@ impl Inbox {
         self.replace_session_identity(Some((path, durable)));
     }
 
-    fn replace_session_identity(
-        &self,
-        session: Option<(
-            Option<std::path::PathBuf>,
-            Option<Arc<dyn crate::session::DurableInbox>>,
-        )>,
-    ) {
+    fn replace_session_identity(&self, session: Option<SessionIdentity>) {
         #[cfg(test)]
         let _settlement = self.lock_message_settlement();
         #[cfg(not(test))]
