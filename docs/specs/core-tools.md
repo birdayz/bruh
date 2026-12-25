@@ -17,9 +17,10 @@ Each tool declares an `Effect` ([RFC 0035](../rfcs/0035-durable-execution.md)):
 what running a call again after an exit would do. Recovery reruns a call that
 may have started only for `ReadOnly` and `Idempotent` tools (and `Detached`
 ones, which reattach); an `Effectful` call cut off while running is reported
-lost, never repeated. The default is `Effectful`; a tool is relaxed only on
-purpose. The class is per tool, not per call, so a tool with any repeating action
-stays `Effectful`.
+lost, never repeated. Known gap: #96. The default is `Effectful`; a tool is
+relaxed only on purpose. The class is per tool, not per call, so a tool with any
+repeating action stays `Effectful`. What recovery guarantees with these classes
+is proved in Lean: [lifecycle](lifecycle.md#what-recovery-guarantees).
 
 | Tool | Class | Why |
 | --- | --- | --- |
@@ -29,12 +30,15 @@ stays `Effectful`.
 | `skills` | Idempotent | `list` observes; `load`'s session record is written with its result, so a call that was not journaled left nothing to repeat. |
 | `edit` | Effectful | A search/replace may apply twice. |
 | `tasks` | Effectful | `collect` consumes a result, `cancel` stops work. |
-| `bash`, `script`, `agents`, `browser`, `desktop`, `phone`, `compute`, `review`, `widgets`, `secrets`, elicitation | Effectful | Run code, send, spawn, drive something or mint new state. |
+| `bash` | Detached | A local command runs under a supervisor that outlives bruh, so running its call again reattaches ([bash](#bash)). |
+| `script`, `agents`, `browser`, `desktop`, `phone`, `compute`, `review`, `widgets`, `secrets`, elicitation | Effectful | Run code, send, spawn, drive something or mint new state. |
 | MCP tools | from annotations | [MCP](mcp.md#calls-and-names). |
 
-A wrapper (computer routing, plugin binding, secret substitution, MCP output
-cap, no-sudo projection) forwards the class of the tool it wraps, so wrapping
-never changes what recovery does.
+A wrapper (plugin binding, secret substitution, MCP output cap, no-sudo
+projection) forwards the class of the tool it wraps, so wrapping never changes
+what recovery does. Computer routing forwards it only while its agent is on
+`local`: a tool routed to another computer is `Effectful`, since nothing there
+can be reattached, and its call is recovered as such. Known gap: #96.
 
 For first-class local/SSH execution targets and target selection, see
 [Computers](computers.md). File-tool matching and formatting remain shared.
@@ -1014,7 +1018,8 @@ login shell's `PATH` rather than trusting user-writable directories as root.
   its process group and writes into a spool, `<journal>.calls/<call id>/`
   (`stdout`, `stderr`, `pid`, and `exit` when it ends; see
   `bruh_core::spool`). The directory exists before the process does, so a call
-  with no spool never started. The supervisor sets up the spool and then
+  with no spool never started. Known gap: #114.
+  The supervisor sets up the spool and then
   becomes the login shell (`exec`), so the shell still leads the process group
   and `$$` is the group id; the command runs in a subshell of it, which records
   its exit status when it ends. The output reaches the files through two `cat`

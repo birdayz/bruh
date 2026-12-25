@@ -42,7 +42,8 @@ Every agent, the root and each subagent, has exactly one execution target: `loca
 until it calls `await compute.attach({computer})` inside `script`. From then on
 every shell, file, Node filesystem and child-process call that agent makes runs on
 that computer, whether or not the call names it. There is no choice among targets
-and no fallback to the controller. Local-only tools (browser, desktop, image
+and no fallback to the controller. Known gap: #96.
+Local-only tools (browser, desktop, image
 generation) are refused while a remote computer is attached. `compute.detach({})`
 returns the agent to `local`; attaching another computer replaces the previous
 attachment.

@@ -4,6 +4,9 @@
 core-tools, mcp, web) carry the details. Supersedes [RFC 0031](0031-resume-after-restart.md).
 The state machine is specified in TLA+ and model checked:
 [`0035-durable-execution/DurableExecution.tla`](0035-durable-execution/DurableExecution.tla).
+The implementation is modelled in Lean, where the guarantees the specs cite are
+proved: [`proofs/Bruh/Durable`](../../proofs/Bruh/Durable.lean).
+[Verification](#verification) says where the two models and the code differ.
 
 ## Problem
 
@@ -24,8 +27,8 @@ journal *is* the execution state, and resuming is not a special path.
    work and whose lease is free, and moves it one step. Starting, resuming after
    a crash and adopting an abandoned session are the same rule.
 4. **Best effort, honestly reported.** Nothing that is unsafe to repeat runs
-   twice. What cannot be known is reported to the model as unknown, never
-   guessed.
+   twice. Known gap: #96. What cannot be known is reported to the model as
+   unknown, never guessed.
 5. **Terminal is terminal.** Stopped, failed and finished turns are never
    resumed. Only a new input starts work again.
 
@@ -65,6 +68,14 @@ treats it as such; dropping the clause strands the parent).
 
 Every batch is atomic (`append_records`). Progress facts reset the attempt count.
 
+The table is the design's vocabulary and the TLA+ model's. The implementation
+writes fewer facts, listed under
+[How the implementation maps to the model](#how-the-implementation-maps-to-the-model):
+one `CallsStarted { ids }` for a group of calls where the table has a
+`CallStarted(id)` per call, no `StepStarted`, and neither `StepCompleted` nor
+`CallFinished`, whose places the committed assistant items and tool results
+take.
+
 ### Recovery
 
 An executor that takes an agent acts only on the fold:
@@ -75,7 +86,7 @@ An executor that takes an agent acts only on the fold:
 | `Sampling` | send the request again (it is a function of history) |
 | call `Scheduled` | run it: it provably never ran |
 | call `Started`, read-only | run it again |
-| call `Started`, idempotent | run it again with the call id as idempotency key |
+| call `Started`, idempotent | run it again: its tool declares that the same call, repeated, changes nothing more |
 | call `Started`, effectful | answer `lost: may have partly run`; the model decides |
 | call `Started`, detached | reattach to its supervisor (its recorded exit, or wait for it); spawn it if it never started; answer `lost` if it was killed before it recorded an exit |
 | `Waiting` | nothing: the reply arrives through the inbox |
@@ -86,7 +97,8 @@ An executor that takes an agent acts only on the fold:
 Each tool declares one, defaulting to effectful:
 
 - **read-only** — `read`, `grep`, listing, fetching a page: rerun freely.
-- **idempotent** — writing known content, keyed API calls: rerun with the key.
+- **idempotent** — writing known content: rerun. No idempotency key is passed:
+  the tool declares that the same call, repeated, changes nothing more.
 - **effectful** — `bash` in-process, deploys: never rerun.
 - **detached** — local commands under a supervisor. The supervisor writes a
   spool (`<journal>.calls/<id>/{pid,stdout,stderr,exit}`) *before* exec, so
@@ -102,26 +114,30 @@ Each tool declares one, defaulting to effectful:
   that caused it.
 - Delivery inserts into the recipient's **durable inbox** keyed by message id
   (insert-if-absent), then acknowledges in the sender's journal. An exit in
-  between delivers again; the key makes it a no-op.
+  between delivers again; the key makes it a no-op. Known gap: #107, #110.
 - Human input goes into the same durable inbox, so a message typed during a turn
   survives a crash.
 - Acceptance into history is `InputAccepted(id)` and happens once per id.
 
 The inbox is writable without the journal lease (anyone may send; only the
-lease holder accepts). Storage:
-
-- JSONL backend: `<stem>.inbox/<id>.json`, created with `O_EXCL`.
-- SQLite backend: an `inbox` table, primary key `(session, id)`.
+lease holder accepts). Storage, for both backends: `<journal>.inbox/<id>.json`,
+one file per entry, written under a temporary name, synced and hard-linked into
+place, which never replaces an entry
+([session](../specs/session.md#durable-inbox-and-working-index)).
 
 ## Executors and ownership
 
 Every agent journal has a lease (`flock`): the kernel releases it when the
-process dies, so a dead executor never blocks a live one. An index of agents
-that need work is derived data in the catalog, rebuilt by folding journals.
+process dies, so a dead executor never blocks a live one. An index of journals
+that may need work is derived data kept beside the sessions, one marker file
+per journal, not in the catalog; an executor folds each listed journal to
+decide.
 
-**Daemon.** The durable executor. On start, and whenever a lease frees up, it
-takes every agent that needs work. A planned restart (upgrade) stops at the next
-boundary first, so it costs at most the in-flight provider request.
+**Daemon.** The durable executor. On start and every 30 s it takes every listed
+journal that needs work and whose lease is free. A planned restart (upgrade)
+suspends each turn where it is: supervised commands keep running and are
+reattached, and a call in flight inside the process is recovered as after a
+crash.
 
 **In-process TUI, plain, one-shot.** An executor only while the human is there.
 How it ends decides what happens:
@@ -129,23 +145,25 @@ How it ends decides what happens:
 | End | Result |
 |---|---|
 | Esc / stop | `TurnEnded(Stopped)`: terminal |
-| `:q` with work running | ask: *continue in the background* (release the lease; the daemon adopts) or *stop* |
+| `:q` with work running | beside a running daemon, ask: *continue in the background* (release the lease; the daemon adopts) or *stop*; without one, stop |
 | crash, `SIGKILL`, terminal closed | non-terminal, lease released by the kernel |
 
-An abandoned agent is adopted by a running daemon. Without one, the next `bruh`
-start lists the interrupted sessions and resumes the chosen ones. The protocol is
+An abandoned agent is adopted by a running daemon. Without one, the next
+interactive `bruh` start says how many sessions were interrupted and how to
+continue one (`bruh --resume <path>`), and resumes nothing itself. The protocol is
 the same in both modes; only who may be the executor differs. Both are model
 checked (`Executors = {"tui"}` and `{"daemon", "tui"}`).
 
 ## Bounds
 
 - A turn resumed `MaxAttempts` (3) times without a progress fact ends
-  `Failed: kept crashing`, and the human is told. With unbounded crashes this
-  still terminates, because progress facts are finite.
+  `Failed` ("not resumed after a restart: 3 attempts made no progress"), and
+  the human is told. With unbounded crashes this still terminates, because
+  progress facts are finite. Known gap: #97.
 - Work older than 24 h is not resumed automatically.
-- A resumed turn receives a runtime note ("bruh restarted at …; these calls
-  were lost; these requests are still being worked on"), journaled like any
-  input.
+- A resumed turn receives a runtime note ("[bruh restarted] … your turn was
+  resumed (attempt 1 of 3)", then the calls that were cut off and may have
+  partly run, and the calls that are run again), journaled like any input.
 
 ## Not durable, by design
 
@@ -207,6 +225,60 @@ Limits of the model: one root, one child, one call per effect class, and
 bounded exits. The provider, compaction, goals and cross-session messaging are
 abstracted away (messaging follows the same outbox/inbox protocol).
 
+### The Lean development
+
+[`proofs/Bruh/Durable`](../../proofs/Bruh/Durable.lean) models the
+implementation, not the design: the journal file as bytes (`Journal`),
+`Durable::fold` transcribed case by case (`Fold`), one agent's executor with
+its exits, hand-offs and the four ways a journal is taken (`Machine`, with
+`Safety`, `Replay`, `CrashLoop` and `Liveness` about it), the phase a resumed
+turn is in (`Phase`), the durable inbox (`Inbox`) and background tasks
+(`Tasks`). Every definition cites the code it models. The guarantees are
+stated, with their theorems and with what each model hides, where the specs
+describe the behaviour:
+[session](../specs/session.md#journal-format-and-explicit-migration) for the
+file and the inbox, [lifecycle](../specs/lifecycle.md#what-recovery-guarantees)
+for recovery. TLC's properties and the Lean theorems:
+
+| TLC | Lean (`Bruh.Durable.`) |
+|---|---|
+| `AtMostOnce` | `at_most_once_effectful`, `at_most_once_detached`, for a call that keeps its effect class; `ran_there_then_here` is the execution in which it does not |
+| `WriteAhead` | `write_ahead` |
+| `HonestOk` | `honest_result` |
+| `LostOnlyEffectful` | `lost_only_started_effectful`, `cut_off_only_detached` |
+| `AcceptedOnce` | `Inbox.accepted_once` |
+| `AttemptsBounded` | `attempts_bounded` for the counter, `provider_crash_loop_ends` for restarts in the provider request; `rerun_crash_loop_unbounded` is the loop that does not end |
+| `ParentNotStranded` | `fold_owed`, the journal's half |
+| `TerminalStable` | `terminal_stable` |
+| `CallsAnswered` | `calls_answered` |
+| `LeaseLive`, `SentOnce`, `Settles`, `InputsAccepted`, `RequestAnswered` | none |
+
+### Where the TLA+ model and the code differ
+
+The TLA+ model is the design's: it was written with the first implementation
+and has not followed the code since. These are the places where it is too
+coarse, or out of date, to see what the code does:
+
+1. `Accept` and `Sample` count as progress. The code has no `StepStarted`, and
+   an accepted input does not reset the attempt count.
+2. `Retry` and `Spawn` write nothing. The code commits `CallsStarted` again
+   for a call it runs again, and that fact resets the attempt count. With
+   bounded exits the liveness check cannot notice. Known gap: #97.
+3. A call's effect kind is a constant. In the code it is what the tool catalog
+   reports when the journal is recovered, which depends on what the agent is
+   attached to at that moment. Known gap: #96.
+4. Calls start and finish one at a time. The code starts a group with one
+   fact, which is as safe, and commits the group's results together, once
+   every call of it has returned. Known gap: #114.
+5. An `Ask` call stays started across exits and is answered by the reply,
+   through an outbox and an acknowledgement. In the code a request to an
+   agent is an effectful call, answered as lost after an exit, and its reply
+   arrives as input; there is no outbox record, only `RequestAccepted` and
+   `Replied` in the replying agent's journal. Known gap: #107, #110.
+6. Executors act on `NeedsWork`. In the code they act on the working index, a
+   separate derived structure the model does not have. Known gap: #98.
+7. Background tasks and held requests are not modelled.
+
 ## How the implementation maps to the model
 
 The model's steps are coarser than the code's; the journal facts are the ones
@@ -219,7 +291,7 @@ that change what recovery may do (`bruh_core::durable`):
 | `TurnEnded(Done \| Stopped \| Failed)` | with the turn's last records; with an interruption's repairs | `EndTurn`, `Complete` (final) |
 | `Resumed { attempt }` | by `Agent::recover`, before anything else it writes | `Acquire` of a working agent |
 | `InputAccepted { ids }` | in the batch that accepts durable inbox entries | `Accept` |
-| `RequestAccepted { from, id }` / `Replied { id }` | with an accepted request / after its reply is in the requester's inbox | the outbox of a reply |
+| `RequestAccepted { from, id }` / `Replied { id }` | with an accepted request / after its reply is in the requester's inbox. Known gap: #107, #110. | the outbox of a reply |
 | `RequestHeld { id, task }` | after a turn that holds request `id` for background task `task` ends; cleared by `Replied` | the outbox of a reply (not modelled) |
 | `TaskStarted` / `TaskNotified` / `TaskSettled` | with the receipt of a background task / with its completion notice / once collected, cancelled or reported lost | a detached call that outlives its turn (not modelled) |
 
@@ -227,7 +299,9 @@ There is no `StepStarted`: recovery treats "ready" and "sampling" alike (send
 the request again), so the fact would only cost a write per step. Assistant
 items and tool results are the model's `Complete` and `Finish`; they, not
 inputs, reset the attempt count, so a turn that crashes the host on every
-attempt still runs out of attempts.
+attempt still runs out of attempts. Known gap: #97. A result is committed when
+its call has returned. Known gap: #114 (the results of a group of calls are
+committed together, once every call of the group has returned).
 
 - **Recovery** is `Agent::recover`, used by every executor that continues a
   journal: the daemon and web on open, the agents table for children, the TUI
@@ -236,10 +310,11 @@ attempt still runs out of attempts.
 - **Suspend** is `driver::Root::suspend`, `Agent::suspend` and
   `Agents::suspend`: the loop ends without repairing or recording anything,
   and `process::suspend_detached` leaves supervised commands running.
-- **Effect classes**: `Tool::effect`; `read` and `sleep` are read-only, `write`
-  and `skills` idempotent, local `bash` detached, everything else effectful.
-  MCP tools map `readOnlyHint` and `idempotentHint` (with
-  `destructiveHint: false`).
+- **Effect classes**: `Tool::effect`; `read`, `sleep` and `speech` are
+  read-only, `write` and `skills` idempotent, local `bash` detached, everything
+  else effectful. MCP tools map `readOnlyHint` and `idempotentHint` (with
+  `destructiveHint: false`). A tool routed to another computer is effectful
+  whatever its class here ([core tools](../specs/core-tools.md#effect-class)).
 - **Detached bash**: a POSIX `sh` supervisor writes
   `<journal>.calls/<call id>/{pid,stdout,stderr,exit}` before the command
   runs. Rerunning the call reattaches: a recorded exit is returned without
@@ -247,7 +322,8 @@ attempt still runs out of attempts.
   reports the command cut off.
 - **Background tasks**: a task outlives its call, so it has facts of its own:
   `TaskStarted` (committed with the receipt that names it), `TaskNotified`
-  and `TaskSettled`. Replaying the journal that wrote them re-registers each
+  and `TaskSettled`. Known gap: #102, #103, #114. Replaying the journal that
+  wrote them re-registers each
   unsettled task under its original `future_id`. A local `bash` task runs its
   call again by call id, against a spool of its own
   (`<journal>.calls/<call dir>.task/`, beside the call's own `<call dir>/`), and so reattaches like a cut-off
@@ -261,6 +337,7 @@ attempt still runs out of attempts.
   queued entry, and removed once no turn runs, the inbox is empty and no
   background task whose completion notice is still owed is open. It is
   derived and conservative; an executor loads and folds each candidate.
+  Known gap: #98.
 - **Executors**: the daemon (and `bruh web`) adopts on start and every 30 s,
   at most four at a time, skipping journals another writer holds and work
   older than 24 h; `--no-resume` turns adoption off. The TUI asks
@@ -281,6 +358,8 @@ attempt still runs out of attempts.
 - `spool::remove_all` has no caller: sessions cannot be deleted through the
   store yet.
 - Reply delivery after a restart is at least once: a crash between delivering a
-  reply and recording `Replied` can deliver it twice.
+  reply and recording `Replied` can deliver it twice. Known gap: #107, #110.
+- The TLA+ model has not followed the implementation:
+  [Where the TLA+ model and the code differ](#where-the-tla-model-and-the-code-differ).
 - Scripts are effectful: making them durable means journaling their host calls
   and replaying them.

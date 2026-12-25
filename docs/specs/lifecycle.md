@@ -505,6 +505,7 @@ one-shot runs are executors only while the human is there (RFC 0035):
   `Agent::recover`, so a turn cut off by a
   crash continues once the frontend is up: calls that are safe to repeat run
   again, effectful ones are answered as lost, and a runtime note tells the model.
+  Known gap: #96.
   A fork copies the journal and never continues the source's turn; a one-shot run
   given a new prompt ends the cut-off turn (`Agent::resume`).
 - **Quitting mid-turn.** With a daemon answering on its socket (the `--socket`
@@ -533,3 +534,93 @@ reconnect and reopen them from their journals
 ([daemon](daemon.md#losing-the-daemon)). Graceful drain and successor handoff
 are not implemented; the absence of an exact-build handshake is not a hot-upgrade
 guarantee.
+
+### What recovery guarantees
+
+**Proved** for one journal and the executors that take it one after another,
+where any step may be the last before an exit (a crash, or a hand-off that
+leaves supervised commands running) and the next executor has the journal and
+the spools and nothing else:
+
+- **The journal is the state.** The state every transition reads is the fold
+  of the journal
+  ([`Bruh.Durable.Reach.refines`](../../proofs/Bruh/Durable/Machine.lean)), and
+  folding a journal and then a batch is folding the journal with the batch
+  appended ([`Bruh.Durable.fold_append`](../../proofs/Bruh/Durable/Fold.lean)),
+  so what a live agent holds after a commit is what the next executor
+  rebuilds. A turn is running exactly when the last turn boundary is
+  `TurnStarted`
+  ([`Bruh.Durable.fold_working`](../../proofs/Bruh/Durable/Fold.lean)), and a
+  reply is owed exactly when the last fact about its request is
+  `RequestAccepted`
+  ([`Bruh.Durable.fold_owed`](../../proofs/Bruh/Durable/Fold.lean)).
+- **Write ahead.** A call whose effect was started is named by a
+  `CallsStarted` in the journal
+  ([`Bruh.Durable.write_ahead`](../../proofs/Bruh/Durable/Safety.lean)), and
+  an unanswered call that was started is one the fold reports as started
+  ([`Bruh.Durable.started_if_ran`](../../proofs/Bruh/Durable/Safety.lean)).
+- **At most once.** Whatever the exits, the effect of an effectful call is
+  started at most once
+  ([`Bruh.Durable.at_most_once_effectful`](../../proofs/Bruh/Durable/Safety.lean)),
+  and so is a supervised command: a later run of its call finds the spool and
+  reattaches, reads the recorded exit, or reports it cut off
+  ([`Bruh.Durable.at_most_once_detached`](../../proofs/Bruh/Durable/Safety.lean)).
+  Read-only and idempotent calls are run again, with no bound on how often.
+- **Honest results.** A call answered with its tool's own result was run
+  ([`Bruh.Durable.honest_result`](../../proofs/Bruh/Durable/Safety.lean)); only
+  a started effectful call is answered as lost
+  ([`Bruh.Durable.lost_only_started_effectful`](../../proofs/Bruh/Durable/Safety.lean));
+  only a supervised command is answered as cut off
+  ([`Bruh.Durable.cut_off_only_detached`](../../proofs/Bruh/Durable/Safety.lean)).
+- **Rest is rest.** While no turn runs, no call is unanswered
+  ([`Bruh.Durable.complete_at_rest`](../../proofs/Bruh/Durable/Safety.lean)),
+  and a journal at rest starts working again only by accepting input: no
+  recovery makes it work
+  ([`Bruh.Durable.terminal_stable`](../../proofs/Bruh/Durable/Safety.lean)).
+- **Recovering twice.** A second recovery, of the journal that already holds
+  the first one's batch, answers nothing more, changes no answer and runs the
+  same calls again
+  ([`Bruh.Durable.recover_twice`](../../proofs/Bruh/Durable/Replay.lean)); a
+  replay that ends the turn leaves the journal at rest with every call
+  answered, so the next one writes nothing
+  ([`Bruh.Durable.replay_ending_settles`](../../proofs/Bruh/Durable/Replay.lean)).
+- **The same phase.** After every accepted input, provider response and tool
+  result, the phase recovery derives from history is the phase the live agent
+  was in, given that a response which leaves no call open ends with an
+  assistant message
+  ([`Bruh.Durable.Phase.recovered_eq_live`](../../proofs/Bruh/Durable/Phase.lean)).
+  After a response of reasoning only, or a step answered with nothing, the
+  live agent is at rest and the recovered one asks the provider once more
+  ([`Bruh.Durable.Phase.reasoning_only_differs`](../../proofs/Bruh/Durable/Phase.lean),
+  [`Bruh.Durable.Phase.silent_step_differs`](../../proofs/Bruh/Durable/Phase.lean)).
+- **A crash loop in the provider request ends.** When every executor exits
+  while the provider request is in flight, each restart counts one attempt and
+  the one after `MAX_ATTEMPTS` (3) ends the turn as failed
+  ([`Bruh.Durable.provider_crash_loop_bounded`](../../proofs/Bruh/Durable/CrashLoop.lean),
+  [`Bruh.Durable.provider_crash_loop_ends`](../../proofs/Bruh/Durable/CrashLoop.lean)).
+  Only this loop is proved bounded; the bound itself is RFC 0035's
+  ([Bounds](../rfcs/0035-durable-execution.md#bounds)).
+- **Progress.** While the executor stays up, takes a step whenever one is
+  enabled, and every tool it invoked returns and every supervised command it
+  waits for ends, every unanswered call has its result in the journal within
+  a number of steps bounded by a measure of the state
+  ([`Bruh.Durable.calls_answered`](../../proofs/Bruh/Durable/Liveness.lean)).
+  A journal without an executor can always be taken: one of the four ways of
+  taking it applies
+  ([`Bruh.Durable.recovery_enabled`](../../proofs/Bruh/Durable/Liveness.lean)).
+  A turn whose calls are answered and whose model has answered can end
+  ([`Bruh.Durable.turn_can_end`](../../proofs/Bruh/Durable/Liveness.lean)).
+
+The model has one journal with one executor at a time (the writer lease is
+assumed), call ids that are unique in the journal, a call as an id with an
+effect class, turns started by input, and no order among the calls of a group.
+A compaction is taken to drop no unanswered call, and a supervised command to
+have its spool before it starts ([core tools](core-tools.md#bash)). The
+provider and the working index are outside the model, so nothing above says
+that a turn finishes or that an executor finds the journal. Write ahead, at
+most once, honest results, complete history at rest and progress are proved
+under the assumption that a call has, when it is recovered, the effect class
+it ran with, and that a tool declared read-only or idempotent is. The first
+holds while the agent stays on this machine and its tools' declarations do not
+change across the restart; a call that ran on an attached computer is the gap
+named above.

@@ -348,6 +348,9 @@ journals that may need work (`SessionStore::working`) and, for each:
   nothing owed and no open background task whose notice is still owed,
   forgets the entry (`forget_working`).
 
+Known gap: #98 (a journal that needs work can be missing from the index, and
+this rule then never looks at it).
+
 Background tasks come back with their conversation: replaying its journal
 re-registers every task whose receipt was journaled and that was not settled,
 under its original `future_id`. A journal with such a task whose completion
