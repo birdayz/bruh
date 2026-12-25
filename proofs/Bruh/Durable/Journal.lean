@@ -332,9 +332,6 @@ theorem reopen_after_crash (c : Codec α ρ) (rs : List ρ) (r : ρ) (p t : List
     (h : p ++ t = c.enc r ++ [c.nl]) :
     reopen c (lines c rs ++ p) = some (lines c rs, rs) ∨
     reopen c (lines c rs ++ p) = some (lines c (rs ++ [r]), rs ++ [r]) := by
-  have hfile : (lines c rs ++ p) ++ t = lines c (rs ++ [r]) := by
-    simp [lines_append, lines, List.append_assoc, h]
-  obtain ⟨k, hk, hres⟩ := reopen_prefix c (rs ++ [r]) _ t hfile
   -- the old journal is a prefix of what survived, so at least `rs` is kept
   have hold := scanAux_lines c rs p ⟨[], [], true⟩ rfl
   simp only [List.nil_append] at hold

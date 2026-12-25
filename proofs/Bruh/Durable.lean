@@ -37,7 +37,7 @@ checks below fail the build if that changes (a `sorry` would show as
 #guard_msgs in
 #print axioms Bruh.Durable.Journal.reopen_prefix
 
-/-- info: 'Bruh.Durable.Journal.reopen_after_crash' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Bruh.Durable.Journal.reopen_after_crash' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in
 #print axioms Bruh.Durable.Journal.reopen_after_crash
 
