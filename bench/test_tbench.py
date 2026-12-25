@@ -457,6 +457,46 @@ class Execute(unittest.TestCase):
             self.assertEqual([c.args[0][2] for c in harbor.call_args_list], [str(run / "job-02.json")])
 
 
+class PullImage(unittest.TestCase):
+    def run_pulls(self, outcomes):
+        calls, sleeps = [], []
+
+        def run(cmd, **kwargs):
+            calls.append(cmd)
+            code, err = outcomes[len(calls) - 1]
+            return mock.Mock(returncode=code, stdout="", stderr=err)
+        with mock.patch.object(tbench.subprocess, "run", side_effect=run), \
+             mock.patch("time.sleep", side_effect=sleeps.append), \
+             mock.patch("sys.stderr") as stderr:
+            try:
+                tbench.pull_image("x:1", delays=(1, 2))
+            finally:
+                logged = "".join(c.args[0] for c in stderr.write.call_args_list)
+        return calls, sleeps, logged
+
+    def test_a_pull_that_fails_for_a_moment_is_tried_again(self):
+        calls, sleeps, logged = self.run_pulls([(1, "net/http: TLS handshake timeout"), (0, "")])
+        self.assertEqual(calls, [["docker", "pull", "-q", "x:1"]] * 2)
+        self.assertEqual(sleeps, [1])
+        self.assertIn("TLS handshake timeout", logged)
+
+    def test_a_pull_that_keeps_failing_stops_only_its_job_and_says_why(self):
+        with self.assertRaisesRegex(tbench.ReadyImageError, "failed 3 times: toomanyrequests"):
+            self.run_pulls([(1, "toomanyrequests")] * 3)
+
+    def test_a_pull_is_tried_once_per_delay_plus_one(self):
+        calls = []
+
+        def run(cmd, **kwargs):
+            calls.append(cmd)
+            return mock.Mock(returncode=1, stdout="", stderr="")
+        with mock.patch.object(tbench.subprocess, "run", side_effect=run), mock.patch("time.sleep") as sleep, \
+             mock.patch("sys.stderr"), self.assertRaisesRegex(tbench.ReadyImageError, "exit status 1"):
+            tbench.pull_image("x:1", delays=(5, 7))
+        self.assertEqual(len(calls), 3)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [5, 7])
+
+
 class ReadyPrune(unittest.TestCase):
     def test_only_images_this_job_built_go_and_none_while_another_run_is_active(self):
         before = {"sha256:old": "tbench-ready-x:1"}

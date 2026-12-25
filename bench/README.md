@@ -299,7 +299,9 @@ Read these before quoting a number at anyone.
   actually on PATH.
 - **Disk.** Task images are pulled once and kept between runs (`--prune` deletes
   what a run pulled, never an image that was there before). `full` prunes by
-  itself; it would not fit otherwise.
+  itself; it would not fit otherwise. A failed pull is tried again after 15 s,
+  1 min and 3 min, each failure logged with docker's error; one that still fails
+  skips only its job (a `tbench resume` runs it later), not the whole run.
 
 ### Single trials by hand
 
