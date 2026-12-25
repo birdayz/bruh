@@ -109,8 +109,10 @@ impl Grant {
     }
 
     fn resolve_target(&self, source: &Path, target: Target) -> Result<Option<String>> {
-        let Some(id) = target.session_id else {
-            return Ok(None);
+        let id = match target {
+            Target::Named(NamedTarget::New) => return Ok(None),
+            Target::Named(NamedTarget::This) => "self".to_owned(),
+            Target::Session(SessionTarget { session_id }) => session_id,
         };
         let found = if id == "self" || id == session_handle(source) {
             source.to_owned()
@@ -269,7 +271,10 @@ fn operations_for_schedules() -> Vec<Operation> {
         object(json!({"at":{"type":"string","minLength":1,"maxLength":64}}), &["at"]),
         object(json!({"cron":{"type":"string","minLength":1,"maxLength":128},"timezone":{"type":"string","minLength":1,"maxLength":128}}), &["cron","timezone"]),
     ]});
-    let target = object(json!({"sessionId":id}), &[]);
+    let target = json!({"oneOf":[
+        {"enum":["self","new"]},
+        object(json!({"sessionId":id}), &["sessionId"]),
+    ]});
     let summary = object(
         json!({"id":id,"name":string,"timing":timing,
         "target":object(json!({"sessionId":nullable_text}), &["sessionId"]),
@@ -317,10 +322,10 @@ fn operations_for_schedules() -> Vec<Operation> {
     vec![
         op(
             "schedule.create",
-            "Schedule a message in this project. Set timing.at to a future RFC 3339 timestamp with offset, or timing.cron to five cron fields and timing.timezone to an IANA zone. Omit target for a fresh conversation per run; use {sessionId: 'self'} or a sessions.search id from this project for a particular session.",
+            "Schedule a message to this conversation (target 'self'), a fresh conversation per run ('new'), or another conversation in this project ({sessionId}). Set timing.at to a future RFC 3339 timestamp with offset, or timing.cron to five cron fields and timing.timezone to an IANA zone. A reminder or follow-up for yourself wants 'self'; take another session's id from sessions.search.",
             object(
                 json!({"name":name,"message":message,"timing":timing,"target":target}),
-                &["name", "message", "timing"],
+                &["name", "message", "timing", "target"],
             ),
             summary.clone(),
         ),
@@ -338,7 +343,7 @@ fn operations_for_schedules() -> Vec<Operation> {
         ),
         op(
             "schedule.update",
-            "Edit a schedule in this project. Set enabled false to pause, true to resume. Set target to {} for a fresh conversation. These changes do not affect a claimed run. To re-arm a finished one-off, set a new time.",
+            "Edit a schedule in this project. Set enabled false to pause, true to resume. Set target to 'self', 'new' (a fresh conversation per run) or {sessionId}. These changes do not affect a claimed run. To re-arm a finished one-off, set a new time.",
             object(
                 json!({"id":id,"name":name,"message":message,"timing":timing,"target":target,"enabled":{"type":"boolean"}}),
                 &["id"],

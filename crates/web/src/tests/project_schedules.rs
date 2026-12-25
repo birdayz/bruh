@@ -11,12 +11,15 @@ async fn project_schedules_run_script_reminders_and_report_turn_errors() {
             import { schedule } from 'bruh';
             if (!tools.describe('schedule').declaration.includes('schedule.runs')) throw new Error('missing discovery');
             const timing = { at: new Date(Date.now() + 1800).toISOString() };
-            const job = await schedule.create({name:'Existing conversation', timing, target:{sessionId:'self'}, message:':quit'});
+            let untargeted = '';
+            try { await schedule.create({name:'Untargeted', timing, message:'x'}); } catch (e) { untargeted = String(e.message ?? e); }
+            if (!untargeted.includes('target')) throw new Error('a schedule without a target was accepted: ' + untargeted);
+            const job = await schedule.create({name:'Existing conversation', timing, target:'self', message:':quit'});
             await schedule.update({id:job.id, name:'Reminder'});
             if ((await schedule.get({id:job.id})).message !== ':quit') throw new Error('missing message');
             const {sessions: [remote]} = await sessions.search({query:'Remote status check'});
             await schedule.create({name:'Standalone', timing, target:{sessionId:remote.id}, message:'Update from the scheduler'});
-            return await schedule.create({name:'New conversation', timing, message:'Check the build'});
+            return await schedule.create({name:'New conversation', timing, target:'new', message:'Check the build'});
         "#}).to_string()}]},
         {"text":"Scheduled the requests."},
         {"text":"Reminder handled."},
@@ -238,7 +241,7 @@ async fn a_failing_script_still_says_what_it_changed() {
     let tmp = tempfile::tempdir().unwrap();
     let (server, result) = script_result(&tmp, r#"
         import { schedule } from 'bruh';
-        await schedule.create({name:'Kept', timing:{at:'2099-06-01T12:00:00+02:00'}, message:'Remind me.'});
+        await schedule.create({name:'Kept', timing:{at:'2099-06-01T12:00:00+02:00'}, target:'new', message:'Remind me.'});
         await schedule.update({id:'missing'});
     "#).await;
     assert!(result.is_error, "{}", result.output);
@@ -258,7 +261,7 @@ async fn a_scripts_schedule_changes_are_what_the_scheduler_stored() {
     let source = r#"
         import { schedule } from 'bruh';
         const far = '2099-06-01T12:00:00+02:00';
-        const cron = await schedule.create({name:'Hourly', timing:{cron:'0 * * * *', timezone:'Europe/Berlin'}, message:'Old text.'});
+        const cron = await schedule.create({name:'Hourly', timing:{cron:'0 * * * *', timezone:'Europe/Berlin'}, target:'new', message:'Old text.'});
         await schedule.update({id:cron.id, name:'Quarterly', message:'New text.', timing:{cron:'*/15 * * * *', timezone:'UTC'}, target:{sessionId:'self'}});
         await schedule.update({id:cron.id, enabled:false});
         await schedule.update({id:cron.id, enabled:true});
@@ -269,9 +272,9 @@ async fn a_scripts_schedule_changes_are_what_the_scheduler_stored() {
         let failed = false;
         try { await schedule.update({id:'missing'}); } catch { failed = true; }
         if (!failed) throw new Error('a missing schedule updated');
-        const once = await schedule.create({name:'Once', timing:{at:far}, message:'Remind me.'});
+        const once = await schedule.create({name:'Once', timing:{at:far}, target:'new', message:'Remind me.'});
         await schedule.delete({id:once.id});
-        for (let i = 0; i < 10; i++) await schedule.create({name:'Bulk ' + i, timing:{at:far}, message:'x'});
+        for (let i = 0; i < 10; i++) await schedule.create({name:'Bulk ' + i, timing:{at:far}, target:'new', message:'x'});
         const listed = (await schedule.list({limit:50})).schedules.map((s) => s.id);
         return JSON.stringify({cron: cron.id, once: once.id, listed});
     "#;
