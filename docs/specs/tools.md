@@ -324,8 +324,9 @@ limits and short internal-state synchronization remain separate concerns.
 accepted work from observing its result. Registration and, where needed,
 per-invocation admission declare whether an operation permits explicit background
 execution. Foreground work waits for its completed result; queued input never
-settles its observer early. Only explicit background execution returns an
-operation receipt without dropping, cancelling or rerunning the work. An opaque
+settles its observer early. Only explicit background execution and the
+documented [foreground handoff](scheduling.md#foreground-background-and-wait-deadlines)
+return an operation receipt without dropping, cancelling or rerunning the work. An opaque
 awaited `Tool::run` future and `Async` metadata alone do not provide this ownership.
 `ToolOut::Deferred(Pending)` carries the typed admission,
 including whether it starts work or observes an existing task. `Pending::map`

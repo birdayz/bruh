@@ -285,7 +285,8 @@ cleaned up, and after close every generation is
 The wait for the last lease cannot miss its wakeup
 ([`Bruh.Config.Drained.no_lost_wakeup`](../../proofs/Bruh/Config/Drained.lean),
 [`Bruh.Config.Drained.rank_decreases`](../../proofs/Bruh/Config/Drained.lean)).
-Closing a runtime therefore returns only once every lease has been dropped.
+Closing a runtime therefore returns only once every lease on a drain-retired
+component has been dropped; a revoke-retired one is cleaned up at once.
 
 **Writers.** bruh's own edits of the configuration file take an advisory lock,
 read the file at the write point and replace it by rename. An edit made under

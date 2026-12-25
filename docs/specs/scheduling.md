@@ -38,8 +38,9 @@ contract applies to the root and every child, in every frontend.
 - **Operation:** accepted tool work with one owner, identity, execution state and
   eventual result. Agent requests are messages, not task operations.
 - **Invocation:** one model-issued tool call, identified by its tool-call ID.
-  It receives exactly one tool result: a completed result, or an explicit
-  background receipt when background execution was requested.
+  It receives exactly one tool result: a completed result, or a background
+  receipt when background execution was requested or the
+  [foreground handoff](#foreground-background-and-wait-deadlines) came due.
 - **Wait:** observation of an operation, not execution of that operation.
   Cancelling an observer of an existing task does not cancel that task.
   Proved: an observation that ends leaves the operation's state, worker and
@@ -209,8 +210,8 @@ have to finish, time out or be explicitly cancelled first. The UI identifies the
 actual active blocker rather than labelling queued input delivered.
 
 **Proved:** an agent message, runtime input or task marker with `n` entries
-queued ahead of it is accepted within `n + 1` boundaries, whatever commands and
-blocked human input are among them
+queued ahead of it is accepted within `n + 1` boundaries unless it is withdrawn
+first, whatever commands and blocked human input are among them
 ([`Bruh.Loop.Inbox.feedback_accepted_within`](../../proofs/Bruh/Loop/Inbox.lean)).
 The model counts boundaries and has no clock.
 

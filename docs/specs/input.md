@@ -381,8 +381,8 @@ empty provider requests.
   A compaction a script requested with `context.compact` is outside this order:
   it may be claimed ahead of earlier user intents.
 - *Bounded waiting.* An agent message, runtime input or task marker with `n`
-  entries queued ahead of it is accepted within `n + 1` boundaries, whatever
-  commands and blocked human input are among them
+  entries queued ahead of it is accepted within `n + 1` boundaries unless it is
+  withdrawn first, whatever commands and blocked human input are among them
   ([`Bruh.Loop.Inbox.feedback_accepted_within`](../../proofs/Bruh/Loop/Inbox.lean)).
 - *Only at a boundary.* Input is accepted only when every returned call has its
   result: nothing is appended between a call and its result, and every provider

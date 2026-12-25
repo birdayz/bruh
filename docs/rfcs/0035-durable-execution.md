@@ -242,7 +242,7 @@ for recovery. TLC's properties and the Lean theorems:
 
 | TLC | Lean (`Bruh.Durable.`) |
 |---|---|
-| `AtMostOnce` | `at_most_once_effectful`, `at_most_once_detached`, for a call that keeps its effect class; `ran_there_then_here` is the execution in which it does not |
+| `AtMostOnce` | `at_most_once_effectful`, `at_most_once_detached`, for a call that keeps its effect class; `ran_there_then_here` is the execution in which it does not. Nothing for idempotent calls (item 8 below) |
 | `WriteAhead` | `write_ahead` |
 | `HonestOk` | `honest_result` |
 | `LostOnlyEffectful` | `lost_only_started_effectful`, `cut_off_only_detached` |
@@ -278,6 +278,10 @@ coarse, or out of date, to see what the code does:
 6. Executors act on `NeedsWork`. In the code they act on the working index, a
    separate derived structure the model does not have. Known gap: #98.
 7. Background tasks and held requests are not modelled.
+8. An idempotent tool presents the call id as a key, and the world applies a
+   key once, so `AtMostOnce` covers idempotent calls. The code passes no key:
+   it runs an idempotent call again on the tool's declaration that a repeat
+   changes nothing more, and no Lean theorem bounds how often.
 
 ## How the implementation maps to the model
 
