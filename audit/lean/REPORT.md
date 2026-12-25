@@ -110,7 +110,8 @@ Proved (`Bruh.Loop.Deadlock`):
   state in which something runs or is awaited has a next step. The code's guard is exactly that:
   an `Answer` exists only for a request, and a request goes only to a descendant, checked in the
   queueing critical section (agents/src/lib.rs:1893-1899); depth grows by one per level
-  (lib.rs:1476). A child cannot await its creator, a sibling or the root.
+  (lib.rs:1476). A child cannot await its creator, a sibling or the root; `sessions.ask` is granted
+  to session roots only (session-messaging.md, "Initial supported ownership").
 - `step_decreases`, `run_bounded`: every step decreases a measure, so every execution is finite.
 - `waits_end`: an execution that cannot be extended ends with nothing running and nothing awaited.
 - `no_deadlock_with_deadlines`: with any guard, if every blocking wait can time out, no deadlock.
@@ -540,6 +541,8 @@ Draft text. Each block names the theorem that proves it and what the model hides
 - Read by the auditor: 1, 2, 3, 4, 7, 8, 10 (first part), 12.
 - Read by two sub-auditors (cross-session messaging; tasks and script awaits), then checked
   against the cited lines by the auditor: 5, 6, 9, 10, 11, 13. Finding 14 is theirs and unconfirmed.
+  Their working notes, with every transition they traced and further small divergences, are in
+  `audit/lean/notes/`; they are reading notes, not reviewed line by line.
 
 Nothing in the proofs says the code matches the models. That correspondence is by reading, and
 the file and line references are there so that drift can be reviewed.
