@@ -37,12 +37,12 @@ Findings:
 |---|---|---|---|
 | F1 | high | Recovery runs a call of an attached (remote) agent again on the controller | reproduced; [#96](https://github.com/birdayz/bruh/issues/96) |
 | F2 | medium | The resume bound never triggers when recovery reruns a call | reproduced; [#97](https://github.com/birdayz/bruh/issues/97) |
-| F3 | low | Working index: three ways a journal that needs work is not listed | (a) and (c) reproduced, (b) by reading; [#98](https://github.com/birdayz/bruh/issues/98) ((c) is new since the issue was filed) |
-| F4 | low | `TaskSettled` and the spool removal can be journaled before the result of the collect that justifies them | by reading; handed to the lifecycle audit, which owns the task fact queue |
-| F5 | low | Results of a parallel group are durable only when the whole group has returned, though shown at once | by reading |
-| F6 | info | A supervised command whose spool cannot be created runs unsupervised and is run again after a crash | by reading |
-| F7 | info | macOS: a reattached supervisor is recognised by its process group id alone | by reading |
-| F8 | info | Reloading the current journal forgets a queued agent message's durable entry before its restored copy is accepted | by reading |
+| F3 | low | Working index: three ways a journal that needs work is not listed | (a) and (c) reproduced, (b) by reading; [#98](https://github.com/birdayz/bruh/issues/98) |
+| F4 | low | `TaskSettled` and the spool removal can be journaled before the result of the collect that justifies them | by reading; [#114](https://github.com/birdayz/bruh/issues/114); the lifecycle audit owns the task fact queue |
+| F5 | low | Results of a parallel group are durable only when the whole group has returned, though shown at once | by reading; [#114](https://github.com/birdayz/bruh/issues/114) |
+| F6 | info | A supervised command whose spool cannot be created runs unsupervised and is run again after a crash | by reading; [#114](https://github.com/birdayz/bruh/issues/114) |
+| F7 | info | macOS: a reattached supervisor is recognised by its process group id alone | by reading; [#114](https://github.com/birdayz/bruh/issues/114) |
+| F8 | info | Reloading the current journal forgets a queued agent message's durable entry before its restored copy is accepted | by reading; [#114](https://github.com/birdayz/bruh/issues/114) |
 
 ## 2. What was modelled
 
@@ -320,7 +320,7 @@ not started before (`ids.iter().any(|id| !self.started.contains(id))` in
 
 ### F3 (low): a journal that needs work is not in the working index
 
-Issue [#98](https://github.com/birdayz/bruh/issues/98). The index is where the
+Issue [#98](https://github.com/birdayz/bruh/issues/98) (all three parts). The index is where the
 daemon looks; a journal missing from it is continued only when someone opens
 the session.
 
@@ -364,7 +364,8 @@ starts a turn; (c) keep the journal listed while `owed` is not empty.
 
 ### F4 (low): `TaskSettled` can be journaled before the result that justifies it
 
-By reading; not reproduced here. Collecting a task settles it at once
+Issue [#114](https://github.com/birdayz/bruh/issues/114), with F5 to F8. By
+reading; not reproduced here. Collecting a task settles it at once
 (`task.rs:1195`, `1250`): `TaskSettled` and the task's spools go into the table's
 pending facts, and the *next* `commit_state` takes them whatever results it
 carries (`task.rs:908-919`, `agent.rs:3150-3157`), then deletes the spools
