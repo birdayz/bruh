@@ -233,6 +233,16 @@ checkpoint (32 items and 32 KiB when unset); the newest exchange is kept whateve
 its size. These exist to be measured (bench/hillclimb/compactor.md); a setting
 that loses is removed again.
 
+`compaction.reground` appends to the checkpoint what the session's tools did,
+built by code rather than recalled by the summarizer: the files read and
+modified through the file tools (including a script's nested calls), the
+current content of the most recently modified local files read from disk
+(12 KiB each, 32 KiB in all), and a pointer to a plain-text transcript of the
+replaced history written to the session scratchpad. `compaction.mask` first
+replaces large tool results before the recent suffix with the previews the
+chunked summarizer sees, keeping messages and tool calls verbatim, and makes no
+model request; it summarizes only when that frees less than 30% of history.
+
 The `chunked` engine is an explicit alternative for already oversized sessions.
 Its requests preview old tool output and omit native replay data; they are bounded
 to 64 KiB of serialized Items after repairing old exchanges, including repair and

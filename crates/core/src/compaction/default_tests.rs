@@ -375,3 +375,85 @@ async fn shape_sets_the_prompt_and_the_verbatim_tail() {
         .is_err()
     );
 }
+
+fn result(id: &str, output: &str) -> [Item; 2] {
+    [
+        Item::ToolCall {
+            id: id.into(),
+            name: "bash".into(),
+            args: r#"{"command":"cat big"}"#.into(),
+            opaque: None,
+        },
+        Item::ToolResult {
+            id: id.into(),
+            output: output.into(),
+            output_kind: Default::default(),
+            metadata: Default::default(),
+            is_error: false,
+            elapsed: None,
+            presentation: None,
+            synthetic: None,
+            images: Vec::new(),
+        },
+    ]
+}
+
+#[test]
+fn the_ledger_keeps_each_file_once_at_its_last_touch_and_remembers_writes() {
+    let mut ledger = Grounding::default();
+    ledger.touch("write", "/a".into(), true);
+    ledger.touch("read", "/b".into(), true);
+    ledger.touch("read.text", "/a".into(), true);
+    ledger.touch("bash", "/c".into(), true);
+    let files: Vec<_> = ledger.files.iter().map(|f| (f.path.as_str(), f.modified)).collect();
+    assert_eq!(files, [("/b", false), ("/a", true)]);
+}
+
+#[test]
+fn masking_previews_old_results_keeps_the_rest_and_declines_when_it_frees_little() {
+    let mut history = vec![Item::user("work")];
+    history.extend(result("old", &"x".repeat(50_000)));
+    history.push(Item::assistant("my own words stay"));
+    history.extend(result("new", &"y".repeat(50_000)));
+    let tail_at = 4;
+    let masked = mask(&history, tail_at).unwrap();
+    assert_eq!(masked.len(), history.len());
+    assert_eq!(masked[..2], history[..2]);
+    assert_eq!(masked[3..], history[3..]);
+    let Item::ToolResult { output, .. } = &masked[2] else {
+        panic!("result")
+    };
+    assert!(output.contains("\"compacted\":true"));
+    assert!(crate::encode::is_sendable(&masked));
+    // Masked once, nothing large is left before the tail: summarize instead.
+    assert!(mask(&masked, tail_at).is_none());
+}
+
+#[tokio::test]
+async fn grounding_appends_the_ledger_current_files_and_a_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lib.rs");
+    std::fs::write(&file, "fn exact() {}\n").unwrap();
+    let mut ledger = Grounding {
+        scratchpad: Some(dir.path().to_path_buf()),
+        ..Default::default()
+    };
+    ledger.touch("read", "/elsewhere/notes.md".into(), true);
+    ledger.touch("edit", file.display().to_string(), true);
+    ledger.touch("write", "/remote/x.rs".into(), false);
+    let shape = Shape {
+        reground: true,
+        ..Default::default()
+    };
+    let mut replaced = vec![Item::user("work")];
+    replaced.extend(result("c", "error: exact message"));
+    let out = ground("summary".into(), &replaced, &shape, Some(ledger.clone())).await;
+    assert!(out.starts_with("summary\n\n## Files"));
+    assert!(out.contains("/elsewhere/notes.md"));
+    assert!(out.contains("/remote/x.rs"));
+    assert!(out.contains("fn exact() {}"));
+    let path = out.split("is in ").nth(1).unwrap().split(". For exact").next().unwrap();
+    assert!(std::fs::read_to_string(path).unwrap().contains("error: exact message"));
+    let off = Shape::default();
+    assert_eq!(ground("summary".into(), &replaced, &off, Some(ledger)).await, "summary");
+}

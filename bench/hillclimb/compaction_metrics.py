@@ -94,9 +94,11 @@ def trial(d):
              exception=(exc or {}).get('exception_type') if exc else None,
              steps=0, compactions=0, summary_chars=[], aux_hit=[], aux_input=[],
              aux_ms=[], aux_errors=0, steps_after=0, peak=0,
-             reread=0, rerun=0, refail=0, reads_after=0, cmds_after=0)
+             reread=0, rerun=0, refail=0, reads_after=0, cmds_after=0,
+             rewrite=0, transcript=0)
     compacted = False
     read_before, cmds_before, failed_before = set(), set(), set()
+    written_before = set()
     for o in records(j):
         k, data = o.get('kind'), o.get('data')
         if k == 'usage' and isinstance(data, dict):
@@ -135,13 +137,19 @@ def trial(d):
                 a = args_of(call.get('arguments'))
                 cmd = a.get('command') if call.get('name') == 'bash' else None
                 bad = failed(call)
+                wpath = a.get('path') if call.get('name') in ('write', 'write.json') else None
+                if 'compaction/transcript' in (call.get('arguments') or ''):
+                    t['transcript'] += 1
                 if not compacted:
+                    if wpath:
+                        written_before.add(wpath)
                     read_before.update(paths)
                     if cmd:
                         cmds_before.add(cmd)
                         if bad:
                             failed_before.add(cmd)
                 else:
+                    t['rewrite'] += bool(wpath) and wpath in written_before
                     t['reads_after'] += len(paths)
                     t['reread'] += sum(p in read_before for p in paths)
                     if cmd:
@@ -190,12 +198,12 @@ def main():
             print(f"{t['task'][:38]:38} {str(t['arm'])[:16]:16} r={t['reward']} steps={t['steps']} peak={t['peak']//1000}k "
                   f"comp={t['compactions']} sum={t['summary_chars']} hit={[round(h,2) for h in t['aux_hit']]} "
                   f"aux_err={t['aux_errors']} after={t['steps_after']} reread={t['reread']}/{t['reads_after']} "
-                  f"rerun={t['rerun']}/{t['cmds_after']} refail={t['refail']} ${t['cost']:.2f} exc={t['exception']}")
+                  f"rerun={t['rerun']}/{t['cmds_after']} refail={t['refail']} rewrite={t['rewrite']} transcript={t['transcript']} ${t['cost']:.2f} exc={t['exception']}")
     by = collections.defaultdict(list)
     for t in ts:
         by[t['arm']].append(t)
     hdr = ('arm', 'n', 'pass', 'steps', 'input', 'uncached', 'output', '$', 'aux$', 'comp', 'sumchars', 'auxhit',
-           'after', 'reread', 'rerun', 'refail', 'auxerr')
+           'after', 'reread', 'rerun', 'refail', 'rewrite', 'transcript', 'auxerr')
     print(' | '.join(hdr))
     for arm, v in sorted(by.items(), key=lambda kv: str(kv[0])):
         scored = [t for t in v if t['reward'] is not None]
@@ -212,6 +220,7 @@ def main():
             f"{statistics.median(sc) if sc else 0:.0f}", f"{mean(hits):.2f}",
             f"{mean(t['steps_after'] for t in v):.1f}",
             sum(t['reread'] for t in v), sum(t['rerun'] for t in v), sum(t['refail'] for t in v),
+            sum(t['rewrite'] for t in v), sum(t['transcript'] for t in v),
             sum(t['aux_errors'] for t in v))))
 
 

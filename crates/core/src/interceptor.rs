@@ -71,6 +71,12 @@ pub trait InterceptorCx: Send {
     /// Report auxiliary work without exposing its private deltas as conversation.
     /// Compaction uses transcript bytes, with completed == total on success.
     fn progress(&self, _purpose: &str, _completed: usize, _total: usize) {}
+
+    /// What the session's tools did, for a compactor that grounds its
+    /// checkpoint in it; `None` where the caller has no session.
+    fn grounding(&self) -> Option<&crate::compaction::Grounding> {
+        None
+    }
 }
 
 /// Guards one model invocation.

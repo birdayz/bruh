@@ -186,6 +186,9 @@ pub struct Agent {
     model_interceptors: Vec<Box<dyn ModelInterceptor>>,
     tool_gates: Vec<Arc<dyn ToolGate>>,
     compactor: Option<SharedCompactor>,
+    /// Files the tools touched, kept for a compactor that grounds its
+    /// checkpoint in them, and how many records it has read.
+    grounding: (usize, Arc<crate::compaction::Grounding>),
     stop_policy: Option<(String, Box<dyn StopPolicy>)>,
     // Outlives a dropped turn/compaction future. Cancellation must not erase
     // already completed auxiliary work or charge it to a later session.
@@ -338,6 +341,7 @@ impl Agent {
             model_interceptors: Vec::new(),
             tool_gates: Vec::new(),
             compactor: None,
+            grounding: Default::default(),
             stop_policy: None,
             auxiliary: Arc::new(Mutex::new(Vec::new())),
             invoked: Vec::new(),
@@ -484,6 +488,52 @@ impl Agent {
     }
     pub fn records(&self) -> &[SessionRecord] {
         &self.plugins.records
+    }
+
+    /// The file ledger for the compactor, read incrementally from the
+    /// records; `None` unless the configured compactor uses it.
+    fn compaction_grounding(&mut self) -> Option<Arc<crate::compaction::Grounding>> {
+        if !self.compactor.as_ref().is_some_and(|c| c.wants_grounding()) {
+            return None;
+        }
+        let cwd = self.cwd().to_path_buf();
+        let records = &self.plugins.records;
+        let (scanned, grounding) = &mut self.grounding;
+        if *scanned > records.len() {
+            *scanned = 0;
+            *grounding = Default::default();
+        }
+        if *scanned < records.len() {
+            let ledger = Arc::make_mut(grounding);
+            let resolve = |path: &str| resolve_directory(&cwd, Path::new(path)).display().to_string();
+            let path_of = |args: &str| -> Option<String> {
+                let value: serde_json::Value = serde_json::from_str(args).ok()?;
+                value.get("path")?.as_str().map(String::from)
+            };
+            for record in &records[*scanned..] {
+                match record {
+                    SessionRecord::Item(Item::ToolCall { name, args, .. }) => {
+                        if let Some(path) = path_of(args) {
+                            ledger.touch(name, resolve(&path), true);
+                        }
+                    }
+                    SessionRecord::Execution(trace) => {
+                        for call in &trace.calls {
+                            let local = call.computer.as_deref().is_none_or(|c| c == "local");
+                            if let Some(path) = path_of(&call.arguments) {
+                                let path = if local { resolve(&path) } else { path };
+                                ledger.touch(&call.name, path, local);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            *scanned = records.len();
+        }
+        let mut grounding = (*self.grounding.1).clone();
+        grounding.scratchpad = self.scratchpad.clone();
+        Some(Arc::new(grounding))
     }
 
     /// Latest nonblank final from a committed tool-free main response, not a
@@ -1517,7 +1567,9 @@ impl Agent {
         self.plugins.ensure_ready()?;
         self.flush_main_usage(tx)?;
         self.flush_auxiliary(tx)?;
+        let grounding = self.compaction_grounding();
         let mut cx = NativeInterceptorCx {
+            grounding,
             conversation_id: self.conversation_id(),
             provider: Arc::clone(&self.provider),
             default_model: self.state.model().to_string(),
@@ -1610,6 +1662,7 @@ impl Agent {
             output: Default::default(),
         };
         let mut cx = NativeInterceptorCx {
+            grounding: None,
             conversation_id: self.conversation_id(),
             provider: Arc::clone(&self.provider),
             default_model: self.state.model().to_string(),
@@ -1838,7 +1891,9 @@ impl Agent {
                 tools: catalog.specs(),
             };
             let retry = *self.retry.pin()?;
+            let grounding = self.compaction_grounding();
             let cx = NativeInterceptorCx {
+                grounding,
                 conversation_id: self.conversation_id(),
                 provider: Arc::clone(&self.provider),
                 default_model: self.state.model().to_string(),
@@ -2302,6 +2357,7 @@ impl Agent {
             conversation: stop.conversation.clone(),
         };
         let mut cx = NativeInterceptorCx {
+            grounding: None,
             conversation_id: self.conversation_id(),
             provider: stop.provider.clone(),
             default_model: stop
@@ -3513,6 +3569,7 @@ impl Drop for AuxiliaryAttempt {
 
 #[derive(Clone)]
 struct NativeInterceptorCx {
+    grounding: Option<Arc<crate::compaction::Grounding>>,
     conversation_id: String,
     provider: Arc<dyn Provider>,
     default_model: String,
@@ -3532,6 +3589,10 @@ impl InterceptorCx for NativeInterceptorCx {
 
     fn supports_json_schema(&self) -> bool {
         self.provider.supports_json_schema()
+    }
+
+    fn grounding(&self) -> Option<&crate::compaction::Grounding> {
+        self.grounding.as_deref()
     }
 
     fn progress(&self, purpose: &str, completed: usize, total: usize) {
@@ -5388,6 +5449,7 @@ mod tests {
     async fn cancelled_auxiliary_attempt_retains_diagnostics_without_inventing_usage() {
         let records = Arc::new(Mutex::new(Vec::new()));
         let mut cx = NativeInterceptorCx {
+            grounding: None,
             conversation_id: "test-conversation".into(),
             provider: Arc::new(StalledAuxiliaryProvider),
             default_model: "stalled".into(),

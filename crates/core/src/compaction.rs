@@ -80,6 +80,15 @@ pub struct Config {
     /// Most serialized bytes of recent history kept verbatim after the summary.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tail_bytes: Option<usize>,
+    /// After the summary, ground the checkpoint in what the tools did: the
+    /// files read and modified, the current content of the most recently
+    /// modified local files, and a transcript file of the replaced history.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reground: bool,
+    /// Before summarizing, replace large old tool results with previews and
+    /// keep everything else verbatim; summarize only when that frees too little.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mask: bool,
 }
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
@@ -106,6 +115,8 @@ pub struct Shape {
     pub summary_chars: usize,
     pub tail_items: usize,
     pub tail_bytes: usize,
+    pub reground: bool,
+    pub mask: bool,
 }
 
 impl Default for Shape {
@@ -115,6 +126,8 @@ impl Default for Shape {
             summary_chars: SUMMARY_CHARS,
             tail_items: RECENT_ITEMS,
             tail_bytes: RECENT_BYTES,
+            reground: false,
+            mask: false,
         }
     }
 }
@@ -173,6 +186,8 @@ impl Config {
             summary_chars: self.summary_chars.unwrap_or(default.summary_chars),
             tail_items: self.tail_items.unwrap_or(default.tail_items),
             tail_bytes: self.tail_bytes.unwrap_or(default.tail_bytes),
+            reground: self.reground,
+            mask: self.mask,
         }
     }
 
@@ -372,6 +387,7 @@ pub trait Compactor: Send {
 pub struct Instance {
     triggers: Triggers,
     engine: Mutex<Box<dyn Compactor>>,
+    grounding: bool,
 }
 
 impl Instance {
@@ -383,11 +399,18 @@ impl Instance {
         Instance {
             triggers,
             engine: Mutex::new(engine),
+            grounding: false,
         }
     }
 
     pub fn triggers(&self) -> &Triggers {
         &self.triggers
+    }
+
+    /// Whether the engine reads [`InterceptorCx::grounding`], so the agent
+    /// keeps the file ledger only when it is used.
+    pub fn wants_grounding(&self) -> bool {
+        self.grounding
     }
 
     #[cfg(test)]
@@ -414,6 +437,10 @@ impl SharedCompactor {
     ) -> Result<Option<Vec<Item>>> {
         let instance = self.0.pin()?;
         instance.engine.lock().await.compact(history, cx).await
+    }
+
+    pub(crate) fn wants_grounding(&self) -> bool {
+        self.0.pin().is_ok_and(|instance| instance.grounding)
     }
 
     /// The trigger for the provider instance and model this call goes to.
@@ -695,7 +722,9 @@ pub fn build(config: Config) -> Instance {
             ..Default::default()
         }),
     };
-    Instance::boxed(engine, config.triggers())
+    let mut instance = Instance::boxed(engine, config.triggers());
+    instance.grounding = config.reground;
+    instance
 }
 
 /// One generation over the unchanged current conversation plus a summary request.
@@ -716,6 +745,11 @@ impl Compactor for LlmCompactor {
         let Some((user_at, tail_at)) = compaction_boundary(history, &self.shape) else {
             return Ok(None);
         };
+        if self.shape.mask
+            && let Some(masked) = mask(history, tail_at)
+        {
+            return Ok(Some(masked));
+        }
         let mut request = cx
             .conversation()
             .cloned()
@@ -739,6 +773,7 @@ impl Compactor for LlmCompactor {
         cx.progress("compaction", 0, bytes);
         let summary = request_summary(request, cx).await?;
         cx.progress("compaction", bytes, bytes);
+        let summary = ground(summary, &history[..tail_at], &self.shape, cx.grounding().cloned()).await;
         Ok(Some(replacement(history, user_at, tail_at, summary)))
     }
 }
@@ -770,7 +805,14 @@ impl Compactor for ChunkedCompactor {
             self.pending = None;
             return Ok(None);
         };
+        if self.shape.mask
+            && let Some(masked) = mask(history, tail_at)
+        {
+            self.pending = None;
+            return Ok(Some(masked));
+        }
         let summary = self.summarize(&history[..tail_at], cx).await?;
+        let summary = ground(summary, &history[..tail_at], &self.shape, cx.grounding().cloned()).await;
         Ok(Some(replacement(history, user_at, tail_at, summary)))
     }
 }
@@ -784,6 +826,202 @@ fn compaction_boundary(history: &[Item], shape: &Shape) -> Option<(usize, usize)
         .enumerate()
         .any(|(i, item)| i != user_at && !is_checkpoint(item))
         .then_some((user_at, tail_at))
+}
+
+/// What the session's tools did, as the agent saw it: the input to
+/// [`Shape::reground`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Grounding {
+    /// A local directory the model can read, for the transcript file.
+    pub scratchpad: Option<std::path::PathBuf>,
+    /// Files touched through the file tools, ordered by their last touch.
+    pub files: Vec<FileTouch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileTouch {
+    /// Absolute when the session knew its working directory.
+    pub path: String,
+    /// Written or edited at least once, not only read.
+    pub modified: bool,
+    /// On this machine, so its current content can be read here.
+    pub local: bool,
+}
+
+impl Grounding {
+    /// Record one file tool call. `name` is the tool's (or a script's nested
+    /// call's) name; other tools are ignored.
+    pub fn touch(&mut self, name: &str, path: String, local: bool) {
+        let modified = match name {
+            "read" | "read.text" | "read.lines" | "read.json" => false,
+            "write" | "write.json" | "edit" => true,
+            _ => return,
+        };
+        let mut touch = FileTouch {
+            path,
+            modified,
+            local,
+        };
+        if let Some(at) = self.files.iter().position(|f| f.path == touch.path) {
+            let old = self.files.remove(at);
+            touch.modified |= old.modified;
+        }
+        self.files.push(touch);
+    }
+}
+
+const GROUND_FILE_BYTES: usize = 12 * 1024;
+const GROUND_TOTAL_BYTES: usize = 32 * 1024;
+const GROUND_PATHS: usize = 60;
+const GROUND_RESULT_BYTES: usize = 64 * 1024;
+
+/// Append to a summary what the tools did, from the session rather than the
+/// summarizer's memory: no model can carry exact code through a summary, and
+/// re-reading or rewriting from memory is what follows when it tries.
+async fn ground(
+    summary: String,
+    replaced: &[Item],
+    shape: &Shape,
+    grounding: Option<Grounding>,
+) -> String {
+    if !shape.reground {
+        return summary;
+    }
+    let Some(grounding) = grounding else {
+        return summary;
+    };
+    let mut out = summary;
+    let modified: Vec<&FileTouch> = grounding.files.iter().filter(|f| f.modified).collect();
+    let read: Vec<&str> = grounding
+        .files
+        .iter()
+        .filter(|f| !f.modified)
+        .map(|f| f.path.as_str())
+        .collect();
+    let list = |paths: &[&str]| -> String {
+        let skip = paths.len().saturating_sub(GROUND_PATHS);
+        let mut text = paths[skip..].join("\n- ");
+        if skip > 0 {
+            text = format!("({skip} earlier not listed)\n- {text}");
+        }
+        text
+    };
+    if !modified.is_empty() || !read.is_empty() {
+        out.push_str("\n\n## Files (from the session's tool calls, oldest first)");
+        if !modified.is_empty() {
+            let paths: Vec<&str> = modified.iter().map(|f| f.path.as_str()).collect();
+            out.push_str(&format!("\nModified (they exist on disk with these changes):\n- {}", list(&paths)));
+        }
+        if !read.is_empty() {
+            out.push_str(&format!("\nRead:\n- {}", list(&read)));
+        }
+    }
+    let mut budget = GROUND_TOTAL_BYTES;
+    let mut shown = Vec::new();
+    for file in modified.iter().rev().filter(|f| f.local) {
+        if budget < 512 {
+            break;
+        }
+        let Ok(bytes) = tokio::fs::read(&file.path).await else {
+            continue;
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        let limit = budget.min(GROUND_FILE_BYTES);
+        let mut end = text.len().min(limit);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let note = if end < text.len() {
+            format!(" (first {end} of {} bytes; read the rest when needed)", text.len())
+        } else {
+            String::new()
+        };
+        budget -= end;
+        shown.push(format!("### {}{note}\n```\n{}\n```", file.path, &text[..end]));
+    }
+    if !shown.is_empty() {
+        out.push_str(
+            "\n\n## Current content of the most recently modified files, read from disk at this \
+             checkpoint (no need to read these again to recall them; read again after changing them)\n",
+        );
+        out.push_str(&shown.join("\n"));
+    }
+    if let Some(dir) = &grounding.scratchpad
+        && let Some(path) = write_transcript(dir, replaced).await
+    {
+        out.push_str(&format!(
+            "\n\n## Earlier transcript\nThe conversation this checkpoint replaces, tool output \
+             included, is in {}. For exact code, error text or output from before this checkpoint, \
+             search that file instead of guessing or redoing the work.",
+            path.display()
+        ));
+    }
+    out
+}
+
+/// Plain text of the replaced history, for the model to search later.
+async fn write_transcript(dir: &std::path::Path, items: &[Item]) -> Option<std::path::PathBuf> {
+    let mut text = String::new();
+    for item in items {
+        match item {
+            Item::Message { role, text: body, .. } => {
+                let who = if *role == Role::User { "user" } else { "assistant" };
+                text.push_str(&format!("\n## {who}\n{body}\n"));
+            }
+            Item::Reasoning { .. } => {}
+            Item::ToolCall { name, args, .. } => {
+                let args = serde_json::from_str::<serde_json::Value>(args)
+                    .ok()
+                    .and_then(|v| v.get("source").and_then(|s| s.as_str()).map(String::from))
+                    .unwrap_or_else(|| args.clone());
+                text.push_str(&format!("\n## tool call: {name}\n{args}\n"));
+            }
+            Item::ToolResult {
+                output, is_error, ..
+            } => {
+                let mut end = output.len().min(GROUND_RESULT_BYTES);
+                while !output.is_char_boundary(end) {
+                    end -= 1;
+                }
+                let status = if *is_error { " (error)" } else { "" };
+                text.push_str(&format!("\n## tool result{status}\n{}\n", &output[..end]));
+                if end < output.len() {
+                    text.push_str(&format!("[{} more bytes not kept]\n", output.len() - end));
+                }
+            }
+        }
+    }
+    let dir = dir.join("compaction");
+    tokio::fs::create_dir_all(&dir).await.ok()?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    let path = dir.join(format!("transcript-{stamp}.md"));
+    tokio::fs::write(&path, text).await.ok()?;
+    Some(path)
+}
+
+const MASK_MIN_FREED: f64 = 0.3;
+
+/// Old tool results outside the retained suffix, replaced by the previews the
+/// summarizer sees, everything else verbatim; `None` when that frees less than
+/// [`MASK_MIN_FREED`] of the history, so a summary is needed instead.
+fn mask(history: &[Item], tail_at: usize) -> Option<Vec<Item>> {
+    let before: usize = history.iter().map(item_bytes).sum();
+    let mut masked = summary_input(&history[..tail_at]);
+    // summary_input also drops provider-native replay data; keep it here, so
+    // only the results change and the agent's own turns stay byte-identical.
+    for (new, old) in masked.iter_mut().zip(&history[..tail_at]) {
+        if !matches!(old, Item::ToolResult { .. }) {
+            *new = old.clone();
+        }
+    }
+    masked.extend_from_slice(&history[tail_at..]);
+    let after: usize = masked.iter().map(item_bytes).sum();
+    (before > 0 && (before - after.min(before)) as f64 / before as f64 >= MASK_MIN_FREED).then_some(masked)
 }
 
 fn replacement(history: &[Item], user_at: usize, tail_at: usize, summary: String) -> Vec<Item> {
