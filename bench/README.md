@@ -174,7 +174,12 @@ collects that answered `ready: false`, stubbed results (lines starting with
 `journal.STUB_MARKER`), edit failures by class (ambiguous, not found,
 indentation-only not found, identical old/new, argument shape, overlap, left
 unsettled) and script errors by class (syntax, NUL, ReferenceError/TypeError,
-timeout, edit, a command's non-zero exit, thrown by the script, other).
+timeout, edit, a command's non-zero exit, thrown by the script, other), and
+doubled backslashes from a script's shell template (`\\` before a regex, jq or
+printf metacharacter in the shell's single quotes, `doubled_bs`) with how many
+of those commands failed or printed nothing. Those two undercount: a chained
+command goes on after the miss. A JSON payload in `curl --data '…'`, where
+`\\n` is right, is a known false positive.
 Indentation-only misses are recognised from the edit tool's diagnosis, which
 older binaries did not write. Trials under a run's `infra-excluded/` are skipped;
 other unscored trials are listed. The hill-climb procedure is
