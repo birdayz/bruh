@@ -3,9 +3,12 @@
 
     proofs/citations.py check
         The four rules below. Fails on a violation.
+    proofs/citations.py names
+        Prints a Lean file that fails to elaborate unless every `Bruh.` name written in
+        backticks in docs/, proofs/README.md and AGENTS.md is a declaration.
     proofs/citations.py drift [REV] [--since BASE]
         The citations whose lines differ between the cited commit and REV (default HEAD);
-        with --since, only the ones that changed after BASE. Never fails.
+        with --since, only the ones REV changed after BASE. Never fails.
     proofs/citations.py move REV
         Cite REV instead: shifts every line number to where its lines are in REV, lists the
         citations whose lines changed on the way, and writes cited-at.
@@ -18,7 +21,8 @@ the full path.
   1. A `def`, `structure`, `inductive` or `abbrev` has a doc comment directly above it that
      cites code or says `Proof-side`.
   2. A citation names a file of the cited commit and lines that file has.
-  3. A line range is never bare: `(120-140)` is written `(file.rs:120-140)`.
+  3. A line range is never bare: `120-140` is written `file.rs:120-140`. (A single bare
+     line number cannot be told from any other number: nothing checks or moves it.)
   4. Bruh/Check.lean imports every module under Bruh/, so the axiom check covers it.
 
 See proofs/README.md.
@@ -42,13 +46,15 @@ PATH = re.compile(
     r"(?<![\w./-])((?:[\w.-]+/)*[\w.-]+\.(?:rs|md|tla|toml|proto|ts|js))"
     rf"(?::({RANGE}(?:,\s*{RANGE}(?![\w/-]*\.\w|\w))*))?"
 )
-# `(120-140)`, and a range right after a quoted name: line numbers that name no file.
-BARE = re.compile(rf"\((\d{{2,}}-\d+(?:,\s*{RANGE})*)\)|(?<=`)\s+(\d{{2,}}-\d+)")
+# A range of lines; bare when it is not part of a citation.
+LINES = re.compile(r"(?<![\w.:/-])\d{2,}-\d+(?![\w-])")
 DEFINITION = re.compile(
     r"^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|partial|unsafe|nonrec)\s+)*"
     r"(?:def|structure|inductive|abbrev)\s"
 )
 CITES = re.compile(r"\.(rs|md):[0-9]|Proof-side")
+# A declaration's name as the specs write it.
+NAME = re.compile(r"`(Bruh(?:\.[A-Za-z_][\w']*)+)`")
 
 
 def git(*args, check=True):
@@ -72,6 +78,10 @@ def lean_files():
 
 def shown(path):
     return str(path.relative_to(REPO))
+
+
+def line_starts(text):
+    return [0] + [found.end() for found in re.finditer(r"\n", text)]
 
 
 class Tree:
@@ -110,7 +120,7 @@ class Citation:
         self.text = " ".join(match.group(0).split())
         self.name = name  # the cited file, or None with `error`
         self.error = error
-        self.start = match.start(2)  # of the numbers, in the Lean file's text
+        self.span = match.span()  # in the Lean file's text
         self.numbers = [  # (offset in the Lean file, text, first line, last line)
             (match.start(2) + found.start(), found.group(0), int(found.group(1)),
              int(found.group(2) or found.group(1)))
@@ -124,7 +134,7 @@ class Citation:
 
 def citations(text, tree):
     """The citations of one Lean file, in order."""
-    starts = [0] + [found.end() for found in re.finditer(r"\n", text)]
+    starts = line_starts(text)
     recent = []
     for match in PATH.finditer(text):
         if match.group(2) is None and "/" not in match.group(1):
@@ -140,23 +150,30 @@ def uncited_definitions(text):
     """Definitions whose own doc comment neither cites code nor says Proof-side."""
     doc, in_doc, fresh = "", False, False
     for number, line in enumerate(text.splitlines(), 1):
-        if in_doc:
-            doc += "\n" + line
-            if "-/" in line:
-                in_doc, fresh = False, True
-            continue
-        if line.startswith("/--"):
-            doc = line
-            if re.search(r"-/\s*$", line):
-                fresh = True
-            else:
+        if in_doc or line.startswith("/--"):
+            doc = doc + "\n" + line if in_doc else line
+            if "-/" not in line:
                 in_doc = True
-            continue
+                continue
+            in_doc, fresh = False, True
+            # What follows the comment on its last line is the definition, if anything does.
+            line = line.split("-/", 1)[1].lstrip()
+            if not line:
+                continue
         if fresh and re.fullmatch(r"@\[[^\]]*\]\s*", line):
             continue
         if DEFINITION.match(line) and not (fresh and CITES.search(doc)):
             yield number, line.strip()
         fresh = False
+
+
+def bare_ranges(text, cited):
+    """(line, text) of every range of lines that no citation holds."""
+    starts = line_starts(text)
+    held = [citation.span for citation in cited]
+    for match in LINES.finditer(text):
+        if not any(first <= match.start() < last for first, last in held):
+            yield bisect.bisect_right(starts, match.start()), match.group(0)
 
 
 def unreachable_modules():
@@ -180,29 +197,30 @@ def check():
     definitions = total = 0
     for path in lean_files():
         text = path.read_text()
-        starts = [0] + [found.end() for found in re.finditer(r"\n", text)]
         definitions += sum(1 for line in text.splitlines() if DEFINITION.match(line))
         for number, line in uncited_definitions(text):
             problems.append(
                 f"{shown(path)}:{number}: no citation (file.rs:LINE) and not marked "
                 f"Proof-side: {line}"
             )
-        for cited in citations(text, tree):
-            total += 1
-            if cited.error:
-                problems.append(f"{shown(path)}:{cited.line}: {cited.text}: {cited.error}")
-                continue
-            length = tree.length(cited.name)
-            if not all(1 <= first <= last <= length for first, last in cited.spans):
+        cited = list(citations(text, tree))
+        total += len(cited)
+        for citation in cited:
+            if citation.error:
                 problems.append(
-                    f"{shown(path)}:{cited.line}: {cited.text}: {cited.name} has {length} "
-                    f"lines at the cited commit"
+                    f"{shown(path)}:{citation.line}: {citation.text}: {citation.error}"
                 )
-        for match in BARE.finditer(text):
-            number = bisect.bisect_right(starts, match.start())
+                continue
+            length = tree.length(citation.name)
+            if not all(1 <= first <= last <= length for first, last in citation.spans):
+                problems.append(
+                    f"{shown(path)}:{citation.line}: {citation.text}: {citation.name} has "
+                    f"{length} lines at the cited commit"
+                )
+        for number, lines in bare_ranges(text, cited):
             problems.append(
-                f"{shown(path)}:{number}: {' '.join(match.group(0).split())}: a line range "
-                f"without its file; write file.rs:{match.group(1) or match.group(2)}"
+                f"{shown(path)}:{number}: {lines}: a line range without its file; write "
+                f"file.rs:{lines}"
             )
     for name in unreachable_modules():
         problems.append(f"{name} is not imported by Bruh.Check, so its axioms are not checked")
@@ -215,6 +233,22 @@ def check():
     )
 
 
+def names():
+    """Lean source that elaborates only if every declaration the prose names exists."""
+    prose = [*sorted((REPO / "docs").rglob("*.md")), HERE / "README.md", REPO / "AGENTS.md"]
+    found = set()
+    for path in prose:
+        for name in NAME.findall(path.read_text()):
+            # `Bruh.Loop.Inbox` names a module, which has a file; anything else, a declaration.
+            if not HERE.joinpath(*name.split(".")).with_suffix(".lean").exists():
+                found.add(name)
+    areas = sorted(path.stem for path in (HERE / "Bruh").glob("*.lean"))
+    print("".join(f"import Bruh.{area}\n" for area in areas))
+    print("-- An unknown name here is a theorem that the specs or the README still cite.")
+    print("def cited : List Lean.Name := [")
+    print("".join(f"  ``{name},\n" for name in sorted(found)) + "]")
+
+
 class Changes:
     """What changed in the cited files between the cited commit and another one."""
 
@@ -223,44 +257,53 @@ class Changes:
         self.hunks = {}
 
     def of(self, name):
-        """(first old line, old lines, new lines) per changed run; None if the file is gone.
+        """(first old line, old lines, the new lines) per changed run; None if the file is gone.
 
         A run with no old lines was inserted after the line it names.
         """
         if name not in self.hunks:
             if git("cat-file", "-e", f"{self.to}:{name}", check=False).returncode != 0:
                 self.hunks[name] = None
-            else:
-                diff = git("diff", "-U0", "--no-renames", self.pin, self.to, "--", name).stdout
-                self.hunks[name] = [
-                    (int(old), int(olds or 1), int(news or 1))
-                    for old, olds, news in re.findall(
-                        r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@", diff, re.M
-                    )
-                ]
+                return None
+            # Whatever the user's git is configured to show, this reads a plain unified diff.
+            diff = git(
+                "diff", "-U0", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color",
+                self.pin, self.to, "--", name,
+            ).stdout
+            runs = []
+            for line in diff.splitlines():
+                header = re.match(r"@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@", line)
+                if header:
+                    runs.append((int(header.group(1)), int(header.group(2) or 1), []))
+                elif runs and line.startswith("+"):
+                    runs[-1][2].append(line[1:])
+            self.hunks[name] = [(old, olds, tuple(new)) for old, olds, new in runs]
         return self.hunks[name]
 
-    def touched(self, cited):
-        """Whether the cited lines differ, or the file is gone."""
+    def touching(self, cited):
+        """The runs that changed the cited lines; "gone" if the file is."""
         hunks = self.of(cited.name)
         if hunks is None:
-            return True
-        for first, last in cited.spans:
-            for old, olds, _ in hunks:
+            return "gone"
+        found = []
+        for old, olds, new in hunks:
+            for first, last in cited.spans:
+                # Lines inserted after `old` are inside a span only between two of its lines.
                 if olds == 0:
-                    # Inserted after `old`: inside the span only between two of its lines.
-                    if first <= old < last:
-                        return True
-                elif old <= last and first <= old + olds - 1:
-                    return True
-        return False
+                    inside = first <= old < last
+                else:
+                    inside = old <= last and first <= old + olds - 1
+                if inside:
+                    found.append((old, olds, new))
+                    break
+        return found
 
     def moved(self, line, name):
         """Where a line is in the other commit, counting the runs that end above it."""
         shift = 0
-        for old, olds, news in self.of(name):
+        for old, olds, new in self.of(name):
             if (old if olds == 0 else old + olds - 1) < line:
-                shift += news - olds
+                shift += len(new) - olds
         return line + shift
 
 
@@ -272,12 +315,16 @@ def drift(to, since):
     for path in lean_files():
         for cited in citations(path.read_text(), tree):
             total += 1
-            if cited.error or not now.touched(cited):
+            if cited.error:
                 continue
-            if before and before.touched(cited):
+            changed = now.touching(cited)
+            if not changed:
+                continue
+            # Old news only if BASE had made these very changes to the cited lines.
+            if before and before.touching(cited) == changed:
                 old += 1
                 continue
-            what = "is gone" if now.of(cited.name) is None else "changed in the cited lines"
+            what = "is gone" if changed == "gone" else "changed in the cited lines"
             found.append((shown(path), cited.line, f"{cited.text}: {cited.name} {what}"))
     for file, line, message in found:
         print(f"{file}:{line}: {message}")
@@ -320,10 +367,11 @@ def move(to):
             if cited.error:
                 # Nothing is written: the numbers mean something only where `check` passes.
                 sys.exit(f"{shown(path)}:{cited.line}: {cited.text}: {cited.error}")
-            if changes.of(cited.name) is None:
+            changed = changes.touching(cited)
+            if changed == "gone":
                 reread.append(f"{shown(path)}:{cited.line}: {cited.text}: {cited.name} is gone")
                 continue
-            if changes.touched(cited):
+            if changed:
                 reread.append(
                     f"{shown(path)}:{cited.line}: {cited.text}: the cited lines changed"
                 )
@@ -348,13 +396,22 @@ def move(to):
         f"a guess"
     )
 
+
 def main(args):
-    if args == ["check"]:
+    command, rest = (args[0], args[1:]) if args else ("", [])
+    since = None
+    if command == "drift" and "--since" in rest[:-1]:
+        at = rest.index("--since")
+        since = rest[at + 1]
+        del rest[at:at + 2]
+    if command == "check" and not rest:
         check()
-    elif args[:1] == ["drift"] and len(args) in (1, 2, 4) and args[2:3] in ([], ["--since"]):
-        drift(args[1] if len(args) > 1 else "HEAD", args[3] if len(args) == 4 else None)
-    elif args[:1] == ["move"] and len(args) == 2:
-        move(args[1])
+    elif command == "names" and not rest:
+        names()
+    elif command == "drift" and len(rest) <= 1 and "--since" not in rest:
+        drift(rest[0] if rest else "HEAD", since)
+    elif command == "move" and len(rest) == 1:
+        move(rest[0])
     else:
         sys.exit(__doc__)
 

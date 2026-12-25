@@ -118,7 +118,7 @@ proofs/check.sh
 ```
 
 It needs [elan](https://lean-lang.org/install/), which fetches the toolchain
-named in `lean-toolchain`. A first build takes a few minutes. It checks three
+named in `lean-toolchain`. A first build takes a few minutes. It checks four
 things:
 
 1. Every module builds, without a warning.
@@ -126,8 +126,11 @@ things:
    `propext`, `Classical.choice` and `Quot.sound`
    ([`Bruh/Check.lean`](Bruh/Check.lean)). A `sorry` is an axiom, and so is what
    `native_decide` adds, so neither passes. The check walks all declarations,
-   not a list of them.
+   not a list of them, and first makes sure that it finds an axiom planted for
+   it.
 3. The citations follow the rules below (`citations.py check`).
+4. Every `Bruh.` name that the specs, this file and `AGENTS.md` write in
+   backticks is a declaration (`citations.py names`, elaborated by Lean).
 
 CI runs it as the job `proofs` on every pull request.
 
@@ -142,10 +145,12 @@ CI runs it as the job `proofs` on every pull request.
 - A citation is a path, a colon and lines: `crates/core/src/inbox.rs:24-49`,
   `inbox.rs:143-168, 799-807`. A path may leave out `crates/`. A bare file name
   is enough when one file has that name, or when the Lean file has named the
-  full path before. A line range is never written without its file.
+  full path before. A line range is never written without its file: `check`
+  refuses `120-140` anywhere outside a citation. It cannot tell a single line
+  number from any other number, so a bare one is neither checked nor moved.
 - The line numbers are those of one commit, the one in `cited-at`.
 - A theorem's name is its address: the specs link theorems by name, so a rename
-  changes the specs in the same commit.
+  changes the specs in the same commit, and the build fails until it does.
 - No `sorry`, no `axiom`, no `native_decide`, and no dependency: the models use
   Lean's core library only.
 
@@ -161,7 +166,7 @@ the report never fails the job:
 
 ```sh
 proofs/citations.py drift                    # every citation whose lines changed since cited-at
-proofs/citations.py drift HEAD --since main  # those this branch changed
+proofs/citations.py drift --since main       # those this branch changed, or changed again
 ```
 
 For each citation it names, read the definition against the new code:
