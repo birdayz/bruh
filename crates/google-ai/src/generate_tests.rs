@@ -514,6 +514,18 @@ async fn generate_content_silence_preserves_separate_measurements() {
 }
 
 #[tokio::test]
+async fn malformed_generate_content_calls_fail_beside_valid_text() {
+    for call in [json!({"args":{}}), json!({"name":" ","args":{}}), json!({"name":"read_file","args":123})] {
+        let response = json!({"candidates":[{"content":{"parts":[{"text":"ok"},{"functionCall":call}]},"finishReason":"STOP"}],"usageMetadata":usage()});
+        let (provider, _) = generating(move || Reply::sse(chunk(response.clone()))).await;
+        let error = run(&provider, request(PRO, &[], &[], None))
+            .await.0.err().expect("malformed calls must not execute");
+        assert!(format!("{error:#}").contains("malformed function_call"));
+        assert!(!is_retryable_interrupted(&error));
+    }
+}
+
+#[tokio::test]
 async fn truncated_refused_blocked_and_error_streams_fail() {
     let items = [user("hi")];
 

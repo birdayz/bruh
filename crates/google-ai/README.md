@@ -161,7 +161,9 @@ thoughts are dropped on replay; the first call of a step without a signature
 ahead of it carries the validator-skip sentinel.
 
 Streamed text of one kind (`thought` or not) accumulates until a signature
-closes it; calls arrive whole. `finishReason` `STOP` succeeds, `MAX_TOKENS` is
+closes it; calls arrive whole. Both APIs reject a missing or blank call name
+and a present non-object argument value. Interactions argument deltas must
+carry strings for an open function-call step. `finishReason` `STOP` succeeds, `MAX_TOKENS` is
 an output-limit failure, any other reason fails, `promptFeedback.blockReason`
 fails, and a stream without a finish reason is a retryable interruption. Usage
 maps `promptTokenCount` (including cached), `cachedContentTokenCount`, and

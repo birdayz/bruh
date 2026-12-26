@@ -351,6 +351,29 @@ mod tests {
     use super::*;
     use bruh_core::provider::ToolSpec;
 
+    #[test]
+    fn omitted_call_arguments_differ_from_an_explicit_empty_string() {
+        let (tx, _rx) = bruh_core::event::channel();
+        let run = |args: Option<&str>| {
+            let mut acc = Accumulator::new("openai-compat", Instant::now());
+            let mut function = json!({"name":"read"});
+            if let Some(args) = args {
+                function["arguments"] = json!(args);
+            }
+            acc.event(&json!({"choices":[{"delta":{"content":"ok","tool_calls":[{"index":0,"id":"call","function":function}]},"finish_reason":"tool_calls"}]}), &tx)
+                .unwrap();
+        acc.mark_done();
+            acc
+        };
+        let error = run(None).finish().err().expect("missing arguments must fail");
+        assert!(format!("{error:#}").contains("arguments"));
+        let acc = run(Some(""));
+        let items = acc.finish().unwrap().items;
+        assert!(matches!(items.last(), Some(Item::ToolCall { args, .. }) if args.is_empty()));
+    }
+
+
+
     /// A `tool` message is text-only across the servers implementing this API,
     /// and those that take an array disagree about its shape. So the image goes
     /// in a user turn, which all of them take.
