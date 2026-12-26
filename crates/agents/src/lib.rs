@@ -2653,10 +2653,7 @@ fn signal_stop(table: &mut Table, name: &str) -> bool {
     if slot.state == State::Running {
         slot.stop.notify_waiters();
     } else if !matches!(slot.state, State::Paused(_)) {
-        let queued_work = !slot.pending.is_empty()
-            || slot
-                .inbox
-                .has_work_other_than_stale_tasks(|id| slot.operations.notification_eligible(id));
+        let queued_work = !slot.pending.is_empty() || !slot.inbox.is_empty();
         if !queued_work && slot.held_forward.is_some() {
             // There is no queued turn to cancel. A permit here would belong
             // to a future request the caller has not even sent yet.

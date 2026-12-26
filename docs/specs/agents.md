@@ -235,10 +235,12 @@ service (`bash.bg` dev server, a watcher) started while serving a request must
 not hold it forever. A turn that starts with neither a held request nor a held forward forgets
 earlier waits, so an unrelated collect does not hold a later reply.
 Cancelling the task ends the wait (a cancelled task is not outstanding), and an
-agent whose task table is gone was deleted, which answers anyway. A cancel
-outside a turn (by the agent's own background script) wakes the agent, and the
-wake answers the held requests; so does the notice of a task such a script
-collected. A quiet release uses the saved eligible final if it is still in
+agent whose task table is gone was deleted, which answers anyway. Cancellation
+outside a turn does not wake the agent: the held work releases on the next
+input or an explicit Stop.
+Known gap: #182.
+A completion already queued for a task a background script collects still
+wakes the agent. A quiet release uses the saved eligible final if it is still in
 memory; a restore keeps the wait but not this fallback text. Only requests covered by that eligible final use it. A request that joins a
 silent re-hold never inherits the saved answer to an older request.
 

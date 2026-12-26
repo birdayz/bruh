@@ -420,19 +420,8 @@ impl Activity {
         }
     }
 
-    /// Whether a queued completion can currently deliver a task notice.
-    pub fn notification_eligible(&self, id: u64) -> bool {
-        self.inner.upgrade().is_some_and(|inner| {
-            inner
-                .lock()
-                .unwrap()
-                .tasks
-                .get(&id)
-                .is_some_and(Tasks::eligible)
-        })
-    }
-
-    /// Clear the flags that mark tasks as waited on.
+    /// Forget which tasks were waited on: a turn that starts with no request
+    /// held for a task does not inherit an earlier turn's waits.
     pub fn forget_waits(&self) {
         if let Some(inner) = self.inner.upgrade() {
             for task in inner.lock().unwrap().tasks.values_mut() {
@@ -613,11 +602,7 @@ struct Origin {
 /// `request #7`, or `requests #7, #8`.
 pub fn requests_named(ids: &[u64]) -> String {
     let list: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
-    let noun = if ids.len() == 1 {
-        "request"
-    } else {
-        "requests"
-    };
+    let noun = if ids.len() == 1 { "request" } else { "requests" };
     format!("{noun} {}", list.join(", "))
 }
 
@@ -1805,16 +1790,9 @@ impl Tasks {
         if t.visible {
             Self::announce(&self.tx, id, &t.tool, State::Cancelled, None);
         }
-        // A turn may have ended waiting on it, holding requests: wake the
-        // agent so it answers them now rather than at its next input. The
-        // marker itself starts no provider request (its task has no notice).
-        let awaited = t.awaited;
         g.settle(id, &crate::process::Journal::current());
         forget_old_outputs(&mut g);
         drop(g);
-        if awaited {
-            self.inbox.push_task_finished(id);
-        }
         self.changed();
         true
     }
@@ -1978,10 +1956,7 @@ mod tests {
             Done::ok("built")
         });
         state_is(&tasks, id, State::Running).await;
-        let output = tasks
-            .activity()
-            .output(id)
-            .expect("a visible task has output");
+        let output = tasks.activity().output(id).expect("a visible task has output");
         let mut changes = output.subscribe();
         tokio::time::timeout(Duration::from_secs(2), async {
             while output.read(0).end == 0 {

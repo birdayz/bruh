@@ -1765,19 +1765,6 @@ impl Inbox {
             && queue.control_work.is_empty()
     }
 
-    /// Whether there is queued work other than stale task markers. The task
-    /// predicate may inspect the task table (inbox before tasks lock order).
-    pub fn has_work_other_than_stale_tasks(&self, eligible: impl Fn(u64) -> bool) -> bool {
-        let queue = self.inner.queue.lock().unwrap();
-        !queue.controls.is_empty()
-            || !queue.settlements.is_empty()
-            || !queue.control_work.is_empty()
-            || queue.entries.iter().any(|envelope| match envelope.entry {
-                Entry::TaskFinished(id) => eligible(id),
-                _ => true,
-            })
-    }
-
     /// Register an observer synchronously, before checking authoritative input
     /// eligibility. A change between the check and `changed().await` is retained
     /// for every subscriber; no observer consumes another observer's wakeup.

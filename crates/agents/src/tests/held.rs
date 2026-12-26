@@ -504,10 +504,10 @@ impl Factory for Capturing {
 }
 
 /// #112: the task a request is held for is cancelled outside a turn (by the
-/// agent's own background script). The agent wakes and answers with what the
-/// held turn said, even after an unrelated silent note turn re-held it.
+/// agent's own background script). The next input releases the saved
+/// answer, even after an unrelated silent note turn re-held it.
 #[tokio::test]
-async fn a_held_request_whose_task_is_cancelled_outside_a_turn_is_answered() {
+async fn the_next_input_releases_a_held_request_after_cancellation() {
     silent_rehold(false).await;
 }
 
@@ -553,6 +553,7 @@ async fn silent_rehold(add_request: bool) {
             collect("wait", true),
             { "agent": "worker", "text": FILLER },
             { "agent": "worker" },
+            { "agent": "worker" },
         ])))),
         registry,
     );
@@ -574,7 +575,7 @@ async fn silent_rehold(add_request: bool) {
         };
         replies.push(format!("[reply from worker to #{id}]\n(no reply)"));
     } else {
-        worker.push_plugin(note);
+        worker.push_plugin(note.clone());
     }
     until("the silent note turn re-holds the request", || {
         let entry = agents.entry("worker").unwrap();
@@ -583,6 +584,8 @@ async fn silent_rehold(add_request: bool) {
     .await;
     assert!(root.pending_users().is_empty());
     assert!(tasks.cancel(id));
+    assert!(root.pending_users().is_empty());
+    worker.push_plugin(note);
     until("the held request is answered", || {
         !root.pending_users().is_empty()
     })
@@ -717,10 +720,9 @@ async fn a_request_number_already_replied_to_is_not_reused_after_restart() {
     );
 }
 
-/// #112: a held forward whose task is cancelled outside a turn is sent with
-/// what the turn that held it said, not dropped.
+/// After cancellation, the next input releases the saved uphill result.
 #[tokio::test]
-async fn a_held_forward_whose_task_is_cancelled_is_sent_with_what_was_said() {
+async fn the_next_input_releases_a_held_forward_after_cancellation() {
     settle_held_forward(ForwardEnd::CancelAfterNote).await;
 }
 
@@ -832,11 +834,6 @@ async fn late_stop_of_numbered_request(on_completion: bool) {
 }
 
 #[tokio::test]
-async fn stopping_after_a_cancel_marker_does_not_stop_the_next_request() {
-    settle_held_forward(ForwardEnd::CancelThenStop).await;
-}
-
-#[tokio::test]
 async fn deleting_a_forward_only_agent_notifies_its_creator() {
     settle_held_forward(ForwardEnd::Delete).await;
 }
@@ -844,7 +841,6 @@ async fn deleting_a_forward_only_agent_notifies_its_creator() {
 #[derive(Clone, Copy)]
 enum ForwardEnd {
     CancelAfterNote,
-    CancelThenStop,
     Delete,
     Creator(&'static str),
     Stop,
@@ -893,8 +889,7 @@ async fn settle_held_forward(end: ForwardEnd) {
         ForwardEnd::Stop
         | ForwardEnd::OwnerDrop
         | ForwardEnd::StopWhileSettling
-        | ForwardEnd::StopDuringRelease
-        | ForwardEnd::CancelThenStop => "Ready after the old stop.",
+        | ForwardEnd::StopDuringRelease => "Ready after the old stop.",
         _ => "",
     };
     let provider = Arc::new(Followup(
@@ -908,6 +903,7 @@ async fn settle_held_forward(end: ForwardEnd) {
                 lead(collect("wait", true)),
                 { "agent": "lead", "text": "The bug is found; building the fix." },
                 { "agent": "lead", "text": "Noted." },
+                { "agent": "lead" },
             ])),
             release: Notify::new(),
         },
@@ -950,8 +946,7 @@ lead was deleted"
             assert_eq!(s.root.inbox().pending_users(), replies);
             return;
         }
-        ForwardEnd::CancelThenStop
-        | ForwardEnd::Stop
+        ForwardEnd::Stop
         | ForwardEnd::OwnerDrop
         | ForwardEnd::StopWhileSettling
         | ForwardEnd::StopDuringRelease => {
@@ -983,12 +978,6 @@ lead was deleted"
             } else {
                 None
             };
-            if matches!(end, ForwardEnd::CancelThenStop) {
-                assert!(tasks.cancel(id));
-                // The first Stop clears the hold but leaves the silent wake.
-                // A second Stop must not arm a permit for a future request.
-                s.agents.stop(Some(ROOT), "lead").unwrap();
-            }
             if matches!(end, ForwardEnd::OwnerDrop) {
                 drop(s.agents.own(ROOT, "lead").unwrap());
             } else {
@@ -1008,20 +997,15 @@ lead was deleted"
                 || s.root.inbox().pending_users().len() == 3 && !s.agents.has_pending_turns(),
             )
             .await;
-            if matches!(
-                end,
-                ForwardEnd::StopDuringRelease | ForwardEnd::CancelThenStop
-            ) {
+            if matches!(end, ForwardEnd::StopDuringRelease) {
                 assert_ne!(tasks.state(id), Some(bruh_core::task::State::Running));
             } else {
                 assert_eq!(tasks.state(id), Some(bruh_core::task::State::Running));
             }
-            if !matches!(end, ForwardEnd::CancelThenStop) {
-                assert_eq!(
-                    s.agents.entry("lead").unwrap().turns,
-                    if stop_late { 4 } else { 3 }
-                );
-            }
+            assert_eq!(
+                s.agents.entry("lead").unwrap().turns,
+                if stop_late { 4 } else { 3 }
+            );
             replies.push(format!(
                 "[reply from lead]\nlead was stopped\n\nIts last message before that:\n{saved}"
             ));
@@ -1032,6 +1016,7 @@ lead was deleted"
             return;
         }
         ForwardEnd::Creator(text) => {
+            assert!(tasks.cancel(id));
             let Sent::Request { id } = s.agents.send(ROOT, "lead", "Is it ready?").unwrap() else {
                 panic!("a creator's message to its child is a request");
             };
@@ -1055,10 +1040,14 @@ lead was deleted"
             assert_eq!(s.root.inbox().pending_users().len(), 1);
             assert!(s.agents.has_pending_turns());
             replies.push(format!("[reply from lead]\n{saved}"));
+            assert!(tasks.cancel(id));
+            assert!(matches!(
+                s.agents.send("digger", "lead", "wake").unwrap(),
+                Sent::Note
+            ));
             4
         }
     };
-    assert!(tasks.cancel(id));
     until("the held forward goes uphill", || {
         s.agents.entry("lead").unwrap().turns >= turn
     })
