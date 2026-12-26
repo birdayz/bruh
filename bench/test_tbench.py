@@ -371,7 +371,7 @@ class ProviderPreflight(unittest.TestCase):
 
 class Execute(unittest.TestCase):
     def setUp(self):
-        for name in ("egress_control_support", "job_needs_egress_control"):
+        for name in ("egress_control_support", "job_needs_egress_control", "remove_trial_containers"):
             patch = mock.patch.object(tbench, name, return_value=True)
             patch.start()
             self.addCleanup(patch.stop)
@@ -697,6 +697,83 @@ class ExecuteEgress(unittest.TestCase):
         code, calls = self.run_two_jobs([tbench.EgressProbeError("no answer"), True])
         self.assertEqual(code, 1)
         self.assertEqual([c.args[0][2].endswith("job-02.json") for c in calls], [True])
+
+
+class LeftContainers(unittest.TestCase):
+    def test_compose_projects_are_named_as_harbor_names_them(self):
+        self.assertEqual(tbench.compose_project("Foo.Bar__X9"), "foo-bar__x9")
+        self.assertEqual(tbench.compose_project("_a"), "0_a")
+
+    def test_only_this_runs_trials_lose_their_containers_and_networks(self):
+        listings = {
+            "ps": "c1\ta__x1__env\nc2\ta__x10__env\nc3\tother__y__env\nc4\tb__z__verifier\n",
+            "network": "n1\ta__x1__env\nn2\tother__y__env\n",
+        }
+        calls = []
+
+        def run(cmd, **kwargs):
+            calls.append(cmd)
+            return mock.Mock(returncode=0, stdout=listings.get(cmd[1], ""), stderr="")
+        with mock.patch.object(tbench.subprocess, "run", side_effect=run), mock.patch("sys.stderr"):
+            tbench.remove_trial_containers([Path("/r/job-01/a__X1"), Path("/r/infra-excluded/b__Z")])
+        self.assertIn(["docker", "rm", "-f", "c1", "c4"], calls)
+        self.assertIn(["docker", "network", "rm", "n1"], calls)
+        self.assertEqual(len(calls), 4)
+
+    def test_no_trials_no_docker(self):
+        with mock.patch.object(tbench.subprocess, "run") as run:
+            tbench.remove_trial_containers([])
+        run.assert_not_called()
+
+    def test_trial_dirs_include_excluded_ones(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for p in ("job-01/a__1", "infra-excluded/job-04-x/b__2", "infra-excluded/c__3"):
+                Path(tmp, p).mkdir(parents=True)
+                Path(tmp, p, "lock.json").write_text("{}")
+            Path(tmp, "job-01", "result.json").write_text("{}")
+            self.assertEqual(sorted(p.name for p in tbench.trial_dirs(Path(tmp))), ["a__1", "b__2", "c__3"])
+
+    def run_job(self, harbor):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        run = Path(tmp.name)
+        (run / "manifest.json").write_text(json.dumps({
+            "jobs": ["job-01"], "ready": False, "suite": "full", "model": "m",
+            "effort": "medium", "attempts": 1, "source": {"commit": "abc"},
+            "dataset": {"name": "tb", "version": "sha256:x"}, "arms": {}}))
+        (run / "job-01" / "a__1").mkdir(parents=True)
+        (run / "job-01" / "a__1" / "lock.json").write_text("{}")
+        swept = []
+        with mock.patch.object(tbench, "remove_trial_containers",
+                               side_effect=lambda trials: swept.append(sorted(t.name for t in trials))), \
+             mock.patch.object(tbench, "job_needs_egress_control", return_value=False), \
+             mock.patch.object(tbench, "harbor", side_effect=harbor), \
+             mock.patch.object(tbench, "docker_images", return_value={}), \
+             mock.patch.object(tbench, "append_ledger"), mock.patch("sys.stderr"):
+            try:
+                code = tbench.execute(run, False, lanes=1)
+            except SystemExit as e:
+                code = ("exit", e.code)
+        return code, swept
+
+    def test_containers_are_swept_before_after_each_job_and_at_the_end(self):
+        code, swept = self.run_job(lambda args, env: 0)
+        self.assertEqual(code, 0)
+        self.assertEqual(swept, [["a__1"]] * 3)
+
+    def test_a_stopped_run_waits_for_its_job_and_sweeps(self):
+        import signal
+
+        def harbor(args, env):
+            os.kill(os.getpid(), signal.SIGTERM)  # systemctl stop: harbor and tbench alike
+            import time
+            time.sleep(0.2)
+            return 1
+        before = signal.getsignal(signal.SIGTERM)
+        code, swept = self.run_job(harbor)
+        self.assertEqual(code, ("exit", 128 + signal.SIGTERM))
+        self.assertEqual(swept, [["a__1"]] * 3)  # start, after the job, at the end
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
 
 
 class ReadyPrune(unittest.TestCase):
