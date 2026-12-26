@@ -155,9 +155,10 @@ pub enum MessageKind {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageOutcome {
-    /// The answer, at most [`MESSAGE_TEXT_BYTES`] of it, and its full size.
+    /// The request's answer (possibly saved held-work text), bounded to
+    /// [`MESSAGE_TEXT_BYTES`], and its full size.
     Answer { text: String, bytes: usize },
-    /// Why there is none: the turn failed or stopped, or the receiver went away.
+    /// Why the request could not be answered.
     Failure(String),
 }
 

@@ -72,7 +72,8 @@ service BruhService {
   // Input for one agent of the conversation, the root unless named. Queued:
   // it joins the agent's running turn at its next boundary, or starts one.
   rpc Send(SendRequest) returns (SendResponse);
-  // Stop an agent's running turn. Its interrupted calls are answered.
+  // Stop an agent's running turn and answer its interrupted calls. A named
+  // idle agent settles its held replies as stopped.
   rpc Stop(StopRequest) returns (StopResponse);
   // The root's provider, model and effort, applied between turns.
   rpc Configure(ConfigureRequest) returns (ConfigureResponse);
@@ -1487,8 +1488,8 @@ message StopRequest {
   // The root when empty.
   string agent = 2;
   // Root only: stop this specific turn number if still running. Numbered stops
-  // for named children are rejected. Absent stops the current turn or cancels
-  // idle maintenance.
+  // for named children are rejected. Absent stops the current turn, cancels
+  // root idle maintenance or settles a named idle agent's held replies.
   optional uint64 turn = 3;
   // Cancel idle auxiliary work without stopping a conversational turn. Cannot
   // be combined with agent or turn.

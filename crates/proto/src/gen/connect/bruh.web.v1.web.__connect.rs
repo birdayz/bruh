@@ -2810,7 +2810,8 @@ pub trait BruhService: Send + Sync + 'static {
             > + Send + use<'a, Self>,
         >,
     > + Send;
-    /// Stop an agent's running turn. Its interrupted calls are answered.
+    /// Stop an agent's running turn and answer its interrupted calls. A named
+    /// idle agent settles its held replies as stopped.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
     ///

@@ -199,15 +199,35 @@ async fn a_task_never_collected_does_not_hold_the_request() {
 }
 
 #[tokio::test]
-async fn stopping_an_agent_holding_a_request_answers_it_once_at_once() {
+async fn stopping_an_agent_holding_a_request_preserves_its_last_commentary() {
+    struct Commentary(Arc<Mock>);
+    #[async_trait]
+    impl bruh_core::Provider for Commentary {
+        fn name(&self) -> &str {
+            "mock"
+        }
+        fn default_model(&self) -> &str {
+            "mock-1"
+        }
+        fn is_final_message(&self, _: &str, item: &Item) -> bool {
+            matches!(item, Item::Message { role: Role::Assistant, text, .. } if text != FILLER)
+        }
+        async fn stream(
+            &self,
+            req: bruh_core::provider::Request<'_>,
+            tx: &bruh_core::EventTx,
+        ) -> Result<bruh_core::Response> {
+            self.0.stream(req, tx).await
+        }
+    }
     let (registry, finish) = builds();
     let s = session_with_registry(
-        script(serde_json::json!([
+        Arc::new(Commentary(script(serde_json::json!([
             start_build(),
             collect("wait", true),
             { "agent": "worker", "text": FILLER },
             { "agent": "worker", "text": "too late" },
-        ])),
+        ])))),
         registry,
     );
     s.agents
@@ -397,4 +417,644 @@ async fn a_held_request_stays_held_across_a_restart_and_the_lost_task_wakes_it()
         fold.owed.is_empty() && fold.held.is_empty()
     })
     .await;
+}
+
+/// Builds every agent as `Fixture` does and keeps the task table of the last
+/// one, so a test can act as that agent's own background script.
+struct Capturing {
+    provider: Arc<dyn bruh_core::Provider>,
+    tasks: std::sync::Mutex<BTreeMap<String, bruh_core::task::Tasks>>,
+}
+
+impl Capturing {
+    fn tasks(&self, name: &str) -> bruh_core::task::Tasks {
+        self.tasks.lock().unwrap()[name].clone()
+    }
+}
+
+/// `session_with_registry`, building agents with [`Capturing`].
+fn capturing_session(
+    provider: Arc<dyn bruh_core::Provider>,
+    base: Registry,
+) -> (super::Session, Arc<Capturing>) {
+    let dir = tempfile::tempdir().unwrap();
+    let script_tool = Arc::new(bruh_script::TypeScriptTool::default());
+    let _ = base.register(script_tool.clone(), script_tool.definition());
+    let factory = Arc::new(Capturing {
+        provider: provider.clone(),
+        tasks: Default::default(),
+    });
+    let agents = Agents::new(
+        factory.clone(),
+        base.clone(),
+        vec!["tasks".into()],
+        Limits::default(),
+    );
+    agents.register_tools(&base, ROOT).unwrap();
+    let root = Agent::new(
+        provider,
+        base,
+        ToolCtx {
+            cwd: dir.path().into(),
+        },
+    )
+    .with_system("base prompt");
+    let journal = dir.path().join("sessions").join("root.jsonl");
+    agents.attach_root(root.inbox(), Some(&journal));
+    (
+        super::Session {
+            agents,
+            root,
+            _dir: dir,
+            journal,
+        },
+        factory,
+    )
+}
+
+#[async_trait]
+impl Factory for Capturing {
+    async fn build(&self, build: crate::Build) -> Result<Agent> {
+        let agent = Agent::new(
+            self.provider.clone(),
+            build.tools,
+            ToolCtx {
+                cwd: build.spec.cwd.clone(),
+            },
+        )
+        .with_system(format!("base prompt\n\n{}", build.preamble));
+        self.tasks
+            .lock()
+            .unwrap()
+            .insert(build.spec.name.clone(), agent.tasks().clone());
+        Ok(agent)
+    }
+    fn create_journal(&self, path: &Path, meta: &Meta) -> Result<Box<dyn SessionWriter>> {
+        bruh_session_store::create_unlisted(path, meta)
+    }
+    fn open_journal(&self, path: &Path) -> Result<(Box<dyn SessionWriter>, Vec<SessionRecord>)> {
+        let (writer, loaded) = bruh_session_store::open_unlisted(path)?;
+        Ok((writer, loaded.records))
+    }
+    fn providers(&self) -> Option<bruh_core::provider::Providers> {
+        let mut providers = bruh_core::provider::Providers::new();
+        providers.register(self.provider.clone());
+        Some(providers)
+    }
+}
+
+/// #112: the task a request is held for is cancelled outside a turn (by the
+/// agent's own background script). The next input releases the saved
+/// answer, even after an unrelated silent note turn re-held it.
+#[tokio::test]
+async fn the_next_input_releases_a_held_request_after_cancellation() {
+    silent_rehold(false).await;
+}
+
+#[tokio::test]
+async fn a_request_joining_a_silent_rehold_does_not_inherit_the_saved_answer() {
+    silent_rehold(true).await;
+}
+
+async fn silent_rehold(add_request: bool) {
+    struct QuietFollowup(Arc<Mock>);
+    #[async_trait]
+    impl bruh_core::Provider for QuietFollowup {
+        fn name(&self) -> &str {
+            "mock"
+        }
+        fn default_model(&self) -> &str {
+            "mock-1"
+        }
+        async fn stream(
+            &self,
+            req: bruh_core::provider::Request<'_>,
+            tx: &bruh_core::EventTx,
+        ) -> Result<bruh_core::Response> {
+            if req.items.iter().any(|item| matches!(item,
+                Item::Message { role: Role::User, text, .. } if text.ends_with("\ncheck something else")
+            )) {
+                // An absent mock step fails a request. A committed blank
+                // answer instead ends the turn normally.
+                return Ok(bruh_core::Response {
+                    items: vec![Item::assistant("")],
+                    usage: Default::default(),
+                    ttft: None,
+                });
+            }
+            self.0.stream(req, tx).await
+        }
+    }
+
+    let (registry, _finish) = builds();
+    let (s, factory) = capturing_session(
+        Arc::new(QuietFollowup(script(serde_json::json!([
+            start_build(),
+            collect("wait", true),
+            { "agent": "worker", "text": FILLER },
+            { "agent": "worker" },
+            { "agent": "worker" },
+        ])))),
+        registry,
+    );
+    let (agents, root) = (&s.agents, s.root.inbox());
+    agents.create(ROOT, create_request("worker")).await.unwrap();
+    agents.send(ROOT, "worker", "build it").unwrap();
+    let held = held(agents, "worker").await;
+    let tasks = factory.tasks("worker");
+    let id = tasks.parse_public_id(&held.task).unwrap();
+    let worker = inbox_of(&agents.shared.table.lock().unwrap(), "worker").unwrap();
+    let mut note = PluginInput::runtime("[note from observer]\nNo answer needed.", Vec::new());
+    note.origin = Some(MessageOrigin::Agent);
+    note.answer_optional = true;
+    let mut replies = vec![format!("[reply from worker to #1]\n{FILLER}")];
+    if add_request {
+        let Sent::Request { id } = agents.send(ROOT, "worker", "check something else").unwrap()
+        else {
+            panic!("expected a follow-up request");
+        };
+        replies.push(format!("[reply from worker to #{id}]\n(no reply)"));
+    } else {
+        worker.push_plugin(note.clone());
+    }
+    until("the silent note turn re-holds the request", || {
+        let entry = agents.entry("worker").unwrap();
+        entry.turns == 2 && entry.state == State::Idle && entry.held.is_some()
+    })
+    .await;
+    assert!(root.pending_users().is_empty());
+    assert!(tasks.cancel(id));
+    assert!(worker.is_empty(), "cancellation alone must not queue a wake");
+    assert!(root.pending_users().is_empty());
+    worker.push_plugin(note);
+    until("the held request is answered", || {
+        !root.pending_users().is_empty()
+    })
+    .await;
+    idle(agents).await;
+    assert_eq!(root.pending_users(), replies);
+    assert!(agents.entry("worker").unwrap().held.is_none());
+    let accepted = if add_request {
+        "check something else"
+    } else {
+        "No answer needed."
+    };
+    assert!(
+        agents
+            .records("worker")
+            .unwrap()
+            .iter()
+            .any(|record| matches!(record,
+        SessionRecord::Item(Item::Message { text, .. }) if text.contains(accepted)))
+    );
+}
+
+/// #112: the hold covers a descendant's result passed uphill too. A lead that
+/// got its digger's reply and ends its turn waiting on its own build does not
+/// send its waiting message to its creator; the turn the build's notice starts
+/// sends the real result.
+#[tokio::test]
+async fn a_result_passed_uphill_waits_for_the_task_its_turn_waits_on() {
+    let (registry, finish) = builds();
+    let lead = |value: serde_json::Value| {
+        let mut value = value;
+        value["agent"] = "lead".into();
+        value
+    };
+    let provider = Arc::new(super::GatedDigger {
+        inner: script(serde_json::json!([
+            { "agent": "lead", "calls": [super::call("delegate", serde_json::json!({
+                "action": "create", "name": "digger", "task": "find the bug" }))] },
+            { "agent": "lead", "text": "Delegated; waiting for results." },
+            { "agent": "digger", "text": "Found the bug." },
+            lead(start_build()),
+            lead(collect("wait", true)),
+            { "agent": "lead", "text": FILLER },
+            { "agent": "lead", "text": "The build is still running." },
+            lead(collect("collect", false)),
+            { "agent": "lead", "text": "The fix is ready." },
+        ])),
+        release: Notify::new(),
+    });
+    let s = session_with_registry(provider.clone(), registry);
+    s.agents.create(ROOT, create_request("lead")).await.unwrap();
+    s.agents.send(ROOT, "lead", "fix it").unwrap();
+    until("lead answered the request", || {
+        s.agents.entry("lead").unwrap().turns == 1
+    })
+    .await;
+    provider.release.notify_one();
+    until("lead waits on its build", || {
+        let entry = s.agents.entry("lead").unwrap();
+        entry.turns == 2 && entry.state == State::Idle
+    })
+    .await;
+    assert_eq!(
+        s.root.inbox().pending_users(),
+        ["[reply from lead to #1]\nDelegated; waiting for results."],
+        "the waiting message is not the result"
+    );
+    assert!(matches!(
+        s.agents.send("digger", "lead", "one more detail").unwrap(),
+        Sent::Note
+    ));
+    until("the note's turn ends before the build finishes", || {
+        let entry = s.agents.entry("lead").unwrap();
+        entry.turns == 3 && entry.state == State::Idle
+    })
+    .await;
+    assert_eq!(s.root.inbox().pending_users().len(), 1);
+    finish.send(true).unwrap();
+    until("the result goes uphill", || {
+        s.root.inbox().pending_users().len() == 2
+    })
+    .await;
+    idle(&s.agents).await;
+    assert_eq!(
+        s.root.inbox().pending_users(),
+        [
+            "[reply from lead to #1]\nDelegated; waiting for results.",
+            "[reply from lead]\nThe fix is ready.",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_request_number_already_replied_to_is_not_reused_after_restart() {
+    let s = session(script(serde_json::json!([])));
+    s.agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
+    let journal = s.agents.entry("worker").unwrap().journal.unwrap();
+    s.agents.suspend(Duration::from_secs(5)).await;
+    // Legacy Stop could acknowledge an unread request without any request
+    // Item or accepted fact. The replied number alone must advance allocation.
+    let (mut writer, _) = bruh_session_store::open_unlisted(&journal).unwrap();
+    writer
+        .append_records(&[SessionRecord::Durable(bruh_core::durable::Fact::Replied {
+            id: "41".into(),
+        })])
+        .unwrap();
+    drop(writer);
+    let restored = Agents::new(
+        Arc::new(Fixture {
+            provider: script(serde_json::json!([
+                { "agent": "worker", "text": "Handled after restart." },
+            ])),
+        }),
+        Registry::new(),
+        Vec::new(),
+        Limits::default(),
+    );
+    restored.attach_root(s.root.inbox(), Some(&s.journal));
+    let (reopened, failed) = restored.restore().await;
+    assert_eq!(reopened, ["worker"], "{failed:?}");
+    let Sent::Request { id } = restored.send(ROOT, "worker", "try again").unwrap() else {
+        panic!("expected a request");
+    };
+    assert_eq!(id, 42);
+    idle(&restored).await;
+    assert_eq!(
+        s.root.inbox().pending_users(),
+        ["[reply from worker to #42]\nHandled after restart."]
+    );
+}
+
+/// After cancellation, the next input releases the saved uphill result.
+#[tokio::test]
+async fn the_next_input_releases_a_held_forward_after_cancellation() {
+    settle_held_forward(ForwardEnd::CancelAfterNote).await;
+}
+
+/// Even an answer to the creator does not replace a prior forward when the
+/// new answer is blank. The request and the forward carry different text.
+#[tokio::test]
+async fn a_creators_blank_answer_does_not_consume_a_held_forward() {
+    settle_held_forward(ForwardEnd::Creator("")).await;
+}
+
+#[tokio::test]
+async fn stopping_a_forward_only_agent_unblocks_the_drain_without_stopping_its_task() {
+    settle_held_forward(ForwardEnd::Stop).await;
+}
+
+#[tokio::test]
+async fn owner_drop_unblocks_a_forward_only_agent() {
+    settle_held_forward(ForwardEnd::OwnerDrop).await;
+}
+
+#[tokio::test]
+async fn stop_after_core_returns_still_settles_a_held_forward() {
+    settle_held_forward(ForwardEnd::StopWhileSettling).await;
+}
+
+#[tokio::test]
+async fn stop_after_a_completion_wake_still_settles_the_forward_as_stopped() {
+    settle_held_forward(ForwardEnd::StopDuringRelease).await;
+}
+
+#[tokio::test]
+async fn a_creators_answer_with_same_text_is_not_forwarded_twice() {
+    settle_held_forward(ForwardEnd::Creator("The fix is ready.")).await;
+}
+
+#[tokio::test]
+async fn late_stop_before_committing_the_first_hold_answers_the_request() {
+    late_stop_of_numbered_request(false).await;
+}
+
+#[tokio::test]
+async fn late_stop_during_a_completion_wake_answers_the_held_request() {
+    late_stop_of_numbered_request(true).await;
+}
+
+async fn late_stop_of_numbered_request(on_completion: bool) {
+    let (registry, finish) = builds();
+    let mut steps = vec![
+        start_build(),
+        collect("wait", true),
+        serde_json::json!({"agent": "worker", "text": FILLER}),
+    ];
+    if on_completion {
+        steps.push(serde_json::json!({"agent": "worker", "text": "The build is ready."}));
+    }
+    steps.push(serde_json::json!({"agent": "worker", "text": "Handled the next request."}));
+    let s = session_with_registry(script(steps.into()), registry);
+    s.agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
+    if on_completion {
+        s.agents.send(ROOT, "worker", "build it").unwrap();
+        held(&s.agents, "worker").await;
+        until("the hold is journaled", || {
+            !fold(&s.agents, "worker").held.is_empty()
+        })
+        .await;
+    }
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    *s.agents.shared.settlement_gate.lock().unwrap() = Some(SettlementGate {
+        name: "worker".into(),
+        entered: entered.clone(),
+        release: release.clone(),
+    });
+    if on_completion {
+        finish.send(true).unwrap();
+    } else {
+        s.agents.send(ROOT, "worker", "build it").unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    s.agents.stop(Some(ROOT), "worker").unwrap();
+    s.agents.send(ROOT, "worker", "next request").unwrap();
+    release.notify_one();
+    until("both numbered requests are answered", || {
+        s.root.inbox().pending_users().len() >= 2
+    })
+    .await;
+    idle(&s.agents).await;
+    let replies = s.root.inbox().pending_users();
+    assert_eq!(replies.len(), 2);
+    assert!(
+        replies[0].starts_with("[reply from worker to #1]\nworker was stopped"),
+        "{replies:?}"
+    );
+    assert_eq!(
+        replies[1],
+        "[reply from worker to #2]\nHandled the next request."
+    );
+    assert!(s.agents.entry("worker").unwrap().held.is_none());
+    until("no durable request or hold remains", || {
+        let state = fold(&s.agents, "worker");
+        state.owed.is_empty() && state.held.is_empty()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn deleting_a_forward_only_agent_notifies_its_creator() {
+    settle_held_forward(ForwardEnd::Delete).await;
+}
+
+#[derive(Clone, Copy)]
+enum ForwardEnd {
+    CancelAfterNote,
+    Delete,
+    Creator(&'static str),
+    Stop,
+    OwnerDrop,
+    StopWhileSettling,
+    StopDuringRelease,
+}
+
+async fn settle_held_forward(end: ForwardEnd) {
+    struct Followup(super::GatedDigger, &'static str);
+    #[async_trait]
+    impl bruh_core::Provider for Followup {
+        fn name(&self) -> &str {
+            "mock"
+        }
+        fn default_model(&self) -> &str {
+            "mock-1"
+        }
+        async fn stream(
+            &self,
+            req: bruh_core::provider::Request<'_>,
+            tx: &bruh_core::EventTx,
+        ) -> Result<bruh_core::Response> {
+            if req.items.iter().any(|item| {
+                matches!(item,
+                Item::Message { role: Role::User, text, .. } if text.ends_with("\nIs it ready?"))
+            }) {
+                return Ok(bruh_core::Response {
+                    items: vec![Item::assistant(self.1)],
+                    usage: Default::default(),
+                    ttft: None,
+                });
+            }
+            self.0.stream(req, tx).await
+        }
+    }
+
+    let (registry, finish) = builds();
+    let lead = |value: serde_json::Value| {
+        let mut value = value;
+        value["agent"] = "lead".into();
+        value
+    };
+    let followup = match end {
+        ForwardEnd::Creator(text) => text,
+        ForwardEnd::Stop
+        | ForwardEnd::OwnerDrop
+        | ForwardEnd::StopWhileSettling
+        | ForwardEnd::StopDuringRelease => "Ready after the old stop.",
+        _ => "",
+    };
+    let provider = Arc::new(Followup(
+        super::GatedDigger {
+            inner: script(serde_json::json!([
+                { "agent": "lead", "calls": [super::call("delegate", serde_json::json!({
+                    "action": "create", "name": "digger", "task": "find the bug" }))] },
+                { "agent": "lead", "text": "Delegated; waiting for results." },
+                { "agent": "digger", "text": "Found the bug." },
+                lead(start_build()),
+                lead(collect("wait", true)),
+                { "agent": "lead", "text": "The bug is found; building the fix." },
+                { "agent": "lead", "text": "Noted." },
+                { "agent": "lead" },
+            ])),
+            release: Notify::new(),
+        },
+        followup,
+    ));
+    let (s, factory) = capturing_session(provider.clone(), registry);
+    s.agents.create(ROOT, create_request("lead")).await.unwrap();
+    s.agents.send(ROOT, "lead", "fix it").unwrap();
+    until("lead answered the request", || {
+        s.agents.entry("lead").unwrap().turns == 1
+    })
+    .await;
+    provider.0.release.notify_one();
+    until("lead waits on its build", || {
+        let entry = s.agents.entry("lead").unwrap();
+        entry.turns == 2 && entry.state == State::Idle
+    })
+    .await;
+    assert_eq!(s.root.inbox().pending_users().len(), 1);
+    assert!(
+        s.agents.has_pending_turns(),
+        "a held forward keeps the run open"
+    );
+    let result = result_of(&s.agents, "lead", "build");
+    let receipt: serde_json::Value =
+        serde_json::from_str(result.split("\n\n").next().unwrap()).unwrap();
+    let task = receipt["future_id"].as_str().expect("the build's receipt");
+    let tasks = factory.tasks("lead");
+    let mut replies = vec!["[reply from lead to #1]\nDelegated; waiting for results.".to_owned()];
+    let id = tasks.parse_public_id(task).unwrap();
+    let saved = "The bug is found; building the fix.";
+    let turn = match end {
+        ForwardEnd::Delete => {
+            s.agents.delete(Some(ROOT), "lead").unwrap();
+            replies.push(
+                "[reply from lead]
+lead was deleted"
+                    .into(),
+            );
+            assert_eq!(s.root.inbox().pending_users(), replies);
+            return;
+        }
+        ForwardEnd::Stop
+        | ForwardEnd::OwnerDrop
+        | ForwardEnd::StopWhileSettling
+        | ForwardEnd::StopDuringRelease => {
+            let stop_late = matches!(
+                end,
+                ForwardEnd::StopWhileSettling | ForwardEnd::StopDuringRelease
+            );
+            let release = if stop_late {
+                let entered = Arc::new(Notify::new());
+                let release = Arc::new(Notify::new());
+                *s.agents.shared.settlement_gate.lock().unwrap() = Some(SettlementGate {
+                    name: "lead".into(),
+                    entered: entered.clone(),
+                    release: release.clone(),
+                });
+                if matches!(end, ForwardEnd::StopDuringRelease) {
+                    finish.send(true).unwrap();
+                } else {
+                    assert!(matches!(
+                        s.agents.send("digger", "lead", "fyi").unwrap(),
+                        Sent::Note
+                    ));
+                }
+                tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+                    .await
+                    .unwrap();
+                assert_eq!(s.agents.entry("lead").unwrap().state, State::Running);
+                Some(release)
+            } else {
+                None
+            };
+            if matches!(end, ForwardEnd::OwnerDrop) {
+                drop(s.agents.own(ROOT, "lead").unwrap());
+            } else {
+                s.agents.stop(Some(ROOT), "lead").unwrap();
+            }
+            // Queue before the driver can observe Stop (and, for the late
+            // case, before it settles the stopped turn at all).
+            let Sent::Request { id: next } = s.agents.send(ROOT, "lead", "Is it ready?").unwrap()
+            else {
+                panic!("expected a fresh request");
+            };
+            if let Some(release) = release {
+                release.notify_one();
+            }
+            until(
+                "the stopped forward and the fresh answer both arrive",
+                || s.root.inbox().pending_users().len() == 3 && !s.agents.has_pending_turns(),
+            )
+            .await;
+            if matches!(end, ForwardEnd::StopDuringRelease) {
+                assert_ne!(tasks.state(id), Some(bruh_core::task::State::Running));
+            } else {
+                assert_eq!(tasks.state(id), Some(bruh_core::task::State::Running));
+            }
+            assert_eq!(
+                s.agents.entry("lead").unwrap().turns,
+                if stop_late { 4 } else { 3 }
+            );
+            replies.push(format!(
+                "[reply from lead]\nlead was stopped\n\nIts last message before that:\n{saved}"
+            ));
+            replies.push(format!(
+                "[reply from lead to #{next}]\nReady after the old stop."
+            ));
+            assert_eq!(s.root.inbox().pending_users(), replies);
+            return;
+        }
+        ForwardEnd::Creator(text) => {
+            assert!(tasks.cancel(id));
+            let Sent::Request { id } = s.agents.send(ROOT, "lead", "Is it ready?").unwrap() else {
+                panic!("a creator's message to its child is a request");
+            };
+            let answer = if text.is_empty() { "(no reply)" } else { text };
+            replies.push(format!("[reply from lead to #{id}]\n{answer}"));
+            if text.is_empty() {
+                replies.push(format!("[reply from lead]\n{saved}"));
+            }
+            3
+        }
+        ForwardEnd::CancelAfterNote => {
+            assert!(matches!(
+                s.agents.send("digger", "lead", "fyi").unwrap(),
+                Sent::Note
+            ));
+            until("lead answers the note while still waiting", || {
+                let entry = s.agents.entry("lead").unwrap();
+                entry.turns == 3 && entry.state == State::Idle
+            })
+            .await;
+            assert_eq!(s.root.inbox().pending_users().len(), 1);
+            assert!(s.agents.has_pending_turns());
+            replies.push(format!("[reply from lead]\n{saved}"));
+            assert!(tasks.cancel(id));
+            let lead = inbox_of(&s.agents.shared.table.lock().unwrap(), "lead").unwrap();
+            assert!(lead.is_empty(), "cancellation alone must not queue a wake");
+            assert!(matches!(
+                s.agents.send("digger", "lead", "wake").unwrap(),
+                Sent::Note
+            ));
+            4
+        }
+    };
+    until("the held forward goes uphill", || {
+        s.agents.entry("lead").unwrap().turns >= turn
+    })
+    .await;
+    idle(&s.agents).await;
+    assert_eq!(s.root.inbox().pending_users(), replies);
 }

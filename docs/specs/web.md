@@ -654,8 +654,9 @@ attached to — see [computers](computers.md#indicator)), its transcript and its
 live output, the same shape as the root's. The browser lists them beside the
 transcript, displaying each agent's current model beside its name, and shows any
 one's conversation; what is typed there goes to that
-agent's queue as the human's input (`Send` with `agent`), and Stop stops that
-agent's turn. Human input to any agent unpauses agents paused for want of it.
+agent's queue as the human's input (`Send` with `agent`). The browser and terminal
+controls stop running turns; the named Stop RPC and `agents stop` can also
+settle idle held replies. Human input to any agent unpauses agents paused for want of it.
 Deleting an agent deletes those it created; the root cannot be deleted.
 
 A message from another agent or session arrives typed: `Message.sender` names

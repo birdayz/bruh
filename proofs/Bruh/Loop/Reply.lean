@@ -26,8 +26,8 @@ What the model hides
   the candidate: a final given to a human or a note is not that reply's result to pass uphill
   (`watch`).
 * A request carried from a prior executor or held for a task in an earlier turn is answered by a
-  turn that did not read it (lib.rs:3598-3600). What it receives is the watcher's text of that
-  turn, which `watch` gives and `answer` does not: a joined reply still takes the final from it
+  turn that did not read it (lib.rs:3598-3600). The watcher candidate from that turn is
+  modelled by `watch`: a joined reply still clears the final in this case
   (`held_request_loses_its_answer_to_a_joined_reply`, #163).
 * Text is a number. A blank final is `Ev.blank`. Failure and stop outcomes (which carry the last
   assistant message instead) are not modelled.
@@ -177,8 +177,9 @@ theorem watcher_answer_is_answer (evs : List Ev) (h : Ev.request ∈ evs) :
 reproduced with a test yet. A turn that serves a
 request held for a task, or carried from a prior executor, reads no request. The model gives its
 final, a descendant's reply joins, and the model says nothing to it. The specs' answer is that
-final (`answer`); the watcher has dropped it, and the request is answered `(no reply)`. In a turn
-that serves no request the same drop is meant: a final given to a human or a note is not passed
+final (`answer`); the watcher has dropped it. This theorem checks the watcher candidate,
+not the later settlement, which can use a saved eligible final. In a turn that serves no
+request the same drop is meant: a final given to a human or a note is not passed
 uphill. -/
 theorem held_request_loses_its_answer_to_a_joined_reply :
     ([Ev.final 42, .reply, .silent].foldl watch ⟨none, false⟩).final = none ∧

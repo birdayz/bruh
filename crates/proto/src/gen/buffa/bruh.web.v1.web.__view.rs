@@ -44988,8 +44988,8 @@ pub struct StopRequestView<'a> {
     /// Field 2: `agent`
     pub agent: &'a str,
     /// Root only: stop this specific turn number if still running. Numbered stops
-    /// for named children are rejected. Absent stops the current turn or cancels
-    /// idle maintenance.
+    /// for named children are rejected. Absent stops the current turn, cancels
+    /// root idle maintenance or settles a named idle agent's held replies.
     ///
     /// Field 3: `turn`
     pub turn: ::core::option::Option<u64>,
@@ -45269,8 +45269,8 @@ impl StopRequestOwnedView {
         self.0.reborrow().agent
     }
     /// Root only: stop this specific turn number if still running. Numbered stops
-    /// for named children are rejected. Absent stops the current turn or cancels
-    /// idle maintenance.
+    /// for named children are rejected. Absent stops the current turn, cancels
+    /// root idle maintenance or settles a named idle agent's held replies.
     ///
     /// Field 3: `turn`
     #[must_use]

@@ -1134,10 +1134,10 @@ foreground script past its wall time. Waiting is explicit: `wait: true` (with a
 task) makes the spawn await the answer, and `agents.ask` awaits a follow-up's;
 everything below about `spawn` means a waiting spawn.
 
-An answer is the final message of the turn that consumes the
-request, as an inbox reply would carry it ([agents](agents.md#awaiting-an-answer)).
-The promise rejects with the reason when that turn fails or is stopped, or the
-agent is deleted or paused.
+An answer has the same text as the inbox reply, including the fallback for a
+[held request](agents.md#a-request-waits-for-the-task-its-turn-waits-on).
+The promise rejects with the reason if the answering turn fails or is stopped,
+or the agent is deleted or paused.
 
 - **One final delivery.** While the script runs, an observed `spawn` result or an
   `ask` promise receives its answer provisionally. An unobserved
@@ -1160,7 +1160,8 @@ agent is deleted or paused.
   admission while only awaiting host calls or answers.
 - **Ownership.** Agents the script creates belong to its execution. Cancelling
   the script (`tasks cancel`, deleting or replacing the agent that runs it)
-  stops their current turns; their answers then reach the inbox as stopped.
+  stops their current turns and settles their idle held replies as stopped;
+  independent tasks are not cancelled by that stop.
   Ending, normally or with an error or a limit, lets them go: they keep working
   and answer to the inbox.
 - **Coordination.** A background script holds no turn, so a child's note or

@@ -4956,8 +4956,8 @@ export type StopRequest = Message$1<"bruh.web.v1.StopRequest"> & {
 
   /**
    * Root only: stop this specific turn number if still running. Numbered stops
-   * for named children are rejected. Absent stops the current turn or cancels
-   * idle maintenance.
+   * for named children are rejected. Absent stops the current turn, cancels
+   * root idle maintenance or settles a named idle agent's held replies.
    *
    * @generated from field: optional uint64 turn = 3;
    */
@@ -8734,7 +8734,8 @@ export const BruhService: GenService<{
     output: typeof SendResponseSchema;
   },
   /**
-   * Stop an agent's running turn. Its interrupted calls are answered.
+   * Stop an agent's running turn and answer its interrupted calls. A named
+   * idle agent settles its held replies as stopped.
    *
    * @generated from rpc bruh.web.v1.BruhService.Stop
    */

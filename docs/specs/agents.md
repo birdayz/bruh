@@ -30,7 +30,7 @@ standalone `agents` tool is retired. Operations:
 | `send` | `to`, `message`. A request or a note, by direction (below). |
 | `list` | every live agent in tree order: state, model, turns, who it is answering (and the task a held request waits for, [below](#a-request-waits-for-the-task-its-turn-waits-on)), the first line of its last reply; then names still being created and saved agents that could not be reopened, with why. |
 | `models` | what agents can run on: every provider (ready, or why not), its default model, and each model's context window and effort levels, marking the caller's own; optional `provider` narrows it to one and lists all its models (otherwise 40 per provider). |
-| `stop` | cancels the agent's current turn and the calls attached to it; it keeps its conversation and every operation already handed off (background tasks keep running). |
+| `stop` | cancels the current turn and attached calls, or settles idle held replies as stopped. It keeps the conversation and independent background tasks. |
 | `delete` | removes the agent and every agent below it at once, then ends them gracefully: their turns are stopped first, so none takes another step once `delete` has returned, their processes get `SIGTERM` and a grace, then `SIGKILL`, then their drivers stop ([lifecycle](lifecycle.md)); their journals stay. |
 
 Every selectable provider is the structured pair `{type, name}`. `spawn` inputs,
@@ -109,8 +109,9 @@ other narrow workers rarely load skills.
 - To one of the sender's **descendants**: a **request**. The target's inbox gets
   `[request #N from SENDER]` and the body; the final assistant message of the
   turn that consumes it is the answer, unless that turn ends waiting on a
-  background task ([below](#a-request-waits-for-the-task-its-turn-waits-on)). A blank final message answers
-  `(no reply)`; earlier commentary in the turn is never promoted to the answer.
+  background task ([below](#a-request-waits-for-the-task-its-turn-waits-on)). Outside
+  a held-work release, a blank final answers `(no reply)`; earlier commentary in
+  the answering turn is never promoted to the answer.
   The answer is the last final message the turn gave after it read the request:
   a later step in which the model answers a note or a reply with silence does
   not erase it
@@ -144,9 +145,10 @@ turn's buffered events before routing the answer. It must not wait for detached
 work to finish or for that work to drop a clone of the turn's event sender.
 
 A message that arrives while its target is mid-turn joins that turn. The turn's
-final message is delivered as `[reply from NAME to #N]` **once per distinct
-requester** whose requests it consumed, regardless of how many follow-ups that
-requester sent; the header names that requester's requests it answers, in order
+final message is delivered as `[reply from NAME to #N]` once per requester
+and outcome. A [held-work release](#a-request-waits-for-the-task-its-turn-waits-on)
+can give held and fresh requests from one requester different outcomes. The
+header names that requester's requests it answers, in order
 (`[reply from NAME to #3, #4]`), so a reader can link it to what was asked. A
 reply that answers no request of the receiver's (a descendant's result passed
 uphill, below) is headed `[reply from NAME]`.
@@ -157,13 +159,14 @@ its final goes to its creator when there are no current requesters. Only a final
 written after the turn consumed its first descendant reply is eligible to go
 uphill; silence to another reply that joins later does not erase it. This lets
 nested agents delegate, go idle, and report the eventual result upward without
-a polling turn or an explicit forwarding send. The fallback only applies to descendant-reply
-turns, not ordinary notes or human messages; routing always moves up the tree.
+a polling turn or an explicit forwarding send. Ordinary notes or human messages
+cannot create a forward, but their turn can release one already held
+([below](#a-request-waits-for-the-task-its-turn-waits-on)). Routing moves up the tree.
 
 Every accepted request gets exactly one reply, and a request that has been
 answered never runs. A turn that is stopped or fails answers every request the
 agent holds with that outcome, once per requester, whether or not the turn had
-read it; unread ones are withdrawn from its queue. The answer carries the turn's
+read it; unread ones are withdrawn from its queue. See [held replies](#a-request-waits-for-the-task-its-turn-waits-on) for a Stop during successful settlement. The answer carries the turn's
 last assistant message, if it said anything, so partial work is not lost. Notes
 and human input stay queued. Deleting an agent refuses everything queued for it. Requests to a paused
 agent must report the pause immediately rather than promise an eventual answer. Consumed
@@ -184,16 +187,20 @@ an answered request never runs
 ([`Bruh.Loop.Requests.answered_never_runs`](../../proofs/Bruh/Loop/Requests.lean));
 a failed or stopped turn, a pause, a stop of an agent holding requests and a
 deletion answer everything the agent holds and leave no `Answer` waiting
+(excluding [Stop during successful settlement](#a-request-waits-for-the-task-its-turn-waits-on))
 ([`Bruh.Loop.Requests.failure_answers_everything`](../../proofs/Bruh/Loop/Requests.lean),
 [`Bruh.Loop.Requests.dead_slot_resolved`](../../proofs/Bruh/Loop/Requests.lean));
 and an owed request is held for a task, carried by a continued turn, still
 queued, or being served by the running turn
 ([`Bruh.Loop.Requests.owed_request_reachable`](../../proofs/Bruh/Loop/Requests.lean)).
 The model is the agent's slot in the table, each step one critical section of
-the table's lock. It hides message text and what a turn does, and it assumes
-that core accepts every request it drains: no path discards one today, and
-[`Bruh.Loop.Requests.discarded_request_is_stranded`](../../proofs/Bruh/Loop/Requests.lean)
-is what would happen if one did. Across a restart, see
+the table's lock. It hides message text and what a turn does. A request core
+drops without accepting it (an entry of an older generation, or input a
+plugin's preflight refuses) is never held. If that turn ends normally, the
+request can be left without an answer, as the model demonstrates
+([`Bruh.Loop.Requests.discarded_request_is_stranded`](../../proofs/Bruh/Loop/Requests.lean)).
+Known gap: #174.
+Across a restart, see
 [Durable agents](#durable-agents).
 
 ### A request waits for the task its turn waits on
@@ -210,36 +217,56 @@ collected it since, whoever collected: the turn itself, or a script of the
 agent's that runs in the background. It is
 **outstanding** while it runs, and after it ends until its completion notice is
 delivered. A turn that ends normally while a task it waits on is outstanding
-answers nothing: the requests it would have answered stay **held** for that
-task. The task's completion notice wakes the agent, and the turn it starts
+keeps the requests it served **held** for that task. The task's completion notice wakes the agent,
+and the turn it starts
 serves the same held requests, with the same requesters and reply header. The
-answer is the final message of the first turn that ends with no waited-on task
-outstanding; such a turn may wait on further tasks the same way.
+answer normally uses the final message of the first turn that ends without a
+waited-on task outstanding, subject to the quiet release below. A turn may
+wait on further tasks the same way.
 Known gap: #163 (a descendant's reply that joins after the final of a turn that
 serves a held request, or of a continued turn that answers requests carried
 over a restart ([Durable agents](#durable-agents)), takes the final from them,
-and they are answered `(no reply)`; read from the code, not reproduced yet:
+so the watcher loses the new final. Settlement uses a saved eligible final for
+covered requests if available, otherwise `(no reply)`:
 [`Bruh.Loop.Reply.held_request_loses_its_answer_to_a_joined_reply`](../../proofs/Bruh/Loop/Reply.lean)).
 
 Only an attempted collect counts, not a task merely started in the turn: a
 service (`bash.bg` dev server, a watcher) started while serving a request must
-not hold it forever. A turn that starts with no held request forgets earlier
-waits, so a collect in a turn that served no request holds no later one.
+not hold it forever. A turn that starts with neither a held request nor a held forward forgets
+earlier waits, so an unrelated collect does not hold a later reply.
 Cancelling the task ends the wait (a cancelled task is not outstanding), and an
-agent whose task table is gone was deleted, which answers anyway.
-Known gap: #112 (a hold ends only through a turn, so a task that the agent's own
-background script cancels leaves its requests held until other input arrives,
-and one that such a script collects is answered `(no reply)`; and the hold
-covers requests only, so a turn that would pass a descendant's result to its
-creator and ends waiting on a task sends its waiting message).
+agent whose task table is gone was deleted, which answers anyway. Cancellation
+outside a turn wakes the agent to release held work.
+Known gap: #182. Until this is fixed, an outside-turn cancellation releases
+held work on the next input or an explicit Stop.
+A completion already queued for a task a background script collects still
+wakes the agent. A quiet release uses the saved eligible final if it is still in
+memory; a restore keeps the wait but not this fallback text. Only requests covered by that eligible final use it. A request that joins a
+silent re-hold never inherits the saved answer to an older request.
+
+The hold covers a result passed uphill too. A turn that would pass a
+descendant's reply on to its creator (it answers no request) and ends waiting
+on a task it waits on sends nothing and holds the forward with what it said.
+While the task remains outstanding, unrelated turns do not replace that text.
+A successful turn that ends without such a wait sends its own final to the
+creator, or the held text if it says nothing (the task was cancelled, or a
+script collected it). A failed or stopped turn sends the failure/stop reason
+instead. Pause or deletion also settles the held forward for a surviving
+creator. Explicit stop or dropping armed ownership also settles an idle held
+forward without cancelling its independent task. If the creator already gets the same outcome as a request
+answer, it does not get a duplicate forward. A non-paused held forward counts
+as pending work for one-shot or EOF draining. The forward lives only in memory.
 
 Held requests are pending like any other and are answered at once by a stop
 (`NAME was stopped` with the held turn's last assistant message), a failure (as
 above), a deletion (`NAME was deleted`) or a pause (`NAME paused after …`).
+If Stop arrives after successful execution but before settlement of work held
+from this or an earlier turn, it stops those held replies but leaves unread
+requests queued for the next turn.
 A request, reply or note arriving while requests are held starts a turn as it
 would for an idle agent; that turn serves the held requests too, and holds
-them all again if the task is still outstanding when it ends, so each
-requester still gets one reply.
+them all again if the task is still outstanding when it ends. Replies group by
+requester and outcome as above.
 
 `list` says `waiting on task <future_id> for request #N`, and the terminal's
 agents panel and the web's agents pane show the same, so a parent sees what
@@ -305,7 +332,8 @@ as source material remains allowed.
 
 The `agents` namespace has no `background`, `timeout_ms`, `future_id`, `collect`,
 or reply-observer cancellation. The `tasks` tool manages background tool work,
-not agents. `stop` cancels a child's turn; `delete` removes it. The one
+not agents. `stop` cancels a child's turn or settles its idle held replies;
+`delete` removes it. The one
 exception to inbox delivery is an answer something holds an `Answer` for
 ([below](#awaiting-an-answer)); everything else in this section is unchanged by it.
 
@@ -324,9 +352,11 @@ remains an exit, not an instruction to await replies.
 
 Replies and notes ask for no answer ([input](input.md#answers)). A parent may
 say nothing in response to one, for instance while other replies are still due;
-that turn ends quietly and a one-shot run keeps draining. A turn that said
-nothing forwards nothing uphill and keeps the agent's last reply. A request
-still needs an answer: a child that answers one with nothing fails it.
+that turn ends quietly and a one-shot run keeps draining. Silence adds no new
+forward and keeps the agent's last reply, but can release a saved forward or
+answer a previously held request with saved text
+([held work](#a-request-waits-for-the-task-its-turn-waits-on)). A fresh request
+still needs an answer: a child that answers one with nothing sends `(no reply)`.
 
 Tests cover idle-root wakeup, clarification exchanges, multiple follow-ups
 producing one final reply per recipient, failure/stop/deletion, stale-generation
@@ -342,9 +372,8 @@ review are built on it. `agents.spawn({..., wait: true})` and `agents.ask(...)` 
 answer contract; an unobserved waiting spawn releases its answer to the inbox.
 
 - `ask(from, to, message)` sends a request to one of `from`'s descendants, as
-  `send` does, and returns an `Answer`: a future for the final message of the
-  turn that consumes the request (`(no reply)` when it is blank), exactly the
-  text an inbox reply would carry. `create_with_task` creates the agent and asks
+  `send` does, and returns an `Answer`: a future for the same text an inbox
+  reply would carry, including the [held-work fallback](#a-request-waits-for-the-task-its-turn-waits-on). `create_with_task` creates the agent and asks
   it its first request in one step. A note has no answer, so `ask` refuses a
   recipient that is not a descendant; a paused recipient is refused as `send`
   refuses it.
@@ -355,8 +384,8 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   it: an answer that arrives afterwards — or arrived but was never taken — enters
   the requester's inbox as an ordinary `[reply from NAME to #N]`, as if nothing had
   awaited it. Arrival and release are serialized on the answer, so there is no
-  window in which an answer reaches both places or neither. Requests of the same
-  turn from the same requester that nobody awaits still get one inbox reply.
+  window in which an answer reaches both places or neither. Unawaited requests
+  with the same requester and outcome are still grouped into one inbox reply.
 - **Provisional script take.** Failure, timeout or cancellation does not make
   a script's take final, even if its logs, error or presentation show the answer.
   The answer goes to the same live requester's inbox as if its `Answer` had been released,
@@ -369,7 +398,7 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   included (`lead was stopped`, `lead failed: …`, `lead was deleted`).
 - **Ownership.** `Owned` (from `create_with_task`, or `own` for an agent created
   otherwise) holds one incarnation of an agent for its creator: dropping it stops
-  that agent's current turn, whose requests are then answered as stopped;
+  that agent's current turn or settles its idle held replies as stopped;
   `release` lets the agent go. It never deletes. The agents limits apply
   unchanged.
 - **Acting as an agent.** `Agents::caller(name)` is that agent's authority as calls —
@@ -539,7 +568,8 @@ Known gap: #110.
   The requests it
   had accepted are answered when that continued turn ends, whatever the
   outcome, even though this process never read them. Requests still queued in its
-  durable inbox run as usual, and new request numbers continue past all of them.
+  durable inbox run as usual. New request numbers continue past the restored
+  request watermark, including numeric `Replied` IDs.
 - **Owed after the turn ended.** A child that is not working but still owes
   replies (the host exited before delivering) delivers one reply per requester
   on restore, from its last turn: its final response (`(no reply)` if blank),
@@ -552,6 +582,9 @@ Known gap: #110.
   "was stopped". Processes then end as in `shutdown`. `stop`, `delete`,
   `shutdown` and closing keep their behaviour: requesters are answered, and a
   stop or pause records `Replied` for what it answered.
+- A numeric `Replied` ID does not suppress queued input on restore: older
+  versions could reuse that number for a different request. An already answered
+  request whose durable input was not removed can replay. Known gap: #174.
 - Awaiting an `Answer` is in-process only. After a restart an owed reply goes to
   the requester's inbox, as if its `Answer` had been released. Known gap: #110.
 - **Held requests** ([above](#a-request-waits-for-the-task-its-turn-waits-on))

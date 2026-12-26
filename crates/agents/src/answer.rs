@@ -1,8 +1,8 @@
 //! Awaiting an agent's answer instead of receiving it in the inbox.
 //!
 //! [`Agents::ask`] and [`Agents::create_with_task`] send a request exactly as
-//! the `agents` tool does and hand back an [`Answer`]: a future for the final
-//! message of the turn that consumes the request. The rules, which these doc
+//! the `agents` tool does and hand back an [`Answer`]: a future for the same
+//! outcome an inbox reply would carry. The rules, which these doc
 //! comments are the contract for (`docs/specs/agents.md`, "Awaiting an
 //! answer"):
 //!
@@ -10,10 +10,10 @@
 //!   the requester's inbox. A script's take is provisional until the whole
 //!   execution succeeds; failure, timeout or cancellation routes the answer
 //!   to the same live inbox.
-//! - **Failure rejects.** A stopped or failed turn, a deletion, a pause or the
-//!   end of the session resolves the [`Answer`] to [`Unanswered`].
-//! - **Ownership.** An [`Owned`] agent's current turn is stopped when the
-//!   [`Owned`] is dropped, unless it was released.
+//! - **Failure rejects.** A stopped or failed turn,
+//!   a deletion, a pause or session end resolves the [`Answer`] to [`Unanswered`].
+//! - **Ownership.** Dropping an armed [`Owned`] stops that agent's current
+//!   turn or settles its idle held replies as stopped.
 //!
 //! Awaiting holds no turn: whoever awaits is a script running as background
 //! tool work, or native tool code, never a model turn.
@@ -111,11 +111,10 @@ impl Drop for Waiter {
 
 /// The answer to one request, still to come.
 ///
-/// Await it for the final message of the turn that consumes the request —
-/// `(no reply)` when that message is blank — exactly the text an inbox reply
-/// would carry. It resolves to [`Unanswered`] when that turn fails or is
-/// stopped, the agent (or one above it) is deleted or paused, or the session
-/// ends, with what the inbox reply would have said.
+/// Await it for the text an inbox reply would carry, including any held-turn
+/// fallback (see the agents spec). A failed or
+/// stopped turn, deletion or pause of the agent or an ancestor, or session end
+/// resolves to [`Unanswered`] with the same reason an inbox reply would carry.
 ///
 /// **One delivery.** While this is held and unresolved, the answer resolves it
 /// and is not queued to the requester's inbox. Dropping it unresolved lets it
@@ -254,9 +253,9 @@ impl bruh_core::execution::Settle for Settle {
 /// Dropping it stops that agent's current turn, as `agents stop` would; the
 /// requests that turn holds are answered as stopped (an awaited one rejects,
 /// the rest reach their requesters' inboxes). Input already queued for a turn
-/// that has not started yet is stopped with it. An idle agent with nothing
-/// queued is left alone, and a later agent that took the same name is never
-/// touched. [`Owned::release`] lets the agent go instead. It is never deleted
+/// that has not started yet is stopped with it. Idle held replies also settle
+/// as stopped, without cancelling independent tasks. An idle agent with no
+/// queued or held work is left alone; a replacement incarnation is never touched. [`Owned::release`] lets the agent go instead. It is never deleted
 /// either way: deleting is its creator's decision.
 pub struct Owned {
     agents: Agents,

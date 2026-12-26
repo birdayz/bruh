@@ -66,19 +66,19 @@ impl AgentsTool {
                 so send follow-ups to an agent that already knows the work rather than creating a \
                 new one. create: start one (`name`, optional `task`, `model`, `provider`, `effort`, \
                 `computer`, `cwd`; it gets all your tools unless `tools` restricts it). send: message an agent (`to`, `message`). \
-                Sent to an agent you created (or one below it), the message is a request: its final \
-                reply of that turn arrives in your inbox. create and send return immediately with \
-                a queued acknowledgement. Continue other work or end your turn; a reply wakes you \
-                when it arrives. Multiple requests consumed in one turn receive one final reply \
-                per requester, headed `[reply from NAME to #N]` with the requests it answers. A reply \
-                is a result, not a request to answer NAME. \
-                When a descendant reply resumes your turn without other requesters, your final \
-                synthesis goes to your creator, not back to that descendant. Use stop to cancel a turn. \
+                Sent to an agent you created (or one below it), the message is a request: its \
+                answer arrives in your inbox. create and send return immediately with a queued \
+                acknowledgement. Continue other work or end your turn; a reply wakes you when it \
+                arrives. Requests from one requester with the same outcome are grouped, headed \
+                `[reply from NAME to #N]` with their request numbers. A reply is a result, not a \
+                new request. When a descendant reply resumes your turn without other requesters, \
+                your synthesis goes to your creator. Ending while waiting on a task can hold owed \
+                answers and uphill results until the wait ends. \
                 Sent to anyone else (your creator, a sibling, root) it is a note that is queued \
                 and expects no reply. list: every agent and what it is doing. models: the providers and \
                 models an agent can run on, with context windows and effort levels (`provider` \
-                narrows it); look before choosing another model. stop: cancel an agent's \
-                current turn; it keeps its conversation. delete: remove an agent and the agents \
+                narrows it); look before choosing another model. stop: cancel an agent's turn \
+                or settle its idle held replies; it keeps its conversation and independent tasks. delete: remove an agent and the agents \
                 it created. Delegate work that is separable and benefits from a fresh context — \
                 exploring, reviewing, researching — not the step you need next; agents share \
                 the files you edit."
