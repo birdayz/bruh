@@ -398,8 +398,9 @@ collection postpones the next one.
 
 When the journal commit of an accepted entry fails, acceptance stops there: that
 entry is marked discarded, and the still-queued entries after it go back to the
-front of the queue in their order. Revoked or withdrawn input is not restored
+front of the queue in their order
 ([`Bruh.Loop.Inbox.commit_failure_keeps_slice_tail`](../../proofs/Bruh/Loop/Inbox.lean)).
+Entries no longer marked queued, for example after revocation, are skipped.
 The session is poisoned and has to be reopened. Replay restores unaccepted
 entries from the durable inbox; resetting the queue for replay of the current
 journal must not delete those entries. A stale copy retained to report an

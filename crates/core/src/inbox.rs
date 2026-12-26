@@ -865,9 +865,13 @@ impl Inbox {
     /// forgotten instead: acceptance is keyed by id.
     pub(crate) fn restore_durable(
         &self,
-        store: Arc<dyn crate::session::DurableInbox>,
         accepted: &std::collections::BTreeSet<String>,
     ) -> anyhow::Result<usize> {
+        // Restored and freshly queued entries use the installed handle. A
+        // writer may allocate a fresh handle to the same store on every call.
+        let Some(store) = self.inner.queue.lock().unwrap().durable.clone() else {
+            return Ok(0);
+        };
         let mut restored = 0;
         let mut done = Vec::new();
         for entry in store.list()? {

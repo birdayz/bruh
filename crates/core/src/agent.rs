@@ -954,15 +954,8 @@ impl Agent {
 
     /// Queue what the journal's durable inbox still holds (RFC 0035).
     fn restore_inbox(&mut self) {
-        let Some(store) = self
-            .session
-            .as_ref()
-            .and_then(|session| session.durable_inbox())
-        else {
-            return;
-        };
         let accepted = crate::durable::Durable::fold(self.records()).accepted;
-        if let Err(error) = self.inbox.restore_durable(store, &accepted) {
+        if let Err(error) = self.inbox.restore_durable(&accepted) {
             self.durable_error = Some(format!(
                 "queued input from before the restart could not be restored: {}",
                 diagnostic_error(&error)
@@ -2081,8 +2074,7 @@ impl Agent {
                                 "model returned {} after {retried} {}",
                                 match resample {
                                     Some(ResampleReason::Truncated) => "a truncated response",
-                                    Some(ResampleReason::WithoutNotice) =>
-                                        "a rejected tool call",
+                                    Some(ResampleReason::WithoutNotice) => "a rejected tool call",
                                     None => "an empty response",
                                 },
                                 if retried == 1 { "retry" } else { "retries" }

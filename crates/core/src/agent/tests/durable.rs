@@ -425,6 +425,19 @@ async fn queued_input_is_kept_until_accepted() {
 /// a failed commit left it in the old queue projection.
 #[tokio::test]
 async fn replay_keeps_the_durable_tail_after_a_failed_input_commit() {
+    struct FreshHandle(Arc<dyn DurableInbox>);
+    impl DurableInbox for FreshHandle {
+        fn put(&self, input: &crate::session::StoredInput) -> Result<()> {
+            self.0.put(input)
+        }
+        fn remove(&self, ids: &[String]) -> Result<()> {
+            self.0.remove(ids)
+        }
+        fn list(&self) -> Result<Vec<crate::session::StoredInput>> {
+            self.0.list()
+        }
+    }
+
     struct RefuseTwice(WithInbox, usize);
     impl SessionWriter for RefuseTwice {
         fn path(&self) -> &Path {
@@ -451,7 +464,9 @@ async fn replay_keeps_the_durable_tail_after_a_failed_input_commit() {
             Ok(())
         }
         fn durable_inbox(&self) -> Option<Arc<dyn DurableInbox>> {
-            self.0.durable_inbox()
+            self.0
+                .durable_inbox()
+                .map(|store| Arc::new(FreshHandle(store)) as Arc<dyn DurableInbox>)
         }
     }
 
