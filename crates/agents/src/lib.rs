@@ -540,6 +540,8 @@ struct Table {
     root_generation: u64,
     /// Where this session's agents keep their journals and manifest.
     dir: Option<PathBuf>,
+    /// A suspension has taken its snapshot: no more agents may be installed.
+    suspending: bool,
     slots: Vec<Slot>,
     /// Saved agents that could not be reopened. Keep their exact selection in
     /// the manifest rather than dropping unavailable instances during a save.
@@ -852,15 +854,15 @@ impl Agents {
     /// Reopening the agents (`restore`) from the same journals continues them.
     /// Their processes then end as in `shutdown`, within about `grace`.
     pub async fn suspend(&self, grace: Duration) {
-        let suspensions: Vec<_> = self
-            .shared
-            .table
-            .lock()
-            .unwrap()
-            .slots
-            .iter()
-            .map(|slot| slot.suspension.clone())
-            .collect();
+        let suspensions: Vec<_> = {
+            let mut table = self.shared.table.lock().unwrap();
+            table.suspending = true;
+            table
+                .slots
+                .iter()
+                .map(|slot| slot.suspension.clone())
+                .collect()
+        };
         for suspension in &suspensions {
             suspension.requested.send_replace(true);
         }
@@ -1631,10 +1633,11 @@ impl Agents {
         origin: Origin<'_>,
     ) -> Result<()> {
         let mut table = self.shared.table.lock().unwrap();
-        if self
-            .shared
-            .closed
-            .load(std::sync::atomic::Ordering::Acquire)
+        if table.suspending
+            || self
+                .shared
+                .closed
+                .load(std::sync::atomic::Ordering::Acquire)
         {
             bail!("the session's agents have been shut down");
         }

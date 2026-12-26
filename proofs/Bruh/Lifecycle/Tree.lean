@@ -97,7 +97,11 @@ def live (t : Table) (name : Nat) : Bool := name == 0 || (slotOf t name).isSome
 def taken (t : Table) (name : Nat) : Bool :=
   (slotOf t name).isSome || t.builds.any (fun b => b.name == name && b.gen == t.gen)
 
-/-- `install`'s admission (crates/agents/src/lib.rs:1633-1656) for build `b`. -/
+/-- `install`'s admission (crates/agents/src/lib.rs:1633-1656) for build `b`.
+    Since #155, Rust also refuses installation from the suspension snapshot
+    onward. Until the model follows ([#158](https://github.com/birdayz/bruh/issues/158)),
+    allowing those extra installs makes the model an over-approximation for
+    its ownership safety theorems. -/
 def admits (t : Table) (b : Build) : Bool :=
   !t.closed && b.gen == t.gen &&
   (match b.creatorLife with

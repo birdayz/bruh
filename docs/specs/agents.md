@@ -544,7 +544,7 @@ Known gap: #110.
   agents another executor continues. It ends every child's driver with
   `Agent::suspend`: a running turn is dropped, only `Suspended` is recorded (a
   hand-off, not a crash attempt), its journal still says "running", pending requests are not answered and nobody hears
-  "was stopped". Known gap: #152. Processes then end as in `shutdown`. `stop`, `delete`,
+  "was stopped". Processes then end as in `shutdown`. `stop`, `delete`,
   `shutdown` and closing keep their behaviour: requesters are answered, and a
   stop or pause records `Replied` for what it answered.
 - Awaiting an `Answer` is in-process only. After a restart an owed reply goes to
