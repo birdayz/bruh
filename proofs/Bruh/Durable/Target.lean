@@ -123,6 +123,30 @@ theorem never_both_unless_moved (hwf : T.WF) {s : St} (h : Reach T s) (c : Id)
     (hr : 0 < s.w.remote c) (hh : 0 < s.w.here c) : s.w.moved c = true :=
   (Reach.inv hwf h).bh c hr hh
 
+/-- **Once a fresh group, always.** After an executor has started a group of
+calls that had not started before, every group it starts later is of that
+kind: no step between two live states of one executor makes `fresh` false.
+This is why a script running in the background, which such a group started,
+may change the target at any later time (`Step.attachBg`). -/
+theorem fresh_stays (hwf : T.WF) {s s' : St} (h : Reach T s) (st : Step T s s')
+    (ha : s.v.alive = true) (ha' : s'.v.alive = true) (hf : s.v.fresh = true) :
+    s'.v.fresh = true := by
+  have hi := Reach.inv hwf h
+  cases st
+  case startGroup g b ha0 hne hg hf0 hmix =>
+    cases hmix with
+    | inl hm =>
+      exfalso
+      cases g with
+      | nil => exact hne rfl
+      | cons c cs =>
+        have h1 := hm.2 c (by simp)
+        have h2 := hi.ft hf c (hg c (by simp))
+        rw [h1] at h2
+        exact absurd h2 (by simp)
+    | inr hm => exact hm.1
+  all_goals first | exact hf | (simp_all [Vol.dead]; done)
+
 /-- **A start is in one place.** A start on a computer and a start on the
 controller are two starts: together they are no more than the starts counted. -/
 theorem starts_are_distinct (hwf : T.WF) {s : St} (h : Reach T s) (c : Id) :

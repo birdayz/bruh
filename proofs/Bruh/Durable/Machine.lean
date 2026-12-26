@@ -85,7 +85,8 @@ def effOf (T : Tools) (remote : Bool) (c : Id) : Effect :=
 * `own`: this executor's attachment was set by the agent itself, by attaching
   or detaching since the journal was opened (a ghost).
 * `fresh`: the group last started here consists of calls that had not started
-  before (a ghost).
+  before. `Step.attachBg` reads it: it is true once this executor has started
+  such a group, which is when a background script of this executor can exist.
 * `todo`: calls this executor still has to start: the calls a model step
   returned, or the calls recovery decided to run again (`Agent::recovering`).
 * `flying`: the group being run: its `CallsStarted` is committed, its results
@@ -116,7 +117,9 @@ agent's target: attached there if so, never connected, and on `local` if not
 (a journal that records no target leaves a live agent where it is unless a turn
 is continued; an executor that starts is on `local` either way)
 (`Agent::restore_attachment`, `crates/core/src/agent.rs:850-865`, called at
-`agent.rs:829`, `agent.rs:1122` and `agent.rs:1235`). -/
+`agent.rs:829`, `agent.rs:1122` and `agent.rs:1235`). An agent spawned pinned to
+a computer is outside this: it starts attached and connected with no script,
+which the model has as an attach (`Step.attachBg`) at most. -/
 def Vol.restored (remote : Bool) : Vol :=
   ⟨true, remote, false, false, false, fun _ => false, fun _ => false, fun _ => false,
     fun _ => false, fun _ => none⟩
@@ -254,9 +257,9 @@ inductive Step (T : Tools) : St → St → Prop
         v := { s.v with launched := upd s.v.launched c true },
         w := { s.w with runs := upd s.w.runs c (s.w.runs c + 1),
                         here := if T.routed c then upd s.w.here c (s.w.here c + 1) else s.w.here } }
-  /-- A machine tool is invoked on the connected computer (`remote_bash`,
-  `crates/computers/src/lib.rs:1665-1768`; `run_on_computer`,
-  `crates/core/src/tool.rs:1968-1975`). It leaves no spool. -/
+  /-- A machine tool is invoked on the connected computer (`Routed::run`,
+  `crates/computers/src/lib.rs:1560-1571`: `remote_bash`, `lib.rs:1665-1768`, or
+  the tool's `run_on_computer`). It leaves no spool. -/
   | launchRemote (s : St) (c : Id) (ha : s.v.alive = true) (hf : s.v.flying c = true)
       (hl : s.v.launched c = false) (hr : T.routed c = true) (hat : s.v.att = true)
       (hcn : s.v.conn = true) :
@@ -331,7 +334,8 @@ inductive Step (T : Tools) : St → St → Prop
                         sup := fun _ => false, ret := fun _ => none } }
   /-- The executor exits: crash, kill, quit, upgrade. Memory is gone, the
   attachment with it. A supervised command survives a hand-off
-  (`process::suspend_detached`, only the daemon); any other exit kills it
+  (`process::suspend_detached`, `crates/core/src/process.rs:163-170`, only the
+  daemon); any other exit kills it
   through the reaper, unless the reaper died too, which `handoff` also covers. -/
   | crash (s : St) (handoff : Bool) (ha : s.v.alive = true) :
       Step T s { s with v := Vol.dead, w := { s.w with spool := exitSpools handoff s.w.spool } }
@@ -359,8 +363,10 @@ inductive Step (T : Tools) : St → St → Prop
   | recoverEnd (s : St) (ha : s.v.alive = false) (hw : s.d.working = true)
       (hn : s.d.attempts < maxAttempts) (hp : s.d.noPending) (hm : s.d.mustAnswer = false) :
       Step T s { s.commit [.fact (.turnEnded .done)] with v := Vol.restored s.d.computer }
-  /-- Recovery continues the turn (`replay_continuing`): the attachment is
-  restored first; then every open call `Recover::of` calls lost is answered so,
+  /-- Recovery continues the turn (`replay_continuing`,
+  `crates/core/src/agent.rs:1211-1275`): the attachment is restored first; then
+  every open call `Recover::of` (`crates/core/src/durable.rs:246-253`) calls
+  lost is answered so,
   every other open call is to run again, and the attempt is recorded in the
   same batch. -/
   | recoverContinue (s : St) (lost : List Id) (ha : s.v.alive = false) (hw : s.d.working = true)
@@ -373,19 +379,27 @@ inductive Step (T : Tools) : St → St → Prop
   /-- A running script attaches a computer (`b = true`; this also reconnects a
   restored attachment) or detaches (`b = false`): `attach`,
   `crates/computers/src/lib.rs:976-1060`, and `detach`, `lib.rs:1063-1068`. It
-  takes effect at once, for calls already in flight too. -/
+  takes effect at once, for calls already in flight too. This is the in-flight
+  case of `attachBg` below (a launched call that can attach was started in a
+  fresh group, `Inv.g2`), kept apart to name that path of the code. -/
   | attach (s : St) (b : Bool) (x : Id) (ha : s.v.alive = true) (hx : s.v.launched x = true)
       (hax : T.attaches x = true) (hrx : s.v.ret x = none) :
       Step T s { s with
         v := { s.v with att := b, conn := true, own := true },
         w := { s.w with moved := fun c => s.w.moved c || s.v.flying c } }
-  /-- A script that is no longer in flight attaches or detaches: one sent to
-  the background (`background: true`, or after its foreground wait) has
-  returned a receipt and keeps running. This executor started it (a script is
-  effectful, so recovery never runs one again, and what only lived in the
-  process is gone with it), in a group of calls that had not started before;
-  and once such a group has run here, no call that had started before is left
-  to run, so every later group is of that kind too (`hfr`). -/
+  /-- A script that is no longer in flight attaches or detaches (`attach`,
+  `crates/computers/src/lib.rs:976-1060`; `detach`, `lib.rs:1063-1068`): one
+  sent to the background (`background: true`, or after its foreground wait:
+  `Tasks::promote`, `crates/core/src/task.rs:1444-1491`,
+  `crates/core/src/scheduling.rs:107-118`) has returned a receipt and keeps
+  running. This executor started it: a script is effectful (the default,
+  `crates/core/src/tool.rs:1860-1862`), so recovery never runs one again, and a
+  task that only lived in the process is reported lost by the next one, not
+  taken back (`Agent::reattach_tasks`, `crates/core/src/agent.rs:873-953`). It
+  started it in a group of calls that had not started before (`Inv.g2`); and
+  once such a group has run here, no call that had started before is left to
+  run (`Inv.ft`), so `fresh` stays true while this executor lives
+  (`fresh_stays`, in `Target`). That is the guard `hfr`. -/
   | attachBg (s : St) (b : Bool) (ha : s.v.alive = true) (hfr : s.v.fresh = true) :
       Step T s { s with
         v := { s.v with att := b, conn := true, own := true },

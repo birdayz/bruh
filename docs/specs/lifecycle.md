@@ -686,7 +686,10 @@ have its spool before it starts ([core tools](core-tools.md#bash)). The
 provider and the working index are outside the model, so nothing above says
 that a turn finishes or that an executor finds the journal. A computer is
 attached or not, with no identity; only a `script` changes that, in flight or
-sent to the background, and a script is effectful and not a machine tool. A
+sent to the background, and a script is effectful and not a machine tool. An
+agent spawned pinned to a computer starts attached and connected without a
+script: the model has that as an attach at most, so what is said above of an
+agent that resumes, not connected, is not proved for it. A
 tool that runs only on `local` and is refused on a connected computer appears
 as a start there, which the code never makes. Each tool has one class of its
 own, the same when its call is recovered as when it ran; a tool declared
