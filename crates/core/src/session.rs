@@ -195,6 +195,18 @@ impl std::fmt::Display for PostCommitError {
 }
 impl std::error::Error for PostCommitError {}
 
+/// A required working marker could not be written. No batch append was
+/// attempted, so input can be put back without poisoning the session.
+#[derive(Debug)]
+pub(crate) struct IndexMarkError;
+
+impl std::fmt::Display for IndexMarkError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("could not index work before committing it")
+    }
+}
+impl std::error::Error for IndexMarkError {}
+
 /// Another writer holds the journal's lease: the session is open elsewhere, in
 /// this process or another. Nothing was opened, read or changed, and opening it
 /// again once that writer has gone succeeds. Frontends tell this apart from a
@@ -292,6 +304,12 @@ pub trait SessionWriter: Send + Sync {
     /// load at startup, a missing one loses a resume.
     fn set_working(&mut self, _working: bool) -> Result<()> {
         Ok(())
+    }
+    /// Ensure the marker actually exists before accepting input. A lazy
+    /// writer may need to materialize the journal header first, but must
+    /// not append pending input as part of this prerequisite.
+    fn prepare_working(&mut self) -> Result<()> {
+        self.set_working(true)
     }
     /// This journal's call log (RFC 0036 § Every call, recorded), when the
     /// backend keeps one: every nested call of its scripts, beside the

@@ -151,6 +151,45 @@ fn records() -> Vec<SessionRecord> {
 }
 
 #[test]
+fn a_fork_preserves_request_history_without_inheriting_its_owed_reply() {
+    use bruh_core::durable::{Durable, Fact};
+    each_backend(|store, home| {
+        let destination = home.join("sessions/fork.jsonl");
+        let prefix = vec![
+            SessionRecord::Item(Item::user("request")),
+            SessionRecord::Durable(Fact::RequestAccepted {
+                from: "root".into(),
+                id: "7".into(),
+            }),
+            SessionRecord::Durable(Fact::RequestHeld {
+                id: "7".into(),
+                task: "task-1".into(),
+            }),
+        ];
+        assert!(Durable::fold(&prefix).needs_work());
+        let lineage = provenance(prefix.len());
+        let created = fork(store, &destination, &meta(), &prefix, &lineage).unwrap();
+        assert_eq!(&created.loaded.records[..prefix.len()], prefix.as_slice());
+        assert_eq!(created.metadata.provenance, lineage);
+        let replayed = Durable::fold(&store.load(&destination).unwrap().records);
+        assert!(replayed.owed.is_empty() && replayed.held.is_empty());
+
+        // The last physical record still uses the old tagged vocabulary.
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "fact", rename_all = "snake_case")]
+        enum OlderFact {
+            InputAccepted { ids: Vec<String> },
+        }
+        let text = std::fs::read_to_string(&destination).unwrap();
+        let line: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!(line["kind"], "durable");
+        let OlderFact::InputAccepted { ids } =
+            serde_json::from_value(line["data"].clone()).unwrap();
+        assert!(ids.is_empty());
+    });
+}
+
+#[test]
 fn published_prefix_is_complete_normalized_independent_and_durable_on_both_backends() {
     each_backend(|store, home| {
         let source = home.join("sessions/source.jsonl");

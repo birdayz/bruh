@@ -95,9 +95,16 @@ producers write without holding its lease.
 - Working index: one marker per journal in `<sessions root>/.working/`, named by
   the FNV-1a 64 hash (hex) of the canonical journal path, containing that path.
   `set_working(true)` and every `put` create it (before the entry, so a crash
-  leaves a stale marker, never an unindexed entry). `set_working(false)` and
-  `forget_working` remove it unless the inbox still holds entries.
-  Known gap: #98.
+  leaves a stale marker, never an unindexed entry). `set_working(false)`
+  removes it only if the inbox is empty. Marker removal and publication both
+  lock the inbox directory, independent of the journal lease, so a producer
+  cannot publish an entry while a marker is being removed. `forget_working`
+  decides under a journal lease that excludes writers: it loads the journal
+  without repairing its tail and removes the marker
+  only if the fold needs no work (`Durable::needs_work_at`) and the inbox is
+  empty; a journal another writer holds is left alone, its executor keeps its
+  marker. A check made without the lease is never acted on, since a turn can
+  start between the check and the removal.
   `SessionStore::working` lists the journals whose marker names a file that exists
   and deletes the other markers. Agent journals under `sessions/agents/…` use the
   index of the nearest enclosing `sessions` directory; an unlisted journal outside
@@ -126,6 +133,14 @@ an empty queue, as a new process does. The order of entries is not modelled,
 nor is the working index. When an agent reloads its own journal, unaccepted
 durable inputs keep their queue positions and delivery IDs. The agent restores
 any other unaccepted entries from that journal's durable inbox.
+
+A history-only copy or fork keeps the source records, but not responsibility
+for its unanswered agent requests. When the source still owes replies, the
+destination adds a durable `CopiedHistory` fact after the copied prefix. It
+clears those reply obligations without claiming the source delivered them.
+On disk this is an empty `InputAccepted` fact with a copy scope field:
+older v3 readers still open the journal and ignore the scope. Continuing
+in place does not add this fact.
 
 ## SQLite catalog
 

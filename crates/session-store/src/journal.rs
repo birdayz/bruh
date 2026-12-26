@@ -66,7 +66,31 @@ pub(crate) enum Record {
     Auxiliary(AuxiliaryCall),
     Execution(ExecutionTrace),
     Compacted(Vec<Item>),
-    Durable(bruh_core::durable::Fact),
+    Durable(StoredFact),
+}
+
+/// Keep the v3 wire vocabulary readable by pre-copy readers: the boundary
+/// is an empty acceptance (a no-op for them) with an optional copy scope.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum StoredFact {
+    CopyBoundary(CopyBoundary),
+    Fact(bruh_core::durable::Fact),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "fact", rename_all = "snake_case")]
+pub(crate) enum CopyBoundary {
+    InputAccepted {
+        ids: [String; 0],
+        copy_scope: CopyScope,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CopyScope {
+    Replies,
 }
 
 /// A usage record's `data`: the provider's counts, flattened, with the
@@ -151,7 +175,13 @@ impl From<SessionRecord> for Record {
             SessionRecord::Auxiliary(call) => Self::Auxiliary(call),
             SessionRecord::Execution(trace) => Self::Execution(trace),
             SessionRecord::Compacted(items) => Self::Compacted(items),
-            SessionRecord::Durable(fact) => Self::Durable(fact),
+            SessionRecord::Durable(bruh_core::durable::Fact::CopiedHistory) => {
+                Self::Durable(StoredFact::CopyBoundary(CopyBoundary::InputAccepted {
+                    ids: [],
+                    copy_scope: CopyScope::Replies,
+                }))
+            }
+            SessionRecord::Durable(fact) => Self::Durable(StoredFact::Fact(fact)),
         }
     }
 }
@@ -183,7 +213,10 @@ impl Record {
             Self::Auxiliary(call) => SessionRecord::Auxiliary(call),
             Self::Execution(trace) => SessionRecord::Execution(trace),
             Self::Compacted(items) => SessionRecord::Compacted(items),
-            Self::Durable(fact) => SessionRecord::Durable(fact),
+            Self::Durable(StoredFact::CopyBoundary(_)) => {
+                SessionRecord::Durable(bruh_core::durable::Fact::CopiedHistory)
+            }
+            Self::Durable(StoredFact::Fact(fact)) => SessionRecord::Durable(fact),
         };
         out.push(record);
         Ok(())

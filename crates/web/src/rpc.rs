@@ -468,7 +468,7 @@ impl Api {
         let store = self.0.store.clone();
         let (source, journal) = (source.to_path_buf(), journal.to_path_buf());
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-            let loaded = store.load(&source).map_err(|error| {
+            let mut loaded = store.load(&source).map_err(|error| {
                 if error
                     .chain()
                     .any(|cause| cause.is::<bruh_core::session::InUse>())
@@ -485,6 +485,9 @@ impl Api {
             // The complete log, plugin facts and superseded history
             // included, not just what is shown.
             let mut writer = store.create(&journal, &meta)?;
+            loaded
+                .records
+                .extend(bruh_core::durable::Durable::copy_boundary(&loaded.records));
             writer.append_records(&loaded.records)?;
             Ok(())
         })
