@@ -497,14 +497,43 @@ async fn a_request_joining_a_silent_rehold_does_not_inherit_the_saved_answer() {
 }
 
 async fn silent_rehold(add_request: bool) {
+    struct QuietFollowup(Arc<Mock>);
+    #[async_trait]
+    impl bruh_core::Provider for QuietFollowup {
+        fn name(&self) -> &str {
+            "mock"
+        }
+        fn default_model(&self) -> &str {
+            "mock-1"
+        }
+        async fn stream(
+            &self,
+            req: bruh_core::provider::Request<'_>,
+            tx: &bruh_core::EventTx,
+        ) -> Result<bruh_core::Response> {
+            if req.items.iter().any(|item| matches!(item,
+                Item::Message { role: Role::User, text, .. } if text.ends_with("\ncheck something else")
+            )) {
+                // An absent mock step fails a request. A committed blank
+                // answer instead ends the turn normally.
+                return Ok(bruh_core::Response {
+                    items: vec![Item::assistant("")],
+                    usage: Default::default(),
+                    ttft: None,
+                });
+            }
+            self.0.stream(req, tx).await
+        }
+    }
+
     let (registry, _finish) = builds();
     let (s, factory) = capturing_session(
-        script(serde_json::json!([
+        Arc::new(QuietFollowup(script(serde_json::json!([
             start_build(),
             collect("wait", true),
             { "agent": "worker", "text": FILLER },
             { "agent": "worker" },
-        ])),
+        ])))),
         registry,
     );
     let (agents, root) = (&s.agents, s.root.inbox());

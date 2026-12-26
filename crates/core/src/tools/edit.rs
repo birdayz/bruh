@@ -1392,7 +1392,10 @@ pub(super) fn file_lines(text: &str) -> Vec<&str> {
 
 /// The 1-based line that byte `offset` of `text` is on.
 fn line_at(text: &str, offset: usize) -> usize {
-    text[..offset.min(text.len())].matches('\n').count() + 1
+    // The last byte of a changed range can be inside a UTF-8 character.
+    // Rounding down to its start cannot skip a newline.
+    let end = text.floor_char_boundary(offset);
+    text[..end].matches('\n').count() + 1
 }
 
 /// The lines of the matches, for an ambiguous `old`: the model picks one and
@@ -2400,6 +2403,52 @@ mod tests {
         assert_eq!(
             read(&ctx, "m.rs"),
             "fn main() {\n    println!(\"z\");\n    println!(\"b\");\n}\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn result_numbers_a_replacement_ending_in_a_multibyte_character() {
+        let (_d, ctx) = fixture();
+        let prefix = "theorem example :\n  a ∧\n  b ∧\n  c ∧\n";
+        let suffix = "\n\n-- next\n";
+        let old = "  d := by\n  decide";
+        let new = "  d :=\n  ⟨by decide, by decide, by decide, by decide⟩";
+        write(&ctx, "m.lean", &format!("{prefix}{old}{suffix}"));
+        let args = json!({ "path": "m.lean", "edits": [{ "old": old, "new": new }] });
+
+        let out = run(&Edit::default(), &ctx, args).await;
+
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(read(&ctx, "m.lean"), format!("{prefix}{new}{suffix}"));
+        assert_eq!(
+            out.text.lines().skip(1).collect::<Vec<_>>(),
+            [
+                "2\t  a ∧",
+                "3\t  b ∧",
+                "4\t  c ∧",
+                "5\t  d :=",
+                "6\t  ⟨by decide, by decide, by decide, by decide⟩",
+                "7\t",
+                "8\t-- next",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn result_newline_at_end_of_utf8_replacement_does_not_add_a_changed_line() {
+        let (_d, ctx) = fixture();
+        let context = "é".repeat(LINE_CHARS);
+        let suffix = "α\nβ\nγ\nδ\n";
+        write(&ctx, "m.txt", &format!("{context}界\n⟨old⟩\n{suffix}"));
+        let args = json!({ "path": "m.txt", "old": "⟨old⟩\n", "new": "🦀\n" });
+
+        let out = run(&Edit::default(), &ctx, args).await;
+
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(read(&ctx, "m.txt"), format!("{context}界\n🦀\n{suffix}"));
+        assert_eq!(
+            out.text.split_once('\n').unwrap().1,
+            format!("1\t{context}…\n2\t🦀\n3\tα\n4\tβ\n5\tγ")
         );
     }
 

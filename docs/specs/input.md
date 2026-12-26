@@ -373,6 +373,9 @@ empty provider requests.
   ([`Bruh.Loop.Inbox.exactly_once`](../../proofs/Bruh/Loop/Inbox.lean),
   [`Bruh.Loop.Inbox.taken_once`](../../proofs/Bruh/Loop/Inbox.lean),
   [`Bruh.Loop.Inbox.no_loss`](../../proofs/Bruh/Loop/Inbox.lean)).
+  Known gap: #162 (a durable put that overlaps a reload of its journal enters
+  the queue as two entries, and each is accepted:
+  [session](session.md#durable-inbox-and-working-index)).
 - *In order.* Within each class, entries are accepted in the order they were
   queued, and none is overtaken by a later entry of its class during ordinary
   draining, which does not include same-journal replay

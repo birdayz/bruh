@@ -350,7 +350,7 @@ inductive Step (T : Tools) : St → St → Prop
         v := Vol.dead, w := { s.w with spool := exitSpools handoff s.w.spool } }
   /-- Recovery of a journal with no running turn. The attachment the journal
   records is restored, not connected (also on a plain `resume`;
-  `crates/core/src/agent.rs:763-770`, `agent.rs:822-839`). -/
+  `crates/core/src/agent.rs:763-770`, `agent.rs:822-841`). -/
   | recoverIdle (s : St) (ha : s.v.alive = false) (hw : s.d.working = false) :
       Step T s { s with v := Vol.restored s.d.computer }
   /-- Recovery gives up: too many resumes without progress

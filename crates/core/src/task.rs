@@ -32,7 +32,8 @@ const OUTPUTS_KEPT: usize = 100;
 /// to the background after its foreground wait gives its foreground permit
 /// back and keeps running in neither pool (it cannot queue, already running,
 /// behind the background pool); handed off before it started, it waits for a
-/// background permit instead. Either way a handed-off server or watcher never
+/// background permit instead. The same holds for the calls a handed-off or
+/// background script awaits. Either way a handed-off server or watcher never
 /// holds a foreground slot.
 ///
 /// This is not how many may be accepted. A model that can defer can defer
@@ -103,9 +104,10 @@ pub struct Task {
     /// collected it since. A request the turn serves waits for it
     /// (`docs/specs/agents.md`, "A request waits for the task its turn waits on").
     awaited: bool,
-    /// Foreground work only: set when it is handed off to the background, so
-    /// its worker gives back the foreground permit it holds (or stops waiting
-    /// for one).
+    /// Sent `true` when the task is handed off to the background. Set for
+    /// foreground work, whose worker then gives back the foreground permit it
+    /// holds (or stops waiting for one), and for a coordinator, whose awaited
+    /// calls watch it to do the same.
     handoff: Option<tokio::sync::watch::Sender<bool>>,
 }
 
@@ -612,12 +614,16 @@ fn is_open(s: State) -> bool {
 /// Cloneable because the spawned future needs to write its result back, and
 /// because `Drop` on the last handle is what stops everything.
 /// Which execution pool an operation waits in before it starts.
-#[derive(Clone, Copy)]
 enum Pool {
-    /// A coordinator: it holds no execution permit.
-    None,
+    /// A coordinator: it holds no execution permit. Its handoff to the
+    /// background is signalled to the calls it awaits.
+    Coordinator(tokio::sync::watch::Sender<bool>),
     /// Foreground work. A handoff to the background gives its permit back.
     Foreground,
+    /// Foreground work a coordinator awaits: it gives its permit back when
+    /// its coordinator is handed off (or waits for a background one, if the
+    /// coordinator already was).
+    Awaited(tokio::sync::watch::Receiver<bool>),
     Background,
 }
 
@@ -1054,13 +1060,17 @@ impl Tasks {
         )
     }
 
-    pub(crate) fn spawn_coordinator(
+    /// Foreground work a coordinator awaits (a call nested in a script).
+    /// `handoff` is its coordinator's handoff: once the coordinator is in the
+    /// background, the call gives its foreground permit back, or, not started
+    /// yet, waits for a background permit instead.
+    pub(crate) fn spawn_awaited(
         &self,
-        tool: &str,
-        args: &str,
+        tool: impl Into<String>,
+        args: impl Into<String>,
         fut: impl std::future::Future<Output = Done> + Send + 'static,
         started: Instant,
-        ending: Option<crate::execution::Ending>,
+        handoff: tokio::sync::watch::Receiver<bool>,
     ) -> u64 {
         self.spawn_owned(
             tool.into(),
@@ -1068,7 +1078,29 @@ impl Tasks {
             fut,
             started,
             false,
-            Pool::None,
+            Pool::Awaited(handoff),
+            Origin::default(),
+        )
+    }
+
+    /// A coordinator, holding no execution permit. Its promotion sends
+    /// `true` on `handoff`, which the calls it awaits watch.
+    pub(crate) fn spawn_coordinator(
+        &self,
+        tool: &str,
+        args: &str,
+        fut: impl std::future::Future<Output = Done> + Send + 'static,
+        started: Instant,
+        ending: Option<crate::execution::Ending>,
+        handoff: tokio::sync::watch::Sender<bool>,
+    ) -> u64 {
+        self.spawn_owned(
+            tool.into(),
+            args.into(),
+            fut,
+            started,
+            false,
+            Pool::Coordinator(handoff),
             Origin {
                 ending,
                 ..Origin::default()
@@ -1093,19 +1125,16 @@ impl Tasks {
         let journal = origin
             .journal
             .unwrap_or_else(crate::process::Journal::current);
-        // Foreground work learns of its handoff through this, to give its
-        // foreground permit back.
-        let (handoff, handed_off) = match pool {
+        // Foreground work learns of its own handoff, or of its coordinator's,
+        // through this, to give its foreground permit back.
+        let (handoff, handed_off, slots) = match pool {
             Pool::Foreground => {
                 let (tx, rx) = tokio::sync::watch::channel(false);
-                (Some(tx), Some(rx))
+                (Some(tx), Some(rx), Some(self.slots.clone()))
             }
-            Pool::Background | Pool::None => (None, None),
-        };
-        let slots = match pool {
-            Pool::Foreground => Some(self.slots.clone()),
-            Pool::Background => Some(self.background_slots.clone()),
-            Pool::None => None,
+            Pool::Awaited(rx) => (None, Some(rx), Some(self.slots.clone())),
+            Pool::Background => (None, None, Some(self.background_slots.clone())),
+            Pool::Coordinator(tx) => (Some(tx), None, None),
         };
         let background_slots = self.background_slots.clone();
         // Reserve the entry before polling, including its foreground ownership.
@@ -1203,13 +1232,15 @@ impl Tasks {
                 }
                 (Some(slots), Some(handoff)) => {
                     let promoted = async { handoff.wait_for(|promoted| *promoted).await.is_ok() };
+                    // Handed off already (a call awaited by a background
+                    // script), it never takes a foreground permit.
                     let permit = tokio::select! {
                         biased;
-                        permit = slots.acquire_owned() => permit,
                         true = promoted => {
                             handed_off = None;
                             background_slots.acquire_owned().await
                         }
+                        permit = slots.acquire_owned() => permit,
                     };
                     Some(permit.expect("task slots stay open"))
                 }
@@ -1561,7 +1592,8 @@ impl Tasks {
     /// execution. Even an already-ready background invocation receives a
     /// receipt, leaving its outcome for a new collection invocation. Foreground
     /// work handed off this way also gives back its foreground permit, or,
-    /// still queued, waits for a background permit instead.
+    /// still queued, waits for a background permit instead; a coordinator
+    /// promoted this way signals the calls it awaits to do the same.
     pub(crate) fn promote(&self, id: u64) -> Done {
         let (done, notify) = {
             let mut g = self.inner.lock().unwrap();
@@ -2500,6 +2532,117 @@ mod tests {
         for &id in &ids {
             assert_eq!(tasks.state(id), Some(State::Running));
         }
+    }
+
+    /// Issue #129: calls a coordinator awaits give their foreground permits
+    /// back when the coordinator is handed off.
+    #[tokio::test]
+    async fn calls_awaited_by_a_handed_off_coordinator_give_back_their_foreground_permits() {
+        let tasks = Tasks::new();
+        let (handoff, handed_off) = tokio::sync::watch::channel(false);
+        let coordinator = tasks.spawn_coordinator(
+            "script",
+            "serve",
+            futures_util::future::pending::<Done>(),
+            Instant::now(),
+            None,
+            handoff,
+        );
+        let mut awaited = Vec::new();
+        for _ in 0..MAX_RUNNING {
+            let id = tasks.spawn_awaited(
+                "bash",
+                "serve",
+                futures_util::future::pending::<Done>(),
+                Instant::now(),
+                handed_off.clone(),
+            );
+            state_is(&tasks, id, State::Running).await;
+            awaited.push(id);
+        }
+        assert_eq!(tasks.slots.available_permits(), 0);
+        assert!(!tasks.promote(coordinator).is_error);
+        let next =
+            tasks.spawn_foreground("bash", "next", async { Done::ok("ran") }, Instant::now());
+        let done = tokio::time::timeout(Duration::from_secs(2), tasks.wait_result(next))
+            .await
+            .expect("calls of a handed-off coordinator kept their foreground permits");
+        assert_eq!(done.text, "ran");
+        for &id in &awaited {
+            assert_eq!(tasks.state(id), Some(State::Running));
+        }
+    }
+
+    /// A call started by a coordinator already in the background never takes
+    /// a foreground permit: it waits in the background pool.
+    #[tokio::test]
+    async fn calls_of_a_background_coordinator_wait_in_the_background_pool() {
+        let tasks = Tasks::new();
+        let (handoff, handed_off) = tokio::sync::watch::channel(false);
+        let coordinator = tasks.spawn_coordinator(
+            "script",
+            "serve",
+            futures_util::future::pending::<Done>(),
+            Instant::now(),
+            None,
+            handoff,
+        );
+        assert!(!tasks.promote(coordinator).is_error);
+        let background = tasks
+            .background_slots
+            .clone()
+            .acquire_many_owned(MAX_RUNNING as u32)
+            .await
+            .unwrap();
+        let id = tasks.spawn_awaited(
+            "bash",
+            "late",
+            async { Done::ok("ran") },
+            Instant::now(),
+            handed_off,
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(tasks.state(id), Some(State::Queued));
+        assert_eq!(tasks.slots.available_permits(), MAX_RUNNING);
+        drop(background);
+        let done = tokio::time::timeout(Duration::from_secs(2), tasks.wait_result(id))
+            .await
+            .unwrap();
+        assert_eq!(done.text, "ran");
+    }
+
+    /// Calls a background coordinator starts are background work in every
+    /// respect: like direct background calls, long-lived ones hold background
+    /// permits while they run and can fill that pool, so later background work
+    /// queues; the foreground pool stays free.
+    #[tokio::test]
+    async fn calls_of_background_coordinators_hold_background_permits_while_they_run() {
+        let tasks = Tasks::new();
+        let (handoff, handed_off) = tokio::sync::watch::channel(false);
+        let coordinator = tasks.spawn_coordinator(
+            "script",
+            "serve",
+            futures_util::future::pending::<Done>(),
+            Instant::now(),
+            None,
+            handoff,
+        );
+        assert!(!tasks.promote(coordinator).is_error);
+        for _ in 0..MAX_RUNNING {
+            let id = tasks.spawn_awaited(
+                "bash",
+                "serve",
+                futures_util::future::pending::<Done>(),
+                Instant::now(),
+                handed_off.clone(),
+            );
+            state_is(&tasks, id, State::Running).await;
+        }
+        assert_eq!(tasks.background_slots.available_permits(), 0);
+        assert_eq!(tasks.slots.available_permits(), MAX_RUNNING);
+        let later = tasks.spawn("bash", "later", async { Done::ok("ran") });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(tasks.state(later), Some(State::Queued));
     }
 
     /// Promoted before it started, foreground work waits for a background

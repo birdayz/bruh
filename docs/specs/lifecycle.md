@@ -92,11 +92,11 @@ A step is one poll of the turn: a poll already running when the turn is told
 to end runs to its next await. The agent's operations are not its turn: they
 keep running through the grace, a script among them, until their table is
 closed. A suspension tells every agent it retires to suspend first.
-Known gap: #152.
-For a suspension the two theorems cover the agents it found in the table when
-it started; one installed between that and the close of the table is retired
-with its turn still polled
+The Lean model still describes the pre-fix ordering: for a suspension the
+two theorems cover the agents it found in the table when it started; one
+installed between that and the close is retired with its turn still polled
 ([`Bruh.Lifecycle.Retire.suspend_retires_an_agent_it_did_not_ask`](../../proofs/Bruh/Lifecycle/Retire.lean)).
+The model update is tracked in [#158](https://github.com/birdayz/bruh/issues/158).
 
 Graceful paths: quit, end of input, a handled signal, `agents delete`, a session
 switch (`attach_root`), a web conversation's close. Each wait has a deadline;
@@ -497,10 +497,10 @@ job that never returns cannot hold the exit; a final `kill_all` runs after it.
 `web` and `daemon` treat the same four signals as their normal stop: every
 session closes gracefully (concurrently, so the bound is one grace, not one per
 session), a final `process::shutdown` runs, and the process exits 0. A second
-signal exits at once. A suspending stop first halts every session's root turn
-(suspended where it is) and only then starts any session's grace, so no turn
-takes another step while processes anywhere are signalled.
-Known gap: #152.
+signal exits at once. On a suspending stop, the host requests suspension of
+all root turns before starting the individual session closes. Each session
+requests suspension of its own child agents and waits up to one shared grace
+for them to acknowledge before signalling their processes.
 A session's resources (MCP servers, computer connections, configuration) get 4 s to close
 (`RESOURCES_DEADLINE`, twice the grace); what has not closed by then is dropped.
 Proved for the awaits of the close: any number of sessions take what one does,
@@ -621,6 +621,10 @@ one-shot runs are executors only while the human is there (RFC 0035):
   the journal working, and exits; the daemon's rescan adopts it. Without a daemon
   there is nothing to hand the turn to, so quitting stops it as before and asks
   nothing. Child agents are suspended with the root (`Agents::suspend`).
+  Suspension closes admission to the agent table before it requests suspension
+  from the installed agents. Builds already in flight cannot install after that.
+  The host waits up to one shared grace for the drivers to acknowledge before
+  signalling their processes.
 - **Working index.** A running turn, or a journal that still owes a reply, is
   listed in the store's working index, where executors look for work. The
   marker is written before the batch that starts the turn or accepts the

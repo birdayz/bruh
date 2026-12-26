@@ -660,8 +660,11 @@ mod tests {
         };
         let ready = PathBuf::from(std::env::var_os("BRUH_TEST_CLONE_READY").unwrap());
         let profile = clone(Path::new(&base)).unwrap();
-        std::fs::write(&ready, profile.path().to_str().unwrap()).unwrap();
-        for _ in 0..500 {
+        // Renamed into place: the parent reads it as soon as it exists.
+        let partial = ready.with_extension("partial");
+        std::fs::write(&partial, profile.path().to_str().unwrap()).unwrap();
+        std::fs::rename(&partial, &ready).unwrap();
+        for _ in 0..3000 {
             if ready.with_extension("release").exists() {
                 return;
             }
@@ -689,13 +692,17 @@ mod tests {
                 (child, ready)
             })
             .collect();
-        for _ in 0..200 {
-            if children
-                .iter()
-                .all(|(_, ready)| std::fs::read_to_string(ready).is_ok_and(|s| !s.is_empty()))
-            {
-                break;
-            }
+        // Bounded for a hang, not for speed: a loaded machine can take many
+        // seconds to start two test processes.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !children
+            .iter()
+            .all(|(_, ready)| std::fs::read_to_string(ready).is_ok_and(|s| !s.is_empty()))
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the clones never reported their profiles"
+            );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let paths: Vec<_> = children

@@ -571,6 +571,78 @@ async fn a_shut_down_agent_takes_no_further_step() {
     ends_without_another_step(true).await;
 }
 
+/// A reopen that finishes after the suspension snapshot cannot install an
+/// agent the host would retire without asking it to suspend (#152).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn suspension_refuses_an_install_before_close() {
+    let provider = script(serde_json::json!([]));
+    let s = session(provider.clone());
+    let factory = Arc::new(GatedFactory {
+        inner: Fixture { provider },
+        entered: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(1),
+    });
+    let agents = Agents::new(factory.clone(), Registry::new(), vec![], Limits::default());
+    agents.attach_root(s.root.inbox(), None);
+    agents.create(ROOT, create_request("early")).await.unwrap();
+    factory.entered.try_acquire().unwrap().forget();
+
+    let (generation, mut requested, mut spec) = {
+        let table = agents.shared.table.lock().unwrap();
+        let early = &table.slots[0];
+        (
+            table.generation,
+            early.suspension.requested.subscribe(),
+            early.current_spec(),
+        )
+    };
+    spec.name = "late".into();
+    let reopen = tokio::spawn({
+        let agents = agents.clone();
+        async move { agents.reopen(&spec, generation).await }
+    });
+    tokio::time::timeout(Duration::from_secs(10), factory.entered.acquire())
+        .await
+        .expect("the reopen never entered its build")
+        .unwrap()
+        .forget();
+
+    let (ending, reopened) = tokio::task::spawn_blocking(move || {
+        // Keep close waiting for the manifest lock. The initial request tells
+        // us the snapshot is complete; reopening does not need this lock.
+        let _saving = agents.shared.save.lock().unwrap();
+        let ending = tokio::spawn({
+            let agents = agents.clone();
+            async move { agents.suspend(GRACE).await }
+        });
+        let reopened = tokio::runtime::Handle::current().block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                requested.wait_for(|requested| *requested),
+            )
+            .await
+            .expect("suspension never reached the early agent")
+            .unwrap();
+            factory.release.add_permits(1);
+            tokio::time::timeout(Duration::from_secs(10), reopen)
+                .await
+                .expect("the reopen did not finish before close")
+                .unwrap()
+        });
+        (ending, reopened)
+    })
+    .await
+    .unwrap();
+    ending.await.unwrap();
+
+    assert_eq!(
+        reopened
+            .expect_err("installed an agent after the suspension snapshot")
+            .to_string(),
+        "the session's agents have been shut down"
+    );
+}
+
 async fn ends_without_another_step(shutdown: bool) {
     let dir = tempfile::tempdir().unwrap();
     let pgid_file = dir.path().join("worker.pgid");

@@ -1320,6 +1320,9 @@ pub(crate) enum WaitMode {
     Coordinate {
         background: bool,
         ending: Option<crate::execution::Ending>,
+        /// Signalled when the coordinator is handed off to the background,
+        /// so the calls it awaits give their foreground permits back.
+        handoff: tokio::sync::watch::Sender<bool>,
     },
     New {
         background: bool,
@@ -1437,12 +1440,17 @@ impl ToolOut {
         background: bool,
         yield_after: Option<std::time::Duration>,
         ending: Option<crate::execution::Ending>,
+        handoff: tokio::sync::watch::Sender<bool>,
         f: impl Future<Output = Done> + Send + 'static,
     ) -> Self {
         let Self::Deferred(mut pending) = Self::foreground(f) else {
             unreachable!()
         };
-        pending.mode = WaitMode::Coordinate { background, ending };
+        pending.mode = WaitMode::Coordinate {
+            background,
+            ending,
+            handoff,
+        };
         pending.started = started;
         pending.yield_after = yield_after.filter(|_| !background);
         Self::Deferred(pending)

@@ -23,7 +23,7 @@ What is modelled
 * Revocation by an owner handle (`Recipient::revoke`, messaging.rs:111-113; `revoke_messages`,
   inbox.rs:534-541, with the identity check at inbox.rs:596-598), the end of the agent
   (`close_messages`, inbox.rs:543-550), and replacement of the conversation
-  (`replace_session_identity`, inbox.rs:1152-1206).
+  (`replace_session_identity`, inbox.rs:1152-1235).
 
 What the model hides
 * The transport, its durable receipt/outcome ledger and waiters (`crates/web/src/session_messaging.rs`):
@@ -130,9 +130,12 @@ def revoke (s : Sys) (g : Nat) : Sys :=
 /-- Models `Inbox::close_messages` (inbox.rs:543-550), from `Agent::drop` (agent.rs:302-306). -/
 def close (s : Sys) : Sys := { s with live := false, msg := fun i => (s.msg i).map settleAll }
 
-/-- Models `Inbox::replace_session_identity` (inbox.rs:1152-1206): everything pending is settled
-`Discarded`, the generation advances, the new incarnation is live. Queued plugin entries stay,
-now stale (inbox.rs:1184-1193). -/
+/-- Models `Inbox::replace_session_identity` (inbox.rs:1152-1235), for a replacement and for a
+reload of the same journal alike: everything pending is settled `Discarded` (inbox.rs:1166-1171),
+the generation advances, the new incarnation is live. Queued plugin entries stay, now stale
+(inbox.rs:1209-1214). The entries a reload keeps and tags with the new generation
+(inbox.rs:1194-1208) are those with a copy in the durable inbox, and a session message's entry has
+none (`admit_message` queues it without one, inbox.rs:498-501). -/
 def replace (s : Sys) : Sys :=
   { gen := s.gen + 1, live := true,
     msg := fun i => (s.msg i).map (fun m =>

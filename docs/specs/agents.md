@@ -222,6 +222,11 @@ serves the same held requests, with the same requesters and reply header. The
 answer normally uses the final message of the first turn that ends without a
 waited-on task outstanding, subject to the quiet release below. A turn may
 wait on further tasks the same way.
+Known gap: #163 (a descendant's reply that joins after the final of a turn that
+serves a held request, or of a continued turn that answers requests carried
+over a restart ([Durable agents](#durable-agents)), takes the final from them,
+and they are answered `(no reply)`; read from the code, not reproduced yet:
+[`Bruh.Loop.Reply.held_request_loses_its_answer_to_a_joined_reply`](../../proofs/Bruh/Loop/Reply.lean)).
 
 Only an attempted collect counts, not a task merely started in the turn: a
 service (`bash.bg` dev server, a watcher) started while serving a request must
@@ -564,7 +569,7 @@ Known gap: #110.
   agents another executor continues. It ends every child's driver with
   `Agent::suspend`: a running turn is dropped, only `Suspended` is recorded (a
   hand-off, not a crash attempt), its journal still says "running", pending requests are not answered and nobody hears
-  "was stopped". Known gap: #152. Processes then end as in `shutdown`. `stop`, `delete`,
+  "was stopped". Processes then end as in `shutdown`. `stop`, `delete`,
   `shutdown` and closing keep their behaviour: requesters are answered, and a
   stop or pause records `Replied` for what it answered.
 - Awaiting an `Answer` is in-process only. After a restart an owed reply goes to

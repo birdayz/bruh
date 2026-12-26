@@ -101,8 +101,10 @@ the counterexample refuted is proved in its place.
 | `Bruh.Lifecycle.TaskFacts.code_settled_before_started` | #103, fixed by #145; `applyCode` is historical |
 | `Bruh.Config.Providers.superseded_build_is_published` | #113 |
 | `Bruh.Lifecycle.TaskFacts.code_spool_removed_before_result` | #114, fixed by #145; `applyCode` is historical |
-| `Bruh.Lifecycle.Tasks.nested_work_of_background_scripts_starves_foreground_calls` | #129 |
-| `Bruh.Lifecycle.Retire.suspend_retires_an_agent_it_did_not_ask` | #152 |
+| `Bruh.Lifecycle.Tasks.nested_work_of_background_scripts_starves_foreground_calls` | #129, fixed by #154; the model has not followed yet |
+| `Bruh.Lifecycle.Retire.suspend_retires_an_agent_it_did_not_ask` | #152, fixed by #155; the model has not followed yet ([#158](https://github.com/birdayz/bruh/issues/158)) |
+| `Bruh.Durable.Inbox.Overlap.put_overlapping_a_reload_is_accepted_twice` | #162 |
+| `Bruh.Loop.Reply.held_request_loses_its_answer_to_a_joined_reply` | #163, read from the code and not reproduced yet |
 
 `Bruh.Lifecycle.TaskFacts` also holds the repaired model (`fixed_*`), as a
 statement of what the fix has to achieve.
@@ -196,23 +198,6 @@ the ones to read; their new numbers are a guess to correct by hand. Then
 `proofs/check.sh`.
 
 `proofs/test_citations.py` tests the checker itself.
-
-### Citations not read
-
-The move of the pin from e905bffb to 07fcb912 read the citations of
-`Bruh.Lifecycle` again. These others changed text between the two commits, keep the number the
-move guessed, and have not been read against the new code. `drift` no longer
-reports them, so they are listed here until a change reads them and takes
-them off (#153):
-
-- `Durable/Inbox.lean`: `Inbox::restore_durable` and
-  `replace_session_identity`, both rewritten by #143;
-  `Durable/Machine.lean`: the recovery of an idle journal (`agent.rs`).
-- `Loop/Fencing.lean`: `replace_session_identity` (#143).
-- `Loop/Reply.lean`: `TurnReply`, its `record`, the watcher's fold and the
-  silent step, all changed by the fix for #108, and the line of
-  session-messaging.md it cites; `Loop/Requests.lean`: the answer block at a
-  turn's end.
 
 ## The audit
 
