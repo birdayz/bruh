@@ -50,7 +50,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # real Harbor package; the repository root is what imports resolve against.
 sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != Path(__file__).resolve().parent]
 sys.path.insert(0, str(ROOT))
-from bench.cost import COST_WEIGHTS, cache_ttl, cost_units  # noqa: E402,F401  (stdlib only)
+from bench.cost import cache_ttl, cost_units  # noqa: E402  (stdlib only)
 from bench.harbor import claude_auth  # noqa: E402  (stdlib only)
 from bench.harbor.journal import session_stats  # noqa: E402  (stdlib only)
 from bench.harbor.provider import API_KEY_ENV, credentials, selected_provider  # noqa: E402
