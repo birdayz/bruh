@@ -97,6 +97,7 @@ producers write without holding its lease.
   `set_working(true)` and every `put` create it (before the entry, so a crash
   leaves a stale marker, never an unindexed entry). `set_working(false)` and
   `forget_working` remove it unless the inbox still holds entries.
+  Known gap: #98.
   `SessionStore::working` lists the journals whose marker names a file that exists
   and deletes the other markers. Agent journals under `sessions/agents/…` use the
   index of the nearest enclosing `sessions` directory; an unlisted journal outside
@@ -104,6 +105,26 @@ producers write without holding its lease.
   `*.inbox`.
 - `DeferredWriter` forwards both; `set_working` before the journal exists is
   remembered and applied when it is created.
+
+**Proved** for one journal's inbox and its `InputAccepted` facts, over every
+sequence of puts, acceptances, discards, exits and restores: an entry enters
+history at most once
+([`Bruh.Durable.Inbox.accepted_once`](../../proofs/Bruh/Durable/Inbox.lean));
+an entry that was put has been accepted, was dropped on purpose (withdrawn,
+cleared, its conversation replaced) or is still in the store
+([`Bruh.Durable.Inbox.never_lost`](../../proofs/Bruh/Durable/Inbox.lean));
+and while an executor has the journal open its queue holds exactly the stored
+entries the journal has not accepted, which are the ones the next executor
+queues again
+([`Bruh.Durable.Inbox.queue_is_unaccepted_store`](../../proofs/Bruh/Durable/Inbox.lean)).
+On the journal's side an id is accepted exactly when an `InputAccepted` fact
+names it, and nothing undoes that
+([`Bruh.Durable.fold_accepted`](../../proofs/Bruh/Durable/Fold.lean)).
+The model has one executor at a time, whose queue every put goes through, takes
+an input and its `InputAccepted` as the one batch they are, and restores into
+an empty queue, as a new process does. The order of entries is not modelled,
+nor is the working index. An agent that reloads its own journal while another
+agent's message is queued is outside the model. Known gap: #114.
 
 ## SQLite catalog
 
@@ -458,6 +479,26 @@ record without a final newline is retained and terminated on open. After a faile
 record write, the handle refuses further appends until reopened; it cannot append
 another record onto an uncertain fragment. Usage and auxiliary records remain
 separate from the latest conversation projection.
+
+**Proved** for the file as bytes: whatever prefix of the appended bytes a
+crash leaves, opening the journal for writing succeeds, leaves exactly the
+first *k* appended lines and replays exactly their records
+([`Bruh.Durable.Journal.reopen_prefix`](../../proofs/Bruh/Durable/Journal.lean));
+after one interrupted append that is the journal as it was, or with the whole
+new line
+([`Bruh.Durable.Journal.reopen_after_crash`](../../proofs/Bruh/Durable/Journal.lean));
+opening what an open left changes nothing, so a crash during that repair is
+repaired the same way
+([`Bruh.Durable.Journal.reopen_idempotent`](../../proofs/Bruh/Durable/Journal.lean));
+and, one `append_records` being one line, the flattened log is the first *k*
+batches, never part of one
+([`Bruh.Durable.Journal.replay_whole_batches`](../../proofs/Bruh/Durable/Journal.lean)).
+The model is the scan and the truncation over a list of bytes, after a
+complete header line. It assumes three facts about the record codec (an
+encoded record contains no newline, decodes to itself, and every proper prefix
+of it reads as incomplete, neither as a record nor as malformed) and that a
+crash leaves a prefix of what was appended. Damage that is not a prefix is not
+repaired: the journal is refused, as above.
 
 `bruh storage migrate [path ...]` is the one-shot, offline historical converter.
 With no paths it visits the selected backend's known journals: default journals,

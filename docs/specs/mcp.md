@@ -20,7 +20,8 @@ and reports the generation as degraded.
 
 The CLI starts the config hub and MCP reconciler for every frontend: one-shot,
 plain REPL, and TUI. A command-line one-shot waits for the initially configured
-generations' bounded first setup attempt before its model step. Interactive
+generations' bounded first setup attempt before its model step.
+Known gap: #113. Interactive
 frontends start immediately and show generations as applying while setup runs;
 an unresponsive MCP server never delays the prompt or keyboard handling.
 Subsequent valid config revisions reconcile live.
@@ -47,6 +48,8 @@ publications, exposure changes and revocations. Building a conversation
 still applying publishes when it becomes ready, and an unreachable one costs
 nothing but its own degraded status. Closing a conversation removes its mount,
 so its registry stops offering those tools, and never touches a connection.
+A child agent's registry follows the host's sources as its conversation's does.
+Known gap: #104.
 
 A publication is all-or-nothing per registry, and a name collision is a
 property of one mount, not of the server. When another source of a
@@ -164,15 +167,41 @@ its source, and synchronously fences its connection before the closed status is
 visible. An obsolete generation can never publish after that boundary. A
 changed server starts a new generation without disturbing unchanged servers.
 
-Pinned executors from an old catalog are also fenced at removal: invoking one
-returns tool-failure data instead of reaching the removed subprocess. Revocation
-signals the process group immediately, interrupting an in-flight stdio call so
-cleanup never inherits the call timeout.
+Pinned executors from an old catalog are also fenced at removal: an invocation
+that starts after removal returns tool-failure data instead of reaching the
+removed subprocess. A call already past its check at that moment may still be
+handed to it; revocation signals the process group immediately, interrupting an
+in-flight stdio call so cleanup never inherits the call timeout.
+
+Proved for a model of the reconciler's loop for one server
+([`proofs/Bruh/Config/Mcp.lean`](../../proofs/Bruh/Config/Mcp.lean)): what a
+server's source publishes is the catalog of the current connection of the
+current generation, and that connection has not been handed to cleanup
+([`Bruh.Config.Mcp.published_is_current`](../../proofs/Bruh/Config/Mcp.lean));
+it was published while the connection's fence was open
+([`Bruh.Config.Mcp.publish_requires_unfenced`](../../proofs/Bruh/Config/Mcp.lean));
+a connection the reconciler revoked is never published again
+([`Bruh.Config.Mcp.revoked_connection_never_published`](../../proofs/Bruh/Config/Mcp.lean));
+and the step that removes a server leaves nothing published and its connection
+revoked with its close under way
+([`Bruh.Config.Mcp.removal_fences`](../../proofs/Bruh/Config/Mcp.lean)). On a
+stdio connection no call is admitted after revocation, and at most the calls
+already admitted at that instant can still be handed to the server
+([`Bruh.Config.Mcp.Call.no_admission_after_revoke`](../../proofs/Bruh/Config/Mcp.lean),
+[`Bruh.Config.Mcp.Call.sends_after_revoke_bounded`](../../proofs/Bruh/Config/Mcp.lean)).
+The model has one registry per reconciler, lets a setup attempt end only in a
+connection or an error, and takes health reports only from the entry's live
+health task. Where a host mounts several registries, the same holds in each of
+them while none refuses a catalog the others accept
+([`Bruh.Config.Mcp.Mounts.without_collision_mounts_agree`](../../proofs/Bruh/Config/Mcp.lean)).
+The model is of the code before a colliding mount stopped failing the
+generation, so it proves nothing about a mount that keeps a server out.
 
 ## Process ownership
 
 Normal close shuts stdin, terminates the whole Unix process group, waits up to
-two seconds, escalates to `SIGKILL`, and reaps the direct child. The stderr
+two seconds, escalates to `SIGKILL`, and reaps the direct child.
+Known gap: #100. The stderr
 drain task is joined or aborted. Hot removal and application shutdown cancel
 initialization cooperatively and wait for this teardown. Dropping an
 initialization future remains an emergency path that synchronously kills the
@@ -193,6 +222,19 @@ Application shutdown first closes the reconciler, which revokes all sources,
 aborts setup and health tasks, and waits for all connection cleanup. It then
 closes the config hub and file loader. No frontend result returns before this
 teardown completes.
+
+Proved for the same model: at most one setup attempt carries the current
+generation, so a finished setup never replaces a live connection
+([`Bruh.Config.Mcp.one_setup_per_generation`](../../proofs/Bruh/Config/Mcp.lean));
+every connection a connector ever handed back is the entry's current connection
+or has a close in progress, and at most one per server is not being closed
+([`Bruh.Config.Mcp.connection_owned_or_closing`](../../proofs/Bruh/Config/Mcp.lean),
+[`Bruh.Config.Mcp.at_most_one_live_connection`](../../proofs/Bruh/Config/Mcp.lean));
+once a reconciler has stopped, every connection has a close in progress and no
+entry appears again
+([`Bruh.Config.Mcp.stopped_all_connections_closing`](../../proofs/Bruh/Config/Mcp.lean),
+[`Bruh.Config.Mcp.stays_stopped`](../../proofs/Bruh/Config/Mcp.lean)). What a
+close does to the processes is outside the model.
 
 ## Live tool catalogs
 

@@ -96,7 +96,15 @@ bindings before the registry, so an instance anyone can find already has both;
 only the reconciler publishes, so a build abandoned at the deadline that finishes
 later changes nothing. A factory error, panic or the 30-second deadline keeps
 the whole active registry and reports one diagnostic; identical failed settings
-are not retried on unrelated edits.
+are not retried on unrelated edits. A build the hub has overtaken is not
+published. Known gap: #113. Once the reconciler has seen the hub's current
+`providers` section and is not building, the registry is built from that
+section, or exactly that section is recorded as failed and the previous
+instances remain
+([`Bruh.Config.Providers.quiescent_converged`](../../proofs/Bruh/Config/Providers.lean),
+[`Bruh.Config.Providers.failed_build_keeps_applied`](../../proofs/Bruh/Config/Providers.lean)).
+The model keeps the section's value, the build in flight and the remembered
+failure, nothing of what an instance is.
 
 Reload changes what later selections find, never an operation in flight. A
 running conversation keeps the instance it holds until it selects one again; a
@@ -131,7 +139,8 @@ nothing about watchers or config updates. The application factory chooses the
 engine; both automatic and manual dispatch pin the same managed compactor handle.
 A multi-request compaction keeps its engine/output policy until completion or
 cancellation. Engine changes discard its private resumable state only when that
-generation retires. Retry policy is pinned for an operation, not changed during a
+generation retires. Known gap: #105.
+Retry policy is pinned for an operation, not changed during a
 backoff. The palette and the TUI's `resize-scrollback` and `scrollback-items`
 policy are read by a terminal when it starts, which keeps them: a change applies
 to the next terminal (RFC 0037, stage 2). Their sections are still owned here,
@@ -180,6 +189,7 @@ run waits, once the model is idle, for its own background tasks to report back
 `tools.read_max_bytes` (default 150,000, positive) caps the text one `read`
 returns, direct or nested; see [core tools](core-tools.md). It is published with
 the exposure policy and taken up at the same next model-step snapshot.
+Known gap: #106.
 
 `tools.edit.strategy` (`exact-feedback` by default, or `exact`) chooses `edit`'s
 design and `tools.write.existing` (`warn` by default, or `allow`) what `write`
@@ -200,10 +210,103 @@ one consumer. `tools_mcp_only` (default `true`) selects MCP tool exposure; the
 section is a pure projection delivered to the MCP reconciler, which applies a
 change to running servers without reconnecting them (see [MCP](mcp.md)).
 
+## Guarantees
+
+These are proved for abstract models of the code in
+[`proofs/Bruh/Config/`](../../proofs/Bruh/Config.lean). A model keeps one
+section's value, the steps that read or change it and the lock that makes each
+step atomic. It hides YAML decoding, the file observers and whatever a component
+does with its settings, and it assumes the loader reports an invalidation after
+every change of its source.
+
+**Acceptance.** The accepted snapshot has always loaded and passed validation
+([`Bruh.Config.Hub.current_always_valid`](../../proofs/Bruh/Config/Hub.lean)). A
+candidate that fails either changes neither the accepted value nor its revision
+([`Bruh.Config.Hub.rejected_candidate_is_noop`](../../proofs/Bruh/Config/Hub.lean)),
+and a revision changes exactly when the accepted value does
+([`Bruh.Config.Hub.revision_tracks_value`](../../proofs/Bruh/Config/Hub.lean)).
+
+**Convergence.** When the hub is at rest, with no load in flight and no
+invalidation queued, the last content it examined is the source's present
+content, and if that content is valid it is the accepted snapshot
+([`Bruh.Config.Hub.quiescent_matches_source`](../../proofs/Bruh/Config/Hub.lean)).
+With no further writes the hub comes to rest within nine of its own steps
+([`Bruh.Config.Hub.driver_rank_decreases`](../../proofs/Bruh/Config/Hub.lean),
+[`Bruh.Config.Hub.quiescent_or_enabled`](../../proofs/Bruh/Config/Hub.lean)).
+
+**Settle.** `ConfigHandle::settle` returns only after a read of the source that
+began after the hub received the request, so every write completed before the
+call has been accepted or rejected
+([`Bruh.Config.Hub.settle_is_causal`](../../proofs/Bruh/Config/Hub.lean)).
+`Runtime::settle` returning `Ok` for revision `r` means each managed handle
+holds a generation built from its section in an accepted revision no older than
+`r`
+([`Bruh.Config.Runtime.settle_sound`](../../proofs/Bruh/Config/Runtime.lean)).
+
+**Publication.** A managed handle only receives a generation built from its
+section in the hub's current snapshot at the instant of the swap: an obsolete
+build is never published
+([`Bruh.Config.Runtime.publish_only_current`](../../proofs/Bruh/Config/Runtime.lean)).
+A failed construction leaves the handle as it was
+([`Bruh.Config.Runtime.failure_keeps_generation`](../../proofs/Bruh/Config/Runtime.lean)).
+Settings that failed are not built again until the section changes
+([`Bruh.Config.Runtime.same_settings_not_rebuilt`](../../proofs/Bruh/Config/Runtime.lean)),
+and returning to the active settings clears the failure without a build
+([`Bruh.Config.Runtime.revert_clears_failure`](../../proofs/Bruh/Config/Runtime.lean)).
+At rest the handle reflects the latest accepted section, or exactly that section
+is recorded as failed
+([`Bruh.Config.Runtime.quiescent_current`](../../proofs/Bruh/Config/Runtime.lean));
+the runtime comes to rest within seven of its own steps
+([`Bruh.Config.Runtime.task_run_bounded`](../../proofs/Bruh/Config/Runtime.lean),
+[`Bruh.Config.Runtime.quiescent_or_enabled`](../../proofs/Bruh/Config/Runtime.lean)).
+
+**Leases.** `pin` returns the generation current at that instant, and a lease
+refers to that generation until it is dropped
+([`Bruh.Config.Managed.pin_gets_current`](../../proofs/Bruh/Config/Managed.lean),
+[`Bruh.Config.Managed.lease_generation_stable`](../../proofs/Bruh/Config/Managed.lean)).
+The lease counter equals the number of live leases
+([`Bruh.Config.Managed.lease_count_exact`](../../proofs/Bruh/Config/Managed.lean)),
+and a retired generation gains none
+([`Bruh.Config.Managed.no_new_lease_on_retired`](../../proofs/Bruh/Config/Managed.lean)).
+Under drain retirement the cleanup hook never runs while a lease exists and runs
+at most once
+([`Bruh.Config.Managed.drain_no_use_after_cleanup`](../../proofs/Bruh/Config/Managed.lean),
+[`Bruh.Config.Managed.cleanup_at_most_once`](../../proofs/Bruh/Config/Managed.lean)).
+Under revoke retirement it may run with leases outstanding
+([`Bruh.Config.Managed.revoke_use_after_cleanup_reachable`](../../proofs/Bruh/Config/Managed.lean)):
+such a component fences its own use.
+
+**Release.** Every generation is the current one or has been retired
+([`Bruh.Config.Managed.generation_accounted`](../../proofs/Bruh/Config/Managed.lean)).
+If every lease is eventually dropped, every retired generation is eventually
+cleaned up, and after close every generation is
+([`Bruh.Config.Managed.Exec.retired_eventually_cleaned`](../../proofs/Bruh/Config/Managed.lean),
+[`Bruh.Config.Managed.Exec.closed_all_eventually_cleaned`](../../proofs/Bruh/Config/Managed.lean)).
+The wait for the last lease cannot miss its wakeup
+([`Bruh.Config.Drained.no_lost_wakeup`](../../proofs/Bruh/Config/Drained.lean),
+[`Bruh.Config.Drained.rank_decreases`](../../proofs/Bruh/Config/Drained.lean)).
+Closing a runtime therefore returns only once every lease on a drain-retired
+component has been dropped; a revoke-retired one is cleaned up at once.
+
+**Writers.** bruh's own edits of the configuration file take an advisory lock,
+read the file at the write point and replace it by rename. An edit made under
+the lock applies to the content at that moment, so concurrent edits by bruh
+serialize and none is lost, and a refused edit writes nothing
+([`Bruh.Config.Writers.locked_edit_applies_to_latest`](../../proofs/Bruh/Config/Writers.lean),
+[`Bruh.Config.Writers.refused_edit_is_noop`](../../proofs/Bruh/Config/Writers.lean)).
+The lock does not bind other programs: a save by an editor between a writer's
+read and its rename is overwritten
+([`Bruh.Config.Writers.external_edit_can_be_lost`](../../proofs/Bruh/Config/Writers.lean)).
+
+**Not guaranteed.** Sections are applied independently: two handles pinned by
+one operation may come from different accepted revisions, and a snapshot whose
+construction fails in one section is applied in the others.
+
 ## Application wiring
 
 CLI/TUI and web use the file-backed validated hub. Each agent owns its own
 managed compactor generations; separate sessions never share resumable checkpoints.
+Known gap: #105.
 Headless frontends explicitly declare unused UI/computer settings rather than
 silently claiming to apply them.
 

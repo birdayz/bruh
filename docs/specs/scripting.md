@@ -731,10 +731,33 @@ Operation observers/cancellation controls consume no execution-capacity slot.
 Recursive coordinators are refused by typed capability rather than by checking
 a spelling such as `script`.
 
+**Proved: bounded and deadlock-free.** A script's host-call window never
+exceeds `max_pending_calls`, queues only while it is full, and loses no
+admitted call
+([`Bruh.Lifecycle.Script.Submitter.in_flight_bounded`](../../proofs/Bruh/Lifecycle/Script.lean),
+[`Bruh.Lifecycle.Script.Submitter.queue_only_when_full`](../../proofs/Bruh/Lifecycle/Script.lean),
+[`Bruh.Lifecycle.Script.Submitter.pending_accounted`](../../proofs/Bruh/Lifecycle/Script.lean));
+at most four interpreters hold an admission and a script that only waits
+holds none
+([`Bruh.Lifecycle.Script.Admission.interpreters_bounded`](../../proofs/Bruh/Lifecycle/Script.lean),
+[`Bruh.Lifecycle.Script.Admission.waiting_script_holds_no_admission`](../../proofs/Bruh/Lifecycle/Script.lean)).
+Among execution permits and interpreter admissions no chain of waits closes
+on itself: each wait goes from a queued operation to a running one, from a
+waiting interpreter to one that runs or is in `execSync`, and from those to
+work outside bruh
+([`Bruh.Lifecycle.Script.no_resource_deadlock`](../../proofs/Bruh/Lifecycle/Script.lean)).
+The window and the admissions are counters in the model, guest code is
+opaque, and the wait-for edges are read off the code by hand. This is about
+the runtime's own resources: it does not make a wait finite, and a script can
+still wait on a task that waits on it.
+
 The coordinator's foreground observation waits for its final result even when
-current-work feedback is queued. Only an explicit background invocation returns
-a task receipt while its owned continuation keeps executing as host operations
-complete. Queued input never restarts or detaches it. There is one result per
+current-work feedback is queued. A task receipt is returned while the owned
+continuation keeps executing as host operations complete only for an explicit
+background invocation, or by the foreground handoff: a script without
+`timeout_ms` that is still running after 120 s
+([scheduling](scheduling.md#foreground-background-and-wait-deadlines)).
+Queued input never restarts or detaches it. There is one result per
 provider-issued script invocation. Nested calls are not fabricated provider tool
 calls. A frozen host catalog cannot
 silently retarget a name after tool publication changes, and stale session
@@ -1159,6 +1182,18 @@ ordered: an answer not
 taken is dropped with the table, and dropping an `Answer` sends it to the inbox.
 The operations are registered nested in each agent's catalog when it has a
 coordinator; an agent without `script` has no use for them.
+
+**Proved:** once the execution has ended, every value handed to it was taken
+by it, dropped with its table or given back to its producer, exactly one of
+the three, and left the table once
+([`Bruh.Lifecycle.Handoffs.value_has_one_fate`](../../proofs/Bruh/Lifecycle/Handoffs.lean));
+nothing is taken after the end
+([`Bruh.Lifecycle.Handoffs.nothing_taken_after_end`](../../proofs/Bruh/Lifecycle/Handoffs.lean));
+and what the execution holds is released exactly when it finished and
+dropped exactly when it was cancelled
+([`Bruh.Lifecycle.Handoffs.hold_released_or_dropped`](../../proofs/Bruh/Lifecycle/Handoffs.lean)).
+In the model a value is only ready or not, and what dropping it means is the
+value's own business.
 
 Session IDs/cursors are opaque catalog handles scoped to the granted store and
 execution. Supplying an arbitrary path cannot read a journal. No store supplied

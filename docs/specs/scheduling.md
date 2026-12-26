@@ -38,10 +38,17 @@ contract applies to the root and every child, in every frontend.
 - **Operation:** accepted tool work with one owner, identity, execution state and
   eventual result. Agent requests are messages, not task operations.
 - **Invocation:** one model-issued tool call, identified by its tool-call ID.
-  It receives exactly one tool result: a completed result, or an explicit
-  background receipt when background execution was requested.
+  It receives exactly one tool result: a completed result, or a background
+  receipt when background execution was requested or the
+  [foreground handoff](#foreground-background-and-wait-deadlines) came due.
 - **Wait:** observation of an operation, not execution of that operation.
   Cancelling an observer of an existing task does not cancel that task.
+  Proved: an observation that ends leaves the operation's state, worker and
+  handle as they were, and a collect that finds the work still queued or
+  running changes nothing
+  ([`Bruh.Lifecycle.Tasks.dropping_an_observer_cancels_nothing`](../../proofs/Bruh/Lifecycle/TasksResults.lean),
+  [`Bruh.Lifecycle.Tasks.collecting_open_work_changes_nothing`](../../proofs/Bruh/Lifecycle/TasksResults.lean)).
+  In the model an observer is only a count on its operation.
 - **Eligible input:** unaccepted conversation input that can legally be delivered
   to this agent in its current session at the next model boundary. An accepted
   immediate control's outstanding next-step request can schedule that boundary
@@ -101,6 +108,18 @@ There is no agent-wide tool-execution lock: owned background work cannot exclude
 calls merely because it is still running. Direct response batches retain their
 declared ordering; nested and cross-agent I/O remain optimistic rather than
 acquiring shared edit/file locks.
+
+**Proved:** at most `MAX_RUNNING` (8) operations hold a permit of each pool
+([`Bruh.Lifecycle.Tasks.slots_bounded`](../../proofs/Bruh/Lifecycle/TasksSlots.lean))
+and a coordinator holds none
+([`Bruh.Lifecycle.Tasks.coordinator_holds_no_permit`](../../proofs/Bruh/Lifecycle/TasksOwn.lean)).
+Work admitted as background work draws on the background pool only: with
+eight background commands that never end, a foreground call still starts at
+once
+([`Bruh.Lifecycle.Tasks.explicit_background_leaves_foreground_free`](../../proofs/Bruh/Lifecycle/TasksSlots.lean),
+one checked execution of the model). The model reduces each semaphore to a
+count of permits held and has no clock. It is of the code before a handoff gave
+its foreground permit back, so it does not show that return.
 
 ## Foreground, background and wait deadlines
 
@@ -189,6 +208,12 @@ awaiting coordinator was explicitly backgrounded; a foreground coordinator may
 have to finish, time out or be explicitly cancelled first. The UI identifies the
 actual active blocker rather than labelling queued input delivered.
 
+**Proved:** an agent message, runtime input or task marker with `n` entries
+queued ahead of it is accepted within `n + 1` boundaries unless it is withdrawn
+first, whatever commands and blocked human input are among them
+([`Bruh.Loop.Inbox.feedback_accepted_within`](../../proofs/Bruh/Loop/Inbox.lean)).
+The model counts boundaries and has no clock.
+
 ## Ordering and commands
 
 There is one core-owned input authority, not a frontend queue or a second root
@@ -231,6 +256,20 @@ commands, stale task markers and duplicate wakeups cannot cause a provider-reque
 spin. Entries already queued cannot be overtaken by later entries of their class.
 No content-based dropping or coalescing of explicit agent notes is allowed.
 
+**Proved:** within each class, entries are accepted in enqueue order and none
+is overtaken by a later entry of its class
+([`Bruh.Loop.Inbox.taken_in_order`](../../proofs/Bruh/Loop/Inbox.lean),
+[`Bruh.Loop.Inbox.no_overtaking`](../../proofs/Bruh/Loop/Inbox.lean));
+human input queued behind a running command is not accepted before the command
+finishes
+([`Bruh.Loop.Inbox.running_command_blocks_human_input`](../../proofs/Bruh/Loop/Inbox.lean));
+and a session message queued under another generation of the conversation is
+discarded, never committed
+([`Bruh.Loop.Fencing.stale_entry_is_never_committed`](../../proofs/Bruh/Loop/Fencing.lean)).
+The models are the queue and one inbox owner with its generation; each step is
+one critical section of the queue's lock. [Input](input.md#draining-and-waking)
+has the rest.
+
 ## Races, completion and failure
 
 Foreground and blocking collection observers settle only with their final result
@@ -247,6 +286,10 @@ arrived. Success and failure are treated identically for waiting and batch order
   does not trigger an otherwise empty provider request.
 - Several waiters cannot consume the same final result twice. A losing collector
   receives the normal already-collected outcome, not a new operation.
+  Proved for every interleaving of collectors, completion, cancellation and
+  close: the stored result is handed out at most once
+  ([`Bruh.Lifecycle.Tasks.result_delivered_once`](../../proofs/Bruh/Lifecycle/TasksResults.lean)).
+  The model does not count the marked copy that a repeated collect returns.
 - Child failure, stop or deletion delivers a failure message to affected
   requesters through their inboxes, without creating a task.
 
@@ -312,7 +355,14 @@ Acceptance is published only after the corresponding journal commit succeeds.
 Adjacent task markers may share one accepted Item but retain separate input IDs.
 Rejected plugin input, stale generations and obsolete task markers receive an
 explicit disposition. An input removed for acceptance is still queued until it
-commits; a failed commit must not leave it falsely labelled accepted. Queued
+commits; a failed commit must not leave it falsely labelled accepted. After a
+failed commit the rest of the drained slice is labelled discarded, not left
+queued ([input](input.md#draining-and-waking), #112). The label of a session
+message records what its sender can know: one whose owner handle is revoked
+between its drain and its commit is committed, and still gets no acceptance
+and the outcome interrupted
+([`Bruh.Loop.Fencing.revoked_yet_delivered`](../../proofs/Bruh/Loop/Fencing.lean)).
+Queued
 previews disappear on acceptance, not on provider submission, so they cannot
 appear beside a second copy of their durable message.
 

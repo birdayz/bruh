@@ -9,7 +9,10 @@ do not own a second delivery queue.
 intents from scoped current-work feedback. User intents retain FIFO order across
 commands; feedback must not be stranded behind a command waiting for the current
 loop to end. No queued input releases foreground work or blocking collection.
-Only explicit background execution returns an operation receipt; input enters the
+An invocation returns an operation receipt only when it asked for background
+execution or when its documented
+[foreground handoff](scheduling.md#foreground-background-and-wait-deadlines)
+came due; input enters the
 next provider request after the current response's tool results are committed.
 One ordered queue retains enqueue order; eligibility and bounded draining
 distinguish the two logical classes. Core's
@@ -313,7 +316,9 @@ within the same per-step bound, owed or not.
 One provider response and every tool-call/result pair it produces form a model
 step. No next provider request may contain an unanswered call. Each foreground
 invocation and blocking collection waits for its final result unless explicitly
-interrupted or cancelled. Only explicit background execution can settle an
+interrupted or cancelled. Only explicit background execution, and the documented
+[foreground handoff](scheduling.md#foreground-background-and-wait-deadlines) of
+a call without a deadline, can settle an
 invocation with a receipt while its independently owned work continues.
 
 Human messages, human-prepared plugin input, agent notes/requests/replies, runtime
@@ -357,6 +362,47 @@ notification edge, decides what input is eligible at that boundary.
 Duplicate/stale wakes, consumed task markers and ineligible commands cannot create
 empty provider requests.
 
+**Proved** for the queue and its drain
+([`proofs/Bruh/Loop/Inbox.lean`](../../proofs/Bruh/Loop/Inbox.lean),
+[`Turn.lean`](../../proofs/Bruh/Loop/Turn.lean)):
+
+- *Once.* An entry the inbox took from a producer is accepted at most once.
+  Until then it stays queued unless its producer withdraws it or the
+  conversation is replaced, and each of those gives it a disposition
+  ([`Bruh.Loop.Inbox.exactly_once`](../../proofs/Bruh/Loop/Inbox.lean),
+  [`Bruh.Loop.Inbox.taken_once`](../../proofs/Bruh/Loop/Inbox.lean),
+  [`Bruh.Loop.Inbox.no_loss`](../../proofs/Bruh/Loop/Inbox.lean)).
+- *In order.* Within each class, entries are accepted in the order they were
+  queued, and none is overtaken by a later entry of its class
+  ([`Bruh.Loop.Inbox.taken_in_order`](../../proofs/Bruh/Loop/Inbox.lean),
+  [`Bruh.Loop.Inbox.no_overtaking`](../../proofs/Bruh/Loop/Inbox.lean)).
+  Human input behind a running command waits for it
+  ([`Bruh.Loop.Inbox.running_command_blocks_human_input`](../../proofs/Bruh/Loop/Inbox.lean)).
+  A compaction a script requested with `context.compact` is outside this order:
+  it may be claimed ahead of earlier user intents.
+- *Bounded waiting.* An agent message, runtime input or task marker with `n`
+  entries queued ahead of it is accepted within `n + 1` boundaries unless it is
+  withdrawn first, whatever commands and blocked human input are among them
+  ([`Bruh.Loop.Inbox.feedback_accepted_within`](../../proofs/Bruh/Loop/Inbox.lean)).
+- *Only at a boundary.* Input is accepted only when every returned call has its
+  result: nothing is appended between a call and its result, and every provider
+  request is built from a history in which each call has one
+  ([`Bruh.Loop.Turn.accept_requires_boundary`](../../proofs/Bruh/Loop/Turn.lean),
+  [`Bruh.Loop.Turn.no_input_between_call_and_result`](../../proofs/Bruh/Loop/Turn.lean),
+  [`Bruh.Loop.Turn.request_history_complete`](../../proofs/Bruh/Loop/Turn.lean)).
+
+The model is the queue, with enqueue, drain, claim, finish and withdraw as
+atomic steps, and the turn's phases. It hides text, the delivery ledger and
+wake-ups, and it counts boundaries, not time: a foreground tool or a blocking
+collection postpones the next one.
+
+When the journal commit of an accepted entry fails, acceptance stops there. The
+entries of the drained slice after it have already left the queue and are
+marked discarded; the session is poisoned and has to be reopened, which queues
+again those that have a durable copy
+([`Bruh.Loop.Inbox.commit_failure_discards_slice_tail`](../../proofs/Bruh/Loop/Inbox.lean)).
+Whether they should stay queued instead is undecided: #112.
+
 ## The root's loop
 
 The root runs like every other [agent](agents.md): its own loop waits on its inbox
@@ -376,7 +422,9 @@ attempt when its phase is not idle. Core exposes readiness for new input (idle
 phase and an unpoisoned session projection) for root and child drivers. If repair
 fails or the session is poisoned, the driver reports the failure once and parks
 until its owner shuts it down. Already queued and subsequently submitted input
-remains queued, without repeated failed turns or news amplification. Neither
+remains queued, without repeated failed turns or news amplification; the
+exception is the rest of a slice whose acceptance failed
+([above](#draining-and-waking), #112). Neither
 ordinary input nor cancellation retries a poisoned journal. Recovery requires
 the owner to end that runner and reopen/replay the durable session into a fresh
 agent; queuing a normal session command is not recovery from a poisoned runner.

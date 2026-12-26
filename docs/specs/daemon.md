@@ -19,6 +19,12 @@ on the terminal side against a scripted connection
 A bruh daemon owns conversations; terminals and browsers watch and drive them.
 A terminal that closes unexpectedly takes no daemon-owned work with it.
 
+**Proved:** an attachment that ends changes nothing about the conversation's
+turn, its queue, its owned operations or its place in the daemon
+([`Bruh.Lifecycle.Daemon.detach_leaves_work_running`](../../proofs/Bruh/Lifecycle/Daemon.lean)).
+The model is one conversation with counters for its watchers and leases; a
+turn and the work behind it are a flag each.
+
 ## Processes
 
 - Interactive `bruh` attaches to a running daemon when its socket answers.
@@ -342,6 +348,9 @@ journals that may need work (`SessionStore::working`) and, for each:
   nothing owed and no open background task whose notice is still owed,
   forgets the entry (`forget_working`).
 
+Known gap: #98 (a journal that needs work can be missing from the index, and
+this rule then never looks at it).
+
 Background tasks come back with their conversation: replaying its journal
 re-registers every task whose receipt was journaled and that was not settled,
 under its original `future_id`. A journal with such a task whose completion
@@ -416,6 +425,17 @@ terminal invents none, and keeps showing what it last saw.
 An attachment counts as a watcher: a conversation with one is never reclaimed
 as idle. Once unwatched, it is reclaimed after ten minutes only when its agents
 are idle, input is empty and no owned operations remain outstanding.
+
+**Proved:** idle reclamation closes a conversation only when nobody watches
+it, no request holds it, no turn runs and nothing is queued or owned
+([`Bruh.Lifecycle.Daemon.reap_only_at_rest`](../../proofs/Bruh/Lifecycle/Daemon.lean));
+while an attachment or a request holds it the reaper does nothing
+([`Bruh.Lifecycle.Daemon.watched_is_never_reaped`](../../proofs/Bruh/Lifecycle/Daemon.lean));
+and a reclaimed conversation never has work again
+([`Bruh.Lifecycle.Daemon.reaped_stays_at_rest`](../../proofs/Bruh/Lifecycle/Daemon.lean)).
+The model takes the reaper's decision and a request's lease as steps of one
+lock, which is how the hub takes them, and assumes that work starts only
+through a request that holds a lease.
 
 ## Agent-initiated switching
 
@@ -585,6 +605,12 @@ What differs on a daemon from the embedded host:
   switch), shell-quoted. Before any turn has written a journal, it prints only
   the detached conversation id (`detached from conversation <id>`), omitting
   `--resume`.
+  Proved: a stop that names turn `n` leaves a later running turn alone,
+  unless that turn or a later one was itself asked to stop
+  ([`Bruh.Lifecycle.Daemon.stop_spares_later_turns`](../../proofs/Bruh/Lifecycle/Daemon.lean),
+  [`Bruh.Lifecycle.Daemon.late_stop_is_harmless`](../../proofs/Bruh/Lifecycle/Daemon.lean)).
+  The model has one root loop: the renumbering of turns after a daemon
+  restart is outside it.
 - **Terminal loss or any signal** — hangup, SIGINT, SIGTERM — detaches without
   stopping anything. Terminal-reader EOF or failure is not an explicit Quit.
 - **Quit while disconnected** detaches at once and stops nothing; the exit hint
@@ -622,10 +648,12 @@ What differs on a daemon from the embedded host:
   client environment transfer, bundled socket-activation unit or `--drain`.
 
 Replacing a binary does not move live conversations into a successor. Restarting
-the daemon closes its conversations and ends their work; attached terminals
-reconnect and reopen them from their journals, but nothing resumes the work
-that was cut off. Handoff and draining are not implemented. See
-[lifecycle](lifecycle.md) for server teardown.
+the daemon suspends its conversations; attached terminals reconnect and reopen
+them from their journals, and the next daemon continues the work that was cut
+off ([Continuing work after a restart](#continuing-work-after-a-restart)): a
+call in flight is answered as lost or run again, and work that lived only in
+the old process (a background script) is reported lost. Draining is not
+implemented. See [lifecycle](lifecycle.md) for server teardown.
 
 ## The embedded host
 

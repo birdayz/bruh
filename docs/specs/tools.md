@@ -43,6 +43,20 @@ catalog current. A publisher whose registry no longer exists is rejected. Tool
 selection is a persistent catalog policy: a later publication cannot reintroduce
 a name removed by `Registry::retain`.
 
+Proved for a model of the registry's sources
+([`proofs/Bruh/Config/Tools.lean`](../../proofs/Bruh/Config/Tools.lean)): no two
+live sources publish the same model-visible name, so a snapshot maps each name
+to one definition and one executor
+([`Bruh.Config.Tools.name_has_one_owner`](../../proofs/Bruh/Config/Tools.lean));
+a closed source never publishes again and its identifier is not reused
+([`Bruh.Config.Tools.closed_source_stays_closed`](../../proofs/Bruh/Config/Tools.lean));
+and a name the selection does not keep is in no catalog, whatever is published
+later
+([`Bruh.Config.Tools.selection_filters_every_publication`](../../proofs/Bruh/Config/Tools.lean)).
+The model keeps the names each source publishes and the selection. It hides
+executors, schemas and built-in reconfiguration, and a rejected publication is
+no step of it at all, which is what the code's order of checks makes it.
+
 ## Results
 
 A settled call is a `Done`. Its body (`text` with `output_kind`) is the
@@ -139,6 +153,19 @@ executor state (the browser's live viewer catalog does). Wrappers forward this
 hook and preserve their routing and policy around the replacement. Forking copies configuration, not live state, and must remain
 lightweight: processes, tasks and other external resources start only on use.
 
+Proved with exposure as a pure function of a snapshot's entries, which hides how
+the snapshot came to be: a coordinator is never nested, nor is an executor that
+refuses nesting
+([`Bruh.Config.Tools.coordinator_never_nested`](../../proofs/Bruh/Config/Tools.lean),
+[`Bruh.Config.Tools.non_nestable_never_nested`](../../proofs/Bruh/Config/Tools.lean));
+every tool of a snapshot is advertised to the provider, or nested under a
+coordinator of the same snapshot that is advertised
+([`Bruh.Config.Tools.no_stranded_tool`](../../proofs/Bruh/Config/Tools.lean)); a
+tool is advertised exactly when a direct call reaches it
+([`Bruh.Config.Tools.advertised_iff_direct_callable`](../../proofs/Bruh/Config/Tools.lean));
+and with no carrying coordinator every tool is advertised
+([`Bruh.Config.Tools.no_coordinator_fallback`](../../proofs/Bruh/Config/Tools.lean)).
+
 ## Documentation and delivery
 
 **proposed**, except [strategies](#strategies). A tool is documented once and delivered in the form its exposure
@@ -234,6 +261,15 @@ An executor may resolve live state itself; computer-routed tools see attachments
 made after the snapshot ([computers](computers.md#attachment)).
 The next model step observes the newest accepted snapshot.
 
+Every call of a model step, direct or nested, is routed through the snapshot
+whose specs were sent with that step's request, whatever is published meanwhile
+([`Bruh.Config.Tools.calls_resolve_against_advertised`](../../proofs/Bruh/Config/Tools.lean);
+the model is the loop's pinned snapshot beside arbitrary publications, with a
+snapshot as an opaque value). Calls recovered after a restart are routed through
+the catalog at recovery, since the advertised one no longer exists. An auxiliary
+request that carries the conversation's prefix, such as a compaction summary,
+takes its system prompt and its tools from one snapshot too. Known gap: #105.
+
 A definition change does not itself wake an idle model and does not become a
 conversation item. A producer that also needs model attention uses the ordinary
 input inbox separately.
@@ -288,8 +324,9 @@ limits and short internal-state synchronization remain separate concerns.
 accepted work from observing its result. Registration and, where needed,
 per-invocation admission declare whether an operation permits explicit background
 execution. Foreground work waits for its completed result; queued input never
-settles its observer early. Only explicit background execution returns an
-operation receipt without dropping, cancelling or rerunning the work. An opaque
+settles its observer early. Only explicit background execution and the
+documented [foreground handoff](scheduling.md#foreground-background-and-wait-deadlines)
+return an operation receipt without dropping, cancelling or rerunning the work. An opaque
 awaited `Tool::run` future and `Async` metadata alone do not provide this ownership.
 `ToolOut::Deferred(Pending)` carries the typed admission,
 including whether it starts work or observes an existing task. `Pending::map`
