@@ -1,18 +1,18 @@
 /-
   Bruh.Lifecycle.Retire — what a deleted agent still does.
 
-  `Agents::delete_as` (crates/agents/src/lib.rs:2077-2146) removes the agent
-  from the table and hands its slot to `retire_later` (lib.rs:509-519). `retire`
-  (lib.rs:481-505) first gives the agent's process groups their grace *while its
-  driver keeps polling the turn* (lib.rs:485-490), and only then closes its
-  operations and aborts the driver (lib.rs:491-496).
+  `Agents::delete_as` (crates/agents/src/lib.rs:2091-2160) removes the agent
+  from the table and hands its slot to `retire_later` (lib.rs:521-531). `retire`
+  (lib.rs:482-506) first gives the agent's process groups their grace *while its
+  driver keeps polling the turn* (lib.rs:486-491), and only then closes its
+  operations and aborts the driver (lib.rs:492-497).
 
   * `code_deleted_agent_acts` (refuted property, reproduced): in that grace a
     call whose process was signalled returns, and the deleted agent takes
     another model step and runs another tool.
   * `fixed_deleted_agent_is_silent`: stopping the turn in the same critical
     section that removes the slot (what `Agents::shutdown_observed` already
-    does with `slot.stop.notify_one()`, lib.rs:880-882) makes every later step
+    does with `slot.stop.notify_one()`, lib.rs:896-898) makes every later step
     impossible.
 -/
 import Bruh.Lifecycle.Basic
@@ -21,21 +21,21 @@ namespace Bruh.Lifecycle.Retire
 
 open Bruh.Lifecycle
 
-/-- One agent being deleted (`retire`, crates/agents/src/lib.rs:481-505). -/
+/-- One agent being deleted (`retire`, crates/agents/src/lib.rs:482-506). -/
 structure S where
   /-- The slot left the table: `delete` returned to its caller. -/
   deleted : Bool := false
-  /-- The driver still polls the agent's turn (`agent.run_pending`, lib.rs:3479). -/
+  /-- The driver still polls the agent's turn (`agent.run_pending`, lib.rs:3523). -/
   polled : Bool := true
-  /-- `retire` signalled the agent's process groups (lib.rs:485-490). -/
+  /-- `retire` signalled the agent's process groups (lib.rs:486-491). -/
   signalled : Bool := false
   /-- Ghost: model steps and tool calls the agent made after `deleted`. -/
   lateSteps : Nat := 0
   deriving DecidableEq, Repr
 
 /-- The steps of a deletion and of the agent's driver: `delete_as`
-    (crates/agents/src/lib.rs:2077-2146), `retire` (lib.rs:481-505), the
-    driver's select (lib.rs:3472-3480). -/
+    (crates/agents/src/lib.rs:2091-2160), `retire` (lib.rs:482-506), the
+    driver's select (lib.rs:3492-3500). -/
 inductive Act where
   /-- `delete_as`: the slot is removed under the table lock. -/
   | delete
@@ -49,7 +49,7 @@ inductive Act where
   deriving DecidableEq, Repr
 
 /-- The code: the turn is polled until `retire` aborts the driver
-    (crates/agents/src/lib.rs:485-496). -/
+    (crates/agents/src/lib.rs:486-497). -/
 def applyCode (s : S) : Act → S
   | .delete => { s with deleted := true }
   | .signal => if s.deleted then { s with signalled := true } else s
@@ -64,8 +64,8 @@ theorem code_deleted_agent_acts :
   decide
 
 /-- The repair: `delete` also stops the turn (the driver's biased select takes
-    the stop before it polls the turn again, crates/agents/src/lib.rs:3472-3480;
-    `shutdown_observed` already does this, lib.rs:880-882). -/
+    the stop before it polls the turn again, crates/agents/src/lib.rs:3492-3500;
+    `shutdown_observed` already does this, lib.rs:896-898). -/
 def applyFixed (s : S) : Act → S
   | .delete => { s with deleted := true, polled := false }
   | .signal => if s.deleted then { s with signalled := true } else s

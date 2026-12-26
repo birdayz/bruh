@@ -14,7 +14,7 @@ the count is bounded.
 Code modelled: `Durable::apply` (`crates/core/src/durable.rs:155-163`, the
 `CallsStarted` arm), `Durable::may_resume` (`crates/core/src/durable.rs:225-227`),
 `Agent::recover` (`crates/core/src/agent.rs:760-819`), `Agent::replay_continuing`
-(`crates/core/src/agent.rs:1211-1275`), `Agent::run_calls` (`crates/core/src/agent.rs:2193-2381`).
+(`crates/core/src/agent.rs:1217-1281`), `Agent::run_calls` (`crates/core/src/agent.rs:2206-2394`).
 -/
 import Bruh.Durable.Guarantees
 

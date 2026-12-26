@@ -7,8 +7,8 @@ a journal that already holds those records. This module shows it then invents
 nothing more: the conversation a second recovery leaves is the one the first
 left, and it runs the same calls again. Only the attempt count moves.
 
-Code modelled: `Agent::replay_continuing` (`crates/core/src/agent.rs:1211-1275`),
-`Agent::replay_ending` (`crates/core/src/agent.rs:1163-1205`), `Recover::of`
+Code modelled: `Agent::replay_continuing` (`crates/core/src/agent.rs:1217-1281`),
+`Agent::replay_ending` (`crates/core/src/agent.rs:1169-1211`), `Recover::of`
 (`crates/core/src/durable.rs:246-253`).
 -/
 import Bruh.Durable.Machine
@@ -19,11 +19,11 @@ variable {T : Tools}
 
 /-- The calls `replay_continuing` answers as lost in a journal folding to `d`,
 with the spools `sp` beside it: open, and lost by `Recover::of`
-(`crates/core/src/agent.rs:1251-1263`). -/
+(`crates/core/src/agent.rs:1257-1269`). -/
 def IsLost (T : Tools) (d : D) (sp : Id → Spool) (lost : List Id) : Prop :=
   ∀ c, c ∈ lost ↔ (d.called c = true ∧ d.answer c = none ∧ lostNow T d sp c = true)
 
-/-- The batch `replay_continuing` commits (`crates/core/src/agent.rs:1271-1273`). -/
+/-- The batch `replay_continuing` commits (`crates/core/src/agent.rs:1277-1279`). -/
 def resumeBatch (d : D) (lost : List Id) : List Rec :=
   [.fact (.resumed (d.attempts + 1)), .results lost .lost]
 

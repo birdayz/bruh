@@ -215,26 +215,26 @@ def EXIT_LIMIT : Nat := 15000
     bounded by `Bruh.Lifecycle.Process.GraceLoop.grace_loop_bound`. -/
 def terminate : D := .within (GRACE + POLL)
 
-/-- `Tasks::settled` under `tokio::time::timeout(grace, …)` (task.rs:1660, 1673). -/
+/-- `Tasks::settled` under `tokio::time::timeout(grace, …)` (task.rs:1680, 1693). -/
 def settle : D := .timeout GRACE .unbounded
 
-/-- `Tasks::shutdown` (task.rs:1670-1674): terminate the scope, `cancel_all`,
+/-- `Tasks::shutdown` (task.rs:1690-1694): terminate the scope, `cancel_all`,
     wait for the workers. -/
 def tasksShutdown : D := .seq terminate (.seq .instant settle)
 
-/-- `Tasks::interrupt_and_shutdown` (task.rs:1679-1683). -/
+/-- `Tasks::interrupt_and_shutdown` (task.rs:1699-1703). -/
 def interruptAndShutdown : D := .seq .instant (.seq terminate (.seq .instant settle))
 
-/-- `retire` (crates/agents/src/lib.rs:481-505) for `n` agents: their scopes
-    terminated at once (lib.rs:485-490), then closed and aborted, then one shared
-    deadline for every driver and worker (lib.rs:497-504). -/
+/-- `retire` (crates/agents/src/lib.rs:482-506) for `n` agents: their scopes
+    terminated at once (lib.rs:486-491), then closed and aborted, then one shared
+    deadline for every driver and worker (lib.rs:498-505). -/
 def retire (n : Nat) : D :=
   .seq (.all n terminate) (.seq .instant (.timeout GRACE (.each n (.seq .unbounded .unbounded))))
 
-/-- `Agents::shutdown` (crates/agents/src/lib.rs:827-829). -/
+/-- `Agents::shutdown` (crates/agents/src/lib.rs:840-842). -/
 def agentsShutdown (n : Nat) : D := retire n
 
-/-- `Agents::suspend` (crates/agents/src/lib.rs:838-860): wait for every
+/-- `Agents::suspend` (crates/agents/src/lib.rs:854-876): wait for every
     driver's acknowledgement under one deadline, then retire. -/
 def agentsSuspend (n : Nat) : D := .seq (.timeout GRACE (.each n .unbounded)) (retire n)
 
@@ -242,22 +242,22 @@ def agentsSuspend (n : Nat) : D := .seq (.timeout GRACE (.each n .unbounded)) (r
     operations, then the session's resources (`r`). -/
 def sessionClose (r : D) : D := .seq tasksShutdown (.seq .instant r)
 
-/-- `Conversation::close_as(true)` (crates/web/src/conversation.rs:3562-3602):
+/-- `Conversation::close_as(true)` (crates/web/src/conversation.rs:3577-3617):
     suspend the agents, end the root's loop, close the session. -/
 def conversationSuspend (n : Nat) (r : D) : D :=
   .seq (agentsSuspend n) (.seq .instant (sessionClose r))
 
-/-- `Conversation::close_as(false)` (crates/web/src/conversation.rs:3562-3602):
-    the root's processes and the agents at once (conversation.rs:3581-3587), then the same
+/-- `Conversation::close_as(false)` (crates/web/src/conversation.rs:3577-3617):
+    the root's processes and the agents at once (conversation.rs:3596-3602), then the same
     ending. -/
 def conversationClose (n : Nat) (r : D) : D :=
   .seq (.par terminate (agentsShutdown n)) (.seq .instant (sessionClose r))
 
-/-- `Hub::end_all` as written (crates/web/src/conversation.rs:4272-4290):
+/-- `Hub::end_all` as written (crates/web/src/conversation.rs:4291-4309):
     `for conversation in all { conversation.suspend().await }`. -/
 def endAll (k : Nat) (c : D) : D := .each k c
 
-/-- `Hub::end_all` as docs/specs/lifecycle.md:437-439 states it ("every
+/-- `Hub::end_all` as docs/specs/lifecycle.md:438-440 states it ("every
     session closes gracefully (concurrently, so the bound is one grace, not
     one per session)"). -/
 def endAllSpec (k : Nat) (c : D) : D := .all k c
@@ -336,7 +336,7 @@ theorem end_all_is_sequential (k x : Nat) (c : D) (hc : bound c = some x) :
 
 /-- The least a conversation costs when one process of its root does not die
     on `SIGTERM`: one grace loop (`SessionAgent::close`,
-    crates/web/src/runtime.rs:29-44 → `Tasks::shutdown`, task.rs:1670-1674 →
+    crates/web/src/runtime.rs:29-44 → `Tasks::shutdown`, task.rs:1690-1694 →
     `Scope::terminate`, process.rs:321-328). -/
 def stubbornConversation : D := terminate
 

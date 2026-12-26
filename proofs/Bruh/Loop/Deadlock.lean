@@ -10,16 +10,16 @@ What is modelled
   cannot end its turn or answer its own requesters before the answer comes: a foreground script
   awaits it (`agents.ask`, `agents.spawn` with `wait: true`: crates/agents/src/script.rs:380-421,
   crates/agents/src/answer.rs), or the requester's requests are held for the background script
-  that awaits it (crates/agents/src/lib.rs:3536-3552).
+  that awaits it (crates/agents/src/lib.rs:3579-3595).
 * An agent is *active* while its turn runs or it holds requests for a task.
 * `ask`: only with the guard. In one session the guard is "the target is below the requester in
-  the tree" (`Agents::queue`, crates/agents/src/lib.rs:1933-1939, `is_descendant`,
-  lib.rs:2716-2729), which makes the target strictly deeper (`depth_of`, lib.rs:2662-2671;
-  creation sets `depth = depth_of(creator) + 1`, lib.rs:1482). Across sessions the only guard is
+  the tree" (`Agents::queue`, crates/agents/src/lib.rs:1947-1953, `is_descendant`,
+  lib.rs:2730-2743), which makes the target strictly deeper (`depth_of`, lib.rs:2676-2685;
+  creation sets `depth = depth_of(creator) + 1`, lib.rs:1496). Across sessions the only guard is
   "not itself" (`Inbox::admit_message`, crates/core/src/inbox.rs:471-473).
 * `start` / `accept`: the target's turn takes queued requests at a boundary (at least one).
 * `finish`: an agent with no blocking wait of its own ends its turn; that answers every request
-  the turn consumed (crates/agents/src/lib.rs:3530-3558).
+  the turn consumed (crates/agents/src/lib.rs:3573-3601).
 * `timeout`: a wait stops blocking its requester because its script reached a deadline or was
   handed to the background (`FOREGROUND_WAIT` = 120 s, crates/core/src/tool.rs:1135,
   crates/core/src/scheduling.rs:107-119; script wall time, crates/script/src/lib.rs:71-72,
@@ -38,7 +38,7 @@ What the model hides, and the assumptions the theorems rest on
 namespace Bruh.Loop.Deadlock
 
 /-- One awaited request: a `Request` whose `Waiter` an `Answer` holds
-(crates/agents/src/lib.rs:699-714, crates/agents/src/answer.rs:81-99). -/
+(crates/agents/src/lib.rs:712-727, crates/agents/src/answer.rs:81-99). -/
 structure Wait where
   requester : Nat
   target : Nat
@@ -48,7 +48,7 @@ structure Wait where
   consumed : Bool
   deriving DecidableEq, Repr
 
-/-- The agents table as far as waiting goes (crates/agents/src/lib.rs:522-552, 633-666). -/
+/-- The agents table as far as waiting goes (crates/agents/src/lib.rs:535-565, 646-679). -/
 structure Sys where
   /-- Requests agents can still send. -/
   fuel : Nat
@@ -60,13 +60,13 @@ structure Sys where
 def Sys.quiescent (s : Sys) : Prop := s.active = [] ∧ s.waits = []
 
 /-- The target's turn consumes the selected queued requests addressed to it
-(crates/core/src/agent.rs:2972-3024; recorded at crates/agents/src/lib.rs:2946-2956). -/
+(crates/core/src/agent.rs:2985-3037; recorded at crates/agents/src/lib.rs:2960-2970). -/
 def consume (b : Nat) (sel : Wait → Bool) (w : Wait) : Wait :=
   if w.target = b ∧ w.consumed = false ∧ sel w = true then { w with consumed := true } else w
 
 /-- The transitions. `guard a b`: `a` may await `b`. `deadlines`: waits can time out.
-`ask`: crates/agents/src/lib.rs:1917-1989; `start`, `accept`: lib.rs:3183-3217 and
-crates/core/src/agent.rs:2936-3045; `finish`: lib.rs:3530-3558; `timeout`:
+`ask`: crates/agents/src/lib.rs:1931-2003; `start`, `accept`: lib.rs:3203-3237 and
+crates/core/src/agent.rs:2949-3058; `finish`: lib.rs:3573-3601; `timeout`:
 crates/core/src/scheduling.rs:107-119. -/
 inductive Step (guard : Nat → Nat → Prop) (deadlines : Bool) : Sys → Sys → Prop
   | ask (s : Sys) (a b : Nat) (blocking : Bool) (f : Nat) :

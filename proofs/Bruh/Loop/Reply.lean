@@ -7,16 +7,16 @@ that consumes it is the answer"), `docs/specs/session-messaging.md` "Notes and e
 requests".
 
 What is modelled
-* In one session, the fold the turn's watcher keeps (`TurnReply`, crates/agents/src/lib.rs:2925-2987,
-  fed at lib.rs:3250-3253): a consumed request clears the candidate (lib.rs:2953-2956);
-  `Event::FinalResponse { text }` replaces it (lib.rs:3252).
+* In one session, the fold the turn's watcher keeps (`TurnReply`, crates/agents/src/lib.rs:2939-3001,
+  fed at lib.rs:3270-3273): a consumed request clears the candidate (lib.rs:2967-2970);
+  `Event::FinalResponse { text }` replaces it (lib.rs:3272).
 * Across sessions, `messaging::Ledger::final_text` (crates/core/src/messaging.rs:172): cleared
   when a request is accepted (messaging.rs:222-226), set by a response without tool calls
-  (`commit_message_response`, crates/core/src/inbox.rs:510-524; crates/core/src/agent.rs:2145-2151).
-* The step in which the model says nothing and nothing was owed (crates/core/src/agent.rs:2045-2051).
+  (`commit_message_response`, crates/core/src/inbox.rs:510-524; crates/core/src/agent.rs:2158-2164).
+* The step in which the model says nothing and nothing was owed (crates/core/src/agent.rs:2055-2061).
 
 Since #108 the code is the specs' reading. Until then a joined descendant reply cleared the
-in-session candidate (lib.rs:2957-2960), and the silent step emitted `Event::FinalResponse { text:
+in-session candidate (lib.rs:2975-2978), and the silent step emitted `Event::FinalResponse { text:
 None }` and called `Ledger::silent` (messaging.rs:248-250), so silence after a final answered
 `(no reply)`. The citations are of the commit in `cited-at`, before that fix.
 
@@ -32,8 +32,8 @@ What the model hides
 namespace Bruh.Loop.Reply
 
 /-- What happens in a turn, as far as its answer text is concerned: the items and final-response
-events the watcher folds (crates/agents/src/lib.rs:2936-2971, 3250-3253) and the silent step
-(crates/core/src/agent.rs:2045-2051). -/
+events the watcher folds (crates/agents/src/lib.rs:2950-2985, 3270-3273) and the silent step
+(crates/core/src/agent.rs:2055-2061). -/
 inductive Ev where
   /-- A request is accepted into the turn. -/
   | request
@@ -51,8 +51,8 @@ inductive Ev where
   | silent
   deriving DecidableEq, Repr
 
-/-- The code's fold: `TurnReply::record` / the `FinalResponse` arm (crates/agents/src/lib.rs:2936-2971,
-3252) and `Ledger::accept` / `response` (crates/core/src/messaging.rs:204-246). A joined reply
+/-- The code's fold: `TurnReply::record` / the `FinalResponse` arm (crates/agents/src/lib.rs:2950-2985,
+3272) and `Ledger::accept` / `response` (crates/core/src/messaging.rs:204-246). A joined reply
 and a silent step leave the candidate as it is (#108). -/
 def step (final : Option Nat) : Ev → Option Nat
   | .request => none
@@ -64,7 +64,7 @@ def step (final : Option Nat) : Ev → Option Nat
   | .silent => final
 
 /-- What the requester receives when the turn ends normally: `TurnReply::reply`
-(crates/agents/src/lib.rs:2978-2986), `Ledger::settle` (crates/core/src/messaging.rs:293-298).
+(crates/agents/src/lib.rs:2998-3006), `Ledger::settle` (crates/core/src/messaging.rs:289-294).
 `none` is the text `(no reply)`. -/
 def answer (evs : List Ev) : Option Nat := evs.foldl step none
 

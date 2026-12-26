@@ -278,10 +278,10 @@ theorem background_task_accounted (acts : List Act) (t : Task)
 
 /-- A trace in which no marker is drained while its task is observed: the
     scheduling discipline of the code. `accept_inbox` runs only between model
-    steps (agent.rs:1897), after every call of the previous response has
-    settled (`run_calls`, agent.rs:2193-2274), and an `Observation` lives only
+    steps (agent.rs:1904), after every call of the previous response has
+    settled (`run_calls`, agent.rs:2206-2287), and an `Observation` lives only
     inside such a call (crates/core/src/scheduling.rs:95;
-    crates/core/src/execution.rs:1534, on a hidden task). -/
+    crates/core/src/execution.rs:1537, on a hidden task). -/
 def Disciplined (acts : List Act) : Prop := ∀ a ∈ acts, ∀ i, a ≠ .drainObserved i
 
 theorem no_hazard_step (s : State) (a : Act) (ha : ∀ i, a ≠ .drainObserved i)
@@ -356,8 +356,8 @@ theorem notice_is_owed (acts : List Act) (hd : Disciplined acts) (t : Task)
 
 /-- The undisciplined trace: a background task is observed, finishes, its
     marker is drained while it is still observed (so it is discarded:
-    agent.rs:3034-3039), and the observer goes away without collecting
-    (`Observation::drop` only wakes, task.rs:527-537). -/
+    agent.rs:3047-3052), and the observer goes away without collecting
+    (`Observation::drop` only wakes, task.rs:530-540). -/
 def noticeLostTrace : List Act :=
   [.spawn .bg true, .install 0, .start 0, .observe 0, .finish 0 false, .push 0,
    .drainObserved 0, .unobserve 0]
