@@ -54,7 +54,8 @@ is a `script`, effectful and not a machine tool. A script sent to the
 background changes it too, under the guard argued at `Step.attachBg`. Where the calls run is in the
 journal (`Fact::Attached`), so the theorems hold across an attachment, up to
 the case `Bruh.Durable.never_both_unless_moved` names. `Tasks` assumes that a task's facts ride in the batches
-the spec names; #102, #103 and #114 are the executions where they do not.
+the spec names; `Lifecycle.TaskFacts.applyFixed`, the queue the code has since
+the fix of #102, #103 and #114, is proved to put them there.
 
 **`Bruh.Config`.** `Managed` and `Drained` are generations, leases and the wait
 for the last lease; `Runtime` one managed section's task against the hub; `Hub`
@@ -90,14 +91,14 @@ the counterexample refuted is proved in its place.
 |---|---|
 | `Bruh.Config.Mcp.Mounts.collision_leaves_revoked_tools_published` | #99, fixed by #118; the model has not followed yet |
 | `Bruh.Lifecycle.Tasks.foreground_starvation`, `Bruh.Lifecycle.Tasks.handed_off_work_keeps_its_foreground_permit` | #101, fixed by #122; the model has not followed yet |
-| `Bruh.Lifecycle.TaskFacts.code_start_never_journaled` | #102 |
-| `Bruh.Lifecycle.TaskFacts.code_settled_before_started` | #103 |
+| `Bruh.Lifecycle.TaskFacts.code_start_never_journaled` | #102, fixed: the code is `applyFixed` |
+| `Bruh.Lifecycle.TaskFacts.code_settled_before_started` | #103, fixed: the code is `applyFixed` |
 | `Bruh.Loop.Reply.silent_step_erases_the_answer` | #108 |
 | `Bruh.Lifecycle.Deadline.end_all_is_sequential`, `Bruh.Lifecycle.Deadline.sequential_close_exceeds_watchdog` | #109, fixed by #134; the model has not followed yet |
 | `Bruh.Loop.Deadlock.cross_session_ask_cycle_deadlocks` | #111 |
 | `Bruh.Loop.Inbox.commit_failure_discards_slice_tail` | #112 |
 | `Bruh.Config.Providers.superseded_build_is_published` | #113 |
-| `Bruh.Lifecycle.TaskFacts.code_spool_removed_before_result` | #114 |
+| `Bruh.Lifecycle.TaskFacts.code_spool_removed_before_result` | #114, fixed: the code is `applyFixed` |
 | `Bruh.Lifecycle.Retire.code_deleted_agent_acts` | #117 |
 
 `Bruh.Lifecycle.TaskFacts` and `Bruh.Lifecycle.Retire` also hold the repaired

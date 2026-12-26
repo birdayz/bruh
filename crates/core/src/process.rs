@@ -62,6 +62,29 @@ pub const SESSION_ENV: &str = "BRUH_SESSION";
 /// Local working storage belonging to the captured session, when available.
 pub const SCRATCH_ENV: &str = "BRUH_SCRATCH";
 
+/// A particular invocation's result, shared by work it admits. This is not
+/// keyed on a call ID: a provider can reuse an ID in a later response.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ResultGate(Arc<AtomicBool>);
+
+impl ResultGate {
+    pub(crate) fn release(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn ready(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl PartialEq for ResultGate {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ResultGate {}
+
 /// The session journal of the agent whose work runs in this task, if it has one.
 ///
 /// Entered by the agent around its tool calls and carried like a [`Scope`]
@@ -77,6 +100,10 @@ pub struct Journal {
     /// made itself: a call a script makes is part of the script's call, and
     /// sharing its id would make two commands one.
     call: Option<Arc<str>>,
+    /// The agent invocation whose result this work's outcome reaches: the
+    /// call itself, or the script whose host call this is. Unlike `call` it
+    /// is kept for a script's calls, which can settle tasks (see `task`).
+    result_gate: Option<ResultGate>,
 }
 
 impl Journal {
@@ -85,6 +112,7 @@ impl Journal {
             path: path.map(Arc::from),
             scratchpad: None,
             call: None,
+            result_gate: None,
         }
     }
 
@@ -98,6 +126,15 @@ impl Journal {
     pub fn without_call(mut self) -> Self {
         self.call = None;
         self
+    }
+
+    pub(crate) fn with_result_gate(mut self, gate: Option<ResultGate>) -> Self {
+        self.result_gate = gate;
+        self
+    }
+
+    pub(crate) fn result_gate(&self) -> Option<&ResultGate> {
+        self.result_gate.as_ref()
     }
 
     /// The agent's tool call this work belongs to, if it is one.

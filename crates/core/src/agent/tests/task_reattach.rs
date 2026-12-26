@@ -899,3 +899,363 @@ async fn a_notified_task_does_not_keep_its_journal_listed() {
     .await;
     assert!(next.tasks().take(id).unwrap().text.contains("finished"));
 }
+
+// ---- In which batch a task's facts ride (#102, #103, #114) ----
+//
+// The queue is `Bruh.Lifecycle.TaskFacts.applyFixed`; these are the traces of
+// `code_start_never_journaled`, `code_settled_before_started` and
+// `code_spool_removed_before_result` against the real agent.
+
+/// A tool that answers once `Scripted` has done what it was asked (or after
+/// 5 s), so its result is committed after that and before `Scripted`'s.
+struct Now(Arc<tokio::sync::Notify>);
+
+#[async_trait]
+impl Tool for Now {
+    async fn run(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.0.notified()).await;
+        ToolOut::Done(Done::ok("now"))
+    }
+}
+
+/// Whether the result of call `id` is in the journal.
+fn journaled(batches: &Mutex<Vec<Vec<SessionRecord>>>, id: &str) -> bool {
+    batches.lock().unwrap().iter().flatten().any(
+        |record| matches!(record, SessionRecord::Item(Item::ToolResult { id: done, .. }) if done == id),
+    )
+}
+
+fn receipt_id(receipt: &serde_json::Value) -> String {
+    let object = match receipt {
+        serde_json::Value::String(text) => serde_json::from_str(text).unwrap(),
+        other => other.clone(),
+    };
+    object["future_id"].as_str().expect("a receipt").to_owned()
+}
+
+/// A coordinator (as `script` is) that does what its arguments say, lets
+/// `now` answer, then waits (up to 5 s) until the result of the call named
+/// `after` is in the journal, and says whether it saw it:
+/// - `start_cancel`: start `hang` in the background and cancel it;
+/// - `collect`: collect the task with that handle.
+struct Scripted(
+    Arc<Mutex<Vec<Vec<SessionRecord>>>>,
+    Arc<tokio::sync::Notify>,
+);
+
+#[async_trait]
+impl crate::execution::Coordinator for Scripted {
+    async fn execute(
+        &self,
+        args: serde_json::Value,
+        host: Arc<dyn crate::execution::Host>,
+    ) -> Result<serde_json::Value, String> {
+        let mut collected = serde_json::Value::Null;
+        if args["start_cancel"].as_bool() == Some(true) {
+            let receipt = host.call("hang", serde_json::json!({})).await?;
+            let id = receipt_id(&receipt);
+            host.call("tasks", serde_json::json!({"action": "cancel", "id": id}))
+                .await?;
+        }
+        if let Some(handle) = args["collect"].as_str() {
+            collected = host
+                .call(
+                    "tasks",
+                    serde_json::json!({"action": "collect", "id": handle}),
+                )
+                .await?;
+        }
+        self.1.notify_one();
+        let after = args["after"].as_str().unwrap_or_default();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut saw = journaled(&self.0, after);
+        while !saw && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            saw = journaled(&self.0, after);
+        }
+        Ok(serde_json::json!({ "saw": saw, "collected": collected }))
+    }
+}
+
+#[async_trait]
+impl Tool for Scripted {
+    fn coordinator(&self) -> Option<&dyn crate::execution::Coordinator> {
+        Some(self)
+    }
+    async fn run(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
+        unreachable!("a coordinator runs through its host")
+    }
+}
+
+fn register_scripted(tools: &Registry, batches: &Arc<Mutex<Vec<Vec<SessionRecord>>>>) {
+    let done = Arc::new(tokio::sync::Notify::new());
+    tools
+        .register(Arc::new(Now(done.clone())), definition("now", Async::Never))
+        .unwrap();
+    tools
+        .register(
+            Arc::new(Scripted(batches.clone(), done)),
+            definition("scripted", Async::Never),
+        )
+        .unwrap();
+}
+
+fn result_of(records: &[SessionRecord], call: &str) -> String {
+    records
+        .iter()
+        .find_map(|record| match record {
+            SessionRecord::Item(Item::ToolResult { id, output, .. }) if id == call => {
+                Some(output.clone())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no result of {call}"))
+}
+
+/// #114: the results of a parallel group are committed as each call
+/// returns, not once the whole group has: a call that returned is durable
+/// while a slower one of its group still runs.
+#[tokio::test]
+async fn a_result_is_committed_when_its_call_returns_not_with_its_group() {
+    let session = Session::new();
+    let (mut agent, _) = session.agent(vec![
+        vec![
+            call("n1", "now", "{}"),
+            call("s2", "scripted", r#"{"after":"n1"}"#),
+        ],
+        vec![Item::assistant("done")],
+    ]);
+    register_scripted(&agent.tool_registry(), &session.batches);
+    let (tx, _rx) = crate::event::channel();
+    agent.run("go", &tx).await.unwrap();
+    let out = result_of(&session.records(), "s2");
+    assert!(
+        out.contains(r#""saw":true"#),
+        "n1's result was not journaled while s2 ran: {out}"
+    );
+}
+
+/// A coordinator that waits to be released, then starts `hang` in the
+/// background: after its own receipt was committed.
+struct LateCode(Arc<tokio::sync::Notify>);
+
+#[async_trait]
+impl crate::execution::Coordinator for LateCode {
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        host: Arc<dyn crate::execution::Host>,
+    ) -> Result<serde_json::Value, String> {
+        self.0.notified().await;
+        host.call("hang", serde_json::json!({})).await
+    }
+}
+
+#[async_trait]
+impl Tool for LateCode {
+    fn coordinator(&self) -> Option<&dyn crate::execution::Coordinator> {
+        Some(self)
+    }
+    async fn run(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
+        unreachable!("a coordinator runs through its host")
+    }
+}
+
+/// #102: background work a *background* script starts after its own receipt
+/// was committed is journaled with the next batch, and so is reported lost
+/// after a restart rather than forgotten.
+#[tokio::test]
+async fn a_task_a_background_script_starts_later_is_journaled() {
+    let session = Session::new();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (mut agent, _) = session.agent(vec![
+        vec![call("s1", "late", r#"{"background":true}"#)],
+        vec![Item::assistant("started")],
+        vec![Item::assistant("noted")],
+    ]);
+    agent
+        .tool_registry()
+        .register(
+            Arc::new(LateCode(release.clone())),
+            definition("late", Async::Sometimes),
+        )
+        .unwrap();
+    let (tx, _rx) = crate::event::channel();
+    agent.run("go", &tx).await.unwrap();
+    assert_eq!(session.started().len(), 1);
+
+    release.notify_one();
+    eventually("the nested background task never appeared", || {
+        agent.tasks().listing().len() == 2
+    })
+    .await;
+    let listing = agent.tasks().listing();
+    let hang = listing.iter().find(|t| t.tool == "hang").unwrap();
+    let handle = agent.tasks().public_id(hang.id);
+    // The script's completion notice is the next batch.
+    assert!(agent.run_pending(&tx).await.unwrap());
+    let started = session.started();
+    assert!(
+        started.iter().any(|task| task.id == handle),
+        "the nested task was never journaled: {started:?}"
+    );
+    assert!(session.open(&handle));
+
+    drop(agent);
+    let (mut next, _) = session.agent(vec![]);
+    next.recover(session.records()).unwrap();
+    let id = next
+        .tasks()
+        .parse_public_id(&handle)
+        .expect("the nested task is taken back after a restart");
+    assert_eq!(next.tasks().state(id), Some(crate::task::State::Failed));
+}
+
+/// #103: a task started and cancelled inside one call, while another call of
+/// its group is committed first, has its `TaskSettled` journaled after its
+/// `TaskStarted`, and the fold closes it.
+#[tokio::test]
+async fn a_task_is_never_settled_in_the_journal_before_it_is_started() {
+    let session = Session::new();
+    let (mut agent, _) = session.agent(vec![
+        vec![
+            call("n1", "now", "{}"),
+            call("s2", "scripted", r#"{"start_cancel":true,"after":"n1"}"#),
+        ],
+        vec![Item::assistant("done")],
+    ]);
+    register_scripted(&agent.tool_registry(), &session.batches);
+    let (tx, _rx) = crate::event::channel();
+    agent.run("go", &tx).await.unwrap();
+    let records = session.records();
+    let order: Vec<String> = records
+        .iter()
+        .filter_map(|record| match record {
+            SessionRecord::Durable(Fact::TaskStarted(_)) => Some("TaskStarted".to_owned()),
+            SessionRecord::Durable(Fact::TaskSettled { .. }) => Some("TaskSettled".to_owned()),
+            SessionRecord::Item(Item::ToolResult { id, .. }) => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, ["n1", "s2", "TaskStarted", "TaskSettled"]);
+    let started = session.started();
+    assert_eq!(started.len(), 1);
+    assert!(
+        !session.open(&started[0].id),
+        "the cancelled task folds open"
+    );
+    assert!(!Durable::fold(&records).needs_work_at(&session.path));
+}
+
+/// A journal that also notes, at each batch, whether a spool still exists.
+struct Probed {
+    path: PathBuf,
+    batches: Arc<Mutex<Vec<Vec<SessionRecord>>>>,
+    spool: PathBuf,
+    seen: Arc<Mutex<Vec<bool>>>,
+}
+
+impl SessionWriter for Probed {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+    fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+        self.seen.lock().unwrap().push(self.spool.exists());
+        self.batches.lock().unwrap().push(records.to_vec());
+        Ok(())
+    }
+    fn sync(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn set_working(&mut self, _working: bool) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// #114 (G3): a script collects a finished command's task while another call
+/// of its group is committed. The task's `TaskSettled`, and the removal of its
+/// spool, wait for the script's result, which holds the collected output: a
+/// crash in between loses nothing.
+#[tokio::test]
+async fn a_collected_task_is_settled_with_the_result_that_collected_it() {
+    let session = Session::new();
+    let (first, ids) = session.first_run("echo precious-output", false).await;
+    let handle = ids[0].clone();
+    let spool = session.spool("c1");
+    eventually("the command never finished", || spool.join("exit").exists()).await;
+    drop(first);
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let tools = crate::tools::builtin();
+    register_scripted(&tools, &session.batches);
+    let collect = serde_json::json!({ "collect": handle, "after": "n1" }).to_string();
+    let provider = Script::new(vec![
+        vec![call("n1", "now", "{}"), call("s2", "scripted", &collect)],
+        vec![Item::assistant("collected")],
+    ]);
+    let before = session.batches.lock().unwrap().len();
+    let mut next = Agent::new(
+        provider,
+        tools,
+        ToolCtx {
+            cwd: session.cwd.clone(),
+        },
+    )
+    .with_session(Box::new(Probed {
+        path: session.path.clone(),
+        batches: session.batches.clone(),
+        spool: spool.clone(),
+        seen: seen.clone(),
+    }));
+    next.recover(session.records()).unwrap();
+    let id = next.tasks().parse_public_id(&handle).unwrap();
+    eventually("the recorded result never arrived", || {
+        next.tasks().state(id) == Some(crate::task::State::Finished)
+    })
+    .await;
+    let (tx, _rx) = crate::event::channel();
+    assert!(next.run_pending(&tx).await.unwrap());
+
+    let batches = session.batches.lock().unwrap().clone();
+    let seen = seen.lock().unwrap().clone();
+    let has = |batch: &Vec<SessionRecord>, call: &str| {
+        batch.iter().any(
+            |record| matches!(record, SessionRecord::Item(Item::ToolResult { id, .. }) if id == call),
+        )
+    };
+    let settled = |batch: &Vec<SessionRecord>| {
+        batch
+            .iter()
+            .any(|record| matches!(record, SessionRecord::Durable(Fact::TaskSettled { .. })))
+    };
+    let n1 = batches
+        .iter()
+        .position(|b| has(b, "n1"))
+        .expect("n1's batch");
+    let s2 = batches
+        .iter()
+        .position(|b| has(b, "s2"))
+        .expect("s2's batch");
+    assert!(n1 < s2, "the script waits for n1");
+    assert!(result_of(&batches[s2], "s2").contains("precious-output"));
+    assert!(
+        !settled(&batches[n1]),
+        "TaskSettled rode another call's batch"
+    );
+    assert!(settled(&batches[s2]), "TaskSettled is not with the collect");
+    assert!(
+        seen[s2 - before],
+        "the spool went before the collect's result"
+    );
+    assert!(!spool.exists(), "the settled task's spool is removed");
+
+    // A crash right after n1's batch: the task is still open, its spool
+    // still there, and a successor takes it back with its output.
+    let crashed: Vec<SessionRecord> = batches[..=n1].concat();
+    assert!(
+        Durable::fold(&crashed)
+            .tasks
+            .iter()
+            .any(|open| open.task.id == handle)
+    );
+}

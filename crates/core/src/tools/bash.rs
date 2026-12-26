@@ -495,7 +495,18 @@ impl Tool for Bash {
                 Some(Err(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     return Done::err("this call is already being run");
                 }
-                // Without a spool the command runs as it always did.
+                // A call whose journal records it as started, with no spool,
+                // is one recovery runs again: so it must never have run.
+                Some(Err(e)) if spool.as_ref().is_some_and(crate::spool::Spool::durable) => {
+                    let dir = spool.as_ref().map(|spool| spool.dir().display().to_string());
+                    return Done::err(format!(
+                        "the command was not run: its spool {} could not be created ({e}). \
+                         Without it a restart could not tell whether it ran, and would run it again.",
+                        dir.unwrap_or_default()
+                    ));
+                }
+                // A temporary spool only saves output: without one the
+                // command runs as it always did.
                 Some(Err(_)) => spool = None,
                 _ => {}
             }
@@ -3199,6 +3210,37 @@ mod tests {
             .with_call(id)
             .enter(run(&Bash::default(), ctx, args))
             .await
+    }
+
+    /// #114 (F6): a command whose durable spool cannot be created is not run.
+    /// Run unsupervised, it would be run a second time after a restart: its
+    /// call is journaled as started, and no spool says it ran.
+    #[tokio::test]
+    async fn a_command_without_its_durable_spool_is_not_run() {
+        let (dir, ctx) = fixture();
+        let journal = dir.path().join("session.jsonl");
+        std::fs::write(&journal, "").unwrap();
+        // The call's spool cannot be made: its parent is read-only.
+        use std::os::unix::fs::PermissionsExt;
+        let calls = dir.path().join("session.jsonl.calls");
+        std::fs::create_dir(&calls).unwrap();
+        std::fs::set_permissions(&calls, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if std::fs::create_dir(calls.join("probe")).is_ok() {
+            // Root ignores the mode: nothing to test here.
+            return;
+        }
+        let marker = dir.path().join("ran");
+        let out = call(
+            &journal,
+            "c1",
+            &ctx,
+            json!({ "command": format!("touch {}", marker.display()) }),
+        )
+        .await;
+        std::fs::set_permissions(&calls, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(out.is_error, "{}", out.text);
+        assert!(out.text.contains("was not run"), "{}", out.text);
+        assert!(!marker.exists(), "the command ran without its spool");
     }
 
     fn spool_of(journal: &Path, id: &str) -> PathBuf {

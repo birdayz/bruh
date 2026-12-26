@@ -279,9 +279,9 @@ coarse, or out of date, to see what the code does:
 3. A call's effect kind is a constant. In the code it is the tool's class on
    the agent's journaled target (`Attached`), which recovery restores before
    it classifies, plus the spool rule for detached calls.
-4. Calls start and finish one at a time. The code starts a group with one
-   fact, which is as safe, and commits the group's results together, once
-   every call of it has returned. Known gap: #114.
+4. Calls start one at a time. The code starts a group with one fact, which
+   is as safe; it commits each result when its call returns, as `Finish`
+   does.
 5. An `Ask` call stays started across exits and is answered by the reply,
    through an outbox and an acknowledgement. In the code a request to an
    agent is an effectful call, answered as lost after an exit, and its reply
@@ -317,9 +317,19 @@ There is no `StepStarted`: recovery treats "ready" and "sampling" alike (send
 the request again), so the fact would only cost a write per step. Assistant
 items and tool results are the model's `Complete` and `Finish`; they, not
 inputs, reset the attempt count, so a turn that crashes the host on every
-attempt still runs out of attempts. A result is committed when
-its call has returned. Known gap: #114 (the results of a group of calls are
-committed together, once every call of the group has returned).
+attempt still runs out of attempts. A result is committed when its call has
+returned, not when the rest of its group has: the journal holds a group's
+results in the order they returned, which is the order replay reads back, and a
+result the user was shown survives an exit while a slower call of its group
+still runs.
+
+If the turn is recovered after a silent or reasoning-only response and
+before its end was recorded, history has no final assistant message. Recovery
+can ask the provider again instead of resting as the original turn would
+([`Bruh.Durable.Phase.reasoning_only_differs`](../../proofs/Bruh/Durable/Phase.lean),
+[`Bruh.Durable.Phase.silent_step_differs`](../../proofs/Bruh/Durable/Phase.lean)).
+The journal does not say which input asked for no answer, so history alone
+cannot tell that rest from a step still owed.
 
 - **Recovery** is `Agent::recover`, used by every executor that continues a
   journal: the daemon and web on open, the agents table for children, the TUI
@@ -360,7 +370,9 @@ committed together, once every call of the group has returned).
   reports the command cut off.
 - **Background tasks**: a task outlives its call, so it has facts of its own:
   `TaskStarted` (committed with the receipt that names it), `TaskNotified`
-  and `TaskSettled`. Known gap: #102, #103, #114. Replaying the journal that
+  and `TaskSettled`, each in a batch that holds what justifies it
+  ([lifecycle](../specs/lifecycle.md#background-tasks-across-a-restart)).
+  Replaying the journal that
   wrote them re-registers each
   unsettled task under its original `future_id`. A local `bash` task runs its
   call again by call id, against a spool of its own

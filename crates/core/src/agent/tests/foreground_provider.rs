@@ -314,14 +314,16 @@ async fn foreground_provider_entire_response_batch_settles_before_queued_input()
                 )
             })
             .collect();
-        assert!(
-            results.windows(2).all(|pair| pair[0] < pair[1]),
-            "results must retain provider call order"
-        );
+        if concurrency == Concurrency::Exclusive {
+            assert!(results.windows(2).all(|pair| pair[0] < pair[1]));
+        }
         let notes: Vec<_> = (0..N)
             .map(|index| input_index(&request, &format!("note-{index}")))
             .collect();
-        assert!(results[N - 1] < notes[0], "input split the response batch");
+        assert!(
+            results.iter().all(|result| *result < notes[0]),
+            "input split the response batch"
+        );
         assert!(notes.windows(2).all(|pair| pair[0] < pair[1]));
         assert_eq!(provider.requests(), 2);
         assert_eq!(h.cancelled.load(Ordering::SeqCst), 0);

@@ -2177,9 +2177,8 @@ impl Agent {
 
             // Run neighbours together where every tool in the run said it is
             // safe to. Order is still the model's: a run of parallel-safe calls
-            // goes at once, an exclusive call goes alone, and results are
-            // recorded in the order they were asked for so history does not
-            // depend on which finished first.
+            // goes at once, and an exclusive call goes alone. Each result is
+            // committed when it returns, before advancing to the next batch.
             //
             // This orders direct calls within this response, not continuing
             // operations or nested calls. Tool I/O remains optimistic; a pending
@@ -2212,12 +2211,8 @@ impl Agent {
                 });
             }
 
-            // Report each as it lands (one proposing plugin facts ends once
-            // they are committed, its durable Item before its ToolEnd), record
-            // them all in the order asked for. Those are different orders on purpose: a user watching
-            // wants the fast one now, and history that depended on which
-            // call happened to win would not replay the same twice.
-            let mut done: Vec<Option<Done>> = (0..group.len()).map(|_| None).collect();
+            // Commit each result before showing it, even while slower calls
+            // in the group are still running.
             {
                 // Each invocation owns only its execution inputs. Keeping
                 // &Agent across these awaits would require every mutable
@@ -2255,128 +2250,113 @@ impl Agent {
                     .collect();
 
                 while let Some((i, out)) = self.during_controls(running.next(), tx).await? {
-                    // A result proposing plugin facts is not yet what the
-                    // conversation holds: they may be refused below. It
-                    // ends once committed, as what was committed.
-                    if out.records.is_empty() {
-                        let _ = tx.send(Event::ToolEnd {
-                            id: group[i].id.clone(),
-                            output: out.text.clone(),
-                            output_kind: out.output_kind,
-                            metadata: Box::new(out.metadata.clone()),
-                            elapsed: out.elapsed,
-                            is_error: out.is_error,
-                            presentation: out.presentation.clone(),
-                        });
-                    }
-                    done[i] = Some(out);
+                    self.commit_result(&group[i], out, tx)?;
                 }
             }
+        }
+        Ok(())
+    }
 
-            for (c, out) in group.into_iter().zip(done) {
-                // Every future either yielded or panicked into a `Done`, so
-                // a gap here would be a bug in this loop rather than a tool
-                // failure.
-                let mut out = out.expect("a tool call produced no result");
-                let trace_presentation = out.presentation.clone();
-                // A presentation built from what the call did (the commits
-                // it made, the tests it ran) cannot be rebuilt from its call
-                // and result on resume, so it is kept, as a script's is.
-                let unrebuildable = !out.commits().is_empty()
-                    || !out.pushes().is_empty()
-                    || !out.tests().is_empty()
-                    || !out.skills().is_empty()
-                    || !out.messages().is_empty();
-                let trace = std::mem::take(&mut out.execution_trace);
-                let omitted = std::mem::take(&mut out.execution_omitted);
-                let facts = std::mem::take(&mut out.records);
-                let owner = out.records_owner.take();
-                let deferred = !facts.is_empty();
-                let mut next = self.state.clone();
-                let at = next.tool_finished(c.id.clone(), out)?;
-                let mut records: Vec<_> = next.items()[at..]
+    /// Commit the result of call `c`, the moment it lands.
+    fn commit_result(
+        &mut self,
+        c: &crate::state::PendingCall,
+        mut out: Done,
+        tx: &EventTx,
+    ) -> Result<()> {
+        let trace_presentation = out.presentation.clone();
+        // A presentation built from what the call did (the commits
+        // it made, the tests it ran) cannot be rebuilt from its call
+        // and result on resume, so it is kept, as a script's is.
+        let unrebuildable = !out.commits().is_empty()
+            || !out.pushes().is_empty()
+            || !out.tests().is_empty()
+            || !out.skills().is_empty()
+            || !out.messages().is_empty();
+        let trace = std::mem::take(&mut out.execution_trace);
+        let omitted = std::mem::take(&mut out.execution_omitted);
+        let facts = std::mem::take(&mut out.records);
+        let owner = out.records_owner.take();
+        let mut next = self.state.clone();
+        let at = next.tool_finished(c.id.clone(), out)?;
+        let mut records: Vec<_> = next.items()[at..]
+            .iter()
+            .cloned()
+            .map(SessionRecord::Item)
+            .collect();
+        if !trace.is_empty() || !omitted.is_empty() || unrebuildable {
+            records.push(SessionRecord::Execution(crate::session::ExecutionTrace {
+                call_id: c.id.clone(),
+                calls: trace,
+                omitted,
+                presentation: trace_presentation,
+            }));
+        }
+        records.extend(facts.iter().cloned().map(SessionRecord::Plugin));
+        if !facts.is_empty() {
+            let admitted = owner
+                .as_deref()
+                .ok_or_else(|| {
+                    anyhow::anyhow!("tool is not registered to emit plugin records")
+                })
+                .and_then(|owner| crate::plugin::validate_owned(owner, &facts))
+                .and_then(|()| self.plugins.preflight(&records));
+            if let Err(error) = admitted {
+                let _ = tx.send(Event::Error(diagnostic_error(&error)));
+                next = self.state.clone();
+                let at = next.tool_finished(
+                    c.id.clone(),
+                    Done::err(format!("plugin load rejected: {}", model_error(&error))),
+                )?;
+                records = next.items()[at..]
                     .iter()
                     .cloned()
                     .map(SessionRecord::Item)
                     .collect();
-                if !trace.is_empty() || !omitted.is_empty() || unrebuildable {
-                    records.push(SessionRecord::Execution(crate::session::ExecutionTrace {
-                        call_id: c.id.clone(),
-                        calls: trace,
-                        omitted,
-                        presentation: trace_presentation,
-                    }));
-                }
-                records.extend(facts.iter().cloned().map(SessionRecord::Plugin));
-                if !facts.is_empty() {
-                    let admitted = owner
-                        .as_deref()
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("tool is not registered to emit plugin records")
-                        })
-                        .and_then(|owner| crate::plugin::validate_owned(owner, &facts))
-                        .and_then(|()| self.plugins.preflight(&records));
-                    if let Err(error) = admitted {
-                        let _ = tx.send(Event::Error(diagnostic_error(&error)));
-                        next = self.state.clone();
-                        let at = next.tool_finished(
-                            c.id.clone(),
-                            Done::err(format!("plugin load rejected: {}", model_error(&error))),
-                        )?;
-                        records = next.items()[at..]
-                            .iter()
-                            .cloned()
-                            .map(SessionRecord::Item)
-                            .collect();
-                    }
-                }
-                self.commit_state(next, &records, tx)?;
-                if deferred {
-                    // The end of a call whose facts waited: what was committed,
-                    // a refusal included, and never what was only proposed.
-                    let committed = records.iter().find_map(|record| match record {
-                        SessionRecord::Item(Item::ToolResult {
-                            id,
-                            output,
-                            output_kind,
-                            metadata,
-                            elapsed,
-                            is_error,
-                            presentation,
-                            ..
-                        }) if *id == c.id => Some(Event::ToolEnd {
-                            id: id.clone(),
-                            output: output.clone(),
-                            output_kind: *output_kind,
-                            metadata: Box::new(metadata.clone()),
-                            elapsed: *elapsed,
-                            is_error: *is_error,
-                            presentation: presentation.clone(),
-                        }),
-                        _ => None,
-                    });
-                    if let Some(end) = committed {
-                        let _ = tx.send(end);
-                    }
-                }
-                if records
-                    .iter()
-                    .any(|record| matches!(record, SessionRecord::Execution(_)))
-                {
-                    self.execution_audit.remove(self.inbox.generation(), &c.id);
-                }
-                // The journal has the result now: a detached command's spool
-                // has nothing left to tell a later executor.
-                // Not while a background task this call became still runs
-                // in it: only settling the task may remove it.
-                if let Some(journal) = self.session_path()
-                    && !self.tasks.holds_spool(&c.id)
-                {
-                    crate::spool::collect(journal, std::slice::from_ref(&c.id));
-                }
-                self.announce(tx);
             }
         }
+        self.commit_state(next, &records, tx)?;
+        // Report the committed result, not a proposal plugin preflight refused.
+        let committed = records.iter().find_map(|record| match record {
+            SessionRecord::Item(Item::ToolResult {
+                id,
+                output,
+                output_kind,
+                metadata,
+                elapsed,
+                is_error,
+                presentation,
+                ..
+            }) if *id == c.id => Some(Event::ToolEnd {
+                id: id.clone(),
+                output: output.clone(),
+                output_kind: *output_kind,
+                metadata: Box::new(metadata.clone()),
+                elapsed: *elapsed,
+                is_error: *is_error,
+                presentation: presentation.clone(),
+            }),
+            _ => None,
+        });
+        if let Some(end) = committed {
+            let _ = tx.send(end);
+        }
+        if records
+            .iter()
+            .any(|record| matches!(record, SessionRecord::Execution(_)))
+        {
+            self.execution_audit.remove(self.inbox.generation(), &c.id);
+        }
+        // The journal has the result now: a detached command's spool
+        // has nothing left to tell a later executor.
+        // Not while a background task this call became still runs
+        // in it: only settling the task may remove it.
+        if let Some(journal) = self.session_path()
+            && !self.tasks.holds_spool(&c.id)
+        {
+            crate::spool::collect(journal, std::slice::from_ref(&c.id));
+        }
+        self.announce(tx);
         Ok(())
     }
 
@@ -2584,8 +2564,10 @@ impl Agent {
             user_request: self.plugins.user_request(),
             extension,
             extension_operations,
+            // The script's own calls inherit its gate without its spool ID.
             journal: crate::process::Journal::new(self.session_path())
-                .with_scratchpad(self.scratchpad()),
+                .with_scratchpad(self.scratchpad())
+                .with_result_gate(self.session.as_ref().map(|_| self.tasks.begin_result(call_id))),
             handoffs: None,
             background: false,
             calls: self.execution_calls.clone(),
@@ -7733,10 +7715,9 @@ mod tests {
         );
     }
 
-    /// And history keeps the model's order regardless, so a replay does not
-    /// depend on which call happened to win the race.
-    #[tokio::test]
-    async fn history_keeps_the_order_the_model_asked_for() {
+    /// History preserves the order in which the results were committed.
+    #[tokio::test(start_paused = true)]
+    async fn history_keeps_the_order_in_which_results_landed() {
         let p = Script::new(vec![
             vec![
                 call("slow", "sleep", r#"{"ms":400}"#),
@@ -7757,7 +7738,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(ids, vec!["slow", "fast"]);
+        assert_eq!(ids, vec!["fast", "slow"]);
     }
 
     /// Names only: the metadata half of a store, for the naming action.
