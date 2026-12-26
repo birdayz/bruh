@@ -1078,6 +1078,10 @@ async fn a_loss_before_the_terminal_has_shown_the_reconnect_reconnects_again() {
     let second = attached.shown().await;
     assert_eq!(second.items.len(), 3);
     assert_eq!(second.reconnected.unwrap().error, "lost again");
+    // Past the first reconnect and the second loss: connected after that.
+    attached.until(ConnectionState::is_connected).await;
+    let lost_again = attached.offline().await;
+    assert!(reason(&lost_again).contains("lost again"), "{lost_again:?}");
     attached.until(ConnectionState::is_connected).await;
     assert_eq!(fake.watched.lock().unwrap().len(), 3);
     attached.detach().await;
