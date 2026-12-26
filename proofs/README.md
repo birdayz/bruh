@@ -193,18 +193,9 @@ the ones to read; their new numbers are a guess to correct by hand. Then
 
 ### Citations not read
 
-The move of the pin to 46f39847 crossed #136, #137, #144 and #145. The
-citations of `Bruh.Lifecycle` were read again, except those of `Handoffs`.
-These others changed text between the pins, keep the number the move guessed,
-and have not been read against the new code. `drift` no longer reports them,
-so they are listed here, by Lean file, until a change reads them and takes
-them off (#173; `Handoffs`: #168):
-
-- `Lifecycle/Handoffs.lean`: every citation of `handoffs.rs`, rewritten by
-  #136.
-- `Durable/Tasks.lean`, `Durable/Fold.lean` (the fact `CopiedHistory` of #144
-  is not in the model), `Durable/Journal.lean`.
-- `Loop/Inbox.lean`.
+The citations of `Lifecycle/Handoffs.lean` to `handoffs.rs`, rewritten by
+#136, still have the numbers guessed when the pin moved to 46f39847.
+`drift` no longer reports them. #168 tracks reading them against the new code.
 
 ## The audit
 

@@ -8,11 +8,11 @@ model still owes an answer).
 
 Code modelled:
 
-* `crates/core/src/durable.rs:38-81`    `Fact`
+* `crates/core/src/durable.rs:38-84`    `Fact`
 * `crates/core/src/durable.rs:113-137`   `Durable`
-* `crates/core/src/durable.rs:142-217`  `Durable::fold` / `Durable::apply`
+* `crates/core/src/durable.rs:142-221`  `Durable::fold` / `Durable::apply`
 * `crates/core/src/durable.rs:234-241`  `needs_work`, `may_resume`
-* `crates/core/src/durable.rs:297-306`  `needs_work_at`
+* `crates/core/src/durable.rs:297-313`  `needs_work_at`
 * `crates/core/src/state.rs:230-250`    `State::recovered` (phase from history)
 * `crates/core/src/state.rs:452-470`    `State::pending`
 * `crates/core/src/item.rs:273-278`     `Item::is_progress`
@@ -31,7 +31,7 @@ inductive Outcome where
 
 /-- What a tool result item says about its call.
 
-* `real`: the tool returned it (`Agent::run_calls`, `crates/core/src/agent.rs:2338`).
+* `real`: the tool returned it (`Agent::commit_result`, `crates/core/src/agent.rs:2339`).
 * `lost`: recovery answered a call that may have run (`durable::LOST`,
   `crates/core/src/agent.rs:1285-1291`, `Synthetic::MayHaveRun`).
 * `interrupted`: a repair invented for a turn that was ended, not continued
@@ -45,12 +45,14 @@ inductive Res where
   | real | lost | interrupted | cutOff | refused
   deriving DecidableEq, Repr
 
-/-- Models `Fact` (`crates/core/src/durable.rs:38-81`). A task fact keeps only the task's
+/-- Models `Fact` (`crates/core/src/durable.rs:38-84`). A task fact keeps only the task's
 handle and whether this journal wrote it (`StartedTask::journal`,
 `crates/core/src/durable.rs:98-100`). `attached remote` is
 `Fact::Attached { computer }` (`crates/core/src/durable.rs:47-53`): where the agent's calls
 run from here on, `false` for `"local"`. `suspended` is `Fact::Suspended`
-(`crates/core/src/durable.rs:56-59`): a graceful shutdown handed the running turn over. -/
+(`crates/core/src/durable.rs:56-59`): a graceful shutdown handed the running turn over.
+`copiedHistory` is `Fact::CopiedHistory` (`crates/core/src/durable.rs:68-70`): a history copy
+gives up the replies its source still owes. -/
 inductive Fact where
   | turnStarted
   | callsStarted (ids : List Id)
@@ -60,6 +62,7 @@ inductive Fact where
   | requestAccepted (src : Id) (id : Id)
   | replied (id : Id)
   | requestHeld (id : Id) (task : Id)
+  | copiedHistory
   | taskStarted (id : Id) (own : Bool)
   | taskNotified (ids : List Id)
   | taskSettled (ids : List Id)
@@ -149,7 +152,7 @@ def D.init : D where
   computer := false
   suspends := 0
 
-/-- Models `Durable::apply` (`crates/core/src/durable.rs:150-217`) and the item projection.
+/-- Models `Durable::apply` (`crates/core/src/durable.rs:150-221`) and the item projection.
 
 `CallsStarted` resets the attempt count only when it names a call that was not
 started before (`crates/core/src/durable.rs:158-166`): a rerun's `CallsStarted` is not
@@ -176,6 +179,7 @@ def D.apply (d : D) : Rec → D
   | .fact (.replied id) => { d with owed := upd d.owed id none, held := upd d.held id none }
   | .fact (.requestHeld id task) =>
     if (d.owed id).isSome then { d with held := upd d.held id (some task) } else d
+  | .fact .copiedHistory => { d with owed := fun _ => none, held := fun _ => none }
   | .fact (.taskStarted id own) =>
     { d with issued := upd d.issued id true,
              tasks := if (d.tasks id).isSome then d.tasks else upd d.tasks id (some ⟨own, false⟩) }
@@ -213,7 +217,7 @@ def D.needsWork (d : D) : Prop := d.working = true ∨ ∃ id, (d.owed id).isSom
 /-- Models `Durable::may_resume` (`crates/core/src/durable.rs:239-241`). -/
 def D.mayResume (d : D) : Bool := d.working && decide (d.attempts < maxAttempts)
 
-/-- Models `Durable::needs_work_at` (`crates/core/src/durable.rs:297-306`): besides a turn or a
+/-- Models `Durable::needs_work_at` (`crates/core/src/durable.rs:297-313`): besides a turn or a
 reply, an own open task whose completion notice is still owed. -/
 def D.needsWorkAt (d : D) : Prop :=
   d.needsWork ∨ ∃ t o, d.tasks t = some o ∧ o.own = true ∧ o.notified = false
@@ -298,7 +302,7 @@ theorem fold_working (rs : List Rec) :
   | some b => simp
 
 /-- Proof-side. The last word on request `id`: `some (some src)` when it was accepted from
-`src`, `some none` when it was replied to. -/
+`src`, `some none` when it was replied to or given up by a history copy. -/
 def lastRequest (id : Id) : List Rec → Option (Option Id)
   | [] => none
   | r :: rs =>
@@ -308,6 +312,7 @@ def lastRequest (id : Id) : List Rec → Option (Option Id)
       match r with
       | .fact (.requestAccepted src i) => if i = id then some (some src) else none
       | .fact (.replied i) => if i = id then some none else none
+      | .fact .copiedHistory => some none
       | _ => none
 
 theorem lastRequest_cons (id : Id) (r : Rec) (rs : List Rec) :
@@ -318,6 +323,7 @@ theorem lastRequest_cons (id : Id) (r : Rec) (rs : List Rec) :
         match r with
         | .fact (.requestAccepted src i) => if i = id then some (some src) else none
         | .fact (.replied i) => if i = id then some none else none
+        | .fact .copiedHistory => some none
         | _ => none := rfl
 
 theorem run_owed (d : D) (rs : List Rec) (id : Id) :
@@ -347,8 +353,8 @@ theorem run_owed (d : D) (rs : List Rec) (id : Id) :
       | _ => simp [D.apply]
 
 /-- **A reply is owed for request `id` exactly when the last
-`RequestAccepted`/`Replied` fact about `id` is `RequestAccepted`**, and it is
-owed to the agent that fact names. -/
+`RequestAccepted`/`Replied` fact about `id` is `RequestAccepted`** and no
+`CopiedHistory` follows it, and it is owed to the agent that fact names. -/
 theorem fold_owed (rs : List Rec) (id src : Id) :
     (fold rs).owed id = some src ↔ lastRequest id rs = some (some src) := by
   unfold fold
@@ -357,7 +363,7 @@ theorem fold_owed (rs : List Rec) (id src : Id) :
   | none => simp [D.init]
   | some b => simp
 
-/-- A held request is an owed one (`crates/core/src/durable.rs:191-195`, `durable.rs:183-186`). -/
+/-- A held request is an owed one (`crates/core/src/durable.rs:191-195`, `durable.rs:183-190`). -/
 theorem run_held_owed (d : D) (rs : List Rec)
     (h : ∀ id, (d.held id).isSome → (d.owed id).isSome) :
     ∀ id, ((d.run rs).held id).isSome → ((d.run rs).owed id).isSome := by
@@ -385,6 +391,7 @@ theorem run_held_owed (d : D) (rs : List Rec)
           · subst hi; intro _; exact ho
           · simp only [upd, hi, ↓reduceIte]; exact h id
         · exact h id
+      case copiedHistory => simp
     | _ => exact h id
 
 /-- **Every held request is owed.** -/

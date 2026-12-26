@@ -683,8 +683,7 @@ so an exit may come between two of them:
   `TurnStarted`
   ([`Bruh.Durable.fold_working`](../../proofs/Bruh/Durable/Fold.lean)), and a
   reply is owed exactly when the last fact about its request is
-  `RequestAccepted`, counting only facts following any history-copy boundary.
-  The single-journal model proves this for histories without a copy boundary
+  `RequestAccepted`, counting only facts following any history-copy boundary
   ([`Bruh.Durable.fold_owed`](../../proofs/Bruh/Durable/Fold.lean)).
 - **Write ahead.** A call whose effect was started is named by a
   `CallsStarted` in the journal
