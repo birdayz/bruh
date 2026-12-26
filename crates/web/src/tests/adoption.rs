@@ -325,7 +325,7 @@ async fn a_child_listed_only_for_its_owed_reply_is_adopted_and_answers() {
     .with_session(writer);
     worker.recover(loaded.records).unwrap();
     let mut input =
-        bruh_core::plugin::PluginInput::new("[request #7 from root]\nwork".into(), Vec::new());
+        bruh_core::plugin::PluginInput::new("[request #7 from root]\nwork", Vec::new());
     input.origin = Some(bruh_core::item::MessageOrigin::Agent);
     worker.inbox().push_request(
         input,
