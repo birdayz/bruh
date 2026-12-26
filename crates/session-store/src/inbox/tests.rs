@@ -289,8 +289,15 @@ fn forgetting_leaves_a_journal_another_writer_holds() {
     writer.set_working(true).unwrap();
     drop(writer);
     std::fs::remove_file(&path).unwrap();
+    let marker = store
+        .0
+        .sessions
+        .join(INDEX)
+        .join(marker_name(&path).unwrap());
     store.forget_working(&path).unwrap();
+    assert!(marker.exists());
     assert!(store.working().unwrap().is_empty());
+    assert!(!marker.exists());
 }
 
 /// At either race point the competing operation cannot enter its critical
@@ -312,10 +319,12 @@ fn inbox_publication_and_working_marker_removal_share_a_lock() {
     };
     at("put marked", assert_locked());
     producer.put(&input("x", 1)).unwrap();
+    assert!(crate::HOOK.take().is_none(), "put missed lock probe");
     writer.set_working(false).unwrap();
     assert_eq!(store.working().unwrap(), std::slice::from_ref(&path));
     producer.remove(&["x".into()]).unwrap();
     at("unmark checked", assert_locked());
     writer.set_working(false).unwrap();
+    assert!(crate::HOOK.take().is_none(), "unmark missed lock probe");
     assert!(store.working().unwrap().is_empty());
 }

@@ -27,15 +27,25 @@ const OPENING: usize = 4;
 /// How long the first adoption waits for the host's MCP servers to apply.
 const MCP_WAIT: Duration = Duration::from_secs(30);
 
+#[cfg(test)]
+type AfterSettledCheck = Box<dyn FnOnce(bool) + Send>;
+
 /// What the scans have said already, so a journal that cannot be adopted is
 /// reported once and not every [`RESCAN`].
 #[derive(Default)]
 pub(crate) struct Adoption {
     reported: Mutex<HashSet<PathBuf>>,
     ready: bool,
+    #[cfg(test)]
+    after_settled_check: Mutex<Option<AfterSettledCheck>>,
 }
 
 impl Adoption {
+    #[cfg(test)]
+    pub(crate) fn after_settled_check(&mut self, run: impl FnOnce(bool) + Send + 'static) {
+        *self.after_settled_check.get_mut().unwrap() = Some(Box::new(run));
+    }
+
     fn report(&self, path: &Path, message: impl FnOnce() -> String) {
         if self.reported.lock().unwrap().insert(path.to_owned()) {
             eprintln!("bruh: {}: {}", path.display(), message());
@@ -158,7 +168,15 @@ impl Server {
         // entry: no need to build a whole conversation to find out. The store
         // decides again under each journal's lease before it forgets one: a
         // turn may start between this look and the forget.
-        if self.settled(&listed).await {
+        let settled = self.settled(&listed).await;
+        #[cfg(test)]
+        {
+            let run = adoption.after_settled_check.lock().unwrap().take();
+            if let Some(run) = run {
+                run(settled);
+            }
+        }
+        if settled {
             self.forget(&listed).await;
             return false;
         }

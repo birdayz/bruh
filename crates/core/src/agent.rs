@@ -1034,7 +1034,7 @@ impl Agent {
         // Not through `commit_state`: this is no part of a turn and must never
         // start or end one.
         if matches!(fact, crate::durable::Fact::RequestAccepted { .. }) {
-            self.set_listed(true, &tx);
+            self.set_listed(true)?;
         }
         let records = [SessionRecord::Durable(fact)];
         commit_records(&mut self.session, &mut self.plugins, &records, &tx)?;
@@ -3227,35 +3227,37 @@ impl Agent {
     /// (docs/specs/daemon.md): what `Durable::needs_work_at` counts.
     fn sync_working_index(&mut self, tx: &EventTx) {
         let want = self.working || !self.owed.is_empty() || self.tasks.notice_owed();
-        self.set_listed(want, tx);
+        self.reconcile_listing(want, tx);
     }
 
     /// On replay use the repaired fold, even when no task could be restored
     /// into a live table (for instance a replay without a runtime).
     fn reconcile_working_index(&mut self, fold: &crate::durable::Durable) {
-        let want = self.session_path().is_some_and(|path| fold.needs_work_at(path));
-        self.set_listed(want, &crate::event::channel().0);
+        let want = self
+            .session_path()
+            .is_some_and(|path| fold.needs_work_at(path));
+        self.reconcile_listing(want, &crate::event::channel().0);
+    }
+
+    /// Reconcile after commit/replay; failure cannot undo the journal.
+    fn reconcile_listing(&mut self, want: bool, tx: &EventTx) {
+        if let Err(error) = self.set_listed(want) {
+            let _ = tx.send(Event::Error(diagnostic_error(&error)));
+        }
     }
 
     /// Tell the working index whether the journal needs work.
-    fn set_listed(&mut self, want: bool, tx: &EventTx) {
-        if Some(want) == self.listed || !self.index_working {
-            return;
+    fn set_listed(&mut self, want: bool) -> Result<()> {
+        if Some(want) != self.listed
+            && self.index_working
+            && let Some(session) = &mut self.session
+        {
+            session
+                .set_working(want)
+                .context("could not update the index of running sessions")?;
+            self.listed = Some(want);
         }
-        let Some(session) = &mut self.session else {
-            return;
-        };
-        match session.set_working(want) {
-            Ok(()) => self.listed = Some(want),
-            // The index is derived: a missed update costs a resume or a
-            // wasted load, never the journal.
-            Err(error) => {
-                let _ = tx.send(Event::Error(format!(
-                    "could not update the index of running sessions: {}",
-                    diagnostic_error(&error)
-                )));
-            }
-        }
+        Ok(())
     }
 
     /// Where the input committed at `record` landed: past the `TurnStarted`
@@ -3288,16 +3290,6 @@ impl Agent {
         // batch: there is no moment where the journal holds the turn's input
         // but not the fact that work began (RFC 0035).
         let starts = !self.working && next.phase() != Phase::Idle;
-        // What background tasks did since the last batch goes with this one:
-        // a receipt in it is journaled together with its task.
-        let results: Vec<&str> = records
-            .iter()
-            .filter_map(|record| match record {
-                SessionRecord::Item(Item::ToolResult { id, .. }) => Some(id.as_str()),
-                _ => None,
-            })
-            .collect();
-        let tasks = self.tasks.take_facts(&results);
         // The marker before the fact that makes it necessary: a batch that
         // starts a turn or accepts a request is listed before it is durable,
         // so an exit right after the commit leaves the journal in the index.
@@ -3309,8 +3301,18 @@ impl Agent {
             )
         });
         if starts || owes {
-            self.set_listed(true, tx);
+            self.set_listed(true)?;
         }
+        // What background tasks did since the last batch goes with this one:
+        // a receipt in it is journaled together with its task.
+        let results: Vec<&str> = records
+            .iter()
+            .filter_map(|record| match record {
+                SessionRecord::Item(Item::ToolResult { id, .. }) => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let tasks = self.tasks.take_facts(&results);
         // Where this agent's calls run goes with the first batch after it
         // changed: with the result of the call that attached or detached, so
         // nothing the model issues afterwards is journaled without it, and

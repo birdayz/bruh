@@ -554,7 +554,8 @@ one-shot runs are executors only while the human is there (RFC 0035):
 - **Working index.** A running turn, or a journal that still owes a reply, is
   listed in the store's working index, where executors look for work. The
   marker is written before the batch that starts the turn or accepts the
-  request, and removed only when the turn has ended and every reply it owed is
+  request; failure to write it rejects the batch. The marker is removed only
+  when the turn has ended and every reply it owed is
   recorded (`Replied`), so an exit at any point leaves the journal listed. An
   agent replaying a journal reconciles the marker with the fold under its
   lease, which removes one a crash left stale. One-shot runs (`-p`,

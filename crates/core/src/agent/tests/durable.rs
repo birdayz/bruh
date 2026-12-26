@@ -900,6 +900,33 @@ async fn the_working_marker_is_written_before_the_turn_starts() {
     assert_eq!(log.last().map(String::as_str), Some("unmark"), "{log:?}");
 }
 
+#[tokio::test]
+async fn failing_to_mark_leaves_the_turn_unstarted() {
+    struct CannotMark(RecordingSession);
+    impl SessionWriter for CannotMark {
+        fn path(&self) -> &Path {
+            self.0.path()
+        }
+        fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+            self.0.append_records(records)
+        }
+        fn sync(&mut self) -> Result<()> {
+            self.0.sync()
+        }
+        fn set_working(&mut self, working: bool) -> Result<()> {
+            anyhow::ensure!(!working, "marker write failed");
+            Ok(())
+        }
+    }
+
+    let provider = Script::new(vec![vec![Item::assistant("done")]]);
+    let session = RecordingSession::default();
+    let mut agent = agent(provider).with_session(Box::new(CannotMark(session.clone())));
+    let (tx, _rx) = crate::event::channel();
+    assert!(agent.run("go", &tx).await.is_err());
+    assert!(!facts(&journal(&session)).contains(&Fact::TurnStarted));
+}
+
 /// A journal that remembers what the working index was told and has a
 /// durable inbox.
 struct IndexedInbox(
@@ -1016,4 +1043,28 @@ fn replay_that_ends_a_turn_never_unlists_a_reply_it_still_owes() {
     agent.resume(records).unwrap();
     assert!(!agent.is_working());
     assert_eq!(*index.lock().unwrap(), [true]);
+}
+
+#[test]
+fn switching_journals_uses_only_the_destinations_owed_replies() {
+    let owing = |id: &str| {
+        SessionRecord::Durable(Fact::RequestAccepted {
+            from: "root".into(),
+            id: id.into(),
+        })
+    };
+    let mut agent = agent(Script::new(vec![]));
+    agent.resume(vec![owing("old")]).unwrap();
+    let index = Arc::new(std::sync::Mutex::new(Vec::new()));
+    agent
+        .switch_session(
+            vec![owing("new")],
+            Box::new(Indexed(RecordingSession::default(), index.clone())),
+        )
+        .unwrap();
+    assert_eq!(*index.lock().unwrap(), [true]);
+    agent
+        .record_fact(Fact::Replied { id: "new".into() })
+        .unwrap();
+    assert_eq!(*index.lock().unwrap(), [true, false]);
 }

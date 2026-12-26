@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 use crate::session::{Loaded, Meta, SessionRecord, SessionWriter};
 
@@ -216,22 +216,23 @@ impl Deferred {
     /// one group.
     fn create(&mut self, records: &[SessionRecord]) -> Result<()> {
         let mut inner = self.store.create(&self.path, &self.meta)?;
-        let mut group = std::mem::take(&mut self.pending);
-        group.extend_from_slice(records);
-        let result = if group.is_empty() {
-            Ok(())
-        } else {
-            inner.append_records(&group)
-        };
-        // A journal that was marked as working before it existed is indexed
-        // as soon as it does.
-        let result = result.and_then(|()| {
+        let result = (|| {
+            // Make the buffered mark real before committing the first batch.
+            // If it fails, leave only the journal header, not a running turn
+            // nobody will discover or a false report that its append failed.
             if self.working {
-                inner.set_working(true)
-            } else {
-                Ok(())
+                inner
+                    .set_working(true)
+                    .context("index the new session before its first commit")?;
             }
-        });
+            let mut group = std::mem::take(&mut self.pending);
+            group.extend_from_slice(records);
+            if group.is_empty() {
+                Ok(())
+            } else {
+                inner.append_records(&group)
+            }
+        })();
         // Keep the created writer either way: its journal exists now, and an
         // uncertain group must not be retried on it (see `append_records`).
         self.inner = Some(inner);
@@ -485,6 +486,9 @@ mod tests {
         Mutex<[usize; 3]>,
         /// Every `set_working` that reached a created journal.
         Mutex<Vec<bool>>,
+        /// The number of committed groups at each attempted mark.
+        Mutex<Vec<usize>>,
+        std::sync::atomic::AtomicBool,
     );
 
     struct EmptyInbox;
@@ -526,6 +530,12 @@ mod tests {
             Some(Arc::new(EmptyInbox))
         }
         fn set_working(&mut self, working: bool) -> Result<()> {
+            let groups = self.0.0.lock().unwrap()[&self.1].0.len();
+            self.0.3.lock().unwrap().push(groups);
+            ensure!(
+                !self.0.4.load(std::sync::atomic::Ordering::Relaxed),
+                "marker write failed"
+            );
             self.0.2.lock().unwrap().push(working);
             Ok(())
         }
@@ -662,6 +672,24 @@ mod tests {
         writer.set_working(false).unwrap();
         writer.append(&Item::user("hi")).unwrap();
         assert!(memory.2.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn deferred_marker_precedes_the_first_commit_even_when_it_fails() {
+        use crate::durable::Fact;
+        for fail in [false, true] {
+            let (memory, mut writer, _, path) = setup();
+            memory.4.store(fail, std::sync::atomic::Ordering::Relaxed);
+            writer.set_working(true).unwrap();
+            assert!(!writer.created());
+            let append = writer.append_records(&[
+                SessionRecord::Durable(Fact::TurnStarted),
+                SessionRecord::Item(Item::user("hello")),
+            ]);
+            assert_eq!(append.is_err(), fail);
+            assert_eq!(*memory.3.lock().unwrap(), [0], "marked before append");
+            assert_eq!(memory.0.lock().unwrap()[&path].0.len(), usize::from(!fail));
+        }
     }
 
     #[test]
