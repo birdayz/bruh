@@ -43,6 +43,8 @@ pub(super) fn prefer(cmd: &mut tokio::process::Command) {
 /// children unless it holds half the memory, and above an outer bruh at 0
 /// unless that one does. Lowering all the way would tie it with the outer
 /// bruh, which would then be killed for its size instead of its own tool.
+/// One level only: a bruh started under a nested bruh also goes to 500 and
+/// ties with it.
 pub(super) const NESTED_SCORE: i32 = 500;
 
 pub(super) fn below_children() {
@@ -63,6 +65,13 @@ pub(super) fn below_children() {
 /// an inherited minimum above it, where the nested score is another.
 #[cfg(test)]
 pub(crate) fn at_childrens_score(name: &str) -> bool {
+    starting_at(child_score!(), name)
+}
+
+/// For tests: as [`at_childrens_score`], with the copy starting at `score`
+/// (after checking it could also go to 500).
+#[cfg(test)]
+pub(crate) fn starting_at(score: &str, name: &str) -> bool {
     const HELPER: &str = "BRUH_TEST_OOM_AT_CHILDREN";
     if std::env::var_os(HELPER).is_some() {
         return true;
@@ -71,16 +80,17 @@ pub(crate) fn at_childrens_score(name: &str) -> bool {
         .arg("-c")
         .arg(
             "echo 500 2>/dev/null > /proc/self/oom_score_adj || exit 77; \
-             echo 1000 > /proc/self/oom_score_adj && exec \"$@\"",
+             echo \"$1\" > /proc/self/oom_score_adj && shift && exec \"$@\"",
         )
         .arg("sh")
+        .arg(score)
         .arg(std::env::current_exe().unwrap())
         .args(["--exact", name, "--test-threads=1"])
         .env(HELPER, "1")
         .output()
         .unwrap();
     if output.status.code() == Some(77) {
-        eprintln!("skipped: this process cannot lower its oom_score_adj to {NESTED_SCORE}");
+        eprintln!("skipped: this process cannot set its oom_score_adj to {NESTED_SCORE}");
         return false;
     }
     let stdout = String::from_utf8_lossy(&output.stdout);

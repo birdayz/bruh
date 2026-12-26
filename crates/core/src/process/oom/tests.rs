@@ -124,6 +124,27 @@ mod linux {
         assert_eq!(own_score(), super::super::linux::NESTED_SCORE);
     }
 
+    /// A bruh not at its children's score, as every top-level one, keeps the
+    /// score it was given when it starts children.
+    #[tokio::test]
+    async fn a_bruh_below_the_childrens_score_keeps_its_own() {
+        if !super::super::linux::starting_at(
+            "600",
+            "process::oom::tests::linux::a_bruh_below_the_childrens_score_keeps_its_own",
+        ) {
+            return;
+        }
+        assert_eq!(own_score(), 600);
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c")
+            .arg("cat /proc/self/oom_score_adj")
+            .stdout(Stdio::piped());
+        isolate(&mut cmd);
+        let out = cmd.output().await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "1000\n");
+        assert_eq!(own_score(), 600);
+    }
+
     fn own_cgroup_is_root() -> bool {
         std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|c| c.trim() == "0::/")
     }

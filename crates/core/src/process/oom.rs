@@ -17,7 +17,8 @@
 //! command inherits its children's score, and would tie with them and lose by
 //! size, so before it starts its first child it lowers its own to 500
 //! ([`below_children`]): below its children, and still above the bruh that
-//! started it, for which it is one more tool process. With 1000 a child's badness is at least the
+//! started it, for which it is one more tool process. One level only: a bruh
+//! started under a nested bruh goes to 500 too, and ties with it. With 1000 a child's badness is at least the
 //! whole memory it may use, more than bruh's can be, so the killer takes every
 //! tool process before bruh. On macOS there is no such killer to
 //! steer (memory pressure is handled by jetsam and swap), and this is a no-op.
