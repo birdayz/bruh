@@ -409,9 +409,10 @@ The first signal:
    would return and the turn would take another model step after the human
    asked to stop. The teardown below reaps the processes;
 2. drops the frontend (its terminal guards restore the terminal);
-3. runs the normal teardown — agents, the root's operations, compute ports and
-   mounts, computer connections, MCP, configuration — under one 10 s deadline,
-   after which every owned group is `SIGKILL`ed;
+3. runs the normal teardown — agents and the root's operations, then MCP (its
+   servers end through their own close, before the root scope's shutdown signals
+   what is left), compute ports and mounts, computer connections, configuration —
+   under one 10 s deadline, after which every owned group is `SIGKILL`ed;
 4. skips the resume hint after `SIGHUP` (there is no terminal to print on);
 5. exits with `128 + signal`.
 

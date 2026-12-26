@@ -2105,13 +2105,13 @@ async fn app(extensions: Extensions) -> Result<()> {
         // A root suspended for the next executor leaves its agents' turns
         // and owed replies in their journals too (RFC 0035).
         let suspended = agent.is_suspended();
-        // MCP closes first, as the daemon's does: its servers' groups are in
-        // the root scope, and its own close (the reconciler first, so nothing
-        // reconnects, then each group's terminate while its leader is reaped)
-        // must not find them already signalled by the root's shutdown.
-        mcp.close().await;
+        // The agents and the root's operations end first, so no call is
+        // still using an MCP server when it closes. MCP (a switched session's
+        // too) then closes before the root scope's shutdown: its servers'
+        // groups are in the root scope, and its own close (the reconciler
+        // first, so nothing reconnects, then each group's terminate while its
+        // leader is reaped) must not find them signalled by the root already.
         tokio::join!(
-            bruh_core::process::shutdown(grace),
             async {
                 if suspended {
                     session_agents.suspend(grace).await;
@@ -2124,6 +2124,9 @@ async fn app(extensions: Extensions) -> Result<()> {
         if let Some(res) = switched_resources.take() {
             res.shutdown().await;
         }
+        mcp.close().await;
+        // Whatever else the root scope still owns.
+        bruh_core::process::shutdown(grace).await;
         compute.ports.close().await;
         for error in compute.mounts.close().await {
             use std::io::Write;
