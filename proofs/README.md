@@ -73,8 +73,9 @@ keeps one value (a section, a catalog, a connection) and the steps that read or
 change it; values are opaque.
 Liveness is stated on infinite executions under named fairness assumptions, or
 as a bound on the number of steps. Not modelled: what closing a connection does
-to processes (#100), the tools a child agent copies from its creator, a setup
-task that panics (#113), the file observers.
+to processes (#100), the tools a child agent copies from its creator, panics
+outside `setup_result`, the file observers. A connector panic caught during
+setup counts as a failed attempt.
 
 **`Bruh.Lifecycle`.** `Tasks` with `TasksOwn`, `TasksResults`, `TasksSlots` and
 `TasksTeardown` is one agent's operation table: who owns running work, what
