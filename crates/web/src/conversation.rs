@@ -94,7 +94,7 @@ pub(crate) struct Conversation {
     messaging_scope: Mutex<Option<crate::session_messaging::Scope>>,
     switching: std::sync::atomic::AtomicBool,
     switch_kill: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
-    closing: OnceCell<()>,
+    closing: OnceCell<Unfinished>,
 }
 
 /// Everything a watcher is shown.
@@ -3571,20 +3571,68 @@ impl Conversation {
                 }
                 self.halted.cancel();
                 self.closed.cancel();
-                let tasks: Vec<_> = self.tasks.lock().unwrap().drain(..).collect();
-                for task in tasks {
-                    let _ = task.await;
-                }
+                // The root's task closes the session, under deadlines of its
+                // own. The watchers hold nothing that needs a graceful end:
+                // one still in a branch (a provider's context window, a
+                // browser's status) once `TASKS_DEADLINE` has passed is
+                // aborted.
+                let mut tasks = std::mem::take(&mut *self.tasks.lock().unwrap()).into_iter();
+                let root = tasks.next();
+                let ((), watchers) = tokio::join!(
+                    async {
+                        if let Some(root) = root {
+                            let _ = root.await;
+                        }
+                    },
+                    join_or_abort(tasks.collect(), TASKS_DEADLINE),
+                );
                 if let Some(scope) = self.messaging_scope.lock().unwrap().take() {
                     scope.revoke();
                 }
                 let messaging = self.messaging.lock().unwrap().take();
-                if let Some(messaging) = messaging {
-                    messaging.close().await;
+                let messaging = match messaging {
+                    Some(messaging) => !messaging.close_within(TASKS_DEADLINE).await,
+                    None => false,
+                };
+                Unfinished {
+                    watchers,
+                    messaging,
                 }
             })
             .await;
     }
+
+    /// What its close had to abort, once it has closed.
+    #[cfg(test)]
+    pub(crate) fn unfinished(&self) -> Option<Unfinished> {
+        self.closing.get().copied()
+    }
+}
+
+/// How long a conversation's close waits for its watchers, and then for its
+/// session messaging, before aborting what has not ended.
+pub(crate) const TASKS_DEADLINE: Duration = bruh_core::process::GRACE;
+
+/// What a conversation's close aborted because it had not ended by
+/// [`TASKS_DEADLINE`]: how many watchers, and whether the messaging server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Unfinished {
+    pub(crate) watchers: usize,
+    pub(crate) messaging: bool,
+}
+
+/// Join every task within `deadline`; abort the ones still running then and
+/// return how many there were.
+async fn join_or_abort(tasks: Vec<tokio::task::JoinHandle<()>>, deadline: Duration) -> usize {
+    let until = tokio::time::Instant::now() + deadline;
+    let mut unfinished = 0;
+    for mut task in tasks {
+        if tokio::time::timeout_at(until, &mut task).await.is_err() {
+            task.abort();
+            unfinished += 1;
+        }
+    }
+    unfinished
 }
 
 pub(crate) struct WatcherGuard(Arc<Conversation>);
