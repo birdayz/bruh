@@ -171,7 +171,8 @@ has taken the same name. The check and the action share one critical section.
 
 **Proved** for one agent's requests within one process lifetime: a request is
 answered at most once and in one place, an inbox reply to its requester or its
-`Answer`
+`Answer` (the model counts final takes only, not provisional script observations
+or their inbox fallback)
 ([`Bruh.Loop.Requests.at_most_once`](../../proofs/Bruh/Loop/Requests.lean));
 at every moment it is still owed, answered, resolved in its `Answer`, or dropped
 because its requester has no inbox any more or the session ended
@@ -340,17 +341,17 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   recipient that is not a descendant; a paused recipient is refused as `send`
   refuses it.
 - **One final delivery.** A native take or a successful script keeps its answer
-  instead of queuing an inbox reply. A script's observation before return is
-  provisional. While its `Answer` is held and unresolved, the answer resolves it and is
+  instead of queuing an inbox reply. A script's observation is provisional
+  until the whole execution succeeds, including work after its module settles. While its `Answer` is held and unresolved, the answer resolves it and is
   not queued to the requester's inbox. Dropping an unresolved `Answer` releases
   it: an answer that arrives afterwards — or arrived but was never taken — enters
   the requester's inbox as an ordinary `[reply from NAME to #N]`, as if nothing had
   awaited it. Arrival and release are serialized on the answer, so there is no
   window in which an answer reaches both places or neither. Requests of the same
   turn from the same requester that nobody awaits still get one inbox reply.
-- **Provisional script take.** A script that took an answer and then fails,
-  hits its wall time or is cancelled made no result that carries it: the answer
-  goes to the same live requester's inbox as if its `Answer` had been released,
+- **Provisional script take.** Failure, timeout or cancellation does not make
+  a script's take final, even if its logs, error or presentation show the answer.
+  The answer goes to the same live requester's inbox as if its `Answer` had been released,
   never to another incarnation with that name. The request proof models taking
   as final, not provisional script takes or this fallback. This does not change
   the durable reply acknowledgement ([Durable agents](#durable-agents)).

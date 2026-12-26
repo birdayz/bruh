@@ -1180,6 +1180,10 @@ answer only while the module is unsettled and the table is open, under the table
 lock, so taking an answer and ending or cancelling the script are strictly
 ordered: an answer not
 taken is dropped with the table, and dropping an `Answer` sends it to the inbox.
+Module settlement prevents further observations; only success of the whole
+execution makes a provisional observation final. Failure, timeout or
+cancellation routes the answer to the same live requester's inbox, even if
+logs or the error also show it.
 To bound host memory, provisional takes are limited to 128 replies and 1 MiB
 of payload per execution. On overflow the execution fails; the overflowing
 reply and previously taken replies use the same inbox fallback, without

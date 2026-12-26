@@ -402,6 +402,37 @@ mod tests {
     }
 
     #[test]
+    fn the_129th_provisional_take_falls_back_with_the_other_128() {
+        let handoffs = Handoffs::new();
+        let lost = Arc::new(Mutex::new(Vec::new()));
+        let answer = Value::from("short answer");
+        for _ in 0..128 {
+            let ticket = handoffs
+                .put_settled(
+                    Box::pin(std::future::ready(Ok(answer.clone()))),
+                    Box::new(Settled(lost.clone())),
+                )
+                .ok()
+                .unwrap();
+            assert_eq!(
+                handoffs.poll(ticket, &mut noop()),
+                Poll::Ready(Some(Ok(answer.clone())))
+            );
+        }
+        let ticket = handoffs
+            .put_settled(
+                Box::pin(std::future::ready(Ok(answer.clone()))),
+                Box::new(Settled(lost.clone())),
+            )
+            .ok()
+            .unwrap();
+        assert_eq!(handoffs.poll(ticket, &mut noop()), Poll::Ready(None));
+        assert_eq!(handoffs.limit_error(), Some(LIMIT_ERROR));
+        handoffs.fail();
+        assert_eq!(*lost.lock().unwrap(), vec![Ok(answer); 129]);
+    }
+
+    #[test]
     fn sequential_takes_over_budget_fall_back_without_truncating() {
         let handoffs = Handoffs::new();
         let lost = Arc::new(Mutex::new(Vec::new()));
