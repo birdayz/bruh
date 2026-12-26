@@ -34,7 +34,8 @@ Each module's header says what it models, what it hides, and what it assumes.
 **`Bruh.Loop`.** `Inbox` is the input queue and its bounded drain at a
 model-step boundary; `Turn` the turn machine and the boundary at which input may
 enter; `Requests` one agent's slot in the agents table, with requests, replies
-and awaited answers; `Reply` which text answers a request; `Deadlock` the waits
+and awaited answers; `Reply` the watcher candidate; `Settlement` the release of
+held answers and results passed uphill; `Deadlock` the waits
 between agents; `Fencing` cross-session messages and the generation of an inbox
 owner. An entry is an id, a kind and a size, its text is opaque, and a step is
 one critical section of the queue's or the table's lock. The transport between
@@ -180,9 +181,6 @@ the ones to read; their new numbers are a guess to correct by hand. Then
 `proofs/check.sh`.
 
 `proofs/test_citations.py` tests the checker itself.
-
-The citations are reviewed at the pin. #188 tracks the remaining Loop model
-changes after #139.
 
 ## The audit
 

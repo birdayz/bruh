@@ -23,7 +23,7 @@ What the model hides
 * Without an inherited request, a descendant's reply joining before the turn reads a request or
   earlier reply clears the candidate: a final given to a human or a note is not a result to pass uphill.
 * `watch_start` takes inheritance as an initial condition, rather than modelling how a request is
-  held or recovered. This is the watcher candidate, not saved-final routing at settlement (#188).
+  held or recovered. `Bruh.Loop.Settlement` initializes it from pending requests and routes the candidate.
 * Text is a number. A blank final is `Ev.blank`. Failure and stop outcomes (which carry the last
   assistant message instead) are not modelled.
 -/
@@ -63,7 +63,7 @@ def step (final : Option Nat) : Ev → Option Nat
   | .tools => final
   | .silent => final
 
-/-- What the requester of a request read in this turn receives when the turn ends normally: `TurnReply::reply`
+/-- Candidate for a request read in this turn, before holding a result for a task: `TurnReply::reply`
 (crates/agents/src/lib.rs:3147-3155), `Ledger::settle` (crates/core/src/messaging.rs:289-294).
 `none` is the text `(no reply)`. -/
 def answer (evs : List Ev) : Option Nat := evs.foldl step none

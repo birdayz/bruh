@@ -18,18 +18,23 @@ What is modelled
   creation sets `depth = depth_of(creator) + 1`, lib.rs:1546). Across sessions the only guard is
   "not itself" (`Inbox::admit_message`, crates/core/src/inbox.rs:483-485).
 * `start` / `accept`: the target's turn takes queued requests at a boundary (at least one).
-* `finish`: an agent with no blocking wait of its own ends its turn; that answers every request
-  the turn consumed (crates/agents/src/lib.rs:3780-3810, 3898-3916).
+* `finish`: an agent with no blocking wait of its own releases every consumed request
+  (crates/agents/src/lib.rs:3780-3810, 3898-3916). A task hold spans turns. Keeping it is not
+  a graph step; accepting another request while held is `accept`, not `start`.
 * `timeout`: a wait stops blocking its requester because its script reached a deadline or was
-  handed to the background (`FOREGROUND_WAIT` = 120 s, crates/core/src/tool.rs:1136,
+  handed to the background without holding the requester’s replies (`FOREGROUND_WAIT` = 120 s, crates/core/src/tool.rs:1136,
   crates/core/src/scheduling.rs:113-125; script wall time, crates/script/src/lib.rs:71-72,
-  312-325). The request stays owed; its reply goes to the requester's inbox.
+  312-325). The request stays owed; this graph does not track delivery.
 
 What the model hides, and the assumptions the theorems rest on
 * `fuel`: the number of requests agents can still send. Finite fuel is the assumption that
   models issue finitely many requests; a turn that needs no answer can always end (providers and
   tools terminate: taken from `Bruh.Lifecycle`, and false behind an exhausted foreground pool).
-* Failure, stop, pause and deletion only remove waits (`Bruh.Loop.Requests.failure_answers_everything`).
+* Task termination and the wake to release held work are assumed, not timed. No bound on
+  repeated holds is proved. A held forward is not a numbered request or a blocking wait.
+* Failure, pause and deletion can remove waits. A late Stop leaves unread requests queued
+  (crates/agents/src/lib.rs:3742-3761, 3937-3940). The graph does not model cancellation or
+  loss of wakeups; a surviving dependency must separately cease blocking before `finish`.
 * A blocking `tasks collect` and a held request have no deadline of their own
   (crates/core/src/tool.rs:1469-1487): they are `blocking` waits without `timeout` unless the
   script they observe has one.
@@ -44,7 +49,7 @@ structure Wait where
   target : Nat
   /-- The requester cannot end its turn or answer its own requesters before this is answered. -/
   blocking : Bool
-  /-- The target's current turn consumed it and answers it when it ends. -/
+  /-- Already served, including a request held across turns. -/
   consumed : Bool
   deriving DecidableEq, Repr
 
@@ -86,6 +91,33 @@ inductive Step (guard : Nat → Nat → Prop) (deadlines : Bool) : Sys → Sys �
   | timeout (s : Sys) (pre post : List Wait) (w : Wait) :
       deadlines = true → s.waits = pre ++ w :: post → w.blocking = true →
       Step guard deadlines s { s with waits := pre ++ { w with blocking := false } :: post }
+
+/-- Project one successful settlement onto the wait graph (crates/agents/src/lib.rs:3752-3755,
+3780-3810, 3937-3940). A hold is not a `finish`: active includes held agents. A late Stop
+settles the served requests instead. Unnumbered forwards have no requester waiting here. -/
+def settle (s : Sys) (b : Nat) (waited late : Bool) : Sys :=
+  if waited && !late then s else
+    { s with
+      active := s.active.erase b
+      waits := s.waits.filter (fun w => !(decide (w.target = b) && w.consumed)) }
+
+/-- A task hold preserves the wait graph. Once no child blocks the agent, release (including
+late Stop) is a `finish`; an outstanding child dependency must be discharged separately. -/
+theorem hold_or_finish (guard : Nat → Nat → Prop) (deadlines : Bool) (s : Sys) (b : Nat)
+    (waited late : Bool) (ha : b ∈ s.active)
+    (hf : ∀ w ∈ s.waits, w.requester = b → w.blocking = false) :
+    (waited = true ∧ late = false ∧ settle s b waited late = s) ∨
+      Step guard deadlines s (settle s b waited late) := by
+  unfold settle
+  split
+  · rename_i h
+    exact .inl (by simpa using h)
+  · exact .inr (Step.finish s b ha hf)
+
+/-- A queued request remains in the graph even when a late Stop settles held work. -/
+theorem unread_still_waiting (s : Sys) (b : Nat) (waited : Bool) (w : Wait)
+    (hw : w ∈ s.waits) (hu : w.consumed = false) : w ∈ (settle s b waited true).waits := by
+  simp [settle, hw, hu]
 
 /-- Proof-side: reachable from some agents' turns running with nothing awaited yet. -/
 inductive Reach (guard : Nat → Nat → Prop) (deadlines : Bool) : Sys → Prop
