@@ -193,9 +193,14 @@ because its requester has no inbox any more or the session ended
 an answered request never runs
 ([`Bruh.Loop.Requests.answered_never_runs`](../../proofs/Bruh/Loop/Requests.lean));
 a failed turn, a pause and a deletion answer everything the agent holds and
-leave no `Answer` waiting (Stop cutoffs are outside this model)
+leave no `Answer` waiting
 ([`Bruh.Loop.Requests.failure_answers_everything`](../../proofs/Bruh/Loop/Requests.lean),
 [`Bruh.Loop.Requests.dead_slot_resolved`](../../proofs/Bruh/Loop/Requests.lean));
+an interrupted execution answers the requests it accepted even past the Stop
+cutoff; both that Stop and the idle driver's Stop keep later unread requests
+queued ([`Bruh.Loop.Requests.stop_answers_consumed`](../../proofs/Bruh/Loop/Requests.lean),
+[`Bruh.Loop.Requests.stop_unread`](../../proofs/Bruh/Loop/Requests.lean),
+[`Bruh.Loop.Requests.idle_stop_preserves_later_request`](../../proofs/Bruh/Loop/Requests.lean));
 and an owed request is held for a task, carried by a continued turn, still
 queued, or being served by the running turn
 ([`Bruh.Loop.Requests.owed_request_reachable`](../../proofs/Bruh/Loop/Requests.lean)).
@@ -237,6 +242,10 @@ earlier waits, so an unrelated collect does not hold a later reply.
 Cancelling the task ends the wait (a cancelled task is not outstanding), and an
 agent whose task table is gone was deleted, which answers anyway. Cancellation
 outside a turn wakes the agent to release held work.
+The task model takes the waited bit at cancellation as input: a successful
+cancel with that bit set owes a marker after unlocking, not a result notice
+([`Bruh.Lifecycle.Tasks.cancellation_wake`](../../proofs/Bruh/Lifecycle/TasksResults.lean),
+[`Bruh.Lifecycle.Tasks.cancellation_marker_is_stale`](../../proofs/Bruh/Lifecycle/TasksResults.lean)).
 A completion already queued for a task a background script collects still
 wakes the agent. A quiet release uses the saved eligible final if it is still in
 memory; a restore keeps the wait but not this fallback text. Only requests covered by that eligible final use it. A request that joins a

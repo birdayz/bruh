@@ -2,11 +2,11 @@
   Bruh.Lifecycle.Retire — what an agent that is being ended still does.
 
   An agent ends when it is deleted (`Agents::delete_as`,
-  crates/agents/src/lib.rs:2124-2203), when its table is given another root
-  (`attach_root`, lib.rs:1003-1042), shut down (`Agents::shutdown`,
-  lib.rs:858-863; `shutdown_observed`, lib.rs:900-945) or suspended for the
-  next executor (`Agents::suspend`, lib.rs:872-894). Each takes the slot out
-  of the table and has `retire` (lib.rs:491-515) give the agent's process
+  crates/agents/src/lib.rs:2151-2230), when its table is given another root
+  (`attach_root`, lib.rs:1029-1068), shut down (`Agents::shutdown`,
+  lib.rs:884-889; `shutdown_observed`, lib.rs:926-971) or suspended for the
+  next executor (`Agents::suspend`, lib.rs:898-920). Each takes the slot out
+  of the table and has `retire` (lib.rs:511-535) give the agent's process
   groups their grace while its calls still run to reap them.
 
   The model has each ending's steps in the order of its code, each step
@@ -36,7 +36,7 @@
   that can be after `delete` has returned. The agent's operations are not the
   turn: the workers of its calls keep running through the grace, which is how
   their processes are reaped, and a script among them goes on until `retire`
-  closes the operation table (lib.rs:501-506).
+  closes the operation table (lib.rs:521-526).
 -/
 import Bruh.Lifecycle.Basic
 
@@ -45,33 +45,33 @@ namespace Bruh.Lifecycle.Retire
 open Bruh.Lifecycle
 
 /-- Which ending took the agent's slot out of the table: `delete_as` or
-    `attach_root` (crates/agents/src/lib.rs:2161-2164, 1015), `shutdown` or
-    `shutdown_observed` (lib.rs:860, 909), `suspend` (lib.rs:885). -/
+    `attach_root` (crates/agents/src/lib.rs:2188-2191, 1041), `shutdown` or
+    `shutdown_observed` (lib.rs:886, 935), `suspend` (lib.rs:911). -/
 inductive Ending where
   | delete | shutdown | suspend
   deriving DecidableEq, Repr
 
 /-- One agent and the endings of its table (`retire`,
-    crates/agents/src/lib.rs:491-515; `drive`, lib.rs:3216-3875). -/
+    crates/agents/src/lib.rs:511-535; `drive`, lib.rs:3255-3948). -/
 structure S where
-  /-- Its slot is, or was, in the table (`install`, lib.rs:1647-1743). -/
+  /-- Its slot is, or was, in the table (`install`, lib.rs:1673-1770). -/
   installed : Bool := false
-  /-- `Shared::closed` (lib.rs:460-472): nothing more is installed. -/
+  /-- `Shared::closed` (lib.rs:480-492): nothing more is installed. -/
   closed : Bool := false
   /-- The ending that took its slot out of the table, once one has. -/
   removed : Option Ending := none
   /-- A suspension read the table and, in the same critical section, fenced
-      it: `Table::suspending` (lib.rs:873-881). -/
+      it: `Table::suspending` (lib.rs:899-907). -/
   snapshot : Bool := false
   /-- This agent's suspension was in what it read. -/
   asked : Bool := false
-  /-- Its turn was told to end: the stop of `stop_retired` (lib.rs:521-525),
-      or its suspension was requested (lib.rs:882-884). -/
+  /-- Its turn was told to end: the stop of `stop_retired` (lib.rs:541-545),
+      or its suspension was requested (lib.rs:908-910). -/
   halted : Bool := false
-  /-- Its process groups were signalled (`retire`, lib.rs:495-500;
-      `shutdown_observed`, lib.rs:919-931). -/
+  /-- Its process groups were signalled (`retire`, lib.rs:515-520;
+      `shutdown_observed`, lib.rs:945-957). -/
   signalled : Bool := false
-  /-- `delete_as` returned to its caller (lib.rs:2199-2202). -/
+  /-- `delete_as` returned to its caller (lib.rs:2226-2229). -/
   returned : Bool := false
   /-- Ghost: steps the turn took after its processes were signalled. -/
   duringGrace : Nat := 0
@@ -79,61 +79,61 @@ structure S where
   afterReturn : Nat := 0
   deriving DecidableEq, Repr
 
-/-- The steps of the endings (`delete_as`, crates/agents/src/lib.rs:2124-2203;
-    `shutdown`, lib.rs:858-863; `suspend`, lib.rs:872-894), of the agent's
-    creation and of its driver (lib.rs:3607-3638). -/
+/-- The steps of the endings (`delete_as`, crates/agents/src/lib.rs:2151-2230;
+    `shutdown`, lib.rs:884-889; `suspend`, lib.rs:898-920), of the agent's
+    creation and of its driver (lib.rs:3655-3686). -/
 inductive Act where
   /-- `install` puts the slot in the table, under the table's lock, unless
-      the table is closed or a suspension has read it (lib.rs:1657-1665, 1710-1739). -/
+      the table is closed or a suspension has read it (lib.rs:1683-1691, 1736-1766). -/
   | install
-  /-- `delete_as` (lib.rs:2161-2164) or `attach_root` (lib.rs:1015) takes the
+  /-- `delete_as` (lib.rs:2188-2191) or `attach_root` (lib.rs:1041) takes the
       slot out of the table. -/
   | deleteRemove
-  /-- `retire_later` stops the turn (lib.rs:534), still under the table's
+  /-- `retire_later` stops the turn (lib.rs:554), still under the table's
       lock of the caller that took the slot out. -/
   | deleteStop
-  /-- The `retire` that `retire_later` spawned after the stop (lib.rs:537)
-      signals the groups (lib.rs:495-500). -/
+  /-- The `retire` that `retire_later` spawned after the stop (lib.rs:557)
+      signals the groups (lib.rs:515-520). -/
   | deleteSignal
-  /-- `delete_as` returns, after `retire_later` (lib.rs:2188-2203). -/
+  /-- `delete_as` returns, after `retire_later` (lib.rs:2215-2230). -/
   | deleteReturn
-  /-- `Shared::close` for `shutdown` (lib.rs:860) or `shutdown_observed`
-      (lib.rs:909): the table is closed and every slot taken. A table already
-      closed hands back nothing (lib.rs:462-464). -/
+  /-- `Shared::close` for `shutdown` (lib.rs:886) or `shutdown_observed`
+      (lib.rs:935): the table is closed and every slot taken. A table already
+      closed hands back nothing (lib.rs:482-484). -/
   | shutdownClose
-  /-- `stop_retired` on the slots taken (lib.rs:861, 914). -/
+  /-- `stop_retired` on the slots taken (lib.rs:887, 940). -/
   | shutdownStop
-  /-- `retire` (lib.rs:862), or `terminate_scopes_observed` (lib.rs:919-931),
+  /-- `retire` (lib.rs:888), or `terminate_scopes_observed` (lib.rs:945-957),
       after the stop. -/
   | shutdownSignal
   /-- `suspend` reads the suspensions of the slots in the table and sets
       `Table::suspending` under one lock, which it then releases
-      (lib.rs:873-881). -/
+      (lib.rs:899-907). -/
   | suspendSnapshot
-  /-- `suspend` requests the suspensions it read (lib.rs:882-884). -/
+  /-- `suspend` requests the suspensions it read (lib.rs:908-910). -/
   | suspendRequest
-  /-- `Shared::close` for `suspend` (lib.rs:885), after the requests: every
+  /-- `Shared::close` for `suspend` (lib.rs:911), after the requests: every
       slot now in the table is taken. -/
   | suspendClose
-  /-- `retire` on the slots taken (lib.rs:893). -/
+  /-- `retire` on the slots taken (lib.rs:919). -/
   | suspendSignal
   /-- The driver polls the turn: a tool's result is recorded, the model is
       asked again, a tool is started. It polls the turn only in its select,
       which is biased and takes the suspension request and the stop first
-      (lib.rs:3607-3618); stopped with its slot gone, it holds the turn
-      unpolled until it is aborted (lib.rs:3624-3636, `retired`,
-      lib.rs:3210-3213). A retirement stop between turns leaves a permit
-      for the idle wait (lib.rs:3261-3299) or the next turn's select,
+      (lib.rs:3655-3666); stopped with its slot gone, it holds the turn
+      unpolled until it is aborted (lib.rs:3672-3684, `retired`,
+      lib.rs:3249-3252). A retirement stop between turns leaves a permit
+      for the idle wait (lib.rs:3300-3341) or the next turn's select,
       whose waiter is registered before the turn exists
-      (lib.rs:3303-3305); a suspension requested between turns parks the
-      driver (lib.rs:3231-3233). -/
+      (lib.rs:3347-3349); a suspension requested between turns parks the
+      driver (lib.rs:3270-3272). -/
   | step
   deriving DecidableEq, Repr
 
 /-- The endings, the creation and the driver, one case per step above, each
     guarded by the step its code runs before it (`retire_later`,
-    crates/agents/src/lib.rs:530-541; `shutdown`, lib.rs:858-863; `suspend`,
-    lib.rs:872-894). -/
+    crates/agents/src/lib.rs:550-561; `shutdown`, lib.rs:884-889; `suspend`,
+    lib.rs:898-920). -/
 def apply (s : S) : Act → S
   | .install =>
     if !s.closed && !s.snapshot && !s.installed then { s with installed := true } else s

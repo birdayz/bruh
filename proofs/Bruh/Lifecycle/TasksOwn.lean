@@ -99,13 +99,13 @@ theorem own_dropWorker {c h : Bool} {t : Task} (o : Own c h t) : Own c h t.dropW
   unfold Task.dropWorker
   constructor <;> grind [St.isOpen]
 
-theorem own_cancel {c h : Bool} {t : Task} (o : Own c h t) : Own c h t.cancel := by
+theorem own_cancel (awaited : Bool) {c h : Bool} {t : Task} (o : Own c h t) : Own c h (t.cancel awaited) := by
   obtain ⟨o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11⟩ := o
   unfold Task.cancel Task.settle
   constructor <;> grind [St.isOpen]
 
-theorem own_cancelAttached {c h : Bool} {t : Task} (o : Own c h t) :
-    Own c h t.cancelAttached := by
+theorem own_cancelAttached (awaited : Bool) {c h : Bool} {t : Task} (o : Own c h t) :
+    Own c h (t.cancelAttached awaited) := by
   obtain ⟨o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11⟩ := o
   unfold Task.cancelAttached Task.cancel Task.settle
   constructor <;> grind [St.isOpen]
@@ -214,8 +214,8 @@ theorem ownAll_step (s : State) (a : Act) (inv : OwnAll s) : OwnAll (apply s a) 
   | finish i err => exact ⟨hc, forall_modAt (fun _ o => own_finish err o) ht⟩
   | push i => exact ⟨hc, forall_modAt (fun _ o => own_push o) ht⟩
   | dropWorker i => exact ⟨hc, forall_modAt (fun _ o => own_dropWorker o) ht⟩
-  | cancel i => exact ⟨hc, forall_modAt (fun _ o => own_cancel o) ht⟩
-  | cancelAttached i => exact ⟨hc, forall_modAt (fun _ o => own_cancelAttached o) ht⟩
+  | cancel i awaited => exact ⟨hc, forall_modAt (fun _ o => own_cancel awaited o) ht⟩
+  | cancelAttached i awaited => exact ⟨hc, forall_modAt (fun _ o => own_cancelAttached awaited o) ht⟩
   | promote i => exact ⟨hc, forall_modAt (fun _ o => own_promote o) ht⟩
   | requeue i => exact ⟨hc, forall_modAt (fun _ o => own_requeue _ o) ht⟩
   | release i => exact ⟨hc, forall_modAt (fun _ o => own_release _ o) ht⟩

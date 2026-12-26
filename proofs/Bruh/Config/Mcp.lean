@@ -863,7 +863,7 @@ theorem stays_stopped {s s' : State} (hs : Step s s') (hc : s.closing = true)
 Every host publishes through a hub (`crates/mcp/src/shared.rs`) and mounts the
 registries that follow it: its own, on the daemon every conversation's, and
 each child agent's (`Inheritance::mount_for_agent`, mcp/src/shared.rs:384-396, from
-`child_tools`, crates/agents/src/lib.rs:1902-1905).
+`child_tools`, crates/agents/src/lib.rs:1929-1932).
 `Source::set` (mcp/src/shared.rs:282-300) stores the new catalog in the hub and has
 every mount follow it (`publish_all`, mcp/src/shared.rs:332-353). A registry in which
 another source owns one of the names the mount brings refuses them all;
@@ -878,7 +878,7 @@ child (`publish`, mcp/src/shared.rs:142-149). What `follow` does with them is th
 same, so the model does not tell the two apart. A child's registry has MCP
 tools through its mount only: deriving its catalog skips every binding of an
 MCP origin (`Inheritance::publishes`, mcp/src/shared.rs:380-382, asked at
-crates/agents/src/lib.rs:1843-1848). That skip is not modelled. With it,
+crates/agents/src/lib.rs:1870-1875). That skip is not modelled. With it,
 `held_catalog_is_current` says of a child's registry too that the MCP tools it
 has are bound to the entry's connection, not to an earlier one (#104).
 
@@ -1007,11 +1007,11 @@ inductive Step : State → State → Prop where
   through `mount_with` (mcp/src/shared.rs:230-268): the registry is mounted and follows
   what the hub holds. The outcome is not looked at (mcp/src/shared.rs:247-251). A
   child's registry is mounted after its own tools are in it
-  (crates/agents/src/lib.rs:1898-1905), so `taken` may be one of their names. -/
+  (crates/agents/src/lib.rs:1925-1932), so `taken` may be one of their names. -/
   | mount {s : State} (m : Nat) (taken : Option Nat) (h : s.mounts m = none) :
       Step s { s with mounts := upd s.mounts m (some (follow s.hub ⟨none, none, taken⟩)) }
   /-- `Mount::drop` (mcp/src/shared.rs:399-406), when the conversation closes or the
-  child agent's slot goes (`_mounts`, crates/agents/src/lib.rs:689-690), or
+  child agent's slot goes (`_mounts`, crates/agents/src/lib.rs:711-712), or
   `publish_all` finding the registry dropped (mcp/src/shared.rs:342, 348-352). -/
   | unmount {s : State} (m : Nat) : Step s { s with mounts := upd s.mounts m none }
   /-- Another source of registry `m` takes a name of the server's next catalog,
