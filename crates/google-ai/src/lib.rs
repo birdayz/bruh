@@ -1137,7 +1137,7 @@ async fn read_stream(
             let value: serde_json::Value = serde_json::from_str(&payload)
                 .with_context(|| format!("{provider}: invalid stream event"))?;
             fold.event(&value, tx)?;
-            Ok(false)
+            Ok(fold.ended())
         })? {
             return Ok(());
         }
