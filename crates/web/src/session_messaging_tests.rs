@@ -188,6 +188,77 @@ async fn dropping_waiters_does_not_withdraw_work_or_lose_results() {
 }
 
 #[tokio::test]
+async fn fresh_wait_reads_idle_close_outcome_while_owner_is_registered() {
+    struct Preparing(Arc<tokio::sync::Notify>);
+    #[async_trait]
+    impl Provider for Preparing {
+        fn name(&self) -> &str {
+            "preparing"
+        }
+        fn default_model(&self) -> &str {
+            "test"
+        }
+        async fn context_window(&self, _: &str) -> Option<u64> {
+            self.0.notify_one();
+            std::future::pending().await
+        }
+        async fn stream(&self, _: Request<'_>, _: &bruh_core::EventTx) -> Result<Response> {
+            panic!("the provider must not receive the queued input")
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let directory = Directory::new(temp.path()).unwrap();
+    let preparing = Arc::new(tokio::sync::Notify::new());
+    let target = Agent::new(
+        Arc::new(Preparing(preparing.clone())),
+        Registry::new(),
+        ToolCtx {
+            cwd: temp.path().to_owned(),
+        },
+    );
+    let meta = Meta {
+        provider: target.provider_id(),
+        model: target.model().to_owned(),
+        cwd: temp.path().to_string_lossy().into_owned(),
+    };
+    let target = target.with_session(
+        bruh_session_store::create_unlisted(&temp.path().join("target.jsonl"), &meta).unwrap(),
+    );
+    let recipient = target.inbox().recipient();
+    let registration = directory.register(recipient.clone()).await.unwrap();
+    let client = directory.external();
+    let receipt = client
+        .send_with_id("request", "target", "question", true)
+        .await
+        .unwrap();
+    let (driver, run) = bruh_core::driver::start_owned(target);
+    let run = tokio::spawn(run);
+    tokio::time::timeout(Duration::from_secs(5), preparing.notified())
+        .await
+        .unwrap();
+    drop(driver);
+    let mut target = tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        recipient.validate().is_ok(),
+        "the driver must leave admission to close-time repair"
+    );
+    assert!(!target.is_working());
+    target.close_conversation("Conversation closed").unwrap();
+    assert!(recipient.validate().is_err());
+    // Keep the socket and lease registered as during a gated resource close.
+    let owner = directory.live_owner("target").unwrap().unwrap();
+    assert_eq!(owner.identity, receipt.recipient);
+    let outcome = client.wait(&receipt.request_id).await.unwrap();
+    assert_eq!(outcome.status, OutcomeStatus::Interrupted);
+    assert_eq!(outcome.text, "Conversation closed");
+    registration.close().await;
+}
+
+#[tokio::test]
 async fn owner_loss_is_durable_interrupted_and_never_replayed() {
     let temp = tempfile::tempdir().unwrap();
     let directory = Directory::new(temp.path()).unwrap();

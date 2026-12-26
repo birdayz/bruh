@@ -366,6 +366,12 @@ async fn drive(
                 agent.suspend();
                 return;
             }
+            // The owner closed during preparation, before a turn started.
+            // Return the idle agent so close-time repair settles its unread
+            // requests; an explicit stop does not follow this path.
+            None if shutdown.has_changed().is_err()
+                && !agent.is_working()
+                && agent.phase() == Phase::Idle => return,
             // Dropping the turn mid tool-run leaves calls without results,
             // which providers reject; the machine answers them.
             None => match agent.interrupt("interrupted by the user") {

@@ -1489,17 +1489,21 @@ struct Endpoint {
     closed: CancellationToken,
 }
 impl Endpoint {
-    fn authority(&self, token: &str) -> Result<()> {
+    fn owner_authority(&self, token: &str) -> Result<()> {
         ensure!(
             !self.closed.is_cancelled() && token == self.owner.token,
             "session owner capability is stale or invalid"
         );
-        self.recipient.validate().map_err(anyhow::Error::msg)?;
         ensure!(
             self.directory.supports(self.recipient.identity()),
             "recipient session is outside messaging scope"
         );
         Ok(())
+    }
+
+    fn authority(&self, token: &str) -> Result<()> {
+        self.owner_authority(token)?;
+        self.recipient.validate().map_err(anyhow::Error::msg)
     }
 
     fn authorize_message(
@@ -1658,7 +1662,10 @@ impl Endpoint {
     }
 
     async fn wait_message(&self, request: pb::WaitSessionMessageRequest) -> Result<Outcome> {
-        self.authority(&request.owner_token)?;
+        self.owner_authority(&request.owner_token)?;
+        // Admission can close while the owner endpoint is still finishing its
+        // shutdown. While registered, it can read its own settled receipts.
+        let recipient = self.recipient.validate();
         ensure!(
             request.source_grant.is_some() != request.external_receipt_token.is_some(),
             "exactly one source capability is required"
@@ -1712,6 +1719,7 @@ impl Endpoint {
                     entry.outcome.context("durable outcome is unavailable")
                 });
             }
+            recipient.as_ref().map_err(|error| anyhow::Error::msg(error.clone()))?;
             tokio::select! {
                 _ = self.closed.cancelled() => return self.directory.transaction(&request.request_id, |path| {
                     self.directory.interrupted_at(path, Some(self.errors.as_ref()))

@@ -1562,19 +1562,18 @@ impl Agent {
         self.interrupt_with(why, crate::durable::Outcome::Stopped)
     }
 
-    /// Repair the journal before closing an idle conversation's message
-    /// admission and settling unread messages. At rest there is no turn to
-    /// stop. A running turn uses the ordinary interruption path.
+    /// Repair the journal, then close message admission and settle requests.
+    /// A conversation that is idle has no turn to stop.
     pub fn close_conversation(&mut self, why: &str) -> Result<Vec<Item>> {
         use crate::messaging::OutcomeStatus;
-        if self.working || self.phase() != Phase::Idle {
-            return self.interrupt(why);
-        }
+        let status = if self.working || self.phase() != Phase::Idle {
+            OutcomeStatus::Stopped
+        } else {
+            OutcomeStatus::Interrupted
+        };
         let result = self.repair_interrupt(why, crate::durable::Outcome::Stopped);
         match &result {
-            Ok(_) => self
-                .inbox
-                .close_messages_with(OutcomeStatus::Interrupted, why),
+            Ok(_) => self.inbox.close_messages_with(status, why),
             Err(error) => self.inbox.close_messages_with(
                 OutcomeStatus::Failed,
                 &format!("interruption repair failed: {}", model_error(error)),
