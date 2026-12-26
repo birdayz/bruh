@@ -202,12 +202,9 @@ them off (#173; `Handoffs`: #168):
 
 - `Lifecycle/Handoffs.lean`: every citation of `handoffs.rs`, rewritten by
   #136.
-- `Durable/Machine.lean` (but `Step.commitResult` and `install_replayed` at
-  `Step.recoverIdle`, which are read), `Durable/Tasks.lean`,
-  `Durable/Fold.lean`, `Durable/Journal.lean`, `Durable/CrashLoop.lean`,
-  `Durable/Replay.lean`, `Durable/Target.lean`.
-- `Loop/Inbox.lean`, `Loop/Requests.lean`, `Loop/Fencing.lean`,
-  `Loop/Deadlock.lean`.
+- `Durable/Tasks.lean`, `Durable/Fold.lean` (the fact `CopiedHistory` of #144
+  is not in the model), `Durable/Journal.lean`.
+- `Loop/Inbox.lean`.
 
 ## The audit
 

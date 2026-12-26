@@ -48,7 +48,7 @@ structure Wait where
   consumed : Bool
   deriving DecidableEq, Repr
 
-/-- The agents table as far as waiting goes (crates/agents/src/lib.rs:535-565, 648-681). -/
+/-- The agents table as far as waiting goes (crates/agents/src/lib.rs:535-567, 648-681). -/
 structure Sys where
   /-- Requests agents can still send. -/
   fuel : Nat
@@ -60,13 +60,13 @@ structure Sys where
 def Sys.quiescent (s : Sys) : Prop := s.active = [] ∧ s.waits = []
 
 /-- The target's turn consumes the selected queued requests addressed to it
-(crates/core/src/agent.rs:2992-3044; recorded at crates/agents/src/lib.rs:2982-2992). -/
+(crates/core/src/agent.rs:3024-3075; recorded at crates/agents/src/lib.rs:2982-2992). -/
 def consume (b : Nat) (sel : Wait → Bool) (w : Wait) : Wait :=
   if w.target = b ∧ w.consumed = false ∧ sel w = true then { w with consumed := true } else w
 
 /-- The transitions. `guard a b`: `a` may await `b`. `deadlines`: waits can time out.
-`ask`: crates/agents/src/lib.rs:1945-2017; `start`, `accept`: lib.rs:3225-3259 and
-crates/core/src/agent.rs:2976-3085; `finish`: lib.rs:3595-3623; `timeout`:
+`ask`: crates/agents/src/lib.rs:1945-2025; `start`, `accept`: lib.rs:3225-3259 and
+crates/core/src/agent.rs:2976-3113; `finish`: lib.rs:3595-3623; `timeout`:
 crates/core/src/scheduling.rs:107-119. -/
 inductive Step (guard : Nat → Nat → Prop) (deadlines : Bool) : Sys → Sys → Prop
   | ask (s : Sys) (a b : Nat) (blocking : Bool) (f : Nat) :
