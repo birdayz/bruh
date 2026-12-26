@@ -1828,7 +1828,8 @@ async fn interrupting_a_failed_turn_reports_its_requests_failed() {
             {
                 inbox
                     .recipient()
-                    .admit(envelope("during-repair", Kind::Request), seen)?;
+                    .admit(envelope("during-repair", Kind::Request), seen)
+                    .map_err(anyhow::Error::msg)?;
             }
             Ok(())
         }
