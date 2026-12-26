@@ -3,7 +3,7 @@
 use crate::item::{Item, Usage};
 use crate::plugin::PluginRecord;
 use crate::provider::ProviderId;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -309,7 +309,7 @@ pub trait SessionWriter: Send + Sync {
     /// writer may need to materialize the journal header first, but must
     /// not append pending input as part of this prerequisite.
     fn prepare_working(&mut self) -> Result<()> {
-        self.set_working(true)
+        self.set_working(true).context(IndexMarkError)
     }
     /// This journal's call log (RFC 0036 § Every call, recorded), when the
     /// backend keeps one: every nested call of its scripts, beside the

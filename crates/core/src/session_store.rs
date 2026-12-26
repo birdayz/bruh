@@ -162,8 +162,9 @@ pub fn validate_name(name: &str) -> Result<&str> {
     Ok(name)
 }
 
-/// Start a new session whose journal is created only when conversation
-/// arrives. Launching and quitting, or only browsing panels, saves nothing.
+/// Start a new session with a lazily created journal. Launching and quitting,
+/// or only browsing panels, saves nothing. Preparing the working marker
+/// or naming the session can materialize its header before the first item.
 ///
 /// Records that precede the first conversation item (plugin facts, say) are
 /// held in memory and committed in the same group as that item, so the
@@ -719,6 +720,31 @@ mod tests {
             assert_eq!(*memory.3.lock().unwrap(), [0], "marked before append");
             assert_eq!(memory.0.lock().unwrap()[&path].0.len(), usize::from(!fail));
         }
+    }
+
+    #[test]
+    fn preparing_a_deferred_marker_does_not_append_buffered_records() {
+        let (memory, mut writer, _, path) = setup();
+        let order = std::sync::atomic::Ordering::Relaxed;
+        writer.append_records(&[usage()]).unwrap();
+        memory.4.store(true, order);
+        assert!(
+            writer
+                .prepare_working()
+                .unwrap_err()
+                .is::<crate::session::IndexMarkError>()
+        );
+        assert!(writer.created());
+        assert!(memory.0.lock().unwrap()[&path].0.is_empty());
+        memory.4.store(false, order);
+        writer.prepare_working().unwrap();
+        assert!(memory.0.lock().unwrap()[&path].0.is_empty());
+        writer.append(&Item::user("hello")).unwrap();
+        let journals = memory.0.lock().unwrap();
+        assert!(matches!(
+            journals[&path].0[0].as_slice(),
+            [SessionRecord::Usage(_), SessionRecord::Item(_)]
+        ));
     }
 
     #[test]

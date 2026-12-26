@@ -3831,7 +3831,8 @@ impl Hub {
     }
 
     /// A new conversation working in `cwd`, the server's when `None`; live
-    /// at once, its journal is written with its first record.
+    /// at once, its journal is materialized when preparing its first turn
+    /// or when explicitly asked to keep it (for instance by naming it).
     pub(crate) async fn create(
         &self,
         server: &Arc<Server>,

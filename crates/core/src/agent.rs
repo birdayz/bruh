@@ -1046,7 +1046,7 @@ impl Agent {
         // Not through `commit_state`: this is no part of a turn and must never
         // start or end one.
         if matches!(fact, crate::durable::Fact::RequestAccepted { .. }) {
-            self.set_listed(true)?;
+            self.require_working_marker()?;
         }
         let records = [SessionRecord::Durable(fact)];
         commit_records(&mut self.session, &mut self.plugins, &records, &tx)?;
@@ -3070,8 +3070,7 @@ impl Agent {
                         // the fallible premark before taking the first one,
                         // not during the eventual coalesced message commit.
                         if !self.working && notifications.is_empty() {
-                            self.set_listed(true)
-                                .context(crate::session::IndexMarkError)?;
+                            self.require_working_marker()?;
                         }
                         if let Some(notification) = self.tasks.take_notification(id) {
                             notifications.push((
@@ -3311,6 +3310,19 @@ impl Agent {
         }
     }
 
+    /// Require a real marker before a commit/claim. A marker-only failure
+    /// is retryable. If materializing the writer failed, it may already
+    /// have published the header, so this executor must reopen instead.
+    fn require_working_marker(&mut self) -> Result<()> {
+        match self.set_listed(true) {
+            Err(error) if !error.is::<crate::session::IndexMarkError>() => {
+                self.plugins.poison(model_error(&error));
+                Err(error).context("session preparation failed; reopen before continuing")
+            }
+            result => result,
+        }
+    }
+
     /// Tell the working index whether the journal needs work.
     fn set_listed(&mut self, want: bool) -> Result<()> {
         if Some(want) != self.listed
@@ -3371,8 +3383,7 @@ impl Agent {
             )
         });
         if starts || owes {
-            self.set_listed(true)
-                .context(crate::session::IndexMarkError)?;
+            self.require_working_marker()?;
         }
         // What background tasks did since the last batch goes with this one:
         // a receipt in it is journaled together with its task.
