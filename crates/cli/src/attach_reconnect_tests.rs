@@ -459,6 +459,8 @@ struct Attached {
     root: Root,
     recoveries: mpsc::UnboundedReceiver<bruh_tui::link::Recovery>,
     connection: watch::Receiver<ConnectionState>,
+    /// How much of the link's connection log `until` has read.
+    logged: usize,
     pump: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
     socket: PathBuf,
@@ -511,6 +513,7 @@ impl Attached {
             root,
             recoveries: recovery_rx,
             connection,
+            logged: 0,
             pump,
             _dir: dir,
             socket,
@@ -526,11 +529,42 @@ impl Attached {
         recovery
     }
 
-    async fn until(&mut self, wanted: impl FnMut(&ConnectionState) -> bool) -> ConnectionState {
-        bounded(self.connection.wait_for(wanted))
-            .await
-            .unwrap()
-            .clone()
+    /// The first state since the last one returned that is `wanted`, from
+    /// every state the link was set to: an outage the pump got through before
+    /// this thread looked still counts. Otherwise the current state.
+    /// The first state since the last one returned that is `wanted`, from
+    /// every state the link was set to: an outage the pump got through before
+    /// this thread looked still counts. Otherwise the current state.
+    async fn until(&mut self, mut wanted: impl FnMut(&ConnectionState) -> bool) -> ConnectionState {
+        bounded(async {
+            loop {
+                let pending = {
+                    let log = self.link.connection_log.lock().unwrap();
+                    let found = log[self.logged..]
+                        .iter()
+                        .position(&mut wanted)
+                        .map(|at| (self.logged + at + 1, log[self.logged + at].clone()));
+                    found.ok_or(log.len())
+                };
+                match pending {
+                    Ok((next, state)) => {
+                        self.logged = next;
+                        return state;
+                    }
+                    Err(len) => {
+                        // Seen: `changed` then waits for the next one.
+                        let current = self.connection.borrow_and_update().clone();
+                        // Nothing set yet: the state the link started in.
+                        if len == 0 && wanted(&current) {
+                            return current;
+                        }
+                        self.logged = len;
+                    }
+                }
+                self.connection.changed().await.unwrap();
+            }
+        })
+        .await
     }
 
     async fn offline(&mut self) -> ConnectionState {
@@ -1100,6 +1134,32 @@ async fn a_lag_snapshot_whose_history_cannot_be_read_reconnects_instead_of_dying
     );
     let recovery = attached.shown().await;
     assert_eq!(recovery.items.len(), 2);
+    attached.detach().await;
+}
+
+/// The harness's own guarantee: an outage the link got through before the
+/// test looked is still seen. A watch keeps only the latest state, and a
+/// loaded machine (macOS CI) can run the whole reconnect first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_outage_over_before_the_test_looks_is_still_seen() {
+    let fake = Arc::new(Fake::default());
+    let old = fake.serving(snapshot(7, &["a"], None, None));
+    let _new = fake.serving(snapshot(7, &["a"], None, None));
+    let (mut attached, _daemon) = Attached::to(fake.clone(), quick()).await;
+    old.send(Err(ConnectError::unavailable("gone"))).unwrap();
+    // Back before this thread asks: reconnected, the replacement waiting.
+    bounded(async {
+        while !(attached.connection.borrow().is_connected()
+            && attached.link.connection_log.lock().unwrap().len() > 1)
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    let lost = attached.offline().await;
+    assert!(reason(&lost).contains("gone"), "{lost:?}");
+    attached.shown().await;
+    attached.until(ConnectionState::is_connected).await;
     attached.detach().await;
 }
 

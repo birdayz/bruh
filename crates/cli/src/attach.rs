@@ -1399,6 +1399,10 @@ struct Link {
     recoveries: mpsc::UnboundedSender<bruh_tui::link::Recovery>,
     /// Whether Watch is up, as the terminal shows it.
     connection: watch::Sender<ConnectionState>,
+    /// Every state `connection` was set to, in order: a watch keeps only the
+    /// latest, and a whole outage can pass before a test thread looks.
+    #[cfg(test)]
+    connection_log: Mutex<Vec<ConnectionState>>,
     /// The human asked to try again now.
     retry: tokio::sync::Notify,
     /// How the conversation is opened again after a restart.
@@ -1465,6 +1469,8 @@ impl Link {
             news,
             recoveries,
             connection: watch::channel(ConnectionState::Connected).0,
+            #[cfg(test)]
+            connection_log: Mutex::new(Vec::new()),
             retry: tokio::sync::Notify::new(),
             reopen: Mutex::new(Reopen::default()),
             timing: Timing::default(),
@@ -2343,6 +2349,19 @@ impl Link {
     ///
     /// Returns the new stream and the barrier the terminal acknowledges once
     /// it has shown the conversation again.
+    fn set_connection(&self, state: ConnectionState) {
+        self.log_connection(&state);
+        self.connection.send_replace(state);
+    }
+
+    #[cfg(test)]
+    fn log_connection(&self, state: &ConnectionState) {
+        self.connection_log.lock().unwrap().push(state.clone());
+    }
+
+    #[cfg(not(test))]
+    fn log_connection(&self, _state: &ConnectionState) {}
+
     async fn reconnect(
         &self,
         mut error: String,
@@ -2355,7 +2374,7 @@ impl Link {
         // What was held numbers updates of the stream that is gone, and a
         // request waiting to see its own will not see them on it.
         self.release();
-        self.connection.send_replace(ConnectionState::Reconnecting {
+        self.set_connection(ConnectionState::Reconnecting {
             error: error.clone(),
             attempts: 0,
             since,
@@ -2366,7 +2385,7 @@ impl Link {
         let mut lost = false;
         loop {
             let at = tokio::time::Instant::now() + self.timing.backoff(attempts);
-            self.connection.send_replace(if lost {
+            self.set_connection(if lost {
                 ConnectionState::Lost {
                     error: error.clone(),
                     since,
@@ -2403,7 +2422,7 @@ impl Link {
                 }
             }
             attempts += 1;
-            self.connection.send_replace(ConnectionState::Reconnecting {
+            self.set_connection(ConnectionState::Reconnecting {
                 error: error.clone(),
                 attempts,
                 since,
@@ -2475,7 +2494,7 @@ impl Link {
             };
             // A retry asked for while trying belongs to this outage.
             let _ = self.retry.notified().now_or_never();
-            self.connection.send_replace(ConnectionState::Connected);
+            self.set_connection(ConnectionState::Connected);
             return Some((found.stream, applied));
         }
     }
