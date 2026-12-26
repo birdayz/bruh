@@ -93,13 +93,27 @@ Terminal outcomes distinguish completed, stopped, failed, discarded and interrup
 
 **Proved** for core's side ([`proofs/Bruh/Loop/Fencing.lean`](../../proofs/Bruh/Loop/Fencing.lean)): a recipient or owner handle of another generation, or of an incarnation that is no longer live, can neither admit nor revoke ([`Bruh.Loop.Fencing.stale_admit_is_refused`](../../proofs/Bruh/Loop/Fencing.lean), [`Bruh.Loop.Fencing.stale_revoke_is_refused`](../../proofs/Bruh/Loop/Fencing.lean)); a queued message of another generation is discarded, never committed, and a message is accepted only in the generation that admitted it ([`Bruh.Loop.Fencing.stale_entry_is_never_committed`](../../proofs/Bruh/Loop/Fencing.lean), [`Bruh.Loop.Fencing.accepted_in_own_generation`](../../proofs/Bruh/Loop/Fencing.lean)); each message gets at most one terminal outcome, and a request is pending with its owner live or has exactly one ([`Bruh.Loop.Fencing.one_terminal_outcome`](../../proofs/Bruh/Loop/Fencing.lean), [`Bruh.Loop.Fencing.request_pending_or_settled`](../../proofs/Bruh/Loop/Fencing.lean)); and nothing stays pending past the end or the replacement of its incarnation ([`Bruh.Loop.Fencing.nothing_pending_after_close`](../../proofs/Bruh/Loop/Fencing.lean), [`Bruh.Loop.Fencing.nothing_pending_after_replace`](../../proofs/Bruh/Loop/Fencing.lean)). The model is one inbox owner with its generation, each step one critical section of the queue's lock. It hides the transport and its durable ledger, and takes from the adapter that a request id is admitted once.
 
-Sessions have no order, so two sessions can await each other, and admission does not refuse it: no process knows what another session's script awaits, and no wait-for graph across sessions is kept. Such a wait ends only at a deadline, and the deadlines are its bound ([`Bruh.Loop.Deadlock.cross_session_ask_cycle_deadlocks`](../../proofs/Bruh/Loop/Deadlock.lean), [`Bruh.Loop.Deadlock.no_deadlock_with_deadlines`](../../proofs/Bruh/Loop/Deadlock.lean)):
+Sessions have no order, so two sessions can await each other. Admission does not
+reject a cycle and keeps no wait-for graph. If the cycle blocks progress, the
+ordinary execution limits bound the wait
+([`Bruh.Loop.Deadlock.cross_session_ask_cycle_deadlocks`](../../proofs/Bruh/Loop/Deadlock.lean),
+[`Bruh.Loop.Deadlock.no_deadlock_with_deadlines`](../../proofs/Bruh/Loop/Deadlock.lean)):
 
-- A `sessions.ask` in a foreground script called without the script's `timeout_ms` is [handed off](scheduling.md#foreground-background-and-wait-deadlines) after 120 s. Its turn goes on, reaches a boundary and can accept the other session's request; the cycle then resolves when one side's turn ends, answering the other with what it said last, which may be that it is still waiting, since a cross-session request is not held for a task.
-- With the script's `timeout_ms`, the script ends at that deadline or its wall time, whichever comes first.
-- A background script holds no turn, so its session answers the other's request when its turn ends, as after the handoff. Only a turn that blocks on that script with `tasks collect`, which has no deadline of its own, waits until the script's wall time, 24 h by default: that is the bound.
+- Without an explicit script `timeout_ms`, a still-running foreground script
+  is [handed off](scheduling.md#foreground-background-and-wait-deadlines)
+  after 120 s unless its wall-time limit expires first. Handoff releases the
+  turn, not the script's wait. This lets the turn consume the other session's
+  request and settle it normally when the turn ends.
+- With `timeout_ms` on the script call, the shorter of that timeout and the
+  script's wall-time limit bounds the script's execution.
+- A background script does not hold a turn unless the agent separately blocks
+  on collecting it. The script's wall-time limit (24 h by default) bounds the
+  script's wait even if a blocking collection has no timeout of its own. A
+  bounded collection can release the turn earlier without stopping the script.
 
-A longer cycle (A awaits B, B awaits C, C awaits A) is bounded the same way. To avoid one, answer a request before asking its sender anything, or `send` the question and let its answer arrive as a reply.
+The same limits apply to longer cycles. To avoid a cycle, answer the inbound
+request before awaiting a request to its sender. Or send with `request: true`,
+let the turn finish, and use `sessions.wait` with that request's receipt later.
 
 ## Initial supported ownership
 
