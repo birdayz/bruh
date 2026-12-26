@@ -677,17 +677,25 @@ excerpt and the errors are those of `edits`.
   match does not rewrite them; new lines take the file's line ending. A hunk
   with no old lines inserts after its `@@` line, or at the end of the file.
   A trailing blank context line that does not match is dropped, as Codex does.
+  `Add File` and `Move to` require a missing destination; neither overwrites an
+  existing path.
 - **SEARCH/REPLACE blocks** (aider): an optional file name line and fence,
   `<<<<<<< SEARCH`, the exact lines, `=======`, the new lines,
   `>>>>>>> REPLACE`. A name applies to the blocks after it. Each SEARCH text
   is an exact substring that must occur once in the file as it was read (not
   in the result of the previous block, unlike aider), or, found nowhere
   exactly, may match once with its indentation shifted, as `old` may
-  ([matching](#matching)); a LF block matches a CRLF file with CRLF. An empty SEARCH creates a missing file or appends.
+  ([matching](#matching)); a LF block matches a CRLF file with CRLF. An empty
+  SEARCH appends to an existing text file, or creates one only if the read
+  reports that it is missing. Other read errors, including invalid UTF-8 and
+  permission denied, abort the patch.
 
-One call may touch several files. Every file is read and every hunk resolved
-before anything is written; any failure changes nothing and names the file and
-hunk (`m.py: hunk 2: …`, `SEARCH/REPLACE block 3: …`). With `path`, every file
+One call may touch several files. All reads, destination checks and hunk
+resolution happen before any writes; a failure during planning changes nothing
+and names the file and, where applicable, the hunk (`m.py: hunk 2: …`,
+`SEARCH/REPLACE block 3: …`). An error while applying a plan reports which paths
+were already changed. Patch planning does not lock the filesystem against
+other processes. With `path`, every file
 the patch names must be that file (or a path it ends with), and blocks that
 name no file apply to it; without `path`, every block must name its file. A
 file named twice is refused. The result is one entry per file: the edit

@@ -2,7 +2,10 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use bruh_core::computer::{Computer, ExecOutput, ExecRequest};
 use russh::{Channel, ChannelMsg, client, keys};
-use russh_sftp::client::SftpSession;
+use russh_sftp::{
+    client::{SftpSession, error::Error as SftpError},
+    protocol::{OpenFlags, StatusCode},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -149,8 +152,14 @@ impl Computer for Ssh {
     async fn read(&self, path: &Path) -> Result<Vec<u8>> {
         self.connection().await?.read(path).await
     }
+    async fn entry_exists(&self, path: &Path) -> Result<bool> {
+        self.connection().await?.entry_exists(path).await
+    }
     async fn write(&self, path: &Path, bytes: &[u8]) -> Result<()> {
         self.connection().await?.write(path, bytes).await
+    }
+    async fn write_new(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+        self.connection().await?.write_new(path, bytes).await
     }
     async fn create_dir_all(&self, path: &Path) -> Result<()> {
         self.connection().await?.create_dir_all(path).await
@@ -339,10 +348,27 @@ impl Drop for Lease {
     }
 }
 
+fn sftp_not_found(error: &SftpError) -> bool {
+    matches!(error, SftpError::Status(status) if status.status_code == StatusCode::NoSuchFile)
+}
+
 #[async_trait]
 impl Computer for Connection {
     async fn read(&self, path: &Path) -> Result<Vec<u8>> {
-        Ok(self.sftp.read(path_string(path)?).await?)
+        self.sftp.read(path_string(path)?).await.map_err(|e| {
+            if sftp_not_found(&e) {
+                std::io::Error::new(std::io::ErrorKind::NotFound, e).into()
+            } else {
+                e.into()
+            }
+        })
+    }
+    async fn entry_exists(&self, path: &Path) -> Result<bool> {
+        match self.sftp.symlink_metadata(path_string(path)?).await {
+            Ok(_) => Ok(true),
+            Err(e) if sftp_not_found(&e) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
     async fn write(&self, path: &Path, bytes: &[u8]) -> Result<()> {
         use tokio::io::AsyncWriteExt;
@@ -353,6 +379,23 @@ impl Computer for Connection {
         file.shutdown()
             .await
             .context("remote write completion unknown; read the file before retrying")?;
+        Ok(())
+    }
+    async fn write_new(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let mut file = self
+            .sftp
+            .open_with_flags(
+                path_string(path)?,
+                OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
+            )
+            .await?;
+        file.write_all(bytes)
+            .await
+            .context("remote create failed; read the destination before retrying")?;
+        file.shutdown()
+            .await
+            .context("remote create completion unknown; read the destination before retrying")?;
         Ok(())
     }
     async fn create_dir_all(&self, path: &Path) -> Result<()> {

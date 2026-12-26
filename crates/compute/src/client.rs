@@ -91,12 +91,60 @@ impl Computer for GuestComputer {
                 ..Default::default()
             })
             .await
-            .map_err(guest_error)?;
+            .map_err(|error| {
+                if error.code == connectrpc::ErrorCode::NotFound {
+                    std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        guest_error(error).into_boxed_dyn_error(),
+                    )
+                    .into()
+                } else {
+                    guest_error(error)
+                }
+            })?;
         let mut bytes = Vec::new();
         while let Some(chunk) = stream.message().await.map_err(guest_error)? {
             bytes.extend_from_slice(chunk.view().data);
         }
         Ok(bytes)
+    }
+
+    async fn entry_exists(&self, file: &Path) -> Result<bool> {
+        let name = path(file)?;
+        // ReadFile follows symlinks. Check for the entry itself on the guest
+        // before treating a not-found response as permission to create it.
+        let quoted = format!("'{}'", name.replace('\'', "'\\''"));
+        let out = self
+            .exec(ExecRequest {
+                command: format!(
+                    "if [ -e {quoted} ] || [ -L {quoted} ]; then exit 0; else exit 1; fi"
+                ),
+                cwd: Path::new("/").to_path_buf(),
+                timeout: Duration::from_secs(30),
+            })
+            .await?;
+        match (out.shell_exited, out.exit_code) {
+            (true, 0) => return Ok(true),
+            (true, 1) => {}
+            _ => bail!(
+                "guest could not check the destination: {}",
+                String::from_utf8_lossy(&out.output).trim()
+            ),
+        }
+        // The shell test alone cannot distinguish ENOENT from EACCES.
+        match self
+            .guest
+            .read_file(pb::ReadFileRequest {
+                path: name,
+                length: 1,
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(e) if e.code == connectrpc::ErrorCode::NotFound => Ok(false),
+            Err(e) => Err(guest_error(e)),
+        }
     }
 
     async fn write(&self, file: &Path, bytes: &[u8]) -> Result<()> {

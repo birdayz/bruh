@@ -38,7 +38,16 @@ pub enum ReadOutcome {
 
 #[async_trait]
 pub trait Computer: Send + Sync {
+    /// An absent file is reported as an `io::Error` with kind `NotFound`.
     async fn read(&self, path: &Path) -> Result<Vec<u8>>;
+    /// Check for an entry at a creation destination, without following a final symlink.
+    async fn entry_exists(&self, path: &Path) -> Result<bool> {
+        match self.read(path).await {
+            Ok(_) => Ok(true),
+            Err(e) if is_not_found(&e) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
     async fn read_window(
         &self,
         path: &Path,
@@ -51,6 +60,14 @@ pub trait Computer: Send + Sync {
         Ok(ReadOutcome::Bytes(self.read(path).await?))
     }
     async fn write(&self, path: &Path, bytes: &[u8]) -> Result<()>;
+    /// Create a new file without overwriting an existing entry. Targets without
+    /// an exclusive create primitive recheck its absence before writing.
+    async fn write_new(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+        if self.entry_exists(path).await? {
+            return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+        }
+        self.write(path, bytes).await
+    }
     async fn create_dir_all(&self, path: &Path) -> Result<()>;
     /// Remove a file. By default through `rm` on the computer's shell.
     async fn remove_file(&self, path: &Path) -> Result<()> {
@@ -73,6 +90,12 @@ pub trait Computer: Send + Sync {
     async fn exec(&self, request: ExecRequest) -> Result<ExecOutput>;
 }
 
+pub(crate) fn is_not_found(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+}
+
 /// Local filesystem adapter. Local bash retains its native elevation/PATH support.
 pub struct Local;
 
@@ -80,6 +103,27 @@ pub struct Local;
 impl Computer for Local {
     async fn read(&self, path: &Path) -> Result<Vec<u8>> {
         Ok(tokio::fs::read(path).await?)
+    }
+    async fn entry_exists(&self, path: &Path) -> Result<bool> {
+        match tokio::fs::symlink_metadata(path).await {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+    async fn write_new(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+        use std::io::Write;
+        let path = path.to_path_buf();
+        let bytes = bytes.to_vec();
+        tokio::task::spawn_blocking(move || {
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?;
+            finish_new_file(file, &path, &bytes, |file, data| file.write_all(data))
+        })
+        .await??;
+        Ok(())
     }
     async fn read_window(
         &self,
@@ -558,6 +602,20 @@ fn write_local(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     )
 }
 
+fn finish_new_file(
+    mut file: std::fs::File,
+    path: &Path,
+    bytes: &[u8],
+    write_bytes: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if let Err(err) = write_bytes(&mut file, bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(err);
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_local_with<C, F, P, T, K>(
     path: &Path,
@@ -585,14 +643,7 @@ where
                 .create_new(true)
                 .open(&target)
             {
-                Ok(mut file) => {
-                    if let Err(err) = write_bytes(&mut file, bytes).and_then(|()| file.sync_all()) {
-                        drop(file);
-                        let _ = std::fs::remove_file(&target);
-                        return Err(err);
-                    }
-                    return Ok(());
-                }
+                Ok(file) => return finish_new_file(file, &target, bytes, &mut write_bytes),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e),
             }
