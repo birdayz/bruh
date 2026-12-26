@@ -545,12 +545,18 @@ impl Inbox {
     }
 
     pub(crate) fn close_messages(&self) {
-        self.settle_messages(
+        self.close_messages_with(
             crate::messaging::OutcomeStatus::Interrupted,
             "recipient ended with its session before answering",
-            true,
-            None,
         );
+    }
+
+    pub(crate) fn close_messages_with(
+        &self,
+        status: crate::messaging::OutcomeStatus,
+        reason: &str,
+    ) {
+        self.settle_messages(status, reason, true, None);
     }
 
     #[cfg(test)]
