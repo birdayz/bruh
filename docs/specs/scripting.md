@@ -1139,15 +1139,16 @@ request, as an inbox reply would carry it ([agents](agents.md#awaiting-an-answer
 The promise rejects with the reason when that turn fails or is stopped, or the
 agent is deleted or paused.
 
-- **One delivery.** While the script runs, an observed `spawn` result or an
-  `ask` promise receives its answer instead of the caller's inbox. An unobserved
+- **One final delivery.** While the script runs, an observed `spawn` result or an
+  `ask` promise receives its answer provisionally. An unobserved
   `spawn` never consumes an answer, including a fast reply or a failed turn while
   the script awaits unrelated work. It may be observed later in the same script;
-  otherwise its answer is released to the inbox when the execution ends. The
-  script has ended once its module settles (it returns or throws): outstanding
-  answers do not hold it open — their request was queued before the call resolved,
-  so no effect is left uncertain — and an answer not taken before then, or before
-  cancellation, goes to the caller's inbox as an ordinary `[reply from NAME to #N]`.
+  otherwise its answer is released to the inbox when the execution ends. Module
+  settlement (return or throw) stops new observations, but the execution may
+  still be running. Outstanding answers do not hold it open — their request was
+  queued before the call resolved, so no effect is left uncertain. An answer not
+  taken before settlement or cancellation goes to the caller's inbox as an
+  ordinary `[reply from NAME to #N]`.
   `agents.send` queues a follow-up without awaiting its answer.
 - **Time.** Awaiting is a wait: it costs wall time, never active time. A foreground
   script with `timeout_ms` may await within it; it holds the model step until the
@@ -1188,9 +1189,7 @@ To bound host memory, provisional takes are limited to 128 replies and 1 MiB
 of payload per execution. On overflow the execution fails; the overflowing
 reply and previously taken replies use the same inbox fallback, without
 truncation.
-An answer the script took is settled by how the script ends: kept when it
-returns, sent to the inbox when it fails, hits its wall time or is cancelled
-(`Handoffs::put_settled`, `Settle`).
+Core implements this settlement with `Handoffs::put_settled` and `Settle`.
 The operations are registered nested in each agent's catalog when it has a
 coordinator; an agent without `script` has no use for them.
 
