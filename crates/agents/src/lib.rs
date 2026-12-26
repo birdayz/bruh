@@ -3880,12 +3880,18 @@ async fn drive(
                 prior
             };
             let parent_received_forward = answer.iter().any(|request| {
-                let request_text = match held_text {
-                    Some((said, ids)) if ids.contains(&request.id) => Ok(said.as_str()),
-                    _ => outcome,
+                let request_text = if let Some(reason) = stopped_hold.as_deref()
+                    && request.held.is_some()
+                {
+                    reason
+                } else if let Some((said, ids)) = held_text
+                    && ids.contains(&request.id)
+                {
+                    said
+                } else {
+                    text
                 };
-                request.from == parent
-                    && (reply.is_err() || request_text.ok() == forward_text.as_deref())
+                request.from == parent && Some(request_text) == forward_text.as_deref()
             });
             let mut answered = stopped_release;
             answered.extend(answer.iter().map(|request| request.id));

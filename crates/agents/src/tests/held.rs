@@ -1017,6 +1017,15 @@ lead was deleted"
             } else {
                 None
             };
+            let inside_cutoff = if stop_idle {
+                let Sent::Request { id } = s.agents.send(ROOT, "lead", "already queued").unwrap()
+                else {
+                    panic!("expected a numbered request");
+                };
+                Some(id)
+            } else {
+                None
+            };
             if matches!(end, ForwardEnd::OwnerDrop) {
                 drop(s.agents.own(ROOT, "lead").unwrap());
             } else {
@@ -1034,7 +1043,10 @@ lead was deleted"
             }
             until(
                 "the stopped forward and the fresh answer both arrive",
-                || s.root.inbox().pending_users().len() == 3 && !s.agents.has_pending_turns(),
+                || {
+                    s.root.inbox().pending_users().len() >= 3 + usize::from(stop_idle)
+                        && !s.agents.has_pending_turns()
+                },
             )
             .await;
             if matches!(
@@ -1049,6 +1061,9 @@ lead was deleted"
                 s.agents.entry("lead").unwrap().turns,
                 if release_was_gated { 4 } else { 3 }
             );
+            if let Some(id) = inside_cutoff {
+                replies.push(format!("[reply from lead to #{id}]\nlead was stopped"));
+            }
             replies.push(format!(
                 "[reply from lead]\nlead was stopped\n\nIts last message before that:\n{saved}"
             ));
