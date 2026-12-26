@@ -874,9 +874,19 @@ impl Inbox {
     ) -> anyhow::Result<usize> {
         let mut restored = 0;
         let mut done = Vec::new();
-        for entry in store.list()? {
+        let entries = store.list()?;
+        let mut queue = self.inner.queue.lock().unwrap();
+        let generation = queue.generation;
+        let mut queued: std::collections::HashSet<_> = queue.entries.iter()
+            .filter(|entry| !entry.is_stale(generation))
+            .filter_map(|entry| entry.stored.as_ref().map(|stored| stored.id.clone()))
+            .collect();
+        for entry in entries {
             if accepted.contains(&entry.id) {
                 done.push(entry.id);
+                continue;
+            }
+            if !queued.insert(entry.id.clone()) {
                 continue;
             }
             let (item, request) = match entry.input {
@@ -890,7 +900,6 @@ impl Inbox {
                     let mut input = PluginInput::new(text, Vec::new());
                     input.origin = origin;
                     input.answer_optional = answer_optional;
-                    let generation = self.generation();
                     (Entry::Plugin { input, generation }, request)
                 }
             };
@@ -899,8 +908,16 @@ impl Inbox {
                 request,
                 store: store.clone(),
             };
-            self.push_stored(item, Some(stored));
+            queue.enqueue_stored(item, Some(stored));
             restored += 1;
+        }
+        if restored > 0 {
+            queue.revision += 1;
+        }
+        drop(queue);
+        if restored > 0 {
+            self.notify_changed();
+            self.inner.wake.notify_one();
         }
         if !done.is_empty() {
             let _ = store.remove(&done);
@@ -1109,14 +1126,14 @@ impl Inbox {
     }
     #[cfg(test)]
     pub(crate) fn new_session(&self) {
-        self.replace_session_identity(None, true);
+        self.replace_session_identity(None, None);
     }
 
     /// Reload the same journal (`Agent::resume` or `Agent::recover`).
-    /// Drop the in-memory copies of durable entries without forgetting the
-    /// stored entries that [`Self::restore_durable`] will queue again.
-    pub(crate) fn reload_session(&self) {
-        self.replace_session_identity(None, false);
+    /// Keep its unaccepted durable entries and their delivery IDs. Entries
+    /// left behind by a previous executor are queued by `restore_durable`.
+    pub(crate) fn reload_session(&self, accepted: &std::collections::BTreeSet<String>) {
+        self.replace_session_identity(None, Some(accepted));
     }
 
     /// Start the conversation at `path`, whose durable inbox is `durable`.
@@ -1127,13 +1144,14 @@ impl Inbox {
         path: Option<std::path::PathBuf>,
         durable: Option<Arc<dyn crate::session::DurableInbox>>,
     ) {
-        self.replace_session_identity(Some((path, durable)), true);
+        self.replace_session_identity(Some((path, durable)), None);
     }
 
-    /// `forget`: remove the durable entries of what is dropped from the
-    /// queue (a new conversation will never take them), rather than leave
-    /// them for a reload to restore.
-    fn replace_session_identity(&self, session: Option<SessionIdentity>, forget: bool) {
+    fn replace_session_identity(
+        &self,
+        session: Option<SessionIdentity>,
+        reload: Option<&std::collections::BTreeSet<String>>,
+    ) {
         #[cfg(test)]
         let _settlement = self.lock_message_settlement();
         #[cfg(not(test))]
@@ -1154,14 +1172,6 @@ impl Inbox {
         queue.messages.live = true;
         queue.revision += 1;
         queue.boundary_compaction = None;
-        for input in &mut queue.delivery.inputs {
-            if input.state == crate::delivery::State::Accepted
-                || (input.state == crate::delivery::State::Queued && input.operation_id.is_none())
-            {
-                input.state = crate::delivery::State::Discarded;
-                input.reason = Some("conversation replaced; not submitted".into());
-            }
-        }
         queue.pending_switch = None;
         queue.sealed_for_switch = false;
         queue.turn_from_handoff = false;
@@ -1172,20 +1182,41 @@ impl Inbox {
         // Retain invalidated native input until the agent can publish its
         // disposition. It is never eligible in the replacement conversation.
         let mut forgotten = Vec::new();
-        queue.entries.retain(|entry| {
-            // A reload restores a durable entry from the store: its old copy
-            // goes now, neither drained as discarded (forgetting the entry
-            // the restored copy needs) nor announced as undelivered.
-            // Already-stale entries are still discarded, not reloaded.
-            if !forget && entry.stored.is_some() && !entry.is_stale(previous_generation) {
-                return false;
+        let mut retained = std::collections::HashSet::new();
+        let mut accepted_on_reload = std::collections::HashSet::new();
+        let generation = queue.generation;
+        queue.entries.retain_mut(|entry| {
+            if let Some(accepted) = reload
+                && !entry.is_stale(previous_generation)
+                && let Some(stored) = &entry.stored
+            {
+                if accepted.contains(&stored.id) {
+                    accepted_on_reload.extend(entry.input_id);
+                    return false;
+                }
+                if let Entry::Plugin { generation: tagged, .. } = &mut entry.entry {
+                    *tagged = generation;
+                }
+                retained.extend(entry.input_id);
+                return true;
             }
             let keep = matches!(entry.entry, Entry::TaskFinished(_) | Entry::Plugin { .. });
-            if forget && !keep {
+            if !keep {
                 forgotten.extend(entry.stored.clone());
             }
             keep
         });
+        queue.delivery.inputs.retain(|input| !accepted_on_reload.contains(&input.id));
+        for input in &mut queue.delivery.inputs {
+            if retained.contains(&input.id) {
+                input.generation = generation;
+            } else if input.state == crate::delivery::State::Accepted
+                || (input.state == crate::delivery::State::Queued && input.operation_id.is_none())
+            {
+                input.state = crate::delivery::State::Discarded;
+                input.reason = Some("conversation replaced; not submitted".into());
+            }
+        }
         drop(queue);
         Stored::forget(forgotten);
         for notice in notices {

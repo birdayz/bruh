@@ -830,7 +830,7 @@ impl Agent {
         self.listed = self.working;
         // The same journal, read again: its durable inbox still holds what
         // was queued, and `restore_inbox` queues that again.
-        self.inbox.reload_session();
+        self.inbox.reload_session(&fold.accepted);
         self.inbox.set_settings(self.settings());
         self.restore_inbox();
         self.publish_snapshot();
@@ -1125,7 +1125,7 @@ impl Agent {
         self.inbox
             .finish_message_turn(crate::messaging::OutcomeStatus::Completed, "");
         if reload_current {
-            self.inbox.reload_session();
+            self.inbox.reload_session(&fold.accepted);
         } else {
             self.inbox.new_session_at(
                 self.session_path().map(Path::to_path_buf),

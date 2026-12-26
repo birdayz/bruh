@@ -913,39 +913,33 @@ async fn reload_keeps_queued_input(use_picker: bool) {
     let mut agent = agent(Script::new(vec![vec![Item::assistant("hi")]]))
         .with_session(Box::new(WithChecked("recording".into(), store.clone())));
     let inbox = agent.inbox();
+    let resume = use_picker.then(|| {
+        agent.set_session_store(Some(Arc::new(NameStore::default())));
+        inbox.push_action(Action::Resume("recording".into()))
+    });
     let mut message = crate::plugin::PluginInput::new("[note from worker]\nhello", Vec::new());
     message.origin = Some(crate::item::MessageOrigin::Agent);
     inbox.push_plugin(message);
     inbox.push_user("and you?");
     assert_eq!(store.list().unwrap().len(), 2);
 
+    let original_ids: Vec<_> = inbox.delivery().inputs.iter().map(|input| input.id).collect();
     let (tx, mut rx) = crate::event::channel();
-    if use_picker {
-        agent.set_session_store(Some(Arc::new(NameStore::default())));
-        let outcome = agent
-            .apply_action(
-                &PendingAction {
-                    id: 1,
-                    generation: inbox.generation(),
-                    action: Action::Resume("recording".into()),
-                    running: true,
-                },
-                &tx,
-            )
-            .await
-            .unwrap();
-        assert!(matches!(outcome, ActionOutcome::Resumed(_)));
-    } else {
+    if !use_picker {
         agent.recover(journal(&session)).unwrap();
     }
     agent.run_pending(&tx).await.unwrap();
-    drop(tx);
     let mut discarded = false;
+    let mut resumed = false;
     while let Ok(event) = rx.try_recv() {
-        if let Event::Notice { message, .. } = event {
-            discarded |= message.contains("discarded");
+        match event {
+            Event::ActionFinished { action, result: Ok(ActionOutcome::Resumed(_)), .. }
+                if Some(action.id) == resume => resumed = true,
+            Event::Notice { message, .. } => discarded |= message.contains("discarded"),
+            _ => {}
         }
     }
+    assert_eq!(resumed, use_picker, "the queued picker action must succeed");
     let users: Vec<_> = journal(&session)
         .into_iter()
         .filter_map(|record| match record {
@@ -965,6 +959,13 @@ async fn reload_keeps_queued_input(use_picker: bool) {
     assert_eq!(users, ["[note from worker]\nhello", "and you?"]);
     assert!(store.list().unwrap().is_empty());
     assert!(!discarded, "delivered input was announced as discarded");
+    let delivery = inbox.delivery();
+    assert_eq!(delivery.inputs.len(), 2);
+    for (input, original) in delivery.inputs.iter().zip(original_ids) {
+        assert_eq!(input.id, original);
+        assert_eq!(input.generation, delivery.generation);
+        assert_eq!(input.state, crate::delivery::State::Submitted);
+    }
 }
 
 #[tokio::test]
