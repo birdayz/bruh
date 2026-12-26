@@ -139,7 +139,11 @@ names it, and nothing undoes that
 The model has one executor at a time, whose queue every put goes through, takes
 an input and its `InputAccepted` as one batch, and restores into an empty queue
 as a new process does, or beside what is queued on a reload. It takes a put as
-one step. The order of entries is not modelled, nor is the working index.
+one step. A separate proof splits the put into reservation, file publication
+and enqueue: even when a live reload of the same journal intervenes, that
+entry can be accepted at most once
+([`Bruh.Durable.Inbox.Overlap.accepted_at_most_once`](../../proofs/Bruh/Durable/Inbox.lean)).
+The order of entries is not modelled, nor is the working index.
 When an agent reloads its own journal, unaccepted durable inputs keep their
 relative order and delivery IDs. The agent inserts other unaccepted entries
 from that journal's durable inbox according to the

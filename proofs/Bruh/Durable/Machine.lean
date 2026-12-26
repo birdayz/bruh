@@ -11,7 +11,7 @@ restores it, and a rerun's `CallsStarted` is not progress.
 
 Code modelled:
 
-* `crates/core/src/agent.rs:3401-3485` `Agent::commit_state` (commit, then install), with
+* `crates/core/src/agent.rs:3401-3498` `Agent::commit_state` (commit, then install), with
   `crates/core/src/agent.rs:3437-3462`, the `Attached` fact when the routed tools
   report another target than the journal
 * `crates/core/src/agent.rs:3002-3139` `Agent::accept_inbox`
@@ -138,7 +138,7 @@ structure World where
   spool : Id → Spool
 
 /-- The whole state. `d` is the fold of `journal` (theorem `Reach.refines`):
-every guard below that reads `d` reads the journal (`crates/core/src/agent.rs:3401-3485`). -/
+every guard below that reads `d` reads the journal (`crates/core/src/agent.rs:3401-3498`). -/
 structure St where
   journal : List Rec
   d : D
@@ -157,9 +157,9 @@ report another target than the journal last recorded
 def targetFact (s : St) : List Rec :=
   if s.v.att = s.d.computer then [] else [.fact (.attached s.v.att)]
 
-/-- Commit a batch through `Agent::commit_state` (`crates/core/src/agent.rs:3401-3485`):
+/-- Commit a batch through `Agent::commit_state` (`crates/core/src/agent.rs:3401-3498`):
 the batch, and after it the `Attached` fact when the target changed
-(`crates/core/src/agent.rs:3446-3453`: last, so a turn's input stays right after
+(`crates/core/src/agent.rs:3452-3457`: last, so a turn's input stays right after
 `TurnStarted`). The state it folds to is written as the fold of the batch from
 the new target; `commitT_fold` shows that this is the fold of what the journal
 holds. -/
@@ -349,7 +349,7 @@ inductive Step (T : Tools) : St → St → Prop
         v := Vol.dead, w := { s.w with spool := exitSpools handoff s.w.spool } }
   /-- Recovery of a journal with no running turn. The attachment the journal
   records is restored, not connected (also on a plain `resume`;
-  `crates/core/src/agent.rs:775-782`, `agent.rs:846-864`). -/
+  `crates/core/src/agent.rs:775-782`, `agent.rs:846-865`). -/
   | recoverIdle (s : St) (ha : s.v.alive = false) (hw : s.d.working = false) :
       Step T s { s with v := Vol.restored s.d.computer }
   /-- Recovery gives up: too many resumes without progress

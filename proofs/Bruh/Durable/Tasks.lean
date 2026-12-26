@@ -30,7 +30,7 @@ Code modelled:
 * `crates/core/src/task.rs:1733-1765`    `Tasks::take_notification`
 * `crates/core/src/task.rs:1457-1537`    collecting a result settles the task
 * `crates/core/src/task.rs:293-319`      `Inner::settle`
-* `crates/core/src/agent.rs:3486-3495`   spools go once `TaskSettled` is journaled
+* `crates/core/src/agent.rs:3469-3481`   spools go once `TaskSettled` is journaled
 -/
 import Bruh.Durable.Fold
 
@@ -70,8 +70,8 @@ def St.init : St :=
 /-- The transitions of one journal's background tasks (`crates/core/src/task.rs:1640`). -/
 inductive Step : St → St → Prop
   /-- A call returns a receipt: its result and `TaskStarted` in one batch
-  (H-receipt; `Tasks::promote`, `crates/core/src/task.rs:1640-1692`; `take_facts`,
-  `crates/core/src/task.rs:1004-1041`). A supervised command has its spool before it starts
+  (H-receipt; `Tasks::promote`, `crates/core/src/task.rs:1640-1692`; `prepare_facts`
+  and `confirm_facts`, `crates/core/src/task.rs:1004-1075`). A supervised command has its spool before it starts
   (`crates/core/src/tools/bash.rs:476-493`). -/
   | start (s : St) (t : Id) (sup : Bool) (ha : s.alive = true) (hf : s.started t = false) :
       Step s { s with started := upd s.started t true, opened := upd s.opened t true,
@@ -105,7 +105,7 @@ inductive Step : St → St → Prop
       Step s { s with opened := upd s.opened t false, cancelled := upd s.cancelled t true,
                       table := upd s.table t none }
   /-- A settled task's spool is removed (`collect_dirs`, after the batch:
-  `crates/core/src/agent.rs:3486-3495`; or at the next replay, `crates/core/src/agent.rs:906-916`). -/
+  `crates/core/src/agent.rs:3469-3481`; or at the next replay, `crates/core/src/agent.rs:906-916`). -/
   | dropSpool (s : St) (t : Id) (ho : s.opened t = false) :
       Step s { s with spool := upd s.spool t false }
   /-- The executor exits: the table (`task::Inner::tasks`, `crates/core/src/task.rs:253`) is gone. -/

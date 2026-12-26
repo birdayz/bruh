@@ -24,8 +24,8 @@ What is modelled
   settles and withdraws unread requests; notes stay queued.
 * Revocation by an owner handle (`Recipient::revoke`, messaging.rs:111-113; `revoke_messages`,
   inbox.rs:546-553, with the identity check at inbox.rs:614-616), the end of the agent
-  (`close_messages`, inbox.rs:555-562), and replacement of the conversation
-  (`replace_session_identity`, inbox.rs:1230-1313).
+  (`close_messages`, inbox.rs:555-568), and replacement of the conversation
+  (`replace_session_identity`, inbox.rs:1230-1324).
 
 What the model hides
 * The transport, its durable receipt/outcome ledger and waiters (`crates/web/src/session_messaging.rs`):
@@ -83,7 +83,7 @@ structure Msg where
   journaled : Option Nat
   deriving DecidableEq, Repr
 
-/-- The inbox owner's messaging state (crates/core/src/inbox.rs:131-155,
+/-- The inbox owner's messaging state (crates/core/src/inbox.rs:131-156,
 crates/core/src/messaging.rs:168-173). -/
 structure Sys where
   /-- `Queue::generation` (inbox.rs:143). -/
@@ -129,14 +129,16 @@ def revoke (s : Sys) (g : Nat) : Sys :=
   if s.live = true ∧ g = s.gen then { s with live := false, msg := fun i => (s.msg i).map settleAll }
   else s
 
-/-- Models `Inbox::close_messages` (inbox.rs:555-562), from `Agent::drop` (agent.rs:312-316). -/
+/-- Models `Inbox::close_messages` (inbox.rs:555-568), from `Agent::drop` (agent.rs:312-316),
+and `close_messages_with` from `Agent::close_conversation` (agent.rs:1568-1584). The model counts
+outcomes; it does not distinguish an idle close from a stopped turn or a failed repair. -/
 def close (s : Sys) : Sys := { s with live := false, msg := fun i => (s.msg i).map settleAll }
 
-/-- Models `Inbox::replace_session_identity` (inbox.rs:1230-1313), for a replacement and for a
+/-- Models `Inbox::replace_session_identity` (inbox.rs:1230-1324), for a replacement and for a
 reload of the same journal alike: everything pending is settled `Discarded` (inbox.rs:1244-1249),
 the generation advances, the new incarnation is live. Queued plugin entries stay, now stale
 (inbox.rs:1298-1303). The entries a reload keeps and tags with the new generation
-(inbox.rs:1283-1297) are those with a copy in the durable inbox, and a session message's entry has
+(inbox.rs:1283-1297) are those with an id in this durable inbox, and a session message's entry has
 none (`admit_message` queues it without one, inbox.rs:510-513). -/
 def replace (s : Sys) : Sys :=
   { gen := s.gen + 1, live := true,
@@ -173,7 +175,7 @@ inductive Step : Sys → Sys → Prop
       Step s { s with msg := set s.msg id { m with entry := .queued } }
   /-- `finish_message_turn(Completed)` (agent.rs:1853-1855). -/
   | turnCompleted (s : Sys) : Step s { s with msg := fun i => (s.msg i).map settleCompleted }
-  /-- `finish_message_turn(Failed | Stopped)` (agent.rs:1856-1859, 1601-1608). -/
+  /-- `finish_message_turn(Failed | Stopped)` (agent.rs:1856-1859, 1592-1608). -/
   | turnFailed (s : Sys) : Step s { s with msg := fun i => (s.msg i).map settleFailed }
   | revoke (s : Sys) (g : Nat) : Step s (revoke s g)
   | close (s : Sys) : Step s (close s)

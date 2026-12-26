@@ -7,7 +7,7 @@ Models `crates/core/src/inbox.rs` (the one core-owned input authority, `docs/spe
 What is modelled
 * `Entry` and its two predicates `is_feedback` / `is_stale` (inbox.rs:24-49).
 * `Inbox::drain_tracked` (inbox.rs:1856-1908): one bounded slice per boundary.
-* The queue as a system: producers enqueue at the back (inbox.rs:159-186, 824-832, 1841-1849),
+* The queue as a system: producers enqueue at the back (inbox.rs:159-186, 829-848, 1841-1849),
   the agent drains at a boundary (agent.rs:1954 -> agent.rs:3002-3139), an idle agent claims the
   next command (inbox.rs:221-245, 1620-1630) and finishes it (inbox.rs:1651-1663).
 
@@ -437,7 +437,7 @@ theorem drainAux_position_lt (M B : Nat) (b : Bool) (by_ : Nat) (pre post : List
 compaction, which `context.compact` may expedite (crates/core/src/inbox.rs:1635-1649). -/
 def Entry.fifo (e : Entry) : Bool := e.intent && e.kind != .compact
 
-/-- Authoritative queue state (`Queue`, crates/core/src/inbox.rs:131-155) with ghost history. -/
+/-- Authoritative queue state (`Queue`, crates/core/src/inbox.rs:131-156) with ghost history. -/
 structure Sys where
   /-- `Queue::entries`. -/
   queue : List Entry := []

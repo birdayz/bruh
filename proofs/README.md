@@ -98,7 +98,6 @@ the counterexample refuted is proved in its place.
 |---|---|
 | `Bruh.Config.Providers.superseded_build_is_published` | #113 |
 | `Bruh.Lifecycle.Tasks.nested_work_of_background_scripts_starves_foreground_calls` | #129, fixed by #154; the model has not followed yet |
-| `Bruh.Durable.Inbox.Overlap.put_overlapping_a_reload_is_accepted_twice` | #162, fixed by #165; `Overlap` is historical |
 | `Bruh.Loop.Reply.held_request_loses_its_answer_to_a_joined_reply` | #163, read from the code and not reproduced yet |
 | `Bruh.Lifecycle.TaskFacts.failed_commit_drops_task_facts` | #167, fixed by #171; the model has not followed yet |
 
