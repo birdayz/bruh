@@ -544,8 +544,13 @@ fn replay_splices_missing_inputs_without_reordering_task_feedback() {
     let first = note("first note");
     inbox.push_task_finished(7);
     let last = note("last note");
+    inbox.push_task_finished(8);
     let stored = store.list().unwrap();
-    for (id, seq) in [("prefix", 0), ("~middle", stored[1].seq - 1)] {
+    for (id, seq) in [
+        ("prefix", 0),
+        ("~middle", stored[1].seq - 1),
+        ("suffix", stored[1].seq + 1),
+    ] {
         store
             .put(&StoredInput {
                 id: id.into(),
@@ -567,6 +572,7 @@ fn replay_splices_missing_inputs_without_reordering_task_feedback() {
             Entry::User(text) => text,
             Entry::Plugin { input, .. } => input.text.expect("text note"),
             Entry::TaskFinished(7) => "task marker".into(),
+            Entry::TaskFinished(8) => "later task marker".into(),
             other => panic!("unexpected entry: {other:?}"),
         })
         .collect::<Vec<_>>();
@@ -577,7 +583,9 @@ fn replay_splices_missing_inputs_without_reordering_task_feedback() {
             "first note",
             "task marker",
             "~middle",
-            "last note"
+            "last note",
+            "later task marker",
+            "suffix"
         ]
     );
 }

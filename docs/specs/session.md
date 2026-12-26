@@ -124,8 +124,9 @@ The model has one executor at a time, whose queue every put goes through, takes
 an input and its `InputAccepted` as the one batch they are, and restores into
 an empty queue, as a new process does. The order of entries is not modelled,
 nor is the working index. When an agent reloads its own journal, unaccepted
-durable inputs keep their queue positions and delivery IDs. The agent restores
-any other unaccepted entries from that journal's durable inbox.
+durable inputs keep their relative order and delivery IDs. The agent inserts
+other unaccepted entries from that journal's durable inbox according to the
+[replay placement rule](input.md#draining-and-waking).
 
 ## SQLite catalog
 

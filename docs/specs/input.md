@@ -14,8 +14,9 @@ execution or when its documented
 [foreground handoff](scheduling.md#foreground-background-and-wait-deadlines)
 came due; input enters the
 next provider request after the current response's tool results are committed.
-One ordered queue retains enqueue order; eligibility and bounded draining
-distinguish the two logical classes. Core's
+One queue normally follows enqueue order; eligibility and bounded draining
+distinguish the two logical classes. Failed-slice recovery can preserve feedback
+that already passed command-blocked input ahead of that input. Core's
 per-input delivery ledger distinguishes queued, durably accepted, submitted and
 discarded input, independently of display latency; see the scheduling spec.
 
@@ -403,8 +404,8 @@ front of the queue in their order
 Entries no longer marked queued, for example after revocation, are skipped.
 The session is poisoned and has to be reopened. Replay restores unaccepted
 entries from the [durable inbox](session.md). Replay places each missing durable
-entry before the first retained durable entry that follows it in the store's
-enqueue order, or at the end if none does. Already queued envelopes keep their
+entry before the first entry in the live queue with a later durable store rank,
+or at the end if none exists. Already queued envelopes keep their
 relative order and delivery IDs, including feedback that passed a command.
 When the commit that fails is the batch of task notices
 claimed so far, those notices' markers are discarded and not put back; the

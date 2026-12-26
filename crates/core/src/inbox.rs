@@ -933,8 +933,8 @@ impl Inbox {
             && !missing.is_empty()
         {
             // Splice missing inputs before their first later live entry in
-            // store order. Never move a retained entry: in particular, agent
-            // feedback and task markers share a FIFO even across commands.
+            // store order. Never reorder retained entries: in particular,
+            // agent feedback and task markers share a FIFO across commands.
             let mut merged = VecDeque::with_capacity(queue.entries.len() + missing.len());
             let mut missing = missing.into_iter().peekable();
             for entry in queue.entries.drain(..) {
@@ -1803,7 +1803,7 @@ impl Inbox {
         id
     }
 
-    /// Acquire a bounded slice, merging eligible entries in enqueue order.
+    /// Acquire a bounded slice, merging eligible entries in current queue order.
     ///
     /// Commands block subsequent user intent, not current-work feedback. Stale
     /// native input is also acquired for disposition, never model delivery. The

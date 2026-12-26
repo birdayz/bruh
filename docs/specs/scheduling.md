@@ -229,10 +229,11 @@ is prescribed:
    Idle-only user commands do not block this feedback from helping the current
    tool loop reach a safe end.
 
-Within each class, accepted order follows enqueue order. At a boundary, the
-eligible prefix of user intents and eligible current-work feedback are merged
-by their enqueue sequence. Feedback may pass an idle-only command; human input
-behind that command may not. This is a causal ownership rule, not a priority
+At a boundary, the eligible prefix of user intents and eligible current-work
+feedback are merged in current queue order, without reordering entries within
+either class. That normally follows enqueue sequence, but a failed slice and
+replay can preserve feedback already ahead of a command-blocked input.
+Feedback may pass an idle-only command; human input behind it may not. This is a causal ownership rule, not a priority
 inferred from message text, sender name or a special case for one tool. The
 class and scope come from the typed, authenticated producer path; a human typing
 `[note from X]` does not acquire feedback privileges.
