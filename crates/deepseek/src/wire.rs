@@ -324,13 +324,9 @@ impl Accumulator {
             }
             return Err(fail(message));
         }
-        for call in self.tools.calls() {
-            if call.name.is_empty() {
-                return Err(fail(
-                    "deepseek: malformed function_call: expected nonempty name".into(),
-                ));
-            }
-        }
+        self.tools
+            .validate(PROVIDER)
+            .map_err(|error| fail(error.to_string()))?;
         let mut items = Vec::new();
         if !self.reasoning.is_empty() {
             items.push(Item::Reasoning {

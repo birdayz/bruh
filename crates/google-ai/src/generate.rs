@@ -16,7 +16,7 @@ use bruh_core::item::{Item, Opaque, Role, Usage, short_hash};
 use bruh_core::provider::{Request, ToolChoice, tool_names, wire_tool_name};
 use serde_json::{Value, json};
 
-use crate::wire::{SKIP_THOUGHT_SIGNATURE, parameters, signature_of, stream_error, wire_id};
+use crate::wire::{self, SKIP_THOUGHT_SIGNATURE, parameters, signature_of, stream_error, wire_id};
 
 /// The streamed method for `model`, relative to the versioned base.
 pub fn path(model: &str) -> String {
@@ -323,7 +323,7 @@ impl Fold {
             .into_iter()
             .flatten()
         {
-            self.part(part, tx);
+            self.part(part, tx)?;
         }
         if let Some(reason) = candidate["finishReason"].as_str().filter(|s| !s.is_empty()) {
             self.finish_reason = Some(reason.into());
@@ -332,14 +332,14 @@ impl Fold {
         Ok(())
     }
 
-    fn part(&mut self, part: &Value, tx: &EventTx) {
+    fn part(&mut self, part: &Value, tx: &EventTx) -> Result<()> {
         let signature = part["thoughtSignature"]
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        if let Some(call) = part.get("functionCall").filter(|c| c.is_object()) {
+        if let Some(call) = part.get("functionCall") {
+            let (name, provided, args) = wire::function_call_fields(call, "args", &self.provider)?;
             self.progress();
-            let provided = call["id"].as_str().filter(|id| !id.is_empty());
             let duplicate = provided.is_some_and(|id| {
                 self.parts
                     .iter()
@@ -352,24 +352,20 @@ impl Fold {
                     format!("call_{}_{}", self.call_nonce, self.next_call)
                 }
             };
-            let args = call["args"]
-                .as_object()
-                .filter(|args| !args.is_empty())
-                .map(|args| Value::Object(args.clone()).to_string())
-                .unwrap_or_else(|| "{}".into());
+            let args = args.map(Value::to_string).unwrap_or_else(|| "{}".into());
             self.parts.push(Part::Call {
                 id,
-                name: call["name"].as_str().unwrap_or_default().to_string(),
+                name: name.into(),
                 args,
                 signature,
             });
-            return;
+            return Ok(());
         }
         let Some(text) = part["text"].as_str() else {
             if let Some(signature) = signature {
                 self.sign(signature);
             }
-            return;
+            return Ok(());
         };
         let thought = part["thought"].as_bool().unwrap_or(false);
         if !text.is_empty() {
@@ -395,9 +391,9 @@ impl Fold {
             Some(body) => body.push_str(text),
             None if text.is_empty() && signature.is_some() => {
                 self.sign(signature.clone().unwrap_or_default());
-                return;
+                return Ok(());
             }
-            None if text.is_empty() => return,
+            None if text.is_empty() => return Ok(()),
             None => self.parts.push(if thought {
                 Part::Thought {
                     text: text.into(),

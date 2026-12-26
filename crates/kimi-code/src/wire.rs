@@ -294,13 +294,9 @@ impl Accumulator {
             return Err(fail(message));
         }
 
-        for call in self.tools.calls() {
-            if call.name.is_empty() {
-                return Err(fail(
-                    "kimi-code: malformed function_call: expected nonempty name".into(),
-                ));
-            }
-        }
+        self.tools
+            .validate(PROVIDER)
+            .map_err(|error| fail(error.to_string()))?;
         let mut items = Vec::new();
         if !self.reasoning.is_empty() {
             let key = self.reasoning_key.as_deref().unwrap_or("reasoning_content");

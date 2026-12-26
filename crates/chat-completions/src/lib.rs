@@ -1,9 +1,9 @@
 //! Shared Chat Completions wire helpers for tool-call delta accumulation and
 //! tool-result image buffering.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use bruh_core::item::Image;
 use serde_json::{Value, json};
 
@@ -61,6 +61,7 @@ pub struct ToolCallAccumulator {
     calls: Vec<ToolCall>,
     slots: BTreeMap<u64, usize>,
     last_unkeyed_slot: Option<usize>,
+    arguments_seen: BTreeSet<usize>,
 }
 
 impl ToolCallAccumulator {
@@ -78,6 +79,21 @@ impl ToolCallAccumulator {
 
     pub fn into_calls(self) -> Vec<ToolCall> {
         self.calls
+    }
+
+    /// Validate metadata after all partial deltas for a call have arrived.
+    pub fn validate(&self, label: &str) -> Result<()> {
+        for (slot, call) in self.calls.iter().enumerate() {
+            ensure!(
+                !call.name.trim().is_empty(),
+                "{label}: malformed function_call: expected nonempty name"
+            );
+            ensure!(
+                self.arguments_seen.contains(&slot),
+                "{label}: malformed function_call: missing arguments"
+            );
+        }
+        Ok(())
     }
 
     /// Merge streamed `tool_calls` delta objects, returning `true` if any delta
@@ -175,6 +191,7 @@ impl ToolCallAccumulator {
                 call.name = name.to_string();
             }
             if let Some(args) = args {
+                self.arguments_seen.insert(slot);
                 call.args.push_str(args);
             }
         }

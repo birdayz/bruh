@@ -309,13 +309,14 @@ impl Accumulator {
                 self.failure(message)
             });
         }
-        for call in self.tools.calls() {
-            if call.id.is_empty() || call.name.is_empty() {
-                return Err(self.failure(
-                    "openai-compat: malformed function_call: expected nonempty id and name",
-                ));
-            }
+        if self.tools.calls().iter().any(|call| call.id.trim().is_empty()) {
+            return Err(self.failure(
+                "openai-compat: malformed function_call: expected nonempty id",
+            ));
         }
+        self.tools
+            .validate("openai-compat")
+            .map_err(|error| self.failure(error.to_string()))?;
         let mut items = Vec::new();
         if !self.reasoning.is_empty() {
             items.push(Item::Reasoning {
