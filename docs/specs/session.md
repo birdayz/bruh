@@ -123,8 +123,9 @@ names it, and nothing undoes that
 The model has one executor at a time, whose queue every put goes through, takes
 an input and its `InputAccepted` as the one batch they are, and restores into
 an empty queue, as a new process does. The order of entries is not modelled,
-nor is the working index. An agent that reloads its own journal while another
-agent's message is queued is outside the model. Known gap: #114.
+nor is the working index. An agent that reloads its own journal drops the old
+in-memory copies of its durable queued inputs without forgetting their stored
+entries, then restores the unaccepted entries from its durable inbox.
 
 ## SQLite catalog
 
