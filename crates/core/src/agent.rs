@@ -828,7 +828,9 @@ impl Agent {
         self.working = fold.working;
         self.restore_attachment(&fold, false);
         self.listed = self.working;
-        self.inbox.new_session();
+        // Keep pending durable input already queued for this journal. The
+        // restore below adds the unaccepted entries not already queued.
+        self.inbox.reload_session(&fold.accepted);
         self.inbox.set_settings(self.settings());
         self.restore_inbox();
         self.publish_snapshot();
@@ -954,8 +956,15 @@ impl Agent {
 
     /// Queue what the journal's durable inbox still holds (RFC 0035).
     fn restore_inbox(&mut self) {
+        let Some(store) = self
+            .session
+            .as_ref()
+            .and_then(|session| session.durable_inbox())
+        else {
+            return;
+        };
         let accepted = crate::durable::Durable::fold(self.records()).accepted;
-        if let Err(error) = self.inbox.restore_durable(&accepted) {
+        if let Err(error) = self.inbox.restore_durable(store, &accepted) {
             self.durable_error = Some(format!(
                 "queued input from before the restart could not be restored: {}",
                 diagnostic_error(&error)
@@ -1115,12 +1124,16 @@ impl Agent {
         self.restore_attachment(&fold, false);
         self.inbox
             .finish_message_turn(crate::messaging::OutcomeStatus::Completed, "");
-        self.inbox.new_session_at(
-            self.session_path().map(Path::to_path_buf),
-            self.session
-                .as_ref()
-                .and_then(|session| session.durable_inbox()),
-        );
+        if reload_current {
+            self.inbox.reload_session(&fold.accepted);
+        } else {
+            self.inbox.new_session_at(
+                self.session_path().map(Path::to_path_buf),
+                self.session
+                    .as_ref()
+                    .and_then(|session| session.durable_inbox()),
+            );
+        }
         self.inbox.set_settings(self.settings());
         self.restore_inbox();
         let unpublished = self.publish_snapshot();
