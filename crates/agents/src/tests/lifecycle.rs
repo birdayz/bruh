@@ -557,15 +557,29 @@ async fn stopping_a_turn_leaves_its_background_process_running() {
 
 /// Once `agents delete` has returned, the deleted agent takes no further step
 /// (#117): its turn is stopped before its processes are signalled, so a killed
-/// call cannot hand its result back to a turn that asks the model again.
+/// call cannot hand its result back to a turn that asks the model again. The
+/// stopped turn is held, not dropped, so its foreground command still gets
+/// `SIGTERM` and the grace, not an immediate `SIGKILL`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deleted_agent_takes_no_further_step() {
+    ends_without_another_step(false).await;
+}
+
+/// The same for every agent when the owner shuts the table down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shut_down_agent_takes_no_further_step() {
+    ends_without_another_step(true).await;
+}
+
+async fn ends_without_another_step(shutdown: bool) {
     let dir = tempfile::tempdir().unwrap();
     let pgid_file = dir.path().join("worker.pgid");
     let after = dir.path().join("written-after-delete.txt");
+    let termed = dir.path().join("long.termed");
     let command = format!(
-        "echo $$ > \"{p}.tmp\"; mv \"{p}.tmp\" \"{p}\"; sleep 300",
-        p = pgid_file.display()
+        "trap 'touch \"{t}\"; exit 143' TERM; sleep 300 & echo $ > \"{p}.tmp\"; mv \"{p}.tmp\" \"{p}\"; wait",
+        p = pgid_file.display(),
+        t = termed.display()
     );
     // The command that holds the grace open: it ignores SIGTERM, and says so
     // only once it does (a SIGTERM before the trap would end it at once and
@@ -626,9 +640,21 @@ async fn a_deleted_agent_takes_no_further_step() {
     assert!(!after.exists());
 
     let deleted_at = Instant::now();
-    let names = agents.delete(Some(ROOT), "worker").unwrap();
-    assert_eq!(names, vec!["worker".to_string()]);
-    assert!(agents.entry("worker").is_none());
+    let ending = {
+        let agents = agents.clone();
+        tokio::spawn(async move {
+            if shutdown {
+                agents.shutdown(GRACE).await;
+            } else {
+                let names = agents.delete(Some(ROOT), "worker").unwrap();
+                assert_eq!(names, vec!["worker".to_string()]);
+            }
+        })
+    };
+    if !shutdown {
+        ending.await.unwrap();
+        assert!(agents.entry("worker").is_none());
+    }
     // Give the background retirement its whole bound, and note when things
     // happen in it.
     let (mut long_gone, mut stubborn_gone, mut written) = (None, None, None);
@@ -649,5 +675,9 @@ async fn a_deleted_agent_takes_no_further_step() {
         "the deleted agent wrote a file {written:?} after delete (commands gone at {long_gone:?} and {stubborn_gone:?})"
     );
     assert!(long_gone.is_some() && stubborn_gone.is_some());
+    assert!(
+        termed.exists(),
+        "the foreground command got SIGKILL without its SIGTERM grace"
+    );
     drop(root);
 }

@@ -478,19 +478,15 @@ impl Drop for Driver {
 /// operations own while those operations still run to reap them, wait up to
 /// `grace`, `SIGKILL` the rest, then close their operation tables, abort their
 /// drivers, and wait — under one shared `grace` deadline — for the drivers and
-/// operation futures to finish dropping. A suspension passes `false`: its
-/// drivers are parked already, and a stop would end their turns for good.
+/// operation futures to finish dropping. `false` when the turns are stopped
+/// already (`retire_later`) or must not be (a suspension parks its drivers;
+/// a stop would end their turns for good).
 async fn retire(mut slots: Vec<Slot>, grace: Duration, stop_turns: bool) {
     if slots.is_empty() {
         return;
     }
     if stop_turns {
-        // A stopped driver finds its slot gone and parks until it is aborted
-        // below: the turn is no longer polled while its processes are
-        // signalled, so a killed call cannot lead to another model step.
-        for slot in &slots {
-            slot.stop.notify_one();
-        }
+        stop_retired(&slots);
     }
     let mut terminating = tokio::task::JoinSet::new();
     for slot in &slots {
@@ -514,15 +510,27 @@ async fn retire(mut slots: Vec<Slot>, grace: Duration, stop_turns: bool) {
     }
 }
 
+/// Stop the turns of slots already out of the table. A stopped driver finds
+/// its slot gone and holds its turn unpolled until it is aborted: the turn
+/// takes no further step while its processes are signalled, and its calls
+/// still reap them.
+fn stop_retired(slots: &[Slot]) {
+    for slot in slots {
+        slot.stop.notify_one();
+    }
+}
+
 /// Retire `slots` in the background when a runtime is available; dropping
-/// them is the immediate fallback.
+/// them is the immediate fallback. Their turns are stopped before this
+/// returns, so a caller (`delete`) that has returned sees no further step.
 fn retire_later(slots: Vec<Slot>) {
     if slots.is_empty() {
         return;
     }
+    stop_retired(&slots);
     match tokio::runtime::Handle::try_current() {
         Ok(runtime) => {
-            runtime.spawn(retire(slots, bruh_core::process::GRACE, true));
+            runtime.spawn(retire(slots, bruh_core::process::GRACE, false));
         }
         Err(_) => drop(slots),
     }
@@ -3479,14 +3487,37 @@ async fn drive(
         // A host shutdown is not a stop: the turn is dropped where it is and
         // the journal keeps saying it is running (RFC 0035).
         let mut suspending = false;
-        let outcome = tokio::select! {
-            biased;
-            _ = requested(&mut suspended) => {
-                suspending = true;
-                None
+        let outcome = {
+            let turn = agent.run_pending(&tx);
+            tokio::pin!(turn);
+            let outcome = tokio::select! {
+                biased;
+                _ = requested(&mut suspended) => {
+                    suspending = true;
+                    None
+                }
+                _ = &mut stopped => None,
+                result = &mut turn => Some(result),
+            };
+            // Stopped because the agent was retired (deleted, or its table
+            // shut down): the turn is held, never polled again, so it takes
+            // no further step, yet its calls keep running to reap their
+            // processes through the grace `retire` gives them. Dropping it
+            // would `SIGKILL` them at once. The driver is aborted after it.
+            if outcome.is_none() && !suspending {
+                let gone = {
+                    let table = shared.table.lock().unwrap();
+                    table.generation != generation
+                        || !table
+                            .slots
+                            .iter()
+                            .any(|slot| slot.spec.name == name && slot.life == life.serial)
+                };
+                if gone {
+                    retired().await
+                }
             }
-            _ = &mut stopped => None,
-            result = agent.run_pending(&tx) => Some(result),
+            outcome
         };
         if let Some(Err(error)) = &outcome {
             let _ = tx.send(Event::Error(diagnostic_error(error)));

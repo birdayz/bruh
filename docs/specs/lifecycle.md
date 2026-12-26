@@ -69,7 +69,7 @@ its processes running forever.
 | Phase | What happens | Where |
 |---|---|---|
 | **Hard** (`Drop`) | Abort tasks, drop futures; a dropped `process::Group` sends `SIGKILL` to its whole process group. Runs on cancellation, timeouts, a dropped owner, and during a panic's unwinding. | `process::Group`, `Tasks` (last handle), `Agent`, slot `Driver`, `Agents` owner |
-| **Graceful** (`async`, bounded) | Stop the turns of what is being ended (an agent being deleted or shut down takes no further step), close the scope (a process adopted into a closed scope is killed at once), signal every group it owns (normally `SIGTERM`) while the operations that started them still run to reap them, wait until each group is empty or `process::GRACE` (2 s) has passed, `SIGKILL` the rest, then abort/drop as above. | `Scope::terminate`, `Tasks::shutdown`, `Agents::shutdown`/`delete`, `process::shutdown`, frontends |
+| **Graceful** (`async`, bounded) | Stop the turns of what is being ended (an agent being deleted or shut down takes no further step; its turn is held unpolled, not dropped, so its calls still reap their processes), close the scope (a process adopted into a closed scope is killed at once), signal every group it owns (normally `SIGTERM`) while the operations that started them still run to reap them, wait until each group is empty or `process::GRACE` (2 s) has passed, `SIGKILL` the rest, then abort/drop as above. | `Scope::terminate`, `Tasks::shutdown`, `Agents::shutdown`/`delete`, `process::shutdown`, frontends |
 
 Graceful stops overlap (at exit the root scope, a session's tasks and its
 agents are stopped at once, and every group is in the root too). A group is
