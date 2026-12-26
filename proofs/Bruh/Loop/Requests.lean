@@ -7,7 +7,7 @@ Models the request bookkeeping of one agent's slot in the session's agents table
 waits on", "Awaiting an answer".
 
 What is modelled
-* `Slot::pending` and `Request` (lib.rs:633-664, 699-714), the request envelopes still queued in
+* `Slot::pending` and `Request` (lib.rs:633-666, 699-714), the request envelopes still queued in
   the agent's inbox, and the ids the running turn consumed (`TurnReply::ids`, lib.rs:2925-2956).
 * Sending (`Agents::queue`, lib.rs:1917-1989; awaited through `ask_at`, lib.rs:1900-1913).
 * The driver's turn: start (lib.rs:3183-3217), acceptance of queued requests at a boundary, and the
@@ -75,7 +75,7 @@ def upd {α : Type} (f : Nat → α) (k : Nat) (v : α) : Nat → α := fun i =>
     upd f k v i = f i := by
   simp [upd, h]
 
-/-- One agent's slot (`Slot`, crates/agents/src/lib.rs:633-664) with ghost delivery counters. -/
+/-- One agent's slot (`Slot`, crates/agents/src/lib.rs:633-666) with ghost delivery counters. -/
 structure Slot where
   /-- The slot is in the table: not deleted, table not closed. -/
   alive : Bool
@@ -300,7 +300,7 @@ inductive Step : Slot → Slot → Prop
   | drop (s : Slot) (i : Nat) (deliverable : Bool) : s.cell i = .waiting ∨ s.cell i = .ready →
       Step s (dropAnswer s i deliverable)
 
-/-- A new slot (`Agents::install`, lib.rs:1671-1697). -/
+/-- A new slot (`Agents::install`, lib.rs:1671-1698). -/
 def Slot.init : Slot :=
   { alive := true, running := false, paused := false, pending := [], inbox := [], consumed := [],
     next := 0, cell := fun _ => .none, inboxed := fun _ => 0, taken := fun _ => 0,
