@@ -51,7 +51,8 @@ at a time (the lease is assumed), unique call ids, and a call as an id with an
 effect class; the provider and the working index are outside. The machine
 commits a result when its call returns, also while a sibling of its group
 still runs: the step is enabled then
-(`Bruh.Durable.result_commits_beside_a_running_sibling`). The safety
+(`Bruh.Durable.result_commits_beside_a_running_sibling`), and two launched
+calls reach such a state (`Bruh.Durable.parallel_commit_reachable`). The safety
 theorems assume `Tools.WF`: a call that changes what the agent is attached to
 is a `script`, effectful and not a machine tool. A script sent to the
 background changes it too, under the guard argued at `Step.attachBg`. Where the calls run is in the

@@ -670,7 +670,9 @@ leaves supervised commands running) and the next executor has the journal and
 the spools and nothing else. A result is committed when its call returns, also
 while other calls of its group still run (the model's step for it is enabled
 then:
-[`Bruh.Durable.result_commits_beside_a_running_sibling`](../../proofs/Bruh/Durable/Liveness.lean)),
+[`Bruh.Durable.result_commits_beside_a_running_sibling`](../../proofs/Bruh/Durable/Liveness.lean),
+and two launched calls reach such a state:
+[`Bruh.Durable.parallel_commit_reachable`](../../proofs/Bruh/Durable/Liveness.lean)),
 so an exit may come between two of them:
 
 - **The journal is the state.** The state every transition reads is the fold
