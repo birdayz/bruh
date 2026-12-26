@@ -750,8 +750,11 @@ impl crate::tool::ToolPolicy for Flipping {
     }
 }
 
-/// Records the system prompt and tool names of each summary request prefix.
-struct Capture(Arc<std::sync::Mutex<Vec<(String, Vec<String>)>>>);
+/// The system prompt and tool names of one summary request prefix.
+type Prefix = (String, Vec<String>);
+
+/// Records each summary request prefix.
+struct Capture(Arc<std::sync::Mutex<Vec<Prefix>>>);
 #[async_trait]
 impl Compactor for Capture {
     async fn compact(
