@@ -1839,7 +1839,11 @@ async fn silence_to_a_joined_note_keeps_a_session_requests_answer() {
         observed: observed.clone(),
         calls: Default::default(),
     });
-    let mut agent = Agent::new(provider.clone(), Registry::new(), ToolCtx { cwd: "/".into() });
+    let mut agent = Agent::new(
+        provider.clone(),
+        Registry::new(),
+        ToolCtx { cwd: "/".into() },
+    );
     *provider.inbox.lock().unwrap() = Some(agent.inbox());
     admit(&agent, "req", Kind::Request, &observed);
     let (tx, _rx) = crate::event::channel();

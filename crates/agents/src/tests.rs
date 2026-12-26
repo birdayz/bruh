@@ -1026,12 +1026,14 @@ impl bruh_core::Provider for NoteWhileAnswering {
         tx: &bruh_core::EventTx,
     ) -> Result<bruh_core::Response> {
         if req.system.contains("You are the agent `helper`")
-            && self
-                .calls
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-                == 0
+            && self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
         {
-            let agents = self.agents.lock().unwrap().clone().expect("agents installed");
+            let agents = self
+                .agents
+                .lock()
+                .unwrap()
+                .clone()
+                .expect("agents installed");
             assert!(matches!(
                 agents.send("peer", "helper", "fyi: unrelated").unwrap(),
                 Sent::Note
@@ -1054,10 +1056,15 @@ async fn silence_to_a_joined_note_keeps_the_answer_already_given() {
         calls: Default::default(),
     });
     let s = session(provider.clone());
-    s.agents.create(ROOT, create_request("helper")).await.unwrap();
+    s.agents
+        .create(ROOT, create_request("helper"))
+        .await
+        .unwrap();
     s.agents.create(ROOT, create_request("peer")).await.unwrap();
     *provider.agents.lock().unwrap() = Some(s.agents.clone());
-    s.agents.send(ROOT, "helper", "what is the answer?").unwrap();
+    s.agents
+        .send(ROOT, "helper", "what is the answer?")
+        .unwrap();
     idle(&s.agents).await;
     *provider.agents.lock().unwrap() = None;
     let helper = s.agents.entry("helper").unwrap();
