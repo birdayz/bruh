@@ -33,7 +33,7 @@ SKIPPED = (
 
 HOME = re.compile(r"(?<![\w.])(?:/home|/Users)/([A-Za-z0-9_][A-Za-z0-9._-]*)")
 MARKERS = [
-    # Tailscale's generated tailnet names (tail1a2b3c.ts.net).
+    # Tailscale's generated tailnet names: tail followed by hex digits, .ts.net.
     (re.compile(r"\btail[0-9a-f]{4,}\.ts\.net\b"), "tailnet name"),
     # Tailscale addresses (100.64.0.0/10) other than the documentation examples
     # 100.64.0.x and 100.100.x.x (which includes Tailscale's own 100.100.100.100).
