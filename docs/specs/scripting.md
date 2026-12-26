@@ -1185,8 +1185,9 @@ Module settlement prevents further observations. A provisional observation
 becomes final only when the operation manager accepts a successful result,
 including after result preparation. Failure, timeout or cancellation that wins
 before that point routes the answer to the same live requester's inbox, even if
-logs or the error also show it. Untaken replies and any fallback owed by a
-failed result are routed before that result becomes observable.
+logs or the error also show it. Already-ready untaken answers and fallback owed
+by a failed result are routed before publication. An untaken pending answer is
+released before publication and reaches the inbox when the child answers.
 To bound host memory, provisional takes are limited to 128 replies and 1 MiB
 of payload per execution. On overflow the execution fails; the overflowing
 reply and previously taken replies use the same inbox fallback, without
@@ -1205,8 +1206,10 @@ and what the execution holds is released exactly when it finished and
 dropped exactly when it was cancelled
 ([`Bruh.Lifecycle.Handoffs.hold_released_or_dropped`](../../proofs/Bruh/Lifecycle/Handoffs.lean)).
 In the model a value is only ready or not, and what dropping it means is the
-value's own business; settled values and `Handoffs::fail` (a taken value lost
-with a failed execution) are not modelled.
+value's own business. Its terminal step describes closing the coordinator's
+table and settling its holds, not the later publication of a task result.
+Provisional takes retained across that interval and their fallback are not
+modelled.
 
 Session IDs/cursors are opaque catalog handles scoped to the granted store and
 execution. Supplying an arbitrary path cannot read a journal. No store supplied

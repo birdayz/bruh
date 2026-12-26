@@ -199,11 +199,21 @@ impl Handoffs {
         self.0.lock().unwrap().watched.remove(&ticket).flatten()
     }
 
+    /// Close the coordinator's table where it returns. Only provisional
+    /// replies outlive it, owned by the worker until result admission.
+    pub(crate) fn close_for_result(&self) {
+        let ended = self.end(true);
+        drop(ended.values);
+        for hold in ended.holds {
+            hold.release();
+        }
+    }
+
     /// The execution returned: drop every value not taken, release every
     /// hold, and keep every settled value it took unless the provisional
     /// budget was exceeded. In that case the taken values use their fallback.
     pub fn finish(&self) {
-        let ended = self.end();
+        let ended = self.end(false);
         drop(ended.values);
         for hold in ended.holds {
             hold.release();
@@ -218,7 +228,7 @@ impl Handoffs {
     /// The execution failed or hit a limit: as [`Self::finish`], except that
     /// the settled values it took are lost with it.
     pub fn fail(&self) {
-        let ended = self.end();
+        let ended = self.end(false);
         drop(ended.values);
         for hold in ended.holds {
             hold.release();
@@ -231,7 +241,7 @@ impl Handoffs {
     /// The execution was cancelled: drop every value not taken and every
     /// hold; the settled values it took are lost with it.
     pub fn cancel(&self) {
-        let ended = self.end();
+        let ended = self.end(false);
         drop(ended.values);
         drop(ended.holds);
         for (settle, value) in ended.taken {
@@ -246,7 +256,7 @@ impl Handoffs {
 
     /// Mark the end; what it held is dropped by the caller, outside the lock,
     /// since dropping a value may take other locks.
-    fn end(&self) -> Ended {
+    fn end(&self, preserve_taken: bool) -> Ended {
         let mut state = self.0.lock().unwrap();
         state.ended = true;
         Ended {
@@ -254,7 +264,11 @@ impl Handoffs {
             _untaken: std::mem::take(&mut state.settles),
             values: std::mem::take(&mut state.values),
             holds: std::mem::take(&mut state.holds),
-            taken: std::mem::take(&mut state.taken),
+            taken: if preserve_taken {
+                Vec::new()
+            } else {
+                std::mem::take(&mut state.taken)
+            },
             limit_hit: state.limit_hit,
         }
     }
@@ -275,32 +289,6 @@ pub(crate) struct Ending(Option<Handoffs>);
 impl Ending {
     pub(crate) fn new(handoffs: Handoffs) -> Self {
         Self(Some(handoffs))
-    }
-
-    /// Route any replies already owed to the inbox before publishing a result.
-    /// A successful provisional take and an owned agent still depend on
-    /// whether the operation manager accepts the result or cancellation wins.
-    pub(crate) fn before_publish(&self, success: bool) {
-        let Some(handoffs) = &self.0 else { return };
-        let (values, untaken, lost) = {
-            let mut state = handoffs.0.lock().unwrap();
-            state.ended = true;
-            let lost = if !success || state.limit_hit {
-                std::mem::take(&mut state.taken)
-            } else {
-                Vec::new()
-            };
-            (
-                std::mem::take(&mut state.values),
-                std::mem::take(&mut state.settles),
-                lost,
-            )
-        };
-        drop(values);
-        drop(untaken);
-        for (settle, value) in lost {
-            settle.lost(value);
-        }
     }
 
     /// The result was accepted without being cancelled; `returned` when it

@@ -1246,11 +1246,28 @@ impl Tasks {
                     true = promoted => drop(slot.take()),
                 }
             }
-            let outcome = match outcome {
+            let mut outcome = match outcome {
                 Some(outcome) => outcome,
                 None => run.await,
             };
             drop(slot);
+            let mut ending = ending;
+            if !outcome.as_ref().is_ok_and(|done| !done.is_error)
+                && let Some(ending) = ending.take()
+            {
+                let cleanup = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    if outcome.is_ok() {
+                        ending.finish(false);
+                    } else {
+                        drop(ending);
+                    }
+                }));
+                if let Err(panic) = cleanup
+                    && outcome.is_ok()
+                {
+                    outcome = Err(panic);
+                }
+            }
             let mut done = match outcome {
                 Ok(done) => done,
                 Err(panic) => {
@@ -1262,9 +1279,6 @@ impl Tasks {
                     Done::err(format!("task {public_id} panicked: {message}"))
                 }
             };
-            if let Some(ending) = &ending {
-                ending.before_publish(!done.is_error);
-            }
             let visible = {
                 let Some(inner) = inner.upgrade() else { return };
                 let mut g = inner.lock().unwrap();
@@ -1296,7 +1310,9 @@ impl Tasks {
             // win. Dropping the guard on an earlier return routes provisional
             // replies to the inbox instead, without taking it under Tasks.
             if let Some(ending) = ending {
-                ending.finish(!done.is_error);
+                // Dropping a plugin's already-settled value must not suppress
+                // wakeups or change the accepted result if its destructor panics.
+                let _ = std::panic::catch_unwind(AssertUnwindSafe(|| ending.finish(true)));
             }
             changes.send_replace(());
             // Never acquire the inbox lock while holding the Tasks lock: inbox

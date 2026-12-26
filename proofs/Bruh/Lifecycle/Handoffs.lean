@@ -7,9 +7,9 @@
   holds the execution owns until it ends (an `Owned` agent). Every action is
   one section under the table's lock (`State`, handoffs.rs:42-53).
 
-  Not modelled: values handed over with a settle (`put_settled`) and
-  `Handoffs::fail`, added after the commit in cited-at, which settle a taken
-  value as kept or lost when the execution ends.
+  The terminal step closes the coordinator's table and settles its holds.
+  Not modelled: provisional takes (`put_settled`) that can survive this step
+  until task result admission, or fallback of those taken values.
 
   Proved (the claim of handoffs.rs:7-11, "never both, never neither"):
   * `value_has_one_fate` — a handed-over value is taken by the live execution,

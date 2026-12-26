@@ -913,6 +913,55 @@ async fn a_coordinator_failure_is_not_collectible_during_reply_fallback() {
 }
 
 #[tokio::test]
+async fn panicking_reply_fallback_fails_the_task_instead_of_stranding_waiters() {
+    use crate::execution::{Ending, Handoffs, Settle};
+    use serde_json::Value;
+    use std::task::{Context, Waker};
+
+    struct Recovery;
+    impl Settle for Recovery {
+        fn lost(self: Box<Self>, _: Result<Value, String>) {
+            panic!("handoff fallback panicked");
+        }
+    }
+
+    let (_, tasks, _) = setup(1);
+    let handoffs = Handoffs::new();
+    let ticket = handoffs
+        .put_settled(
+            Box::pin(std::future::ready(Ok(Value::from("reply")))),
+            Box::new(Recovery),
+        )
+        .ok()
+        .unwrap();
+    let ending = Ending::new(handoffs.clone());
+    let id = tasks.spawn_coordinator(
+        "script",
+        "{}",
+        async move {
+            assert!(
+                handoffs
+                    .poll(ticket, &mut Context::from_waker(Waker::noop()))
+                    .is_ready()
+            );
+            handoffs.close_for_result();
+            Done::err("failed after taking reply")
+        },
+        tokio::time::Instant::now(),
+        Some(ending),
+    );
+    let result = tokio::time::timeout(Duration::from_secs(2), tasks.wait_result(id))
+        .await
+        .unwrap();
+    assert_eq!(tasks.state(id), Some(State::Failed));
+    assert!(
+        result.text.contains("handoff fallback panicked"),
+        "{}",
+        result.text
+    );
+}
+
+#[tokio::test]
 async fn a_coordinator_with_its_own_deadline_is_waited_for() {
     let (_inbox, _tasks, batch) = setup(1);
     let out = batch

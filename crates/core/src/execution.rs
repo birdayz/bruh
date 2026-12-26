@@ -788,6 +788,7 @@ impl Invocation {
                     Some(error) => Err(error.to_owned()),
                     None => Ok(value),
                 });
+                handoffs.close_for_result();
                 if result.is_err() {
                     host.invocation.inbox.cancel_switch_by_call(
                         host.invocation.generation,
