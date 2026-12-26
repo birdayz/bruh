@@ -2954,9 +2954,10 @@ impl TurnReply {
                     self.ids.insert(id);
                     self.final_text = None;
                 }
+                // A joined reply asks for no answer: the final already given
+                // stays the answer until the model gives another.
                 if let Some(source) = reply_source(text) {
                     self.sources.insert(source.to_string());
-                    self.final_text = None;
                 }
             }
             Item::Message {

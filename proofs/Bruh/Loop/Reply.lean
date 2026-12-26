@@ -8,15 +8,17 @@ requests".
 
 What is modelled
 * In one session, the fold the turn's watcher keeps (`TurnReply`, crates/agents/src/lib.rs:2885-2947,
-  fed at lib.rs:3210-3213): a consumed request or descendant reply clears the candidate
-  (lib.rs:2913-2920); `Event::FinalResponse { text }` replaces it (lib.rs:3212).
+  fed at lib.rs:3210-3213): a consumed request clears the candidate (lib.rs:2913-2916);
+  `Event::FinalResponse { text }` replaces it (lib.rs:3212).
 * Across sessions, `messaging::Ledger::final_text` (crates/core/src/messaging.rs:172): cleared
   when a request is accepted (messaging.rs:222-226), set by a response without tool calls
-  (`commit_message_response`, crates/core/src/inbox.rs:510-524; crates/core/src/agent.rs:2145-2151),
-  cleared by `Ledger::silent` (messaging.rs:248-250).
-* The step in which the model says nothing and nothing was owed: core emits
-  `Event::FinalResponse { text: None }` and calls `silent_message_response`
-  (crates/core/src/agent.rs:2045-2051).
+  (`commit_message_response`, crates/core/src/inbox.rs:510-524; crates/core/src/agent.rs:2145-2151).
+* The step in which the model says nothing and nothing was owed (crates/core/src/agent.rs:2045-2051).
+
+Since #108 the code is the specs' reading. Until then a joined descendant reply cleared the
+in-session candidate (lib.rs:2917-2920), and the silent step emitted `Event::FinalResponse { text:
+None }` and called `Ledger::silent` (messaging.rs:248-250), so silence after a final answered
+`(no reply)`. The citations are of the commit in `cited-at`, before that fix.
 
 What the model hides
 * Text is a number. A blank final is `Ev.blank`. Failure and stop outcomes (which carry the last
@@ -46,15 +48,16 @@ inductive Ev where
   deriving DecidableEq, Repr
 
 /-- The code's fold: `TurnReply::record` / the `FinalResponse` arm (crates/agents/src/lib.rs:2896-2931,
-3212) and `Ledger::accept` / `response` / `silent` (crates/core/src/messaging.rs:204-250). -/
+3212) and `Ledger::accept` / `response` (crates/core/src/messaging.rs:204-246). A joined reply
+and a silent step leave the candidate as it is (#108). -/
 def step (final : Option Nat) : Ev → Option Nat
   | .request => none
-  | .reply => none
+  | .reply => final
   | .note => final
   | .final t => some t
   | .blank => none
   | .tools => final
-  | .silent => none
+  | .silent => final
 
 /-- What the requester receives when the turn ends normally: `TurnReply::reply`
 (crates/agents/src/lib.rs:2938-2946), `Ledger::settle` (crates/core/src/messaging.rs:293-298).
@@ -73,35 +76,33 @@ def intendedStep (final : Option Nat) : Ev → Option Nat
 /-- Proof-side: the answer under the specs' reading. -/
 def intended (evs : List Ev) : Option Nat := evs.foldl intendedStep none
 
-/-- The code and the specs' reading agree on every turn without a silent step and without a
-joined descendant reply. -/
-theorem answer_is_final_without_silence (evs : List Ev)
-    (h : ∀ e ∈ evs, e ≠ .silent ∧ e ≠ .reply) : answer evs = intended evs := by
+/-- The code and the specs' reading agree on every turn: the answer is the last final message given
+after the request was read. -/
+theorem answer_is_final (evs : List Ev) : answer evs = intended evs := by
   unfold answer intended
   generalize (none : Option Nat) = acc
   induction evs generalizing acc with
   | nil => rfl
   | cons e rest ih =>
-    have he := h e (by simp)
     have hstep : step acc e = intendedStep acc e := by
-      cases e <;> simp_all [step, intendedStep]
+      cases e <;> rfl
     simp only [List.foldl_cons, hstep]
-    exact ih (fun e' he' => h e' (List.mem_cons_of_mem _ he')) _
+    exact ih _
 
-/-- **Refuted: "the final assistant message of the turn that consumes a request is its
-answer".** A request is consumed and answered with a final message; a note joins the same turn;
-the model says nothing to it. The requester receives `(no reply)`. Reproduced against the code
-(issue #108; the tests are on branch `audit/lean-loop` under `audit/lean/repro`). -/
-theorem silent_step_erases_the_answer :
-    answer [.request, .final 42, .note, .silent] = none ∧
-      intended [.request, .final 42, .note, .silent] = some 42 := by
+/-- A request is consumed and answered with a final message; a note joins the same turn; the model
+says nothing to it. The requester receives the final message (issue #108). -/
+theorem silent_step_keeps_the_answer :
+    answer [.request, .final 42, .note, .silent] = some 42 := by
   decide
 
-/-- The same with a descendant's reply joining instead of a note: the candidate is cleared when
-the reply is accepted, and silence leaves it cleared. -/
-theorem joined_reply_then_silence_erases_the_answer :
-    answer [.request, .final 42, .reply, .silent] = none ∧
-      intended [.request, .final 42, .reply, .silent] = some 42 := by
+/-- The same with a descendant's reply joining instead of a note. -/
+theorem joined_reply_then_silence_keeps_the_answer :
+    answer [.request, .final 42, .reply, .silent] = some 42 := by
+  decide
+
+/-- A request that joins after the final starts over: the earlier final is not its answer. -/
+theorem joined_request_then_silence_has_no_answer :
+    answer [.request, .final 42, .request, .silent] = none := by
   decide
 
 end Bruh.Loop.Reply

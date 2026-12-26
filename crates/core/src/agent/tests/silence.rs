@@ -45,14 +45,15 @@ const SILENT: &str = r#"{"usage":{"input":58906,"output":2}}"#;
 const SILENT_THOUGHT: &str =
     r#"{"reasoning":"thinking silently","usage":{"input":160252,"output":320,"reasoning":200}}"#;
 
+/// Silence emits no final response: it does not unsay a final already given
+/// in the turn (#108).
 fn assert_silent_completion(events: &[Event]) {
-    assert!(matches!(
-        events
+    assert!(
+        !events
             .iter()
-            .rev()
-            .find(|event| matches!(event, Event::FinalResponse { .. })),
-        Some(Event::FinalResponse { text: None })
-    ));
+            .any(|event| matches!(event, Event::FinalResponse { text: None })),
+        "{events:?}"
+    );
     assert_quiet_completion(events);
 }
 

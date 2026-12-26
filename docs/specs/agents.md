@@ -113,7 +113,9 @@ other narrow workers rarely load skills.
   `(no reply)`; earlier commentary in the turn is never promoted to the answer.
   The answer is the last final message the turn gave after it read the request:
   a later step in which the model answers a note or a reply with silence does
-  not erase it. Known gap: #108. Request numbers are unique within a
+  not erase it
+  ([`Bruh.Loop.Reply.answer_is_final`](../../proofs/Bruh/Loop/Reply.lean)).
+  Request numbers are unique within a
   session and continue past every restored journal's highest.
 - To **anyone else** — the creator, a sibling, the root: a **note**,
   `[note from SENDER]`. Nothing comes back.
