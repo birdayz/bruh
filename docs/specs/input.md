@@ -244,26 +244,20 @@ A provider/model/effort selection is one atomic queued action: core validates th
 whole selection before replacing any effective settings, and applies it only at
 `Idle`. The selected provider instance is retained in effective/desired settings
 and status; selecting another instance of the same type is a provider change.
-On an [embedded host](daemon.md#the-embedded-host) (default `bruh`), choosing
-a different saved session that no live view shows queues a switch for `Idle`,
-after the current assistant tool loop finishes normally (`SwitchSession`). The
-host opens the journal and prepares a fresh agent and its registrations before
-retiring the source; see
+On an [embedded host](daemon.md#the-embedded-host), picking an unopened
+journal queues `SwitchSession` for the next idle boundary, after the current
+tool loop. The host prepares the new session before retiring the source; see
 [session installation](plugins.md#session-installation). Failure leaves the
-current conversation and draft in place, and the terminal shows why it could
-not open the destination. A successful switch discards old-session pending
-input. If the source is still focused, the terminal carries the unsent draft
-into the destination and displays its history and status. Otherwise the
-replacement does not change focus. Runtime task markers follow the
-[task-ownership policy](scheduling.md#ordering-and-commands). A switch to a
-saved journal uses the same queue while idle and busy.
+source in place, and the terminal shows the reason. On success, the old
+pending input is discarded, and the unsent draft goes to the destination.
+Runtime task markers follow the [task-ownership policy](scheduling.md#ordering-and-commands).
 
-An [attached terminal](daemon.md#the-attached-terminal) instead changes only its
-own selection, immediately joining an already hosted session without replacing
-its agents or queued input. Switching away leaves the old session's work and
-queues unchanged; selecting the current session reloads it. In either mode,
-selections belong to the generation in which the panel opened; an old panel
-cannot submit into a different session. Opening a panel never changes history
+An embedded terminal joins an already hosted conversation without a host
+switch. An [attached terminal](daemon.md#the-attached-terminal) likewise
+changes only its own selection. These watch replacements keep work, queued
+input, and drafts with their respective conversations. Selecting the current
+session reloads it. A choice applies only to the generation in which the
+panel was opened. Opening a panel never changes history
 or causes a provider request by itself.
 
 ## Entries and conversation items

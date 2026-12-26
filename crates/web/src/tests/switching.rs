@@ -85,6 +85,105 @@ impl Factory for SwitchFactory {
 }
 
 #[tokio::test]
+async fn socket_catalog_lists_hosted_deferred_journals_and_fences_join() {
+    use crate::connect::bruh::web::v1::BruhServiceExt as _;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let options = Options::new(
+        "127.0.0.1:7777".parse().unwrap(),
+        dir.to_path_buf(),
+        dir.join("sessions"),
+        TOKEN.into(),
+    )
+    .unwrap();
+    let store = bruh_session_store::LocalStore::new(dir).unwrap();
+    let server = Server::new(
+        Arc::new(SwitchFactory::new(vec![])),
+        Arc::new(store),
+        options,
+    );
+    let source = server.hub.create(&server, None).await.unwrap();
+    let socket = connectrpc::ConnectRpcService::new(
+        Arc::new(crate::rpc::Api::socket(server.clone())).register(connectrpc::Router::new()),
+    );
+    let socket_rpc = |method: &str, message: Value| {
+        let socket = socket.clone();
+        let mut req = rpc_request(method, message);
+        *req.uri_mut() = format!("/bruh.web.v1.BruhService/{method}")
+            .parse()
+            .unwrap();
+        async move { rpc_reply(socket.oneshot(req).await.unwrap().map(Body::new)).await }
+    };
+    let outside = dir.join("outside.jsonl");
+    let opened = socket_rpc("CreateConversation", json!({"journal": outside}))
+        .await
+        .unwrap();
+    let target = opened["id"].as_str().unwrap();
+    let catalog = socket_rpc("ListConversations", json!({})).await.unwrap();
+    let rows = catalog["conversations"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let path = rows.iter().find(|row| row["id"] == target).unwrap()["path"]
+        .as_str()
+        .unwrap();
+    assert!(!PathBuf::from(path).exists());
+    let browser = ok(&server, "ListConversations", json!({})).await;
+    assert!(
+        browser["conversations"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
+    for (generation, expected) in [
+        (source.generation() + 1, "failed_precondition"),
+        (source.generation(), "already_exists"),
+    ] {
+        assert_eq!(
+            socket_rpc(
+                "SwitchSession",
+                json!({
+                    "conversationId": source.id,
+                    "generation": generation.to_string(),
+                    "path": path,
+                })
+            )
+            .await
+            .unwrap_err(),
+            expected
+        );
+    }
+    let joined = socket_rpc("CreateConversation", json!({"path": path}))
+        .await
+        .unwrap();
+    assert_eq!(joined["id"], target);
+    assert!(!outside.exists());
+
+    let saved = dir.join("saved-external.jsonl");
+    let mut writer = server
+        .store
+        .create(
+            &saved,
+            &Meta {
+                provider: ProviderId::default_instance("mock"),
+                model: "mock-1".into(),
+                cwd: dir.display().to_string(),
+            },
+        )
+        .unwrap();
+    writer.append(&bruh_core::Item::user("saved")).unwrap();
+    writer.sync().unwrap();
+    drop(writer);
+    let saved_entry = socket_rpc("CreateConversation", json!({"path": saved}))
+        .await
+        .unwrap();
+    server.hub.close_all().await;
+    let catalog = socket_rpc("ListConversations", json!({})).await.unwrap();
+    let rows = catalog["conversations"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], saved_entry["id"]);
+    assert_eq!(rows[0]["path"], saved.to_str().unwrap());
+    server.close().await;
+}
+
+#[tokio::test]
 async fn daemon_session_switch_redirects_watchers_delivers_handoff_and_closes_source() {
     let tmp = tempfile::tempdir().unwrap();
     let workdir = tmp.path().join("project");

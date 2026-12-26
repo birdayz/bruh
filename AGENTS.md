@@ -86,6 +86,7 @@ that fixes the gap removes the line, also when the issue stays open for others.
   input responsiveness, and core-owned delivery diagnostics.
 - [`docs/specs/lifecycle.md`](docs/specs/lifecycle.md) — the ownership tree, graceful then hard
   teardown, signals, crash recovery, and what each frontend guarantees on exit.
+- [`docs/specs/forks.md`](docs/specs/forks.md) — forking: committed history, new ownership, and opening the fork.
 - [`docs/specs/markdown.md`](docs/specs/markdown.md) — streaming Markdown into
   an append-only transcript: which rows can never change again.
 - [`docs/specs/browser.md`](docs/specs/browser.md) — driving Firefox, and how an

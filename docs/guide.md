@@ -472,8 +472,11 @@ Its source is not in the transcript. **Ctrl-O** (or **`:scripts`**) opens the
 latest script whole: its source, every call with its arguments and result,
 logs, returned value and error. ←/→ goes to earlier scripts; a script that made
 more calls than its result lists offers `m` to page the rest in, 200 at a
-time. Esc, q or Ctrl-O closes it. (`:live`, the live-session selector, is on
-**Ctrl-G**.)
+time. Esc, q or Ctrl-O closes it.
+
+**Ctrl-F** or `:fork` copies the current session’s committed history into a new
+session and opens it. The source keeps running. Use **Ctrl-S** to return to a
+saved session.
 
 ## Diagnostics
 

@@ -3233,6 +3233,14 @@ impl Conversation {
         self.operations.output(id)
     }
 
+    pub(crate) fn is_ephemeral(&self) -> bool {
+        self.ephemeral
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.inbox.snapshot().generation
+    }
+
     pub(crate) fn is_closing(&self) -> bool {
         self.closing_started.is_cancelled() || self.closed.is_cancelled()
     }
@@ -4086,6 +4094,46 @@ impl Hub {
             .get()
             .filter(|c| !c.is_closing())
             .cloned()
+    }
+
+    /// Extra entries for socket clients: hosted journals not necessarily
+    /// discoverable in the store yet, or outside its catalog directory.
+    pub(crate) fn catalog_entries(&self) -> Vec<pb::ConversationSummary> {
+        let open: Vec<_> = self
+            .live
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(|cell| cell.get().cloned())
+            .collect();
+        open.into_iter()
+            .filter_map(|c| {
+                if c.ephemeral || c.is_closing() || c.is_switching() {
+                    return None;
+                }
+                let activity = c
+                    .path
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|date| date.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |elapsed| elapsed.as_millis() as i64);
+                let view = c.view.lock().unwrap();
+                let root = &view.agents.first()?.status;
+                Some(pb::ConversationSummary {
+                    id: c.id.clone(),
+                    path: Some(c.path.display().to_string()),
+                    title: view.title.clone(),
+                    name: (!view.title.is_empty()).then(|| view.title.clone()),
+                    revision: view.title_revision,
+                    activity,
+                    provider: root.provider.clone(),
+                    model: root.model.clone(),
+                    cwd: root.cwd.clone(),
+                    ..Default::default()
+                })
+            })
+            .collect()
     }
 
     /// Live conversation including one currently in its `Switching` phase.

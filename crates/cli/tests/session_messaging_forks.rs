@@ -75,7 +75,6 @@ async fn real_terminal_fork_has_independent_messaging_and_native_grant_until_fro
         {"calls":[{"id":"fork-native", "name":"script", "args":json!({"source":source}).to_string()}]},
         {"text":"source native reply"},
         {"text":"fork external reply"},
-        {"text":"hidden fork reply"},
         {"text":"source external reply"}
     ]});
     let fixture = home.path().join("provider.json");
@@ -140,7 +139,7 @@ async fn real_terminal_fork_has_independent_messaging_and_native_grant_until_fro
     let source_id = source_entry["id"].as_str().unwrap().to_owned();
     terminal_command(&mut terminal, ":fork");
     terminal.until_within(Duration::from_secs(20), |view| {
-        view.screen().contains("Fork ready") && view.status().contains("WAITING")
+        view.transcript().join("\n").contains("fork-") && view.status().contains("WAITING")
     });
     terminal_command(&mut terminal, ":name fork-root");
     let entries = tokio::time::timeout(Duration::from_secs(20), async {
@@ -197,22 +196,6 @@ async fn real_terminal_fork_has_independent_messaging_and_native_grant_until_fro
     let source_path = std::path::PathBuf::from(source_entry["path"].as_str().unwrap());
     let source_journal = bruh_session_store::load(&source_path).unwrap();
     assert!(source_journal.items.iter().any(|item| matches!(item, Item::Message { role: Role::User, origin: Some(MessageOrigin::Agent), text, .. } if text.contains("native fork question"))));
-    terminal_command(&mut terminal, ":live");
-    terminal.until_volatile(|view| view.screen().contains("Live sessions"));
-    terminal.send(key::DOWN);
-    terminal.send(key::ENTER);
-    terminal.until(|view| {
-        view.status().contains("WAITING") && view.screen().contains("source native reply")
-    });
-    let hidden = result(
-        session(
-            &mut terminal,
-            home.path(),
-            &["send", &fork_id, "answer while hidden", "--wait", "--json"],
-        )
-        .await,
-    );
-    assert_eq!(hidden["text"], "hidden fork reply");
     let source = result(
         session(
             &mut terminal,
@@ -220,7 +203,7 @@ async fn real_terminal_fork_has_independent_messaging_and_native_grant_until_fro
             &[
                 "send",
                 &source_id,
-                "source is still live",
+                "ask the unwatched source",
                 "--wait",
                 "--json",
             ],

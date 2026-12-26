@@ -1,10 +1,8 @@
 # RFC 0020 — Fork a live session without stopping it
 
-**Status:** accepted; implementation follows [live session forks](../specs/forks.md).
-The first slice provides Fork and open for independently hosted roots, while
-fork-and-send, historical cutoffs, cross-process live capture, child promotion,
-and workspace isolation remain later extensions. This RFC records the rationale
-and broader rollout, not process cloning or in-place session switching.
+**Status:** superseded by [Forking](../specs/forks.md). The host still captures
+an accepted prefix without stopping the source. The terminal's separate
+live-session views and selector described below are no longer part of the design.
 
 ## Decision
 

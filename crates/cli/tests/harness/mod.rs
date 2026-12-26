@@ -89,7 +89,7 @@ pub mod key {
     pub const CTRL_W: &[u8] = b"\x17";
     pub const CTRL_R: &[u8] = b"\x12";
     pub const CTRL_O: &[u8] = b"\x0f";
-    pub const CTRL_G: &[u8] = b"\x07";
+    pub const CTRL_F: &[u8] = b"\x06";
     pub const CTRL_A: &[u8] = b"\x01";
     pub const CTRL_E: &[u8] = b"\x05";
     pub const TAB: &[u8] = b"\t";

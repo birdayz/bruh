@@ -169,8 +169,7 @@ Keys (interactive):
                         cannot report shift-enter)
   enter, mid-turn       queue the message behind the one running
   ctrl-p                provider/model/effort picker
-  ctrl-f                fork the live session without clearing its draft
-  ctrl-g                switch live sessions without clearing the draft
+  ctrl-f                fork the current session and open the fork
   ctrl-o                a script's whole trace: source, every call with its
                         arguments and result, logs, returned value (:scripts)
   ctrl-k                show available and loaded skills
@@ -182,8 +181,7 @@ Keys (interactive):
   :effort [level]       show available efforts, or select one
   :goal [text]          inspect or set a checked session goal (clear/resume)
   :compact              compact old context now
-  :fork                 open an independent live fork; original work continues
-  :live                 switch among this process's live sessions
+  :fork                 fork the current session; the source keeps running
   :name [text|-]        name the session; without text the model names it,
                         `-` clears it
   :browser-profile [p]  choose a Firefox credential source (plain mode lists

@@ -1188,6 +1188,7 @@ async fn a_switch_prepared_before_a_loss_is_not_selected_after_it() {
     fake.create(Err(ConnectError::unavailable("still restarting")));
     drop(old);
     attached.offline().await;
+    let (claim, _claimed) = tokio::sync::oneshot::channel();
     let (accepted, ready) = tokio::sync::oneshot::channel();
     link.switches
         .send(SwitchRequest {
@@ -1196,6 +1197,7 @@ async fn a_switch_prepared_before_a_loss_is_not_selected_after_it() {
             generation,
             stream,
             snapshot: target,
+            claim,
             accepted,
         })
         .ok()

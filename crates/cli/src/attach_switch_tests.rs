@@ -59,6 +59,162 @@ async fn switch(link: Arc<Link>, path: &str) -> tokio::task::JoinHandle<Option<u
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn opening_a_fork_replaces_the_source_watch_and_catalog_reopens_it() {
+    let (entered, mut requests) = mpsc::unbounded_channel();
+    let gate = Arc::new(Semaphore::new(0));
+    let service = Arc::new(Controlled {
+        creates: Mutex::new(VecDeque::from([created("a")])),
+        fork_entered: Some(entered),
+        page_gate: Some(gate.clone()),
+        pages: Mutex::new(VecDeque::from([pb::GetTranscriptResponse {
+            entries: vec![message("older entry")],
+            ..Default::default()
+        }])),
+        ..Default::default()
+    });
+    let source = service.watch_channel();
+    let mut before = session("a", Some(1));
+    before.secrets_enabled = Some(false);
+    source.send(Ok(snapshot_message(before))).unwrap();
+    let fork = service.watch_channel();
+    let mut after = session("fork-b", None);
+    after.secrets_enabled = Some(true);
+    after.agents[0].transcript_start = 1;
+    let returned = service.watch_channel();
+    returned
+        .send(Ok(snapshot_message(session("a", Some(1)))))
+        .unwrap();
+
+    let fixture = controlled(service.clone());
+    let stream = open(&fixture.client, "a").await;
+    let (link, mut root, elsewhere, mut recoveries) = make_link(fixture.client.clone(), "a");
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
+    let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
+    let initial = bounded(recoveries.recv()).await.unwrap();
+    acknowledge_and_wait(&link, initial).await;
+
+    let generation = link.snapshot().generation;
+    let preparing = tokio::spawn(link.clone().fork(generation));
+    bounded(async {
+        while service.watch_requests.lock().unwrap().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(!preparing.is_finished());
+    source
+        .send(Ok(change_message(
+            bruh_agents::ROOT,
+            Change::Delta(Box::new(pb::Delta {
+                text: "source continues while the fork opens".into(),
+                ..Default::default()
+            })),
+        )))
+        .unwrap();
+    assert!(
+        matches!(bounded(root.news.recv()).await.unwrap(), News::Root(Change::Delta(delta))
+        if delta.text == "source continues while the fork opens")
+    );
+    fork.send(Ok(snapshot_message(after))).unwrap();
+    let open = bounded(preparing).await.unwrap().unwrap();
+    assert!(
+        service.requests.lock().unwrap().is_empty(),
+        "older history blocked opening"
+    );
+    assert!(!bruh_tui::SecretControl::enabled(&*link));
+    let request = bounded(requests.recv()).await.unwrap();
+    assert_eq!(request.source_conversation_id, "a");
+    assert!(!request.idempotency_key.is_empty());
+    assert!(open().unwrap());
+    let mut recovery = bounded(recoveries.recv()).await.unwrap();
+    assert_eq!(link.id(), "fork-b");
+    assert!(bruh_tui::SecretControl::enabled(&*link));
+    assert_eq!(recovery.items, vec![message("fork-b history")]);
+    let earlier = recovery.earlier.take().unwrap();
+    assert_eq!(earlier.count, 1);
+    gate.add_permits(1);
+    assert_eq!(
+        bounded(earlier.items).await.unwrap(),
+        vec![message("older entry")]
+    );
+    assert_eq!(recovery.switch_from.as_deref(), Some(Path::new("/a.jsonl")));
+    acknowledge_and_wait(&link, recovery).await;
+    bounded(source.closed()).await;
+    assert!(!fork.is_closed());
+
+    assert_eq!(
+        link.select_session(link.snapshot().generation, "/a.jsonl".into()),
+        bruh_tui::link::Selected::Done
+    );
+    let recovery = bounded(recoveries.recv()).await.unwrap();
+    assert_eq!(link.id(), "a");
+    assert!(
+        recovery.running_turn.is_some(),
+        "source turn stopped on navigation"
+    );
+    acknowledge_and_wait(&link, recovery).await;
+    bounded(fork.closed()).await;
+    assert!(!returned.is_closed());
+    assert_eq!(
+        service
+            .watch_requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|request| request.conversation_id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "fork-b", "a"]
+    );
+    drop(root);
+    bounded(pumping).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_delayed_fork_reply_cannot_replace_a_newer_selection() {
+    let (entered, mut requests) = mpsc::unbounded_channel();
+    let gate = Arc::new(Semaphore::new(0));
+    let service = Arc::new(Controlled {
+        creates: Mutex::new(VecDeque::from([created("b")])),
+        fork_entered: Some(entered),
+        fork_gate: Some(gate.clone()),
+        ..Default::default()
+    });
+    let source = service.watch_channel();
+    source
+        .send(Ok(snapshot_message(session("a", Some(1)))))
+        .unwrap();
+    let target = service.watch_channel();
+    target
+        .send(Ok(snapshot_message(session("b", None))))
+        .unwrap();
+    let fixture = controlled(service.clone());
+    let stream = open(&fixture.client, "a").await;
+    let (link, root, elsewhere, mut recoveries) = make_link(fixture.client.clone(), "a");
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
+    let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
+    let initial = bounded(recoveries.recv()).await.unwrap();
+    acknowledge_and_wait(&link, initial).await;
+
+    let generation = link.snapshot().generation;
+    let fork = tokio::spawn(link.clone().fork(generation));
+    bounded(requests.recv()).await.unwrap();
+    assert_eq!(
+        link.select_session(generation, "/b.jsonl".into()),
+        bruh_tui::link::Selected::Done
+    );
+    let recovery = bounded(recoveries.recv()).await.unwrap();
+    acknowledge_and_wait(&link, recovery).await;
+    gate.add_permits(1);
+    let open = bounded(fork).await.unwrap().unwrap();
+    assert!(!open().unwrap());
+    assert_eq!(link.id(), "b");
+    assert_eq!(service.watch_requests.lock().unwrap().len(), 2);
+    assert!(!target.is_closed());
+    drop(root);
+    bounded(pumping).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn rebind_keeps_old_watch_live_then_commits_route_and_waits_for_recovery_before_new_deltas() {
     let (entered, mut entered_rx) = mpsc::unbounded_channel();
     let gate = Arc::new(Semaphore::new(0));
@@ -537,6 +693,7 @@ async fn prepared_switch_drains_old_stop_and_maintenance_before_committing_targe
     let mut initial = State::from_snapshot(&snapshot).unwrap();
     initial.id = "a".into();
     *link.state.lock().unwrap() = initial;
+    let (claim, _claimed) = oneshot::channel();
     let (accepted, ready) = oneshot::channel();
     link.switches
         .send(SwitchRequest {
@@ -545,6 +702,7 @@ async fn prepared_switch_drains_old_stop_and_maintenance_before_committing_targe
             generation: 0,
             stream: target_stream,
             snapshot: target_snapshot,
+            claim,
             accepted,
         })
         .unwrap_or_else(|_| panic!("switch queue closed"));

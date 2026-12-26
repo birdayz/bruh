@@ -52,6 +52,8 @@ struct Controlled {
     watch_requests: Mutex<Vec<pb::WatchRequest>>,
     creates: Mutex<VecDeque<Result<pb::CreateConversationResponse, ConnectError>>>,
     create_requests: Mutex<Vec<pb::CreateConversationRequest>>,
+    fork_entered: Option<mpsc::UnboundedSender<pb::ForkConversationRequest>>,
+    fork_gate: Option<Arc<Semaphore>>,
     action_requests: Mutex<Vec<pb::RunActionRequest>>,
     sends: Mutex<Vec<pb::SendRequest>>,
     deletes: Mutex<Vec<pb::DeleteAgentRequest>>,
@@ -138,7 +140,6 @@ impl BruhService for Controlled {
         get_model_info(GetModelInfoRequest) -> GetModelInfoResponse,
         get_provider_quota(GetProviderQuotaRequest) -> GetProviderQuotaResponse,
         list_conversations(ListConversationsRequest) -> ListConversationsResponse,
-        fork_conversation(ForkConversationRequest) -> ForkConversationResponse,
         rename_conversation(RenameConversationRequest) -> RenameConversationResponse,
         configure(ConfigureRequest) -> ConfigureResponse,
         compact(CompactRequest) -> CompactResponse,
@@ -295,6 +296,23 @@ impl BruhService for Controlled {
     ) -> ServiceResult<pb::ForceSwitchResponse> {
         Response::ok(pb::ForceSwitchResponse::default())
     }
+    async fn fork_conversation(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, pb::ForkConversationRequest>,
+    ) -> ServiceResult<pb::ForkConversationResponse> {
+        if let Some(entered) = &self.fork_entered {
+            let _ = entered.send(request.to_owned_message());
+        }
+        if let Some(gate) = &self.fork_gate {
+            gate.acquire().await.unwrap().forget();
+        }
+        Response::ok(pb::ForkConversationResponse {
+            id: "fork-b".into(),
+            ..Default::default()
+        })
+    }
+
     async fn switch_session(
         &self,
         _: RequestContext,

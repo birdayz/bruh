@@ -1,6 +1,6 @@
 # Terminal panels
 
-Ctrl-P (provider/model/effort), Ctrl-S (sessions), Ctrl-K (available and loaded skills), Ctrl-M (MCP management), Ctrl-W (diagnostics), Ctrl-R (tool outputs), Ctrl-O (script detail), Ctrl-G (live sessions), Ctrl-B (background tasks), and Ctrl-N (the live browser view, see [browser](browser.md#in-the-terminal))
+Ctrl-P (provider/model/effort), Ctrl-S (sessions), Ctrl-K (available and loaded skills), Ctrl-M (MCP management), Ctrl-W (diagnostics), Ctrl-R (tool outputs), Ctrl-O (script detail), Ctrl-B (background tasks), and Ctrl-N (the live browser view, see [browser](browser.md#in-the-terminal))
 share one frontend-owned visual language. Their colon-command equivalents use
 the same views. None of this presentation belongs in core.
 
@@ -43,14 +43,13 @@ column into unreadable fragments. Text is ellipsized on grapheme/display-column
 boundaries. A selected-session preview shows its journal path and provider/model
 without changing the catalog or loading the conversation.
 
-Default `bruh`, on its [embedded host](daemon.md#the-embedded-host), asks the
-host to switch: at the next idle boundary, after the current tool loop, the
-host tears the current session down and opens the selected one, and the draft
-goes along. Selecting a session that another bruh process holds open leaves
-the current conversation in place and says so on the command line ("switch to
-… failed: it is open in another bruh process"). One shown in another live view
-is focused instead. Selecting the current session reloads it: its history is
-shown again under a `session  <journal>` line.
+Default `bruh`, on its [embedded host](daemon.md#the-embedded-host), joins an
+already hosted session by replacing the terminal's watch and restoring that
+session's draft. For an unopened journal, the host waits until idle, tears
+its current session down and opens the selected one, and the draft goes
+along. A journal held by another bruh process is refused without leaving the
+current conversation. Selecting the session shown reloads it under a
+`session  <journal>` line.
 
 An [attached terminal](daemon.md#the-attached-terminal) joins a session already
 hosted by the same daemon, preserving its agents, queued input and running work.
@@ -58,8 +57,9 @@ Only this terminal's selection changes; the previous session continues unchanged
 Selecting the current session reloads it, as above. A session held by a separate
 process or another server is still refused without leaving the current session.
 
-The catalog lists the host's session directory; a journal elsewhere is opened
-with `--resume`.
+The socket catalog includes the host's session directory, hosted conversations
+with journal paths, and previously opened external journals still on disk.
+Use `--resume` to open an external journal not yet known to the host.
 
 The catalog's page number and selected position are visible. Existing arrow/j/k,
 PgUp/PgDn, refresh, and Enter bindings retain their meanings. Ctrl-S closes its
@@ -83,38 +83,17 @@ Escape clears the search and returns to the paged catalog, and Ctrl-S closes.
 
 Automatic names update the owning session's cached status-bar label and window
 title without appending conversation rows or creating a turn. Path, generation
-and increasing metadata revisions guard delayed updates, including nonselected
-live sessions. A pending manual rename or clear keeps its optimistic label;
+and increasing metadata revisions guard delayed updates. A pending manual rename or clear keeps its optimistic label;
 confirmed manual revisions reject older automatic events. Escape also cancels
-idle naming maintenance, without changing the draft or stopping another root.
+idle naming maintenance, without changing the draft.
 
-## Live sessions and forks
+## Forking
 
-A live fork is a conversation of the terminal's host, made by
-[`ForkConversation`](web.md#live-forks) as the browser makes one, and shown in
-a live view of its own: its own `Watch`, composer and display state. The same
-holds on an [embedded host](daemon.md#the-embedded-host) and attached to a
-daemon.
-
-`:fork` (Ctrl-F, preserving a draft) asks the host to fork the selected view's
-conversation. The host captures its committed publication when asked, even while
-that root is generating or running tools, and builds the new root with fresh
-task, agent and resource owners; the terminal then opens it with an empty
-composer. It does not submit the source's last question again. The source
-continues unchanged; its draft, queued input and unfinished output stay with it.
-Only one fork runs at a time, with visible pending/failure feedback; the terminal
-shows at most sixteen live views.
-
-`:live` (Ctrl-G, preserving a draft) opens the live-session selector: the root
-and the forks this terminal opened, each its own conversation on the host.
-Selecting a row changes only the view and input target, preserving every view's
-composer and display state; views not shown keep following their conversations.
-The existing Ctrl-S / `:sessions` catalog remains saved-session resume, not the
-live selector. Choosing a journal another live view shows focuses that view.
-Escape stops only the selected view's current turn. Quitting lets go of every
-view, abandoning a fork still being made; an embedded host then closes every
-conversation as the terminal ended (stopped, or suspended), and a daemon keeps
-them.
+Ctrl-F or `:fork` [forks](forks.md) the root conversation shown. The host
+captures its committed history even if a turn is running. The terminal opens
+the new conversation with an empty composer and keeps the unsent draft with its
+source. The source keeps running on the host. Return to a saved source or fork
+from the ordinary Ctrl-S / `:sessions` catalog.
 
 ## Script detail
 
@@ -135,9 +114,7 @@ error. A background task's script result is listed too, without paging (its
 calls are logged under the call that started it). Esc, q and Ctrl-O close it;
 the draft is untouched and the transcript comes back unchanged.
 
-Ctrl-O moved here from `:live` (now Ctrl-G) because it is the key people know
-for transcript detail. Ctrl-G is free in the composer; inside the browser view,
-which has its own keys, it still hands the browser back.
+Inside the browser view, which has its own keys, Ctrl-G hands the browser back.
 
 ## Background tasks
 

@@ -42,6 +42,10 @@ pub fn path(text: &str) -> Option<std::path::PathBuf> {
     (!text.is_empty()).then(|| std::path::PathBuf::from(text))
 }
 
+/// A fork whose watch is ready to replace the current one. The caller adopts
+/// it only when navigation is still current and the composer is free.
+pub type ForkOpening = Box<dyn FnOnce() -> Result<bool> + Send>;
+
 /// The root's queue: where typed input and local commands go, and what is
 /// waiting in it.
 pub trait Queue: Send + Sync {
@@ -80,6 +84,10 @@ pub trait Queue: Send + Sync {
             Some(_) => Selected::Done,
             None => Selected::Changed,
         }
+    }
+    /// Ask the host to fork the conversation and prepare the returned watch.
+    fn fork(self: Arc<Self>, _generation: u64) -> BoxFuture<'static, Result<ForkOpening>> {
+        Box::pin(async { anyhow::bail!("Forking needs a conversation host") })
     }
     /// The queue's session generation.
     fn generation(&self) -> u64 {
@@ -148,11 +156,11 @@ pub fn provider_id(id: &pb::ProviderIdentity) -> ProviderId {
     ProviderId::new(&id.r#type, &id.name)
 }
 
-/// The host's saved conversations, in the protocol's terms: what the session
+/// The host's selectable conversations, in the protocol's terms: what the session
 /// picker (Ctrl-S, `:sessions`) lists and `:name` renames
 /// (`ListConversations`, `RenameConversation`).
 pub trait Sessions: Send + Sync {
-    /// Every saved conversation, most recent activity first.
+    /// Saved and hosted deferred conversations, most recent activity first.
     fn conversations(&self) -> BoxFuture<'static, Result<pb::ListConversationsResponse>>;
     /// The conversation this connection shows, as its `Watch` reports it:
     /// a new conversation's journal is written only once there is something
@@ -304,6 +312,10 @@ pub type Agents = Arc<dyn AgentTable>;
 /// Secret manager control: vault status, pending approval/unlock prompts,
 /// and active target-scoped leases.
 pub trait SecretControl: Send + Sync {
+    /// Whether the conversation shown has a secret broker.
+    fn enabled(&self) -> bool {
+        true
+    }
     fn state(&self) -> bruh_proto::pb::SecretState;
     fn subscribe(&self) -> watch::Receiver<u64>;
     /// Answer a pending request. The connection fills in the conversation.

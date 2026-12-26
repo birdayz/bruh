@@ -427,7 +427,7 @@ streams, only the streaming block re-renders:
 - KaTeX loads when a message first contains `$$` math, Mermaid when a diagram is
   first drawn; until KaTeX arrives, math shows as its TeX source.
 
-## Live forks
+## Forking
 
 **Fork** branches the currently hosted root without waiting for its provider,
 tools, compaction, or turn to finish. `ForkConversation` accepts a source
@@ -470,9 +470,8 @@ snapshot. A source
 hosted by another process fails with `ABORTED` while its writer lease is held. Ordinary `Send` is used for the first thought in a fork; retries of
 fork creation cannot duplicate human input or tool execution.
 
-The terminal forks the same way (Ctrl-F, [panels](panels.md#live-sessions-and-forks)),
-on a daemon or on its [embedded host](daemon.md#the-embedded-host), and watches
-the new conversation in a live view of its own.
+The terminal uses the same RPC (Ctrl-F, [panels](panels.md#forking)) and opens
+one watch of the returned conversation, on a daemon or its embedded host.
 
 ## Ownership and persistence
 

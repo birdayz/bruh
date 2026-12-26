@@ -46,5 +46,4 @@ async fn escape_cancels_real_idle_name_maintenance_without_consuming_the_draft_o
     assert!(ui.running_turn.is_none());
     assert!(ui.turn_started.is_none());
     assert_eq!(ui.transcript.render(100), before);
-    ui.shutdown_live().await;
 }

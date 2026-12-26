@@ -177,8 +177,7 @@ root's quit stops a running turn and waits for its end, or offers
 and a failing terminal suspend; `SIGINT` stops. `FinalSession::
 suspend_requested` tells the owner which, and it closes the host the same
 way: `Server::close` suspends every conversation (agents included),
-`Server::close_stopping` stops them. Live forks run beside an embedded root
-as beside a local one.
+`Server::close_stopping` stops them.
 
 **Opt-out.** `BRUH_IN_PROCESS=1` keeps the terminal on core's handles.
 The in-process path is also kept, automatically, for `--session <path>`
@@ -330,20 +329,9 @@ graphs, so the profiles are flat (`perf record` of the whole process;
 **Every stage-1 bridge is an RPC, or gone.** The terminal no longer reads
 its host in its own process:
 
-- **Live forks** (Ctrl-F, `:live`) are the browser's `ForkConversation`: the
-  host captures the shown conversation's committed history when asked, builds
-  the fork as it builds the browser's (fresh registry, owners and agent tree,
-  the captured provider, model, effort and cwd, the publication gate, the
-  call-log copy), and the terminal watches the new conversation through its
-  own `Watch` in a live view (`bruh_tui::ForkFactory::fork` returns the
-  `Start`, root and options for it). The live selector lists the views this
-  terminal opened, each a conversation of the host, and switching shows
-  another `Watch`. Nothing in `ForkConversation` had to change: what the
-  terminal's own fork did beyond it was hosting the fork in the terminal
-  process (MCP projection for its Ctrl-M, its own secrets control and
-  browser catalog), which a hosted conversation already has over the
-  protocol, and restoring a fork journal's startup selection, which the
-  host does on open. Daemon-attached terminals fork too.
+- **Forking** (Ctrl-F, `:fork`) uses the browser's `ForkConversation` on
+  either host. The terminal switches its watch to the new conversation; see
+  [Forking](../specs/forks.md) for the current design.
 - **`:browser-profile`**: `ListBrowserProfiles` and `SetBrowserProfile`
   (socket only) work on the host's profile directories for the shown
   conversation's browser; `bruh_web::browser_profiles` is the one
@@ -351,15 +339,11 @@ its host in its own process:
 - **The computers panel** (Ctrl-H, `:computers`) is removed, not ported. The
   indicator of an agent's computer stays (`AgentStatus.execution`), as do
   `compute` and the web's computer UI.
-- **Session switching** on a host the terminal owns is the host's:
-  `SwitchSession` queues the server-owned switch `sessions.switch` runs, so a
-  pick mid-turn waits for the tool loop, the source is torn down with the
-  same countdown, and the terminal follows the redirect keeping its draft
-  (`switched to …`). A journal held by another process fails it with
-  `switch to … failed: it is open in another bruh process`, the in-process
-  wording. Re-selecting the session shown reloads it on any host (a fresh
-  `Watch`, the `session` line, history again). A daemon's attached terminal
-  still only changes its own selection.
+- **Session switching.** The terminal replaces its watch to join an already
+  hosted conversation, keeping drafts with their sessions. On an embedded
+  host, `SwitchSession` queues an idle switch only for an unopened journal;
+  this path tears down the source and takes the draft along. See the [daemon
+  spec](../specs/daemon.md#agent-initiated-switching).
 - **Journals anywhere.** `CreateConversation.path` may name a journal outside
   the session directory for a socket client (live as `file-<name>-<hash>`),
   and `CreateConversation.journal` creates one where `--session` says,
@@ -383,8 +367,8 @@ computers panel.
 
 **Tests.** The five render cases pinned to core's handles run on the
 embedded host. `attach_parity.rs` compares a daemon's terminal with the
-embedded host's. The TUI crate's live-view tests fork through a scripted
-`ForkFactory`; the in-process runner tests went with the runners.
+embedded host's. `crates/cli/tests/render/forks.rs` exercises terminal forking
+and the ordinary saved-session picker.
 `embedded_performance.rs` measures this build, beside `BRUH_BASELINE` (a
 stage-1 binary run with `BRUH_IN_PROCESS=1`) when given.
 
@@ -406,8 +390,6 @@ attached, `embedded (this process)` otherwise.
 
 - Recovery notices other than a give-up are not shown on resume.
 - Palette and scrollback settings are read once at start.
-- The picker lists the host's session directory; the in-process catalog also
-  listed journals the store had created elsewhere.
 - Streamed code highlighting depends on frame boundaries (stage 1's note).
 
 ## Stage 3, as built

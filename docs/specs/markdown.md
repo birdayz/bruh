@@ -158,19 +158,10 @@ preview must not create a separate intermediate frame. Nothing repaints,
 recolours or fades earlier turns. Native scrollback, Markdown commitment and
 live-region resize rules are unchanged.
 
-## Live-session display ownership
-
-Each hosted live session owns its transcript ledger, open Markdown document,
-pending frames, tool projection, diagnostics, composer draft and turn accounting.
-Selecting a different live session rebuilds native scrollback from that session's
-ledger; it does not finish the source's Markdown or move its streamed deltas into
-the destination. Nonselected runners continue to publish into their own display
-state, including while a panel is open. Returning shows their current complete
-projection. A fork seeds its ledger from committed replay only: unfinished text,
-reasoning, queued input and the source draft are not copied. Inherited usage
-remains historical accounting; a fork's current-context label is `?` until its
-own main request reports usage. Auxiliary usage and a turn ending do not validate
-that context measurement.
+A session change replaces this terminal's transcript and open Markdown with the
+new watch snapshot. A fork's initial snapshot is based on committed replay, not
+the source's streamed text or reasoning. Inherited usage is historical; it does
+not supply the fork's current context measurement.
 
 ## The seam
 
@@ -832,9 +823,8 @@ only its committed prefix; its mutable tail remains in the live frame. A replay
 never advances those checkpoints or repeats model/tool lifecycle events.
 
 `tui.scrollback-items` (default 30; 0 is unlimited) bounds how much of the ledger
-one write puts into native scrollback. A resize rebuild, a return from another
-agent's or live view, and the history projected when a session is resumed or
-switched write only the newest that many entries, after one dim marker line
+one write puts into native scrollback. A resize rebuild, a return from a child
+agent's view, and the history projected when a session is resumed or switched write only the newest that many entries, after one dim marker line
 counting the earlier entries left out. The cost of a rebuild is then independent of
 the conversation's length. Left-out entries stay in the ledger and the session;
 Ctrl-L and `:redraw` replay the entire ledger once. A changed bound applies to the

@@ -5,11 +5,11 @@
 //! it last sent. A stream that falls behind skips intermediate lists, never a
 //! change: it compares against what its client already has.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bruh_core::session_store::SessionQuery;
+use bruh_core::session_store::{SessionInfo, SessionQuery};
 use tokio::sync::{Notify, watch};
 
 use crate::Server;
@@ -113,25 +113,7 @@ pub(crate) fn summaries(server: &Server) -> anyhow::Result<Vec<pb::ConversationS
             if crate::valid_id(id).is_err() {
                 continue;
             }
-            let title = entry.name.clone().unwrap_or_else(|| {
-                let project = std::path::Path::new(&entry.meta.cwd)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(&entry.meta.cwd);
-                format!("{project} conversation")
-            });
-            out.push(pb::ConversationSummary {
-                id: id.into(),
-                title,
-                name: entry.name,
-                model: entry.meta.model,
-                activity: entry.activity,
-                revision: entry.revision,
-                cwd: entry.meta.cwd,
-                provider: crate::provider_identity::to_proto(&entry.meta.provider).into(),
-                path: Some(entry.path.display().to_string()),
-                ..Default::default()
-            });
+            out.push(summary(id.to_owned(), entry));
         }
         query.after = page.next;
         if query.after.is_none() {
@@ -139,6 +121,69 @@ pub(crate) fn summaries(server: &Server) -> anyhow::Result<Vec<pb::ConversationS
         }
     }
     Ok(out)
+}
+
+fn summary(id: String, entry: SessionInfo) -> pb::ConversationSummary {
+    let title = entry.name.clone().unwrap_or_else(|| {
+        let project = std::path::Path::new(&entry.meta.cwd)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&entry.meta.cwd);
+        format!("{project} conversation")
+    });
+    pb::ConversationSummary {
+        id,
+        title,
+        name: entry.name,
+        model: entry.meta.model,
+        activity: entry.activity,
+        revision: entry.revision,
+        cwd: entry.meta.cwd,
+        provider: crate::provider_identity::to_proto(&entry.meta.provider).into(),
+        path: Some(entry.path.display().to_string()),
+        ..Default::default()
+    }
+}
+
+/// The ordinary socket picker can reopen known external journals even after
+/// an idle owner closes. It can also join a hosted deferred journal.
+pub(crate) fn add_socket_entries(server: &Server, list: &mut Vec<pb::ConversationSummary>) {
+    // A read-only resume may have a durable row but no writable conversation
+    // to join or park a draft in. Do not select its ephemeral owner.
+    let ephemeral = |id: &str| server.hub.live(id).is_some_and(|c| c.is_ephemeral());
+    list.retain_mut(|row| {
+        let Some(id) = row
+            .path
+            .as_deref()
+            .and_then(|path| server.id_for(std::path::Path::new(path)).ok())
+        else {
+            return true;
+        };
+        row.id = id;
+        !ephemeral(&row.id)
+    });
+    let external = server.external.lock().unwrap().clone();
+    let mut listed: HashSet<_> = list.iter().filter_map(|s| s.path.clone()).collect();
+    for (id, path) in external {
+        if !ephemeral(&id)
+            && !listed.contains(path.to_string_lossy().as_ref())
+            && path.is_file()
+            && let Ok(mut entry) = server.store.metadata(&path)
+        {
+            // Use the host's registered path, not the storage backend's
+            // canonical path: the terminal saves the draft by that path.
+            entry.path = path;
+            let row = summary(id, entry);
+            listed.extend(row.path.clone());
+            list.push(row);
+        }
+    }
+    list.extend(server.hub.catalog_entries().into_iter().filter(|row| {
+        row.path
+            .as_ref()
+            .is_some_and(|path| listed.insert(path.clone()))
+    }));
+    list.sort_by_key(|row| std::cmp::Reverse(row.activity));
 }
 
 /// What a client holding `sent` lacks to hold `list`; `None` if nothing.

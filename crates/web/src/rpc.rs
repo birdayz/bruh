@@ -394,13 +394,22 @@ impl Api {
         }
     }
 
-    /// The conversations in the store, most recent activity first.
-    async fn summaries(&self) -> Result<Vec<pb::ConversationSummary>, ConnectError> {
+    /// The durable catalog, optionally extended with socket-only entries.
+    async fn summaries(
+        &self,
+        include_socket_entries: bool,
+    ) -> Result<Vec<pb::ConversationSummary>, ConnectError> {
         let server = self.0.clone();
-        tokio::task::spawn_blocking(move || crate::catalog::summaries(&server))
-            .await
-            .map_err(internal)?
-            .map_err(internal)
+        tokio::task::spawn_blocking(move || {
+            let mut list = crate::catalog::summaries(&server)?;
+            if include_socket_entries {
+                crate::catalog::add_socket_entries(&server, &mut list);
+            }
+            Ok::<_, anyhow::Error>(list)
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)
     }
 
     /// An agent's browser in a conversation, the root's when unnamed.
@@ -675,7 +684,7 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
         _: RequestContext,
         _: ServiceRequest<'_, pb::ListConversationsRequest>,
     ) -> ServiceResult<pb::ListConversationsResponse> {
-        let conversations = self.summaries().await?;
+        let conversations = self.summaries(self.1).await?;
         Response::ok(pb::ListConversationsResponse {
             conversations,
             ..Default::default()
@@ -699,7 +708,7 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
         let changes = self.0.catalog.subscribe(&self.0);
         // The first list is read now, not taken from a poller that may only
         // just have started; everyone following gets it too.
-        let list = self.summaries().await?;
+        let list = self.summaries(false).await?;
         self.0.catalog.publish(list.clone());
         let sent: std::collections::HashMap<_, _> =
             list.iter().map(|s| (s.id.clone(), s.clone())).collect();
@@ -811,12 +820,25 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
             }
             if !req_path.is_empty() {
                 let path = std::path::Path::new(req_path);
-                // A journal elsewhere is opened, never made up: a new one is
-                // `journal`'s.
-                if path.parent() != Some(self.0.options.directory.as_path()) && !path.is_file() {
-                    return Err(invalid(format!("no journal at {}", path.display())));
-                }
-                let id = self.0.id_for_any(path).map_err(invalid)?;
+                // An open external conversation may still have a deferred journal.
+                // An unopened external path must already be a file.
+                let id = if path.parent() != Some(self.0.options.directory.as_path())
+                    && !path.is_file()
+                {
+                    let known = self
+                        .0
+                        .external
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .find(|(_, known)| known.as_path() == path)
+                        .map(|(id, _)| id.clone());
+                    known
+                        .filter(|id| self.0.hub.live(id).is_some())
+                        .ok_or_else(|| invalid(format!("no journal at {}", path.display())))?
+                } else {
+                    self.0.id_for_any(path).map_err(invalid)?
+                };
                 self.0
                     .hub
                     .get_native(&self.0, &id, options)
@@ -860,7 +882,7 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
                 // A project the server knows, never a path the browser made up.
                 let wanted = request.cwd.to_string();
                 let known = self
-                    .summaries()
+                    .summaries(false)
                     .await?
                     .iter()
                     .any(|summary| summary.cwd == wanted);
@@ -1770,6 +1792,24 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
         let target = self.0.id_for_any(&path).map_err(invalid)?;
         if target == conversation.id {
             return Err(invalid("That is this conversation's own journal"));
+        }
+        if self
+            .0
+            .hub
+            .live(&target)
+            .is_some_and(|target| !target.is_switching())
+        {
+            if request
+                .generation
+                .is_some_and(|generation| generation != conversation.generation())
+            {
+                return Err(failed("session changed"));
+            }
+            // A picker can join an open conversation without retiring the one
+            // it leaves. Agent-initiated switches still use the host switcher.
+            return Err(ConnectError::already_exists(
+                "That conversation is already open",
+            ));
         }
         let target_label = conversation
             .queue_human_switch(&self.0, request.generation, &path)
