@@ -61,12 +61,14 @@ for the last lease; `Runtime` one managed section's task against the hub; `Hub`
 acceptance and the last good snapshot; `Writers` bruh's own edits of the file
 under its lock; `Providers` the provider reconciler; `Tools` sources, snapshots,
 exposure, and one snapshot per model step; `Mcp` generations, fencing and
-connection ownership for one server id. Each model keeps one value (a section, a
-catalog, a connection) and the steps that read or change it; values are opaque.
+connection ownership for one server id, and what each registry mounted on the
+host, a conversation's or a child agent's, holds of that server. Each model
+keeps one value (a section, a catalog, a connection) and the steps that read or
+change it; values are opaque.
 Liveness is stated on infinite executions under named fairness assumptions, or
 as a bound on the number of steps. Not modelled: what closing a connection does
-to processes (#100), the catalogs of child agents (#104), a setup task that
-panics (#113), the file observers.
+to processes (#100), the tools a child agent copies from its creator, a setup
+task that panics (#113), the file observers.
 
 **`Bruh.Lifecycle`.** `Tasks` with `TasksOwn`, `TasksResults`, `TasksSlots` and
 `TasksTeardown` is one agent's operation table: who owns running work, what
@@ -88,7 +90,6 @@ the counterexample refuted is proved in its place.
 
 | Theorem | Issue |
 |---|---|
-| `Bruh.Config.Mcp.Mounts.collision_leaves_revoked_tools_published` | #99, fixed by #118; the model has not followed yet |
 | `Bruh.Lifecycle.Tasks.foreground_starvation`, `Bruh.Lifecycle.Tasks.handed_off_work_keeps_its_foreground_permit` | #101, fixed by #122; the model has not followed yet |
 | `Bruh.Lifecycle.TaskFacts.code_start_never_journaled` | #102 |
 | `Bruh.Lifecycle.TaskFacts.code_settled_before_started` | #103 |
