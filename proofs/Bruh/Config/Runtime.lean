@@ -5,7 +5,7 @@ import Bruh.Config.Basic
 
 Model of one managed section's task (`crates/config/src/runtime.rs:153-252`,
 `Runtime::register`) running against the configuration hub
-(`crates/config/src/hub.rs:387-417`, `apply`) and the runtime's `desired` watch
+(`crates/config/src/hub.rs:400-430`, `apply`) and the runtime's `desired` watch
 (`config/src/runtime.rs:96`, forwarded by `attach` at `config/src/runtime.rs:395-440`).
 
 Abstraction:
@@ -19,7 +19,7 @@ Abstraction:
   both "failure".
 * The final check and the swap happen under the hub's acceptance lock
   (config/src/runtime.rs:213-218 calls `ConfigHandle::with_current`, config/src/hub.rs:167-169; the hub
-  replaces `current` under the same mutex, config/src/hub.rs:405-416), so `built*` is one
+  replaces `current` under the same mutex, config/src/hub.rs:418-429), so `built*` is one
   atomic step that reads `hub`.
 * The generations a publication retires are the subject of
   `Bruh.Config.Managed`; here a publication is just "the slot now holds a
@@ -35,9 +35,9 @@ open Bruh.Config (upd upd_same upd_other)
 and its `Managed` slot. -/
 structure State (S : Type) where
   /-- `select(current.value)`: this section in the latest accepted snapshot
-  (config/src/hub.rs:155, 405-416). -/
+  (config/src/hub.rs:155, 418-429). -/
   hub : S
-  /-- `current.revision` (config/src/hub.rs:126, 410). -/
+  /-- `current.revision` (config/src/hub.rs:126, 423). -/
   hubRev : Nat
   /-- Ghost: this section's value in every accepted revision. -/
   hist : Nat → S
@@ -72,7 +72,7 @@ structure State (S : Type) where
 
 variable {S : Type}
 
-/-- The hub accepts a snapshot whose section is `v` (config/src/hub.rs:405-416). `v` may
+/-- The hub accepts a snapshot whose section is `v` (config/src/hub.rs:418-429). `v` may
 equal the current section: the hub compares whole configurations, the task
 compares sections. -/
 def accept (s : State S) (v : S) : State S :=
@@ -123,14 +123,14 @@ inductive Task : State S → State S → Prop where
         ackRev := rev, ackErr := true }
 
 /-- One step of the whole system: the hub accepts a snapshot
-(`config/src/hub.rs:405-416`) or the runtime moves. -/
+(`config/src/hub.rs:418-429`) or the runtime moves. -/
 inductive Step : State S → State S → Prop where
   | env {s : State S} (v : S) : Step s (accept s v)
   | task {s s' : State S} : Task s s' → Step s s'
 
 /-- After `Runtime::register` (config/src/runtime.rs:163-178) and before `attach`: the slot
 holds the generation built from the startup settings, the task has seen nothing,
-and the hub is at some revision `≥ 1` (config/src/hub.rs:217) with any value. -/
+and the hub is at some revision `≥ 1` (config/src/hub.rs:230) with any value. -/
 structure Init (s : State S) : Prop where
   hub_pos : 1 ≤ s.hubRev
   hist_hub : s.hist s.hubRev = s.hub

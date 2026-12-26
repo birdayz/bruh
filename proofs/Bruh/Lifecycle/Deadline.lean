@@ -219,14 +219,14 @@ def RESOURCES_DEADLINE : Nat := 2 * GRACE
     bounded by `Bruh.Lifecycle.Process.GraceLoop.grace_loop_bound`. -/
 def terminate : D := .within (GRACE + POLL)
 
-/-- `Tasks::settled` under `tokio::time::timeout(grace, …)` (task.rs:1871, 1884). -/
+/-- `Tasks::settled` under `tokio::time::timeout(grace, …)` (task.rs:1918, 1931). -/
 def settle : D := .timeout GRACE .unbounded
 
-/-- `Tasks::shutdown` (task.rs:1881-1885): terminate the scope, `cancel_all`,
+/-- `Tasks::shutdown` (task.rs:1928-1932): terminate the scope, `cancel_all`,
     wait for the workers. -/
 def tasksShutdown : D := .seq terminate (.seq .instant settle)
 
-/-- `Tasks::interrupt_and_shutdown` (task.rs:1890-1894). -/
+/-- `Tasks::interrupt_and_shutdown` (task.rs:1937-1941). -/
 def interruptAndShutdown : D := .seq .instant (.seq terminate (.seq .instant settle))
 
 /-- `retire` (crates/agents/src/lib.rs:491-515) for `n` agents: their scopes

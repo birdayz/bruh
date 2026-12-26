@@ -391,7 +391,7 @@ inductive Step (T : Tools) : St → St → Prop
   /-- A script that is no longer in flight attaches or detaches (`attach`,
   `crates/computers/src/lib.rs:976-1060`; `detach`, `lib.rs:1063-1068`): one
   sent to the background (`background: true`, or after its foreground wait:
-  `Tasks::promote`, `crates/core/src/task.rs:1640-1692`,
+  `Tasks::promote`, `crates/core/src/task.rs:1687-1739`,
   `crates/core/src/scheduling.rs:113-124`) has returned a receipt and keeps
   running. This executor started it: a script is effectful (the default,
   `crates/core/src/tool.rs:1878-1880`), so recovery never runs one again, and a

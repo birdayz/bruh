@@ -19,9 +19,9 @@ One module per mechanism. Every definition that models code cites it as
 | `Managed` | `core/src/managed.rs`, `config/src/runtime.rs:498-511` | `lease_count_exact`, `lease_generation_stable`, `drain_no_use_after_cleanup`, `Exec.retired_eventually_cleaned` |
 | `Drained` | `core/src/managed.rs:45-66` | `no_lost_wakeup`, `done_only_at_zero`, `rank_decreases` |
 | `Runtime` | `config/src/runtime.rs:153-252` | `publish_only_current`, `quiescent_current`, `settle_sound`, `task_run_bounded` |
-| `Hub` | `config/src/hub.rs:270-417` | `current_always_valid`, `rejected_candidate_is_noop`, `quiescent_matches_source`, `settle_is_causal` |
+| `Hub` | `config/src/hub.rs:283-430` | `current_always_valid`, `rejected_candidate_is_noop`, `quiescent_matches_source`, `settle_is_causal` |
 | `Writers` | `config/src/schema.rs:1448-1796, 2451-2468` | `locked_edit_applies_to_latest`, `refused_edit_is_noop` |
-| `Providers` | `cli/src/configuration/providers/live.rs:123-168` | `quiescent_converged`; refuted: `superseded_build_is_published` |
+| `Providers` | `cli/src/configuration/providers/live.rs:138-183` | `quiescent_converged`; refuted: `superseded_build_is_published` |
 | `Tools` | `core/src/tool.rs:2428-2927`, `core/src/agent.rs:1992-2008` | `name_has_one_owner`, `closed_source_stays_closed`, `no_stranded_tool`, `calls_resolve_against_advertised` |
 | `Mcp` | `mcp/src/lib.rs:692-1536`, `mcp/src/shared.rs`, `mcp/src/stdio.rs:447-548` | `connection_owned_or_closing`, `published_is_current`, `removal_fences`, `Mounts.held_catalog_is_current`, `Mounts.mounts_do_not_steer_the_server`; refuted: `Call.send_after_revoke_reachable` |
 

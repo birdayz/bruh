@@ -2,7 +2,7 @@
 # Reconciling provider instances
 
 Model of `LiveProviders::follow`
-(`crates/cli/src/configuration/providers/live.rs:123-168`): the process's one
+(`crates/cli/src/configuration/providers/live.rs:138-183`): the process's one
 provider reconciler, which follows the `providers` section of the hub.
 
 ```rust
@@ -30,47 +30,47 @@ namespace Bruh.Config.Providers
 
 /-- The reconciler's view of itself and of the hub
 (`cli/src/configuration/providers/live.rs:44-54`, locals at
-`cli/src/configuration/providers/live.rs:129-130`). -/
+`cli/src/configuration/providers/live.rs:144-145`). -/
 structure State (V : Type) where
   /-- The `providers` section of the hub's current snapshot. -/
   hub : V
   /-- The task has taken the watch's current value (`borrow_and_update`,
-  cli/src/configuration/providers/live.rs:132) and nothing was accepted since. -/
+  cli/src/configuration/providers/live.rs:147) and nothing was accepted since. -/
   seen : Bool
-  /-- `AppliedConfig` and the registry built from it (cli/src/configuration/providers/live.rs:26-36, 114-118). -/
+  /-- `AppliedConfig` and the registry built from it (cli/src/configuration/providers/live.rs:26-36, 118-122). -/
   applied : V
-  /-- The candidate under construction (cli/src/configuration/providers/live.rs:137-146). -/
+  /-- The candidate under construction (cli/src/configuration/providers/live.rs:152-161). -/
   building : Option V
-  /-- `failed` (cli/src/configuration/providers/live.rs:130): settings whose construction failed. -/
+  /-- `failed` (cli/src/configuration/providers/live.rs:145): settings whose construction failed. -/
   failed : Option V
 
 variable {V : Type}
 
 /-- One pass of the loop in `follow`
-(`cli/src/configuration/providers/live.rs:131-165`), split at its await, and the
+(`cli/src/configuration/providers/live.rs:146-180`), split at its await, and the
 hub accepting a snapshot. -/
 inductive Step : State V → State V → Prop where
   /-- The hub accepts a snapshot whose `providers` section is `v`. -/
   | accept {s : State V} (v : V) : Step s { s with hub := v, seen := false }
-  /-- The section is what is applied: clear a remembered failure (cli/src/configuration/providers/live.rs:134-135). -/
+  /-- The section is what is applied: clear a remembered failure (cli/src/configuration/providers/live.rs:149-150). -/
   | observeSame {s : State V} (hb : s.building = none) (hs : s.seen = false)
       (h : s.hub = s.applied) : Step s { s with seen := true, failed := none }
-  /-- The section is the one that failed: do not retry (cli/src/configuration/providers/live.rs:136). -/
+  /-- The section is the one that failed: do not retry (cli/src/configuration/providers/live.rs:151). -/
   | observeFailed {s : State V} (hb : s.building = none) (hs : s.seen = false)
       (h1 : s.hub ≠ s.applied) (h2 : s.failed = some s.hub) : Step s { s with seen := true }
-  /-- Otherwise build it (cli/src/configuration/providers/live.rs:137-146). -/
+  /-- Otherwise build it (cli/src/configuration/providers/live.rs:152-161). -/
   | observeBuild {s : State V} (hb : s.building = none) (hs : s.seen = false)
       (h1 : s.hub ≠ s.applied) (h2 : s.failed ≠ some s.hub) :
       Step s { s with seen := true, building := some s.hub }
-  /-- The build succeeded: publish it, whatever the hub holds now (cli/src/configuration/providers/live.rs:150-152). -/
+  /-- The build succeeded: publish it, whatever the hub holds now (cli/src/configuration/providers/live.rs:167-169). -/
   | built {s : State V} {v : V} (hb : s.building = some v) :
       Step s { s with applied := v, building := none, failed := none }
-  /-- The build failed, panicked or timed out: remember it (cli/src/configuration/providers/live.rs:154-159). -/
+  /-- The build failed, panicked or timed out: remember it (cli/src/configuration/providers/live.rs:177-182). -/
   | buildFailed {s : State V} {v : V} (hb : s.building = some v) :
       Step s { s with building := none, failed := some v }
 
 /-- `LiveProviders::start` built the startup section
-(`cli/src/configuration/providers/live.rs:58-79`); `follow` has not looked at the
+(`cli/src/configuration/providers/live.rs:60-81`); `follow` has not looked at the
 hub yet. -/
 structure Init (s : State V) : Prop where
   seen0 : s.seen = false
@@ -138,7 +138,7 @@ theorem quiescent_converged {s : State V} (h : Reachable s) (hs : s.seen = true)
     (hb : s.building = none) : s.applied = s.hub ∨ s.failed = some s.hub :=
   (inv h).2 hs hb
 
-/-- **A failed build keeps the active instances** (cli/src/configuration/providers/live.rs:154-159). -/
+/-- **A failed build keeps the active instances** (cli/src/configuration/providers/live.rs:177-182). -/
 theorem failed_build_keeps_applied {s s' : State V} (hs : Step s s')
     (hf : s'.failed ≠ none) (hch : s'.failed ≠ s.failed) : s'.applied = s.applied := by
   cases hs with

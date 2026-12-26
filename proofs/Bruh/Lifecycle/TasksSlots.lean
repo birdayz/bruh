@@ -5,7 +5,7 @@
     in every reachable state.
   * "Background work cannot starve foreground calls" (task.rs:28-37), for work
     handed off by a direct call, including calls a script awaits
-    (crates/core/src/scheduling.rs:68-81, 113-126; task.rs:1171-1181):
+    (crates/core/src/scheduling.rs:68-81, 113-126; task.rs:1175-1185):
     `handed_off_work_gives_its_foreground_permit_back`: the step by which the
     worker of such work gives its foreground permit back is enabled, whatever
     its command does; `handed_off_permits_all_come_back`: those steps alone
@@ -121,11 +121,11 @@ theorem slots_bounded (acts : List Act) (p : Pool) : used p (run apply init acts
 
 /-- A command started as explicit background work (`spawn_with`, the
     background pool; `background_tasks_do_not_starve_foreground_calls`,
-    task.rs:3429-3454). -/
+    task.rs:3560-3585). -/
 def explicitBackground (i : Nat) : List Act := [.spawn .bg true, .install i, .start i, .promote i]
 
 /-- Proof-side trace: eight `explicitBackground` (`spawn_with`,
-    task.rs:818-834), then a foreground call. -/
+    task.rs:822-838), then a foreground call. -/
 def controlTrace : List Act :=
   explicitBackground 0 ++ explicitBackground 1 ++ explicitBackground 2 ++ explicitBackground 3 ++
     explicitBackground 4 ++ explicitBackground 5 ++ explicitBackground 6 ++ explicitBackground 7 ++
@@ -142,7 +142,7 @@ theorem explicit_background_leaves_foreground_free :
 /-! ## A handoff gives the foreground permit back -/
 
 /-- A direct foreground call: admitted hidden in the foreground pool
-    (`spawn_foreground`, task.rs:1088-1104). Its worker starts if a foreground
+    (`spawn_foreground`, task.rs:1092-1108). Its worker starts if a foreground
     permit is free and stays queued otherwise. -/
 def directCall (i : Nat) : List Act := [.spawn .fg false, .install i, .start i]
 
@@ -363,7 +363,7 @@ theorem handed_off_work_cannot_starve_foreground_calls (acts : List Act) (j : Na
     pool, a ninth call queues behind them, their foreground waits run out,
     their workers give the permits back, and the ninth starts
     (`handed_off_running_work_gives_back_its_foreground_permit`,
-    task.rs:2538-2568). -/
+    task.rs:2585-2615). -/
 def handoffTrace : List Act :=
   directCall 0 ++ directCall 1 ++ directCall 2 ++ directCall 3 ++ directCall 4 ++
     directCall 5 ++ directCall 6 ++ directCall 7 ++ directCall 8 ++
@@ -410,7 +410,7 @@ theorem handed_off_work_runs_in_neither_pool :
     call cannot start, its foreground wait runs out, and its worker leaves the
     foreground queue and tries the background pool
     (`handed_off_queued_work_waits_for_a_background_permit`,
-    task.rs:2681-2710). -/
+    task.rs:2812-2841). -/
 def queuedHandoffTrace : List Act :=
   explicitBackground 0 ++ explicitBackground 1 ++ explicitBackground 2 ++ explicitBackground 3 ++
     explicitBackground 4 ++ explicitBackground 5 ++ explicitBackground 6 ++ explicitBackground 7 ++
@@ -453,7 +453,7 @@ theorem background_script_signals_nested (s : State) (j : Nat) (c t : Task)
 
 /-- Even with a free permit, a queued worker that sees the signal when
     polling the watch cannot take a foreground permit. This includes a
-    worker admitted after the signal (task.rs:1276-1288), not a signal
+    worker admitted after the signal (task.rs:1284-1296), not a signal
     racing the subsequent semaphore poll. -/
 theorem queued_handoff_skips_foreground (s : State) (i : Nat) (t : Task)
     (hi : s.tasks[i]? = some t) (hw : t.worker = .waiting) (hp : t.pool = .fg)
@@ -475,7 +475,7 @@ def scriptCalls (background : Bool) : List Act :=
 
 /-- One checked execution: eight background commands can fill the background
     pool and keep a ninth one queued, but not a foreground call. The calls
-    awaiting a background permit are hidden, not new receipts (task.rs:2609-2679). -/
+    awaiting a background permit are hidden, not new receipts (task.rs:2656-2726). -/
 theorem nested_work_leaves_foreground_free :
     let s := run apply init (scriptCalls true ++ nestedCall 0 9 ++ directCall 10)
     s.tasks.map (fun t => (t.pool, t.visible, t.st, t.holds)) =
@@ -486,7 +486,7 @@ theorem nested_work_leaves_foreground_free :
   decide
 
 /-- One checked execution: a coordinator's handoff frees the eight permits
-    of the calls it awaits, without finishing any of them (task.rs:2570-2607). -/
+    of the calls it awaits, without finishing any of them (task.rs:2617-2654). -/
 theorem nested_work_returns_foreground_permits :
     let s := run apply init (scriptCalls false ++ [.promote 0])
     let s' := run apply s [.release 1, .release 2, .release 3, .release 4,
