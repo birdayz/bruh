@@ -876,3 +876,38 @@ fn sweep_stale_sockets_reclaims_dead_sockets_and_preserves_live_and_recent_ones(
     assert!(regular.exists(), "regular file must not be unlinked");
     assert!(other.exists(), "non-.sock file must not be unlinked");
 }
+
+#[tokio::test]
+async fn close_within_aborts_a_server_that_does_not_end() {
+    let temp = tempfile::tempdir().unwrap();
+    let directory = Directory::new(temp.path()).unwrap();
+    let target = agent(temp.path(), "target", Vec::new());
+    let registration = directory
+        .register(target.inbox().recipient())
+        .await
+        .unwrap();
+    assert!(registration.close_within(Duration::from_secs(5)).await);
+
+    let other = agent(temp.path(), "other", Vec::new());
+    let mut registration = directory.register(other.inbox().recipient()).await.unwrap();
+    let (alive, dropped) = tokio::sync::oneshot::channel::<()>();
+    let server = registration.task.replace(tokio::spawn(async move {
+        let _alive = alive;
+        std::future::pending::<Result<()>>().await
+    }));
+    let started = tokio::time::Instant::now();
+    assert!(!registration.close_within(Duration::from_millis(200)).await);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), dropped)
+            .await
+            .expect("the server outlived its close")
+            .is_err()
+    );
+    // The real server stops on the revocation.
+    tokio::time::timeout(Duration::from_secs(5), server.unwrap())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}

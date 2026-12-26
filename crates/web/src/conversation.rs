@@ -85,7 +85,8 @@ pub(crate) struct Conversation {
     /// shutdown first, before any grace starts (see [`Hub::end_all`]).
     halted: CancellationToken,
     closed: CancellationToken,
-    /// The tasks that run it; awaited when it closes.
+    /// The tasks that run it: the root's task first, then the watchers. A
+    /// close awaits the root's task and gives the watchers `TASKS_DEADLINE`.
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     server: std::sync::Weak<Server>,
     /// How a terminal built it, to keep in its settings sidecar.
@@ -3594,10 +3595,26 @@ impl Conversation {
                     Some(messaging) => !messaging.close_within(TASKS_DEADLINE).await,
                     None => false,
                 };
-                Unfinished {
+                let unfinished = Unfinished {
                     watchers,
                     messaging,
+                };
+                if unfinished != Unfinished::default()
+                    && let Some(server) = self.server.upgrade()
+                {
+                    server.diagnostic(format!(
+                        "conversation {}: its close aborted {} watcher(s){} after {:?}",
+                        self.id,
+                        unfinished.watchers,
+                        if unfinished.messaging {
+                            " and its session messaging"
+                        } else {
+                            ""
+                        },
+                        TASKS_DEADLINE,
+                    ));
                 }
+                unfinished
             })
             .await;
     }

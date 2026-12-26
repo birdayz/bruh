@@ -132,7 +132,7 @@ provider's context-window lookup, a browser's status, a journal read) is
 aborted: they hold nothing that needs a graceful end. Its session messaging
 then gets `TASKS_DEADLINE` to close, after which its server is aborted. The
 close records how many watchers it aborted and whether it aborted the
-messaging. The conversation's terms take as instant the root's task reaching
+messaging, and reports either as a host diagnostic. The conversation's terms take as instant the root's task reaching
 the close of the session once its loop is told to end, and count from there.
 The Lean model still takes the watchers' join and the messaging's close as
 instant too; with their deadlines a conversation's close takes one `GRACE`
