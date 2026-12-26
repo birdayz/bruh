@@ -12,5 +12,7 @@ The first tagged release.
 - Prebuilt binaries for Linux (x86_64, aarch64; static) and macOS (universal), an install script
   that verifies checksums and signatures, and the AUR packages `bruh-bin` and `bruh-git`.
 - `bruh --version`.
+- `bruh session atif <journal>`: a session journal, and the agents it created, as one ATIF
+  trajectory (Harbor's format), for benchmark harnesses.
 - On macOS, desktop control, terminal dictation, `bruh service` and the VM sandbox host are
   not available yet (#29).

@@ -2819,8 +2819,10 @@ pub fn journal_of(root: &Path, name: &str) -> Result<Option<PathBuf>> {
         .and_then(|spec| spec.journal.clone()))
 }
 
-/// `~/.bruh/sessions/agents/<root journal stem>/`.
-fn agents_dir(journal: &Path) -> PathBuf {
+/// `<journal's directory>/agents/<journal stem>/` (for a session in the default
+/// directory, `~/.bruh/sessions/agents/<stem>/`): where a root journal's agents
+/// keep their journals and the manifest.
+pub fn agents_dir(journal: &Path) -> PathBuf {
     let stem = journal
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -2834,7 +2836,9 @@ fn agents_dir(journal: &Path) -> PathBuf {
 
 const MANIFEST: &str = "agents.json";
 
-fn read_manifest(dir: &Path) -> Result<Vec<Spec>> {
+/// The agents a root journal has had, from `agents.json` in its
+/// [`agents_dir`]; none when there is no manifest.
+pub fn read_manifest(dir: &Path) -> Result<Vec<Spec>> {
     let path = dir.join(MANIFEST);
     match std::fs::read(&path) {
         Ok(bytes) => {

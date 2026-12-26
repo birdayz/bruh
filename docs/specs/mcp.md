@@ -346,6 +346,12 @@ The client advertises no capability for those features.
 
 ## HTTP transports and authorization
 
+HTTPS verifies servers against the system's trust roots. A machine without any
+(a minimal container image with no CA bundle) still starts: the HTTP clients are
+then built with no trust roots at all, so plain-HTTP servers work and every
+HTTPS server fails its certificate check, rather than bruh refusing to start
+over servers it may not even have configured.
+
 A server has exactly one transport block: `stdio: {command, args, cwd, env}` or
 `http: {url, headers, transport, allow_insecure_http}`. Existing YAML remains
 valid. HTTP URLs must have no userinfo or fragment and normally use HTTPS;

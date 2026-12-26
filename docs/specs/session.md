@@ -530,3 +530,72 @@ stays locked through catalog registration. Names and metadata revisions are
 preserved. File replacement and SQLite are not one transaction: after a crash or
 catalog failure, rerunning registers the already-current journal without converting
 or appending again. Backups are never deleted automatically.
+
+## Trajectory export (ATIF)
+
+`bruh session atif <journal> [--out <path>]` writes the journal as one
+[ATIF](https://harborframework.com) trajectory (Agent Trajectory Interchange
+Format, `schema_version` `ATIF-v1.7`), the format Harbor and benchmark
+boards read. It runs offline after (or while) a session runs: it opens no
+catalog, provider, configuration or network, takes no lease and never writes
+to the journal. A journal still being written exports up to its last complete
+record. Without `--out` the JSON goes to stdout; with it, it is written to a
+temporary file beside `<path>` and renamed into place, so a failed export
+leaves no file behind. A journal that cannot be replayed is an error (nonzero
+exit, nothing written).
+
+The root object carries `agent` (`name` `bruh`, `version` the binary's
+version, `model_name` the journal header's model, `extra.provider` its
+`type/name`), `session_id` (the journal's file stem), `steps`,
+`final_metrics` and, when the session created agents, `subagent_trajectories`.
+It never sets `extra.partial`: the export is the complete journal, and a run
+that was cut off ends where its journal ends.
+
+Steps follow the full logical log in journal order, including conversation a
+later compaction replaced:
+
+- A human message is a `user` step. A message from another agent or session
+  (origin `agent`) is a `user` step with `extra.origin` `agent`. A runtime
+  message (origin `runtime`: notices, goal checks) is a `system` step.
+- One model round trip is one `agent` step: its text in `message`, its
+  reasoning text in `reasoning_content`, its calls in `tool_calls` (arguments
+  parsed as JSON; an argument string that is not a JSON object is kept as
+  `{"raw": text}` or `{"value": json}`), and the results of those calls in
+  `observation.results` with `source_call_id`, the result text as `content`
+  and `extra` `is_error`, `elapsed_ms` and `synthetic` where known. The
+  round trip's usage record closes the step and becomes its `metrics`
+  (`prompt_tokens` = whole prompt, `cached_tokens`, `completion_tokens`, and
+  `extra` `cache_write`, `reasoning`, `elapsed_ms`, `ttft_ms`);
+  `llm_call_count` is 1. A round trip without a usage record (the run stopped
+  during it) is closed at the end without metrics.
+- Calls nested in a tool call (a `script`'s `bash`, `read`, `edit` and so
+  on, from its execution record) ride on that call's result as
+  `extra.nested_calls`: each with `name`, `arguments`, the recorded
+  `result` excerpt, `is_error` and `elapsed_ms`, and `extra.omitted_calls`
+  when calls past the itemized prefix were only counted. They are what the
+  harness did, not separate model calls. Execution records pair with results
+  in journal order, never by call id alone (a provider may reuse an id in a
+  later round trip): a record belongs to the latest result of its id. A
+  script running across agent boundaries (in the background, or yielded)
+  writes one cumulative snapshot per boundary after its receipt; each
+  replaces what the one before attached, so the result carries the last. A
+  record written before any result of its id waits for that result.
+- A compaction is a `system` step whose `message` is the summary that
+  replaced the conversation (`context compacted` when the replacement holds
+  none), with `extra.compaction` true and `extra.items_kept`.
+- Plugin facts, durable execution facts and images are not exported (images
+  are not journaled).
+
+`final_metrics` totals the main round trips (`total_prompt_tokens`,
+`total_completion_tokens`, `total_cached_tokens`, `total_steps`) and keeps
+auxiliary calls (titles, classifiers) apart in `extra`.
+
+Agents the session created are read from the journal's agents directory
+(`agents/<journal stem>/agents.json`, [agents](agents.md#persistence)), each
+from its journal file in that directory, and embedded flat in the root's
+`subagent_trajectories` in creation order, deleted ones included. Each is a
+complete trajectory of its own, mapped the same way, with `trajectory_id`
+`<name>-<created>` (unique within the session), the root's `session_id`, and
+`extra` `name`, `parent` and `created`. A manifest or child journal that
+cannot be read is reported on stderr and that agent is left out; the root
+trajectory is still written.

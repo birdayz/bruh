@@ -19,6 +19,7 @@ Usage:
   bruh session list [--json]
   bruh session send <id-or-name> <message> [--request|--wait] [--json]
   bruh session wait <request-id> [--json]
+  bruh session atif <journal> [--out <path>]
 
 Options:
       --storage <backend>  sqlite-jsonl (default) | jsonl
@@ -26,6 +27,7 @@ Options:
       --request            Request the final reply, without waiting
       --wait               Request and wait for this message's final reply
       --timeout-ms <N>     Limit waiting only; the recipient keeps working
+      --out <path>         atif: write the trajectory there (atomically), not stdout
   -h, --help               Show this help
 
 Send queues a note by default, not human input or a plugin command.
@@ -36,6 +38,8 @@ The queued receipt is printed on stderr before waiting so it can be waited on la
 JSON uses snake_case: request_id identifies receipts and receipt.request_id outcomes.
 With --wait, stdout contains only the final outcome, not the queued receipt.
 Use `--` before positional arguments that begin with a hyphen.
+atif exports a journal file, and the agents it created, as one ATIF
+trajectory (Harbor's format), offline and read-only.
 ";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -49,6 +53,10 @@ enum Command {
     },
     Wait {
         request_id: String,
+    },
+    Atif {
+        journal: PathBuf,
+        out: Option<PathBuf>,
     },
     Help,
 }
@@ -69,6 +77,7 @@ impl Args {
         let mut request = false;
         let mut wait = false;
         let mut timeout = None;
+        let mut out: Option<PathBuf> = None;
         let mut literal = false;
         while let Some(arg) = args.next() {
             if literal {
@@ -99,6 +108,10 @@ impl Args {
                     };
                 }
                 "--json" => json = true,
+                "--out" => {
+                    ensure!(out.is_none(), "--out may only be supplied once");
+                    out = Some(PathBuf::from(args.next().context("--out needs a path")?));
+                }
                 "--request" => request = true,
                 "--wait" => wait = true,
                 "--timeout-ms" => {
@@ -153,8 +166,19 @@ impl Args {
                     request_id: request_id.clone(),
                 }
             }
+            [command, journal] if command == "atif" => {
+                ensure!(
+                    !request && !wait && !json && timeout.is_none(),
+                    "session atif accepts only --out"
+                );
+                Command::Atif {
+                    journal: PathBuf::from(journal),
+                    out: out.take(),
+                }
+            }
             _ => bail!("{USAGE}"),
         };
+        ensure!(out.is_none(), "--out is only for session atif");
         Ok(Self {
             command,
             storage,
@@ -337,6 +361,9 @@ pub(crate) async fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> 
         print!("{USAGE}");
         return Ok(());
     }
+    if let Command::Atif { journal, out } = &args.command {
+        return crate::atif::emit(journal, out.as_deref(), &mut std::io::stdout().lock());
+    }
     let directory = Directory::new(crate::default_sessions_dir())?;
     let messenger = directory.external();
     if let Command::Wait { request_id } = &args.command {
@@ -399,7 +426,7 @@ pub(crate) async fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> 
                 print_receipt(&receipt, args.json)?;
             }
         }
-        Command::Wait { .. } | Command::Help => unreachable!(),
+        Command::Wait { .. } | Command::Atif { .. } | Command::Help => unreachable!(),
     }
     Ok(())
 }
@@ -965,6 +992,36 @@ mod tests {
         assert_ne!(journal_identity(&file_link), journal);
         let missing = root.path().join("missing/offline.jsonl");
         assert_eq!(journal_identity(&missing), missing);
+    }
+
+    #[test]
+    fn atif_takes_a_journal_and_an_optional_out_and_nothing_else() {
+        assert_eq!(
+            parse(&["atif", "j.jsonl"]).unwrap().command,
+            Command::Atif {
+                journal: "j.jsonl".into(),
+                out: None
+            }
+        );
+        assert_eq!(
+            parse(&["atif", "j.jsonl", "--out", "t.json"])
+                .unwrap()
+                .command,
+            Command::Atif {
+                journal: "j.jsonl".into(),
+                out: Some("t.json".into())
+            }
+        );
+        for bad in [
+            vec!["atif"],
+            vec!["atif", "j", "--json"],
+            vec!["atif", "j", "--wait"],
+            vec!["atif", "j", "--out"],
+            vec!["atif", "j", "--out", "a", "--out", "b"],
+            vec!["list", "--out", "x"],
+        ] {
+            assert!(parse(&bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
