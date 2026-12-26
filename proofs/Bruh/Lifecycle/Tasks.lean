@@ -8,7 +8,7 @@
 
   One list element is one task id (`Inner::next`, task.rs:252, never reused).
   It carries the table entry (`Task`, task.rs:70-111) *and* the spawned worker
-  future (`spawn_owned`, task.rs:1273-1406), which the code keeps apart: an
+  future (`spawn_owned`, task.rs:1273-1447), which the code keeps apart: an
   entry can be removed while its worker is still being dropped, and a worker
   can end while its entry stays.
 
@@ -17,13 +17,14 @@
   list of actions is an arbitrary interleaving of threads, tokio tasks, model
   requests and the runtime dropping aborted futures.
 
-  We exclude a handoff between select branches (`hasPermit`).
-  Two runs of steps that the code takes one after the other, with no await
-  between, are one action each here: a worker takes its permit and marks its
-  entry `running` (`Task.start`), and when its tool's future completes it
-  drops its permit and records its result (`Task.finish`). Within each a worker
-  holds its permit while it is not yet, or no longer, running its tool's
-  future. Two statements are exact only up to these merges:
+  The table counts permits from the locked transition to `running`
+  (`Task.start`). A queued worker can briefly hold a permit, even one freed
+  by a sibling responding to the handoff between select branches. The check
+  under the same lock as `promote` makes that a `Task.requeue`, not a start
+  (`late_handoff_returns_foreground` in TasksSlots). The table omits that
+  transient hold. Likewise when the worker's tool future completes,
+  dropping its permit and recording the result are one step (`Task.finish`).
+  Two statements are exact only up to these merges:
   `permit_holder_is_running`, and that `Task.release` is enabled for a worker
   that holds a foreground permit after its handoff. What they say of the code
   is that such a worker needs only steps of its own.
@@ -47,17 +48,17 @@ def St.isOpen : St → Bool
 /-- Which execution pool a worker draws its permit from (`Pool`,
     task.rs:622-634): `Tasks::slots` (foreground, task.rs:648-650,
     `spawn_foreground` task.rs:1092-1108 or
-    `spawn_awaited` task.rs:1110-1131), `Tasks::background_slots`
+    `spawn_awaited` in the same table, task.rs:1110-1131), `Tasks::background_slots`
     (task.rs:651-653, `spawn_with` task.rs:822-838), or none for a coordinator
     (`spawn_coordinator`, task.rs:1135-1155). -/
 inductive Pool where
   | fg | bg | coord
   deriving DecidableEq, Repr
 
-/-- Where the worker future of `spawn_owned` is (task.rs:1273-1406).
+/-- Where the worker future of `spawn_owned` is (task.rs:1273-1447).
     `waiting`: at its permit, `slots.acquire_owned().await`. Foreground work
     waits there for a foreground permit or for its handoff, and after the
-    handoff for a background permit (task.rs:1279-1296).
+    handoff for a background permit (task.rs:1279-1306, 1331-1354).
     `body`: at the tool's future, which foreground work polls beside its
     handoff (task.rs:1357-1376).
     `epilogue`: recorded a visible result, about to push its completion marker
@@ -68,13 +69,13 @@ inductive Worker where
   deriving DecidableEq, Repr
 
 /-- The worker's future still exists: it has not returned and the runtime has
-    not dropped it (`spawn_owned`, task.rs:1273-1406). -/
+    not dropped it (`spawn_owned`, task.rs:1273-1447). -/
 def Worker.alive : Worker → Bool
   | .waiting | .body | .epilogue => true
   | _ => false
 
 /-- One task id: its table entry (`Task`, task.rs:70-111) and its worker
-    (`spawn_owned`, task.rs:1273-1406). -/
+    (`spawn_owned`, task.rs:1273-1447). -/
 structure Task where
   /-- The entry is in `Inner::tasks` (hidden entries are removed once consumed
       or cancelled: task.rs:1575-1579, 1850-1856). -/
@@ -109,7 +110,7 @@ structure Task where
   /-- Between the two critical sections of `spawn_owned` (task.rs:1188-1236
       and task.rs:1453-1462): the worker is spawned, its handle not yet installed. -/
   installing : Bool := false
-  /-- The worker holds a permit of `pool` (`slot`, task.rs:1279-1296): from
+  /-- The worker holds a permit of `pool` (`slot`, task.rs:1279-1306, 1331-1354): from
       `Task.start` until its tool's future completes (task.rs:1377), or until
       its handoff takes the permit back (task.rs:1365-1372). -/
   holds : Bool := false
@@ -153,14 +154,14 @@ def State.signals (s : State) (j : Nat) : Bool :=
   s.tasks[j]?.any (fun c => c.pool == .coord && c.visible)
 
 /-- Foreground work watches either its own handoff or its coordinator's
-    (task.rs:1175-1185, 1284-1295, 1365-1372). -/
+    (task.rs:1175-1185, 1284-1306, 1320-1335, 1365-1372). -/
 def Task.handed (signals : Nat → Bool) (t : Task) : Bool :=
   t.visible || t.coordinator.any signals
 
 /-- `MAX_RUNNING` (task.rs:45). -/
 def maxRunning : Nat := 8
 
-/-- The worker of `t` holds a permit of pool `p` (`slot`, task.rs:1279-1296). -/
+/-- The worker of `t` holds a permit of pool `p` (`slot`, task.rs:1279-1306, 1331-1354). -/
 def holdsIn (p : Pool) (t : Task) : Bool := t.holds && t.pool == p
 
 /-- Permits of pool `p` held: what its semaphore has given out (`Tasks::slots`,
@@ -205,9 +206,8 @@ def Task.install (closed : Bool) (t : Task) : Task :=
   else t
 
 /-- The worker takes a permit of its pool and checks its entry
-    (task.rs:1279-1313). `free`: a permit of that pool is available.
-    `hasPermit` excludes a foreground permit if the handoff is already
-    visible at the watch poll: the biased choice prefers the handoff (task.rs:1284-1296). -/
+    (task.rs:1279-1354). `free`: a permit of that pool is available for
+    starting work, after the handoff check under lock (`hasPermit`). -/
 def Task.start (closed free : Bool) (t : Task) : Task :=
   if t.worker == .waiting then
     if t.pool != .coord && !free then t
@@ -234,8 +234,8 @@ def Task.finish (err : Bool) (t : Task) : Task :=
 def Task.push (t : Task) : Task :=
   if t.worker == .epilogue then { t with worker := .gone, markers := t.markers + 1 } else t
 
-/-- The runtime drops an aborted worker at an await point (`spawn_owned` has
-    two: its permit, task.rs:1279-1296, and the tool's future,
+/-- The runtime drops an aborted worker at an await point (`spawn_owned`
+    waits for permits, task.rs:1279-1306, 1331-1354, and the tool's future,
     task.rs:1367-1376): the tool's future and everything it owns (its process
     groups) go with it, and so does its permit. The aborts are `Tasks::cancel`
     (task.rs:1820-1845) and `close_inner` (task.rs:466-477). -/
@@ -271,10 +271,10 @@ def Task.promote (t : Task) : Task :=
                        markers := if !t.visible && t.result then t.markers + 1 else t.markers }
     if !t1.openJ then { t1 with openJ := true, starts := t1.starts + 1 } else t1
 
-/-- The worker of foreground work, still waiting for a foreground permit,
-    learns of its handoff and waits for a background permit instead
-    (task.rs:1284-1293): not started, it is queued work like any background
-    task. The handoff is signalled where the task becomes visible
+/-- A foreground worker learns of its handoff at the watch poll
+    (task.rs:1284-1305) or gives back a permit at the locked recheck
+    (task.rs:1320-1354). Not started, it waits for a background permit.
+    The handoff is signalled where the task becomes visible
     (task.rs:1699-1705), and foreground work becomes visible nowhere else, so
     `visible` of the coordinator or direct call stands for the signal. -/
 def Task.requeue (signals : Nat → Bool) (t : Task) : Task :=
@@ -401,17 +401,15 @@ inductive Act where
   | interruptClose
   deriving DecidableEq, Repr
 
-/-- The pool of task `i`, for the permit check of `start` (task.rs:1279-1296). -/
+/-- The pool of task `i`, for the permit check of `start` (task.rs:1279-1306, 1331-1354). -/
 def poolOf (s : State) (i : Nat) : Pool :=
   match s.tasks[i]? with
   | some t => t.pool
   | none => .coord
 
-/-- A permit is available and the handoff branch does not take priority
-    (task.rs:1279-1296). The model takes both polls as one step. It excludes
-    a handoff between the watch and semaphore polls. In the code such a
-    handoff can itself free a permit via a sibling, and the worker can
-    take it before noticing the handoff and giving it back. -/
+/-- A permit is available for starting work (task.rs:1279-1329). The
+    foreground check is at the transition to running, under the same lock
+    as the handoff (task.rs:1687-1705), not just at the earlier watch poll. -/
 def hasPermit (s : State) (i : Nat) : Bool :=
   decide (used (poolOf s i) s < maxRunning) &&
     !s.tasks[i]?.any (fun t => t.pool == .fg && t.handed s.signals)

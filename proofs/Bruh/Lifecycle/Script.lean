@@ -316,7 +316,7 @@ theorem ranked_acyclic {α : Type} (r : α → α → Prop) (rank : α → Nat)
     `Admission.waiting_script_holds_no_admission`), and neither does work that
     was handed off while it runs, once its worker has given its permit back
     (`Tasks.handed_off_work_gives_its_foreground_permit_back`), so nothing can
-    wait for them through a resource. The permits are task.rs:1279-1296, the
+    wait for them through a resource. The permits are task.rs:1279-1306, 1331-1354, the
     admissions crates/script/src/lib.rs:642-648. -/
 inductive Party where
   /-- The outside world: a process exits, a provider, an MCP server or a
@@ -324,7 +324,7 @@ inductive Party where
   | external
   /-- A leaf operation running with a permit (task.rs:1357-1376). -/
   | permitHolder
-  /-- A leaf operation waiting for a permit of its pool (task.rs:1279-1296). -/
+  /-- A leaf operation waiting for a permit of its pool (task.rs:1279-1306, 1331-1354). -/
   | queuedLeaf
   /-- A nested call's admission step, or a script's process or filesystem
       runner: tracked, but without a permit (crates/core/src/execution.rs:929-1024,
@@ -345,7 +345,7 @@ inductive WaitsFor : Party → Party → Prop where
       tool for its server (the tool's future, task.rs:1357-1376). -/
   | leaf_external : WaitsFor .permitHolder .external
   /-- A queued operation waits for a permit a running one holds
-      (`acquire_owned`, task.rs:1279-1296). -/
+      (`acquire_owned`, task.rs:1279-1306, 1331-1354). -/
   | queued_holder : WaitsFor .queuedLeaf .permitHolder
   /-- Gates and the tool's own I/O (crates/core/src/execution.rs:714-726, 933, 1265-1268). -/
   | tracked_external : WaitsFor .trackedCall .external

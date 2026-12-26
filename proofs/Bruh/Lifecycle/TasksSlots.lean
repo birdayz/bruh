@@ -19,7 +19,9 @@
     holds no permit at all, so the bound is on permits, not on running
     operations) and `handed_off_queued_work_waits_for_a_background_permit`.
   * `queued_handoff_skips_foreground`: the handoff has priority over the
-    permit. `nested_work_leaves_foreground_free` and
+    permit. `late_handoff_returns_foreground`: even if the worker took the
+    permit, a handoff before the locked check sends it to the background
+    pool (#183). `nested_work_leaves_foreground_free` and
     `nested_work_returns_foreground_permits` check both paths for #129.
 -/
 import Bruh.Lifecycle.TasksOwn
@@ -451,16 +453,62 @@ theorem background_script_signals_nested (s : State) (j : Nat) (c t : Task)
     (ht : t.coordinator = some j) : t.handed s.signals = true := by
   simp [Task.handed, ht, State.signals, hc, hp, hv]
 
+/-- One poll of a queued foreground worker's biased select (task.rs:1284-1306).
+    `watch` is the signal at the first poll, `free` the permit at the second.
+    Only here, off the table, a waiting worker can hold a permit. -/
+def Task.pollForeground (watch free : Bool) (t : Task) : Task :=
+  if watch then { t with pool := .bg }
+  else if free then { t with holds := true }
+  else t
+
+/-- After taking a foreground permit, read the entry and the signal under
+    the lock shared with `promote` (task.rs:1307-1335, 1687-1705). Include
+    the permit's drop on either return or requeue, before any further await. -/
+def Task.recheck (closed : Bool) (signals : Nat → Bool) (t : Task) : Task :=
+  if closed || !t.present || t.st != .queued then { t with holds := false, worker := .gone }
+  else if t.handed signals then { t with holds := false, pool := .bg }
+  else { t with st := .running, worker := .body }
+
 /-- Even with a free permit, a queued worker that sees the signal when
-    polling the watch cannot take a foreground permit. This includes a
-    worker admitted after the signal (task.rs:1284-1296), not a signal
-    racing the subsequent semaphore poll. -/
+    polling the watch skips foreground acquisition and requeues. -/
 theorem queued_handoff_skips_foreground (s : State) (i : Nat) (t : Task)
     (hi : s.tasks[i]? = some t) (hw : t.worker = .waiting) (hp : t.pool = .fg)
     (hv : t.handed s.signals = true) :
+    t.pollForeground true true = { t with pool := .bg } ∧
     (apply s (.start i)).tasks[i]? = some t ∧
     (apply s (.requeue i)).tasks[i]? = some { t with pool := .bg } := by
-  simp [apply, getElem?_modAt_eq, hi, Task.start, Task.requeue, hasPermit, hw, hp, hv]
+  simp [Task.pollForeground, apply, getElem?_modAt_eq, hi, Task.start, Task.requeue,
+    hasPermit, hw, hp, hv]
+
+/-- #183 (task.rs:2694-2776). The watch missed the handoff. A permit was
+    free by the second poll, possibly from a sibling reacting to that same
+    handoff. If the entry is still queued and the signal has arrived by the
+    locked check, the worker returns the permit and the table sees exactly
+    a requeue, not a start. `s` supplies the entry and signal at the lock. -/
+theorem late_handoff_returns_foreground (s : State) (i : Nat) (t : Task)
+    (hi : s.tasks[i]? = some t) (hw : t.worker = .waiting) (hp : t.pool = .fg)
+    (hh : t.holds = false) (hc : s.closed = false) (ht : t.present = true)
+    (hq : t.st = .queued) (hv : t.handed s.signals = true) :
+    let held := t.pollForeground false true
+    let checked := held.recheck s.closed s.signals
+    held.holds = true ∧ checked.holds = false ∧ checked.st = .queued ∧
+    checked.pool = .bg ∧ (apply s (.requeue i)).tasks[i]? = some checked := by
+  have signal : ({ t with holds := true } : Task).handed s.signals = true := hv
+  simp only [Task.pollForeground, Bool.false_eq_true, ↓reduceIte, Task.recheck, signal]
+  simp [hc, ht, hq, apply, getElem?_modAt_eq,
+    hi, Task.requeue, hw, hp, hv, hh]
+
+/-- Without a handoff the same locked check is the table's foreground start. -/
+theorem foreground_recheck_starts (s : State) (i : Nat) (t : Task)
+    (hi : s.tasks[i]? = some t) (hw : t.worker = .waiting) (hp : t.pool = .fg)
+    (hc : s.closed = false) (ht : t.present = true) (hq : t.st = .queued)
+    (hv : t.handed s.signals = false) (room : used .fg s < maxRunning) :
+    let held := t.pollForeground false true
+    (apply s (.start i)).tasks[i]? = some (held.recheck s.closed s.signals) := by
+  have signal : ({ t with holds := true } : Task).handed s.signals = false := hv
+  simp only [Task.pollForeground, Bool.false_eq_true, ↓reduceIte, Task.recheck, signal]
+  simp [hc, ht, hq, apply, getElem?_modAt_eq,
+    hi, Task.start, hw, hp, hv, hasPermit, poolOf, room, show (Pool.fg != Pool.coord) = true by decide]
 
 /-- A script awaits one more call (crates/core/src/execution.rs:1536-1553). Try the
     foreground permit, then the background one if the handoff won. -/
@@ -475,7 +523,7 @@ def scriptCalls (background : Bool) : List Act :=
 
 /-- One checked execution: eight background commands can fill the background
     pool and keep a ninth one queued, but not a foreground call. The calls
-    awaiting a background permit are hidden, not new receipts (task.rs:2656-2726). -/
+    awaiting a background permit are hidden, not new receipts (task.rs:2656-2692, 2778-2810). -/
 theorem nested_work_leaves_foreground_free :
     let s := run apply init (scriptCalls true ++ nestedCall 0 9 ++ directCall 10)
     s.tasks.map (fun t => (t.pool, t.visible, t.st, t.holds)) =

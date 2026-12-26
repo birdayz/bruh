@@ -7,7 +7,7 @@
   and the worker can still return it through `Settle::lost` (#136).
 
   `close_for_result` ends the table and releases its holds but leaves those
-  replies for the worker (`Ending`, crates/core/src/execution.rs:775-797, task.rs:1268-1270).
+  replies for the worker (`Ending`, crates/core/src/execution.rs:775-797, task.rs:1268-1273).
   Failure resolves them before result publication, success after storage;
   an early return drops the guard (task.rs:1378-1394, 1406-1440).
 
