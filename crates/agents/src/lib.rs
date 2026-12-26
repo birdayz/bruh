@@ -3045,6 +3045,8 @@ fn now_ms() -> u64 {
 /// history and summaries never contribute.
 #[derive(Default)]
 struct TurnReply {
+    /// A request read by an earlier turn or executor is already owed.
+    inherited_request: bool,
     ids: BTreeSet<u64>,
     sources: BTreeSet<String>,
     /// The latest committed assistant message, retained for failure diagnostics.
@@ -3077,11 +3079,11 @@ impl TurnReply {
                     self.final_text = None;
                 }
                 // A joined reply asks for no answer: the final already given
-                // to a request read in this turn or after an earlier reply
-                // stays the answer. A final written before anything forwardable
-                // (to a human or a note) is not the result to pass uphill.
+                // to a request (including an inherited one) or after an earlier
+                // reply stays the answer. A final written before anything
+                // forwardable (to a human or a note) is not the result to pass uphill.
                 if let Some(source) = reply_source(text) {
-                    if self.ids.is_empty() && self.sources.is_empty() {
+                    if !self.inherited_request && self.ids.is_empty() && self.sources.is_empty() {
                         self.final_text = None;
                     }
                     self.sources.insert(source.to_string());
@@ -3305,7 +3307,7 @@ async fn drive(
         // input: pause until the human speaks, answering what it holds.
         let ready = agent.ensure_ready_for_input();
         let mut answered = Vec::new();
-        let paused = 'start: {
+        let start = 'start: {
             let mut table = shared.table.lock().unwrap();
             if table.generation != generation {
                 break 'start None;
@@ -3322,7 +3324,7 @@ async fn drive(
                     &name,
                     format!("a failure: {}", model_error(&error)),
                 );
-                Some(true)
+                Some((true, false))
             } else {
                 // Only a held request or forward inherits earlier waits.
                 if !slot.pending.iter().any(|request| request.held.is_some())
@@ -3338,10 +3340,14 @@ async fn drive(
                 slot.active_tools.clear();
                 slot.activity = None;
                 slot.last_delta_touch = None;
-                Some(false)
+                let inherited_request = slot
+                    .pending
+                    .iter()
+                    .any(|request| request.carried || request.held.is_some());
+                Some((false, inherited_request))
             }
         };
-        let Some(paused) = paused else {
+        let Some((paused, inherited_request)) = start else {
             retired().await
         };
         agents.touch();
@@ -3359,7 +3365,10 @@ async fn drive(
             Watcher(tokio::spawn(async move {
                 // Compaction can rewrite or remove request headers from history.
                 // Appended-item events preserve exactly what this turn consumed.
-                let mut answer = TurnReply::default();
+                let mut answer = TurnReply {
+                    inherited_request,
+                    ..TurnReply::default()
+                };
                 loop {
                     let event = tokio::select! {
                         biased;
