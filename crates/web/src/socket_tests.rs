@@ -269,7 +269,11 @@ fn discovery_probe_rejects_a_kernel_authenticated_foreign_listener() {
         let path = PathBuf::from(path);
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
-        std::fs::write(ready, unsafe { libc::getpid() }.to_string()).unwrap();
+        // Written whole, then renamed into place: the parent reads it as soon
+        // as it exists.
+        let partial = ready.with_extension("partial");
+        std::fs::write(&partial, unsafe { libc::getpid() }.to_string()).unwrap();
+        std::fs::rename(&partial, &ready).unwrap();
         let mut control = [0];
         assert_eq!(std::io::stdin().read(&mut control).unwrap(), 0);
         drop(listener);
