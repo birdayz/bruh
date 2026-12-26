@@ -224,7 +224,6 @@ async fn structured_summary_is_opt_in_and_validated_before_replacement() {
     )];
     let mut compactor = LlmCompactor {
         structured_output: true,
-        ..Default::default()
     };
     let compacted = compactor.compact(&history, &mut cx).await.unwrap().unwrap();
     assert_eq!(cx.seen.len(), 1);
