@@ -309,6 +309,14 @@ Read these before quoting a number at anyone.
   passes harbor the answer; a probe that never answers skips the job, with
   docker's error. Only a job with a task that restricts some phase's network
   (the only kind harbor asks about) is probed.
+- **Left containers.** Harbor stops a trial's environment when the trial
+  ends, not when its process is stopped mid-trial. tbench removes the Compose
+  projects named after a run's trials (including `infra-excluded/`) when a
+  run or resume starts, after each job and when it ends. A SIGTERM (a stopped
+  unit, also forwarded by `uv run`) does not kill tbench: no new job or harbor
+  starts, running harbor jobs end of their own SIGTERM (one that missed it
+  gets one after 10 s), each lane removes what its job left, and the run ends
+  with 143; `tbench resume` continues it.
 
 ### Single trials by hand
 

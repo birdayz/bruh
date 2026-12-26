@@ -35,10 +35,12 @@ import os
 import random
 import re
 import shutil
+import signal
 import time
 import statistics
 import subprocess
 import sys
+import threading
 import tomllib
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -359,6 +361,51 @@ def task_images(run_dir: Path) -> set[str]:
     return refs
 
 
+def compose_prefix(trial: str) -> str:
+    """What every Docker Compose project Harbor names after a trial starts with: its
+    environment is `<trial>__env`, a separate verifier `<trial>__verifier__<key>`, sanitized
+    as Harbor does (lower case, other characters as `-`). Returns `<sanitized trial>__`."""
+    name = trial.lower()
+    if not re.match(r"^[a-z0-9]", name):
+        name = "0" + name
+    return re.sub(r"[^a-z0-9_-]", "-", name) + "__"
+
+
+def trial_dirs(run_dir: Path) -> list[Path]:
+    """Every trial directory of a run, its jobs' and those moved to infra-excluded/: one
+    whose Harbor config.json names a `trial_name` (a job directory's config names a job)."""
+    def is_trial(config: Path) -> bool:
+        try:
+            return "trial_name" in json.loads(config.read_text())
+        except (OSError, ValueError):
+            return False
+    return sorted(p.parent for p in run_dir.glob("**/config.json") if is_trial(p))
+
+
+def remove_trial_containers(trials: list[Path]) -> None:
+    """Remove containers and networks Harbor left behind for these trials.
+
+    Harbor stops a trial's environment when the trial ends, but not when its
+    process is stopped or killed mid-trial (a stopped unit, a SIGTERM while an
+    agent is being set up): those containers keep running for hours. Only
+    Compose projects named after these trials are touched.
+    """
+    prefixes = tuple(compose_prefix(t.name) for t in trials)
+    if not prefixes:
+        return
+    label = '{{.ID}}\t{{.Label "com.docker.compose.project"}}'
+    for kind, listing in (("container", ["ps", "-a"]), ("network", ["network", "ls"])):
+        done = subprocess.run(["docker", *listing, "--filter", "label=com.docker.compose.project",
+                               "--format", label], capture_output=True, text=True)
+        ids = [line.split("\t")[0] for line in done.stdout.splitlines()
+               if "\t" in line and line.split("\t", 1)[1].startswith(prefixes)]
+        if not ids:
+            continue
+        print(f"tbench: removing {len(ids)} {kind}(s) left behind by this run's trials", file=sys.stderr)
+        remove = ["rm", "-f"] if kind == "container" else ["network", "rm"]
+        subprocess.run(["docker", *remove, *ids], capture_output=True, text=True)
+
+
 def prune(run_dir: Path, before: dict[str, str]) -> None:
     """Delete images that appeared during this run and that a task named.
 
@@ -396,9 +443,32 @@ app()
 """
 
 
+# Set when the run is being stopped (SIGTERM, see execute): no harbor starts after
+# it, and one that started as it was set is stopped like the ones before it.
+STOPPING = threading.Event()
+
+
+# A harbor still running this long after the stop began missed the SIGTERM
+# (it started as the stop was being signalled) and is sent one.
+HARBOR_STOP_GRACE = 10.0
+
+
 def harbor(args: list[str], env: dict[str, str]) -> int:
+    if STOPPING.is_set():
+        return 128 + signal.SIGTERM
     command = [sys.executable, "-c", HARBOR_MAIN]
-    return subprocess.run(command + args, cwd=ROOT, env=env).returncode
+    process = subprocess.Popen(command + args, cwd=ROOT, env=env)
+    stopping_since = None
+    while True:
+        try:
+            return process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+        if STOPPING.is_set() and stopping_since is None:
+            stopping_since = time.monotonic()
+        if stopping_since is not None and time.monotonic() - stopping_since >= HARBOR_STOP_GRACE:
+            process.terminate()
+            stopping_since = math.inf  # once
 
 
 class EgressProbeError(RuntimeError):
@@ -470,16 +540,18 @@ def failure_reason(done: subprocess.CompletedProcess) -> str:
 
 def retried(what: str, attempt: Any, delays: tuple[int, ...], error: type[Exception]) -> Any:
     """attempt() until it returns (True, value), trying again after each delay and logging each
-    failure's reason; `error` with the last reason once every try has failed."""
+    failure's reason; `error` with the last reason once every try has failed, or as soon as
+    the run is stopping (STOPPING), which also cuts a wait short."""
     for n in range(len(delays) + 1):
         ok, value = attempt()
         if ok:
             return value
-        if n == len(delays):
+        if n == len(delays) or STOPPING.is_set():
             raise error(f"{what} failed {n + 1} times: {value}")
         print(f"tbench: {what} failed (try {n + 1} of {len(delays) + 1}), "
               f"trying again in {delays[n]}s: {value}", file=sys.stderr)
-        time.sleep(delays[n])
+        if STOPPING.wait(delays[n]):
+            raise error(f"{what} failed {n + 1} times, and the run is stopping: {value}")
     raise AssertionError("unreachable")
 
 
@@ -670,7 +742,6 @@ def prepare_images(plan: dict[str, Any], tasks: list[str] | None, env: dict[str,
     so setup inside a trial finds it all present and takes seconds. Images are
     kept between runs and rebuilt only when their recipe changes.
     """
-    import time
     from concurrent.futures import ThreadPoolExecutor
 
     dirs = dataset_tasks(plan["dataset"], env, tasks)
@@ -702,8 +773,10 @@ def prepare_images(plan: dict[str, Any], tasks: list[str] | None, env: dict[str,
         # take Debian's npm; the last try leaves out what only Claude Code needs.
         lean = tuple(p for p in READY_PACKAGES if p not in ("nodejs", "npm"))
         for attempt, packages in enumerate((READY_PACKAGES, READY_PACKAGES, lean)):
-            if attempt == 1:
-                time.sleep(120)
+            # A stopping run builds nothing more (systemd's SIGTERM has just
+            # failed the build in flight); its job is not run anyway.
+            if STOPPING.is_set() or (attempt == 1 and STOPPING.wait(120)):
+                raise ReadyImageError(f"building {ready} stopped: the run is stopping")
             done = subprocess.run(
                 ["docker", "build", "-q", "-t", ready, "--label", f"tbench.recipe={label}",
                  "--build-arg", f"BASE={base}", "--build-arg", f"PACKAGES={' '.join(packages)}",
@@ -894,7 +967,6 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
     and the next one's image builds overlap with the other lane's trials.
     Trials in flight are lanes × concurrency.
     """
-    import threading
     from concurrent.futures import ThreadPoolExecutor
 
     manifest_path = run_dir / "manifest.json"
@@ -919,6 +991,8 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
                    for name in manifest["jobs"] if not job_done(run_dir / name)}
 
     def run_job(name: str) -> int:
+        if STOPPING.is_set():
+            return 128 + signal.SIGTERM
         if job_done(run_dir / name):
             return 0
         env = harbor_env()
@@ -946,6 +1020,7 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
             print(f"tbench: {name} not run: {e}", file=sys.stderr)
             return 1
         code = harbor(["run", "-c", str(run_dir / f"{name}.json"), "--yes"], env)
+        remove_trial_containers(trial_dirs(run_dir / name))
         if prune_images:
             # Only this job's trials: another lane may still need its images.
             prune(run_dir / name, before)
@@ -961,12 +1036,30 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
                 prune_ready(images, before)
         return code
 
+    # Containers an earlier, killed attempt of this run left running.
+    remove_trial_containers(trial_dirs(run_dir))
+
+    # A stopped unit sends SIGTERM to harbor and tbench alike (`uv run` forwards
+    # a second one). tbench does not die of it: the handler only marks the run as
+    # stopping, so no new job or harbor starts, the harbor jobs already running
+    # end of their own SIGTERM, each lane removes what its job left running, and
+    # then the run ends with 143. Any number of SIGTERMs mean the same.
+    STOPPING.clear()
+    previous = None
+    if threading.current_thread() is threading.main_thread():
+        previous = signal.signal(signal.SIGTERM, lambda signum, frame: STOPPING.set())
     try:
         with ThreadPoolExecutor(lanes) as pool:
             codes = list(pool.map(run_job, manifest["jobs"]))
     finally:
+        remove_trial_containers(trial_dirs(run_dir))
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
         if stop_sync:
             stop_sync()
+    if STOPPING.is_set():
+        print("tbench: stopped; `tbench resume` continues the run", file=sys.stderr)
+        return 128 + signal.SIGTERM
     status = next((c for c in codes if c), 0)
     report = build_report([run_dir])
     write_report(run_dir, report)
