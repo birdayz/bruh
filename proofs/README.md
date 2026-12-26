@@ -97,7 +97,6 @@ the counterexample refuted is proved in its place.
 | Theorem | Issue |
 |---|---|
 | `Bruh.Config.Providers.superseded_build_is_published` | #113 |
-| `Bruh.Loop.Reply.held_request_loses_its_answer_to_a_joined_reply` | #163, historical initial state; see `watcher_inherited_answer_is_answer` for the fix |
 
 Other traces mark where a guarantee ends rather than a defect, and the specs say
 so in words: `Bruh.Config.Writers.external_edit_can_be_lost`,
