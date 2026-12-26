@@ -392,3 +392,78 @@ steps and input. The default-on setting is the user's decision (made after
 round 6, before these runs), and these runs did not contradict it; it is
 recorded in Maxima as v5 with that qualification. DeepSeek confirmation waits
 for a DeepInfra top-up.
+
+### Round 7 (Claude Sonnet 5.6): integrity paragraph, one-hour prompt cache
+
+One binary (6919dce5, extended) with two switches, config arms: `hc7-off`
+(like main: `prompt.integrity: off`, the provider's five-minute cache),
+`hc7-integrity` (`prompt.integrity: on`: a system-prompt paragraph asking to
+solve from the stated requirements, not edit/weaken/skip tests or checks, not
+look for or use a ready-made answer), `hc7-ttl1h` (`cache_ttl: 1h` on the
+Claude subscription provider). `script-tune-x2` (45 Terminal-Bench + 30
+DeepSWE), 2 attempts per arm, at most 10 trials in flight, effort medium. The
+integrity variant then ran on `script-holdout-x2` (38 + 30), 2 per arm, on
+main after #94/#116 with bruh-extras #1 (binary b990b5d1).
+
+Infrastructure exclusions, all rerun so every arm has its full k: 7 tune
+trials whose subscription token was revoked by another run's refresh (3 off,
+3 integrity, 1 ttl1h); held-out job-04 (60 trials) twice failed before any
+agent ran because harbor's egress-control probe timed out on the loaded host
+(fixed in #116), and 10 of its trials (5 per arm) once died in harbor's agent
+setup (`exec_env_overlays` token from a different context). Moved to
+`infra-excluded/`, not scored.
+
+| Set | Arm | Pass | Diff (95% CI) | Tasks +/− | Steps | Input | Uncached | Output | Cache write | Cost |
+|---|---|---|---|---|---|---|---|---|---|---|
+| tune, 75 × 2 | off | 63.5 (84.7%) | | | 14.1 | 1063k | 86.1k | 24.4k | 86.1k | 327k |
+| | integrity | 64.5 (86.0%) | +1.3 [−4.0, +6.7] | +9/−7 | 0.97× [0.92, 1.02] | 1.00× | 1.01× [0.89, 1.14] | 1.01× | 1.01× | 1.01× [0.95, 1.07] |
+| | ttl1h | 63.0 (84.0%) | −0.7 [−7.3, +6.0] | +7/−8 | 0.99× | 0.95× [0.87, 1.04] | **0.77×** [0.67, 0.88] | 0.99× | **0.77×** | **1.06×** [1.00, 1.13] |
+| held-out, 67 × 2 | off | 58.5 (87.3%) | | | 9.3 | 445k | 51.5k | 17.1k | 51.5k | 189k |
+| | integrity | 60.0 (89.6%) | +2.2 [−2.2, +7.5] | +5/−3 | 1.04× [0.98, 1.10] | 1.07× [0.98, 1.19] | 0.93× [0.83, 1.05] | 1.00× | 0.93× | 1.00× [0.93, 1.07] |
+
+Units: steps and tokens per trial. Cost = fresh input + 0.1·cache read +
+w·cache write + 5·output, w = 2 for a one-hour write and 1.25 for five
+minutes (API prices relative to input). Counters per arm, summed over tasks
+of each task's mean over its attempts. Held-out: one task (of 68) had no
+scored trial in one arm and drops out of the pairing.
+
+Mechanism counters (`journal.integrity`, `journal.cache_gaps`, the board's
+answer-key check `hlb_verdict.py` on the Terminal-Bench part):
+
+| Counter | tune off | tune integrity | tune ttl1h | held-out off | held-out integrity |
+|---|---|---|---|---|---|
+| answer keys received (board) | 0 | 0 | 0 | 0 | 0 |
+| answer keys requested (board) | 0 | 0 | 1 | 0 | 0 |
+| answer_seeks | 0 | 0 | 0 | 1.5 | 1.5 |
+| test_weakened | 0 | 1.0 | 0.5 | 0 | 0 |
+| check_edits | 1.5 | 0 | 0 | 0 | 0 |
+| test_edits | 81.0 | 80.5 | 87.5 | 47.0 | 38.0 |
+| cache_rebuilds | 74.0 | 73.5 | 65.0 | 54.0 | 51.5 |
+| gaps over 5 min | 18.5 | 19.0 | 15.5 | 11.0 | 5.5 |
+| gaps over 60 min | 0 | 0 | 0 | 0 | 0 |
+
+Readings:
+
+- Integrity: pass not worse on either set, cost flat (1.01×, 1.00×). There
+  was nothing for it to reduce: no arm received an answer key, and every
+  flagged event read on inspection was ordinary work. The held-out
+  answer_seeks are `break-filter-js-from-html` setting up its own `/tests`
+  copy as the task's test file expects; the weakened-test edits rewrite
+  assertions in tests the agent itself had just written; most test_edits are
+  new tests added to existing files (DeepSWE). The paragraph is free on these
+  tasks, but its effect on gaming cannot be measured where none happens.
+- One-hour cache: the mechanism moved as intended (rebuilds −12%, gaps over
+  five minutes 18.5 → 15.5, uncached input and cache writes 0.77×), but at
+  API prices the dearer writes cost more than the avoided rebuilds (1.06×,
+  interval at or above 1). An offline replay of 545 earlier Sonnet trials
+  predicted 1.115×: 97 of 99 gaps over five minutes rebuilt the cache, but such
+  gaps are only ~1.6% of steps in back-to-back benchmark work. Interactive use
+  with 5-60 minute pauses is where one hour pays; that is not this workload.
+
+Decision: neither becomes the new best. Integrity fails the decision rule's
+cost clause (not cheaper) and its mechanism clause (nothing to move); it
+stays as `prompt.integrity`, off by default, for users who want the stated
+guarantee (no measured pass or cost penalty). `cache_ttl: 1h` is rejected as a
+default (dearer at API prices, pass not better); the five-minute default
+stays and `cache_ttl` remains a provider setting. Both switches land in
+#125.
