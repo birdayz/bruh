@@ -260,7 +260,10 @@ mod tests {
         assert!(out.elapsed.is_some());
 
         let again = call(&t, args).await;
-        assert_eq!(again.code_value(true).unwrap(), out.code_value(true).unwrap());
+        assert_eq!(
+            again.code_value(true).unwrap(),
+            out.code_value(true).unwrap()
+        );
         assert_eq!(again, out);
     }
 
