@@ -313,7 +313,7 @@ async fn dropping_the_last_task_handle_kills_its_processes() {
     assert!(gone(pgid).await, "dropping the owner leaked group {pgid}");
 }
 
-/// Lines in `path`, once it has at least `n` (a trap's log).
+/// Lines in `path`, once it has at least `n` (the TERM handler's log).
 async fn lines_at_least(path: &Path, n: usize) -> usize {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -511,8 +511,9 @@ async fn a_dropped_stop_leaves_its_group_to_the_next_one() {
     first.abort();
     assert!(first.await.unwrap_err().is_cancelled());
 
-    // A grace far longer than the trap needs: the group exits on its second
-    // TERM, so this returns as soon as the trap has run, loaded machine or not.
+    // A grace far longer than the handler needs: the group exits on its
+    // second TERM, so this returns as soon as the handler has run, loaded
+    // machine or not.
     let started = Instant::now();
     scope.terminate(Duration::from_secs(10)).await;
     assert!(
