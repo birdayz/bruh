@@ -13,10 +13,12 @@ What is modelled
 * Admission (`Inbox::admit_message`, inbox.rs:454-512): identity check and enqueue in one
   critical section of the queue lock; the entry carries the generation (inbox.rs:502-504).
 * Acceptance in two steps, as in the code: the agent drains the entry (`drain_tracked`,
-  inbox.rs:1821-1871) and later commits it and publishes acceptance (`Agent::accept_inbox`,
-  crates/core/src/agent.rs:2992-3044; `Inbox::accepted_delivery`, inbox.rs:663-679;
+  inbox.rs:1821-1873) and later commits it and publishes acceptance (`Agent::accept_inbox`,
+  crates/core/src/agent.rs:3024-3075; `Inbox::accepted_delivery`, inbox.rs:663-679;
   `Ledger::accept`, messaging.rs:204-229). An entry of another generation is discarded instead
-  (agent.rs:2994-3003; `Ledger::discard`, messaging.rs:248-268).
+  (agent.rs:3025-3034; `Ledger::discard`, messaging.rs:248-268). A drained entry whose commit
+  was not attempted goes back to the queue (`Drained::retry`, `Drained::drop`,
+  inbox.rs:1900-1931).
 * The turn's end (`Inbox::finish_message_turn`, inbox.rs:530-536; `Ledger::settle`,
   messaging.rs:270-317): a completed turn settles accepted requests; a failed or stopped one also
   settles and withdraws unread requests; notes stay queued.
@@ -49,7 +51,7 @@ by `drain_tracked` (inbox.rs:1854), or gone. -/
 inductive Loc where
   /-- In `Queue::entries`. -/
   | queued
-  /-- Drained by the agent, not committed yet. -/
+  /-- Drained by the agent, not committed yet; it can still go back to the queue. -/
   | inflight
   /-- Committed, discarded or withdrawn. -/
   | gone
@@ -81,7 +83,7 @@ structure Msg where
   journaled : Option Nat
   deriving DecidableEq, Repr
 
-/-- The inbox owner's messaging state (crates/core/src/inbox.rs:124-147,
+/-- The inbox owner's messaging state (crates/core/src/inbox.rs:124-148,
 crates/core/src/messaging.rs:168-173). -/
 structure Sys where
   /-- `Queue::generation` (inbox.rs:135). -/
@@ -141,10 +143,10 @@ def replace (s : Sys) : Sys :=
     msg := fun i => (s.msg i).map (fun m =>
       if m.pend = .no then m else { m with pend := .no, finN := m.finN + 1 }) }
 
-/-- The commit of a drained entry (agent.rs:2992-3044). -/
+/-- The commit of a drained entry (agent.rs:3024-3075). -/
 def commitOne (gen : Nat) (m : Msg) : Msg :=
   if m.gen ≠ gen then
-    -- stale: discarded, never delivered (agent.rs:2994-3003; `Ledger::discard`)
+    -- stale: discarded, never delivered (agent.rs:3025-3034; `Ledger::discard`)
     if m.pend = .unaccepted then { m with entry := .gone, pend := .no, finN := m.finN + 1 }
     else { m with entry := .gone }
   else if m.pend = .unaccepted then
@@ -164,6 +166,11 @@ inductive Step : Sys → Sys → Prop
       Step s { s with msg := set s.msg id { m with entry := .inflight } }
   | commit (s : Sys) (id : Nat) (m : Msg) : s.msg id = some m → m.entry = .inflight →
       Step s { s with msg := set s.msg id (commitOne s.gen m) }
+  /-- A drained entry goes back to the queue as it was: an earlier entry of its slice failed, or
+  its own commit was refused before it wrote (`Drained::retry`, inbox.rs:1900-1909, from
+  agent.rs:2981-2992, 3104-3108; `Drained::drop`, inbox.rs:1911-1931). -/
+  | retry (s : Sys) (id : Nat) (m : Msg) : s.msg id = some m → m.entry = .inflight →
+      Step s { s with msg := set s.msg id { m with entry := .queued } }
   /-- `finish_message_turn(Completed)` (agent.rs:1827-1829). -/
   | turnCompleted (s : Sys) : Step s { s with msg := fun i => (s.msg i).map settleCompleted }
   /-- `finish_message_turn(Failed | Stopped)` (agent.rs:1830-1833, 1573-1580). -/
@@ -220,8 +227,9 @@ structure Good (gen : Nat) (live : Bool) (m : Msg) : Prop where
   journal : ∀ g, m.journaled = some g → g = m.gen
   /-- Acceptance is published only after the commit. -/
   accAfterCommit : m.accN = 1 → m.journaled = some m.gen
-  /-- A queued entry of the current generation is still pending unaccepted. -/
-  queued : m.entry = .queued → m.gen = gen → m.pend = .unaccepted
+  /-- A queued entry of the current generation is not an accepted one: it is pending
+  unaccepted, or its message was settled while it was drained and it came back (`Step.retry`). -/
+  queued : m.entry = .queued → m.gen = gen → m.pend ≠ .accepted
   /-- An entry not yet committed was neither journaled nor accepted. -/
   fresh : m.entry ≠ .gone → m.journaled = none ∧ m.accN = 0 ∧ m.pend ≠ .accepted
 
@@ -411,6 +419,16 @@ theorem step_inv {s t : Sys} (h : Step s t) (inv : Inv s) : Inv t := by
     split at hm
     · cases hm
       exact good_commitOne (inv id m0 hm0) hin
+    · exact inv i m hm
+  | retry id m0 hm0 hin =>
+    intro i m hm
+    simp only [set] at hm
+    split at hm
+    · cases hm
+      have g := inv id m0 hm0
+      have hf := g.fresh (by simp [hin])
+      exact ⟨g.current, g.le, g.note, g.unacc, g.acc, g.doneRequest, g.doneNote, g.journal,
+        g.accAfterCommit, fun _ _ => hf.2.2, fun _ => hf⟩
     · exact inv i m hm
   | turnCompleted =>
     intro i m hm

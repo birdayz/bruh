@@ -22,7 +22,9 @@ Code modelled:
 
 Not modelled: order. `restore_durable` re-queues in ascending `(seq, id)`
 (`crates/session-store/src/inbox.rs:266`), where `seq` is wall-clock nanoseconds made
-strictly increasing within one process (`crates/core/src/inbox.rs:1935-1949`).
+strictly increasing within one process (`crates/core/src/inbox.rs:1935-1949`); on a
+reload the restored entries are spliced among the queued ones by that order
+(`crates/core/src/inbox.rs:936-965`).
 
 Not modelled: input queued without a copy in the store, whether because there
 is no durable inbox or because a put failed before publication. Every entry
