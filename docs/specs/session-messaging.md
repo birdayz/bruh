@@ -101,9 +101,10 @@ ordinary execution limits bound the wait
 
 - Without an explicit script `timeout_ms`, a still-running foreground script
   is [handed off](scheduling.md#foreground-background-and-wait-deadlines)
-  after 120 s unless its wall-time limit expires first. Handoff releases the
-  turn, not the script's wait. This lets the turn consume the other session's
-  request and settle it normally when the turn ends.
+  after 120 s unless its wall-time limit expires first. Handoff releases that
+  call's foreground wait, not the script's own wait. Once other foreground
+  calls in the step settle or hand off, the turn can consume the peer's request
+  at the next safe boundary and settle it normally when the turn ends.
 - With `timeout_ms` on the script call, the shorter of that timeout and the
   script's wall-time limit bounds the script's execution.
 - A background script does not hold a turn unless the agent separately blocks
