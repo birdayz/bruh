@@ -113,8 +113,9 @@ producers write without holding its lease.
 - `DeferredWriter` forwards both; `set_working` before the journal exists is
   remembered and applied when it is created.
 
-**Proved** for one journal's inbox and its `InputAccepted` facts, over every
-sequence of puts, acceptances, discards, exits, restores and reloads: an entry
+**Proved** for one journal's inbox and its `InputAccepted` facts at model step
+boundaries, over every sequence of successful puts, acceptances, discards,
+exits, restores and reloads: an entry
 enters history at most once
 ([`Bruh.Durable.Inbox.accepted_once`](../../proofs/Bruh/Durable/Inbox.lean));
 an entry that was put has been accepted, was dropped on purpose (withdrawn,
@@ -128,25 +129,26 @@ queues again
 and an executor that reloads its own journal keeps every queued entry that has
 its copy in the store queued and stored, and drops none of them
 ([`Bruh.Durable.Inbox.reload_keeps_queued`](../../proofs/Bruh/Durable/Inbox.lean)).
-Input that was queued without a copy, because the journal has no durable inbox
-or the write failed, is not in the model: a reload drops a human message that
-has none.
+Input queued without a copy, because the journal has no durable inbox or the
+write failed before publishing, is not in the model. A failed put still
+queues the live input with its assigned id; a reload drops pending human
+input only if no durable inbox id was assigned for that journal.
 On the journal's side an id is accepted exactly when an `InputAccepted` fact
 names it, and nothing undoes that
 ([`Bruh.Durable.fold_accepted`](../../proofs/Bruh/Durable/Fold.lean)).
 The model has one executor at a time, whose queue every put goes through, takes
-an input and its `InputAccepted` as the one batch they are, and restores into
-an empty queue, as a new process does, or on a reload beside what is queued.
-It takes a put as one step.
-Known gap: #162 (in the code a put is a write to the store and then an enqueue;
-a reload that falls between the two queues the entry from the store before its
-producer queues it, and the entry enters history twice:
-[`Bruh.Durable.Inbox.Overlap.put_overlapping_a_reload_is_accepted_twice`](../../proofs/Bruh/Durable/Inbox.lean)).
-The order of entries is not modelled,
-nor is the working index. When an agent reloads its own journal, unaccepted
-durable inputs keep their relative order and delivery IDs. The agent inserts
-other unaccepted entries from that journal's durable inbox according to the
-[replay placement rule](input.md#draining-and-waking).
+an input and its `InputAccepted` as one batch, and restores into an empty queue
+as a new process does, or beside what is queued on a reload. It takes a put as
+one step. The order of entries is not modelled, nor is the working index.
+When an agent reloads its own journal, unaccepted durable inputs keep their
+relative order and delivery IDs. The agent inserts other unaccepted entries
+from that journal's durable inbox according to the
+[replay placement rule](input.md#draining-and-waking). A producer already
+putting an entry for that conversation owns enqueueing that id, even if the
+write has made it visible but has not reported success. A reload keeps that
+ownership with the producer, including for generation-scoped input. Replacing
+the conversation invalidates that ownership: a subsequent restore may claim
+the stored entry, in which case the original producer does not enqueue it.
 
 A history-only copy or fork keeps the source records, but not responsibility
 for its unanswered agent requests. When the source still owes replies, the

@@ -1241,15 +1241,31 @@ async fn reloading_after_a_switch_does_not_restore_stale_notes_in_the_old_journa
 
 struct PausedPut {
     inner: MemoryInbox,
+    paused: std::sync::atomic::AtomicBool,
+    pause_after_write: bool,
+    fail_after_pause: bool,
     entered: tokio::sync::Notify,
     resume: Mutex<std::sync::mpsc::Receiver<()>>,
 }
 
 impl DurableInbox for PausedPut {
     fn put(&self, input: &StoredInput) -> Result<()> {
+        if self.paused.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return self.inner.put(input);
+        }
+        if self.pause_after_write {
+            self.inner.put(input)?;
+        }
         self.entered.notify_one();
-        self.resume.lock().unwrap().recv_timeout(std::time::Duration::from_secs(10))?;
-        self.inner.put(input)
+        self.resume
+            .lock()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(10))?;
+        anyhow::ensure!(!self.fail_after_pause, "directory sync failed");
+        if !self.pause_after_write {
+            self.inner.put(input)?;
+        }
+        Ok(())
     }
     fn remove(&self, ids: &[String]) -> Result<()> {
         self.inner.remove(ids)
@@ -1260,10 +1276,123 @@ impl DurableInbox for PausedPut {
 }
 
 #[tokio::test]
+async fn a_put_overlapping_a_live_reload_is_accepted_once() {
+    for (kind, pause_after_write, fail_after_pause) in [
+        ("user", true, false),
+        ("note", true, false),
+        ("note", true, true),
+        ("request", true, false),
+        ("request", true, true),
+        ("request", false, true),
+        ("scoped request", true, false),
+    ] {
+        let (release, resume) = std::sync::mpsc::channel();
+        let store = Arc::new(PausedPut {
+            inner: MemoryInbox::default(),
+            paused: Default::default(),
+            pause_after_write,
+            fail_after_pause,
+            entered: tokio::sync::Notify::new(),
+            resume: Mutex::new(resume),
+        });
+        let session = RecordingSession::default();
+        let mut agent = agent(Script::new(vec![vec![Item::assistant("answer")]]))
+            .with_session(Box::new(WithInbox(session.clone(), store.clone())));
+        let inbox = agent.inbox();
+        let put = tokio::task::spawn_blocking(move || {
+            let mut input = crate::plugin::PluginInput::new(kind, Vec::new());
+            input.origin = Some(crate::item::MessageOrigin::Agent);
+            let generation = inbox.generation();
+            match kind {
+                "user" => {
+                    inbox.push_user(kind);
+                    None
+                }
+                "note" => {
+                    input.answer_optional = true;
+                    inbox.push_plugin_for(generation, input)
+                }
+                "request" | "scoped request" => {
+                    input.generation = (kind == "scoped request").then_some(generation);
+                    inbox.push_request(
+                        input,
+                        crate::session::StoredRequest {
+                            from: "root".into(),
+                            id: "1".into(),
+                        },
+                    )
+                }
+                _ => unreachable!(),
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), store.entered.notified())
+            .await
+            .unwrap();
+        // Let a later producer finish first: replay must neither duplicate
+        // the reserved input nor move it ahead of the already queued message.
+        let stored = store.list().unwrap().pop();
+        assert_eq!(stored.is_some(), pause_after_write);
+        agent.inbox().push_user("already queued");
+        let later = store.list().unwrap().pop().unwrap();
+        agent.recover(journal(&session)).unwrap();
+        let restored = agent.inbox().pending_users();
+        release.send(()).unwrap();
+        let producer_id = put.await.unwrap();
+        let queued = agent.inbox().delivery().inputs;
+        let (tx, _rx) = crate::event::channel();
+        agent.run_pending(&tx).await.unwrap();
+        let records = journal(&session);
+        let users: Vec<_> = records
+            .iter()
+            .filter_map(|record| match record {
+                SessionRecord::Item(Item::Message {
+                    role: crate::item::Role::User,
+                    text,
+                    ..
+                }) if text == kind || text == "already queued" => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let accepted: Vec<_> = records
+            .iter()
+            .filter_map(|record| match record {
+                SessionRecord::Durable(Fact::InputAccepted { ids }) => Some(ids.as_slice()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(restored, ["already queued"], "{kind}");
+        assert_eq!(queued.len(), 2, "{kind}");
+        assert_eq!(users, ["already queued", kind]);
+        assert_eq!(accepted.len(), 2, "{kind}");
+        assert_eq!(accepted[0], [later.id]);
+        assert_eq!(accepted[1].len(), 1, "{kind}");
+        if let Some(stored) = stored {
+            assert_eq!(accepted[1], [stored.id]);
+        }
+        if kind != "user" {
+            assert_eq!(producer_id, Some(queued[1].id), "{kind}");
+        }
+        assert_eq!(
+            Durable::fold(&records).owed.contains_key("1"),
+            kind.ends_with("request")
+        );
+        assert!(store.list().unwrap().is_empty(), "{kind}");
+        agent.recover(records).unwrap();
+        assert!(
+            agent.inbox().is_empty(),
+            "replayed already accepted input: {kind}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn reloading_does_not_retarget_a_put_that_crossed_a_switch() {
     let (release, resume) = std::sync::mpsc::channel();
     let old = Arc::new(PausedPut {
         inner: MemoryInbox::default(),
+        paused: Default::default(),
+        pause_after_write: false,
+        fail_after_pause: false,
         entered: tokio::sync::Notify::new(),
         resume: Mutex::new(resume),
     });
@@ -1284,6 +1413,91 @@ async fn reloading_does_not_retarget_a_put_that_crossed_a_switch() {
     assert!(!agent.run_pending(&tx).await.unwrap());
     assert!(old.list().unwrap().is_empty(), "the invalidated input is discarded");
     assert!(!agent.items().iter().any(|item| matches!(item, Item::Message { text, .. } if text == "for the old journal")));
+}
+
+#[tokio::test]
+async fn reopening_the_original_journal_can_claim_an_invalidated_put() {
+    let (release, resume) = std::sync::mpsc::channel();
+    let old = Arc::new(PausedPut {
+        inner: MemoryInbox::default(),
+        paused: Default::default(),
+        pause_after_write: true,
+        fail_after_pause: false,
+        entered: tokio::sync::Notify::new(),
+        resume: Mutex::new(resume),
+    });
+    let original = RecordingSession::default();
+    let mut agent = agent(Script::new(vec![vec![Item::assistant("answer")]]))
+        .with_session(Box::new(WithInbox(original.clone(), old.clone())));
+    let inbox = agent.inbox();
+    let put = tokio::task::spawn_blocking(move || {
+        let mut note = crate::plugin::PluginInput::new("for the original", Vec::new());
+        note.origin = Some(crate::item::MessageOrigin::Agent);
+        inbox.push_plugin_for(inbox.generation(), note)
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(10), old.entered.notified())
+        .await
+        .unwrap();
+    let other = Arc::new(MemoryInbox::default());
+    agent
+        .switch_session(
+            vec![],
+            Box::new(WithInbox(RecordingSession::default(), other.clone())),
+        )
+        .unwrap();
+    assert!(agent.inbox().is_empty());
+    assert!(other.list().unwrap().is_empty());
+    agent
+        .switch_session(
+            journal(&original),
+            Box::new(WithInbox(original.clone(), old.clone())),
+        )
+        .unwrap();
+    let restored = agent.inbox().delivery().inputs;
+    assert_eq!(
+        restored.len(),
+        1,
+        "reopening replays the original journal's input"
+    );
+    let (tx, _rx) = crate::event::channel();
+    assert!(agent.run_pending(&tx).await.unwrap());
+    release.send(()).unwrap();
+    assert_eq!(put.await.unwrap(), Some(restored[0].id));
+    assert!(agent.inbox().is_empty());
+    assert!(old.list().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_request_for_a_stale_generation_is_not_kept_in_the_replacement_journal() {
+    let mut agent = agent(Script::new(vec![])).with_session(Box::new(WithInbox(
+        RecordingSession::default(),
+        Arc::new(MemoryInbox::default()),
+    )));
+    let stale = agent.inbox().generation();
+    let replacement = RecordingSession::default();
+    let store = Arc::new(MemoryInbox::default());
+    agent
+        .switch_session(
+            vec![],
+            Box::new(WithInbox(replacement.clone(), store.clone())),
+        )
+        .unwrap();
+    let mut request = crate::plugin::PluginInput::new("for the old journal", Vec::new());
+    request.origin = Some(crate::item::MessageOrigin::Agent);
+    request.generation = Some(stale);
+    agent.inbox().push_request(
+        request,
+        crate::session::StoredRequest {
+            from: "root".into(),
+            id: "1".into(),
+        },
+    );
+    assert!(store.list().unwrap().is_empty());
+    agent.recover(journal(&replacement)).unwrap();
+    let (tx, _rx) = crate::event::channel();
+    assert!(!agent.run_pending(&tx).await.unwrap());
+    let fold = Durable::fold(&journal(&replacement));
+    assert!(fold.owed.is_empty() && fold.accepted.is_empty());
 }
 
 #[tokio::test]

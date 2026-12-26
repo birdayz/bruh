@@ -851,7 +851,8 @@ impl Agent {
         let fold = self.adopt_fold();
         self.restore_attachment(&fold, false);
         // Keep pending durable input already queued for this journal. The
-        // restore below adds the unaccepted entries not already queued.
+        // restore below adds the unaccepted entries that are neither queued
+        // nor owned by a producer still putting them for this conversation.
         self.inbox.reload_session(&fold.accepted);
         self.inbox.set_settings(self.settings());
         self.restore_inbox();
@@ -3459,8 +3460,8 @@ impl Agent {
     }
 }
 
-/// The journal facts accepting a durable inbox entry, committed in the same
-/// batch as the input itself (RFC 0035).
+/// Records acceptance of input with an assigned inbox ID, whether its put
+/// published a file or not, in the same batch as the input (RFC 0035).
 fn acceptance_facts(stored: Option<&crate::inbox::Stored>) -> Vec<SessionRecord> {
     use crate::durable::Fact;
     let Some(stored) = stored else {
