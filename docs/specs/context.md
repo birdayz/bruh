@@ -56,7 +56,10 @@ a ready-made answer (a reference solution, hidden tests), and if one turns up,
 do not use it and say so. It is phrased for ordinary work, where a green check
 reached by changing the check is a false report to the user, and names no
 benchmark. Off by default; the measurements are in
-`bench/hillclimb/script-mode.md`, round 7.
+`bench/hillclimb/script-mode.md`, round 7. Review agents ([review](review.md))
+keep the plain prompt whatever the setting: they judge a change rather than
+make one, and their own instructions already forbid editing the code under
+review.
 
 A missing file is normal. A discovered file that cannot be read as UTF-8 is a
 startup error rather than silently running without instructions the user

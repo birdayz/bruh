@@ -254,3 +254,77 @@ async fn chart_prompts_are_web_only_for_roots_children_resumes_and_forks() {
     }
     hub.close().await;
 }
+
+#[tokio::test]
+async fn the_integrity_paragraph_reaches_every_system_prompt_only_when_on() {
+    for integrity in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let hub = ConfigHub::start(MemoryLoader::new({
+            let mut config = Config::default();
+            config.prompt.integrity = integrity;
+            config
+        }))
+        .await
+        .unwrap();
+        for interface in ["web", "terminal"] {
+            let provider = Arc::new(ChartPromptProvider::default());
+            let mut providers = bruh_core::provider::Providers::new();
+            providers.register(provider.clone());
+            let mut opts = web_browser_opts(crate::Command::Web);
+            opts.command = (interface == "web").then_some(crate::Command::Web);
+            opts.no_browser = true;
+            opts.no_desktop = true;
+            let factory =
+                CliFactory::for_switches(provider.clone(), providers, hub.handle(), opts);
+            let cwd = directory.path().to_path_buf();
+            let mut session = if interface == "web" {
+                bruh_web::Factory::create(&factory, cwd).await.unwrap()
+            } else {
+                let built = factory
+                    .switched_session(cwd, Arc::new(|_| {}))
+                    .await
+                    .unwrap();
+                headless_session(built.session, built.agents)
+            };
+            let (tx, _rx) = bruh_core::event::channel();
+            session.agent.run("Fix the bug.", &tx).await.unwrap();
+            if let Some(agents) = &session.agents {
+                agents.attach_root(session.agent.inbox(), None);
+                agents
+                    .create(
+                        bruh_agents::ROOT,
+                        bruh_agents::Create {
+                            name: "helper".into(),
+                            provider: None,
+                            model: None,
+                            effort: None,
+                            cwd: session.agent.cwd().into(),
+                            computer: None,
+                            tools: None,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                agents
+                    .ask(bruh_agents::ROOT, "helper", "Fix it as a child.")
+                    .unwrap()
+                    .await
+                    .unwrap();
+            }
+            let systems = std::mem::take(&mut *provider.systems.lock().unwrap());
+            assert_eq!(
+                systems.len(),
+                1 + usize::from(session.agents.is_some()),
+                "{interface}"
+            );
+            for system in systems {
+                assert!(system.starts_with(SYSTEM_PROMPT), "{interface}");
+                assert_eq!(
+                    system.contains(bruh_core::INTEGRITY_PROMPT),
+                    integrity,
+                    "{interface}, integrity {integrity}"
+                );
+            }
+        }
+    }
+}

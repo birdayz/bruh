@@ -1557,6 +1557,58 @@ mod tests {
         }
     }
 
+    /// The `anthropic-beta` header and every `cache_control` mark of one request
+    /// sent with `cache_ttl`.
+    async fn sent_with_cache_ttl(ttl: Option<CacheTtl>) -> (String, Vec<serde_json::Value>) {
+        let (url, seen) = serve(vec![(200, THINKING_TOOL_CALL)]);
+        let mut provider = against(&url).await;
+        provider.cache_ttl = ttl;
+        let (tx, _rx) = bruh_core::event::channel();
+        let items = [bruh_core::item::Item::user("hello")];
+        provider
+            .stream(
+                Request {
+                    system: "You are bruh, a coding agent.",
+                    items: &items,
+                    ..request("claude-opus-5-5")
+                },
+                &tx,
+            )
+            .await
+            .unwrap();
+        let sent = seen.recv_timeout(Duration::from_secs(1)).unwrap();
+        let marks = sent.body["system"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(
+                sent.body["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .flat_map(|m| m["content"].as_array().unwrap().iter()),
+            )
+            .filter_map(|block| block.get("cache_control").cloned())
+            .collect();
+        (sent.headers["anthropic-beta"].clone(), marks)
+    }
+
+    #[tokio::test]
+    async fn a_five_minute_cache_ttl_marks_every_breakpoint_without_the_beta() {
+        let (beta, marks) = sent_with_cache_ttl(Some(CacheTtl::FiveMinutes)).await;
+        assert_eq!(beta, BETAS);
+        assert_eq!(marks.len(), 2, "{marks:?}");
+        for mark in marks {
+            assert_eq!(mark, serde_json::json!({"type": "ephemeral", "ttl": "5m"}));
+        }
+        let (beta, marks) = sent_with_cache_ttl(None).await;
+        assert_eq!(beta, BETAS);
+        assert_eq!(marks.len(), 2, "{marks:?}");
+        for mark in marks {
+            assert_eq!(mark, serde_json::json!({"type": "ephemeral"}));
+        }
+    }
+
     #[tokio::test]
     async fn a_one_hour_cache_ttl_marks_every_breakpoint_and_sends_its_beta() {
         let (url, seen) = serve(vec![(200, THINKING_TOOL_CALL)]);

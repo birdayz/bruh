@@ -387,6 +387,35 @@ class CacheGaps(unittest.TestCase):
             # fresh 100 + 0.1 * 600 reads + w * 300 writes + 5 * 10 output
             self.assertAlmostEqual(compare_arms.trial(d)["cost"], 100 + 60 + 375 + 50)
             self.assertAlmostEqual(compare_arms.trial(d, 2.0)["cost"], 100 + 60 + 600 + 50)
+            self.assertEqual(compare_arms.trial(d)["cache_write"], 300)
+
+    def write_arm_trial(self, run: Path, name: str, arm: str, config: dict) -> None:
+        trial = run / "job-01" / name
+        (trial / "agent" / "bruh").mkdir(parents=True)
+        (trial / "agent" / "bruh" / "session.jsonl").write_text(json.dumps(
+            {"kind": "usage", "data": {"input": 1000, "cached_input": 600, "cache_write": 300, "output": 10}}) + "\n")
+        (trial / "result.json").write_text(json.dumps({
+            "task_name": "tb/a", "verifier_result": {"rewards": {"reward": 1}},
+            "config": {"agent": {"env": {"BENCH_ARM": arm}, "kwargs": {"config": config}}}}))
+
+    def test_each_arm_is_costed_at_its_own_write_weight(self):
+        one_hour = {"providers": {"claude-subscription": {"default": {"cache_ttl": "1h"}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            self.write_arm_trial(run, "a__1", "five", {})
+            self.write_arm_trial(run, "a__2", "hour", one_hour)
+            per, _ = compare_arms.load([run], ("five", "hour"), set())
+            self.assertAlmostEqual(per["a"]["five"][0]["cost"], 100 + 60 + 1.25 * 300 + 50)
+            self.assertAlmostEqual(per["a"]["hour"][0]["cost"], 100 + 60 + 2 * 300 + 50)
+            per, _ = compare_arms.load([run], ("five", "hour"), set(), {"five": 3.0})
+            self.assertAlmostEqual(per["a"]["five"][0]["cost"], 100 + 60 + 3 * 300 + 50)
+            self.assertAlmostEqual(per["a"]["hour"][0]["cost"], 100 + 60 + 2 * 300 + 50)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                compare_arms.main(["five", "hour", str(run), "--write-weight", "hour=1", "--json"])
+            arms = json.loads(out.getvalue())["arms"]
+            self.assertAlmostEqual(arms["five"]["cost"], 100 + 60 + 1.25 * 300 + 50)
+            self.assertAlmostEqual(arms["hour"]["cost"], 100 + 60 + 300 + 50)
 
 
 if __name__ == "__main__":

@@ -102,6 +102,8 @@ def trial(trial_dir: Path, write_weight: float = WRITE_WEIGHT["5m"]) -> dict[str
         out.update(mechanisms(journal))
         out.update(integrity(journal))
         out.update(cache_gaps(journal))
+        # The column and the cost weigh the same written tokens (cache_gaps counts them too).
+        out["cache_write"] = stats["cache_write"]
     for key in (*MECHANISMS, *DETAIL, "result_bytes"):
         out.setdefault(key, 0)
     return out
