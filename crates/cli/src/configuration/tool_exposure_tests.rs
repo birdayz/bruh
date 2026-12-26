@@ -296,14 +296,16 @@ async fn file_reload_pins_read_caps_through_machine_routes_and_nested_calls() {
         assert_eq!(output, expected, "{id}");
     }
 
-    let accepted = handle.current().revision;
     let mut diagnostics = components.runtime.diagnostics();
     std::fs::write(&replacement, "tools: {read_max_bytes: 0}\n").unwrap();
     std::fs::rename(&replacement, &path).unwrap();
     timeout(handle.settle()).await.unwrap();
     let error = timeout(diagnostics.recv()).await.unwrap();
+    // The hub loads the revision; the managed tools section rejects it and
+    // leaves its last good executor active.
+    assert_eq!(error.section, "tools");
     assert!(error.message.contains("tools.read_max_bytes"), "{error:?}");
-    assert_eq!(handle.current().revision, accepted);
+    assert!(timeout(components.runtime.settle(&handle)).await.is_err());
     assert_eq!(read_len(&routed.snapshot()).await, 2_000);
 
     agent.tasks().shutdown(bruh_core::process::GRACE).await;
