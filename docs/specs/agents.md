@@ -169,10 +169,9 @@ A child's `agents` tool acts only while that agent is live: once it is deleted
 or its session replaced, every action through it is refused, even if a new agent
 has taken the same name. The check and the action share one critical section.
 
-**Proved** for one agent's requests within one process lifetime: a request is
-answered at most once and in one place, an inbox reply to its requester or its
-`Answer` (the model counts final takes only, not provisional script observations
-or their inbox fallback)
+**Proved** for one agent's requests within one process lifetime, excluding
+provisional script observations and their inbox fallback: a request is answered
+at most once and in one place, an inbox reply to its requester or its `Answer`
 ([`Bruh.Loop.Requests.at_most_once`](../../proofs/Bruh/Loop/Requests.lean));
 at every moment it is still owed, answered, resolved in its `Answer`, or dropped
 because its requester has no inbox any more or the session ended

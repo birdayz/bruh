@@ -7,8 +7,9 @@
 //! answer"):
 //!
 //! - **One final delivery.** A request resolves its held [`Answer`] or goes to
-//!   the requester's inbox. A script's take is provisional until it returns;
-//!   failure, timeout or cancellation routes the answer to the same live inbox.
+//!   the requester's inbox. A script's take is provisional until the whole
+//!   execution succeeds; failure, timeout or cancellation routes the answer
+//!   to the same live inbox.
 //! - **Failure rejects.** A stopped or failed turn, a deletion, a pause or the
 //!   end of the session resolves the [`Answer`] to [`Unanswered`].
 //! - **Ownership.** An [`Owned`] agent's current turn is stopped when the
@@ -122,8 +123,9 @@ impl Drop for Waiter {
 /// enters the requester's inbox as an ordinary `[reply from NAME to #N]`, once, as if
 /// nothing had awaited it. Arrival and dropping are serialized, so an answer
 /// never reaches both places or neither. A native take completes delivery;
-/// a script take is provisional until the script returns. If the script
-/// fails, times out or is cancelled, the answer instead goes to the inbox.
+/// a script take is provisional until the whole execution succeeds. Failure,
+/// timeout or cancellation routes the answer to the inbox, even if its logs
+/// or error show the answer.
 ///
 /// Holding an `Answer` keeps no turn alive and no agent running: the agent
 /// works on whatever it is; this only decides where its answer goes.

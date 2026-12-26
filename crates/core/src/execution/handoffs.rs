@@ -14,10 +14,9 @@
 //! is released when the execution finishes and dropped when it is cancelled.
 //!
 //! A value may come with a [`Settle`]: once the value is taken, the execution's
-//! end decides it. An execution that returns had the value when its result was
-//! made; one that fails, hits a limit or is cancelled after
-//! taking it made no result that carries it ([`Settle::lost`]), so the value
-//! goes where it would have gone had nothing taken it.
+//! whole execution must succeed to make the take final. On failure, limit or
+//! cancellation ([`Settle::lost`]), the value goes where it would have gone
+//! had nothing taken it, even when logs or an error already show it.
 
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -436,7 +435,7 @@ mod tests {
     fn sequential_takes_over_budget_fall_back_without_truncating() {
         let handoffs = Handoffs::new();
         let lost = Arc::new(Mutex::new(Vec::new()));
-        let first = "a".repeat(MAX_TAKEN_BYTES);
+        let first = "a".repeat(1_048_576);
         let ticket = handoffs
             .put_settled(
                 Box::pin(std::future::ready(Ok(Value::from(first.clone())))),
@@ -457,7 +456,7 @@ mod tests {
             .unwrap();
         assert_eq!(handoffs.poll(next, &mut noop()), Poll::Ready(None));
         assert_eq!(handoffs.limit_error(), Some(LIMIT_ERROR));
-        handoffs.fail();
+        handoffs.finish();
         assert_eq!(
             *lost.lock().unwrap(),
             [Ok(Value::from("b")), Ok(Value::from(first))]
