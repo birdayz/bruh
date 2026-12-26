@@ -599,6 +599,8 @@ struct Origin {
     ending: Option<crate::execution::Ending>,
     #[cfg(test)]
     before_foreground_acquire: Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(test)]
+    waiting_for_background: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 /// `request #7`, or `requests #7, #8`.
@@ -1266,6 +1268,8 @@ impl Tasks {
         let ending = origin.ending;
         #[cfg(test)]
         let before_foreground_acquire = origin.before_foreground_acquire;
+        #[cfg(test)]
+        let mut waiting_for_background = origin.waiting_for_background;
         let future = async move {
             let _ended = ended;
             // Promoted while queued, foreground work stops waiting for a
@@ -1328,13 +1332,21 @@ impl Tasks {
                 // and wait for a background one before marking it running.
                 drop(slot.take());
                 handed_off = None;
-                slot = Some(
-                    background_slots
-                        .clone()
-                        .acquire_owned()
-                        .await
-                        .expect("task slots stay open"),
-                );
+                let background = background_slots.clone().acquire_owned();
+                #[cfg(test)]
+                let background = {
+                    let waiting = waiting_for_background.take();
+                    async move {
+                        tokio::pin!(background);
+                        if let Some(waiting) = waiting {
+                            // Tell the test only after this worker joins the queue.
+                            assert!(futures_util::poll!(&mut background).is_pending());
+                            waiting.send(()).unwrap();
+                        }
+                        background.await
+                    }
+                };
+                slot = Some(background.await.expect("task slots stay open"));
             }
             changes.send_replace(());
 
@@ -2708,6 +2720,7 @@ mod tests {
 
         let (paused, pause) = tokio::sync::oneshot::channel();
         let (resume, resumed) = std::sync::mpsc::channel();
+        let (waiting_for_background, background_wait) = tokio::sync::oneshot::channel();
         let background_slots = tasks.background_slots.clone();
         let id = tasks.spawn_owned(
             "bash".into(),
@@ -2722,6 +2735,7 @@ mod tests {
                     // Pause within this poll; yielding would poll the watch again.
                     resumed.recv_timeout(Duration::from_secs(5)).unwrap();
                 })),
+                waiting_for_background: Some(waiting_for_background),
                 ..Origin::default()
             },
         );
@@ -2739,11 +2753,14 @@ mod tests {
         .unwrap();
         drop(foreground);
         resume.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), background_wait)
+            .await
+            .expect("worker did not wait for a background permit")
+            .expect("worker exited without waiting for a background permit");
+        assert_eq!(tasks.state(id), Some(State::Queued));
+        assert_eq!(tasks.slots.available_permits(), MAX_RUNNING);
         drop(background);
 
-        // The worker must own one background permit during execution. If it
-        // races ahead without one, it sees either all or none free, depending on
-        // which side of `drop(background)` it runs on.
         let done = tokio::time::timeout(Duration::from_secs(2), tasks.wait_result(id))
             .await
             .expect("worker did not start after a background permit freed");
