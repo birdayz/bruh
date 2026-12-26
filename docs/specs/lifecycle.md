@@ -101,7 +101,6 @@ Graceful paths: quit, end of input, a handled signal, `agents delete`, a session
 switch (`attach_root`), a web conversation's close. Each wait has a deadline;
 after it, the hard phase runs regardless of how the processes, tools, providers
 or MCP servers behave.
-Known gap: #156.
 
 **Proved: the bounds.** The awaits of each stop are transcribed into a term
 whose worst case is calculated and proved sound against every behaviour of
@@ -125,12 +124,20 @@ processes, tools, providers and servers
 frontends'; `RESOURCES_DEADLINE` (4 s) is what a hosted session's resources
 get to close. The terms are transcribed by hand from the functions they name,
 and only awaits take time in the model: synchronous code and scheduling delay
-do not. A hosted conversation's close joins every task of the conversation
-and closes its session messaging; neither has a deadline of its own (#156). The
-conversation's terms take as instant each task reaching its end once the
-conversation is closed (its root's task the close of the session, a watcher
-the end of the refresh it is in) and the close of the messaging, and count
-the session's close from there.
+do not. A hosted conversation's close joins its root's task, which closes the
+session, together with its watchers; the watchers get `TASKS_DEADLINE` (the
+grace) once the conversation is closed, and one still running then (in a
+provider's context-window lookup, a browser's status, a journal read) is
+aborted: they hold nothing that needs a graceful end. Its session messaging
+then gets `TASKS_DEADLINE` to close, after which its server is aborted. The
+close records how many watchers it aborted and whether it aborted the
+messaging, and reports either as a host diagnostic. The conversation's terms take as instant the root's task reaching
+the close of the session once its loop is told to end, and count from there.
+The Lean model still takes the watchers' join and the messaging's close as
+instant too; with their deadlines a conversation's close takes one `GRACE`
+more than the table says (16.04 s to suspend, 14.04 s to close). The model
+update is tracked in [#170](https://github.com/birdayz/bruh/issues/170).
+Known gap: #170.
 
 **Proved: after the close, nothing is left waiting.** Once an operation table
 is closed no operation is open and none can become open
@@ -232,12 +239,12 @@ that call (a command moved to the background after its foreground wait) is
 open, so a spool that is gone always means a task that is settled or never
 started.
 
-**Proved** of `Tasks::take_facts` as the agent's commits drive it, for one
-task in any sequence of promotions, notices, settles and commits none of which
-fails: its journal facts begin with its one `TaskStarted`
+**Proved** of `Tasks::prepare_facts` and `confirm_facts` for one task in any
+sequence of promotions, notices, settlements and batches, including failed
+appends: its journal facts begin with its one `TaskStarted`
 ([`Bruh.Lifecycle.TaskFacts.fixed_started_first`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)),
-a `TaskStarted` never waits for a result already committed and the next batch
-takes one that waits for none
+a `TaskStarted` never waits for a result already committed and the next
+successfully appended batch takes one that waits for none
 ([`Bruh.Lifecycle.TaskFacts.fixed_start_is_released`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)),
 and the spool goes only once the collecting call's result is committed
 ([`Bruh.Lifecycle.TaskFacts.fixed_spool_after_result`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)).
@@ -246,13 +253,14 @@ releasing its result gates. Only a successful journal append removes the
 selected facts and releases those gates. A failed append leaves the facts,
 gates, and pending spool cleanup intact. If the journal accepted the batch
 but a later catalog or projection step fails, the facts are still committed
-and the spools can still be cleaned up. The model is the queue as implemented
-at its pin, one task of it; how the agent attributes a settlement to a call is
-not in it. The pin is before #171: there the agent took the facts and released
-the gates before it wrote the batch, and a failed write lost them
-([`Bruh.Lifecycle.TaskFacts.failed_commit_drops_task_facts`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)),
-which is why the three rules are proved for executions without a failed
-commit.
+and the spools can still be cleaned up. The model checks both retry cases
+from #167: a start survives a failed append and a retried settlement closes
+the task
+([`Bruh.Lifecycle.TaskFacts.retry_commits_task_facts`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)).
+The model treats selection through confirmation as one step. Producers that
+append facts during the write come after this step: confirmation removes only
+the selected positions. It models eligibility for spool cleanup, not filesystem
+success or retries, and assumes the gate each settlement is attributed to.
 
 **Proved** for the live table, in every interleaving of collectors,
 completion, cancellation and close: a background task never leaves the table
@@ -516,7 +524,9 @@ A session's resources (MCP servers, computer connections, configuration) get 4 s
 Proved for the awaits of the close: any number of sessions take what one does,
 at most 14.04 s when suspending and 12.04 s when closing
 ([`Bruh.Lifecycle.Deadline.hub_suspend_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean),
-[`Bruh.Lifecycle.Deadline.hub_close_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean)).
+[`Bruh.Lifecycle.Deadline.hub_close_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean));
+with the watchers' and the messaging's deadlines one `GRACE` more.
+Known gap: #170.
 That is the sessions' close alone. The rest of the daemon's stop (the server's
 own waits before it, the host's MCP servers and the final `process::shutdown`
 after it) shares the watchdog's 15 s with it, and the terminal's embedded host
@@ -671,7 +681,9 @@ leaves supervised commands running) and the next executor has the journal and
 the spools and nothing else. A result is committed when its call returns, also
 while other calls of its group still run (the model's step for it is enabled
 then:
-[`Bruh.Durable.result_commits_beside_a_running_sibling`](../../proofs/Bruh/Durable/Liveness.lean)),
+[`Bruh.Durable.result_commits_beside_a_running_sibling`](../../proofs/Bruh/Durable/Liveness.lean),
+and two launched calls reach such a state:
+[`Bruh.Durable.parallel_commit_reachable`](../../proofs/Bruh/Durable/Liveness.lean)),
 so an exit may come between two of them:
 
 - **The journal is the state.** The state every transition reads is the fold
@@ -684,8 +696,7 @@ so an exit may come between two of them:
   `TurnStarted`
   ([`Bruh.Durable.fold_working`](../../proofs/Bruh/Durable/Fold.lean)), and a
   reply is owed exactly when the last fact about its request is
-  `RequestAccepted`, counting only facts following any history-copy boundary.
-  The single-journal model proves this for histories without a copy boundary
+  `RequestAccepted`, counting only facts following any history-copy boundary
   ([`Bruh.Durable.fold_owed`](../../proofs/Bruh/Durable/Fold.lean)).
 - **Write ahead.** A call whose effect was started is named by a
   `CallsStarted` in the journal

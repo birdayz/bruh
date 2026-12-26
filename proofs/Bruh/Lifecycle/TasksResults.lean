@@ -58,7 +58,7 @@ theorem res_spawned (c : Bool) (pool : Pool) (vis : Bool) : Res (Task.spawned c 
   unfold Task.spawned
   constructor <;> grind [St.isOpen]
 
-theorem res_spawnedNested (c : Bool) : Res (Task.spawnedNested c) := by
+theorem res_spawnedNested (c : Bool) (j : Nat) : Res (Task.spawnedNested c j) := by
   unfold Task.spawnedNested Task.spawned
   constructor <;> grind [St.isOpen]
 
@@ -110,12 +110,12 @@ theorem res_promote {t : Task} (r : Res t) : Res t.promote := by
   unfold Task.promote
   constructor <;> grind [St.isOpen]
 
-theorem res_requeue {t : Task} (r : Res t) : Res t.requeue := by
+theorem res_requeue (signals : Nat → Bool) {t : Task} (r : Res t) : Res (t.requeue signals) := by
   obtain ⟨r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12⟩ := r
   unfold Task.requeue
   constructor <;> grind [St.isOpen]
 
-theorem res_release {t : Task} (r : Res t) : Res t.release := by
+theorem res_release (signals : Nat → Bool) {t : Task} (r : Res t) : Res (t.release signals) := by
   obtain ⟨r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12⟩ := r
   unfold Task.release
   constructor <;> grind [St.isOpen]
@@ -168,12 +168,12 @@ theorem resAll_step (s : State) (a : Act) (inv : ResAll s) : ResAll (apply s a) 
     rcases h with h | h
     · exact inv t h
     · exact h ▸ res_spawned _ pool vis
-  | spawnNested =>
+  | spawnNested j =>
     intro t h
     simp only [apply, List.mem_append, List.mem_singleton] at h
     rcases h with h | h
     · exact inv t h
-    · exact h ▸ res_spawnedNested _
+    · exact h ▸ res_spawnedNested _ _
   | reattach n =>
     intro t h
     simp only [apply, List.mem_append, List.mem_singleton] at h
@@ -194,8 +194,8 @@ theorem resAll_step (s : State) (a : Act) (inv : ResAll s) : ResAll (apply s a) 
   | cancel i => exact forall_modAt (fun _ r => res_cancel r) inv
   | cancelAttached i => exact forall_modAt (fun _ r => res_cancelAttached r) inv
   | promote i => exact forall_modAt (fun _ r => res_promote r) inv
-  | requeue i => exact forall_modAt (fun _ r => res_requeue r) inv
-  | release i => exact forall_modAt (fun _ r => res_release r) inv
+  | requeue i => exact forall_modAt (fun _ r => res_requeue _ r) inv
+  | release i => exact forall_modAt (fun _ r => res_release _ r) inv
   | collect i => exact forall_modAt (fun _ r => res_collect r) inv
   | observe i => exact forall_modAt (fun _ r => res_observe r) inv
   | unobserve i => exact forall_modAt (fun _ r => res_unobserve r) inv
@@ -239,7 +239,7 @@ theorem journal_facts_once (acts : List Act) (t : Task)
   cases h : t.openJ <;> simp_all <;> omega
 
 /-- The four conditions a background task can be in, read off `task::State`
-    (task.rs:46-54) and `Task::result`/`Task::collected` (task.rs:81-83). -/
+    (task.rs:47-55) and `Task::result`/`Task::collected` (task.rs:82-84). -/
 inductive Fate where
   /-- Queued or running: owned, cancellable. -/
   | running
@@ -250,7 +250,7 @@ inductive Fate where
   | cancelled
   deriving DecidableEq, Repr
 
-/-- The condition of `t` (task.rs:46-54, 81-83). -/
+/-- The condition of `t` (task.rs:47-55, 82-84). -/
 def Task.fate (t : Task) : Fate :=
   if t.st.isOpen then .running
   else if t.st = .cancelled then .cancelled
@@ -296,10 +296,10 @@ theorem background_task_accounted (acts : List Act) (t : Task)
 
     No scheduling discipline is assumed: a marker may be drained while its
     task is observed (`Act.drainObserved`). `accept_inbox` runs only between
-    model steps (agent.rs:1928), after every call of the previous response has
-    settled (`run_calls`, agent.rs:2245-2316), and an `Observation` lives only
-    inside such a call (crates/core/src/scheduling.rs:95;
-    crates/core/src/execution.rs:1541, on a hidden task), so the code does not
+    model steps (agent.rs:1954), after every call of the previous response has
+    settled (`run_calls`, agent.rs:2271-2342), and an `Observation` lives only
+    inside such a call (crates/core/src/scheduling.rs:101;
+    crates/core/src/execution.rs:1550, on a hidden task), so the code does not
     do that today, and the table no longer relies on it. -/
 theorem notice_is_owed (acts : List Act) (t : Task)
     (ht : t ∈ (run apply init acts).tasks) (hv : t.visible = true) (hr : t.result = true)
@@ -319,7 +319,7 @@ theorem unobserved_notice_is_queued (acts : List Act) (t : Task)
   grind
 
 /-- **`last_observer_queues_the_owed_marker`.** The step the guarantee rests
-    on (`Observation::drop`, task.rs:560-580): when the last observer of a
+    on (`Observation::drop`, task.rs:567-587): when the last observer of a
     ready, unnotified background task goes and a marker was drained meanwhile,
     it decides to push the marker again, and the debt is cleared. -/
 theorem last_observer_queues_the_owed_marker (t : Task) (hp : t.present = true)
@@ -355,7 +355,7 @@ theorem owed_observed_step (s : State) (a : Act)
     rcases h with h | h
     · exact inv t h
     · subst h; unfold Task.spawned; grind
-  | spawnNested =>
+  | spawnNested j =>
     intro t h
     simp only [apply, List.mem_append, List.mem_singleton] at h
     rcases h with h | h
@@ -406,7 +406,7 @@ theorem owed_only_while_observed (acts : List Act) (t : Task)
   invariant_run apply (fun s => ∀ t ∈ s.tasks, t.markerOwed = true → 0 < t.observers)
     owed_observed_step acts init (by intro t h; simp [init] at h) t ht hm
 
-/-- `a_marker_drained_while_observed_is_queued_again` (task.rs:2607-2620): two
+/-- `a_marker_drained_while_observed_is_queued_again` (task.rs:2796-2809): two
     observers, the marker drained while both observe, the first goes, then the
     second, which pushes the marker again. -/
 def owedMarkerTrace : List Act :=
@@ -434,7 +434,7 @@ theorem observed_marker_is_queued_again :
 
 /-- **`collected_owed_marker_is_not_queued_again`.**
     `an_owed_marker_collected_while_observed_is_not_queued_again`
-    (task.rs:2625-2635): the result is collected before the observer goes, so
+    (task.rs:2814-2824): the result is collected before the observer goes, so
     its drop queues nothing. -/
 theorem collected_owed_marker_is_not_queued_again :
     noticeView (run apply init
@@ -503,7 +503,7 @@ theorem terminal_is_final (s : State) (a : Act) (j : Nat) (t : Task)
     · rfl
   cases a with
   | spawn pool vis => exact ⟨t, getElem?_append_some _ hj, rfl⟩
-  | spawnNested => exact ⟨t, getElem?_append_some _ hj, rfl⟩
+  | spawnNested j => exact ⟨t, getElem?_append_some _ hj, rfl⟩
   | reattach n => exact ⟨t, getElem?_append_some _ hj, rfl⟩
   | restoreLost n => exact ⟨t, getElem?_append_some _ hj, rfl⟩
   | install i => exact via i _ (by unfold Task.install; grind)

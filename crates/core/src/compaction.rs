@@ -581,22 +581,44 @@ pub trait Compactor: Send {
     }
 }
 
-/// One managed compactor generation: the engine and when it runs.
+/// What an agent builds its engine from: the engine kind and its output
+/// policy. No other compaction setting is an engine input: triggers and
+/// strategies are resolved per request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EngineSettings {
+    pub engine: Engine,
+    pub structured_output: bool,
+}
+
+impl EngineSettings {
+    pub(crate) fn build(self) -> Box<dyn Compactor> {
+        match self.engine {
+            Engine::Default => Box::new(LlmCompactor {
+                structured_output: self.structured_output,
+            }),
+            Engine::Chunked => Box::new(ChunkedCompactor {
+                structured_output: self.structured_output,
+                ..Default::default()
+            }),
+        }
+    }
+}
+
+/// One managed compaction generation: a pure value, when compaction runs,
+/// how and with which engine. It holds no engine: each agent owns its engine
+/// and builds it from [`Instance::engine`] (see [`SharedCompactor`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instance {
     triggers: Triggers,
-    engine: Mutex<Box<dyn Compactor>>,
+    engine: EngineSettings,
     strategies: Strategies,
 }
 
 impl Instance {
-    pub fn new(engine: impl Compactor + 'static, triggers: Triggers) -> Self {
-        Self::boxed(Box::new(engine), triggers)
-    }
-
-    fn boxed(engine: Box<dyn Compactor>, triggers: Triggers) -> Self {
+    pub fn new(engine: EngineSettings, triggers: Triggers) -> Self {
         Instance {
             triggers,
-            engine: Mutex::new(engine),
+            engine,
             strategies: Strategies::default(),
         }
     }
@@ -605,27 +627,57 @@ impl Instance {
         &self.triggers
     }
 
+    pub fn engine(&self) -> EngineSettings {
+        self.engine
+    }
+
     /// Whether the engine reads [`InterceptorCx::grounding`], so the agent
     /// keeps the file ledger only when it is used.
     pub fn wants_grounding(&self) -> bool {
         self.strategies.grounded()
     }
 
-    #[cfg(test)]
-    pub(crate) async fn lock(&self) -> tokio::sync::MutexGuard<'_, Box<dyn Compactor>> {
-        self.engine.lock().await
-    }
 }
 
+/// One agent's engine and the settings it was built for; `None` for an
+/// engine its installation supplied, which is never replaced.
+struct EngineSlot {
+    built_for: Option<EngineSettings>,
+    engine: Box<dyn Compactor>,
+}
+
+/// One agent's compaction: the managed generations it pins, shared with the
+/// other agents of its conversation, and the engine it alone owns. Clones
+/// (the interceptor's and the agent's) share that engine; each installation
+/// ([`crate::plugin::PluginHost::managed_compactor`]) gets its own.
 #[derive(Clone)]
-pub(crate) struct SharedCompactor(pub(crate) crate::managed::Managed<Instance>);
+pub(crate) struct SharedCompactor {
+    generations: crate::managed::Managed<Instance>,
+    engine: std::sync::Arc<Mutex<Option<EngineSlot>>>,
+}
 
 impl SharedCompactor {
+    /// An agent's compaction over managed generations: its engine is built
+    /// when it first compacts.
+    pub(crate) fn managed(generations: crate::managed::Managed<Instance>) -> Self {
+        SharedCompactor {
+            generations,
+            engine: Default::default(),
+        }
+    }
+
+    /// An installation's own engine with a fixed trigger.
     pub(crate) fn new(compactor: impl Compactor + 'static, trigger: Trigger) -> Self {
-        SharedCompactor(crate::managed::Managed::fixed(Instance::new(
-            compactor,
-            Triggers::fixed(trigger),
-        )))
+        SharedCompactor {
+            generations: crate::managed::Managed::fixed(Instance::new(
+                EngineSettings::default(),
+                Triggers::fixed(trigger),
+            )),
+            engine: std::sync::Arc::new(Mutex::new(Some(EngineSlot {
+                built_for: None,
+                engine: Box::new(compactor),
+            }))),
+        }
     }
 
     pub(crate) async fn compact(
@@ -635,18 +687,40 @@ impl SharedCompactor {
         model: &str,
         cx: &mut dyn InterceptorCx,
     ) -> Result<Option<Vec<Item>>> {
-        let instance = self.0.pin()?;
-        let shape = instance.strategies.resolve(provider, model);
-        instance
-            .engine
-            .lock()
-            .await
-            .compact_with(history, &shape, cx)
+        let instance = self.generations.pin()?;
+        self.compact_with(&instance, history, provider, model, cx)
             .await
     }
 
+    /// Compact with this agent's engine for `instance`. The engine, and with
+    /// it its resumable state, is replaced only when the engine settings
+    /// differ from the ones it was built for, and only here, before a
+    /// compaction starts.
+    async fn compact_with(
+        &self,
+        instance: &Instance,
+        history: &[Item],
+        provider: &crate::provider::ProviderId,
+        model: &str,
+        cx: &mut dyn InterceptorCx,
+    ) -> Result<Option<Vec<Item>>> {
+        let shape = instance.strategies.resolve(provider, model);
+        let mut slot = self.engine.lock().await;
+        let current = slot
+            .as_ref()
+            .is_some_and(|slot| slot.built_for.is_none_or(|built| built == instance.engine));
+        if !current {
+            *slot = Some(EngineSlot {
+                built_for: Some(instance.engine),
+                engine: instance.engine.build(),
+            });
+        }
+        let slot = slot.as_mut().expect("the engine was just built");
+        slot.engine.compact_with(history, &shape, cx).await
+    }
+
     pub(crate) fn wants_grounding(&self) -> bool {
-        self.0
+        self.generations
             .pin()
             .is_ok_and(|instance| instance.wants_grounding())
     }
@@ -654,7 +728,11 @@ impl SharedCompactor {
     /// The trigger for the provider instance and model this call goes to.
     #[cfg(test)]
     fn trigger(&self, call: &ModelCall) -> Result<Trigger> {
-        Ok(self.0.pin()?.triggers.resolve(&call.provider, &call.model))
+        Ok(self
+            .generations
+            .pin()?
+            .triggers
+            .resolve(&call.provider, &call.model))
     }
 }
 
@@ -881,15 +959,12 @@ impl ModelInterceptor for CompactorInterceptor {
         };
         // One generation for the decision and the compaction it starts: a
         // reload meanwhile applies from the next step.
-        let instance = self.compactor.0.pin()?;
+        let instance = self.compactor.generations.pin()?;
         let trigger = instance.triggers.resolve(&sent.provider, &sent.model);
         if should_compact(&sent, trigger) {
-            let shape = instance.strategies.resolve(&sent.provider, &sent.model);
-            let history = instance
-                .engine
-                .lock()
-                .await
-                .compact_with(&call.history, &shape, cx)
+            let history = self
+                .compactor
+                .compact_with(&instance, &call.history, &sent.provider, &sent.model, cx)
                 .await
                 .context("automatic compaction failed")?
                 .filter(|history| history != &call.history);
@@ -920,16 +995,13 @@ pub fn install_with_config(host: &mut crate::plugin::PluginHost, config: Config)
 /// Pure construction from one configuration snapshot, validated by
 /// [`Config::validate`]. Reload is runtime-owned.
 pub fn build(config: Config) -> Instance {
-    let engine: Box<dyn Compactor> = match config.engine {
-        Engine::Default => Box::new(LlmCompactor {
+    let mut instance = Instance::new(
+        EngineSettings {
+            engine: config.engine,
             structured_output: config.structured_output,
-        }),
-        Engine::Chunked => Box::new(ChunkedCompactor {
-            structured_output: config.structured_output,
-            ..Default::default()
-        }),
-    };
-    let mut instance = Instance::boxed(engine, config.triggers());
+        },
+        config.triggers(),
+    );
     instance.strategies = config.strategies();
     instance
 }
@@ -1737,6 +1809,8 @@ fn summary_input(history: &[Item]) -> Vec<Item> {
 mod child_tests;
 #[cfg(test)]
 mod default_tests;
+#[cfg(test)]
+mod engine_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2485,7 +2559,7 @@ mod tests {
             ..Default::default()
         };
         let configured = CompactorInterceptor {
-            compactor: SharedCompactor(crate::managed::Managed::fixed(build(config))),
+            compactor: SharedCompactor::managed(crate::managed::Managed::fixed(build(config))),
         };
         assert!(configured.should_compact(&call(Some(100_000), Some(1_000_000))));
         let mut elsewhere = call(Some(100_000), Some(1_000_000));

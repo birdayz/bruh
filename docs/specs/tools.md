@@ -279,7 +279,7 @@ the model is the loop's pinned snapshot beside arbitrary publications, with a
 snapshot as an opaque value). Calls recovered after a restart are routed through
 the catalog at recovery, since the advertised one no longer exists. An auxiliary
 request that carries the conversation's prefix, such as a compaction summary,
-takes its system prompt and its tools from one snapshot too. Known gap: #105.
+takes its system prompt and its tools from one snapshot too.
 
 A definition change does not itself wake an idle model and does not become a
 conversation item. A producer that also needs model attention uses the ordinary

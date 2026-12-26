@@ -203,9 +203,12 @@ can supply other implementations of the same trait.
 Application compactor instances are managed by the shared
 [configuration runtime](configuration.md), not by a compactor-specific watcher.
 Automatic and manual compaction pin the same managed handle for the entire
-operation. Engine/output-mode/trigger/strategy changes build a replacement for subsequent work;
-in-flight fragments continue unchanged. Unrelated settings retain the existing
-instance and its resumable checkpoints. Each session owns its own generations.
+operation. The managed value holds the triggers, the strategy settings and the
+engine's settings, not the engine: each agent owns its engine and builds it from
+the engine kind and output mode it pins. An engine/output-mode change replaces
+the agent's engine when its next compaction starts; in-flight fragments continue
+unchanged. Trigger, strategy and unrelated changes do not replace the engine.
+Agents never share an engine, within a session or across sessions.
 
 The `default` engine makes **one logical auxiliary generation request**, subject
 to core's ordinary same-request retry policy. It uses the
@@ -283,10 +286,10 @@ with a rolling checkpoint. Neither a huge tool argument nor an already oversized
 session requires an oversized chunked-engine request. The default engine has no
 64 KiB input cap: a rejected request leaves history unchanged and reports the
 error, without launching a second strategy.
-The chunked engine caches completed fragments by exact transcript prefix for the
-life of the compactor: failure or cancellation can resume that work, including
-when new input has arrived. Changed prefixes invalidate the cache; process restart
-recomputes it.
+The chunked engine caches completed fragments for the life of the agent's
+engine. After failure or cancellation, it can reuse them when the retry still
+summarizes in fragments and the transcript begins with the completed prefix,
+even after new input or a strategy edit. A process restart discards the cache.
 
 Both engines report completed/total transcript bytes for automatic and manual
 compaction. Each summarizer request has a five-minute deadline; cancellation

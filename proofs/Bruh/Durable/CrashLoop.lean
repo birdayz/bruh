@@ -13,8 +13,8 @@ the count is bounded.
 
 Code modelled: `Durable::apply` (`crates/core/src/durable.rs:158-166`, the
 `CallsStarted` arm), `Durable::may_resume` (`crates/core/src/durable.rs:239-241`),
-`Agent::recover` (`crates/core/src/agent.rs:772-831`), `Agent::replay_continuing`
-(`crates/core/src/agent.rs:1241-1305`), `Agent::run_calls` (`crates/core/src/agent.rs:2245-2433`).
+`Agent::recover` (`crates/core/src/agent.rs:772-826`), `Agent::replay_continuing`
+(`crates/core/src/agent.rs:1242-1306`), `Agent::run_calls` (`crates/core/src/agent.rs:2271-2342`).
 -/
 import Bruh.Durable.Guarantees
 

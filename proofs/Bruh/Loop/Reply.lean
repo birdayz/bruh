@@ -12,8 +12,8 @@ What is modelled
   `Event::FinalResponse { text }` replaces it (lib.rs:3294).
 * Across sessions, `messaging::Ledger::final_text` (crates/core/src/messaging.rs:172): cleared
   when a request is accepted (messaging.rs:222-226), set by a response without tool calls
-  (`commit_message_response`, crates/core/src/inbox.rs:514-528; crates/core/src/agent.rs:2191-2197).
-* The step in which the model says nothing and nothing was owed (crates/core/src/agent.rs:2088-2096):
+  (`commit_message_response`, crates/core/src/inbox.rs:522-536; crates/core/src/agent.rs:2217-2223).
+* The step in which the model says nothing and nothing was owed (crates/core/src/agent.rs:2114-2122):
   it emits no final-response event and leaves the ledger alone.
 
 Since #108 the code is the specs' reading for a request read in the turn: a joined descendant
@@ -37,7 +37,7 @@ namespace Bruh.Loop.Reply
 
 /-- What happens in a turn, as far as its answer text is concerned: the items and final-response
 events the watcher folds (crates/agents/src/lib.rs:2972-3013, 3292-3295) and the silent step
-(crates/core/src/agent.rs:2088-2096). -/
+(crates/core/src/agent.rs:2114-2122). -/
 inductive Ev where
   /-- A request is accepted into the turn. -/
   | request

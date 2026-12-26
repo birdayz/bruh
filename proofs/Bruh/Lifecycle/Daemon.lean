@@ -39,7 +39,7 @@ structure Conv where
   /-- `Conversation::in_flight`: RPCs holding a lease. -/
   leases : Nat := 0
   /-- Queued input, owned operations still running or holding an uncollected
-      result, or agents with work (`Activity::has_work`, task.rs:441-450;
+      result, or agents with work (`Activity::has_work`, task.rs:448-457;
       `Agents::has_work`, crates/agents/src/lib.rs:2325-2329; the inbox). -/
   work : Bool := false
   /-- A turn is running. -/

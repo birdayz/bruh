@@ -135,13 +135,27 @@ failed settings are not retried on unrelated edits. Reverting to the active valu
 clears that failure without rebuilding.
 
 Reload changes publication, never conversation history. Compaction engines know
-nothing about watchers or config updates. The application factory chooses the
-engine; both automatic and manual dispatch pin the same managed compactor handle.
-A multi-request compaction keeps its engine/output policy until completion or
-cancellation. Engine changes discard its private resumable state only when that
-generation retires. Known gap: #105.
-Retry policy is pinned for an operation, not changed during a
-backoff. The palette and the TUI's `resize-scrollback` and `scrollback-items`
+nothing about watchers or config updates. The `compaction` section is published
+as one managed value: the triggers, the strategy settings and their overrides,
+the engine kind, and the engine's output policy (`structured_output`).
+Automatic and manual dispatch pin that value once per operation, so the trigger
+that decides and the engine kind, strategies and output policy that compact come
+from one generation, and a multi-request compaction keeps them until it
+completes or is cancelled.
+
+The engine is not part of the managed value. Each agent owns its engine, built
+for the engine kind and output policy it last pinned. Agents never share an
+engine: one agent's compaction neither waits for another's nor touches its
+resumable state. An agent replaces its engine, and with it the engine's private
+resumable state, only when the engine kind or the output policy it pins differs
+from the one its engine was built for. It does so when it next starts a
+compaction, never during one. A change of a trigger, a strategy setting or an
+override alone publishes a new generation without replacing the engine or
+resetting its checkpoint. On retry, the chunked engine reuses completed
+fragments only if the new operation still summarizes in fragments and the
+transcript begins with the completed prefix.
+
+Retry policy is pinned for an operation, not changed during a backoff. The palette and the TUI's `resize-scrollback` and `scrollback-items`
 policy are read by a terminal when it starts, which keeps them: a change applies
 to the next terminal (RFC 0037, stage 2). Their sections are still owned here,
 so an edit to them is accepted, not reported as needing a restart.
@@ -309,9 +323,9 @@ construction fails in one section is applied in the others.
 
 ## Application wiring
 
-CLI/TUI and web use the file-backed validated hub. Each agent owns its own
-managed compactor generations; separate sessions never share resumable checkpoints.
-Known gap: #105.
+CLI/TUI and web use the file-backed validated hub. The agents of a conversation
+share its managed `compaction` value and each owns its engine. Separate agents,
+and separate sessions, never share an engine or a resumable checkpoint.
 Headless frontends explicitly declare unused UI/computer settings rather than
 silently claiming to apply them.
 

@@ -1197,20 +1197,23 @@ Core implements this settlement with `Handoffs::put_settled` and `Settle`.
 The operations are registered nested in each agent's catalog when it has a
 coordinator; an agent without `script` has no use for them.
 
-**Proved:** once the execution has ended, every value handed to it was taken
-by it, dropped with its table or given back to its producer, exactly one of
-the three, and left the table once
-([`Bruh.Lifecycle.Handoffs.value_has_one_fate`](../../proofs/Bruh/Lifecycle/Handoffs.lean));
-nothing is taken after the end
-([`Bruh.Lifecycle.Handoffs.nothing_taken_after_end`](../../proofs/Bruh/Lifecycle/Handoffs.lean));
-and what the execution holds is released exactly when it finished and
-dropped exactly when it was cancelled
+**Proved:** once the table closes, each value has left the waiting set once:
+taken, sent directly to fallback on overflow, dropped untaken or refused
+([`Bruh.Lifecycle.Handoffs.value_has_one_fate`](../../proofs/Bruh/Lifecycle/Handoffs.lean)).
+Nothing is taken after close
+([`Bruh.Lifecycle.Handoffs.nothing_taken_after_end`](../../proofs/Bruh/Lifecycle/Handoffs.lean)).
+Holds are released on return (including failure) or dropped if cancellation
+closes the table first; later cancellation does not take a release back
 ([`Bruh.Lifecycle.Handoffs.hold_released_or_dropped`](../../proofs/Bruh/Lifecycle/Handoffs.lean)).
-In the model a value is only ready or not, and what dropping it means is the
-value's own business. Its terminal step describes closing the coordinator's
-table and settling its holds, not the later publication of a task result.
-Provisional takes retained across that interval and their fallback are not
-modelled.
+A provisional take survives coordinator return until the worker decides it
+once, keeping it only on success without overflow
+([`Bruh.Lifecycle.Handoffs.provisional_take_decided_once`](../../proofs/Bruh/Lifecycle/Handoffs.lean),
+[`Bruh.Lifecycle.Handoffs.worker_decides_after_close`](../../proofs/Bruh/Lifecycle/Handoffs.lean)).
+Overflow sends the offending reply to fallback immediately
+([`Bruh.Lifecycle.Handoffs.overflow_recovers_the_reply`](../../proofs/Bruh/Lifecycle/Handoffs.lean)).
+The model takes readiness, budget overflow and the worker's result as inputs.
+It checks the choice of callback, not its effect, the budget arithmetic or
+when the result is published.
 
 Session IDs/cursors are opaque catalog handles scoped to the granted store and
 execution. Supplying an arbitrary path cannot read a journal. No store supplied
