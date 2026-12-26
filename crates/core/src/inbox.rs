@@ -875,15 +875,32 @@ impl Inbox {
         let mut restored = 0;
         let mut done = Vec::new();
         // Use the handle already shared by producers if one was installed.
-        let store = self.inner.queue.lock().unwrap().durable.clone().unwrap_or(store);
+        let store = self
+            .inner
+            .queue
+            .lock()
+            .unwrap()
+            .durable
+            .clone()
+            .unwrap_or(store);
         let entries = store.list()?;
         let mut queue = self.inner.queue.lock().unwrap();
         let generation = queue.generation;
-        let mut queued: std::collections::HashSet<_> = queue.entries.iter()
+        let mut queued: std::collections::HashSet<_> = queue
+            .entries
+            .iter()
             .filter(|entry| !entry.is_stale(generation))
             .filter_map(|entry| entry.stored.as_ref().map(|stored| stored.id.clone()))
             .collect();
-        for entry in entries {
+        let order = (!queued.is_empty() && entries.len() > 1).then(|| {
+            entries
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| (entry.id.clone(), index))
+                .collect::<std::collections::HashMap<_, _>>()
+        });
+        let mut missing = Vec::new();
+        for (rank, entry) in entries.into_iter().enumerate() {
             if accepted.contains(&entry.id) {
                 done.push(entry.id);
                 continue;
@@ -911,7 +928,40 @@ impl Inbox {
                 store: store.clone(),
             };
             queue.enqueue_stored(item, Some(stored));
+            if order.is_some() {
+                missing.push((rank, queue.entries.pop_back().expect("just enqueued")));
+            }
             restored += 1;
+        }
+        if let Some(order) = order
+            && !missing.is_empty()
+        {
+            // Splice missing inputs before their first later live entry in
+            // store order. Never reorder retained entries: in particular,
+            // agent feedback and task markers share a FIFO across commands.
+            let mut merged = VecDeque::with_capacity(queue.entries.len() + missing.len());
+            let mut missing = missing.into_iter().peekable();
+            for entry in queue.entries.drain(..) {
+                if !entry.is_stale(generation)
+                    && let Some(rank) = entry
+                        .stored
+                        .as_ref()
+                        .and_then(|stored| order.get(&stored.id))
+                {
+                    while missing.peek().is_some_and(|(earlier, _)| earlier < rank) {
+                        merged.push_back(missing.next().expect("peeked missing entry").1);
+                    }
+                }
+                merged.push_back(entry);
+            }
+            merged.extend(missing.map(|(_, entry)| entry));
+            // A subsequent failed drain restores envelopes by queue order.
+            // Delivery IDs are separate and do not change on reload.
+            for entry in &mut merged {
+                queue.next_entry += 1;
+                entry.order = queue.next_entry;
+            }
+            queue.entries = merged;
         }
         // A deferred writer can open its store late. Publish it only after
         // enqueuing the snapshot, so a first producer's put cannot appear
@@ -1763,7 +1813,7 @@ impl Inbox {
         id
     }
 
-    /// Acquire a bounded slice, merging eligible entries in enqueue order.
+    /// Acquire a bounded slice, merging eligible entries in current queue order.
     ///
     /// Commands block subsequent user intent, not current-work feedback. Stale
     /// native input is also acquired for disposition, never model delivery. The
@@ -1848,7 +1898,7 @@ impl Iterator for Drained {
 }
 
 impl Drained {
-    /// A known pre-append failure can retry the current envelope too.
+    /// Restore the current envelope if its own append was not attempted.
     pub(crate) fn retry(&mut self, envelope: Envelope) {
         if envelope.input_id.is_some() {
             debug_assert_eq!(self.acceptance.ids.last().copied(), envelope.input_id);

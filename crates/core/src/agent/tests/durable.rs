@@ -421,6 +421,244 @@ async fn queued_input_is_kept_until_accepted() {
     }));
 }
 
+/// Replaying the same journal must not forget a durable tail merely because
+/// a failed commit left it in the old queue projection.
+#[tokio::test]
+async fn replay_keeps_the_durable_tail_after_a_failed_input_commit() {
+    struct FreshHandle(Arc<dyn DurableInbox>);
+    impl DurableInbox for FreshHandle {
+        fn put(&self, input: &crate::session::StoredInput) -> Result<()> {
+            self.0.put(input)
+        }
+        fn remove(&self, ids: &[String]) -> Result<()> {
+            self.0.remove(ids)
+        }
+        fn list(&self) -> Result<Vec<crate::session::StoredInput>> {
+            self.0.list()
+        }
+    }
+
+    struct RefuseTwice(WithInbox, usize);
+    impl SessionWriter for RefuseTwice {
+        fn path(&self) -> &Path {
+            self.0.path()
+        }
+        fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+            if self.1 != 0
+                && records.iter().any(|record| {
+                    matches!(
+                        record,
+                        SessionRecord::Item(Item::Message {
+                            role: Role::User,
+                            ..
+                        })
+                    )
+                })
+            {
+                self.1 -= 1;
+                anyhow::bail!("nothing appended");
+            }
+            self.0.append_records(records)
+        }
+        fn sync(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn durable_inbox(&self) -> Option<Arc<dyn DurableInbox>> {
+            self.0
+                .durable_inbox()
+                .map(|store| Arc::new(FreshHandle(store)) as Arc<dyn DurableInbox>)
+        }
+    }
+
+    let store = Arc::new(MemoryInbox::default());
+    let mut agent = agent(Script::new(vec![vec![Item::assistant("done")]])).with_session(Box::new(
+        RefuseTwice(WithInbox(RecordingSession::default(), store.clone()), 2),
+    ));
+    let inbox = agent.inbox();
+    inbox.push_user("failed input");
+    inbox.push_action(crate::action::Action::Effort(None));
+    inbox.push_user("durable human tail");
+    for text in ["first agent tail", "second agent tail"] {
+        let mut reply = crate::plugin::PluginInput::new(text, Vec::new());
+        reply.origin = Some(crate::item::MessageOrigin::Agent);
+        inbox.push_plugin(reply);
+    }
+    let tail_ids = || {
+        inbox
+            .delivery()
+            .inputs
+            .into_iter()
+            .filter(|input| {
+                input.state == crate::delivery::State::Queued && input.preview.ends_with("tail")
+            })
+            .map(|input| input.id)
+            .collect::<Vec<_>>()
+    };
+    let expected_ids = tail_ids();
+    assert_eq!(expected_ids.len(), 3);
+    let (tx, _rx) = crate::event::channel();
+    for _ in 0..2 {
+        assert!(agent.run_pending(&tx).await.is_err());
+        // A failed acceptance restores even entries which passed the
+        // command to their original position in the live queue.
+        assert_eq!(
+            inbox.pending_users(),
+            [
+                "durable human tail",
+                "first agent tail",
+                "second agent tail"
+            ]
+        );
+        assert_eq!(store.list().unwrap().len(), 4);
+        agent.resume(agent.records().to_vec()).unwrap();
+        assert_eq!(tail_ids(), expected_ids);
+        assert_eq!(
+            inbox.pending_users(),
+            [
+                "failed input",
+                "durable human tail",
+                "first agent tail",
+                "second agent tail"
+            ]
+        );
+    }
+    agent.run_pending(&tx).await.unwrap();
+    assert!(store.list().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_notice_batch_does_not_discard_the_unattempted_text() {
+    struct RefuseNotices(RecordingSession);
+    impl SessionWriter for RefuseNotices {
+        fn path(&self) -> &Path {
+            self.0.path()
+        }
+        fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+            if records.iter().any(|record| {
+                matches!(
+                    record,
+                    SessionRecord::Item(Item::Message {
+                        role: Role::User,
+                        ..
+                    })
+                )
+            }) {
+                anyhow::bail!("uncertain notice append");
+            }
+            self.0.append_records(records)
+        }
+        fn sync(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut a = agent(Script::new(vec![]))
+        .with_session(Box::new(RefuseNotices(RecordingSession::default())));
+    let inbox = a.inbox();
+    let one = a.tasks().spawn("one", "{}", async { Done::ok("one") });
+    let two = a.tasks().spawn("two", "{}", async { Done::ok("two") });
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while inbox
+            .delivery()
+            .inputs
+            .iter()
+            .filter(|input| [Some(one), Some(two)].contains(&input.operation_id))
+            .count()
+            != 2
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    inbox.push_user("text was not attempted");
+    inbox.push_user("unread tail");
+    let (tx, _rx) = crate::event::channel();
+    assert!(format!("{:#}", a.accept_inbox(&tx).unwrap_err()).contains("uncertain notice append"));
+    let inputs = inbox.delivery().inputs;
+    for id in [one, two] {
+        assert!(inputs.iter().any(|input| input.operation_id == Some(id)
+            && input.state == crate::delivery::State::Discarded));
+    }
+    assert!(
+        inputs
+            .iter()
+            .any(|input| input.preview == "text was not attempted"
+                && input.state == crate::delivery::State::Queued)
+    );
+    assert_eq!(
+        inbox.pending_users(),
+        ["text was not attempted", "unread tail"]
+    );
+}
+
+#[test]
+fn replay_splices_missing_inputs_without_reordering_task_feedback() {
+    use crate::inbox::Entry;
+
+    let store = Arc::new(MemoryInbox::default());
+    let mut agent = agent(Script::new(vec![])).with_session(Box::new(WithInbox(
+        RecordingSession::default(),
+        store.clone(),
+    )));
+    let inbox = agent.inbox();
+    let note = |text| {
+        let mut input = crate::plugin::PluginInput::new(text, Vec::new());
+        input.origin = Some(crate::item::MessageOrigin::Agent);
+        inbox.push_plugin(input).unwrap()
+    };
+    let first = note("first note");
+    inbox.push_task_finished(7);
+    let last = note("last note");
+    inbox.push_task_finished(8);
+    let stored = store.list().unwrap();
+    for (id, seq) in [
+        ("prefix", 0),
+        ("~middle", stored[1].seq - 1),
+        ("suffix", stored[1].seq + 1),
+    ] {
+        store
+            .put(&StoredInput {
+                id: id.into(),
+                seq,
+                input: StoredInputKind::User { text: id.into() },
+            })
+            .unwrap();
+    }
+    agent.resume(agent.records().to_vec()).unwrap();
+    let notes = inbox.delivery().inputs.into_iter().filter_map(|input| {
+        (input.state == crate::delivery::State::Queued && input.preview.ends_with("note"))
+            .then_some(input.id)
+    });
+    assert_eq!(notes.collect::<Vec<_>>(), [first, last]);
+    // Leave the spliced middle and suffix unattempted when the prefix fails.
+    let mut slice = inbox.drain_tracked();
+    assert_eq!(slice.next().unwrap().entry, Entry::User("prefix".into()));
+    drop(slice);
+    let order = inbox
+        .drain()
+        .into_iter()
+        .map(|entry| match entry {
+            Entry::User(text) => text,
+            Entry::Plugin { input, .. } => input.text.expect("text note"),
+            Entry::TaskFinished(7) => "task marker".into(),
+            Entry::TaskFinished(8) => "later task marker".into(),
+            other => panic!("unexpected entry: {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        order,
+        [
+            "first note",
+            "task marker",
+            "~middle",
+            "last note",
+            "later task marker",
+            "suffix"
+        ]
+    );
+}
+
 #[test]
 fn producer_feedback_is_kept_only_for_its_own_conversation() {
     let store = Arc::new(MemoryInbox::default());

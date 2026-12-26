@@ -14,8 +14,9 @@ execution or when its documented
 [foreground handoff](scheduling.md#foreground-background-and-wait-deadlines)
 came due; input enters the
 next provider request after the current response's tool results are committed.
-One ordered queue retains enqueue order; eligibility and bounded draining
-distinguish the two logical classes. Core's
+One queue normally follows enqueue order. Eligibility and bounded draining
+distinguish the two logical classes; [same-journal replay](#draining-and-waking)
+can insert missing durable input among retained entries. Core's
 per-input delivery ledger distinguishes queued, durably accepted, submitted and
 discarded input, independently of display latency; see the scheduling spec.
 
@@ -373,14 +374,15 @@ empty provider requests.
   [`Bruh.Loop.Inbox.taken_once`](../../proofs/Bruh/Loop/Inbox.lean),
   [`Bruh.Loop.Inbox.no_loss`](../../proofs/Bruh/Loop/Inbox.lean)).
 - *In order.* Within each class, entries are accepted in the order they were
-  queued, and none is overtaken by a later entry of its class
+  queued, and none is overtaken by a later entry of its class during ordinary
+  draining, which does not include same-journal replay
   ([`Bruh.Loop.Inbox.taken_in_order`](../../proofs/Bruh/Loop/Inbox.lean),
   [`Bruh.Loop.Inbox.no_overtaking`](../../proofs/Bruh/Loop/Inbox.lean)).
   Human input behind a running command waits for it
   ([`Bruh.Loop.Inbox.running_command_blocks_human_input`](../../proofs/Bruh/Loop/Inbox.lean)).
   A compaction a script requested with `context.compact` is outside this order:
   it may be claimed ahead of earlier user intents.
-- *Bounded waiting.* An agent message, runtime input or task marker with `n`
+- *Bounded waiting.* Between reloads, an agent message, runtime input or task marker with `n`
   entries queued ahead of it is accepted within `n + 1` boundaries unless it is
   withdrawn first, whatever commands and blocked human input are among them
   ([`Bruh.Loop.Inbox.feedback_accepted_within`](../../proofs/Bruh/Loop/Inbox.lean)).
@@ -400,10 +402,19 @@ When committing an input fails, acceptance stops there. Unattempted entries
 from the slice return to the queue in their original order; they are not
 marked discarded. If publishing a required marker fails before append, the
 triggering input is requeued too, without advancing the producer revision.
-An uncertain journal append poisons the session until it
-is reopened, which also restores unaccepted durable entries. The model's
-[discarded-tail counterexample](../../proofs/Bruh/Loop/Inbox.lean) describes
-behavior before the tail was preserved.
+An uncertain journal append poisons the session until it is reopened. If the
+append was a batch of already claimed task notices, those markers are discarded;
+the text entry that was to follow the batch was not attempted and returns to
+its place in the live queue with the rest of the tail.
+
+Replay restores unaccepted entries from the [durable inbox](session.md). A
+missing durable entry goes before the first live entry with a later durable
+store rank, or at the end if none exists. Envelopes that remain deliverable on
+reload keep their relative order and delivery IDs. Other envelopes, such as
+non-durable runtime notes of the previous generation, may be discarded.
+A retained task marker can precede a restored note with no later durable anchor.
+The [failed-commit model](../../proofs/Bruh/Loop/Inbox.lean) preserves the
+unattempted tail in its original queue order, excluding reload and batching.
 
 ## The root's loop
 

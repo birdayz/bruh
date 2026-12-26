@@ -2979,12 +2979,22 @@ impl Agent {
         let mut appended = 0;
 
         while let Some(envelope) = entries.next() {
+            if matches!(envelope.entry, InboxEntry::User(_) | InboxEntry::Plugin { .. }) {
+                match self.append_task_notifications(&mut notifications, tx) {
+                    Ok(count) => appended += count,
+                    Err(error) => {
+                        // The failed append belonged to the claimed task
+                        // markers, not to the following text entry.
+                        entries.retry(envelope);
+                        return Err(error);
+                    }
+                }
+            }
             let retry = envelope.clone();
             let result = (|| -> Result<()> {
                 let ids: Vec<_> = envelope.input_id.into_iter().collect();
                 match envelope.entry {
                     InboxEntry::User(text) => {
-                        appended += self.append_task_notifications(&mut notifications, tx)?;
                         let mut next = self.state.clone();
                         let at = next.accept_input(text)?;
                         let record = self.records().len();
@@ -3012,7 +3022,6 @@ impl Agent {
                         appended += 1;
                     }
                     InboxEntry::Plugin { input, generation } => {
-                        appended += self.append_task_notifications(&mut notifications, tx)?;
                         if generation != self.inbox.generation() {
                             crate::inbox::Stored::forget(envelope.stored);
                             self.inbox
