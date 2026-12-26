@@ -2061,7 +2061,7 @@ struct TakesThenEnds;
 #[async_trait]
 impl Coordinator for TakesThenEnds {
     async fn execute(&self, args: Value, host: Arc<dyn Host>) -> Result<Value, String> {
-        let ticket = host.call("hand", json!({})).await?["ticket"]
+        let ticket = host.call("hand", json!({ "value": "answer" })).await?["ticket"]
             .as_u64()
             .unwrap();
         let handoffs = host.handoffs().expect("an execution has a handoff table");
