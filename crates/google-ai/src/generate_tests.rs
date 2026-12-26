@@ -410,6 +410,34 @@ async fn parallel_calls_keep_their_signatures_and_replay_verbatim() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn stop_finishes_before_late_events_or_transport_idle() {
+    use futures_util::{StreamExt, stream};
+
+    let provider = GoogleAi::api_key_for_test("test", "http://unused");
+    let (tx, _rx) = bruh_core::event::channel();
+    for (suffix, stall) in [(call_turn(), false), (String::new(), true)] {
+        let bytes = bytes::Bytes::from(text_turn("STOP") + &suffix);
+        let body = stream::iter([Ok(bytes)]).chain(stream::pending().take(usize::from(stall)));
+        let (items, usage, _) = provider
+            .generation(
+                &request(PRO, &[], &[], None),
+                std::time::Instant::now(),
+                body,
+                &tx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(usage.input, 50);
+        assert_eq!(usage.output, 552);
+        assert!(
+            items
+                .iter()
+                .all(|item| !matches!(item, Item::ToolCall { .. }))
+        );
+    }
+}
+
 #[tokio::test]
 async fn truncated_refused_blocked_and_error_streams_fail() {
     let items = [user("hi")];

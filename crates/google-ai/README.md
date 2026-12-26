@@ -133,7 +133,8 @@ reasoning (with the signature as opaque data), text and tool calls.
 `requires_action` succeed, `incomplete` is an output-limit failure, anything
 else fails; a stream that ends without it is a retryable interruption. Usage
 maps `total_input_tokens` (including cached), `total_cached_tokens`, and output
-plus `total_thought_tokens`.
+plus `total_thought_tokens`. Both APIs stop reading at their terminal event,
+without waiting for a peer close or processing later events.
 
 ### `api: generate_content`
 
