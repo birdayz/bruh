@@ -356,8 +356,9 @@ Adjacent task markers may share one accepted Item but retain separate input IDs.
 Rejected plugin input, stale generations and obsolete task markers receive an
 explicit disposition. An input removed for acceptance is still queued until it
 commits; a failed commit must not leave it falsely labelled accepted. After a
-failed commit the rest of the drained slice is queued again, not labelled
-discarded ([input](input.md#draining-and-waking)). The label of a session
+failed commit, acceptance restores the remaining slice in order, unless an
+entry was revoked or withdrawn while drained. Subsequent failed-turn
+settlement can still withdraw unread requests ([input](input.md#draining-and-waking)). The label of a session
 message records what its sender can know: one whose owner handle is revoked
 between its drain and its commit is committed, and still gets no acceptance
 and the outcome interrupted

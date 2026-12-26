@@ -20,6 +20,8 @@ What the model hides (abstractions)
   separately by `FStep.drainFail` (see `commit_failure_keeps_slice_tail`). Task markers are
   committed in batches: when a batch of claimed notices fails, the code discards every marker of
   that batch and queues again the entry that was to follow, where `drainFail` drops one entry.
+  The failure step is atomic here: the code also filters tracked inputs revoked between drain
+  and reinsertion.
 * Concurrency: every transition is one critical section of `Inner.queue` (inbox.rs:355), so
   interleaving is exactly the nondeterministic choice of the next `Step`.
 -/

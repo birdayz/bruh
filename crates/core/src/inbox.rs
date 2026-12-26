@@ -1763,18 +1763,32 @@ impl Inbox {
     /// Put entries drained but never accepted back at the front of the queue,
     /// in their order. Within each ordering class a drained slice precedes
     /// everything still queued, so this restores the order it was taken in.
-    /// Wakes nobody: whoever drained them is stopping.
+    /// Notify observers without waking the runner: whoever drained the slice
+    /// is stopping. A concurrent revocation can have discarded an input while
+    /// its envelope was out of the queue, so restore only inputs still queued.
     pub(crate) fn requeue_front(&self, entries: Vec<Envelope>) {
         if entries.is_empty() {
             return;
         }
         let mut queue = self.inner.queue.lock().unwrap();
-        queue.revision += 1;
+        let mut changed = false;
         for envelope in entries.into_iter().rev() {
-            queue.entries.push_front(envelope);
+            if envelope.input_id.is_none_or(|id| {
+                queue
+                    .delivery
+                    .inputs
+                    .iter()
+                    .any(|input| input.id == id && input.state == crate::delivery::State::Queued)
+            }) {
+                queue.entries.push_front(envelope);
+                changed = true;
+            }
         }
-        drop(queue);
-        self.notify_changed();
+        if changed {
+            queue.revision += 1;
+            drop(queue);
+            self.notify_changed();
+        }
     }
 
     #[cfg(test)]
