@@ -25,7 +25,7 @@ until they finish or explicit interruption/cancellation applies. An explicit
 background invocation returns an operation receipt once ownership is secured,
 leaving later model steps free for useful independent work. Queued inputs enter
 the next provider request only after every call in the current response batch has
-one committed result, in call order. Input arriving during a provider request
+one committed result. Input arriving during a provider request
 likewise waits; it does not invalidate streamed output.
 
 A parent that needs to answer a child's clarification while awaiting that child's
@@ -199,7 +199,9 @@ For each model step:
 1. Accept eligible input before constructing the request, as in [input](input.md).
 2. Run one provider request with its immutable request/catalog snapshot. Input
    arriving during it queues normally; it does not invalidate streamed output.
-3. Dispatch every returned tool call with existing gating and concurrency rules.
+3. Dispatch each call from an accepted response with existing gating and
+   concurrency rules. [Malformed duplicate IDs](provider.md#tool-call-ids)
+   cause rejection before dispatch.
    Consecutive parallel calls share a batch; exclusive calls retain their ordered
    boundaries. Do not skip, cancel or background calls to reach input sooner.
 4. Wait for every foreground invocation and blocking collection to settle.
@@ -209,7 +211,8 @@ For each model step:
    permitted immediate controls, plugin settlements and frontend events without
    creating an early model boundary. Explicit interruption/cancellation retains
    its existing semantics.
-5. Commit all invocation results in original call order. Invalidate completion
+5. Commit each invocation's result as it returns, without waiting for its
+   parallel siblings. After all calls have a result, invalidate completion
    markers whose results were collected, then accept an eligible input slice and
    construct the next provider request containing those results and messages.
 
@@ -427,8 +430,8 @@ The implementation is incomplete until these pass:
 2. **Batches:** parallel A/B waits remain open until both settle. Completing A
    cannot release B, including through A's completion marker. Exclusive and later
    parallel batches still run in declared order despite queued input. Every call
-   receives exactly one result, committed in call order before any input Item or
-   next provider request. Errors do not bypass this rule.
+   receives exactly one result, committed as it returns and before any input Item
+   or next provider request. Errors do not bypass this rule.
 3. **Next-request delivery:** after the batch settles, the next provider snapshot
    includes the completed results and eligible queued input in merge order. Input
    need not wait for the tool loop's final answer. Provider streams and edits are

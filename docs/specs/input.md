@@ -325,8 +325,8 @@ Human messages, human-prepared plugin input, agent notes/requests/replies, runti
 input, task completion markers and plugin-control next-step requests all wait for
 the same boundary. None releases a foreground observer, whether already queued
 before admission or arriving while it waits. All calls from the current response
-still run under their declared batch ordering and receive one result, committed
-in call order, before input is accepted. The scheduler never drops a tool call,
+still run under their declared batch ordering. Each result is committed as its
+call returns, and input is accepted only after all results are committed. The scheduler never drops a tool call,
 backgrounds it, restarts work, or invents cancellation to deliver input. This
 applies to every agent, not just the root; details and races are in
 [scheduling](scheduling.md).

@@ -386,8 +386,14 @@ async fn parallel_calls_keep_their_signatures_and_replay_verbatim() {
     assert_ne!(first, second);
 
     let mut history = response.items.clone();
+    // The second call returned first. Native responses still match by position.
+    history.push(result(
+        second,
+        "b",
+        false,
+        vec![Image { media_type: "image/png".into(), data: "AQ==".into() }],
+    ));
     history.push(result(first, "a", false, Vec::new()));
-    history.push(result(second, "b", false, Vec::new()));
     assert_eq!(
         json!(generate::contents(&history, API_KEY_PROVIDER, HYDROGEN)),
         json!([
@@ -398,6 +404,7 @@ async fn parallel_calls_keep_their_signatures_and_replay_verbatim() {
             { "role": "user", "parts": [
                 { "functionResponse": { "name": "read_file", "response": { "output": "a" } } },
                 { "functionResponse": { "name": "read_file", "response": { "output": "b" } } },
+                { "inlineData": { "mimeType": "image/png", "data": "AQ==" } },
             ] },
         ])
     );

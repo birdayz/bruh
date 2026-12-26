@@ -11,6 +11,7 @@ struct Kept {
     path: PathBuf,
     batches: Arc<Mutex<Vec<Vec<SessionRecord>>>>,
     listed: Arc<std::sync::atomic::AtomicBool>,
+    parallel: Arc<Parallel>,
 }
 
 impl SessionWriter for Kept {
@@ -19,6 +20,7 @@ impl SessionWriter for Kept {
     }
     fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
         self.batches.lock().unwrap().push(records.to_vec());
+        self.parallel.appended(records);
         Ok(())
     }
     fn sync(&mut self) -> Result<()> {
@@ -93,6 +95,7 @@ struct Session {
     path: PathBuf,
     batches: Arc<Mutex<Vec<Vec<SessionRecord>>>>,
     listed: Arc<std::sync::atomic::AtomicBool>,
+    parallel: Arc<Parallel>,
 }
 
 impl Session {
@@ -104,6 +107,7 @@ impl Session {
             cwd,
             batches: Arc::default(),
             listed: Arc::default(),
+            parallel: Arc::default(),
             _dir: dir,
         }
     }
@@ -133,6 +137,7 @@ impl Session {
             path: path.to_path_buf(),
             batches: self.batches.clone(),
             listed: self.listed.clone(),
+            parallel: self.parallel.clone(),
         }));
         (agent, provider)
     }
@@ -898,6 +903,470 @@ async fn a_notified_task_does_not_keep_its_journal_listed() {
     })
     .await;
     assert!(next.tasks().take(id).unwrap().text.contains("finished"));
+}
+
+// ---- In which batch a task's facts ride (#102, #103, #114) ----
+//
+// Adapt the audit's G1–G3 traces to check the release rules specified by
+// `Bruh.Lifecycle.TaskFacts.applyFixed` against the Rust agent.
+
+#[derive(Default)]
+struct Parallel {
+    script_action_done: tokio::sync::Notify,
+    sibling_committed: tokio::sync::Notify,
+}
+
+impl Parallel {
+    fn appended(&self, records: &[SessionRecord]) {
+        if records.iter().any(|record| {
+            matches!(record, SessionRecord::Item(Item::ToolResult { id, .. }) if id == "n1")
+        }) {
+            self.sibling_committed.notify_one();
+        }
+    }
+}
+
+/// Answer only after `Scripted` has queued its task facts, so `n1` commits
+/// while those facts are waiting for `s2`.
+struct Now(Arc<Parallel>);
+
+#[async_trait]
+impl Tool for Now {
+    async fn run(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
+        self.0.script_action_done.notified().await;
+        ToolOut::Done(Done::ok("now"))
+    }
+}
+
+fn receipt_id(receipt: &serde_json::Value) -> String {
+    let object = match receipt {
+        serde_json::Value::String(text) => serde_json::from_str(text).unwrap(),
+        other => other.clone(),
+    };
+    object["future_id"].as_str().expect("a receipt").to_owned()
+}
+
+/// Queue task facts, then let `n1` commit before returning `s2`.
+struct Scripted(Arc<Parallel>);
+
+#[async_trait]
+impl crate::execution::Coordinator for Scripted {
+    async fn execute(
+        &self,
+        args: serde_json::Value,
+        host: Arc<dyn crate::execution::Host>,
+    ) -> Result<serde_json::Value, String> {
+        let mut collected = serde_json::Value::Null;
+        if args["start_cancel"].as_bool() == Some(true) {
+            let receipt = host.call("hang", serde_json::json!({})).await?;
+            let id = receipt_id(&receipt);
+            host.call("tasks", serde_json::json!({"action": "cancel", "id": id}))
+                .await?;
+        }
+        if let Some(handle) = args["collect"].as_str() {
+            let args = serde_json::json!({"action": "collect", "id": handle});
+            // A real script host request arrives on a spawned task, which
+            // does not inherit the parent's task-local journal.
+            collected = tokio::spawn(async move { host.call("tasks", args).await })
+                .await
+                .unwrap()?;
+        }
+        self.0.script_action_done.notify_one();
+        self.0.sibling_committed.notified().await;
+        Ok(serde_json::json!({ "collected": collected }))
+    }
+}
+
+#[async_trait]
+impl Tool for Scripted {
+    fn coordinator(&self) -> Option<&dyn crate::execution::Coordinator> {
+        Some(self)
+    }
+    async fn run(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
+        unreachable!("a coordinator runs through its host")
+    }
+}
+
+fn register_scripted(tools: &Registry, parallel: &Arc<Parallel>) {
+    tools
+        .register(Arc::new(Now(parallel.clone())), definition("now", Async::Never))
+        .unwrap();
+    tools
+        .register(
+            Arc::new(Scripted(parallel.clone())),
+            definition("scripted", Async::Never),
+        )
+        .unwrap();
+}
+
+fn result_of(records: &[SessionRecord], call: &str) -> String {
+    records
+        .iter()
+        .find_map(|record| match record {
+            SessionRecord::Item(Item::ToolResult { id, output, .. }) if id == call => {
+                Some(output.clone())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no result of {call}"))
+}
+
+/// #114: the results of a parallel group are committed as each call
+/// returns, not once the whole group has: a call that returned is durable
+/// while a slower one of its group still runs.
+#[tokio::test]
+async fn a_result_is_committed_when_its_call_returns_not_with_its_group() {
+    let session = Session::new();
+    let (mut agent, _) = session.agent(vec![
+        vec![
+            call("n1", "now", "{}"),
+            call("s2", "scripted", "{}"),
+        ],
+        vec![Item::assistant("done")],
+    ]);
+    register_scripted(agent.tool_registry(), &session.parallel);
+    let (tx, _rx) = crate::event::channel();
+    tokio::time::timeout(Duration::from_secs(10), agent.run("go", &tx))
+        .await
+        .expect("n1's result must be journaled while s2 waits for it")
+        .unwrap();
+}
+
+/// A coordinator that waits to be released, then starts `hang` in the
+/// background: after its own receipt was committed.
+struct LateCode(Arc<tokio::sync::Notify>);
+
+#[async_trait]
+impl crate::execution::Coordinator for LateCode {
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        host: Arc<dyn crate::execution::Host>,
+    ) -> Result<serde_json::Value, String> {
+        self.0.notified().await;
+        host.call("hang", serde_json::json!({})).await
+    }
+}
+
+#[async_trait]
+impl Tool for LateCode {
+    fn coordinator(&self) -> Option<&dyn crate::execution::Coordinator> {
+        Some(self)
+    }
+    async fn run(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
+        unreachable!("a coordinator runs through its host")
+    }
+}
+
+/// #102: background work a *background* script starts after its own receipt
+/// was committed is journaled with the next batch, and so is reported lost
+/// after a restart rather than forgotten.
+#[tokio::test]
+async fn a_task_a_background_script_starts_later_is_journaled() {
+    let session = Session::new();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (mut agent, _) = session.agent(vec![
+        vec![call("s1", "late", r#"{"background":true}"#)],
+        vec![Item::assistant("started")],
+        vec![Item::assistant("noted")],
+    ]);
+    agent
+        .tool_registry()
+        .register(
+            Arc::new(LateCode(release.clone())),
+            definition("late", Async::Sometimes),
+        )
+        .unwrap();
+    let (tx, _rx) = crate::event::channel();
+    agent.run("go", &tx).await.unwrap();
+    assert_eq!(session.started().len(), 1);
+
+    release.notify_one();
+    eventually("the nested background task never appeared", || {
+        agent.tasks().listing().len() == 2
+    })
+    .await;
+    let listing = agent.tasks().listing();
+    let hang = listing.iter().find(|t| t.tool == "hang").unwrap();
+    let handle = agent.tasks().public_id(hang.id);
+    // The script's completion notice is the next batch.
+    assert!(agent.run_pending(&tx).await.unwrap());
+    let started = session.started();
+    assert!(
+        started.iter().any(|task| task.id == handle),
+        "the nested task was never journaled: {started:?}"
+    );
+    assert!(session.open(&handle));
+
+    drop(agent);
+    let (mut next, _) = session.agent(vec![]);
+    next.recover(session.records()).unwrap();
+    let id = next
+        .tasks()
+        .parse_public_id(&handle)
+        .expect("the nested task is taken back after a restart");
+    assert_eq!(next.tasks().state(id), Some(crate::task::State::Failed));
+}
+
+/// #103: a task started and cancelled inside one call, while another call of
+/// its group is committed first, has its `TaskSettled` journaled after its
+/// `TaskStarted`, and the fold closes it.
+#[tokio::test]
+async fn a_task_is_never_settled_in_the_journal_before_it_is_started() {
+    let session = Session::new();
+    let (mut agent, _) = session.agent(vec![
+        vec![
+            call("n1", "now", "{}"),
+            call("s2", "scripted", r#"{"start_cancel":true}"#),
+        ],
+        vec![Item::assistant("done")],
+    ]);
+    register_scripted(agent.tool_registry(), &session.parallel);
+    let (tx, _rx) = crate::event::channel();
+    tokio::time::timeout(Duration::from_secs(10), agent.run("go", &tx))
+        .await
+        .expect("the sibling must commit while the script waits")
+        .unwrap();
+    let records = session.records();
+    let order: Vec<String> = records
+        .iter()
+        .filter_map(|record| match record {
+            SessionRecord::Durable(Fact::TaskStarted(_)) => Some("TaskStarted".to_owned()),
+            SessionRecord::Durable(Fact::TaskSettled { .. }) => Some("TaskSettled".to_owned()),
+            SessionRecord::Item(Item::ToolResult { id, .. }) => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, ["n1", "s2", "TaskStarted", "TaskSettled"]);
+    let started = session.started();
+    assert_eq!(started.len(), 1);
+    assert!(
+        !session.open(&started[0].id),
+        "the cancelled task folds open"
+    );
+    assert!(!Durable::fold(&records).needs_work_at(&session.path));
+}
+
+/// A journal that also notes, at each batch, whether a spool still exists.
+struct Probed {
+    path: PathBuf,
+    batches: Arc<Mutex<Vec<Vec<SessionRecord>>>>,
+    spool: PathBuf,
+    seen: Arc<Mutex<Vec<bool>>>,
+    parallel: Arc<Parallel>,
+    refuse_collect_result: bool,
+}
+
+impl SessionWriter for Probed {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+    fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+        anyhow::ensure!(
+            !self.refuse_collect_result || !records.iter().any(|record| {
+                matches!(record, SessionRecord::Item(Item::ToolResult { id, .. }) if id == "s2")
+            }),
+            "injected collecting result append failure"
+        );
+        self.seen.lock().unwrap().push(self.spool.exists());
+        self.batches.lock().unwrap().push(records.to_vec());
+        self.parallel.appended(records);
+        Ok(())
+    }
+    fn sync(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn set_working(&mut self, _working: bool) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// #114 (G3): a script collects a finished command's task while another call
+/// of its group is committed. The task's `TaskSettled`, and the removal of its
+/// spool, wait for the script's result, which holds the collected output: a
+/// crash in between loses nothing.
+#[tokio::test]
+async fn a_collected_task_is_settled_with_the_result_that_collected_it() {
+    check_collect_boundary(false).await;
+}
+
+#[tokio::test]
+async fn recovery_can_collect_again_when_the_collecting_append_failed() {
+    check_collect_boundary(true).await;
+}
+
+async fn check_collect_boundary(refuse_collect_result: bool) {
+    let session = Session::new();
+    let (first, ids) = session.first_run("echo ran >> counter; echo precious-output", false).await;
+    let handle = ids[0].clone();
+    let spool = session.spool("c1");
+    eventually("the command never finished", || spool.join("exit").exists()).await;
+    drop(first);
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let tools = crate::tools::builtin();
+    register_scripted(&tools, &session.parallel);
+    let collect = serde_json::json!({ "collect": handle }).to_string();
+    let provider = Script::new(vec![
+        vec![call("n1", "now", "{}"), call("s2", "scripted", &collect)],
+        vec![Item::assistant("collected")],
+    ]);
+    let before = session.batches.lock().unwrap().len();
+    let mut next = Agent::new(
+        provider,
+        tools,
+        ToolCtx {
+            cwd: session.cwd.clone(),
+        },
+    )
+    .with_session(Box::new(Probed {
+        path: session.path.clone(),
+        batches: session.batches.clone(),
+        spool: spool.clone(),
+        seen: seen.clone(),
+        parallel: session.parallel.clone(),
+        refuse_collect_result,
+    }));
+    next.recover(session.records()).unwrap();
+    let id = next.tasks().parse_public_id(&handle).unwrap();
+    eventually("the recorded result never arrived", || {
+        next.tasks().state(id) == Some(crate::task::State::Finished)
+    })
+    .await;
+    let (tx, _rx) = crate::event::channel();
+    let ran = tokio::time::timeout(Duration::from_secs(10), next.run_pending(&tx))
+        .await
+        .expect("the sibling must commit while the script waits");
+    if refuse_collect_result {
+        let error = ran.unwrap_err();
+        assert!(format!("{error:#}").contains("injected collecting result append failure"));
+        drop(next);
+        assert!(spool.exists(), "a refused collect may not remove the spool");
+        let (mut recovered, _) = session.agent(vec![]);
+        recovered.recover(session.records()).unwrap();
+        let original = recovered.tasks().parse_public_id(&handle).unwrap();
+        eventually("the recovered output did not arrive", || {
+            recovered.tasks().state(original) == Some(crate::task::State::Finished)
+        }).await;
+        assert!(recovered.tasks().collect_now(original).text.contains("precious-output"));
+        assert_eq!(session.counter(), "ran\n");
+        return;
+    }
+    assert!(ran.unwrap());
+
+    let batches = session.batches.lock().unwrap().clone();
+    let seen = seen.lock().unwrap().clone();
+    let has = |batch: &Vec<SessionRecord>, call: &str| {
+        batch.iter().any(
+            |record| matches!(record, SessionRecord::Item(Item::ToolResult { id, .. }) if id == call),
+        )
+    };
+    let settled = |batch: &Vec<SessionRecord>| {
+        batch
+            .iter()
+            .any(|record| matches!(record, SessionRecord::Durable(Fact::TaskSettled { .. })))
+    };
+    let n1 = batches
+        .iter()
+        .position(|b| has(b, "n1"))
+        .expect("n1's batch");
+    let s2 = batches
+        .iter()
+        .position(|b| has(b, "s2"))
+        .expect("s2's batch");
+    assert!(n1 < s2, "the script waits for n1");
+    assert!(result_of(&batches[s2], "s2").contains("precious-output"));
+    assert!(
+        !settled(&batches[n1]),
+        "TaskSettled rode another call's batch"
+    );
+    assert!(settled(&batches[s2]), "TaskSettled is not with the collect");
+    assert!(
+        seen[s2 - before],
+        "the spool went before the collect's result"
+    );
+    assert!(!spool.exists(), "the settled task's spool is removed");
+
+    // The journal prefix before the collecting result still has the task open.
+    assert!(seen[n1 - before], "the spool must exist at the sibling's append");
+    let crashed: Vec<SessionRecord> = batches[..=n1].concat();
+    assert!(
+        Durable::fold(&crashed)
+            .tasks
+            .iter()
+            .any(|open| open.task.id == handle)
+    );
+}
+
+struct RefusesResult(PathBuf);
+
+impl SessionWriter for RefusesResult {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+        anyhow::ensure!(
+            !records.iter().any(|record| matches!(record, SessionRecord::Item(Item::ToolResult { id, .. }) if id == "fast")),
+            "injected result append failure"
+        );
+        Ok(())
+    }
+    fn sync(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_result_is_not_reported_if_its_append_failed() {
+    let session = Session::new();
+    let mut agent = Agent::new(
+        Script::new(vec![vec![call("fast", "sleep", r#"{"ms":1}"#)]]),
+        crate::mock::tools(),
+        ToolCtx { cwd: session.cwd.clone() },
+    )
+    .with_session(Box::new(RefusesResult(session.path.clone())));
+    let (tx, mut rx) = crate::event::channel();
+    let error = agent.run("go", &tx).await.unwrap_err();
+    assert!(format!("{error:#}").contains("injected result append failure"));
+    while let Ok(event) = rx.try_recv() {
+        assert!(!matches!(event, Event::ToolEnd { id, .. } if id == "fast"));
+    }
+}
+
+#[tokio::test]
+async fn duplicate_call_ids_in_one_response_are_rejected_before_starting_any_call() {
+    let session = Session::new();
+    let (mut agent, _) = session.agent(vec![vec![
+        call("same", "hang", "{}"),
+        call("same", "quick", "{}"),
+    ]]);
+    let (tx, _rx) = crate::event::channel();
+    let error = agent.run("go", &tx).await.unwrap_err();
+    assert!(format!("{error:#}").contains("tool call ID \"same\" appears more than once"));
+    assert!(agent.tasks().listing().is_empty());
+    assert!(session.records().iter().all(|record| !matches!(
+        record,
+        SessionRecord::Item(Item::ToolCall { .. }) | SessionRecord::Durable(Fact::CallsStarted { .. })
+    )));
+}
+
+#[tokio::test]
+async fn recovery_does_not_dispatch_older_journals_with_ambiguous_open_calls() {
+    let session = Session::new();
+    let (mut agent, _) = session.agent(vec![]);
+    agent.recover(vec![
+        SessionRecord::Durable(Fact::TurnStarted),
+        SessionRecord::Item(Item::user("go")),
+        SessionRecord::Item(call("same", "hang", "{}")),
+        SessionRecord::Item(call("same", "quick", "{}")),
+    ]).unwrap();
+    let (tx, _rx) = crate::event::channel();
+    let error = agent.run_pending(&tx).await.unwrap_err();
+    assert!(format!("{error:#}").contains("tool call ID \"same\" appears more than once"));
+    assert!(agent.tasks().listing().is_empty());
+    let records = session.records();
+    assert!(records.iter().all(|record| !matches!(record, SessionRecord::Durable(Fact::CallsStarted { .. }))));
+    assert!(records.iter().any(|record| matches!(record, SessionRecord::Durable(Fact::TurnEnded(crate::durable::Outcome::Failed { .. })))));
 }
 
 struct StartsAProcess {

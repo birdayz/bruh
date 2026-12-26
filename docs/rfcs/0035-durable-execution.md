@@ -279,9 +279,9 @@ coarse, or out of date, to see what the code does:
 3. A call's effect kind is a constant. In the code it is the tool's class on
    the agent's journaled target (`Attached`), which recovery restores before
    it classifies, plus the spool rule for detached calls.
-4. Calls start and finish one at a time. The code starts a group with one
-   fact, which is as safe, and commits the group's results together, once
-   every call of it has returned. Known gap: #114.
+4. Calls start one at a time. The code starts a group with one fact, which
+   is as safe; it commits each result when its call returns, as `Finish`
+   does.
 5. An `Ask` call stays started across exits and is answered by the reply,
    through an outbox and an acknowledgement. In the code a request to an
    agent is an effectful call, answered as lost after an exit, and its reply
@@ -297,8 +297,12 @@ coarse, or out of date, to see what the code does:
 
 ## How the implementation maps to the model
 
-The model's steps are coarser than the code's; the journal facts are the ones
-that change what recovery may do (`bruh_core::durable`):
+The model's steps are coarser than the code's. The Lean executor model
+still uses a group-wide return barrier; its recovery proofs do not cover a
+crash after one result is committed while a sibling is still running. The
+model and citation-pin update is tracked in [#150](https://github.com/birdayz/bruh/issues/150).
+The journal facts are the ones that change what recovery may do
+(`bruh_core::durable`):
 
 | Fact | Committed | Model step |
 |---|---|---|
@@ -311,15 +315,25 @@ that change what recovery may do (`bruh_core::durable`):
 | `InputAccepted { ids }` | in the batch that accepts durable inbox entries | `Accept` |
 | `RequestAccepted { from, id }` / `Replied { id }` | with an accepted request / after its reply is in the requester's inbox. Known gap: #110. | the outbox of a reply |
 | `RequestHeld { id, task }` | after a turn that holds request `id` for background task `task` ends; cleared by `Replied` | the outbox of a reply (not modelled) |
-| `TaskStarted` / `TaskNotified` / `TaskSettled` | with the receipt of a background task / with its completion notice / once collected, cancelled or reported lost | a detached call that outlives its turn (not modelled) |
+| `TaskStarted` / `TaskNotified` / `TaskSettled` | with or after the owning invocation's result / with its completion notice / with or after the collecting or cancelling result, or the notice of loss | a detached call that outlives its turn (not modelled) |
 
 There is no `StepStarted`: recovery treats "ready" and "sampling" alike (send
 the request again), so the fact would only cost a write per step. Assistant
 items and tool results are the model's `Complete` and `Finish`; they, not
 inputs, reset the attempt count, so a turn that crashes the host on every
-attempt still runs out of attempts. A result is committed when
-its call has returned. Known gap: #114 (the results of a group of calls are
-committed together, once every call of the group has returned).
+attempt still runs out of attempts. A result is committed when its call has
+returned, not when the rest of its group has: the journal holds a group's
+results in the order they returned, which is the order replay reads back, and a
+result the user was shown survives an exit while a slower call of its group
+still runs.
+
+If the turn is recovered after a silent or reasoning-only response and
+before its end was recorded, history has no final assistant message. Recovery
+can ask the provider again instead of resting as the original turn would
+([`Bruh.Durable.Phase.reasoning_only_differs`](../../proofs/Bruh/Durable/Phase.lean),
+[`Bruh.Durable.Phase.silent_step_differs`](../../proofs/Bruh/Durable/Phase.lean)).
+The journal does not say which input asked for no answer, so history alone
+cannot tell that rest from a step still owed.
 
 - **Recovery** is `Agent::recover`, used by every executor that continues a
   journal: the daemon and web on open, the agents table for children, the TUI
@@ -359,8 +373,10 @@ committed together, once every call of the group has returned).
   running anything, a live supervisor is waited for, and a spool with neither
   reports the command cut off.
 - **Background tasks**: a task outlives its call, so it has facts of its own:
-  `TaskStarted` (committed with the receipt that names it), `TaskNotified`
-  and `TaskSettled`. Known gap: #102, #103, #114. Replaying the journal that
+  `TaskStarted` (committed with or after the owning invocation's result),
+  `TaskNotified` and `TaskSettled`, each gated by what justifies it
+  ([lifecycle](../specs/lifecycle.md#background-tasks-across-a-restart)).
+  Replaying the journal that
   wrote them re-registers each
   unsettled task under its original `future_id`. A local `bash` task runs its
   call again by call id, against a spool of its own
