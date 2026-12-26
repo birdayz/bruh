@@ -225,8 +225,8 @@ awaiting coordinator was explicitly backgrounded; a foreground coordinator may
 have to finish, time out or be explicitly cancelled first. The UI identifies the
 actual active blocker rather than labelling queued input delivered.
 
-**Proved:** an agent message, runtime input or task marker with `n` entries
-queued ahead of it is accepted within `n + 1` boundaries unless it is withdrawn
+**Proved** between reloads: an agent message, runtime input or task marker with
+`n` entries queued ahead of it is accepted within `n + 1` boundaries unless it is withdrawn
 first, whatever commands and blocked human input are among them
 ([`Bruh.Loop.Inbox.feedback_accepted_within`](../../proofs/Bruh/Loop/Inbox.lean)).
 The model counts boundaries and has no clock.
@@ -246,10 +246,10 @@ is prescribed:
    Idle-only user commands do not block this feedback from helping the current
    tool loop reach a safe end.
 
-Within each class, accepted order follows enqueue order. At a boundary, the
-eligible prefix of user intents and eligible current-work feedback are merged
-by their enqueue sequence. Feedback may pass an idle-only command; human input
-behind that command may not. This is a causal ownership rule, not a priority
+At a boundary, eligible user intents and current-work feedback are merged in
+current queue order. It normally matches enqueue order; [same-journal replay](input.md#draining-and-waking)
+can insert missing durable input among retained entries. Feedback may pass an
+idle-only command; human input behind that command may not. This is a causal ownership rule, not a priority
 inferred from message text, sender name or a special case for one tool. The
 class and scope come from the typed, authenticated producer path; a human typing
 `[note from X]` does not acquire feedback privileges.

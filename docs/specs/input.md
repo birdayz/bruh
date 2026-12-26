@@ -14,8 +14,9 @@ execution or when its documented
 [foreground handoff](scheduling.md#foreground-background-and-wait-deadlines)
 came due; input enters the
 next provider request after the current response's tool results are committed.
-One ordered queue retains enqueue order; eligibility and bounded draining
-distinguish the two logical classes. Core's
+One queue normally follows enqueue order. Eligibility and bounded draining
+distinguish the two logical classes; [same-journal replay](#draining-and-waking)
+can insert missing durable input among retained entries. Core's
 per-input delivery ledger distinguishes queued, durably accepted, submitted and
 discarded input, independently of display latency; see the scheduling spec.
 
@@ -381,7 +382,7 @@ empty provider requests.
   ([`Bruh.Loop.Inbox.running_command_blocks_human_input`](../../proofs/Bruh/Loop/Inbox.lean)).
   A compaction a script requested with `context.compact` is outside this order:
   it may be claimed ahead of earlier user intents.
-- *Bounded waiting.* An agent message, runtime input or task marker with `n`
+- *Bounded waiting.* Between reloads, an agent message, runtime input or task marker with `n`
   entries queued ahead of it is accepted within `n + 1` boundaries unless it is
   withdrawn first, whatever commands and blocked human input are among them
   ([`Bruh.Loop.Inbox.feedback_accepted_within`](../../proofs/Bruh/Loop/Inbox.lean)).
