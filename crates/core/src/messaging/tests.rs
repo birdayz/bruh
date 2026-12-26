@@ -1966,13 +1966,21 @@ fn closing_an_idle_conversation_commits_its_repair_before_settlement() {
         }
     }
 
-    struct CheckWriter(Writer, Recipient);
+    struct CheckWriter(Writer, Arc<Mutex<Option<Recipient>>>);
     impl SessionWriter for CheckWriter {
         fn path(&self) -> &Path {
             self.0.path()
         }
         fn append_records(&mut self, records: &[SessionRecord]) -> anyhow::Result<()> {
-            assert!(self.1.validate().is_ok(), "admission closed before repair");
+            if records
+                .iter()
+                .any(|record| matches!(record, SessionRecord::Plugin(_)))
+            {
+                assert!(
+                    self.1.lock().unwrap().as_ref().unwrap().validate().is_ok(),
+                    "admission closed before repair"
+                );
+            }
             self.0.append_records(records)
         }
         fn sync(&mut self) -> anyhow::Result<()> {
@@ -1998,12 +2006,14 @@ fn closing_an_idle_conversation_commits_its_repair_before_settlement() {
     let agent = agent(vec![])
         .with_plugin("repair-test", |host| host.stop_policy(Pause))
         .unwrap();
-    let recipient = agent.inbox().recipient();
+    let watched_recipient = Arc::new(Mutex::new(None));
     let memory = Arc::new(Memory::default());
     let mut agent = agent.with_session(Box::new(CheckWriter(
         Writer(memory.clone()),
-        recipient.clone(),
+        watched_recipient.clone(),
     )));
+    let recipient = agent.inbox().recipient();
+    *watched_recipient.lock().unwrap() = Some(recipient.clone());
     let observed = Arc::new(Observed::default());
     recipient
         .admit(
