@@ -206,8 +206,8 @@ pub struct Agent {
     /// journal for the next executor, and nothing more is committed here.
     suspended: bool,
     /// Whether a running turn is listed in the store's working index, where
-    /// executors look for work. A one-shot run turns it off: its process is
-    /// the only executor it should ever have.
+    /// executors look for work. A one-shot run turns off adding markers;
+    /// outstanding work may still need a marker inherited from replay.
     index_working: bool,
     /// What this agent last told the working index about its journal;
     /// `None` when unknown (a replayed journal may have left a marker), so
@@ -1014,9 +1014,9 @@ impl Agent {
     }
 
     /// List (the default) or do not list this agent's running turn in the
-    /// store's working index. Unlisted, no other executor is ever pointed at
-    /// the journal, though it still records every durable fact and can be
-    /// continued by name.
+    /// store's working index. Opting out does not remove a marker for work
+    /// the journal already owes. It still records every durable fact and
+    /// can be continued by name.
     pub fn set_working_index(&mut self, on: bool) {
         self.index_working = on;
     }
@@ -3224,6 +3224,7 @@ impl Agent {
                 SessionRecord::Durable(Fact::Replied { id }) => {
                     self.owed.remove(id);
                 }
+                SessionRecord::Durable(Fact::CopiedHistory) => self.owed.clear(),
                 SessionRecord::Durable(Fact::TaskNotified { ids } | Fact::TaskSettled { ids }) => {
                     for id in ids {
                         self.replayed_notices.remove(id);

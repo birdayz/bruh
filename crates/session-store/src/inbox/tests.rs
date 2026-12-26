@@ -144,10 +144,13 @@ fn marker_lifecycle() {
         .put(&input("m", 1))
         .unwrap();
     assert_eq!(store.working().unwrap(), std::slice::from_ref(&path));
-    // Not working, but the inbox still holds an entry: the marker stays.
+    // Not working, but the inbox still holds an entry: the marker stays,
+    // including when forget really acquires the writer lease.
     writer.set_working(false).unwrap();
+    drop(writer);
     store.forget_working(&path).unwrap();
     assert_eq!(store.working().unwrap(), std::slice::from_ref(&path));
+    let writer = store.open(&path).unwrap();
     writer
         .durable_inbox()
         .unwrap()
@@ -269,6 +272,77 @@ fn forgetting_a_journal_found_settled_keeps_a_turn_that_started_since() {
         .unwrap();
     drop(writer);
     store.forget_working(&path).unwrap();
+    assert!(store.working().unwrap().is_empty());
+}
+
+#[test]
+fn forgetting_rechecks_replies_and_task_notices_even_with_no_running_turn() {
+    use bruh_core::durable::{Fact, StartedTask};
+    use bruh_core::session::SessionRecord;
+    for reply in [false, true] {
+        let (_dir, store) = store();
+        let (mut writer, path) = journal(&store, "idle.jsonl");
+        writer.set_working(true).unwrap();
+        let (started, done) = if reply {
+            (
+                Fact::RequestAccepted {
+                    from: "root".into(),
+                    id: "7".into(),
+                },
+                Fact::Replied { id: "7".into() },
+            )
+        } else {
+            (
+                Fact::TaskStarted(StartedTask {
+                    id: "task-1".into(),
+                    tool: "wait".into(),
+                    args: "{}".into(),
+                    call: None,
+                    journal: path.to_string_lossy().into_owned(),
+                }),
+                Fact::TaskNotified {
+                    ids: vec!["task-1".into()],
+                },
+            )
+        };
+        writer
+            .append_records(&[SessionRecord::Durable(started)])
+            .unwrap();
+        drop(writer);
+        store.forget_working(&path).unwrap();
+        assert_eq!(store.working().unwrap(), std::slice::from_ref(&path));
+        let mut writer = store.open(&path).unwrap();
+        writer
+            .append_records(&[SessionRecord::Durable(done)])
+            .unwrap();
+        drop(writer);
+        store.forget_working(&path).unwrap();
+        assert!(store.working().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn forgetting_keeps_the_writer_lease_until_the_marker_is_removed() {
+    let (_dir, store) = store();
+    let (mut writer, path) = journal(&store, "idle.jsonl");
+    writer.set_working(true).unwrap();
+    drop(writer);
+    let competing_store = store.clone();
+    let competing_path = path.clone();
+    at("unmark checked", move || {
+        let error = competing_store
+            .open(&competing_path)
+            .err()
+            .expect("lease is still held");
+        assert!(
+            error
+                .chain()
+                .any(|cause| cause.is::<bruh_core::session::InUse>())
+        );
+        Ok(())
+    });
+    store.forget_working(&path).unwrap();
+    assert!(crate::HOOK.take().is_none(), "never reached marker removal");
     assert!(store.working().unwrap().is_empty());
 }
 

@@ -133,6 +133,12 @@ an empty queue, as a new process does. The order of entries is not modelled,
 nor is the working index. An agent that reloads its own journal while another
 agent's message is queued is outside the model. Known gap: #114.
 
+A history-only copy or fork keeps the source records, but not responsibility
+for its unanswered agent requests. When the source still owes replies, the
+destination adds a durable `CopiedHistory` fact after the copied prefix. It
+clears those reply obligations without claiming the source delivered them.
+Continuing a journal in place does not add this fact.
+
 ## SQLite catalog
 
 **Experimental local backend.** SQLite + JSONL is an experiment, not a promise of

@@ -947,6 +947,16 @@ impl SessionWriter for IndexedInbox {
         self.0.path()
     }
     fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+        if records
+            .iter()
+            .any(|record| matches!(record, SessionRecord::Durable(Fact::Replied { .. })))
+        {
+            assert_eq!(
+                self.2.lock().unwrap().last(),
+                Some(&true),
+                "listed until Replied commits"
+            );
+        }
         self.0.append_records(records)
     }
     fn sync(&mut self) -> Result<()> {

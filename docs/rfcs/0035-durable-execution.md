@@ -375,9 +375,9 @@ committed together, once every call of the group has returned).
   `<sessions>/.working/` (a hash of the path), created before the batch that
   starts a turn or accepts a request is committed, or with a queued entry, and
   removed once no turn runs, no reply is owed, the inbox is empty and no
-  background task whose completion notice is still owed is open. Only the
-  journal's executor, or whoever holds its lease, removes it: a decision made
-  without the lease is stale by the time it is acted on. It is derived and
+  background task whose completion notice is still owed is open. Removing
+  an existing journal's marker requires its lease; scanning also prunes
+  markers for missing journals. It is derived and
   conservative; an executor loads and folds each candidate, and reconciles the
   marker with the fold when it replays the journal.
 - **Executors**: the daemon (and `bruh web`) adopts on start and every 30 s,
