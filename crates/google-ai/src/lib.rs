@@ -1032,7 +1032,7 @@ impl GoogleAi {
 /// What [`read_stream`] needs from either wire's fold.
 trait StreamFold {
     fn event(&mut self, event: &serde_json::Value, tx: &EventTx) -> Result<()>;
-    /// The terminal event arrived; a transport error after it is not a failure.
+    /// The terminal event arrived; no further bytes belong to this response.
     fn ended(&self) -> bool;
 }
 
@@ -1119,12 +1119,7 @@ async fn read_stream(
     loop {
         let chunk = match tokio::time::timeout(idle_timeout, stream.next()).await {
             Ok(Some(Ok(chunk))) => chunk,
-            Ok(Some(Err(error))) => {
-                if fold.ended() {
-                    break;
-                }
-                return Err(interrupted(error));
-            }
+            Ok(Some(Err(error))) => return Err(interrupted(error)),
             Ok(None) => break,
             Err(_) => {
                 return Err(interrupted(anyhow::anyhow!(
