@@ -284,6 +284,13 @@ async fn a_child_agents_mcp_tools_follow_reconnects_and_later_tools() {
         .create("worker", create("grandchild", None))
         .await
         .unwrap();
+    // A grandchild under a narrowed creator, with `tools` left out, gets
+    // only its creator's selection: never an MCP tool its creator lacks.
+    agents
+        .create("narrow", create("under-narrow", None))
+        .await
+        .unwrap();
+    let under_narrow = factory.registry("under-narrow");
     let worker = factory.registry("worker");
     let narrow = factory.registry("narrow");
     let grandchild = factory.registry("grandchild");
@@ -307,6 +314,13 @@ async fn a_child_agents_mcp_tools_follow_reconnects_and_later_tools() {
     assert_eq!(call(&worker, "demo.added").await, Ok(second.clone()));
     assert_eq!(call(&grandchild, "demo.added").await, Ok(second.clone()));
     assert!(!narrow.names().contains(&"demo.added".to_string()));
+    assert_eq!(call(&under_narrow, "demo.pid").await, Ok(second.clone()));
+    assert!(!under_narrow.names().contains(&"demo.added".to_string()));
+    assert!(
+        under_narrow
+            .get("agents.list")
+            .is_none_or(|tool| tool.mcp_origin().is_none())
+    );
     // A child created after the reconnect, from a creator whose catalog no
     // longer holds the old generation, gets the new one and nothing else.
     agents.create(ROOT, create("late", None)).await.unwrap();

@@ -436,7 +436,7 @@ mod tests {
 
     use async_trait::async_trait;
     use bruh_core::tool::{Async, Concurrency};
-    use bruh_core::{Registry, Tool, ToolCtx, ToolDef, ToolOut, ToolSet};
+    use bruh_core::{Exposure, Registry, Tool, ToolCtx, ToolDef, ToolOut, ToolSet};
     use bruh_secrets::{
         ApprovalDecision, ListFilter, MemoryVault, SecretBroker, SecretRequestKind, VaultHub,
     };
@@ -488,6 +488,7 @@ mod tests {
         tools.push(Arc::new(Owned(None)), def("srv.owned"));
         tools.push(Arc::new(Owned(None)), def("srv.other"));
         source.set(tools).unwrap();
+        source.set_exposure(Exposure::Nested).unwrap();
 
         let root = Registry::new();
         let _root_mount = hub.mount(&root, Some(broker.clone()));
@@ -500,6 +501,16 @@ mod tests {
         // inheritance of its own.
         assert_eq!(child.names(), vec!["srv.owned"]);
         assert!(child.inherited().is_empty());
+        // The server's exposure reaches the child, and so does a change.
+        assert_eq!(
+            child.snapshot().source_exposure("srv.owned"),
+            Some(Exposure::Nested)
+        );
+        source.set_exposure(Exposure::Direct).unwrap();
+        assert_eq!(
+            child.snapshot().source_exposure("srv.owned"),
+            Some(Exposure::Direct)
+        );
 
         let ctx = ToolCtx { cwd: "/tmp".into() };
         let tool = child.get("srv.owned").unwrap();
