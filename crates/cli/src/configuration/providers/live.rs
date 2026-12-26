@@ -146,9 +146,13 @@ impl LiveProviders {
                     .and_then(|built| built);
                     match result {
                         // Published here, never by the blocking build, so an
-                        // abandoned build cannot overwrite a later one.
+                        // abandoned build cannot overwrite a later one. A
+                        // build the hub has overtaken is not published
+                        // either: the next pass builds the newer section.
                         Ok(staged) => {
-                            self.publish(staged);
+                            if updates.borrow().value.providers == staged.config.providers {
+                                self.publish(staged);
+                            }
                             failed = None;
                         }
                         Err(error) => {

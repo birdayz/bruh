@@ -20,7 +20,10 @@ and reports the generation as degraded.
 
 The CLI starts the config hub and MCP reconciler for every frontend: one-shot,
 plain REPL, and TUI. A command-line one-shot waits for the initially configured
-generations' bounded first setup attempt before its model step. Interactive
+generations' bounded first setup attempt before its model step. Every setup
+attempt ends in a connection or an error: a connector that panics fails its
+attempt, which is reported as degraded and retried like any other failure, so
+the generation never stays applying and the one-shot's wait returns. Interactive
 frontends start immediately and show generations as applying while setup runs;
 an unresponsive MCP server never delays the prompt or keyboard handling.
 Subsequent valid config revisions reconcile live.

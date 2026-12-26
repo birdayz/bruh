@@ -665,3 +665,113 @@ async fn live_reload_reaches_new_conversations_pickers_and_sign_in() {
     );
     hub.close().await;
 }
+
+/// `LiveProviders::follow` does not publish a build the hub has overtaken
+/// (#113): an instance the latest accepted configuration no longer has never
+/// becomes available, and the registry converges on the newer section.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_superseded_provider_build_is_not_published() {
+    use crate::configuration::providers::LiveProviders;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    static ENTERED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+    static RELEASE: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+
+    struct Reply;
+
+    #[async_trait]
+    impl Provider for Reply {
+        fn name(&self) -> &str {
+            "superseded-fixture"
+        }
+        fn default_model(&self) -> &str {
+            "test-model"
+        }
+        async fn stream(&self, _: Request<'_>, _: &bruh_core::event::EventTx) -> Result<Response> {
+            Ok(Response {
+                items: vec![bruh_core::Item::assistant("ok")],
+                usage: Default::default(),
+                ttft: None,
+            })
+        }
+    }
+
+    struct Fixture;
+
+    impl crate::NativePlugin for Fixture {
+        fn namespace(&self) -> &str {
+            "superseded-fixture"
+        }
+        fn register(&self, host: &mut crate::ProcessPluginHost<'_>) -> Result<()> {
+            host.register_provider(crate::ProviderKind::new(
+                "superseded-fixture",
+                |_, settings: serde_json::Value| {
+                    // A slow factory: it runs on the blocking pool.
+                    if let Some(gate) = settings["gate"].as_u64() {
+                        let gate = gate as usize;
+                        ENTERED[gate].store(true, Ordering::SeqCst);
+                        while !RELEASE[gate].load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                    }
+                    Ok(Reply)
+                },
+            ))
+        }
+    }
+
+    let config = |instances: serde_json::Value| Config {
+        providers: serde_json::from_value(
+            serde_json::json!({ "superseded-fixture": instances }),
+        )
+        .unwrap(),
+        ..Default::default()
+    };
+    async fn until(what: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !what() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("did not happen");
+    }
+
+    let mut extensions = crate::Extensions::default();
+    extensions.register_plugin(Fixture).unwrap();
+    let process = Arc::new(extensions.initialize().unwrap());
+    let startup = config(serde_json::json!({"work": {}}));
+    let live = LiveProviders::start(process, &startup, Vec::new()).unwrap();
+    let loader = MemoryLoader::new(startup);
+    let hub = ConfigHub::start(loader.clone()).await.unwrap();
+    let _following = live.clone().follow(hub.handle(), |_| {});
+    let registry = live.registry();
+    let temp = ProviderId::new("superseded-fixture", "temp");
+    let other = ProviderId::new("superseded-fixture", "other");
+
+    // Revision 2 adds `temp`; its construction is slow.
+    loader.publish(config(serde_json::json!({"work": {}, "temp": {"gate": 0}})));
+    until(|| ENTERED[0].load(Ordering::SeqCst)).await;
+
+    // While it builds, revision 3 is accepted: `temp` is gone, `other` is new
+    // (and slow too, which keeps the window open).
+    loader.publish(config(serde_json::json!({"work": {}, "other": {"gate": 1}})));
+    hub.handle().settle().await.unwrap();
+    assert!(!hub.handle().current().value.providers["superseded-fixture"].contains_key("temp"));
+
+    // The first build finishes after revision 3 was accepted: not published,
+    // and the reconciler goes on to build revision 3.
+    RELEASE[0].store(true, Ordering::SeqCst);
+    until(|| ENTERED[1].load(Ordering::SeqCst)).await;
+    assert!(
+        registry.get(&temp).is_none(),
+        "a build the hub has overtaken is not published"
+    );
+
+    RELEASE[1].store(true, Ordering::SeqCst);
+    until(|| registry.get(&other).is_some()).await;
+    assert!(registry.get(&temp).is_none());
+    assert!(registry.get(&ProviderId::new("superseded-fixture", "work")).is_some());
+    hub.close().await;
+}

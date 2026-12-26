@@ -817,9 +817,9 @@ async fn drive(
                             let revision = entry.revision;
                             let router = Arc::clone(&elicitation);
                             setups.spawn(elicitation::scope(router, async move {
-                                let authorization_change = connector.authorization_change(&server).await;
+                                let authorization_change = total(connector.authorization_change(&server)).await.unwrap_or(None);
                                 let (url_tx, url_rx) = oneshot::channel();
-                                let flow = connector.authorize(&id, &server, generation, Cancellation::from_receiver(cancellation), url_tx);
+                                let flow = total(connector.authorize(&id, &server, generation, Cancellation::from_receiver(cancellation), url_tx));
                                 tokio::pin!(flow);
                                 let result = tokio::select! {
                                     result = &mut flow => result,
@@ -827,7 +827,7 @@ async fn drive(
                                         if let Ok(url) = url { let _ = commands.send(Command::Url { id: id.clone(), generation, url }); }
                                         flow.await
                                     }
-                                };
+                                }.unwrap_or_else(Err);
                                 Finished { revision, id: id.clone(), generation, result, authorization_change }
                             }));
                         } else { start_setup(&id, &mut entry, &connector, &elicitation, &mut setups); }
@@ -1069,6 +1069,25 @@ fn reconcile(
     }
 }
 
+/// Run one step of a setup attempt so that it always ends in a value: a
+/// panic in a connector, or in the SDK under it, becomes the attempt's error,
+/// so the drive loop sees every attempt finish and its generation leaves
+/// APPLYING (a failed attempt, retried like any other).
+async fn total<T>(step: impl Future<Output = T>) -> Result<T, ConnectError> {
+    use futures_util::FutureExt;
+    std::panic::AssertUnwindSafe(step)
+        .catch_unwind()
+        .await
+        .map_err(|panic| {
+            let message = panic
+                .downcast_ref::<&str>()
+                .map(|message| message.to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "no message".into());
+            ConnectError::new(format!("MCP setup panicked: {message}"))
+        })
+}
+
 fn start_setup(
     id: &str,
     entry: &mut Running,
@@ -1084,11 +1103,13 @@ fn start_setup(
     let revision = entry.revision;
     let (cancel_setup, cancellation) = oneshot::channel();
     setups.spawn(elicitation::scope(elicitation, async move {
-        let authorization_change = connector.authorization_change(&server).await;
+        let authorization_change = total(connector.authorization_change(&server))
+            .await
+            .unwrap_or(None);
         let cancellation = Cancellation::from_receiver(cancellation);
-        let result = connector
-            .connect(&id, &server, generation, cancellation)
-            .await;
+        let result = total(connector.connect(&id, &server, generation, cancellation))
+            .await
+            .unwrap_or_else(Err);
         Finished {
             revision,
             id,
@@ -3985,5 +4006,79 @@ wait
         reconciler.close().await;
         owner.close().await;
         config_hub.close().await;
+    }
+
+    /// A connector that panics on its first attempt and connects on the next.
+    struct PanicsOnce {
+        attempts: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Connector for PanicsOnce {
+        async fn connect(
+            &self,
+            _id: &str,
+            _config: &McpServer,
+            _generation: u64,
+            _cancellation: Cancellation,
+        ) -> Result<Connected, ConnectError> {
+            if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("a bug in a connector or in the SDK under it");
+            }
+            Ok(Connected::new(
+                tools("docs.query"),
+                Arc::new(FakeConnection {
+                    closes: Arc::new(AtomicUsize::new(0)),
+                }),
+            ))
+        }
+    }
+
+    /// A panicking setup is a failed attempt of its generation (#113): the
+    /// server leaves APPLYING as degraded, `settle` returns, and the retry
+    /// connects.
+    #[tokio::test]
+    async fn a_panicking_setup_fails_its_attempt_and_settle_returns() {
+        let mut config = Config {
+            version: 1,
+            ..Config::default()
+        };
+        config.mcp.servers.insert("docs".into(), server("unused"));
+        let loader = MemoryLoader::new(config);
+        let hub = ConfigHub::start(loader.clone()).await.unwrap();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let registry = Registry::new();
+        let reconciler = Reconciler::start(
+            hub.handle(),
+            registry.clone(),
+            Arc::new(PanicsOnce {
+                attempts: attempts.clone(),
+            }),
+        )
+        .await;
+        let mut statuses = reconciler.statuses();
+
+        tokio::time::timeout(Duration::from_secs(5), reconciler.settle())
+            .await
+            .expect("settle returns after a panicking setup");
+        assert!(attempts.load(Ordering::SeqCst) >= 1);
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !matches!(
+                reconciler.runtime().current().servers[0].state,
+                ApplyState::Ready { .. }
+            ) {
+                let _ = statuses.recv().await;
+            }
+        })
+        .await
+        .expect("the retry connects");
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(registry.names(), ["docs.query"]);
+
+        tokio::time::timeout(Duration::from_secs(5), reconciler.close())
+            .await
+            .unwrap();
+        hub.close().await;
     }
 }

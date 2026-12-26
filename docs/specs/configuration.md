@@ -96,7 +96,9 @@ bindings before the registry, so an instance anyone can find already has both;
 only the reconciler publishes, so a build abandoned at the deadline that finishes
 later changes nothing. A factory error, panic or the 30-second deadline keeps
 the whole active registry and reports one diagnostic; identical failed settings
-are not retried on unrelated edits.
+are not retried on unrelated edits. A build the hub has overtaken is not
+published: before publishing, the reconciler compares the section it built with
+the hub's current one, and if they differ it builds the current one instead.
 
 Reload changes what later selections find, never an operation in flight. A
 running conversation keeps the instance it holds until it selects one again; a
