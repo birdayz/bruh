@@ -448,9 +448,23 @@ async fn a_held_request_whose_task_is_cancelled_outside_a_turn_is_answered() {
         ])),
         tasks: std::sync::Mutex::new(None),
     });
-    let agents = Agents::new(factory.clone(), registry, Vec::new(), Limits::default());
-    let root = Inbox::new();
-    agents.attach_root(root.clone(), None);
+    let dir = tempfile::tempdir().unwrap();
+    let agents = Agents::new(
+        factory.clone(),
+        registry.clone(),
+        vec!["tasks".into()],
+        Limits::default(),
+    );
+    agents.register_tools(&registry, ROOT).unwrap();
+    let root_agent = Agent::new(
+        factory.provider.clone(),
+        registry,
+        ToolCtx {
+            cwd: dir.path().into(),
+        },
+    );
+    let root = root_agent.inbox();
+    agents.attach_root(root.clone(), Some(&dir.path().join("sessions").join("root.jsonl")));
     agents.create(ROOT, create_request("worker")).await.unwrap();
     agents.send(ROOT, "worker", "build it").unwrap();
     let held = held(&agents, "worker").await;
