@@ -676,6 +676,11 @@ struct Slot {
     held_said: Option<String>,
     /// This agent's mounts of inherited producers (MCP): dropped with it.
     _mounts: Vec<Mount>,
+    /// A descendant's result this agent would have passed to its creator, held
+    /// because its turn ended waiting on background work: the first turn that
+    /// ends without such a wait sends its own final uphill, or this text if
+    /// it says nothing.
+    held_forward: Option<String>,
 }
 
 impl Slot {
@@ -1709,6 +1714,7 @@ impl Agents {
             colour,
             held_said: None,
             _mounts: mounts,
+            held_forward: None,
         });
         drop(table);
         self.touch();
@@ -3238,9 +3244,10 @@ async fn drive(
                 );
                 Some(true)
             } else {
-                // A turn holding no request for a task does not inherit an
-                // earlier turn's waits.
-                if !slot.pending.iter().any(|request| request.held.is_some()) {
+                // Only a held request or forward inherits earlier waits.
+                if !slot.pending.iter().any(|request| request.held.is_some())
+                    && slot.held_forward.is_none()
+                {
                     slot.operations.forget_waits();
                 }
                 publish_requests(slot);
@@ -3589,12 +3596,33 @@ async fn drive(
             // what it would have answered stays held for that task, and the
             // turn its completion notice starts serves it again.
             let mut held: Option<(String, Vec<u64>)> = None;
-            let answer = match &reply {
+            // A request core dropped without accepting it (one of an older
+            // generation, or input a plugin refused) was neither consumed nor
+            // is it still queued: nothing else would ever answer it.
+            let never_read: BTreeSet<u64> = slot
+                .pending
+                .iter()
+                .filter(|request| {
+                    !request.carried
+                        && request.held.is_none()
+                        && !ids.contains(&request.id)
+                        && request
+                            .input
+                            .is_some_and(|input| !slot.inbox.is_queued(input))
+                })
+                .map(|request| request.id)
+                .collect();
+            let held_before = slot.held_said.take();
+            let (answer, never) = match &reply {
                 Ok(_) => {
-                    let (answer, keep): (Vec<_>, Vec<_>) =
-                        slot.pending.drain(..).partition(|request| {
-                            request.carried || request.held.is_some() || ids.contains(&request.id)
-                        });
+                    // Never held: what was never read is answered at once.
+                    let (never, rest): (Vec<_>, Vec<_>) = slot
+                        .pending
+                        .drain(..)
+                        .partition(|request| never_read.contains(&request.id));
+                    let (answer, keep): (Vec<_>, Vec<_>) = rest.into_iter().partition(|request| {
+                        request.carried || request.held.is_some() || ids.contains(&request.id)
+                    });
                     match (!answer.is_empty())
                         .then(|| slot.operations.waited_on())
                         .flatten()
@@ -3610,20 +3638,23 @@ async fn drive(
                                 .chain(keep)
                                 .collect();
                             held = Some((task, ids));
-                            Vec::new()
+                            (Vec::new(), never)
                         }
                         None => {
                             slot.pending = keep;
-                            answer
+                            (answer, never)
                         }
                     }
                 }
-                Err(text) => cancel_requests(slot, text),
+                Err(text) => (cancel_requests(slot, text), Vec::new()),
             };
             publish_requests(slot);
-            slot.held_said = held
-                .as_ref()
-                .and_then(|_| turn_reply.last().map(str::to_owned));
+            slot.held_said = held.as_ref().and_then(|_| {
+                turn_reply
+                    .last()
+                    .map(str::to_owned)
+                    .or_else(|| held_before.clone())
+            });
             // A successful turn without an eligible final has nothing to display or forward.
             let said_nothing = reply.is_ok() && turn_reply.final_reply().is_none();
             if let Ok(text) = &reply
@@ -3650,22 +3681,74 @@ async fn drive(
             let text = match &reply {
                 Ok(text) | Err(text) => text,
             };
+            // A hold that ended without a turn that spoke (its task was
+            // cancelled, or collected by the agent's own background script)
+            // answers with what the held turn said last, not with silence.
             let outcome = reply.as_deref().map_err(String::as_str);
+            let held_text = held_before
+                .as_deref()
+                .filter(|said| said_nothing && outcome != Ok(*said));
             let parent = slot.spec.parent.clone();
             let retry = !slot.inbox.is_empty();
-            let mut answered: Vec<u64> = answer.iter().map(|request| request.id).collect();
-            if answer.is_empty()
-                && held.is_none()
-                && !said_nothing
-                && sources
-                    .iter()
-                    .any(|source| was_descendant(&table, source, &name))
-            {
-                // A descendant's reply resumes an idle delegation chain. Send
-                // only uphill; notes/human turns do not acquire reply ownership.
-                reply_to_one(&table, &name, &parent, &[], text);
+            // A result passed uphill waits for the task its turn waits on, as
+            // a request does: the forward is held, with what the turn said,
+            // and the first turn that ends without such a wait sends it.
+            let still_waiting =
+                reply.is_ok() && (held.is_some() || slot.operations.waited_on().is_some());
+            let prior = slot.held_forward.take();
+            let forwards = prior.is_some()
+                || (!said_nothing
+                    && answer.is_empty()
+                    && held.is_none()
+                    && sources
+                        .iter()
+                        .any(|source| was_descendant(&table, source, &name)));
+            let forward_text = if !said_nothing {
+                Some(text.clone())
             } else {
-                reply_to(&table, &name, answer, outcome);
+                prior
+            };
+            let parent_received_forward = answer.iter().any(|request| {
+                let request_text = match held_text {
+                    Some(said) if request.held.is_some() => Ok(said),
+                    _ => outcome,
+                };
+                request.from == parent
+                    && (reply.is_err() || request_text.ok() == forward_text.as_deref())
+            });
+            let mut answered: Vec<u64> = answer
+                .iter()
+                .chain(never.iter())
+                .map(|request| request.id)
+                .collect();
+            let answer = if let Some(said) = held_text {
+                let (prior, fresh) = answer
+                    .into_iter()
+                    .partition(|request| request.held.is_some());
+                reply_to(&table, &name, prior, Ok(said));
+                fresh
+            } else {
+                answer
+            };
+            reply_to(&table, &name, answer, outcome);
+            for request in never {
+                let reason = format!(
+                    "{name} never read request #{}: it was not delivered",
+                    request.id
+                );
+                reply_to(&table, &name, vec![request], Err(&reason));
+            }
+            if forwards && let Some(said) = forward_text {
+                if still_waiting {
+                    // Waiting on its own work: the real result comes later.
+                    if let Some(slot) = slot_mut(&mut table, &name) {
+                        slot.held_forward = Some(said);
+                    }
+                } else if !parent_received_forward {
+                    // Resume the delegation chain unless the creator already
+                    // gets this same text as a request answer.
+                    reply_to_one(&table, &name, &parent, &[], &said);
+                }
             }
             // A turn that failed before reading anything would fail the same
             // way on the input still queued: wait for the human instead.
