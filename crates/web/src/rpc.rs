@@ -403,15 +403,7 @@ impl Api {
         tokio::task::spawn_blocking(move || {
             let mut list = crate::catalog::summaries(&server)?;
             if include_hosted {
-                let mut listed: std::collections::HashSet<_> =
-                    list.iter().filter_map(|entry| entry.path.clone()).collect();
-                list.extend(server.hub.catalog_entries().into_iter().filter(|entry| {
-                    entry
-                        .path
-                        .as_ref()
-                        .is_some_and(|path| listed.insert(path.clone()))
-                }));
-                list.sort_by_key(|entry| std::cmp::Reverse(entry.activity));
+                crate::catalog::add_socket_entries(&server, &mut list);
             }
             Ok::<_, anyhow::Error>(list)
         })
@@ -828,12 +820,25 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
             }
             if !req_path.is_empty() {
                 let path = std::path::Path::new(req_path);
-                // A journal elsewhere is opened, never made up: a new one is
-                // `journal`'s.
-                if path.parent() != Some(self.0.options.directory.as_path()) && !path.is_file() {
-                    return Err(invalid(format!("no journal at {}", path.display())));
-                }
-                let id = self.0.id_for_any(path).map_err(invalid)?;
+                // An open external conversation may still have a deferred journal.
+                // An unopened external path must already be a file.
+                let id = if path.parent() != Some(self.0.options.directory.as_path())
+                    && !path.is_file()
+                {
+                    let known = self
+                        .0
+                        .external
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .find(|(_, known)| known.as_path() == path)
+                        .map(|(id, _)| id.clone());
+                    known
+                        .filter(|id| self.0.hub.live(id).is_some())
+                        .ok_or_else(|| invalid(format!("no journal at {}", path.display())))?
+                } else {
+                    self.0.id_for_any(path).map_err(invalid)?
+                };
                 self.0
                     .hub
                     .get_native(&self.0, &id, options)

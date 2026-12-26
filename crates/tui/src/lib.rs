@@ -1582,11 +1582,11 @@ impl Ui {
                     continue;
                 }
                 // Do not change composers beneath dictation or a quit prompt.
-                Some((generation, result)) = next_fork(&mut self.pending_fork),
+                Some(result) = next_fork(&mut self.pending_fork),
                     if !self.quit_requested && !self.quit_prompt && self.dictation.is_none() => {
                     self.pending_fork = None;
-                    if let Err(error) = result.and_then(|id| {
-                        if self.switch_ui.is_some() || !self.inbox.open_fork(generation, id)? {
+                    if let Err(error) = result.and_then(|open| {
+                        if self.switch_ui.is_some() || !open()? {
                             self.message = Some("Fork saved in the session catalog".into());
                         }
                         Ok(())
@@ -1960,7 +1960,7 @@ impl Ui {
             "A fork is already in progress".into()
         } else {
             let generation = self.inbox.generation();
-            self.pending_fork = Some((generation, tokio::spawn(self.inbox.fork(generation))));
+            self.pending_fork = Some(tokio::spawn(self.inbox.clone().fork(generation)));
             "Forking…".into()
         });
         self.dirty = true;
@@ -1969,7 +1969,7 @@ impl Ui {
     /// Drop the terminal's waiter. A fork already started by the host is
     /// still saved, but must not take over a newer navigation choice.
     fn abandon_fork_open(&mut self) {
-        if let Some((_, fork)) = self.pending_fork.take() {
+        if let Some(fork) = self.pending_fork.take() {
             fork.abort();
         }
     }
@@ -2324,15 +2324,14 @@ impl Ui {
 }
 
 async fn next_fork(
-    pending: &mut Option<(u64, tokio::task::JoinHandle<Result<String>>)>,
-) -> Option<(u64, Result<String>)> {
+    pending: &mut Option<tokio::task::JoinHandle<Result<link::ForkOpening>>>,
+) -> Option<Result<link::ForkOpening>> {
     match pending {
-        Some((generation, task)) => Some((
-            *generation,
+        Some(task) => Some(
             task.await
                 .map_err(anyhow::Error::from)
                 .and_then(|result| result),
-        )),
+        ),
         None => std::future::pending().await,
     }
 }
@@ -3025,7 +3024,7 @@ struct Ui {
     /// History before the restored projection, still being loaded.
     earlier: Option<tokio::sync::oneshot::Receiver<Vec<pb::Entry>>>,
     /// Fork construction, tied to the selection that requested it.
-    pending_fork: Option<(u64, tokio::task::JoinHandle<Result<String>>)>,
+    pending_fork: Option<tokio::task::JoinHandle<Result<link::ForkOpening>>>,
     /// Speech going into the prompt; the editor takes no other edits meanwhile.
     dictation: Option<dictation::Dictating>,
     opts: Options,
@@ -3562,7 +3561,12 @@ impl Ui {
         keys: &mut Keys,
         open: impl FnOnce(&mut dyn Screen) -> Result<P>,
     ) -> Result<()> {
-        let Some(control) = self.opts.secrets.clone() else {
+        let Some(control) = self
+            .opts
+            .secrets
+            .clone()
+            .filter(|control| control.enabled())
+        else {
             self.message = Some("no password manager is configured".into());
             return Ok(());
         };

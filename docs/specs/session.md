@@ -285,7 +285,7 @@ submitting input.
 **implemented.** In the terminal UI, Ctrl-S opens the session picker. The picker
 lists metadata newest first, showing a manual name when present and the filename
 otherwise. The socket catalog also lists path-bearing hosted conversations whose
-journals are outside the session directory or not yet written. On default `bruh`'s
+journals are not yet written and external journals the host already knows. On default `bruh`'s
 [embedded host](daemon.md#the-embedded-host), Enter joins an already hosted
 session without stopping either conversation. For an unopened journal it asks
 the host to unload the current session and resume the selected one at the next

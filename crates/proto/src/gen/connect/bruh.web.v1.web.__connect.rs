@@ -2587,7 +2587,7 @@ pub trait BruhService: Send + Sync + 'static {
             > + Send + use<'a, Self>,
         >,
     > + Send;
-    /// Every listed conversation, live: the whole list first, then each change.
+    /// Watch the stored session directory: the whole list, then each change.
     /// Changes by any process writing the session store arrive within about a
     /// second. Heartbeats keep idle streams open through proxies.
     ///

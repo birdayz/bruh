@@ -4,7 +4,9 @@ use super::*;
 async fn a_new_picker_choice_disarms_fork_open_before_the_generation_changes() {
     let mut ui = ui(false);
     let generation = ui.inbox.generation();
-    ui.pending_fork = Some((generation, tokio::spawn(async { Ok("fork".into()) })));
+    ui.pending_fork = Some(tokio::spawn(async {
+        Ok(Box::new(|| Ok(true)) as link::ForkOpening)
+    }));
     ui.select_session(generation, "/other.jsonl".into());
     assert_eq!(
         ui.inbox.generation(),

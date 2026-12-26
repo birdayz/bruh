@@ -129,6 +129,44 @@ fn fork_opens_a_saved_session_without_stopping_the_source() {
 }
 
 #[test]
+fn a_fork_can_return_to_an_unwritten_external_source_with_its_draft() {
+    let root = Session::directory();
+    let source = root.join("deferred-source.jsonl");
+    let mut pty = Session::new(r#"{"steps":[]}"#)
+        .journal(source.clone())
+        .no_context()
+        .size(130, 32)
+        .start();
+    assert!(!source.exists());
+    pty.type_text("draft before the first turn");
+    pty.send(key::CTRL_F);
+    pty.until(|vt| vt.transcript().join("\n").contains("fork-") && vt.typed().is_empty());
+    pty.send(key::CTRL_S);
+    pty.until_volatile(|vt| {
+        vt.screen().contains("Resume session")
+            && vt
+                .rows()
+                .iter()
+                .any(|row| row.contains('❯') && row.contains("fork-"))
+    });
+    pty.send(key::DOWN);
+    pty.until_volatile(|vt| {
+        vt.rows()
+            .iter()
+            .any(|row| row.contains('❯') && row.contains("deferred-source.jsonl"))
+    });
+    pty.send(key::ENTER);
+    pty.until(|vt| vt.typed() == "draft before the first turn");
+    assert!(
+        !source.exists(),
+        "returning to the source created a journal"
+    );
+    pty.send(key::CTRL_C);
+    command(&mut pty, ":quit");
+    assert!(pty.wait_for_exit(Duration::from_secs(15)).success());
+}
+
+#[test]
 fn quitting_embedded_host_reaps_an_unwatched_source() {
     let root = Session::directory();
     let script = serde_json::json!({"steps": [

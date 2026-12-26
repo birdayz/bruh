@@ -11,7 +11,9 @@ may reclaim an idle unwatched conversation; the embedded host closes its
 conversations when the terminal exits. Select the source from the ordinary
 session catalog (Ctrl-S in the terminal) when it has a journal path. The
 socket client can return to an open, save-enabled source before its first
-record has created the journal. An ephemeral source has no catalog entry.
+record has created the journal. A known external source whose journal exists
+remains selectable after the daemon reclaims its idle conversation. An ephemeral
+source has no catalog entry.
 
 ## Capture
 
@@ -105,7 +107,9 @@ to direct tools, scripts, task lists, and completion notifications.
 
 Ctrl-F or `:fork` branches the root conversation shown in the terminal. The
 terminal has one watch; it opens the returned conversation through the same
-watch replacement as an ordinary client-side session selection. Its new composer
+watch replacement as an ordinary client-side session selection. It prepares the
+watch while the source remains usable and loads earlier history after opening
+when scrollback is bounded. Its new composer
 is empty; the source's draft and editor history stay associated with the source,
 and queued input remains in the source inbox. It does not regenerate the source's
 pending answer. A newer session choice supersedes automatic opening, but not

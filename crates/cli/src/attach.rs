@@ -417,8 +417,6 @@ struct View {
     pump: tokio::task::JoinHandle<()>,
     /// The host reports MCP servers for it.
     mcp: bool,
-    /// It has a password manager.
-    secrets: bool,
 }
 
 impl Startup {
@@ -482,6 +480,7 @@ impl Startup {
             )
             .reopening(reopen)
             .timed(self.timing)
+            .with_whole_history(self.scrollback.borrow().items == 0)
             .owning(self.owned)
             .with_providers(self.providers.clone()),
         );
@@ -545,7 +544,6 @@ impl Startup {
             link,
             pump,
             mcp: snapshot.mcp.is_set(),
-            secrets: snapshot.secrets_enabled.unwrap_or(true),
         })
     }
 
@@ -571,10 +569,7 @@ impl Startup {
             browser_profile: Some(Arc::new(BrowserProfiles(link.clone()))),
             browser: Some(link.clone()),
             agents: Some(link.clone()),
-            // Without a password manager there is no control.
-            secrets: view
-                .secrets
-                .then(|| link.clone() as Arc<dyn bruh_tui::SecretControl>),
+            secrets: Some(link.clone()),
             speech: Some(Arc::new(DaemonDictation {
                 link: link.clone(),
                 source: self.speech_source.clone(),
@@ -996,6 +991,7 @@ struct State {
     title_revision: u64,
     transcripts: HashMap<String, bruh_tui::link::AgentTranscript>,
     secrets: pb::SecretState,
+    secrets_enabled: bool,
     /// The conversation's MCP servers, as Ctrl-M shows them.
     mcp: Arc<[pb::McpServer]>,
     /// The conversation's browsers as `Watch` last listed them, the root's
@@ -1046,6 +1042,7 @@ impl Default for State {
             title_revision: 0,
             transcripts: HashMap::new(),
             secrets: pb::SecretState::default(),
+            secrets_enabled: false,
             mcp: Arc::new([]),
             browsers: Vec::new(),
             mcp_logins: std::collections::HashSet::new(),
@@ -1109,6 +1106,7 @@ impl State {
                 .collect(),
             deleted_agents: snapshot.deleted_agents.clone(),
             secrets: snapshot.secrets.as_option().cloned().unwrap_or_default(),
+            secrets_enabled: snapshot.secrets_enabled.unwrap_or(true),
             mcp: snapshot
                 .mcp
                 .as_option()
@@ -1189,11 +1187,6 @@ enum Hold {
     Request,
     /// Updates after this sequence wait for the terminal's next frame.
     Through(u64),
-}
-
-enum WatchTarget {
-    Journal(PathBuf),
-    Conversation(String),
 }
 
 /// A fully prepared second subscription. The UI waits only for acceptance,
@@ -1341,6 +1334,7 @@ struct Link {
     /// How the conversation is opened again after a restart.
     reopen: Mutex<Reopen>,
     timing: Timing,
+    whole_history: bool,
     /// Counts replaced projections, so earlier history paged in for one is
     /// never added to another.
     replaced: std::sync::atomic::AtomicU64,
@@ -1407,6 +1401,7 @@ impl Link {
             retry: tokio::sync::Notify::new(),
             reopen: Mutex::new(Reopen::default()),
             timing: Timing::default(),
+            whole_history: false,
             replaced: std::sync::atomic::AtomicU64::new(0),
             owned: false,
             providers: Arc::default(),
@@ -1480,6 +1475,11 @@ impl Link {
         self
     }
 
+    fn with_whole_history(mut self, whole: bool) -> Self {
+        self.whole_history = whole;
+        self
+    }
+
     fn owning(mut self, owned: bool) -> Self {
         self.owned = owned;
         self
@@ -1506,7 +1506,7 @@ impl Link {
     }
 
     fn switch(&self, generation: u64, path: PathBuf) -> bool {
-        match self.watch_session(generation, WatchTarget::Journal(path)) {
+        match self.watch_session(generation, path) {
             Ok(accepted) => accepted,
             Err(error) => {
                 let _ = self.news.send(notice(
@@ -1518,7 +1518,7 @@ impl Link {
         }
     }
 
-    fn watch_session(&self, generation: u64, target: WatchTarget) -> Result<bool> {
+    fn watch_session(&self, generation: u64, path: PathBuf) -> Result<bool> {
         let opening = async {
             self.online()?;
             if self.recovering.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1527,49 +1527,27 @@ impl Link {
             let Some((id, _)) = self.route_for(generation) else {
                 return Ok(false);
             };
-            let target = match target {
-                WatchTarget::Conversation(target) => target,
-                WatchTarget::Journal(path) => {
-                    let path = std::path::absolute(path)?;
-                    let shown =
-                        self.state.lock().unwrap().session_path.as_deref() == Some(path.as_path());
-                    if shown {
-                        id.clone()
-                    } else {
-                        self.client
-                            .create_conversation(pb::CreateConversationRequest {
-                                path: Some(path.display().to_string()),
-                                ..Default::default()
-                            })
-                            .await
-                            .map_err(rpc_err)?
-                            .into_owned()
-                            .id
-                    }
-                }
+            let path = std::path::absolute(path)?;
+            let shown = self.state.lock().unwrap().session_path.as_deref() == Some(path.as_path());
+            let target = if shown {
+                id.clone()
+            } else {
+                self.client
+                    .create_conversation(pb::CreateConversationRequest {
+                        path: Some(path.display().to_string()),
+                        ..Default::default()
+                    })
+                    .await
+                    .map_err(rpc_err)?
+                    .into_owned()
+                    .id
             };
             let reload = target == id;
             let (stream, snapshot) = watch_snapshot(&self.client, &target).await?;
             let (stream, snapshot) =
                 hydrate_or_refresh(&self.client, &target, stream, snapshot).await?;
-            anyhow::ensure!(
-                State::from_snapshot(&snapshot).is_some(),
-                "snapshot contains no root status"
-            );
-            let (accepted, ready) = tokio::sync::oneshot::channel();
-            self.switches
-                .send(SwitchRequest {
-                    id: target,
-                    generation,
-                    reload,
-                    stream,
-                    snapshot,
-                    accepted,
-                })
-                .map_err(|_| anyhow::anyhow!("the attached watch is no longer running"))?;
-            ready
+            self.adopt_watch(generation, target, reload, stream, snapshot)
                 .await
-                .context("the attached watch ended before accepting the session")
         };
         // Bounded as reconnecting is: the terminal waits for this.
         self.block_on(async {
@@ -1582,6 +1560,39 @@ impl Link {
                     )
                 })
         })
+    }
+
+    async fn adopt_watch(
+        &self,
+        generation: u64,
+        id: String,
+        reload: bool,
+        stream: WatchStream,
+        snapshot: pb::Snapshot,
+    ) -> Result<bool> {
+        if self.route_for(generation).is_none()
+            || self.recovering.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Ok(false);
+        }
+        anyhow::ensure!(
+            State::from_snapshot(&snapshot).is_some(),
+            "snapshot contains no root status"
+        );
+        let (accepted, ready) = tokio::sync::oneshot::channel();
+        self.switches
+            .send(SwitchRequest {
+                id,
+                generation,
+                reload,
+                stream,
+                snapshot,
+                accepted,
+            })
+            .map_err(|_| anyhow::anyhow!("the attached watch is no longer running"))?;
+        ready
+            .await
+            .context("the attached watch ended before accepting the session")
     }
 
     fn apply(
@@ -2078,7 +2089,7 @@ impl Link {
     /// Apply one Watch stream until it is lost or the terminal goes. Session
     /// switches replace the stream; lag resynchronizes it.
     async fn follow(
-        &self,
+        self: &Arc<Self>,
         mut stream: WatchStream,
         elsewhere: &mut Elsewhere,
         tasks: &TaskTx,
@@ -2110,16 +2121,20 @@ impl Link {
                             switched_to: None,
                         }
                     };
+                    let (earlier, history) = backfill(&request.snapshot);
                     let Some(applied) = self.replace_snapshot_for(
                         request.snapshot,
                         replace,
-                        None,
+                        earlier,
                     ) else {
                         let _ = request.accepted.send(false);
                         self.refused("could not apply the selected session".into());
                         continue;
                     };
                     stream = request.stream;
+                    if let Some(history) = history {
+                        self.backfill(history);
+                    }
                     // Opened as recorded: a daemon that loses it opens it so again.
                     self.reopen.lock().unwrap().options = None;
                     let _ = request.accepted.send(true);
@@ -2837,29 +2852,53 @@ impl bruh_tui::link::Queue for Link {
     fn frame_boundary(&self) {
         self.release();
     }
-    fn fork(&self, generation: u64) -> BoxFuture<'static, Result<String>> {
+    fn fork(
+        self: Arc<Self>,
+        generation: u64,
+    ) -> BoxFuture<'static, Result<bruh_tui::link::ForkOpening>> {
         let ready = self.online().and_then(|()| {
             self.route_for(generation)
                 .map(|(id, _)| id)
                 .context("the source session changed")
         });
-        let client = self.client.clone();
-        let timeout = self.timing.attempt;
         Box::pin(async move {
-            let request = client.fork_conversation(pb::ForkConversationRequest {
+            let request = self.client.fork_conversation(pb::ForkConversationRequest {
                 source_conversation_id: ready?,
                 idempotency_key: uuid::Uuid::new_v4().to_string(),
                 ..Default::default()
             });
+            let timeout = self.timing.attempt;
             let response = tokio::time::timeout(timeout, request)
                 .await
                 .context("the host did not finish the fork in time; it may still be saved")?
                 .map_err(rpc_err)?;
-            Ok(response.into_owned().id)
+            let id = response.into_owned().id;
+            if self.route_for(generation).is_none() {
+                return Ok(Box::new(|| Ok(false)) as bruh_tui::link::ForkOpening);
+            }
+            let opening = async {
+                let (stream, snapshot) = watch_snapshot(&self.client, &id).await?;
+                if self.whole_history {
+                    hydrate_or_refresh(&self.client, &id, stream, snapshot).await
+                } else {
+                    Ok((stream, snapshot))
+                }
+            };
+            let (stream, snapshot) = tokio::time::timeout(timeout, opening)
+                .await
+                .context("fork saved but opening it timed out")?
+                .context("fork saved but could not open it")?;
+            Ok(Box::new(move || {
+                self.block_on(async {
+                    tokio::time::timeout(
+                        timeout,
+                        self.adopt_watch(generation, id, false, stream, snapshot),
+                    )
+                    .await
+                    .context("fork saved but could not switch to it in time")?
+                })
+            }) as bruh_tui::link::ForkOpening)
         })
-    }
-    fn open_fork(&self, generation: u64, id: String) -> Result<bool> {
-        self.watch_session(generation, WatchTarget::Conversation(id))
     }
     fn select_session(&self, generation: u64, path: PathBuf) -> bruh_tui::link::Selected {
         use bruh_tui::link::Selected;
@@ -3263,6 +3302,10 @@ fn as_of_now(status: &pb::AgentStatus, at: Instant) -> pb::AgentStatus {
 }
 
 impl bruh_tui::SecretControl for Link {
+    fn enabled(&self) -> bool {
+        self.state.lock().unwrap().secrets_enabled
+    }
+
     fn state(&self) -> pb::SecretState {
         self.state.lock().unwrap().secrets.clone()
     }

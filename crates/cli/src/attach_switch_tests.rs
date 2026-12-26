@@ -61,18 +61,26 @@ async fn switch(link: Arc<Link>, path: &str) -> tokio::task::JoinHandle<Option<u
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn opening_a_fork_replaces_the_source_watch_and_catalog_reopens_it() {
     let (entered, mut requests) = mpsc::unbounded_channel();
+    let gate = Arc::new(Semaphore::new(0));
     let service = Arc::new(Controlled {
         creates: Mutex::new(VecDeque::from([created("a")])),
         fork_entered: Some(entered),
+        page_gate: Some(gate.clone()),
+        pages: Mutex::new(VecDeque::from([pb::GetTranscriptResponse {
+            entries: vec![message("older entry")],
+            ..Default::default()
+        }])),
         ..Default::default()
     });
     let source = service.watch_channel();
-    source
-        .send(Ok(snapshot_message(session("a", Some(1)))))
-        .unwrap();
+    let mut before = session("a", Some(1));
+    before.secrets_enabled = Some(false);
+    source.send(Ok(snapshot_message(before))).unwrap();
     let fork = service.watch_channel();
-    fork.send(Ok(snapshot_message(session("fork-b", None))))
-        .unwrap();
+    let mut after = session("fork-b", None);
+    after.secrets_enabled = Some(true);
+    after.agents[0].transcript_start = 1;
+    fork.send(Ok(snapshot_message(after))).unwrap();
     let returned = service.watch_channel();
     returned
         .send(Ok(snapshot_message(session("a", Some(1)))))
@@ -87,13 +95,21 @@ async fn opening_a_fork_replaces_the_source_watch_and_catalog_reopens_it() {
     acknowledge_and_wait(&link, initial).await;
 
     let generation = link.snapshot().generation;
-    let id = bounded(link.fork(generation)).await.unwrap();
+    let open = bounded(link.clone().fork(generation)).await.unwrap();
+    assert!(
+        service.requests.lock().unwrap().is_empty(),
+        "older history blocked opening"
+    );
+    assert!(!bruh_tui::SecretControl::enabled(&*link));
     let request = bounded(requests.recv()).await.unwrap();
     assert_eq!(request.source_conversation_id, "a");
     assert!(!request.idempotency_key.is_empty());
-    assert!(link.open_fork(generation, id).unwrap());
+    assert!(open().unwrap());
+    gate.add_permits(1);
     let recovery = bounded(recoveries.recv()).await.unwrap();
     assert_eq!(link.id(), "fork-b");
+    assert!(bruh_tui::SecretControl::enabled(&*link));
+    assert!(recovery.earlier.is_some());
     assert_eq!(recovery.switch_from.as_deref(), Some(Path::new("/a.jsonl")));
     acknowledge_and_wait(&link, recovery).await;
     bounded(source.closed()).await;
@@ -153,7 +169,7 @@ async fn a_delayed_fork_reply_cannot_replace_a_newer_selection() {
     acknowledge_and_wait(&link, initial).await;
 
     let generation = link.snapshot().generation;
-    let fork = tokio::spawn(link.fork(generation));
+    let fork = tokio::spawn(link.clone().fork(generation));
     bounded(requests.recv()).await.unwrap();
     assert_eq!(
         link.select_session(generation, "/b.jsonl".into()),
@@ -162,9 +178,8 @@ async fn a_delayed_fork_reply_cannot_replace_a_newer_selection() {
     let recovery = bounded(recoveries.recv()).await.unwrap();
     acknowledge_and_wait(&link, recovery).await;
     gate.add_permits(1);
-    let id = bounded(fork).await.unwrap().unwrap();
-    assert_eq!(id, "fork-b");
-    assert!(!link.open_fork(generation, id).unwrap());
+    let open = bounded(fork).await.unwrap().unwrap();
+    assert!(!open().unwrap());
     assert_eq!(link.id(), "b");
     assert_eq!(service.watch_requests.lock().unwrap().len(), 2);
     assert!(!target.is_closed());

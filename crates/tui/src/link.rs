@@ -42,6 +42,10 @@ pub fn path(text: &str) -> Option<std::path::PathBuf> {
     (!text.is_empty()).then(|| std::path::PathBuf::from(text))
 }
 
+/// A fork whose watch is ready to replace the current one. The caller adopts
+/// it only when navigation is still current and the composer is free.
+pub type ForkOpening = Box<dyn FnOnce() -> Result<bool> + Send>;
+
 /// The root's queue: where typed input and local commands go, and what is
 /// waiting in it.
 pub trait Queue: Send + Sync {
@@ -81,13 +85,9 @@ pub trait Queue: Send + Sync {
             None => Selected::Changed,
         }
     }
-    /// Ask the host to fork the conversation shown in this generation.
-    fn fork(&self, _generation: u64) -> BoxFuture<'static, Result<String>> {
+    /// Ask the host to fork the conversation and prepare the returned watch.
+    fn fork(self: Arc<Self>, _generation: u64) -> BoxFuture<'static, Result<ForkOpening>> {
         Box::pin(async { anyhow::bail!("Forking needs a conversation host") })
-    }
-    /// Open the returned conversation if the source is still selected.
-    fn open_fork(&self, _generation: u64, _id: String) -> Result<bool> {
-        anyhow::bail!("Forking needs a conversation host")
     }
     /// The queue's session generation.
     fn generation(&self) -> u64 {
@@ -312,6 +312,10 @@ pub type Agents = Arc<dyn AgentTable>;
 /// Secret manager control: vault status, pending approval/unlock prompts,
 /// and active target-scoped leases.
 pub trait SecretControl: Send + Sync {
+    /// Whether the conversation shown has a secret broker.
+    fn enabled(&self) -> bool {
+        true
+    }
     fn state(&self) -> bruh_proto::pb::SecretState;
     fn subscribe(&self) -> watch::Receiver<u64>;
     /// Answer a pending request. The connection fills in the conversation.

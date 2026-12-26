@@ -57,8 +57,9 @@ Only this terminal's selection changes; the previous session continues unchanged
 Selecting the current session reloads it, as above. A session held by a separate
 process or another server is still refused without leaving the current session.
 
-The catalog lists the host's session directory; a journal elsewhere is opened
-with `--resume`.
+The socket catalog includes the host's session directory, hosted conversations
+with journal paths, and previously opened external journals still on disk.
+Use `--resume` to open an external journal not yet known to the host.
 
 The catalog's page number and selected position are visible. Existing arrow/j/k,
 PgUp/PgDn, refresh, and Enter bindings retain their meanings. Ctrl-S closes its

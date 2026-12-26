@@ -222,9 +222,11 @@ still a local Unix-socket connection.
   a journal the daemon created is named `web-<id>.jsonl` and opened as `<id>`,
   the name it is live under; any other is live under its file name. A journal
   elsewhere on the host is live under `file-<name>-<hash>`, the same id for
-  the same path for the life of the server (`id_for_any`); it is not listed
-  by `ListConversations`, which lists the session directory and, for socket
-  clients, other hosted conversations with journal paths. The CLI makes
+  the same path for the life of the server (`id_for_any`). Socket
+  `ListConversations` includes those known external journals as well as
+  save-enabled hosted conversations whose files are not yet written. Unopened
+  external journals must exist on disk; an open one can be joined before its
+  first write. The browser catalog still lists only the session directory. The CLI makes
   `--resume` absolute before sending it; this is a path on the daemon host,
   not an uploaded client file.
 - `journal`: a new conversation whose journal is written at this path (the
