@@ -17,6 +17,7 @@ Code modelled:
 * `crates/core/src/inbox.rs:1134-1139`  `Inbox::reload_session`, through
   `replace_session_identity` (`crates/core/src/inbox.rs:1152-1235`)
 * `crates/core/src/agent.rs:822-841`    `Agent::install_replayed` (reload, then restore)
+* `crates/core/src/agent.rs:1127-1138`  `Agent::install_session`, reloading the current session
 * `crates/session-store/src/inbox.rs:189-247` `FileInbox::{put, remove, list}`
 
 Not modelled: order. `restore_durable` re-queues in ascending `(seq, id)`
@@ -46,10 +47,11 @@ namespace Bruh.Durable.Inbox
 * `accepted`: an `InputAccepted` fact names it (`Durable::accepted`, the fold).
 * `count`: how many times it was accepted into history (a ghost).
 * `put`: it was ever put (a ghost).
-* `discarded`: it was explicitly dropped: withdrawn, cleared, or its
-  conversation was replaced (`Inbox::withdraw`, `replace_session_identity`
-  for a replacement, `clear_users`; see `crates/core/src/inbox.rs:989-1002`,
-  `inbox.rs:1209-1214, 1227`, `inbox.rs:1732-1741`).
+* `discarded`: it was explicitly dropped: withdrawn, cleared, refused by its
+  plugin, or its conversation was replaced (`Inbox::withdraw`,
+  `replace_session_identity` for a replacement, `clear_users`; see
+  `crates/core/src/inbox.rs:989-1002`, `inbox.rs:1209-1214, 1227`,
+  `inbox.rs:1732-1741`, and `crates/core/src/agent.rs:3015-3026`).
 * `queued`: it is in the executor's in-memory queue.
 * `alive`: an executor has the journal open. -/
 structure St where
@@ -116,8 +118,10 @@ inductive Step : St → St → Prop
   | restore (s : St) (ha : s.alive = false) :
       Step s { s with stored := fun i => s.stored i && !s.accepted i,
                       queued := fun i => s.stored i && !s.accepted i, alive := true }
-  /-- A live executor reloads its own journal (`Agent::resume`, `Agent::recover`;
-  `install_replayed`, `crates/core/src/agent.rs:822-841`): `reloaded`. -/
+  /-- A live executor reloads its own journal: `Agent::resume` and
+  `Agent::recover` through `install_replayed` (`crates/core/src/agent.rs:822-841`),
+  and a queued resume of the current session through `install_session`
+  (`crates/core/src/agent.rs:1127-1138`). Both reload, then restore: `reloaded`. -/
   | reload (s : St) (ha : s.alive = true) : Step s (reloaded s)
 
 /-- Proof-side. The states an inbox can reach. -/

@@ -118,7 +118,8 @@ sequence of puts, acceptances, discards, exits, restores and reloads: an entry
 enters history at most once
 ([`Bruh.Durable.Inbox.accepted_once`](../../proofs/Bruh/Durable/Inbox.lean));
 an entry that was put has been accepted, was dropped on purpose (withdrawn,
-cleared, its conversation replaced) or is still in the store
+cleared, refused by its plugin, its conversation replaced) or is still in the
+store
 ([`Bruh.Durable.Inbox.never_lost`](../../proofs/Bruh/Durable/Inbox.lean));
 and while an executor has the journal open its queue holds exactly the stored
 entries the journal has not accepted, which are the ones the next executor
@@ -136,11 +137,11 @@ names it, and nothing undoes that
 The model has one executor at a time, whose queue every put goes through, takes
 an input and its `InputAccepted` as the one batch they are, and restores into
 an empty queue, as a new process does, or on a reload beside what is queued.
-It takes a put as one step. In the code a put is a write to the store and then
-an enqueue, and a reload that falls between the two queues the entry from the
-store before its producer queues it: the entry is accepted twice
-([`Bruh.Durable.Inbox.Overlap.put_overlapping_a_reload_is_accepted_twice`](../../proofs/Bruh/Durable/Inbox.lean)).
-Known gap: #162.
+It takes a put as one step.
+Known gap: #162 (in the code a put is a write to the store and then an enqueue;
+a reload that falls between the two queues the entry from the store before its
+producer queues it, and the entry enters history twice:
+[`Bruh.Durable.Inbox.Overlap.put_overlapping_a_reload_is_accepted_twice`](../../proofs/Bruh/Durable/Inbox.lean)).
 The order of entries is not modelled,
 nor is the working index. When an agent reloads its own journal, unaccepted
 durable inputs keep their relative order and delivery IDs. The agent inserts

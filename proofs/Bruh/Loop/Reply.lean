@@ -85,8 +85,9 @@ def intendedStep (final : Option Nat) : Ev → Option Nat
 /-- Proof-side: the answer under the specs' reading. -/
 def intended (evs : List Ev) : Option Nat := evs.foldl intendedStep none
 
-/-- The code and the specs' reading agree on every turn: the answer is the last final message given
-after the request was read. -/
+/-- `step` is the specs' reading, on every turn: the answer is the last final message given after
+the request was read. For a turn that read a request `step` is also the code's fold
+(`watcher_answer_is_answer`), so there the code and the specs agree. -/
 theorem answer_is_final (evs : List Ev) : answer evs = intended evs := by
   unfold answer intended
   generalize (none : Option Nat) = acc
