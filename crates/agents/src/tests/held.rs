@@ -427,6 +427,11 @@ impl Factory for Capturing {
         let (writer, loaded) = bruh_session_store::open_unlisted(path)?;
         Ok((writer, loaded.records))
     }
+    fn providers(&self) -> Option<bruh_core::provider::Providers> {
+        let mut providers = bruh_core::provider::Providers::new();
+        providers.register(self.provider.clone());
+        Some(providers)
+    }
 }
 
 /// #112: the task a request is held for is cancelled outside a turn (by the
