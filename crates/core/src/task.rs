@@ -249,11 +249,18 @@ struct Inner {
     tx: Arc<Mutex<Option<EventTx>>>,
     changes: tokio::sync::watch::Sender<()>,
     scope: crate::process::Scope,
-    /// Facts not yet committed to the journal.
-    facts: Facts,
+    /// `TaskNotified` and `TaskSettled` facts not yet committed to the
+    /// journal, oldest first ([`Tasks::take_facts`]).
+    held: Vec<Held>,
+    /// Spools of settled tasks whose removal failed, offered again with the
+    /// next batch.
+    spools: Vec<String>,
     /// `TaskStarted` facts waiting for the batch that commits the result of
     /// the agent's call holding their receipt (none: any batch).
     started: Vec<(Option<String>, crate::durable::Fact)>,
+    /// The agent's calls whose results its journal has committed: a fact
+    /// waiting for one of them waits no longer.
+    committed: std::collections::HashSet<String>,
     /// Handles issued before a restart, of tasks taken back: handle → id.
     aliases: std::collections::HashMap<String, u64>,
     /// Every handle this session's journal recorded, kept or not.
@@ -271,8 +278,12 @@ impl Inner {
             .map_or_else(|| format!("{owner}:{id}"), |task| task.public_id.clone())
     }
 
-    /// Nothing more can be asked of this task: record it, once.
-    fn settle(&mut self, id: u64) {
+    /// Nothing more can be asked of this task: record it, once. `by` is the
+    /// work that settled it (collected or cancelled it); its call's result
+    /// is what justifies the fact, so the fact, and the spool's removal, wait
+    /// for that result. Without one (a teardown, a reported loss) it waits
+    /// for nothing but the task's `TaskStarted`.
+    fn settle(&mut self, id: u64, by: &crate::process::Journal) {
         let Some(task) = self.tasks.get_mut(&id) else {
             return;
         };
@@ -281,12 +292,42 @@ impl Inner {
         }
         task.open_in_journal = false;
         let handle = task.public_id.clone();
-        if let Some(call) = task.journal.call() {
-            self.facts.spools.extend(crate::spool::task_spools(call));
-        }
-        self.facts
-            .facts
-            .push(crate::durable::Fact::TaskSettled { ids: vec![handle] });
+        // Only a call of the journal that records this task is committed by
+        // it: another's would never be seen here.
+        let gate = by
+            .origin()
+            .filter(|_| by.path().is_some() && by.path() == task.journal.path())
+            .map(str::to_owned);
+        let spools = task
+            .journal
+            .call()
+            .map(|call| crate::spool::task_spools(call).to_vec())
+            .unwrap_or_default();
+        self.held.push(Held {
+            task: handle.clone(),
+            gate,
+            fact: crate::durable::Fact::TaskSettled { ids: vec![handle] },
+            spools,
+        });
+    }
+}
+
+/// A task's `TaskNotified` or `TaskSettled`, waiting for its batch.
+struct Held {
+    /// The task's handle.
+    task: String,
+    /// The agent's call whose result must be committed first (none: any).
+    gate: Option<String>,
+    fact: crate::durable::Fact,
+    /// Spools that may go once the fact is journaled.
+    spools: Vec<String>,
+}
+
+impl Inner {
+    /// The results of calls `ids` are committed: what waited for them
+    /// waits no longer.
+    fn mark_committed(&mut self, ids: &[&str]) {
+        self.committed.extend(ids.iter().map(|id| (*id).to_owned()));
     }
 }
 
@@ -668,7 +709,9 @@ impl Tasks {
                 tx: tx.clone(),
                 changes: changes.clone(),
                 scope: scope.clone(),
-                facts: Facts::default(),
+                held: Vec::new(),
+                spools: Vec::new(),
+                committed: Default::default(),
                 started: Vec::new(),
                 aliases: Default::default(),
                 issued: Default::default(),
@@ -912,7 +955,7 @@ impl Tasks {
     /// Spools of settled tasks that could not be removed yet (their command
     /// was still being stopped): offered again with the next batch.
     pub(crate) fn retry_spools(&self, dirs: Vec<String>) {
-        self.inner.lock().unwrap().facts.spools.extend(dirs);
+        self.inner.lock().unwrap().spools.extend(dirs);
     }
 
     /// The handles this session's journal recorded, so one that was not kept
@@ -923,18 +966,48 @@ impl Tasks {
 
     /// Facts to commit with the agent's next batch, which commits the results
     /// of the calls `results`, and the spools that may go once they are
-    /// journaled. A task's `TaskStarted` goes only with the result holding its
-    /// receipt: a journal never has a task whose receipt it lacks.
+    /// journaled (`docs/specs/lifecycle.md`, "Background tasks across a
+    /// restart"; the queue is `Bruh.Lifecycle.TaskFacts.applyFixed`):
+    ///
+    /// - a task's `TaskStarted` goes with the result holding its receipt, or
+    ///   with the next batch once that result is committed: a journal never
+    ///   has a task whose receipt it lacks, nor a receipt whose task it lacks;
+    /// - a task's other facts go in order, never before its `TaskStarted`;
+    /// - a `TaskSettled` goes with or after the result of the call that
+    ///   collected or cancelled the task, and so does the removal of its
+    ///   spool: a collected output is in the journal before its spool goes.
     pub(crate) fn take_facts(&self, results: &[&str]) -> Facts {
         let mut g = self.inner.lock().unwrap();
+        g.mark_committed(results);
+        let g = &mut *g;
+        let committed = &g.committed;
+        let ready = |call: Option<&str>| call.is_none_or(|call| committed.contains(call));
         let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut g.started)
             .into_iter()
-            .partition(|(call, _)| call.as_deref().is_none_or(|call| results.contains(&call)));
+            .partition(|(call, _)| ready(call.as_deref()));
+        // A task whose `TaskStarted` still waits, or one of whose facts does,
+        // releases nothing after it.
+        let mut blocked: std::collections::HashSet<String> = later
+            .iter()
+            .filter_map(|(_, fact)| match fact {
+                crate::durable::Fact::TaskStarted(task) => Some(task.id.clone()),
+                _ => None,
+            })
+            .collect();
         g.started = later;
-        let mut facts = std::mem::take(&mut g.facts);
-        facts
-            .facts
-            .splice(0..0, now.into_iter().map(|(_, fact)| fact));
+        let mut facts = Facts {
+            facts: now.into_iter().map(|(_, fact)| fact).collect(),
+            spools: std::mem::take(&mut g.spools),
+        };
+        for held in std::mem::take(&mut g.held) {
+            if !blocked.contains(&held.task) && ready(held.gate.as_deref()) {
+                facts.facts.push(held.fact);
+                facts.spools.extend(held.spools);
+            } else {
+                blocked.insert(held.task.clone());
+                g.held.push(held);
+            }
+        }
         facts
     }
 
@@ -1269,7 +1342,7 @@ impl Tasks {
             }
             if task.visible && done.is_some() {
                 task.collected = done.clone();
-                g.settle(id);
+                g.settle(id, &crate::process::Journal::current());
             }
             done
         };
@@ -1324,7 +1397,7 @@ impl Tasks {
                 Some(done) => {
                     if visible {
                         task.collected = Some(done.clone());
-                        g.settle(id);
+                        g.settle(id, &crate::process::Journal::current());
                     }
                     done
                 }
@@ -1478,7 +1551,13 @@ impl Tasks {
                 ));
                 task.open_in_journal = true;
             }
-            let receipt_call = task.receipt_call.clone();
+            // A receipt held by a call already committed (a background
+            // script's, after its own receipt) waits for no call: the next
+            // batch takes it.
+            let receipt_call = task
+                .receipt_call
+                .clone()
+                .filter(|call| !g.committed.contains(call));
             g.started.extend(fact.map(|fact| (receipt_call, fact)));
             forget_old_outputs(&mut g);
             (receipt, notify)
@@ -1544,10 +1623,15 @@ impl Tasks {
         };
         if task.lost {
             // Reported is all a lost task can be.
-            g.settle(id);
+            g.settle(id, &crate::process::Journal::default());
         } else if task.open_in_journal {
-            g.facts.facts.push(crate::durable::Fact::TaskNotified {
-                ids: vec![notification.id.clone()],
+            g.held.push(Held {
+                task: notification.id.clone(),
+                gate: None,
+                fact: crate::durable::Fact::TaskNotified {
+                    ids: vec![notification.id.clone()],
+                },
+                spools: Vec::new(),
             });
         }
         Some(notification)
@@ -1579,7 +1663,7 @@ impl Tasks {
         if t.visible {
             Self::announce(&self.tx, id, &t.tool, State::Cancelled, None);
         }
-        g.settle(id);
+        g.settle(id, &crate::process::Journal::current());
         forget_old_outputs(&mut g);
         drop(g);
         self.changed();
@@ -2466,6 +2550,38 @@ mod tests {
         assert!(!tasks.notification_eligible(id));
         assert!(tasks.take_notification(id).is_none());
         assert_eq!(tasks.wait_result(id).await.text, "built");
+    }
+
+    /// #103: a `TaskSettled` that waits for no call (a teardown's, a reported
+    /// loss) still never rides a batch before its task's `TaskStarted`
+    /// (`Bruh.Lifecycle.TaskFacts.fixed_started_first`).
+    #[tokio::test]
+    async fn a_task_settled_by_no_call_waits_for_its_task_started() {
+        let tasks = Tasks::new();
+        let journal = crate::process::Journal::new(Some(std::path::Path::new("/j.jsonl")));
+        let id = tasks.spawn_in(
+            journal,
+            "s2",
+            "hang",
+            "{}",
+            std::future::pending(),
+            Instant::now(),
+        );
+        assert!(!tasks.promote(id).is_error);
+        // Outside any call of the agent.
+        assert!(tasks.cancel(id));
+        assert!(tasks.take_facts(&["n1"]).facts.is_empty());
+        let facts = tasks.take_facts(&["s2"]).facts;
+        assert!(
+            matches!(
+                facts.as_slice(),
+                [
+                    crate::durable::Fact::TaskStarted(_),
+                    crate::durable::Fact::TaskSettled { .. }
+                ]
+            ),
+            "{facts:?}"
+        );
     }
 
     #[tokio::test]

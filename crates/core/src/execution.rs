@@ -1476,7 +1476,7 @@ impl Host for InvocationHost {
             .invocation
             .journal
             .clone()
-            .without_call()
+            .part_of(&self.invocation.call_id)
             .enter(self.invocation.admit_with_trace(
                 name,
                 &args,
