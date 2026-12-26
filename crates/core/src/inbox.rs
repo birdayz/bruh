@@ -895,7 +895,8 @@ impl Inbox {
                 .map(|(index, entry)| (entry.id.clone(), index))
                 .collect::<std::collections::HashMap<_, _>>()
         });
-        for entry in entries {
+        let mut missing = Vec::new();
+        for (rank, entry) in entries.into_iter().enumerate() {
             if accepted.contains(&entry.id) {
                 done.push(entry.id);
                 continue;
@@ -923,15 +924,19 @@ impl Inbox {
                 store: store.clone(),
             };
             queue.enqueue_stored(item, Some(stored));
+            if order.is_some() {
+                missing.push((rank, queue.entries.pop_back().expect("just enqueued")));
+            }
             restored += 1;
         }
-        if let Some(order) = order {
-            // A failed slice may have drained feedback past a command and
-            // requeued it ahead of durable human input. Replay orders the
-            // durable subsequence by the store, keeping existing envelopes
-            // (including delivery IDs) and non-durable slots in place.
-            let mut ordered = Vec::new();
-            let mut slots = Vec::with_capacity(queue.entries.len());
+        if let Some(order) = order
+            && !missing.is_empty()
+        {
+            // Splice missing inputs before their first later live entry in
+            // store order. Never move a retained entry: in particular, agent
+            // feedback and task markers share a FIFO even across commands.
+            let mut merged = VecDeque::with_capacity(queue.entries.len() + missing.len());
+            let mut missing = missing.into_iter().peekable();
             for entry in queue.entries.drain(..) {
                 if !entry.is_stale(generation)
                     && let Some(rank) = entry
@@ -939,17 +944,14 @@ impl Inbox {
                         .as_ref()
                         .and_then(|stored| order.get(&stored.id))
                 {
-                    ordered.push((*rank, entry));
-                    slots.push(None);
-                } else {
-                    slots.push(Some(entry));
+                    while missing.peek().is_some_and(|(earlier, _)| earlier < rank) {
+                        merged.push_back(missing.next().expect("peeked missing entry").1);
+                    }
                 }
+                merged.push_back(entry);
             }
-            ordered.sort_unstable_by_key(|(rank, _)| *rank);
-            let mut ordered = ordered.into_iter().map(|(_, entry)| entry);
-            queue.entries.extend(slots.into_iter().map(|slot| {
-                slot.unwrap_or_else(|| ordered.next().expect("slot reserved for a durable input"))
-            }));
+            merged.extend(missing.map(|(_, entry)| entry));
+            queue.entries = merged;
         }
         // A deferred writer can open its store late. Publish it only after
         // enqueuing the snapshot, so a first producer's put cannot appear

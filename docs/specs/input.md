@@ -402,9 +402,10 @@ front of the queue in their order
 ([`Bruh.Loop.Inbox.commit_failure_keeps_slice_tail`](../../proofs/Bruh/Loop/Inbox.lean)).
 Entries no longer marked queued, for example after revocation, are skipped.
 The session is poisoned and has to be reopened. Replay restores unaccepted
-entries from the [durable inbox](session.md). On replay, the durable subsequence
-is in the store's enqueue order, even if a failed drain had moved feedback
-past a command-blocked input. Already queued envelopes keep their delivery IDs.
+entries from the [durable inbox](session.md). Replay places each missing durable
+entry before the first retained durable entry that follows it in the store's
+enqueue order, or at the end if none does. Already queued envelopes keep their
+relative order and delivery IDs, including feedback that passed a command.
 When the commit that fails is the batch of task notices
 claimed so far, those notices' markers are discarded and not put back; the
 entry that was to follow is queued again.

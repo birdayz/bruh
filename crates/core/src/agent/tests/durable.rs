@@ -497,23 +497,18 @@ async fn replay_keeps_the_durable_tail_after_a_failed_input_commit() {
     let expected_ids = tail_ids();
     assert_eq!(expected_ids.len(), 3);
     let (tx, _rx) = crate::event::channel();
-    for attempt in 0..2 {
+    for _ in 0..2 {
         assert!(agent.run_pending(&tx).await.is_err());
-        let tail = if attempt == 0 {
-            // Feedback passes the command while the human input is blocked.
+        // Feedback passed the command while the human input was blocked;
+        // a reload must not reorder the retained entries.
+        assert_eq!(
+            inbox.pending_users(),
             [
                 "first agent tail",
                 "second agent tail",
-                "durable human tail",
+                "durable human tail"
             ]
-        } else {
-            [
-                "durable human tail",
-                "first agent tail",
-                "second agent tail",
-            ]
-        };
-        assert_eq!(inbox.pending_users(), tail);
+        );
         assert_eq!(store.list().unwrap().len(), 4);
         agent.resume(agent.records().to_vec()).unwrap();
         assert_eq!(tail_ids(), expected_ids);
@@ -521,14 +516,70 @@ async fn replay_keeps_the_durable_tail_after_a_failed_input_commit() {
             inbox.pending_users(),
             [
                 "failed input",
-                "durable human tail",
                 "first agent tail",
-                "second agent tail"
+                "second agent tail",
+                "durable human tail"
             ]
         );
     }
     agent.run_pending(&tx).await.unwrap();
     assert!(store.list().unwrap().is_empty());
+}
+
+#[test]
+fn replay_splices_missing_inputs_without_reordering_task_feedback() {
+    use crate::inbox::Entry;
+
+    let store = Arc::new(MemoryInbox::default());
+    let mut agent = agent(Script::new(vec![])).with_session(Box::new(WithInbox(
+        RecordingSession::default(),
+        store.clone(),
+    )));
+    let inbox = agent.inbox();
+    let note = |text| {
+        let mut input = crate::plugin::PluginInput::new(text, Vec::new());
+        input.origin = Some(crate::item::MessageOrigin::Agent);
+        inbox.push_plugin(input).unwrap()
+    };
+    let first = note("first note");
+    inbox.push_task_finished(7);
+    let last = note("last note");
+    let stored = store.list().unwrap();
+    for (id, seq) in [("prefix", 0), ("~middle", stored[1].seq - 1)] {
+        store
+            .put(&StoredInput {
+                id: id.into(),
+                seq,
+                input: StoredInputKind::User { text: id.into() },
+            })
+            .unwrap();
+    }
+    agent.resume(agent.records().to_vec()).unwrap();
+    let notes = inbox.delivery().inputs.into_iter().filter_map(|input| {
+        (input.state == crate::delivery::State::Queued && input.preview.ends_with("note"))
+            .then_some(input.id)
+    });
+    assert_eq!(notes.collect::<Vec<_>>(), [first, last]);
+    let order = inbox
+        .drain()
+        .into_iter()
+        .map(|entry| match entry {
+            Entry::User(text) => text,
+            Entry::Plugin { input, .. } => input.text.expect("text note"),
+            Entry::TaskFinished(7) => "task marker".into(),
+            other => panic!("unexpected entry: {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        order,
+        [
+            "prefix",
+            "first note",
+            "task marker",
+            "~middle",
+            "last note"
+        ]
+    );
 }
 
 #[test]
