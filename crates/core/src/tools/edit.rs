@@ -2301,9 +2301,12 @@ mod tests {
             let (_d, ctx) = fixture();
             write(&ctx, "source.txt", "keep\n");
             let target = CreateDuringApply(ctx.cwd.join("dest.txt"));
-            let out = Edit::default()
+            let ToolOut::Done(out) = Edit::default()
                 .run_on(json!({ "patch": patch }), &ctx, &target)
-                .await;
+                .await
+            else {
+                panic!("edit should be synchronous");
+            };
             assert!(out.is_error, "{}", out.text);
             assert_eq!(read(&ctx, "dest.txt"), "other writer\n");
             assert_eq!(read(&ctx, "source.txt"), "keep\n");
