@@ -1107,8 +1107,16 @@ impl Inbox {
     pub(crate) fn generation(&self) -> u64 {
         self.inner.queue.lock().unwrap().generation
     }
+    #[cfg(test)]
     pub(crate) fn new_session(&self) {
-        self.replace_session_identity(None);
+        self.replace_session_identity(None, true);
+    }
+
+    /// Reload the same journal (`Agent::resume` or `Agent::recover`).
+    /// Drop the in-memory copies of durable entries without forgetting the
+    /// stored entries that [`Self::restore_durable`] will queue again.
+    pub(crate) fn reload_session(&self) {
+        self.replace_session_identity(None, false);
     }
 
     /// Start the conversation at `path`, whose durable inbox is `durable`.
@@ -1119,10 +1127,13 @@ impl Inbox {
         path: Option<std::path::PathBuf>,
         durable: Option<Arc<dyn crate::session::DurableInbox>>,
     ) {
-        self.replace_session_identity(Some((path, durable)));
+        self.replace_session_identity(Some((path, durable)), true);
     }
 
-    fn replace_session_identity(&self, session: Option<SessionIdentity>) {
+    /// `forget`: remove the durable entries of what is dropped from the
+    /// queue (a new conversation will never take them), rather than leave
+    /// them for a reload to restore.
+    fn replace_session_identity(&self, session: Option<SessionIdentity>, forget: bool) {
         #[cfg(test)]
         let _settlement = self.lock_message_settlement();
         #[cfg(not(test))]
@@ -1161,6 +1172,12 @@ impl Inbox {
         // disposition. It is never eligible in the replacement conversation.
         let mut forgotten = Vec::new();
         queue.entries.retain(|entry| {
+            // A reload restores a durable entry from the store: its old copy
+            // goes now, neither drained as discarded (forgetting the entry
+            // the restored copy needs) nor announced as undelivered.
+            if !forget && entry.stored.is_some() {
+                return false;
+            }
             let keep = matches!(entry.entry, Entry::TaskFinished(_) | Entry::Plugin { .. });
             if !keep {
                 forgotten.extend(entry.stored.clone());
@@ -1168,7 +1185,9 @@ impl Inbox {
             keep
         });
         drop(queue);
-        Stored::forget(forgotten);
+        if forget {
+            Stored::forget(forgotten);
+        }
         for notice in notices {
             notice.publish();
         }

@@ -851,3 +851,94 @@ fn a_started_detached_call_with_a_spool_runs_again(spool: String) {
     assert!(recovery.lost.is_empty());
     assert_eq!(recovery.rerun.len(), 1);
 }
+
+/// A durable inbox that records removals made before journaled acceptance.
+struct Checked {
+    inner: MemoryInbox,
+    session: RecordingSession,
+    early: Mutex<Vec<String>>,
+}
+
+impl DurableInbox for Checked {
+    fn put(&self, input: &StoredInput) -> Result<()> {
+        self.inner.put(input)
+    }
+    fn remove(&self, ids: &[String]) -> Result<()> {
+        let accepted = Durable::fold(&journal(&self.session)).accepted;
+        self.early
+            .lock()
+            .unwrap()
+            .extend(ids.iter().filter(|id| !accepted.contains(*id)).cloned());
+        self.inner.remove(ids)
+    }
+    fn list(&self) -> Result<Vec<StoredInput>> {
+        self.inner.list()
+    }
+}
+
+struct WithChecked(RecordingSession, Arc<Checked>);
+
+impl SessionWriter for WithChecked {
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+    fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+        self.0.append_records(records)
+    }
+    fn sync(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn durable_inbox(&self) -> Option<Arc<dyn DurableInbox>> {
+        Some(self.1.clone())
+    }
+}
+
+#[tokio::test]
+async fn reloading_the_live_journal_keeps_queued_input_until_it_is_accepted() {
+    let session = RecordingSession::default();
+    let store = Arc::new(Checked {
+        inner: MemoryInbox::default(),
+        session: session.clone(),
+        early: Mutex::default(),
+    });
+    let mut agent = agent(Script::new(vec![vec![Item::assistant("hi")]]))
+        .with_session(Box::new(WithChecked(session.clone(), store.clone())));
+    let inbox = agent.inbox();
+    let mut message = crate::plugin::PluginInput::new("[note from worker]\nhello", Vec::new());
+    message.origin = Some(crate::item::MessageOrigin::Agent);
+    inbox.push_plugin(message);
+    inbox.push_user("and you?");
+    assert_eq!(store.list().unwrap().len(), 2);
+
+    // The live agent reloads its own journal (as a reattaching frontend does).
+    agent.recover(journal(&session)).unwrap();
+
+    let (tx, mut rx) = crate::event::channel();
+    agent.run_pending(&tx).await.unwrap();
+    drop(tx);
+    let mut discarded = false;
+    while let Ok(event) = rx.try_recv() {
+        if let Event::Notice { message, .. } = event {
+            discarded |= message.contains("discarded");
+        }
+    }
+    let users: Vec<_> = journal(&session)
+        .into_iter()
+        .filter_map(|record| match record {
+            SessionRecord::Item(Item::Message {
+                role: crate::item::Role::User,
+                text,
+                ..
+            }) => Some(text),
+            _ => None,
+        })
+        .collect();
+    let removed_early = store.early.lock().unwrap().clone();
+    assert!(
+        removed_early.is_empty(),
+        "forgotten before acceptance: {removed_early:?}"
+    );
+    assert_eq!(users, ["[note from worker]\nhello", "and you?"]);
+    assert!(store.list().unwrap().is_empty());
+    assert!(!discarded, "delivered input was announced as discarded");
+}
