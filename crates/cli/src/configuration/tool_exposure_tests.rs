@@ -292,13 +292,15 @@ async fn file_reload_pins_read_caps_through_machine_routes_and_nested_calls() {
                 _ => None,
             })
             .expect("nested script result");
-        assert!(!error && output.contains(expected), "{id}: {output}");
+        assert!(!error, "{id}: {output}");
+        assert_eq!(output, expected, "{id}");
     }
 
     let accepted = handle.current().revision;
     let mut diagnostics = components.runtime.diagnostics();
     std::fs::write(&replacement, "tools: {read_max_bytes: 0}\n").unwrap();
     std::fs::rename(&replacement, &path).unwrap();
+    timeout(handle.settle()).await.unwrap();
     let error = timeout(diagnostics.recv()).await.unwrap();
     assert!(error.message.contains("tools.read_max_bytes"), "{error:?}");
     assert_eq!(handle.current().revision, accepted);

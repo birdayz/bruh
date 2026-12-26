@@ -55,10 +55,6 @@ impl Read {
         }
     }
 
-    pub fn max_bytes(&self) -> usize {
-        self.max_bytes
-    }
-
     pub fn definition(&self) -> ToolDef {
         ToolDef {
             name: "read".into(),

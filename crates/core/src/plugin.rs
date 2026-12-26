@@ -863,7 +863,7 @@ impl Tool for OwnedTool {
             Arc::new(Self {
                 owner: self.owner.clone(),
                 inner,
-                immediate: self.immediate,
+                immediate: def.asyncness == Async::Never,
                 reject_machine_arg: self.reject_machine_arg,
             }),
             def,
