@@ -111,6 +111,7 @@ yet started, and every call it starts afterwards, wait for a background permit
 and, like a direct background call, hold it while they run: long-lived calls of
 background scripts can fill the background pool, and later background work then
 queues until one ends.
+Known gap: #183.
 Handed-off servers and watchers, run directly or awaited by a script,
 therefore never keep later foreground calls from starting.
 There is no agent-wide tool-execution lock: owned background work cannot exclude later tool
@@ -141,8 +142,8 @@ is counted by neither pool
 and work handed off before it started stays queued behind a full background
 pool and starts on a background permit when one frees
 ([`Bruh.Lifecycle.Tasks.handed_off_queued_work_waits_for_a_background_permit`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)).
-This priority is checked even when a foreground permit is free: a queued
-worker whose handoff has been signalled cannot take it
+Even when a foreground permit is free, a queued worker that sees the
+handoff at the first poll (the watch) cannot take it
 ([`Bruh.Lifecycle.Tasks.queued_handoff_skips_foreground`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)).
 Two traces check nested work: calls of a background script fill the background
 pool while a foreground call runs, and a script handed off with eight running
@@ -150,8 +151,11 @@ calls frees the foreground pool without ending any of them
 ([`Bruh.Lifecycle.Tasks.nested_work_leaves_foreground_free`](../../proofs/Bruh/Lifecycle/TasksSlots.lean),
 [`Bruh.Lifecycle.Tasks.nested_work_returns_foreground_permits`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)).
 The model reduces each semaphore to a count of permits held and has no clock.
-A worker takes its permit and marks its entry running in one step of it, and
-that a worker is polled after its handoff is left to the runtime.
+It takes polling the watch and the semaphore, acquiring a permit and marking
+the entry running as one step. It excludes a signal between the two polls:
+in the code a sibling can release a permit in response to that signal and
+the queued worker can take it before noticing the handoff. Polling a worker
+after its handoff is left to the runtime.
 
 ## Foreground, background and wait deadlines
 

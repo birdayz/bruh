@@ -136,6 +136,8 @@ def apply (s : State) : Act → State
 
 /-- Proof-side: one ticket's two decisions. -/
 structure Valid (ended : End) (verdict : Option Bool) (v : Value) : Prop where
+  running : ended = .running → v.fate = .waiting ∨ v.fate = .taken ∨
+    (v.fate = .overflow ∧ v.provisional = true)
   once : v.exits = if v.fate = .waiting then 0 else 1
   waiting : v.fate = .waiting → ended = .running ∧ v.decision = none ∧ v.decisions = 0
   taken : v.fate = .taken → v.provisional = true →
@@ -157,13 +159,14 @@ structure Inv (s : State) : Prop where
 
 theorem valid_poll {v : Value} (h : Valid .running none v) (over : Bool) :
     Valid .running none (v.poll over) := by
-  obtain ⟨ho, hw, ht, hl⟩ := h
+  obtain ⟨hr, ho, hw, ht, hl⟩ := h
   unfold Value.poll Value.overflows
   constructor <;> grind
 
-theorem valid_cleanup {v : Value} {e : End} (h : Valid e none v) (d : Option Bool) (e' : End) :
+theorem valid_cleanup {v : Value} {e : End} (h : Valid e none v) (d : Option Bool)
+    (e' : End) (he : e' ≠ .running) :
     Valid e' d (v.cleanup d) := by
-  obtain ⟨ho, hw, ht, hl⟩ := h
+  obtain ⟨hr, ho, hw, ht, hl⟩ := h
   cases d <;> unfold Value.cleanup <;> constructor <;> grind
 
 theorem inv_close (s : State) (h : Inv s) (cancelled : Bool) (d : Option Bool)
@@ -179,7 +182,7 @@ theorem inv_close (s : State) (h : Inv s) (cancelled : Bool) (d : Option Bool)
       obtain ⟨w, hw, rfl⟩ := List.mem_map.mp hv
       have hw' := h.values w hw
       rw [hd] at hw'
-      exact valid_cleanup hw' d _
+      exact valid_cleanup hw' d _ (by simp [isEnded]; grind)
     · intro x hx
       obtain ⟨w, hw, rfl⟩ := List.mem_map.mp hx
       have := h.holds w hw
@@ -197,7 +200,7 @@ theorem inv_step (s : State) (a : Act) (h : Inv s) : Inv (apply s a) := by
     · cases he : s.ended <;> simp [apply, isEnded, he] <;> constructor <;> simp
   | arrive i =>
     refine ⟨h.live, h.limit, ?_, h.holds⟩
-    exact forall_modAt (by intro v hv; obtain ⟨a,b,c,d⟩ := hv; exact ⟨a,b,c,d⟩) h.values
+    exact forall_modAt (by intro v hv; obtain ⟨a,b,c,d,e⟩ := hv; exact ⟨a,b,c,d,e⟩) h.values
   | poll i over =>
     simp only [apply]
     split

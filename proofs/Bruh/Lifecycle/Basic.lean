@@ -245,31 +245,6 @@ theorem countP_map_mono {α : Type} (p : α → Bool) (l : List α) (f : α → 
     have := hf x
     split <;> split <;> simp_all <;> omega
 
-/-- If the first `n` elements all satisfy `p`, at least `n` elements do. -/
-theorem le_countP_of_prefix {α : Type} (p : α → Bool) :
-    ∀ (n : Nat) (l : List α), (∀ i, i < n → ∃ t, l[i]? = some t ∧ p t = true) → n ≤ l.countP p := by
-  intro n
-  induction n with
-  | zero => intro l _; exact Nat.zero_le _
-  | succ n ih =>
-    intro l h
-    cases l with
-    | nil =>
-      obtain ⟨t, ht, _⟩ := h 0 (Nat.succ_pos n)
-      simp at ht
-    | cons x xs =>
-      have hx : p x = true := by
-        obtain ⟨t, ht, hp⟩ := h 0 (Nat.succ_pos n)
-        simp at ht
-        exact ht ▸ hp
-      have hxs : n ≤ xs.countP p := by
-        apply ih
-        intro i hi
-        obtain ⟨t, ht, hp⟩ := h (i + 1) (Nat.succ_lt_succ hi)
-        exact ⟨t, by simpa using ht, hp⟩
-      simp only [List.countP_cons, hx, ite_true]
-      omega
-
 /-! ### Termination under fairness, by a measure
 
   The only liveness argument the lifecycle needs: once an owner is closed, the

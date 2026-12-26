@@ -12,11 +12,12 @@
   entry can be removed while its worker is still being dropped, and a worker
   can end while its entry stays.
 
-  Every action is one critical section of the code (one `inner.lock()`) or one
+  Each action models one critical section of the code (one `inner.lock()`) or one
   step a worker takes by itself (it takes a permit, it gives one back), so a
   list of actions is an arbitrary interleaving of threads, tokio tasks, model
   requests and the runtime dropping aborted futures.
 
+  We exclude a handoff between select branches (`hasPermit`).
   Two runs of steps that the code takes one after the other, with no await
   between, are one action each here: a worker takes its permit and marks its
   entry `running` (`Task.start`), and when its tool's future completes it
@@ -206,7 +207,7 @@ def Task.install (closed : Bool) (t : Task) : Task :=
 /-- The worker takes a permit of its pool and checks its entry
     (task.rs:1271-1305). `free`: a permit of that pool is available.
     `hasPermit` excludes a foreground permit if the handoff is already
-    signalled: the biased choice prefers the handoff (task.rs:1276-1288). -/
+    visible at the watch poll: the biased choice prefers the handoff (task.rs:1276-1288). -/
 def Task.start (closed free : Bool) (t : Task) : Task :=
   if t.worker == .waiting then
     if t.pool != .coord && !free then t
@@ -407,9 +408,10 @@ def poolOf (s : State) (i : Nat) : Pool :=
   | none => .coord
 
 /-- A permit is available and the handoff branch does not take priority
-    (task.rs:1271-1288). As with acquiring the permit and marking the entry
-    running, we take polling both branches as one step. A concurrent handoff
-    can instead follow that step, leaving its permit to `Task.release`. -/
+    (task.rs:1271-1288). The model takes both polls as one step. It excludes
+    a handoff between the watch and semaphore polls. In the code such a
+    handoff can itself free a permit via a sibling, and the worker can
+    take it before noticing the handoff and giving it back. -/
 def hasPermit (s : State) (i : Nat) : Bool :=
   decide (used (poolOf s i) s < maxRunning) &&
     !s.tasks[i]?.any (fun t => t.pool == .fg && t.handed s.signals)

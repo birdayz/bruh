@@ -439,6 +439,11 @@ theorem handed_off_queued_work_waits_for_a_background_permit :
 
 /-! ## A script's handoff is its awaited calls' handoff (#129) -/
 
+/-- The awaited call never has a handoff of its own. -/
+theorem awaited_call_is_not_promoted (t : Task) (j : Nat) (ht : t.coordinator = some j) :
+    t.promote = t := by
+  simp [Task.promote, ht]
+
 /-- The handoff includes every call the script awaits, whether or not its
     worker has started. The call needs no receipt of its own. -/
 theorem background_script_signals_nested (s : State) (j : Nat) (c t : Task)
@@ -446,9 +451,10 @@ theorem background_script_signals_nested (s : State) (j : Nat) (c t : Task)
     (ht : t.coordinator = some j) : t.handed s.signals = true := by
   simp [Task.handed, ht, State.signals, hc, hp, hv]
 
-/-- Even with a free permit, a queued worker watching a signalled handoff
-    cannot take a foreground permit: its next queue is the background one.
-    This includes a worker admitted after the signal (task.rs:1276-1288). -/
+/-- Even with a free permit, a queued worker that sees the signal when
+    polling the watch cannot take a foreground permit. This includes a
+    worker admitted after the signal (task.rs:1276-1288), not a signal
+    racing the subsequent semaphore poll. -/
 theorem queued_handoff_skips_foreground (s : State) (i : Nat) (t : Task)
     (hi : s.tasks[i]? = some t) (hw : t.worker = .waiting) (hp : t.pool = .fg)
     (hv : t.handed s.signals = true) :

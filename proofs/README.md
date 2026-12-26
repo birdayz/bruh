@@ -58,9 +58,9 @@ is a `script`, effectful and not a machine tool. A script sent to the
 background changes it too, under the guard argued at `Step.attachBg`. Where the calls run is in the
 journal (`Fact::Attached`), so the theorems hold across an attachment, up to
 the case `Bruh.Durable.never_both_unless_moved` names. `Tasks` assumes that a task's facts ride in the batches
-the spec names; `Lifecycle.TaskFacts.applyFixed` is the queue that decides it,
-as implemented since #145, and proves the three release rules (#102, #103,
-#114) for commits that do not fail.
+the spec names. `Lifecycle.TaskFacts.applyFixed` models the queue that
+selects and confirms those facts (#145, #171). All three release rules
+(#102, #103, #114) hold even in traces with failed appends.
 
 **`Bruh.Config`.** `Managed` and `Drained` are generations, leases and the wait
 for the last lease; `Runtime` one managed section's task against the hub; `Hub`
