@@ -440,8 +440,9 @@ async fn restart_after_a_new_turn_does_not_substitute_another_turns_answer() {
     idle(&first.agents).await;
     let latest = first.agents.ask(ROOT, "worker", "second question").unwrap();
     idle(&first.agents).await;
+    let worker = first.agents.entry("worker").unwrap();
     first.agents.suspend(Duration::from_secs(5)).await;
-    let owed = fold(&first.agents.entry("worker").unwrap()).owed;
+    let owed = fold(&worker).owed;
     assert!(
         !owed.contains_key("1"),
         "an older turn cannot supply the latest answer"
