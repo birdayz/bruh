@@ -247,6 +247,7 @@ pub struct Fold {
     /// `promptFeedback.blockReason`: the prompt was refused outright.
     pub blocked: Option<String>,
     pub usage: Usage,
+    pub(crate) measured_usage: bool,
     pub ttft: Option<Duration>,
 }
 
@@ -264,6 +265,7 @@ impl Fold {
             awaits_usage: false,
             blocked: None,
             usage: Usage::default(),
+            measured_usage: false,
             ttft: None,
         }
     }
@@ -296,7 +298,11 @@ impl Fold {
             return Err(stream_error(&chunk["error"]));
         }
         if chunk["usageMetadata"].is_object() {
-            self.usage = map_usage(&chunk["usageMetadata"]);
+            let usage = &chunk["usageMetadata"];
+            self.usage = map_usage(usage);
+            self.measured_usage = ["totalTokenCount", "promptTokenCount", "candidatesTokenCount"]
+                .iter()
+                .any(|key| usage[key].is_u64());
         }
         if let Some(reason) = chunk["promptFeedback"]["blockReason"].as_str() {
             self.blocked = Some(reason.into());

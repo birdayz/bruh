@@ -911,19 +911,6 @@ impl Provider for GoogleAi {
             Api::Interactions => self.interaction(&req, started, bytes, tx).await?,
             Api::GenerateContent => self.generation(&req, started, bytes, tx).await?,
         };
-        if !items.iter().any(|item| {
-            matches!(
-                item,
-                bruh_core::item::Item::Message { .. } | bruh_core::item::Item::ToolCall { .. }
-            )
-        }) {
-            return Err(ResponseFailure::silent(
-                format!("{}: Gemini returned no answer", self.name()),
-                usage,
-                ttft,
-            )
-            .into());
-        }
         Ok(Response { items, usage, ttft })
     }
 }
@@ -976,7 +963,8 @@ impl GoogleAi {
                 .into());
             }
         }
-        Ok((fold.finish(), usage, ttft))
+        let measured = fold.measured_usage;
+        self.finish_turn((fold.finish(), usage, ttft), measured, status == "requires_action")
     }
 
     async fn generation(
@@ -1025,7 +1013,35 @@ impl GoogleAi {
                 .into());
             }
         }
-        Ok((fold.finish(), usage, ttft))
+        let measured = fold.measured_usage;
+        self.finish_turn((fold.finish(), usage, ttft), measured, false)
+    }
+
+    fn finish_turn(&self, turn: Turn, measured: bool, requires_call: bool) -> Result<Turn> {
+        use bruh_core::item::Item;
+
+        let (items, usage, ttft) = &turn;
+        let usable = items.iter().any(|item| match item {
+            Item::ToolCall { .. } => true,
+            Item::Message { text, .. } => !requires_call && !text.trim().is_empty(),
+            _ => false,
+        });
+        if usable {
+            return Ok(turn);
+        }
+        let reason = if requires_call {
+            "Gemini requires_action without a function call"
+        } else {
+            "Gemini returned no answer"
+        };
+        let message = format!("{}: {reason}", self.name());
+        Err(if !measured {
+            anyhow::anyhow!(message)
+        } else if requires_call {
+            ResponseFailure::new(message, *usage, *ttft).into()
+        } else {
+            ResponseFailure::silent(message, *usage, *ttft).into()
+        })
     }
 }
 
