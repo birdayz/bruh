@@ -4112,22 +4112,24 @@ impl ModelNext for ModelChain<'_, '_> {
             self.tx,
             || self.waiting.submit(&call.model),
         );
-        let (response, thinking) = match match self.cx.turn.clone() {
+        let (response, thinking, committed) = match match self.cx.turn.clone() {
             Some(turn) => turn.scope(stream).await,
             None => stream.await,
         } {
             Ok((response, stretches)) => {
                 let thinking = crate::retry::thinking_times(&response.items, &stretches);
-                (Ok(response), thinking)
+                (Ok(response), thinking, false)
             }
-            Err(error) => (Err(error), Vec::new()),
+            Err(failure) => (Err(failure.error), Vec::new(), failure.committed),
         };
         self.waiting.preparing();
         let elapsed = started.elapsed();
         let mut host = self.host.lock().unwrap();
         host.invoked[invocation].elapsed = elapsed;
-        host.invoked[invocation].silent = response.as_ref().is_err_and(silent_failure);
-        host.invoked[invocation].resample = response.as_ref().err().and_then(resample_failure);
+        if !committed {
+            host.invoked[invocation].silent = response.as_ref().is_err_and(silent_failure);
+            host.invoked[invocation].resample = response.as_ref().err().and_then(resample_failure);
+        }
         host.invoked[invocation].usage = match &response {
             Ok(response) => Some(UsageRecord {
                 usage: response.usage,

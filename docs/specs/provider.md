@@ -313,7 +313,8 @@ are never executed from them: only a successful `Response.items` advances
 history/execution. A committed `Item`, `ToolStart` or `ToolEnd` accepted by the provider's event
 channel blocks replay conservatively, because such emissions are outside the
 sampling contract and may represent external side effects. This does not depend
-on successful forwarding to the display receiver. A measured terminal `ResponseFailure`
+on successful forwarding to the display receiver and also prevents silent
+completion and measured step resampling. A measured terminal `ResponseFailure`
 remains nonretryable, including completed-but-unusable reasoning-only output.
 Core detects it through anyhow downcast and the error context chain so wrapping
 cannot hide the valid measured usage or re-enable replay.

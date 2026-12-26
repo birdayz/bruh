@@ -31,6 +31,66 @@ fn agent(steps: &str) -> (Agent, RecordingSession) {
     (agent, recorded)
 }
 
+#[tokio::test(start_paused = true)]
+async fn accepted_tool_start_blocks_measured_step_resampling() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct AnnouncingProvider {
+        kind: &'static str,
+        attempts: AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl Provider for AnnouncingProvider {
+        fn name(&self) -> &str {
+            "announcing-test-provider"
+        }
+        fn default_model(&self) -> &str {
+            "test-model"
+        }
+        async fn stream(&self, _: Request<'_>, tx: &EventTx) -> Result<Response> {
+            if self.attempts.fetch_add(1, Ordering::SeqCst) != 0 {
+                return Ok(Response {
+                    items: vec![Item::assistant("replayed")],
+                    usage: Usage::default(),
+                    ttft: None,
+                });
+            }
+            tx.send(Event::ToolStart {
+                id: "call".into(),
+                name: "tool".into(),
+                args: "{}".into(),
+                of: 1,
+            })?;
+            let usage = Usage { input: 17, output: 4, ..Default::default() };
+            let failure = match self.kind {
+                "silent" => ResponseFailure::silent("empty", usage, None),
+                "resample" => ResponseFailure::resample("rejected call", usage, None),
+                "truncated" => ResponseFailure::truncated("output limit", usage, None),
+                _ => unreachable!(),
+            };
+            Err(failure.into())
+        }
+    }
+
+    for kind in ["silent", "resample", "truncated"] {
+        let provider = Arc::new(AnnouncingProvider { kind, attempts: AtomicUsize::new(0) });
+        let mut agent = Agent::new(
+            provider.clone(),
+            Registry::new(),
+            ToolCtx { cwd: std::env::temp_dir() },
+        );
+        let (tx, rx) = crate::event::channel();
+        let result = agent.run("answer this", &tx).await;
+        assert_eq!(provider.attempts.load(Ordering::SeqCst), 1, "{kind}");
+        assert!(result.unwrap_err().downcast_ref::<ResponseFailure>().is_some());
+        assert_eq!(agent.cost().fresh_input, 17);
+        assert_eq!(agent.cost().output, 4);
+        let events = drain(rx);
+        assert!(retry_events(&events).is_empty());
+        assert!(events.iter().any(|e| matches!(e, Event::ToolStart { .. })));
+    }
+}
+
 /// Partial prose before the rejected call must not survive the retry.
 const REJECTED: &str = r#"{"text":"Implementing the fix now.","resample":"UNEXPECTED_TOOL_CALL","usage":{"input":528709,"output":489,"reasoning":201}}"#;
 const SILENT: &str = r#"{"usage":{"input":58906,"output":2}}"#;

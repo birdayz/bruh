@@ -764,7 +764,8 @@ async fn tool_start_accepted_before_output_receiver_closes_blocks_replay() {
     let err = RetryPolicy::default()
         .stream(&provider, request(), &output, &events)
         .await
-        .unwrap_err();
+        .err()
+        .expect("an accepted tool start makes the provider failure terminal");
     assert_eq!(provider.attempts.load(Ordering::SeqCst), 1);
     assert!(err.to_string().contains("503 after accepting tool start"));
     assert!(output.is_closed());
