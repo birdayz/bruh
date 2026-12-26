@@ -187,7 +187,7 @@ impl CandidateSession {
         .await;
     }
 
-    async fn send_descendant_reply(&mut self) -> (u64, String) {
+    async fn send_descendant_reply(&self) -> (u64, String) {
         self.session
             .agents
             .create("helper", create_request("digger"))
@@ -205,6 +205,22 @@ impl CandidateSession {
             id,
             format!("[reply from digger to #{id}]\nFound the missing detail."),
         )
+    }
+
+    async fn finish_inherited_request(&mut self, id: u64) {
+        self.start_candidate().await;
+        let (_, reply) = self.send_descendant_reply().await;
+        self.observe_joining(&reply).await;
+        self.provider.open("helper");
+        idle(&self.session.agents).await;
+
+        assert_eq!(
+            self.session.root.inbox().pending_users(),
+            [format!("[reply from helper to #{id}]\n{CANDIDATE}")]
+        );
+        let entry = self.session.agents.entry("helper").unwrap();
+        assert!(entry.waiting.is_empty());
+        assert_eq!(entry.last_reply.as_deref(), Some(CANDIDATE));
     }
 
     fn running(&self) {
@@ -379,19 +395,7 @@ async fn silence_to_a_joined_reply_keeps_the_answer_to_a_held_request() {
     assert_eq!(held.requests, [id]);
 
     finish.send_replace(true);
-    s.start_candidate().await;
-    let (_, reply) = s.send_descendant_reply().await;
-    s.observe_joining(&reply).await;
-    s.provider.open("helper");
-    idle(&s.session.agents).await;
-
-    assert_eq!(
-        s.session.root.inbox().pending_users(),
-        [format!("[reply from helper to #{id}]\n{CANDIDATE}")]
-    );
-    let entry = s.session.agents.entry("helper").unwrap();
-    assert!(entry.waiting.is_empty());
-    assert_eq!(entry.last_reply.as_deref(), Some(CANDIDATE));
+    s.finish_inherited_request(id).await;
 }
 
 #[tokio::test]
@@ -423,17 +427,7 @@ async fn silence_to_a_joined_reply_keeps_the_answer_to_a_carried_request() {
         .attach_root(after.session.root.inbox(), Some(&before.session.journal));
     let (restored, failed) = after.session.agents.restore().await;
     assert_eq!(restored, ["helper"], "{failed:?}");
-    after.start_candidate().await;
-    let (_, reply) = after.send_descendant_reply().await;
-    after.observe_joining(&reply).await;
-    after.provider.open("helper");
-    idle(&after.session.agents).await;
-
-    let expected = format!("[reply from helper to #{id}]\n{CANDIDATE}");
-    assert_eq!(after.session.root.inbox().pending_users(), [expected]);
-    let entry = after.session.agents.entry("helper").unwrap();
-    assert!(entry.waiting.is_empty());
-    assert_eq!(entry.last_reply.as_deref(), Some(CANDIDATE));
+    after.finish_inherited_request(id).await;
 }
 
 async fn descendant_reply_joins(continued: Option<&str>) {
