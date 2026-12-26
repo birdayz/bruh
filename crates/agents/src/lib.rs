@@ -473,20 +473,15 @@ impl Drop for Driver {
     }
 }
 
-/// End removed agents gracefully: stop their turns (`stop_turns`), so none
-/// takes another step once it is gone, `SIGTERM` the process groups their
+/// End removed agents gracefully (their turns already stopped by
+/// [`stop_retired`], except a suspension's parked ones): `SIGTERM` the process groups their
 /// operations own while those operations still run to reap them, wait up to
 /// `grace`, `SIGKILL` the rest, then close their operation tables, abort their
 /// drivers, and wait — under one shared `grace` deadline — for the drivers and
-/// operation futures to finish dropping. `false` when the turns are stopped
-/// already (`retire_later`) or must not be (a suspension parks its drivers;
-/// a stop would end their turns for good).
-async fn retire(mut slots: Vec<Slot>, grace: Duration, stop_turns: bool) {
+/// operation futures to finish dropping.
+async fn retire(mut slots: Vec<Slot>, grace: Duration) {
     if slots.is_empty() {
         return;
-    }
-    if stop_turns {
-        stop_retired(&slots);
     }
     let mut terminating = tokio::task::JoinSet::new();
     for slot in &slots {
@@ -530,7 +525,7 @@ fn retire_later(slots: Vec<Slot>) {
     stop_retired(&slots);
     match tokio::runtime::Handle::try_current() {
         Ok(runtime) => {
-            runtime.spawn(retire(slots, bruh_core::process::GRACE, false));
+            runtime.spawn(retire(slots, bruh_core::process::GRACE));
         }
         Err(_) => drop(slots),
     }
@@ -843,7 +838,10 @@ impl Agents {
     /// it on a normal close, quit or session end. Bounded by about `grace`
     /// twice over, however the agents behave.
     pub async fn shutdown(&self, grace: Duration) {
-        retire(self.shared.close(), grace, true).await;
+        // Stopped first, so no agent takes another step during the grace.
+        let slots = self.shared.close();
+        stop_retired(&slots);
+        retire(slots, grace).await;
     }
 
     /// End every agent for a host shutdown whose agents another executor
@@ -874,7 +872,7 @@ impl Agents {
             let mut done = suspension.done.subscribe();
             let _ = tokio::time::timeout_at(deadline, done.wait_for(|done| *done)).await;
         }
-        retire(slots, grace, false).await;
+        retire(slots, grace).await;
     }
 
     /// Gracefully shut down every child agent and all process scopes (including
@@ -895,9 +893,7 @@ impl Agents {
             .iter()
             .filter(|slot| slot.state == State::Running || slot.operations.tally().running > 0)
             .count();
-        for slot in &slots {
-            slot.stop.notify_one();
-        }
+        stop_retired(&slots);
         let mut scopes: Vec<bruh_core::process::Scope> = root_scope.into_iter().collect();
         for slot in &slots {
             scopes.push(slot.scope.clone());

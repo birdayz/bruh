@@ -2506,6 +2506,21 @@ mod tests {
         assert!(tasks.take_notification(id).is_some());
     }
 
+    /// An owed marker whose result is collected before the last observer
+    /// goes is not queued again.
+    #[tokio::test]
+    async fn an_owed_marker_collected_while_observed_is_not_queued_again() {
+        let tasks = Tasks::new();
+        let id = tasks.spawn("bash", "build", async { Done::ok("built") });
+        let observation = tasks.observe(id);
+        state_is(&tasks, id, State::Finished).await;
+        assert_eq!(tasks.inbox.drain(), [crate::inbox::Entry::TaskFinished(id)]);
+        assert!(tasks.take_notification(id).is_none());
+        assert_eq!(tasks.wait_result(id).await.text, "built");
+        drop(observation);
+        assert!(tasks.inbox.drain().is_empty());
+    }
+
     #[tokio::test]
     async fn collecting_before_observer_drop_leaves_a_stale_marker() {
         let tasks = Tasks::new();
