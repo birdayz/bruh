@@ -675,20 +675,16 @@ pub(crate) fn function_call_fields<'a>(
     call: &'a Value,
     args_key: &str,
     provider: &str,
-) -> Result<(&'a str, Option<&'a str>, Option<&'a Value>)> {
+) -> Result<(&'a str, Option<&'a Value>)> {
     let name = call["name"]
         .as_str()
         .filter(|name| !name.trim().is_empty())
         .with_context(|| format!("{provider}: malformed function_call: expected nonempty name"))?;
-    let id = call.get("id").filter(|id| !id.is_null())
-        .map(|id| id.as_str().with_context(|| format!("{provider}: malformed function_call: expected string id")))
-        .transpose()?
-        .filter(|id| !id.trim().is_empty());
     let args = call.get(args_key);
     if args.is_some_and(|args| !args.is_object()) {
         bail!("{provider}: malformed function_call: expected object arguments");
     }
-    Ok((name, id, args))
+    Ok((name, args))
 }
 
 enum Step {
@@ -799,7 +795,8 @@ impl Fold {
             },
             "model_output" => Step::Text(String::new()),
             "function_call" => {
-                let (name, provided, args) = function_call_fields(step, "arguments", &self.provider)?;
+                let (name, args) = function_call_fields(step, "arguments", &self.provider)?;
+                let provided = step["id"].as_str().filter(|id| !id.is_empty());
                 let name = name.to_string();
                 let duplicate = provided.is_some_and(|id| {
                     self.steps

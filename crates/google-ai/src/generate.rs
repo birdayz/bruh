@@ -338,7 +338,8 @@ impl Fold {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
         if let Some(call) = part.get("functionCall") {
-            let (name, provided, args) = wire::function_call_fields(call, "args", &self.provider)?;
+            let (name, args) = wire::function_call_fields(call, "args", &self.provider)?;
+            let provided = call["id"].as_str().filter(|id| !id.is_empty());
             self.progress();
             let duplicate = provided.is_some_and(|id| {
                 self.parts
@@ -411,6 +412,7 @@ impl Fold {
         {
             *last.signature() = Some(signature);
         }
+        Ok(())
     }
 
     /// A signature on a part with nothing else signs the part before it, or

@@ -309,7 +309,7 @@ impl Accumulator {
                 self.failure(message)
             });
         }
-        if self.tools.calls().iter().any(|call| call.id.trim().is_empty()) {
+        if self.tools.calls().iter().any(|call| call.id.is_empty()) {
             return Err(self.failure(
                 "openai-compat: malformed function_call: expected nonempty id",
             ));
