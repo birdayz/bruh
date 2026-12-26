@@ -3725,15 +3725,20 @@ async fn drive(
                 .chain(never.iter())
                 .map(|request| request.id)
                 .collect();
-            let mut awaited = reply_to(&table, &name, answer, outcome);
+            let resolved = reply_to(&table, &name, answer, outcome);
+            let awaited = if reply.is_ok() {
+                answered.retain(|id| !resolved.contains(id));
+                resolved
+            } else {
+                BTreeSet::new()
+            };
             for request in never {
                 let reason = format!(
                     "{name} never read request #{}: it was not delivered",
                     request.id
                 );
-                awaited.extend(reply_to(&table, &name, vec![request], Err(&reason)));
+                reply_to(&table, &name, vec![request], Err(&reason));
             }
-            answered.retain(|id| !awaited.contains(id));
             if forwards && let Some(said) = forward_text {
                 match waiting_on {
                     // Waiting on its own work: the real result comes later.
