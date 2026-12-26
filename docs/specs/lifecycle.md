@@ -277,7 +277,9 @@ a pgid of 0 or 1 is never signalled.
 
 A `Group` is adopted into the task-local `Scope::current()`: the operation table
 of the agent whose operation is running (`Tasks` runs every operation inside its
-scope), else the process-wide root scope. Every group is also in the root scope.
+scope), else the process-wide root scope. MCP stdio servers are shared by a
+session's agents and adopted into the root scope
+([MCP](mcp.md#process-ownership)). Every group is also in the root scope.
 Task-locals are not inherited by `tokio::spawn`/`JoinSet`, so code that spawns
 processes from such tasks captures the scope first (`Scope::current()`,
 `Group::adopt_in`, `Scope::enter`). Known gap: #117.
@@ -471,8 +473,8 @@ Limits: a reaper killed together with bruh (`kill -9` of both, a cgroup-wide
 kill) cannot help — though a cgroup-wide kill takes the orphans too. Between a
 leader being reaped and its `-pgid` line, a bruh killed in that instant leaves a
 stale entry; the reaper would signal a pgid only if it had been reused within
-that window. MCP stdio servers are not yet reported to the reaper; they end on
-stdin end-of-file, which bruh's death causes.
+that window. MCP stdio servers are adopted groups like any other, so the reaper
+ends them too.
 
 ## Panics
 

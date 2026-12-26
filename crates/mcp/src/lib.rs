@@ -3205,6 +3205,94 @@ wait
         panic!("MCP process group survived hot removal: {pids:?}");
     }
 
+    /// A member of the server's group that ignores `SIGTERM` still ends with
+    /// it, though the leader exits at once (#100): the group is owned like any
+    /// other, in the root scope, and what is left of it after the grace is
+    /// `SIGKILL`ed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn removal_kills_a_group_member_that_ignores_sigterm() {
+        let script = r#"
+(trap '' TERM; exec sleep 1000) & worker=$!
+read init
+echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"fake","version":"1"}}}'
+read initialized
+read list
+echo '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"pids","inputSchema":{"type":"object"}}]}}'
+read call
+echo "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"$$:$worker\"}]}}"
+wait
+"#;
+        let mut initial = configured(&[]);
+        initial.mcp.servers.insert(
+            "demo".into(),
+            McpServer {
+                enabled: true,
+                catalog_ttl_seconds: None,
+                http: None,
+                stdio: Some(StdioMcpServer {
+                    command: "/bin/sh".into(),
+                    args: vec!["-c".into(), script.into()],
+                    cwd: None,
+                    env: BTreeMap::new(),
+                }),
+            },
+        );
+        let loader = MemoryLoader::new(initial);
+        let hub = ConfigHub::start(loader.clone()).await.unwrap();
+        let registry = Registry::new();
+        let reconciler =
+            Reconciler::start(hub.handle(), registry.clone(), Arc::new(StdioConnector)).await;
+        reconciler.settle().await;
+        let pinned = registry.get("demo.pids").unwrap();
+        let ToolOut::Done(done) = pinned
+            .run(serde_json::json!({}), &ToolCtx { cwd: "/tmp".into() })
+            .await
+        else {
+            panic!("stdio tool deferred")
+        };
+        let pids: Vec<u32> = done
+            .text
+            .split(':')
+            .map(|pid| pid.parse().unwrap())
+            .collect();
+        let (leader, worker) = (pids[0], pids[1]);
+        assert!(
+            bruh_core::process::Scope::root()
+                .groups()
+                .contains(&(leader as i32)),
+            "the server's group is in the root scope"
+        );
+        let mut statuses = reconciler.statuses();
+
+        loader.publish(configured(&[]));
+        hub.handle().settle().await.unwrap();
+        next_state(&mut statuses, "demo", |state| {
+            matches!(state, ApplyState::Closed)
+        })
+        .await;
+        reconciler.close().await;
+        hub.close().await;
+        let mut gone = false;
+        for _ in 0..100 {
+            if !process_exists(leader) && !process_exists(worker) {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        unsafe {
+            libc::kill(worker as i32, libc::SIGKILL);
+        }
+        assert!(gone, "a member of the MCP server's group outlived its teardown");
+        assert!(
+            !bruh_core::process::Scope::root()
+                .groups()
+                .contains(&(leader as i32)),
+            "the ended group is no longer owned"
+        );
+    }
+
     #[cfg(unix)]
     fn process_exists(pid: u32) -> bool {
         (unsafe { libc::kill(pid as i32, 0) == 0 })

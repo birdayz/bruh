@@ -206,9 +206,13 @@ generation, so it proves nothing about a mount that keeps a server out.
 
 ## Process ownership
 
-Normal close shuts stdin, terminates the whole Unix process group, waits up to
-two seconds, escalates to `SIGKILL`, and reaps the direct child.
-Known gap: #100. The stderr
+A stdio server leads its own process group, adopted as a `process::Group` into
+the root scope ([lifecycle](lifecycle.md#process-groups-and-scopes)), so the
+host's shutdown and the crash reaper reach it as they reach every other owned
+group. Normal close shuts stdin and ends the group with `Group::terminate`:
+`SIGTERM` to the whole group, a wait of up to `process::GRACE` (2 s) until
+every member is gone while the direct child is reaped, then `SIGKILL` for
+whatever is left, however soon the leader itself exited. The stderr
 drain task is joined or aborted. Hot removal and application shutdown cancel
 initialization cooperatively and wait for this teardown. Dropping an
 initialization future remains an emergency path that synchronously kills the
