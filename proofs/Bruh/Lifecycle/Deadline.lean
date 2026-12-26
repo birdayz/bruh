@@ -250,24 +250,23 @@ def agentsSuspend (n : Nat) : D := .seq (.timeout GRACE (.each n .unbounded)) (r
 def sessionClose : D :=
   .seq tasksShutdown (.seq .instant (.timeout RESOURCES_DEADLINE .unbounded))
 
-/-- `Conversation::close_as(true)` (crates/web/src/conversation.rs:3547-3588):
-    suspend the agents (conversation.rs:3561-3564), then join every task of
-    the conversation (conversation.rs:3575-3578): its root's task, which
-    closes the session (conversation.rs:2200-2206), and its watchers
-    (conversation.rs:2209-2418).
+/-- `Conversation::close_as(true)` (crates/web/src/conversation.rs:3547-3597):
+    suspend the agents (conversation.rs:3561-3564), then await the root while
+    joining watchers within `TASKS_DEADLINE` (conversation.rs:3580-3589,
+    3643-3652). Closing messaging has its own `TASKS_DEADLINE`
+    (conversation.rs:3593-3597, crates/web/src/session_messaging.rs:1432-1434).
 
-    The term is the root's task alone, from its close on. The rest is taken
-    as instant, and the bounds below hold only given that: each task reaching
-    its end once `closed` is cancelled (the root's task its close, once its
-    loop is told to end, conversation.rs:2178-2191; a watcher the end of the
-    refresh it is in), and the close of the session's messaging
-    (conversation.rs:3593-3596). None of these has a deadline of its own. -/
+    After agent suspension, the term models only the root from its session
+    close (conversation.rs:2200-2206). It takes reaching the root's close
+    (conversation.rs:2178-2191), the bounded watcher join, and the bounded
+    messaging close as instant: the bounds below omit those elapsed times. -/
 def conversationSuspend (n : Nat) : D :=
   .seq (agentsSuspend n) (.seq .instant sessionClose)
 
-/-- `Conversation::close_as(false)` (crates/web/src/conversation.rs:3547-3588):
-    the root's processes and the agents at once (conversation.rs:3566-3571), then the same
-    ending, with the same awaits taken as instant. -/
+/-- `Conversation::close_as(false)` (crates/web/src/conversation.rs:3547-3597):
+    terminate the root's processes and shut down the agents at once
+    (conversation.rs:3566-3571), then the same ending. As with suspension, this
+    model omits the bounded watcher join and messaging close. -/
 def conversationClose (n : Nat) : D :=
   .seq (.par terminate (agentsShutdown n)) (.seq .instant sessionClose)
 
