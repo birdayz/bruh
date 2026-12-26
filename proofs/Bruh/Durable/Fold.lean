@@ -8,11 +8,11 @@ model still owes an answer).
 
 Code modelled:
 
-* `crates/core/src/durable.rs:38-70`    `Fact`
-* `crates/core/src/durable.rs:98-118`   `Durable`
-* `crates/core/src/durable.rs:123-190`  `Durable::fold` / `Durable::apply`
-* `crates/core/src/durable.rs:196-203`  `needs_work`, `may_resume`
-* `crates/core/src/durable.rs:253-262`  `needs_work_at`
+* `crates/core/src/durable.rs:38-81`    `Fact`
+* `crates/core/src/durable.rs:110-134`   `Durable`
+* `crates/core/src/durable.rs:139-214`  `Durable::fold` / `Durable::apply`
+* `crates/core/src/durable.rs:220-227`  `needs_work`, `may_resume`
+* `crates/core/src/durable.rs:283-292`  `needs_work_at`
 * `crates/core/src/state.rs:230-250`    `State::recovered` (phase from history)
 * `crates/core/src/state.rs:452-470`    `State::pending`
 * `crates/core/src/item.rs:273-278`     `Item::is_progress`
@@ -31,20 +31,26 @@ inductive Outcome where
 
 /-- What a tool result item says about its call.
 
-* `real`: the tool returned it (`Agent::run_calls`, `crates/core/src/agent.rs:2186`).
+* `real`: the tool returned it (`Agent::run_calls`, `crates/core/src/agent.rs:2296`).
 * `lost`: recovery answered a call that may have run (`durable::LOST`,
-  `crates/core/src/agent.rs:1152-1158`, `Synthetic::MayHaveRun`).
+  `crates/core/src/agent.rs:1255-1261`, `Synthetic::MayHaveRun`).
 * `interrupted`: a repair invented for a turn that was ended, not continued
   (`State::repair_with`, `crates/core/src/state.rs:484-504`).
 * `cutOff`: a supervised command's own report that it started and never
-  finished (`crates/core/src/tools/bash.rs:930-938`). -/
+  finished (`crates/core/src/tools/bash.rs:931-939`).
+* `refused`: the router's report that the call did not run, because the
+  computer the agent is attached to is not connected (`Routed::target`,
+  `crates/computers/src/lib.rs:1414`). -/
 inductive Res where
-  | real | lost | interrupted | cutOff
+  | real | lost | interrupted | cutOff | refused
   deriving DecidableEq, Repr
 
-/-- Models `Fact` (`crates/core/src/durable.rs:38-70`). A task fact keeps only the task's
+/-- Models `Fact` (`crates/core/src/durable.rs:38-81`). A task fact keeps only the task's
 handle and whether this journal wrote it (`StartedTask::journal`,
-`crates/core/src/durable.rs:84-86`). -/
+`crates/core/src/durable.rs:95-97`). `attached remote` is
+`Fact::Attached { computer }` (`crates/core/src/durable.rs:47-53`): where the agent's calls
+run from here on, `false` for `"local"`. `suspended` is `Fact::Suspended`
+(`crates/core/src/durable.rs:56-59`): a graceful shutdown handed the running turn over. -/
 inductive Fact where
   | turnStarted
   | callsStarted (ids : List Id)
@@ -57,6 +63,8 @@ inductive Fact where
   | taskStarted (id : Id) (own : Bool)
   | taskNotified (ids : List Id)
   | taskSettled (ids : List Id)
+  | attached (remote : Bool)
+  | suspended
 
 /-- Models `SessionRecord` (`crates/core/src/session.rs:153-163`) as far as
 execution reads it.
@@ -77,7 +85,7 @@ inductive Rec where
   | compacted
   | other
 
-/-- An open background task as the fold keeps it (`OpenTask`, `crates/core/src/durable.rs:90-95`). -/
+/-- An open background task as the fold keeps it (`OpenTask`, `crates/core/src/durable.rs:101-106`). -/
 structure OpenTask where
   own : Bool
   notified : Bool
@@ -96,8 +104,11 @@ def upd {β : Type} (f : Id → β) (a : Id) (b : β) : Id → β :=
 
 /-- What the journal says about execution.
 
-The first group of fields models `Durable` (`crates/core/src/durable.rs:98-118`); maps and sets
-are functions. `ever` is a ghost: every call id any `CallsStarted` ever named
+The first group of fields models `Durable` (`crates/core/src/durable.rs:110-134`); maps and sets
+are functions. `computer` is `Durable::computer` (`crates/core/src/durable.rs:119-121`):
+whether the journal last recorded an attached computer; it outlives turns.
+`suspends` is a ghost: how many `Suspended` facts the journal holds.
+`ever` is a ghost: every call id any `CallsStarted` ever named
 (the code clears `started` at turn boundaries and keeps no such set). The last
 group is the conversation projection recovery reads: `called`/`answer` give
 `State::pending` (`crates/core/src/state.rs:452-470`, assuming call ids are unique in a
@@ -117,8 +128,10 @@ structure D where
   called : Id → Bool
   answer : Id → Option Res
   mustAnswer : Bool
+  computer : Bool
+  suspends : Nat
 
-/-- The fold of the empty journal (`Durable::default`, an empty history). (`crates/core/src/durable.rs:98`). -/
+/-- The fold of the empty journal (`Durable::default`, an empty history). (`crates/core/src/durable.rs:110`). -/
 def D.init : D where
   working := false
   attempts := 0
@@ -133,11 +146,18 @@ def D.init : D where
   called := fun _ => false
   answer := fun _ => none
   mustAnswer := false
+  computer := false
+  suspends := 0
 
-/-- Models `Durable::apply` (`crates/core/src/durable.rs:131-190`) and the item projection.
+/-- Models `Durable::apply` (`crates/core/src/durable.rs:147-214`) and the item projection.
+
+`CallsStarted` resets the attempt count only when it names a call that was not
+started before (`crates/core/src/durable.rs:155-163`): a rerun's `CallsStarted` is not
+progress. `Suspended` resets it too (`crates/core/src/durable.rs:172-173`): only
+exits that are not a graceful hand-off count toward the bound.
 
 Compaction is taken to change no unanswered call: it is only committed over
-complete history (`commit_projection`, `crates/core/src/agent.rs:3389-3423`, refuses malformed
+complete history (`commit_projection`, `crates/core/src/agent.rs:3517-3551`, refuses malformed
 history; `State::replace_history`, `crates/core/src/state.rs:277-287`, refuses while tools
 run), so the calls it drops are answered ones. -/
 def D.apply (d : D) : Rec → D
@@ -146,7 +166,7 @@ def D.apply (d : D) : Rec → D
   | .fact (.callsStarted ids) =>
     { d with started := fun c => d.started c || ids.contains c,
              ever := fun c => d.ever c || ids.contains c,
-             attempts := 0 }
+             attempts := if ids.all d.started then d.attempts else 0 }
   | .fact (.turnEnded o) =>
     { d with working := false, attempts := 0, started := fun _ => false, last := some o }
   | .fact (.resumed n) => { d with attempts := n }
@@ -164,6 +184,8 @@ def D.apply (d : D) : Rec → D
         (d.tasks t).map fun o => if ids.contains t then { o with notified := true } else o }
   | .fact (.taskSettled ids) =>
     { d with tasks := fun t => if ids.contains t then none else d.tasks t }
+  | .fact (.attached remote) => { d with computer := remote }
+  | .fact .suspended => { d with attempts := 0, suspends := d.suspends + 1 }
   | .user => { d with mustAnswer := true }
   | .assistant calls =>
     { d with attempts := 0,
@@ -176,22 +198,22 @@ def D.apply (d : D) : Rec → D
   | .compacted => { d with attempts := 0 }
   | .other => d
 
-/-- Models `Durable::fold` (`crates/core/src/durable.rs:123-129`), from any starting state. -/
+/-- Models `Durable::fold` (`crates/core/src/durable.rs:139-145`), from any starting state. -/
 def D.run (d : D) (rs : List Rec) : D := rs.foldl D.apply d
 
-/-- The fold of a journal. (`crates/core/src/durable.rs:123`). -/
+/-- The fold of a journal. (`crates/core/src/durable.rs:139`). -/
 def fold (rs : List Rec) : D := D.init.run rs
 
 /-- Models `MAX_ATTEMPTS` (`crates/core/src/durable.rs:18`). -/
 def maxAttempts : Nat := 3
 
-/-- Models `Durable::needs_work` (`crates/core/src/durable.rs:196-198`). -/
+/-- Models `Durable::needs_work` (`crates/core/src/durable.rs:220-222`). -/
 def D.needsWork (d : D) : Prop := d.working = true ∨ ∃ id, (d.owed id).isSome
 
-/-- Models `Durable::may_resume` (`crates/core/src/durable.rs:201-203`). -/
+/-- Models `Durable::may_resume` (`crates/core/src/durable.rs:225-227`). -/
 def D.mayResume (d : D) : Bool := d.working && decide (d.attempts < maxAttempts)
 
-/-- Models `Durable::needs_work_at` (`crates/core/src/durable.rs:253-262`): besides a turn or a
+/-- Models `Durable::needs_work_at` (`crates/core/src/durable.rs:283-292`): besides a turn or a
 reply, an own open task whose completion notice is still owed. -/
 def D.needsWorkAt (d : D) : Prop :=
   d.needsWork ∨ ∃ t o, d.tasks t = some o ∧ o.own = true ∧ o.notified = false
@@ -335,7 +357,7 @@ theorem fold_owed (rs : List Rec) (id src : Id) :
   | none => simp [D.init]
   | some b => simp
 
-/-- A held request is an owed one (`crates/core/src/durable.rs:160-164`, `durable.rs:156-159`). -/
+/-- A held request is an owed one (`crates/core/src/durable.rs:184-188`, `durable.rs:180-183`). -/
 theorem run_held_owed (d : D) (rs : List Rec)
     (h : ∀ id, (d.held id).isSome → (d.owed id).isSome) :
     ∀ id, ((d.run rs).held id).isSome → ((d.run rs).owed id).isSome := by
@@ -438,11 +460,46 @@ theorem run_attempts_le (d : D) (rs : List Rec) :
     cases r with
     | fact f =>
       cases f <;> simp only [D.apply, maxResumed] at this ⊢ <;> try omega
+      case callsStarted ids =>
+        by_cases h : ids.all d.started = true <;>
+          simp only [h, ↓reduceIte, Bool.false_eq_true] at this ⊢ <;> omega
       case requestHeld id task =>
         by_cases h : (d.owed id).isSome = true <;> simp only [h, ↓reduceIte, Bool.false_eq_true] at this ⊢ <;> omega
     | results ids k =>
       simp only [D.apply, maxResumed] at this ⊢
       by_cases h : ids.isEmpty = true <;> simp only [h, ↓reduceIte, Bool.false_eq_true] at this ⊢ <;> omega
     | _ => simp only [D.apply, maxResumed] at this ⊢; omega
+
+/-- Proof-side. A record that is not an `Attached` fact: it neither reads nor writes
+`computer`. -/
+def Rec.plain : Rec → Bool
+  | .fact (.attached _) => false
+  | _ => true
+
+/-- No record but `Attached` reads or writes the recorded target. -/
+theorem D.apply_computer (d : D) (x : Bool) (r : Rec) (h : r.plain = true) :
+    ({ d with computer := x } : D).apply r = { d.apply r with computer := x } := by
+  cases r with
+  | fact f =>
+    cases f
+    case attached remote =>
+      first | (simp [Rec.plain] at h) | (cases h)
+    case requestHeld id task =>
+      first
+        | (simp only [D.apply]; split <;> rfl)
+        | (by_cases ho : (d.owed id).isSome = true <;> simp [D.apply, ho])
+    all_goals rfl
+  | _ => rfl
+
+/-- **Where in a batch `Attached` stands does not matter to the fold.** Folding
+a batch without one from a state with the target set is folding it and then
+setting the target. -/
+theorem D.run_computer (d : D) (x : Bool) (b : List Rec) (h : b.all Rec.plain = true) :
+    ({ d with computer := x } : D).run b = { d.run b with computer := x } := by
+  induction b generalizing d with
+  | nil => rfl
+  | cons r rs ih =>
+    simp only [List.all_cons, Bool.and_eq_true] at h
+    rw [D.run_cons, D.run_cons, D.apply_computer d x r h.1, ih _ h.2]
 
 end Bruh.Durable

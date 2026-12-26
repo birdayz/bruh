@@ -45,13 +45,15 @@ open, the torn tail. `Fold` is `Durable::fold` transcribed. `Machine` is one
 agent's executor with its exits, hand-offs and recoveries: the calls and turns
 of RFC 0035's TLA+ model (`docs/rfcs/0035-durable-execution/DurableExecution.tla`),
 with the transitions the code takes. `Safety` is its
-invariant and what follows from it; `Replay`, `CrashLoop`, `Phase`, `Inbox`,
-`Tasks` and `Liveness` are the rest. The model is one journal with one executor
+invariant and `Guarantees` what follows from it; `Target` is where calls run;
+`Replay`, `CrashLoop`, `Phase`, `Inbox`, `Tasks` and `Liveness` are the rest. The model is one journal with one executor
 at a time (the lease is assumed), unique call ids, and a call as an id with an
 effect class; the provider and the working index are outside. The safety
-theorems assume `Stable eff`: a call's effect class is the same when it runs and
-when it is recovered, which held only for an agent that never attaches to
-another computer (#96, fixed by #123; the model has not followed yet). `Tasks` assumes that a task's facts ride in the batches
+theorems assume `Tools.WF`: a call that changes what the agent is attached to
+is a `script`, effectful and not a machine tool. A script sent to the
+background changes it too, under the guard argued at `Step.attachBg`. Where the calls run is in the
+journal (`Fact::Attached`), so the theorems hold across an attachment, up to
+the case `Bruh.Durable.never_both_unless_moved` names. `Tasks` assumes that a task's facts ride in the batches
 the spec names; #102, #103 and #114 are the executions where they do not.
 
 **`Bruh.Config`.** `Managed` and `Drained` are generations, leases and the wait
@@ -86,8 +88,6 @@ the counterexample refuted is proved in its place.
 
 | Theorem | Issue |
 |---|---|
-| `Bruh.Durable.ran_there_then_here` | #96, fixed by #123; the model has not followed yet |
-| `Bruh.Durable.rerun_crash_loop_unbounded` | #97, fixed by #123; the model has not followed yet |
 | `Bruh.Config.Mcp.Mounts.collision_leaves_revoked_tools_published` | #99, fixed by #118; the model has not followed yet |
 | `Bruh.Lifecycle.Tasks.foreground_starvation`, `Bruh.Lifecycle.Tasks.handed_off_work_keeps_its_foreground_permit` | #101, fixed by #122; the model has not followed yet |
 | `Bruh.Lifecycle.TaskFacts.code_start_never_journaled` | #102 |
@@ -101,10 +101,7 @@ the counterexample refuted is proved in its place.
 | `Bruh.Lifecycle.Retire.code_deleted_agent_acts` | #117 |
 
 `Bruh.Lifecycle.TaskFacts` and `Bruh.Lifecycle.Retire` also hold the repaired
-model (`fixed_*`), as a statement of what the fix has to achieve. The model of
-durable execution with #96 and #97 fixed is on the branch
-[`audit/audit-durable-fixed`](https://github.com/birdayz/bruh/tree/audit/audit-durable-fixed); it replaces `Machine` and what depends on it with
-the fix.
+model (`fixed_*`), as a statement of what the fix has to achieve.
 
 Other traces mark where a guarantee ends rather than a defect, and the specs say
 so in words: `Bruh.Config.Writers.external_edit_can_be_lost`,

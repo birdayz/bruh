@@ -1,90 +1,170 @@
 /-
-# Where the call ran: at-most-once needs a stable effect class
+# Where calls run
 
-`Step.inv` assumes `Stable eff`: the catalog reports the same effect class for
-a call when it runs and when it is recovered. The code does not guarantee it.
-`Routed::effect` (`crates/computers/src/lib.rs:1453-1458`) answers for the
-agent's *current* attachment, an attached agent's `bash` being effectful and a
-local one detached, and "Attachment lives in the session's process. Nothing
-about it is persisted" (`docs/specs/computers.md`). After an exit the agent is
-on `local` again, so `Agent::replay_continuing`
-(`crates/core/src/agent.rs:1150`) classifies a call that ran on the attached
-computer as a local supervised command: it has no spool, "no spool" is read as
-"never started" (`crates/core/src/spool.rs:14-15`), and the command is started on the
-controller.
+An agent's machine tools (`bash`, `read`, `write`, `edit`) run on the computer
+it is attached to. The attachment lives in the executor's memory; the journal
+records it (`Fact::Attached`), and whoever opens the journal restores it as
+*attached, not connected*.
 
-This module shows the execution in the model. It is reproduced against the code
-in the report (finding F1).
+This module states what that buys: a resumed agent is where the journal says;
+while it is attached to a computer it has not reconnected, nothing of its
+machine tools starts anywhere; a start on a computer is always a first start;
+and a call started on a computer is started on the controller only if the
+agent's target was changed while that call was in flight.
+
+Code modelled: `Routed::target` (`crates/computers/src/lib.rs:1371-1428`),
+`Routed::{effect, attached_computer, restore_attachment}`
+(`crates/computers/src/lib.rs:1490-1503`), `Attachment::restore`
+(`crates/computers/src/lib.rs:701-732`), `Agent::restore_attachment`
+(`crates/core/src/agent.rs:850-865`), `Agent::replay_continuing`
+(`crates/core/src/agent.rs:1211-1275`), `Agent::commit_state` (`crates/core/src/agent.rs:3250-3320`).
 -/
-import Bruh.Durable.Safety
+import Bruh.Durable.Guarantees
 
 namespace Bruh.Durable
 
-variable {eff : Bool → Id → Effect}
+variable {T : Tools}
 
-/-- Without a stable effect class the invariant's assumption fails. -/
-theorem not_stable (c : Id) (hr : eff true c = .effectful) (hl : eff false c = .detached) :
-    ¬ Stable eff := by
-  intro h
-  have := h true c
-  rw [hr, hl] at this
-  exact absurd this (by decide)
+/-- **A resumed agent is where the journal says.** Until the agent attaches or
+detaches by itself, its target is the one the journal last recorded; and if
+that is a computer, it is not connected. -/
+theorem resumed_target (hwf : T.WF) {s : St} (h : Reach T s) (ha : s.v.alive = true)
+    (ho : s.v.own = false) :
+    s.v.att = s.d.computer ∧ (s.v.att = true → s.v.conn = false) :=
+  ⟨(Reach.inv hwf h).oa ha ho, (Reach.inv hwf h).oc ho⟩
 
-/-- **At-most-once fails across an attachment.** Let `c` be a call whose tool
-is effectful while the agent is attached to a computer and detached when it is
-not (`bash`). There is an execution in which `c` is started on the attached
-computer, the executor exits, and the next executor, attached to nothing,
-starts `c` again as a supervised command on the controller: two starts, one of
-them remote, and the journal names `c` in `CallsStarted` before both. -/
-theorem ran_there_then_here (c : Id) (hr : eff true c = .effectful)
-    (hl : eff false c = .detached) :
-    ∃ s, Reach eff s ∧ s.w.runs c = 2 ∧ s.w.remote c = 1 ∧ s.v.att = false ∧
-      s.w.spool c = .running ∧ s.d.answer c = none := by
-  have hne : eff false c ≠ .effectful := by rw [hl]; decide
-  have hnd : eff true c ≠ .detached := by rw [hr]; decide
-  -- the agent attaches a computer, takes input, and the model asks for `c`
-  have r0 := Reach.step (Reach.init (eff := eff))
-    (Step.attach _ true rfl (by simp [St.init, Vol.fresh]))
-  have r1 := Reach.step r0
-    (Step.accept _ rfl (by simp [St.init, D.init, D.noPending]))
-  have r2 := Reach.step r1
-    (Step.step _ [c] rfl (by simp [St.init, St.commit, D.init, D.run, D.apply])
-      (by simp [St.init, St.commit, D.init, D.run, D.apply, D.noPending])
-      (by simp [St.init, St.commit, D.init, D.run, D.apply])
-      (by simp [St.init, St.commit, D.init, D.run, D.apply]))
-  -- `CallsStarted`, then the call runs on the attached computer
-  have r3 := Reach.step r2
-    (Step.startGroup _ [c] rfl (by simp) (by simp) (by simp [St.init, St.commit, Vol.fresh]))
-  have r4 := Reach.step r3
-    (Step.launch _ c rfl (by simp) (by simp [St.init, St.commit, Vol.fresh])
-      (by simpa [St.init, St.commit, Vol.fresh] using hnd))
-  -- the executor exits; the next one is attached to nothing
-  have r5 := Reach.step r4 (Step.crash _ false rfl)
-  have r6 := Reach.step r5
-    (Step.recoverContinue _ [] rfl
-      (by simp [St.init, St.commit, D.init, D.run, D.apply])
-      (by simp [St.init, St.commit, D.init, D.run, D.apply, maxAttempts])
-      (by simp [St.init, St.commit, D.init, D.run, D.apply, D.noPending])
-      (by
-        intro x
-        constructor
-        · intro h; cases h
-        · intro hx
-          have hx1 := hx.1
-          have hx4 := hx.2.2.2
-          simp [St.init, St.commit, D.init, D.run, D.apply] at hx1
-          subst hx1
-          exact absurd hx4 hne))
-  -- recovery runs the call again: `bash` is detached now, and has no spool
-  have r7 := Reach.step r6
-    (Step.startGroup _ [c] rfl (by simp)
-      (by simp [St.init, St.commit, D.init, D.run, D.apply, Vol.fresh, rerun, hne])
-      (by simp [Vol.fresh]))
-  have r8 := Reach.step r7
-    (Step.spawn _ c rfl (by simp) (by simp [Vol.fresh])
-      (by simpa [Vol.fresh] using hl)
-      (by simp [St.init, St.commit, exitSpools]))
-  refine ⟨_, r8, ?_⟩
-  simp [St.init, St.commit, D.init, D.run, D.apply, Vol.fresh]
+/-- **A machine tool starts on the controller only when the agent's target is
+`local`**, and if the agent has not chosen its target itself since the journal
+was opened, only when the journal records `local`. -/
+theorem controller_start_is_local (hwf : T.WF) {s s' : St} (h : Reach T s) (st : Step T s s')
+    (c : Id) (hlt : s.w.here c < s'.w.here c) :
+    s.v.att = false ∧ (s.v.own = false → s.d.computer = false) := by
+  have oa := (Reach.inv hwf h).oa
+  have key : ∀ c', s.v.alive = true → T.routed c' = true →
+      ¬ (T.routed c' = true ∧ s.v.att = true) →
+      s.v.att = false ∧ (s.v.own = false → s.d.computer = false) := by
+    intro c' ha hr hloc
+    have hat : s.v.att = false := by
+      cases hatt : s.v.att with
+      | false => rfl
+      | true => exact absurd ⟨hr, hatt⟩ hloc
+    exact ⟨hat, fun ho => by rw [← oa ha ho]; exact hat⟩
+  cases st
+  case launch c' ha hf hl hloc he =>
+    by_cases hr : T.routed c' = true
+    · exact key c' ha hr hloc
+    · simp [hr] at hlt
+  case spawn c' ha hf hl hloc he hs =>
+    by_cases hr : T.routed c' = true
+    · exact key c' ha hr hloc
+    · simp [hr] at hlt
+  all_goals simp [St.commit] at hlt
+
+/-- **A resumed attached agent starts nothing on the controller.** If the
+journal records an attached computer and the agent has not attached or
+detached by itself since it was opened, no step starts a machine tool here. -/
+theorem resumed_attached_starts_nothing_here (hwf : T.WF) {s s' : St} (h : Reach T s)
+    (st : Step T s s') (ho : s.v.own = false) (hc : s.d.computer = true) (c : Id) :
+    s'.w.here c = s.w.here c := by
+  have oa := (Reach.inv hwf h).oa
+  have key : ∀ c', s.v.alive = true → ¬ (T.routed c' = true ∧ s.v.att = true) →
+      T.routed c' = false := by
+    intro c' ha hloc
+    cases hr : T.routed c' with
+    | false => rfl
+    | true =>
+      have hat : s.v.att = true := by rw [oa ha ho]; exact hc
+      exact absurd ⟨hr, hat⟩ hloc
+  cases st
+  case launch c' ha hf hl hloc he => simp [key c' ha hloc]
+  case spawn c' ha hf hl hloc he hs => simp [key c' ha hloc]
+  all_goals rfl
+
+/-- **A start on a computer is a first start, by an agent that attached it.**
+A machine tool is started on the attached computer only if the call was never
+started before, and only after the agent attached (or reattached) the computer
+itself: a restored attachment starts nothing there either. -/
+theorem remote_start_is_first (hwf : T.WF) {s s' : St} (h : Reach T s) (st : Step T s s')
+    (c : Id) (hlt : s.w.remote c < s'.w.remote c) :
+    s.w.runs c = 0 ∧ s.v.own = true ∧ s.v.conn = true := by
+  have hi := Reach.inv hwf h
+  cases st
+  case launchRemote c' ha hf hl hr hat hcn =>
+    have hcc : c = c' := by
+      by_cases hcc : c = c'
+      · exact hcc
+      · simp [upd, hcc] at hlt
+    subst hcc
+    refine ⟨?_, ?_, hcn⟩
+    · cases hrun : s.w.runs c with
+      | zero => rfl
+      | succ n =>
+        have := hi.ia c hr (by omega) (Or.inr ⟨hf, hl⟩)
+        rw [this] at hat
+        exact absurd hat (by simp)
+    · cases ho : s.v.own with
+      | true => rfl
+      | false =>
+        have := hi.oc ho hat
+        rw [this] at hcn
+        exact absurd hcn (by simp)
+  all_goals simp [St.commit] at hlt
+
+/-- **At most once on a computer.** -/
+theorem remote_at_most_once (hwf : T.WF) {s : St} (h : Reach T s) (c : Id) :
+    s.w.remote c ≤ 1 :=
+  (Reach.inv hwf h).r1 c
+
+/-- **Never both, unless the target moved under the call.** A call that was
+started on the attached computer and also on the controller had the agent's
+target changed while it was in flight. (For effectful and supervised tools not
+even then: `never_both_when_unsafe`.) -/
+theorem never_both_unless_moved (hwf : T.WF) {s : St} (h : Reach T s) (c : Id)
+    (hr : 0 < s.w.remote c) (hh : 0 < s.w.here c) : s.w.moved c = true :=
+  (Reach.inv hwf h).bh c hr hh
+
+/-- **Once a fresh group, always.** After an executor has started a group of
+calls that had not started before, every group it starts later is of that
+kind: no step between two live states of one executor makes `fresh` false.
+This is why a script running in the background, which such a group started,
+may change the target at any later time (`Step.attachBg`). -/
+theorem fresh_stays (hwf : T.WF) {s s' : St} (h : Reach T s) (st : Step T s s')
+    (ha : s.v.alive = true) (ha' : s'.v.alive = true) (hf : s.v.fresh = true) :
+    s'.v.fresh = true := by
+  have hi := Reach.inv hwf h
+  cases st
+  case startGroup g b ha0 hne hg hf0 hmix =>
+    cases hmix with
+    | inl hm =>
+      exfalso
+      cases g with
+      | nil => exact hne rfl
+      | cons c cs =>
+        have h1 := hm.2 c (by simp)
+        have h2 := hi.ft hf c (hg c (by simp))
+        rw [h1] at h2
+        exact absurd h2 (by simp)
+    | inr hm => exact hm.1
+  all_goals first | exact hf | (simp_all [Vol.dead]; done)
+
+/-- **A start is in one place.** A start on a computer and a start on the
+controller are two starts: together they are no more than the starts counted. -/
+theorem starts_are_distinct (hwf : T.WF) {s : St} (h : Reach T s) (c : Id) :
+    s.w.remote c + s.w.here c ≤ s.w.runs c :=
+  (Reach.inv hwf h).rh c
+
+/-- **Never both, for a call that must not be repeated.** A call whose tool is
+effectful or supervised is not started both on a computer and on the
+controller, whatever happens to the agent's target. -/
+theorem never_both_when_unsafe (hwf : T.WF) {s : St} (h : Reach T s) (c : Id)
+    (he : T.loc c = .effectful ∨ T.loc c = .detached) :
+    ¬ (0 < s.w.remote c ∧ 0 < s.w.here c) := by
+  intro ⟨hr, hh⟩
+  have h1 : s.w.runs c ≤ 1 := by
+    cases he with
+    | inl he => exact at_most_once_effectful hwf h c he
+    | inr he => exact at_most_once_detached hwf h c he
+  have h2 := (Reach.inv hwf h).rh c
+  omega
 
 end Bruh.Durable

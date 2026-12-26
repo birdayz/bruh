@@ -588,30 +588,55 @@ the spools and nothing else:
   ([`Bruh.Durable.fold_owed`](../../proofs/Bruh/Durable/Fold.lean)).
 - **Write ahead.** A call whose effect was started is named by a
   `CallsStarted` in the journal
-  ([`Bruh.Durable.write_ahead`](../../proofs/Bruh/Durable/Safety.lean)), and
+  ([`Bruh.Durable.write_ahead`](../../proofs/Bruh/Durable/Guarantees.lean)), and
   an unanswered call that was started is one the fold reports as started
-  ([`Bruh.Durable.started_if_ran`](../../proofs/Bruh/Durable/Safety.lean)).
-- **At most once.** Whatever the exits, the effect of an effectful call is
+  ([`Bruh.Durable.started_if_ran`](../../proofs/Bruh/Durable/Guarantees.lean)).
+- **At most once.** Whatever the exits and wherever the agent is attached, the
+  effect of an effectful call is
   started at most once
-  ([`Bruh.Durable.at_most_once_effectful`](../../proofs/Bruh/Durable/Safety.lean)),
+  ([`Bruh.Durable.at_most_once_effectful`](../../proofs/Bruh/Durable/Guarantees.lean)),
   and so is a supervised command: a later run of its call finds the spool and
   reattaches, reads the recorded exit, or reports it cut off
-  ([`Bruh.Durable.at_most_once_detached`](../../proofs/Bruh/Durable/Safety.lean)).
+  ([`Bruh.Durable.at_most_once_detached`](../../proofs/Bruh/Durable/Guarantees.lean)).
   Read-only and idempotent calls are run again, with no bound on how often.
 - **Honest results.** A call answered with its tool's own result was run
-  ([`Bruh.Durable.honest_result`](../../proofs/Bruh/Durable/Safety.lean)); only
-  a started effectful call is answered as lost
-  ([`Bruh.Durable.lost_only_started_effectful`](../../proofs/Bruh/Durable/Safety.lean));
+  ([`Bruh.Durable.honest_result`](../../proofs/Bruh/Durable/Guarantees.lean)); a
+  call is answered as lost only if it was started and its tool is effectful,
+  supervised or a machine tool
+  ([`Bruh.Durable.lost_only_when_unsafe`](../../proofs/Bruh/Durable/Guarantees.lean));
   only a supervised command is answered as cut off
-  ([`Bruh.Durable.cut_off_only_detached`](../../proofs/Bruh/Durable/Safety.lean)).
+  ([`Bruh.Durable.cut_off_only_detached`](../../proofs/Bruh/Durable/Guarantees.lean)),
+  and only a machine tool is refused for want of its computer
+  ([`Bruh.Durable.refused_only_routed`](../../proofs/Bruh/Durable/Guarantees.lean)).
+- **Where calls run.** An agent that resumes is on the target its journal last
+  recorded, and not connected if that is a computer
+  ([`Bruh.Durable.resumed_target`](../../proofs/Bruh/Durable/Target.lean)).
+  Until it attaches or detaches by itself, an agent the journal shows on a
+  computer starts no machine tool on the controller
+  ([`Bruh.Durable.resumed_attached_starts_nothing_here`](../../proofs/Bruh/Durable/Target.lean));
+  a machine tool starts on the controller only while the agent's target is
+  `local`
+  ([`Bruh.Durable.controller_start_is_local`](../../proofs/Bruh/Durable/Target.lean));
+  a start on a computer is the call's first start, by an agent that attached
+  that computer itself
+  ([`Bruh.Durable.remote_start_is_first`](../../proofs/Bruh/Durable/Target.lean)),
+  and there is at most one
+  ([`Bruh.Durable.remote_at_most_once`](../../proofs/Bruh/Durable/Target.lean));
+  and a call started both on a computer and on the controller had the agent's
+  target changed while it was in flight
+  ([`Bruh.Durable.never_both_unless_moved`](../../proofs/Bruh/Durable/Target.lean)),
+  and an effectful or supervised call is never started in both places
+  ([`Bruh.Durable.never_both_when_unsafe`](../../proofs/Bruh/Durable/Target.lean);
+  [computers](computers.md#attachment)).
 - **Rest is rest.** While no turn runs, no call is unanswered
-  ([`Bruh.Durable.complete_at_rest`](../../proofs/Bruh/Durable/Safety.lean)),
+  ([`Bruh.Durable.complete_at_rest`](../../proofs/Bruh/Durable/Guarantees.lean)),
   and a journal at rest starts working again only by accepting input: no
   recovery makes it work
-  ([`Bruh.Durable.terminal_stable`](../../proofs/Bruh/Durable/Safety.lean)).
+  ([`Bruh.Durable.terminal_stable`](../../proofs/Bruh/Durable/Guarantees.lean)).
 - **Recovering twice.** A second recovery, of the journal that already holds
-  the first one's batch, answers nothing more, changes no answer and runs the
-  same calls again
+  the first one's batch and with no spool created or removed in between
+  (nothing was started, nothing collected), answers nothing more, changes no
+  answer and runs the same calls again
   ([`Bruh.Durable.recover_twice`](../../proofs/Bruh/Durable/Replay.lean)); a
   replay that ends the turn leaves the journal at rest with every call
   answered, so the next one writes nothing
@@ -625,12 +650,22 @@ the spools and nothing else:
   live agent is at rest and the recovered one asks the provider once more
   ([`Bruh.Durable.Phase.reasoning_only_differs`](../../proofs/Bruh/Durable/Phase.lean),
   [`Bruh.Durable.Phase.silent_step_differs`](../../proofs/Bruh/Durable/Phase.lean)).
-- **A crash loop in the provider request ends.** When every executor exits
-  while the provider request is in flight, each restart counts one attempt and
-  the one after `MAX_ATTEMPTS` (3) ends the turn as failed
-  ([`Bruh.Durable.provider_crash_loop_bounded`](../../proofs/Bruh/Durable/CrashLoop.lean),
-  [`Bruh.Durable.provider_crash_loop_ends`](../../proofs/Bruh/Durable/CrashLoop.lean)).
-  Only this loop is proved bounded; the bound itself is RFC 0035's
+- **A crash loop ends.** A step without progress (no model step, no tool
+  result, no turn boundary, no call started for the first time) and without a
+  graceful hand-off leaves the attempt count alone (a compaction resets it
+  too, and is not a step of the model: this is proved for a turn that is not
+  compacted between the recoveries), and an executor taking the
+  journal adds one
+  ([`Bruh.Durable.no_progress_step`](../../proofs/Bruh/Durable/CrashLoop.lean)).
+  So a turn is recovered at most `MAX_ATTEMPTS` (3) times in a row without
+  progress, whatever the executors do in between, running calls again included
+  ([`Bruh.Durable.crash_loop_bounded`](../../proofs/Bruh/Durable/CrashLoop.lean)),
+  and the executor that takes it after that ends it as failed
+  ([`Bruh.Durable.exhausted_recovery_fails`](../../proofs/Bruh/Durable/CrashLoop.lean)).
+  A graceful hand-off (`Suspended`) starts the count again, so a turn
+  survives any number of them
+  ([`Bruh.Durable.graceful_handoff_resets_attempts`](../../proofs/Bruh/Durable/CrashLoop.lean)):
+  only the other exits count
   ([Bounds](../rfcs/0035-durable-execution.md#bounds)).
 - **Progress.** While the executor stays up, takes a step whenever one is
   enabled, and every tool it invoked returns and every supervised command it
@@ -649,10 +684,14 @@ effect class, turns started by input, and no order among the calls of a group.
 A compaction is taken to drop no unanswered call, and a supervised command to
 have its spool before it starts ([core tools](core-tools.md#bash)). The
 provider and the working index are outside the model, so nothing above says
-that a turn finishes or that an executor finds the journal. Write ahead, at
-most once, honest results, complete history at rest and progress are proved
-under the assumption that a call has, when it is recovered, the effect class
-it ran with, and that a tool declared read-only or idempotent is. The first
-holds while the agent stays on this machine and its tools' declarations do not
-change across the restart; a call that ran on an attached computer is the gap
-named above.
+that a turn finishes or that an executor finds the journal. A computer is
+attached or not, with no identity; only a `script` changes that, in flight or
+sent to the background, and a script is effectful and not a machine tool. An
+agent spawned pinned to a computer starts attached and connected without a
+script: the model has that as an attach at most, so what is said above of an
+agent that resumes, not connected, is not proved for it. A
+tool that runs only on `local` and is refused on a connected computer appears
+as a start there, which the code never makes. Each tool has one class of its
+own, the same when its call is recovered as when it ran; a tool declared
+read-only or idempotent is; and a tool is scheduled alone or in parallel the
+same way at recovery as when its step ran.

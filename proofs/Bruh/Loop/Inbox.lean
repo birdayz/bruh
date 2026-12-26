@@ -6,19 +6,19 @@ Models `crates/core/src/inbox.rs` (the one core-owned input authority, `docs/spe
 
 What is modelled
 * `Entry` and its two predicates `is_feedback` / `is_stale` (inbox.rs:24-49).
-* `Inbox::drain_tracked` (inbox.rs:1671-1721): one bounded slice per boundary.
-* The queue as a system: producers enqueue at the back (inbox.rs:143-168, 799-807, 1656-1664),
-  the agent drains at a boundary (agent.rs:1789 -> agent.rs:2825-2934), an idle agent claims the
-  next command (inbox.rs:203-227, 1435-1445) and finishes it (inbox.rs:1466-1478).
+* `Inbox::drain_tracked` (inbox.rs:1711-1761): one bounded slice per boundary.
+* The queue as a system: producers enqueue at the back (inbox.rs:149-174, 813-821, 1696-1704),
+  the agent drains at a boundary (agent.rs:1897 -> agent.rs:2936-3045), an idle agent claims the
+  next command (inbox.rs:209-233, 1475-1485) and finishes it (inbox.rs:1506-1518).
 
 What the model hides (abstractions)
 * Text, origins and plugin payloads: an entry is an id, a kind and its byte count.
 * The delivery ledger (diagnostics only) and wake-ups (`Notify`/`watch`): the model is the
   authoritative queue state; `Bruh.Loop.Inbox.feedback_accepted_within` assumes boundaries occur.
 * Journal commits: `Step.drain` accepts the whole drained slice. The code commits the slice entry
-  by entry and returns early on the first failed commit (agent.rs:2830-2934); that is modelled
+  by entry and returns early on the first failed commit (agent.rs:2941-3045); that is modelled
   separately by `FStep.drainFail` (see `commit_failure_discards_slice_tail`).
-* Concurrency: every transition is one critical section of `Inner.queue` (inbox.rs:349), so
+* Concurrency: every transition is one critical section of `Inner.queue` (inbox.rs:355), so
   interleaving is exactly the nondeterministic choice of the next `Step`.
 -/
 
@@ -35,28 +35,28 @@ inductive Kind where
   /-- `Entry::TaskFinished` (feedback, inbox.rs:35). -/
   | marker
   /-- `Entry::Plugin` whose generation is not the queue's (inbox.rs:46-48): drained for
-  disposition only, never delivered (agent.rs:2863-2872). -/
+  disposition only, never delivered (agent.rs:2974-2983). -/
   | stale
   /-- `Entry::Action`: an idle-only command, a FIFO barrier for later user intents. -/
   | action
   /-- `Entry::Action` holding `Action::Compact`: an idle-only command that
   `Inbox::request_compaction_for` may make eligible at the next complete-history boundary
-  (inbox.rs:1307-1309, 1335-1343, 1450-1464), out of command order. -/
+  (inbox.rs:1347-1349, 1375-1383, 1490-1504), out of command order. -/
   | compact
   deriving DecidableEq, Repr
 
-/-- `matches!(next.entry, Entry::Action(_))` (inbox.rs:1684). -/
+/-- `matches!(next.entry, Entry::Action(_))` (inbox.rs:1724). -/
 def Kind.isAction : Kind → Bool
   | .action | .compact => true
   | _ => false
 
-/-- `next.is_feedback() || stale` (inbox.rs:1689-1690): not subject to the user-intent barrier. -/
+/-- `next.is_feedback() || stale` (inbox.rs:1729-1730): not subject to the user-intent barrier. -/
 def Kind.passes : Kind → Bool
   | .feedback | .marker | .stale => true
   | _ => false
 
 /-- One queued `Envelope` (inbox.rs:52-57). `id` is the enqueue sequence; `bytes` is `next_bytes`
-(inbox.rs:1694-1699). -/
+(inbox.rs:1734-1739). -/
 structure Entry where
   id : Nat
   kind : Kind
@@ -64,15 +64,15 @@ structure Entry where
   deriving DecidableEq, Repr
 
 /-- The user-intent ordering class: human input and idle-only commands
-(docs/specs/scheduling.md:191; the complement of crates/core/src/inbox.rs:1689-1690). -/
+(docs/specs/scheduling.md:223; the complement of crates/core/src/inbox.rs:1729-1730). -/
 def Entry.intent (e : Entry) : Bool := !e.kind.passes
 
-/-- The current-work-feedback class plus stale entries (docs/specs/scheduling.md:195;
-crates/core/src/inbox.rs:1689-1690). -/
+/-- The current-work-feedback class plus stale entries (docs/specs/scheduling.md:227;
+crates/core/src/inbox.rs:1729-1730). -/
 def Entry.passes (e : Entry) : Bool := e.kind.passes
 
 /--
-Models the loop of `Inbox::drain_tracked` (crates/core/src/inbox.rs:1680-1705).
+Models the loop of `Inbox::drain_tracked` (crates/core/src/inbox.rs:1720-1745).
 
 `M` = `MAX_DRAIN_ENTRIES` (inbox.rs:19), `B` = `MAX_DRAIN_BYTES` (inbox.rs:21),
 `blocked` = `user_blocked`, `n` = `out.len()`, `bytes` = the running byte count.
@@ -82,19 +82,19 @@ def drainAux (M B : Nat) : Bool → Nat → Nat → List Entry → List Entry ×
   | _, _, _, [] => ([], [])
   | blocked, n, bytes, e :: rest =>
     if M ≤ n then ([], e :: rest)                              -- `while out.len() < MAX_DRAIN_ENTRIES`
-    else if e.kind.isAction then                               -- inbox.rs:1684-1688
+    else if e.kind.isAction then                               -- inbox.rs:1724-1728
       let r := drainAux M B true n bytes rest
       (r.1, e :: r.2)
-    else if blocked && !e.kind.passes then                     -- inbox.rs:1690-1693
+    else if blocked && !e.kind.passes then                     -- inbox.rs:1730-1733
       let r := drainAux M B blocked n bytes rest
       (r.1, e :: r.2)
-    else if n ≠ 0 ∧ B < bytes + e.bytes then ([], e :: rest)   -- inbox.rs:1700-1702
+    else if n ≠ 0 ∧ B < bytes + e.bytes then ([], e :: rest)   -- inbox.rs:1740-1742
     else
       let r := drainAux M B blocked (n + 1) (bytes + e.bytes) rest
-      (e :: r.1, r.2)                                          -- inbox.rs:1703-1704
+      (e :: r.1, r.2)                                          -- inbox.rs:1743-1744
 
-/-- `Inbox::drain_tracked` from its initial loop state (inbox.rs:1673-1678): `blocked` is
-`Queue::user_intents_blocked` (inbox.rs:229-233), a running command of this generation. -/
+/-- `Inbox::drain_tracked` from its initial loop state (inbox.rs:1713-1718): `blocked` is
+`Queue::user_intents_blocked` (inbox.rs:235-239), a running command of this generation. -/
 def drain (M B : Nat) (blocked : Bool) (q : List Entry) : List Entry × List Entry :=
   drainAux M B blocked 0 0 q
 
@@ -152,7 +152,7 @@ theorem drainAux_rest_sublist (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Ent
           · simp
           · exact (ih b (n + 1) (by_ + e.bytes)).cons e
 
-/-- A command is never drained as input (`unreachable!` at agent.rs:2914). -/
+/-- A command is never drained as input (`unreachable!` at agent.rs:3025). -/
 theorem drainAux_no_action (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Entry) :
     ∀ e ∈ (drainAux M B b n by_ q).1, e.kind.isAction = false := by
   induction q generalizing b n by_ with
@@ -265,7 +265,7 @@ theorem drainAux_filter_intent (M B : Nat) (b : Bool) (n by_ : Nat) (q : List En
             · simp [hi, ih b (n + 1) (by_ + e.bytes)]
             · simp [hi, ih b (n + 1) (by_ + e.bytes)]
 
-/-- The entry bound of one boundary (`MAX_DRAIN_ENTRIES`, inbox.rs:19, 1680). -/
+/-- The entry bound of one boundary (`MAX_DRAIN_ENTRIES`, inbox.rs:19, 1720). -/
 theorem drainAux_length (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Entry) :
     n + (drainAux M B b n by_ q).1.length ≤ max M n := by
   induction q generalizing b n by_ with
@@ -287,7 +287,7 @@ theorem drainAux_length (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Entry) :
 /-- Proof-side: sum of the byte counts of a slice. -/
 def bytesOf (l : List Entry) : Nat := (l.map Entry.bytes).sum
 
-/-- The byte bound of one boundary (`MAX_DRAIN_BYTES`, inbox.rs:21, 1700): once the slice is
+/-- The byte bound of one boundary (`MAX_DRAIN_BYTES`, inbox.rs:21, 1740): once the slice is
 nonempty it never grows past the budget. -/
 theorem drainAux_bytes (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Entry) (hn : n ≠ 0)
     (h : by_ ≤ B) : by_ + bytesOf (drainAux M B b n by_ q).1 ≤ B := by
@@ -320,7 +320,7 @@ def hasEligible : Bool → List Entry → Bool
     else true
 
 /-- Progress: an eligible entry is drained even when it alone exceeds the byte budget
-(inbox.rs:1700 `!out.is_empty() &&`), so an oversized head cannot wedge the queue. -/
+(inbox.rs:1740 `!out.is_empty() &&`), so an oversized head cannot wedge the queue. -/
 theorem drainAux_progress (M B : Nat) (b : Bool) (by_ : Nat) (q : List Entry) (hM : 0 < M)
     (h : hasEligible b q = true) : (drainAux M B b 0 by_ q).1 ≠ [] := by
   induction q generalizing b with
@@ -434,24 +434,24 @@ theorem drainAux_position_lt (M B : Nat) (b : Bool) (by_ : Nat) (pre post : List
 /-! ## The queue as a system -/
 
 /-- The strict FIFO part of the user-intent class: human input and every command except a
-compaction, which `context.compact` may expedite (crates/core/src/inbox.rs:1450-1464). -/
+compaction, which `context.compact` may expedite (crates/core/src/inbox.rs:1490-1504). -/
 def Entry.fifo (e : Entry) : Bool := e.intent && e.kind != .compact
 
-/-- Authoritative queue state (`Queue`, crates/core/src/inbox.rs:117-140) with ghost history. -/
+/-- Authoritative queue state (`Queue`, crates/core/src/inbox.rs:123-146) with ghost history. -/
 structure Sys where
   /-- `Queue::entries`. -/
   queue : List Entry := []
   /-- Ghost: what the agent took, in the order it took it: drained input slices
-  (agent.rs:2826) and claimed commands (inbox.rs:212-227). -/
+  (agent.rs:2937) and claimed commands (inbox.rs:218-233). -/
   log : List Entry := []
   /-- Ghost: everything producers enqueued, in enqueue order. -/
   sent : List Entry := []
   /-- Ghost: entries a producer or owner removed before the agent took them (`Inbox::withdraw`,
-  inbox.rs:938-969; `settle_messages`, inbox.rs:606-608), each with an explicit disposition. -/
+  inbox.rs:970-1001; `settle_messages`, inbox.rs:612-614), each with an explicit disposition. -/
   withdrawn : List Entry := []
   /-- Ghost: entries of a drained slice dropped by a failed commit (`FStep.drainFail`). -/
   dropped : List Entry := []
-  /-- `Queue::running` is a command of this generation (inbox.rs:229-233). -/
+  /-- `Queue::running` is a command of this generation (inbox.rs:235-239). -/
   running : Bool := false
   /-- Next enqueue sequence (`Ledger::next_input`, crates/core/src/delivery.rs:156). -/
   next : Nat := 0
@@ -462,31 +462,31 @@ inductive Label where
   deriving DecidableEq, Repr
 
 /-- The transitions of the queue. Each is one critical section of `Inner.queue`
-(crates/core/src/inbox.rs:349). -/
+(crates/core/src/inbox.rs:355). -/
 inductive Step (M B : Nat) : Sys → Label → Sys → Prop
-  /-- A producer enqueues at the back (`Queue::enqueue_stored`, inbox.rs:147-168). -/
+  /-- A producer enqueues at the back (`Queue::enqueue_stored`, inbox.rs:153-174). -/
   | enqueue (s : Sys) (k : Kind) (by_ : Nat) :
       Step M B s .enqueue { s with
         queue := s.queue ++ [⟨s.next, k, by_⟩], sent := s.sent ++ [⟨s.next, k, by_⟩], next := s.next + 1 }
-  /-- The agent accepts one bounded slice at a boundary (`Agent::accept_inbox`, agent.rs:2825). -/
+  /-- The agent accepts one bounded slice at a boundary (`Agent::accept_inbox`, agent.rs:2936). -/
   | drain (s : Sys) :
       Step M B s .drain { s with
         queue := (drain M B s.running s.queue).2, log := s.log ++ (drain M B s.running s.queue).1 }
-  /-- An idle agent claims the next command (`Inbox::start_action`, inbox.rs:1435-1445): no
+  /-- An idle agent claims the next command (`Inbox::start_action`, inbox.rs:1475-1485): no
   command is running and the first entry that is neither feedback nor stale is a command
-  (`Queue::next_action_index`, inbox.rs:203-210). -/
+  (`Queue::next_action_index`, inbox.rs:209-216). -/
   | startAction (s : Sys) (pre post : List Entry) (a : Entry) :
       s.running = false → s.queue = pre ++ a :: post → a.kind.isAction = true →
       (∀ e ∈ pre, e.passes = true) →
       Step M B s .startAction { s with queue := pre ++ post, log := s.log ++ [a], running := true }
   /-- A requested compaction is claimed at a complete-history boundary wherever it is queued
-  (`Inbox::start_context_compaction`, inbox.rs:1450-1464). -/
+  (`Inbox::start_context_compaction`, inbox.rs:1490-1504). -/
   | startCompaction (s : Sys) (pre post : List Entry) (c : Entry) :
       s.running = false → s.queue = pre ++ c :: post → c.kind = .compact →
       Step M B s .startCompaction { s with queue := pre ++ post, log := s.log ++ [c], running := true }
-  /-- `Inbox::finish_action` (inbox.rs:1466-1478). -/
+  /-- `Inbox::finish_action` (inbox.rs:1506-1518). -/
   | finishAction (s : Sys) : Step M B s .finishAction { s with running := false }
-  /-- A producer or owner removes a still-queued entry (`Inbox::withdraw`, inbox.rs:938-969). -/
+  /-- A producer or owner removes a still-queued entry (`Inbox::withdraw`, inbox.rs:970-1001). -/
   | withdraw (s : Sys) (pre post : List Entry) (e : Entry) :
       s.queue = pre ++ e :: post →
       Step M B s .withdraw { s with queue := pre ++ post, withdrawn := s.withdrawn ++ [e] }
@@ -876,8 +876,8 @@ theorem feedback_accepted_within {M B : Nat} (hM : 0 < M) {k : Nat} {s t : Sys}
 /-! ## What a failed journal commit does (refutation of unconditional "no loss") -/
 
 /-- The queue with the failure the code has: `Agent::accept_inbox` commits a drained slice entry
-by entry and returns on the first failed commit (the `?` at agent.rs:2834, 2844, 2862, 2904,
-2932). The slice was already removed from the queue (inbox.rs:1704); its uncommitted tail is
+by entry and returns on the first failed commit (the `?` at agent.rs:2945, 2955, 2973, 3015,
+3043). The slice was already removed from the queue (inbox.rs:1744); its uncommitted tail is
 dropped with the local `entries` vector and `Acceptance::drop` marks it discarded
 (delivery.rs:211-216). Nothing puts it back. -/
 inductive FStep (M B : Nat) : Sys → Sys → Prop

@@ -856,8 +856,8 @@ theorem stays_stopped {s s' : State} (hs : Step s s') (hc : s.closing = true)
 /-! ## Refutation: publication across mounts is not all-or-nothing
 
 The daemon mounts one reconciler's sources into every conversation's registry
-(`crates/mcp/src/shared.rs`). `Source::set` (mcp/src/shared.rs:160-171) stores the new
-set, publishes it into each mount (`publish_all`, mcp/src/shared.rs:201-229) and returns
+(`crates/mcp/src/shared.rs`). `Source::set` (mcp/src/shared.rs:242-260) stores the new
+set, publishes it into each mount (`publish_all`, mcp/src/shared.rs:292-313) and returns
 the *first* rejection while the other mounts keep what they were given. The
 reconciler takes that `Err` as the failure of the generation and revokes the
 connection (mcp/src/lib.rs:1285, 1363-1380; mcp/src/lib.rs:768-778 with lib.rs:1484-1534).
@@ -867,7 +867,7 @@ Reproduced against the code: `audit/config/repro/tests/mcp_mounts.rs`.
 
 namespace Mounts
 
-/-- Two registries mounted on one hub (`mcp/src/shared.rs:23-45`). -/
+/-- Two registries mounted on one hub (`mcp/src/shared.rs:23-48`). -/
 structure State where
   /-- `entry.connection` (mcp/src/lib.rs:420). -/
   conn : Option Nat
@@ -881,14 +881,14 @@ structure State where
   /-- What registry `B` holds for the server. -/
   b : Option Nat
   /-- Registry `B` owns a name of the server's catalog, so `register_set` /
-  `set` on it answers `DuplicateName` (core/src/tool.rs:2707-2722). -/
+  `set` on it answers `DuplicateName` (core/src/tool.rs:2750-2765). -/
   collides : Bool
 
-/-- `Source::set` (`mcp/src/shared.rs:160-171`) as the reconciler uses it in
+/-- `Source::set` (`mcp/src/shared.rs:242-260`) as the reconciler uses it in
 `finish` and `unhealthy_generation` (`mcp/src/lib.rs:1285`, `mcp/src/lib.rs:1505`). -/
 inductive Step : State → State → Prop where
   /-- A conversation whose registry owns a colliding name is opened. Mounting
-  ignores the rejection (mcp/src/shared.rs:132-136). -/
+  ignores the rejection (mcp/src/shared.rs:208-212). -/
   | openColliding {s : State} : Step s { s with collides := true }
   /-- A setup returns a connection and every mount accepts its catalog. -/
   | publish {s : State} (hn : s.conn = none) (hc : s.collides = false) :
@@ -896,8 +896,8 @@ inductive Step : State → State → Prop where
         conn := some s.nextConn, nextConn := s.nextConn + 1
         hub := some s.nextConn, a := some s.nextConn, b := some s.nextConn }
   /-- A setup returns a connection; `B` refuses its catalog. The hub has
-  stored the set (mcp/src/shared.rs:169) and `A` has it (mcp/src/shared.rs:209-211); `set`
-  returns the rejection (mcp/src/shared.rs:216-228); `finish` revokes the connection
+  stored the set (mcp/src/shared.rs:257) and `A` has it (mcp/src/shared.rs:299-301); `set`
+  returns the rejection (mcp/src/shared.rs:292-313); `finish` revokes the connection
   and leaves `entry.connection` empty (mcp/src/lib.rs:1363-1380). -/
   | publishRejected {s : State} (hn : s.conn = none) (hc : s.collides = true) :
       Step s { s with
@@ -909,7 +909,7 @@ inductive Step : State → State → Prop where
       Step s { s with
         conn := none, fenced := upd s.fenced c true, hub := none, a := none, b := none }
 
-/-- `Hub::new` (`mcp/src/shared.rs:83-94`): nothing published, no registry that
+/-- `Hub::new` (`mcp/src/shared.rs:158-169`): nothing published, no registry that
 collides. -/
 def init : State where
   conn := none

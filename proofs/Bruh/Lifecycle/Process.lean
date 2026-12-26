@@ -507,7 +507,7 @@ theorem suspended_detached_is_left_alone (acts : List Act) (a : Act) (j : Nat) (
 /-! ## The hard phase -/
 
 /-- **`hard_kill_reaches_every_owned_group`.** `Scope::kill` — `kill_all` on
-    the root scope, the last thing every exit path runs (crates/cli/src/lib.rs:1272;
+    the root scope, the last thing every exit path runs (crates/cli/src/lib.rs:1274;
     crates/cli/src/lifecycle.rs:165, 180) — sends `SIGKILL` to every group the scope owns,
     except detached ones once the process is suspending. -/
 theorem hard_kill_reaches_every_owned_group (s : State) (g : Group)

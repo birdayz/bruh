@@ -13,7 +13,7 @@ Abstraction:
   same (a diagnostic, nothing else).
 * The source is one cell `file`. A load reads it at one instant (`read`): the
   file loader's bounded stable read (config/src/file.rs:97-139) returns the content of one
-  inode, and bruh's own writers replace the file by `rename` (config/src/schema.rs:2429-2446).
+  inode, and bruh's own writers replace the file by `rename` (config/src/schema.rs:2451-2468).
 * Assumption `W` (watcher): every change of the source is followed by an
   `Invalidated` edge on the loader's stream (config/src/file.rs:39; inotify on Linux, kqueue
   plus a 5 s comparison on macOS). Edges coalesce, so one Boolean suffices.

@@ -3,12 +3,12 @@
 
   Models `bruh_core::task::Tasks` (crates/core/src/task.rs) together with the
   two places that drive it: `scheduling::Batch::resolve_observed`
-  (crates/core/src/scheduling.rs:43-124) and the nested host call
+  (crates/core/src/scheduling.rs:43-125) and the nested host call
   (crates/core/src/execution.rs:1464-1560).
 
-  One list element is one task id (`Inner::next`, task.rs:236, never reused).
-  It carries the table entry (`Task`, task.rs:64-101) *and* the spawned worker
-  future (`spawn_owned`, task.rs:1059-1132), which the code keeps apart: an
+  One list element is one task id (`Inner::next`, task.rs:245, never reused).
+  It carries the table entry (`Task`, task.rs:69-110) *and* the spawned worker
+  future (`spawn_owned`, task.rs:1097-1209), which the code keeps apart: an
   entry can be removed while its worker is still being dropped, and a worker
   can end while its entry stays.
 
@@ -22,133 +22,133 @@ namespace Bruh.Lifecycle.Tasks
 
 open Bruh.Lifecycle
 
-/-- Models `task::State` (task.rs:41-49). -/
+/-- Models `task::State` (task.rs:46-54). -/
 inductive St where
   | queued | running | finished | failed | cancelled
   deriving DecidableEq, Repr
 
-/-- Models `is_open` (task.rs:552-554): outstanding work, started or not. -/
+/-- Models `is_open` (task.rs:561-563): outstanding work, started or not. -/
 def St.isOpen : St → Bool
   | .queued | .running => true
   | _ => false
 
 /-- Which execution pool a worker draws its permit from: `Tasks::slots`
-    (foreground, task.rs:572-574, `spawn_foreground` task.rs:923-939),
-    `Tasks::background_slots` (task.rs:575-577, `spawn_with` task.rs:744-760), or none
-    for a coordinator (`spawn_coordinator`, task.rs:941-957). -/
+    (foreground, task.rs:591-593, `spawn_foreground` task.rs:945-961),
+    `Tasks::background_slots` (task.rs:594-596, `spawn_with` task.rs:763-779), or none
+    for a coordinator (`spawn_coordinator`, task.rs:963-979). -/
 inductive Pool where
   | fg | bg | coord
   deriving DecidableEq, Repr
 
-/-- Where the worker future of `spawn_owned` is (task.rs:1059-1128).
-    `waiting`: at `slots.acquire_owned().await` (task.rs:1061-1064).
-    `body`: at `fut.catch_unwind().await` (task.rs:1084).
+/-- Where the worker future of `spawn_owned` is (task.rs:1097-1205).
+    `waiting`: at `slots.acquire_owned().await` (task.rs:1103-1120).
+    `body`: at `fut.catch_unwind().await` (task.rs:1140-1159).
     `epilogue`: recorded a visible result, about to push its completion marker
-    (task.rs:1122-1127; no await point, so it cannot be cancelled there).
+    (task.rs:1199-1204; no await point, so it cannot be cancelled there).
     `gone`: returned, or dropped by the runtime after an abort. -/
 inductive Worker where
   | none | waiting | body | epilogue | gone
   deriving DecidableEq, Repr
 
 /-- The worker's future still exists: it has not returned and the runtime has
-    not dropped it (`spawn_owned`, task.rs:1059-1128). -/
+    not dropped it (`spawn_owned`, task.rs:1097-1205). -/
 def Worker.alive : Worker → Bool
   | .waiting | .body | .epilogue => true
   | _ => false
 
-/-- One task id: its table entry (`Task`, task.rs:64-101) and its worker
-    (`spawn_owned`, task.rs:1059-1128). -/
+/-- One task id: its table entry (`Task`, task.rs:69-110) and its worker
+    (`spawn_owned`, task.rs:1097-1205). -/
 structure Task where
   /-- The entry is in `Inner::tasks` (hidden entries are removed once consumed
-      or cancelled: task.rs:1256-1260, 1510-1516). -/
+      or cancelled: task.rs:1333-1337, 1592-1598). -/
   present : Bool := true
   st : St
   pool : Pool
-  /-- `Task::visible` (task.rs:82): a background task the model was given a
+  /-- `Task::visible` (task.rs:87): a background task the model was given a
       receipt for. Foreground work is owned here but hidden. -/
   visible : Bool
   /-- Taken back from the journal after a restart (`restore_lost`, `reattach`). -/
   restored : Bool := false
-  /-- `Task::result.is_some()` (task.rs:76). -/
+  /-- `Task::result.is_some()` (task.rs:81). -/
   result : Bool := false
-  /-- `Task::collected.is_some()` (task.rs:78). -/
+  /-- `Task::collected.is_some()` (task.rs:83). -/
   collected : Bool := false
-  /-- `Task::notified` (task.rs:80). -/
+  /-- `Task::notified` (task.rs:85). -/
   notified : Bool := false
-  /-- `Task::observers` (task.rs:83). -/
+  /-- `Task::observers` (task.rs:88). -/
   observers : Nat := 0
-  /-- `Task::handle.is_some()` (task.rs:84): the worker's `JoinHandle`. -/
+  /-- `Task::handle.is_some()` (task.rs:89): the worker's `JoinHandle`. -/
   handle : Bool := false
-  /-- `Task::lost` (task.rs:93). -/
+  /-- `Task::lost` (task.rs:98). -/
   lost : Bool := false
-  /-- `Task::open_in_journal` (task.rs:91). -/
+  /-- `Task::open_in_journal` (task.rs:96). -/
   openJ : Bool := false
   worker : Worker := .none
   /-- `JoinHandle::abort` was called on the worker. -/
   aborted : Bool := false
-  /-- Between the two critical sections of `spawn_owned` (task.rs:977-1027
-      and task.rs:1134-1143): the worker is spawned, its handle not yet installed. -/
+  /-- Between the two critical sections of `spawn_owned` (task.rs:1014-1065
+      and task.rs:1211-1220): the worker is spawned, its handle not yet installed. -/
   installing : Bool := false
-  /-- The worker holds a permit of `pool` (`_slot`, task.rs:1061-1064). -/
+  /-- The worker holds a permit of `pool` (`slot`, task.rs:1103-1120). -/
   holds : Bool := false
   /-- Ghost: how often the stored result was handed to a collector. -/
   delivered : Nat := 0
   /-- Ghost: how many completion notices the agent accepted. -/
   notices : Nat := 0
-  /-- Ghost: `TaskStarted` facts produced (task.rs:1385-1398). -/
+  /-- Ghost: `TaskStarted` facts produced (task.rs:1467-1480). -/
   starts : Nat := 0
-  /-- Ghost: `TaskSettled` facts produced (`Inner::settle`, task.rs:266-281). -/
+  /-- Ghost: `TaskSettled` facts produced (`Inner::settle`, task.rs:275-290). -/
   settles : Nat := 0
-  /-- `TaskFinished(id)` markers in the inbox (crates/core/src/inbox.rs:1652-1654). -/
+  /-- `TaskFinished(id)` markers in the inbox (crates/core/src/inbox.rs:1692-1694). -/
   markers : Nat := 0
   /-- Ghost: one of its markers was discarded while something observed it. -/
   hazard : Bool := false
   deriving DecidableEq, Repr
 
-/-- The table (`Inner`, task.rs:235-238). -/
+/-- The table (`Inner`, task.rs:244-247). -/
 structure State where
-  /-- `Inner::closed` (task.rs:238). -/
+  /-- `Inner::closed` (task.rs:247). -/
   closed : Bool := false
-  /-- Ghost: closed by `close_inner` (task.rs:412-443), which also cancels. -/
+  /-- Ghost: closed by `close_inner` (task.rs:421-452), which also cancels. -/
   hard : Bool := false
   tasks : List Task := []
   deriving DecidableEq, Repr
 
-/-- `MAX_RUNNING` (task.rs:39). -/
+/-- `MAX_RUNNING` (task.rs:44). -/
 def maxRunning : Nat := 8
 
-/-- The worker of `t` holds a permit of pool `p` (`_slot`, task.rs:1061-1064). -/
+/-- The worker of `t` holds a permit of pool `p` (`slot`, task.rs:1103-1120). -/
 def holdsIn (p : Pool) (t : Task) : Bool := t.holds && t.pool == p
 
 /-- Permits of pool `p` held: what its semaphore has given out (`Tasks::slots`,
-    task.rs:572-574; `Tasks::background_slots`, task.rs:575-577). -/
+    task.rs:591-593; `Tasks::background_slots`, task.rs:594-596). -/
 def used (p : Pool) (s : State) : Nat := s.tasks.countP (holdsIn p)
 
 /-! ## The operations, one task at a time -/
 
-/-- `Inner::settle` (task.rs:266-281): record `TaskSettled`, once. -/
+/-- `Inner::settle` (task.rs:275-290): record `TaskSettled`, once. -/
 def Task.settle (t : Task) : Task :=
   if t.openJ && t.visible then { t with openJ := false, settles := t.settles + 1 } else t
 
-/-- `spawn_owned`, first critical section (task.rs:977-1036): reserve the
+/-- `spawn_owned`, first critical section (task.rs:1014-1074): reserve the
     entry; a closed table cancels it at once and drops the future inline. -/
 def Task.spawned (closed : Bool) (pool : Pool) (visible : Bool) : Task :=
   if closed then { st := .cancelled, pool := pool, visible := visible }
   else { st := .queued, pool := pool, visible := visible, worker := .waiting, installing := true }
 
-/-- `reattach` (task.rs:790-810): `spawn_owned` under the handle the journal
+/-- `reattach` (task.rs:809-829): `spawn_owned` under the handle the journal
     recorded; the task is open in its journal from the start. -/
 def Task.reattached (closed : Bool) (notified : Bool) : Task :=
   { Task.spawned closed .bg true with restored := true, openJ := true, starts := 1, notified := notified }
 
-/-- `restore_lost` (task.rs:816-866): failed, lost unless its notice was
+/-- `restore_lost` (task.rs:835-886): failed, lost unless its notice was
     delivered before the restart; a marker is queued for an unnotified one. -/
 def Task.restoredLost (notified : Bool) : Task :=
   { st := .failed, pool := .bg, visible := true, restored := true, result := true,
     notified := notified, lost := !notified, openJ := true, starts := 1,
     markers := if notified then 0 else 1 }
 
-/-- `spawn_owned`, second critical section (task.rs:1134-1143): install the
+/-- `spawn_owned`, second critical section (task.rs:1211-1220): install the
     handle, or abort the worker if cancellation won meanwhile. -/
 def Task.install (closed : Bool) (t : Task) : Task :=
   if t.installing then
@@ -156,7 +156,7 @@ def Task.install (closed : Bool) (t : Task) : Task :=
     else { t with installing := false, aborted := true }
   else t
 
-/-- The worker takes a permit and checks its entry (task.rs:1061-1081).
+/-- The worker takes a permit and checks its entry (task.rs:1103-1137).
     `free`: a permit of its pool is available. -/
 def Task.start (closed free : Bool) (t : Task) : Task :=
   if t.worker == .waiting then
@@ -165,7 +165,7 @@ def Task.start (closed free : Bool) (t : Task) : Task :=
     else { t with st := .running, worker := .body, holds := t.pool != .coord }
   else t
 
-/-- The worker's future completed (task.rs:1084-1121): record the result
+/-- The worker's future completed (task.rs:1140-1198): record the result
     unless cancellation already settled the task. -/
 def Task.finish (err : Bool) (t : Task) : Task :=
   if t.worker == .body then
@@ -178,34 +178,34 @@ def Task.finish (err : Bool) (t : Task) : Task :=
                worker := .gone, holds := false }
   else t
 
-/-- The worker pushes its completion marker (task.rs:1125-1127). -/
+/-- The worker pushes its completion marker (task.rs:1202-1204). -/
 def Task.push (t : Task) : Task :=
   if t.worker == .epilogue then { t with worker := .gone, holds := false, markers := t.markers + 1 }
   else t
 
 /-- The runtime drops an aborted worker at an await point (`spawn_owned` has
-    two: task.rs:1061-1064 and task.rs:1084): the tool's future and everything it owns
+    two: task.rs:1103-1120 and task.rs:1140-1159): the tool's future and everything it owns
     (its process groups) go with it. The aborts are `Tasks::cancel`
-    (task.rs:1480-1505) and `close_inner` (task.rs:417-428). -/
+    (task.rs:1562-1587) and `close_inner` (task.rs:426-437). -/
 def Task.dropWorker (t : Task) : Task :=
   if t.aborted && (t.worker == .waiting || t.worker == .body) then
     { t with worker := .gone, holds := false }
   else t
 
-/-- `Tasks::cancel` (task.rs:1480-1505). -/
+/-- `Tasks::cancel` (task.rs:1562-1587). -/
 def Task.cancel (t : Task) : Task :=
   if t.present && t.st.isOpen then
     Task.settle { t with st := .cancelled, aborted := t.aborted || t.handle, handle := false }
   else t
 
-/-- `Tasks::cancel_attached` (task.rs:1510-1516): what `Attached::drop`
-    (scheduling.rs:165-171) and `NestedWork::drop` (execution.rs:1871-1877) run. -/
+/-- `Tasks::cancel_attached` (task.rs:1592-1598): what `Attached::drop`
+    (scheduling.rs:171-177) and `NestedWork::drop` (execution.rs:1871-1877) run. -/
 def Task.cancelAttached (t : Task) : Task :=
   let t' := t.cancel
   if t'.present && !t'.visible then { t' with present := false } else t'
 
-/-- `Tasks::promote` (task.rs:1365-1409). Only ever called on a task the
-    calling invocation just admitted (scheduling.rs:73, 82, 116;
+/-- `Tasks::promote` (task.rs:1444-1491). Only ever called on a task the
+    calling invocation just admitted (scheduling.rs:73, 82, 117;
     execution.rs:1518), never on one taken back from a journal. -/
 def Task.promote (t : Task) : Task :=
   if !t.present || t.restored then t
@@ -215,7 +215,7 @@ def Task.promote (t : Task) : Task :=
                        markers := if !t.visible && t.result then t.markers + 1 else t.markers }
     if !t1.openJ then { t1 with openJ := true, starts := t1.starts + 1 } else t1
 
-/-- `Tasks::result_or_state` (task.rs:1234-1265), the one place a result is
+/-- `Tasks::result_or_state` (task.rs:1311-1342), the one place a result is
     consumed (`wait_result`, `collect_now`, `collect_for`). -/
 def Task.collect (t : Task) : Task :=
   if !t.present then t
@@ -228,21 +228,21 @@ def Task.collect (t : Task) : Task :=
       else t
     if !t.visible then { t1 with present := false } else t1
 
-/-- `Tasks::observe` (task.rs:1163-1172). -/
+/-- `Tasks::observe` (task.rs:1240-1249). -/
 def Task.observe (t : Task) : Task :=
   if t.present then { t with observers := t.observers + 1 } else t
 
-/-- `Observation::drop` (task.rs:518-528). -/
+/-- `Observation::drop` (task.rs:527-537). -/
 def Task.unobserve (t : Task) : Task :=
   if t.present && t.observers > 0 then { t with observers := t.observers - 1 } else t
 
-/-- `Tasks::eligible` (task.rs:1431-1433), for an entry that exists. -/
+/-- `Tasks::eligible` (task.rs:1513-1515), for an entry that exists. -/
 def Task.eligible (t : Task) : Bool :=
   t.present && t.visible && t.result && !t.notified && t.observers == 0
 
 /-- The agent drains a `TaskFinished` marker at a model-step boundary
-    (`accept_inbox`, agent.rs:2915-2929) and claims the notification
-    (`take_notification`, task.rs:1450-1472). At a boundary no direct call of
+    (`accept_inbox`, agent.rs:3026-3040) and claims the notification
+    (`take_notification`, task.rs:1532-1554). At a boundary no direct call of
     this agent is in flight, so nothing observes a visible task. -/
 def Task.drain (t : Task) : Task :=
   if t.markers > 0 && t.observers == 0 then
@@ -254,11 +254,11 @@ def Task.drain (t : Task) : Task :=
   else t
 
 /-- The same drain while the task *is* observed: the marker is not eligible
-    and is discarded (agent.rs:2923-2928). No code path does this today. -/
+    and is discarded (agent.rs:3034-3039). No code path does this today. -/
 def Task.drainObserved (t : Task) : Task :=
   if t.markers > 0 && t.observers > 0 then { t with markers := t.markers - 1, hazard := true } else t
 
-/-- `close_inner` on one entry (task.rs:417-428): abort, cancel what is open.
+/-- `close_inner` on one entry (task.rs:426-437): abort, cancel what is open.
     It does not settle: the journal keeps the task for the next executor. -/
 def Task.closeOne (t : Task) : Task :=
   if t.present then
@@ -270,7 +270,7 @@ def Task.closeOne (t : Task) : Task :=
 
 /-- The table's actions, one per critical section of task.rs. Each is named
     after the operation above that cites its code; admission is
-    task.rs:744-760, 923-939 and task.rs:941-957. -/
+    task.rs:763-779, 945-961 and task.rs:963-979. -/
 inductive Act where
   /-- Admit work (`spawn_foreground`, `spawn_with`, `spawn_coordinator`). -/
   | spawn (pool : Pool) (visible : Bool)
@@ -291,24 +291,24 @@ inductive Act where
   | drainObserved (i : Nat)
   /-- `close_inner`: `cancel_all`, `Activity::close`, `Agent::drop`. -/
   | close
-  /-- `interrupt_and_shutdown` (task.rs:1597-1601): `closed = true` alone. -/
+  /-- `interrupt_and_shutdown` (task.rs:1679-1683): `closed = true` alone. -/
   | interruptClose
   deriving DecidableEq, Repr
 
-/-- The pool of task `i`, for the permit check of `start` (task.rs:1061-1064). -/
+/-- The pool of task `i`, for the permit check of `start` (task.rs:1103-1120). -/
 def poolOf (s : State) (i : Nat) : Pool :=
   match s.tasks[i]? with
   | some t => t.pool
   | none => .coord
 
-/-- A permit of task `i`'s pool is free (`Semaphore::acquire_owned`, task.rs:1062). -/
+/-- A permit of task `i`'s pool is free (`Semaphore::acquire_owned`, task.rs:1106). -/
 def hasPermit (s : State) (i : Nat) : Bool :=
   decide (used (poolOf s i) s < maxRunning)
 
 /-- The table's step function: one case per critical section of task.rs (one
     `inner.lock()`), each delegating to the operation above that cites its
-    code. `close` is `close_inner` (task.rs:412-443); `interruptClose` is the
-    first step of `interrupt_and_shutdown` (task.rs:1597-1601). -/
+    code. `close` is `close_inner` (task.rs:421-452); `interruptClose` is the
+    first step of `interrupt_and_shutdown` (task.rs:1679-1683). -/
 def apply (s : State) : Act → State
   | .spawn pool visible => { s with tasks := s.tasks ++ [Task.spawned s.closed pool visible] }
   | .reattach n => { s with tasks := s.tasks ++ [Task.reattached s.closed n] }
@@ -329,7 +329,7 @@ def apply (s : State) : Act → State
   | .close => { s with closed := true, hard := true, tasks := s.tasks.map Task.closeOne }
   | .interruptClose => { s with closed := true }
 
-/-- A fresh table (`Tasks::with_inbox`, task.rs:639-667). -/
+/-- A fresh table (`Tasks::with_inbox`, task.rs:658-686). -/
 def init : State := {}
 
 /-- Proof-side: the states the table can be in. -/
