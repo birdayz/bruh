@@ -2229,17 +2229,14 @@ mod tests {
     async fn patch_creation_refuses_a_dangling_symlink() {
         let (_d, ctx) = fixture();
         let link = ctx.cwd.join("link");
-        std::os::unix::fs::symlink("target.txt", &link).unwrap();
+        crate::tools::test_fs::symlink("target.txt", &link);
+        write(&ctx, "source.txt", "keep\n");
         for patch in [
             "*** Begin Patch\n*** Add File: link\n+new\n*** End Patch",
-            "<<<<<<< SEARCH\n=======\nnew\n>>>>>>> REPLACE\n",
+            "*** Begin Patch\n*** Add File: fresh.txt\n+fresh\n*** Update File: source.txt\n*** Move to: link\n*** End Patch",
+            "link\n<<<<<<< SEARCH\n=======\nnew\n>>>>>>> REPLACE\n",
         ] {
-            let out = run(
-                &Edit::default(),
-                &ctx,
-                json!({ "path": "link", "patch": patch }),
-            )
-            .await;
+            let out = run(&Edit::default(), &ctx, json!({ "patch": patch })).await;
             assert!(out.is_error, "{}", out.text);
             assert!(
                 out.text.contains("destination already exists"),
@@ -2248,6 +2245,68 @@ mod tests {
             );
             assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("target.txt"));
             assert!(!ctx.cwd.join("target.txt").exists());
+            assert!(!ctx.cwd.join("fresh.txt").exists());
+            assert_eq!(read(&ctx, "source.txt"), "keep\n");
+        }
+    }
+
+    #[tokio::test]
+    async fn destination_probe_errors_abort_patch_planning() {
+        let (_d, ctx) = fixture();
+        crate::tools::test_fs::symlink("loop", &ctx.cwd.join("loop"));
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "patch": "*** Begin Patch\n*** Add File: fresh.txt\n+fresh\n*** Add File: loop/child\n+child\n*** End Patch" }),
+        )
+        .await;
+        assert!(out.is_error, "{}", out.text);
+        assert!(out.text.contains("loop/child"), "{}", out.text);
+        assert!(!ctx.cwd.join("fresh.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn local_patch_creation_cannot_overwrite_a_destination_appearing_after_planning() {
+        use crate::computer::{Computer, ExecOutput, ExecRequest, Local};
+
+        struct CreateDuringApply(PathBuf);
+        #[async_trait]
+        impl Computer for CreateDuringApply {
+            async fn read(&self, path: &Path) -> anyhow::Result<Vec<u8>> {
+                Local.read(path).await
+            }
+            async fn entry_exists(&self, path: &Path) -> anyhow::Result<bool> {
+                Local.entry_exists(path).await
+            }
+            async fn write(&self, path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+                Local.write(path, bytes).await
+            }
+            async fn write_new(&self, path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+                Local.write_new(path, bytes).await
+            }
+            async fn create_dir_all(&self, path: &Path) -> anyhow::Result<()> {
+                Local.create_dir_all(path).await?;
+                Ok(std::fs::write(&self.0, b"other writer\n")?)
+            }
+            async fn exec(&self, _: ExecRequest) -> anyhow::Result<ExecOutput> {
+                panic!("a local edit should not run a command")
+            }
+        }
+
+        for patch in [
+            "*** Begin Patch\n*** Add File: dest.txt\n+new\n*** End Patch",
+            "*** Begin Patch\n*** Update File: source.txt\n*** Move to: dest.txt\n*** End Patch",
+            "dest.txt\n<<<<<<< SEARCH\n=======\nnew\n>>>>>>> REPLACE\n",
+        ] {
+            let (_d, ctx) = fixture();
+            write(&ctx, "source.txt", "keep\n");
+            let target = CreateDuringApply(ctx.cwd.join("dest.txt"));
+            let out = Edit::default()
+                .run_on(json!({ "patch": patch }), &ctx, &target)
+                .await;
+            assert!(out.is_error, "{}", out.text);
+            assert_eq!(read(&ctx, "dest.txt"), "other writer\n");
+            assert_eq!(read(&ctx, "source.txt"), "keep\n");
         }
     }
 
@@ -2271,27 +2330,22 @@ mod tests {
 
     #[tokio::test]
     async fn empty_search_refuses_a_write_only_file() {
-        use std::os::unix::fs::PermissionsExt;
-
         let (_d, ctx) = fixture();
         write(&ctx, "secret.txt", "keep\n");
         let path = ctx.cwd.join("secret.txt");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o200)).unwrap();
-        // Root can read mode-0200 files; the test needs a genuine EACCES.
-        if unsafe { libc::geteuid() } == 0 {
+        crate::tools::test_fs::chmod(&path, 0o200);
+        // A privileged runner can still read mode-0200 files.
+        let Err(error) = std::fs::read(&path) else {
             return;
-        }
-        assert_eq!(
-            std::fs::read(&path).unwrap_err().kind(),
-            std::io::ErrorKind::PermissionDenied
-        );
+        };
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
         let out = run(
             &Edit::default(),
             &ctx,
             json!({ "path": "secret.txt", "patch": "<<<<<<< SEARCH\n=======\nnew\n>>>>>>> REPLACE\n" }),
         )
         .await;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        crate::tools::test_fs::chmod(&path, 0o600);
         assert!(out.is_error, "{}", out.text);
         assert!(out.text.contains("secret.txt"), "{}", out.text);
         assert_eq!(read(&ctx, "secret.txt"), "keep\n");

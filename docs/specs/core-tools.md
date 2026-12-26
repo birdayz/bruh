@@ -677,8 +677,7 @@ excerpt and the errors are those of `edits`.
   match does not rewrite them; new lines take the file's line ending. A hunk
   with no old lines inserts after its `@@` line, or at the end of the file.
   A trailing blank context line that does not match is dropped, as Codex does.
-  `Add File` and `Move to` require a missing destination; neither overwrites an
-  existing path.
+  `Add File` and `Move to` refuse destinations already present during planning.
 - **SEARCH/REPLACE blocks** (aider): an optional file name line and fence,
   `<<<<<<< SEARCH`, the exact lines, `=======`, the new lines,
   `>>>>>>> REPLACE`. A name applies to the blocks after it. Each SEARCH text
@@ -694,9 +693,13 @@ One call may touch several files. All reads, destination checks and hunk
 resolution happen before any writes; a failure during planning changes nothing
 and names the file and, where applicable, the hunk (`m.py: hunk 2: …`,
 `SEARCH/REPLACE block 3: …`). An error while applying a plan reports which paths
-were already changed. Patch planning does not lock the filesystem against
-other processes. With `path`, every file
-the patch names must be that file (or a path it ends with), and blocks that
+were already changed. Local and SSH patch creation is exclusive. The sandbox
+uses `stat` in the guest to check the destination without following symlinks. It
+only rechecks absence before writing, so it cannot protect against a concurrent
+creator between the check and the write. No patch locks the filesystem.
+
+With `path`, every file the patch names must be that file (or a path it ends
+with), and blocks that
 name no file apply to it; without `path`, every block must name its file. A
 file named twice is refused. The result is one entry per file: the edit
 summary (`… from 2 hunks, at lines 4, 17`) with its excerpt, `created …`, or

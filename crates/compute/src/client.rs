@@ -81,6 +81,20 @@ pub fn guest_error(error: ConnectError) -> anyhow::Error {
     )
 }
 
+// With Connect streaming, a server can send an initial failure in the
+// first stream message rather than as an HTTP error.
+fn guest_read_error(error: ConnectError) -> anyhow::Error {
+    if error.code == connectrpc::ErrorCode::NotFound {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            guest_error(error).into_boxed_dyn_error(),
+        )
+        .into()
+    } else {
+        guest_error(error)
+    }
+}
+
 #[async_trait::async_trait]
 impl Computer for GuestComputer {
     async fn read(&self, file: &Path) -> Result<Vec<u8>> {
@@ -91,19 +105,15 @@ impl Computer for GuestComputer {
                 ..Default::default()
             })
             .await
-            .map_err(|error| {
-                if error.code == connectrpc::ErrorCode::NotFound {
-                    std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        guest_error(error).into_boxed_dyn_error(),
-                    )
-                    .into()
-                } else {
-                    guest_error(error)
-                }
-            })?;
+            .map_err(guest_read_error)?;
         let mut bytes = Vec::new();
-        while let Some(chunk) = stream.message().await.map_err(guest_error)? {
+        while let Some(chunk) = stream.message().await.map_err(|e| {
+            if bytes.is_empty() {
+                guest_read_error(e)
+            } else {
+                guest_error(e)
+            }
+        })? {
             bytes.extend_from_slice(chunk.view().data);
         }
         Ok(bytes)
@@ -111,17 +121,20 @@ impl Computer for GuestComputer {
 
     async fn entry_exists(&self, file: &Path) -> Result<bool> {
         let name = path(file)?;
-        // ReadFile follows symlinks. Check for the entry itself on the guest
-        // before treating a not-found response as permission to create it.
-        let quoted = format!("'{}'", name.replace('\'', "'\\''"));
+        // stat does not follow a final symlink by default. Pass the path as
+        // an argument, without a shell or interpretation of the filename.
+        let timeout = Duration::from_secs(30);
         let out = self
-            .exec(ExecRequest {
-                command: format!(
-                    "if [ -e {quoted} ] || [ -L {quoted} ]; then exit 0; else exit 1; fi"
-                ),
-                cwd: Path::new("/").to_path_buf(),
-                timeout: Duration::from_secs(30),
-            })
+            .run_process(
+                pb::ProcessSpec {
+                    argv: vec!["stat".into(), name.clone()],
+                    working_directory: "/".into(),
+                    timeout_ms: 30_000,
+                    output_limit_bytes: OUTPUT_LIMIT as u64,
+                    ..Default::default()
+                },
+                timeout,
+            )
             .await?;
         match (out.shell_exited, out.exit_code) {
             (true, 0) => return Ok(true),
@@ -131,17 +144,21 @@ impl Computer for GuestComputer {
                 String::from_utf8_lossy(&out.output).trim()
             ),
         }
-        // The shell test alone cannot distinguish ENOENT from EACCES.
-        match self
-            .guest
-            .read_file(pb::ReadFileRequest {
-                path: name,
-                length: 1,
-                ..Default::default()
-            })
-            .await
-        {
-            Ok(_) => Ok(true),
+        // stat alone cannot distinguish ENOENT from EACCES by exit code.
+        let probe = async {
+            let mut stream = self
+                .guest
+                .read_file(pb::ReadFileRequest {
+                    path: name,
+                    length: 1,
+                    ..Default::default()
+                })
+                .await?;
+            stream.message().await?;
+            Ok::<_, ConnectError>(())
+        };
+        match probe.await {
+            Ok(()) => Ok(true),
             Err(e) if e.code == connectrpc::ErrorCode::NotFound => Ok(false),
             Err(e) => Err(guest_error(e)),
         }
@@ -189,7 +206,6 @@ impl Computer for GuestComputer {
     }
 
     async fn exec(&self, request: ExecRequest) -> Result<ExecOutput> {
-        use pb::__buffa::oneof::process_event::Event;
         let timeout_ms: u64 = request
             .timeout
             .as_millis()
@@ -205,6 +221,13 @@ impl Computer for GuestComputer {
             output_limit_bytes: OUTPUT_LIMIT as u64,
             ..Default::default()
         };
+        self.run_process(process, request.timeout).await
+    }
+}
+
+impl GuestComputer {
+    async fn run_process(&self, process: pb::ProcessSpec, timeout: Duration) -> Result<ExecOutput> {
+        use pb::__buffa::oneof::process_event::Event;
         let run = async {
             let mut stream = self
                 .guest
@@ -247,7 +270,7 @@ impl Computer for GuestComputer {
         };
         // The guest enforces the deadline; this only bounds a guest that stops
         // answering. Dropping `run` cancels the call.
-        tokio::time::timeout(request.timeout + DEADLINE_GRACE, run)
+        tokio::time::timeout(timeout + DEADLINE_GRACE, run)
             .await
             .context("command timed out")?
     }

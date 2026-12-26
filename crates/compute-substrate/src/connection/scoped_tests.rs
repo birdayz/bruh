@@ -150,6 +150,36 @@ async fn retained_computer_handles_release_idle_sessions_and_work_after_checkpoi
     capture(&memory).await;
 }
 #[tokio::test]
+async fn guest_creation_checks_files_and_dangling_links_at_the_destination() {
+    let (dir, _memory, computer) = fixture().await;
+    let path = dir.path().join("with spaces'and quotes");
+    let error = computer.read(&path).await.unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert!(!computer.entry_exists(&path).await.unwrap());
+    computer.write_new(&path, b"keep").await.unwrap();
+    assert!(computer.write_new(&path, b"overwritten").await.is_err());
+    assert_eq!(computer.read(&path).await.unwrap(), b"keep");
+
+    let link = dir.path().join("dangling ' link");
+    let target = dir.path().join("missing target");
+    tokio::fs::symlink(&target, &link).await.unwrap();
+    assert!(computer.entry_exists(&link).await.unwrap());
+    assert!(computer.write_new(&link, b"followed").await.is_err());
+    assert_eq!(tokio::fs::read_link(&link).await.unwrap(), target);
+    assert!(!target.exists());
+
+    // stat cannot examine an entry beneath a non-directory, and ReadFile
+    // reports a more specific error than NotFound rather than allowing a write.
+    let bad = path.join("child");
+    assert!(computer.entry_exists(&bad).await.is_err());
+    assert!(computer.write_new(&bad, b"invalid").await.is_err());
+    assert_eq!(computer.read(&path).await.unwrap(), b"keep");
+}
+
+#[tokio::test]
 async fn active_command_blocks_snapshot_without_losing_its_output() {
     let (dir, memory, computer) = fixture().await;
     let runner = computer.clone();

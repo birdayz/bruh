@@ -352,23 +352,48 @@ fn sftp_not_found(error: &SftpError) -> bool {
     matches!(error, SftpError::Status(status) if status.status_code == StatusCode::NoSuchFile)
 }
 
+async fn sftp_read(sftp: &SftpSession, path: &Path) -> Result<Vec<u8>> {
+    sftp.read(path_string(path)?).await.map_err(|e| {
+        if sftp_not_found(&e) {
+            std::io::Error::new(std::io::ErrorKind::NotFound, e).into()
+        } else {
+            e.into()
+        }
+    })
+}
+
+async fn sftp_entry_exists(sftp: &SftpSession, path: &Path) -> Result<bool> {
+    match sftp.symlink_metadata(path_string(path)?).await {
+        Ok(_) => Ok(true),
+        Err(e) if sftp_not_found(&e) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn sftp_write_new(sftp: &SftpSession, path: &Path, bytes: &[u8]) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut file = sftp
+        .open_with_flags(
+            path_string(path)?,
+            OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
+        )
+        .await?;
+    file.write_all(bytes)
+        .await
+        .context("remote create failed; read the destination before retrying")?;
+    file.shutdown()
+        .await
+        .context("remote create completion unknown; read the destination before retrying")?;
+    Ok(())
+}
+
 #[async_trait]
 impl Computer for Connection {
     async fn read(&self, path: &Path) -> Result<Vec<u8>> {
-        self.sftp.read(path_string(path)?).await.map_err(|e| {
-            if sftp_not_found(&e) {
-                std::io::Error::new(std::io::ErrorKind::NotFound, e).into()
-            } else {
-                e.into()
-            }
-        })
+        sftp_read(&self.sftp, path).await
     }
     async fn entry_exists(&self, path: &Path) -> Result<bool> {
-        match self.sftp.symlink_metadata(path_string(path)?).await {
-            Ok(_) => Ok(true),
-            Err(e) if sftp_not_found(&e) => Ok(false),
-            Err(e) => Err(e.into()),
-        }
+        sftp_entry_exists(&self.sftp, path).await
     }
     async fn write(&self, path: &Path, bytes: &[u8]) -> Result<()> {
         use tokio::io::AsyncWriteExt;
@@ -382,21 +407,7 @@ impl Computer for Connection {
         Ok(())
     }
     async fn write_new(&self, path: &Path, bytes: &[u8]) -> Result<()> {
-        use tokio::io::AsyncWriteExt;
-        let mut file = self
-            .sftp
-            .open_with_flags(
-                path_string(path)?,
-                OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
-            )
-            .await?;
-        file.write_all(bytes)
-            .await
-            .context("remote create failed; read the destination before retrying")?;
-        file.shutdown()
-            .await
-            .context("remote create completion unknown; read the destination before retrying")?;
-        Ok(())
+        sftp_write_new(&self.sftp, path, bytes).await
     }
     async fn create_dir_all(&self, path: &Path) -> Result<()> {
         let mut ancestors: Vec<_> = path
@@ -473,6 +484,75 @@ impl Computer for Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn sftp_patch_creation_preserves_status_and_requests_exclusive_open() {
+        use russh_sftp::{
+            protocol::{Attrs, FileAttributes, Handle},
+            server::{self, Handler},
+        };
+        struct Peer;
+        impl Handler for Peer {
+            type Error = StatusCode;
+            fn unimplemented(&self) -> Self::Error {
+                StatusCode::OpUnsupported
+            }
+            async fn open(
+                &mut self,
+                _: u32,
+                name: String,
+                flags: OpenFlags,
+                _: FileAttributes,
+            ) -> Result<Handle, Self::Error> {
+                let code = match name.as_str() {
+                    "/missing" => {
+                        assert_eq!(flags.bits(), OpenFlags::READ.bits());
+                        StatusCode::NoSuchFile
+                    }
+                    "/denied" => StatusCode::PermissionDenied,
+                    "/dangling" => {
+                        assert_eq!(
+                            flags.bits(),
+                            (OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE).bits()
+                        );
+                        StatusCode::Failure
+                    }
+                    _ => panic!("unexpected path: {name}"),
+                };
+                Err(code)
+            }
+            async fn lstat(&mut self, id: u32, name: String) -> Result<Attrs, Self::Error> {
+                match name.as_str() {
+                    "/missing" => Err(StatusCode::NoSuchFile),
+                    "/denied" => Err(StatusCode::PermissionDenied),
+                    "/dangling" => Ok(Attrs {
+                        id,
+                        attrs: FileAttributes::default(),
+                    }),
+                    _ => panic!("unexpected path: {name}"),
+                }
+            }
+        }
+        let (client, peer) = tokio::io::duplex(16_384);
+        let server = tokio::spawn(server::run(peer, Peer));
+        let sftp = SftpSession::new(client).await.unwrap();
+        let missing = Path::new("/missing");
+        let denied = Path::new("/denied");
+        let dangling = Path::new("/dangling");
+        let error = sftp_read(&sftp, missing).await.unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        let error = sftp_read(&sftp, denied).await.unwrap_err();
+        assert!(error.downcast_ref::<SftpError>().is_some());
+        assert!(!sftp_entry_exists(&sftp, missing).await.unwrap());
+        assert!(sftp_entry_exists(&sftp, denied).await.is_err());
+        assert!(sftp_entry_exists(&sftp, dangling).await.unwrap());
+        assert!(sftp_write_new(&sftp, dangling, b"new").await.is_err());
+        sftp.close().await.unwrap();
+        server.await.unwrap();
+    }
+
     #[tokio::test]
     async fn concurrent_callers_replace_a_closed_connection_once() {
         use std::sync::atomic::{AtomicUsize, Ordering};

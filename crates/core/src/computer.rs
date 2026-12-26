@@ -41,6 +41,8 @@ pub trait Computer: Send + Sync {
     /// An absent file is reported as an `io::Error` with kind `NotFound`.
     async fn read(&self, path: &Path) -> Result<Vec<u8>>;
     /// Check for an entry at a creation destination, without following a final symlink.
+    /// The default is for adapters without symlinks; filesystem adapters must
+    /// override it.
     async fn entry_exists(&self, path: &Path) -> Result<bool> {
         match self.read(path).await {
             Ok(_) => Ok(true),
@@ -60,8 +62,9 @@ pub trait Computer: Send + Sync {
         Ok(ReadOutcome::Bytes(self.read(path).await?))
     }
     async fn write(&self, path: &Path, bytes: &[u8]) -> Result<()>;
-    /// Create a new file without overwriting an existing entry. Targets without
-    /// an exclusive create primitive recheck its absence before writing.
+    /// Create a new file exclusively when supported by the target. Otherwise
+    /// recheck its absence before writing, which is not safe against a
+    /// concurrent creator.
     async fn write_new(&self, path: &Path, bytes: &[u8]) -> Result<()> {
         if self.entry_exists(path).await? {
             return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
