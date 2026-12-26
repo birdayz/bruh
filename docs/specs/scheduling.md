@@ -111,7 +111,8 @@ yet started, and every call it starts afterwards, wait for a background permit
 and, like a direct background call, hold it while they run: long-lived calls of
 background scripts can fill the background pool, and later background work then
 queues until one ends.
-Known gap: #183.
+A call that has obtained a foreground permit but is still queued at the handoff
+returns it and waits for a background permit before it can run.
 Handed-off servers and watchers, run directly or awaited by a script,
 therefore never keep later foreground calls from starting.
 There is no agent-wide tool-execution lock: owned background work cannot exclude later tool
@@ -153,9 +154,9 @@ calls frees the foreground pool without ending any of them
 The model reduces each semaphore to a count of permits held and has no clock.
 It takes polling the watch and the semaphore, acquiring a permit and marking
 the entry running as one step. It excludes a signal between the two polls:
-in the code a sibling can release a permit in response to that signal and
-the queued worker can take it before noticing the handoff. Polling a worker
-after its handoff is left to the runtime.
+at the model's source pin, a sibling can release a permit in response to that
+signal and the queued worker can take it before noticing the handoff. Polling
+a worker after its handoff is left to the runtime.
 
 ## Foreground, background and wait deadlines
 

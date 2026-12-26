@@ -597,6 +597,10 @@ struct Origin {
     notified: bool,
     /// A coordinator's handoffs stay provisional until the worker accepts its result.
     ending: Option<crate::execution::Ending>,
+    #[cfg(test)]
+    before_foreground_acquire: Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(test)]
+    waiting_for_background: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 /// `request #7`, or `requests #7, #8`.
@@ -1104,9 +1108,9 @@ impl Tasks {
     }
 
     /// Foreground work a coordinator awaits (a call nested in a script).
-    /// `handoff` is its coordinator's handoff: once the coordinator is in the
-    /// background, the call gives its foreground permit back, or, not started
-    /// yet, waits for a background permit instead.
+    /// `handoff` is for its coordinator in this task table: once the
+    /// coordinator is in the background, the call gives its foreground permit
+    /// back, or, not started yet, waits for a background permit instead.
     pub(crate) fn spawn_awaited(
         &self,
         tool: impl Into<String>,
@@ -1262,6 +1266,10 @@ impl Tasks {
         let ended = output::EndOnDrop(output);
         let public_id = self.public_id(id);
         let ending = origin.ending;
+        #[cfg(test)]
+        let before_foreground_acquire = origin.before_foreground_acquire;
+        #[cfg(test)]
+        let mut waiting_for_background = origin.waiting_for_background;
         let future = async move {
             let _ended = ended;
             // Promoted while queued, foreground work stops waiting for a
@@ -1277,33 +1285,72 @@ impl Tasks {
                     let promoted = async { handoff.wait_for(|promoted| *promoted).await.is_ok() };
                     // Handed off already (a call awaited by a background
                     // script), it never takes a foreground permit.
+                    let foreground = slots.acquire_owned();
+                    #[cfg(test)]
+                    let foreground = async move {
+                        if let Some(before) = before_foreground_acquire {
+                            before();
+                        }
+                        foreground.await
+                    };
                     let permit = tokio::select! {
                         biased;
                         true = promoted => {
                             handed_off = None;
-                            background_slots.acquire_owned().await
+                            background_slots.clone().acquire_owned().await
                         }
-                        permit = slots.acquire_owned() => permit,
+                        permit = foreground => permit,
                     };
                     Some(permit.expect("task slots stay open"))
                 }
             };
-            {
-                let Some(inner) = inner.upgrade() else { return };
-                let mut g = inner.lock().unwrap();
-                if g.closed {
-                    return;
+            loop {
+                {
+                    let Some(inner) = inner.upgrade() else { return };
+                    let mut g = inner.lock().unwrap();
+                    if g.closed {
+                        return;
+                    }
+                    let Some(t) = g.tasks.get_mut(&id) else {
+                        return;
+                    };
+                    if t.state != State::Queued {
+                        return;
+                    }
+                    // The handoff can arrive between the select's two polls.
+                    // Recheck under the same lock that promote uses to signal
+                    // handoff, so it is ordered against the start of the work.
+                    if handed_off.as_ref().is_none_or(|handoff| !*handoff.borrow()) {
+                        t.state = State::Running;
+                        if t.visible {
+                            Self::announce(&tx, id, &t.tool, State::Running, None);
+                        }
+                        break;
+                    }
                 }
-                let Some(t) = g.tasks.get_mut(&id) else {
-                    return;
+                // Still queued at handoff: give back the foreground permit
+                // and wait for a background one before marking it running.
+                drop(slot.take());
+                handed_off = None;
+                let background = background_slots.clone().acquire_owned();
+                #[cfg(test)]
+                let background = {
+                    let mut waiting = waiting_for_background.take();
+                    async move {
+                        tokio::pin!(background);
+                        std::future::poll_fn(|cx| {
+                            let poll = background.as_mut().poll(cx);
+                            if let Some(waiting) = waiting.take() {
+                                // Tell the test only after this worker joins the queue.
+                                assert!(poll.is_pending());
+                                waiting.send(()).unwrap();
+                            }
+                            poll
+                        })
+                        .await
+                    }
                 };
-                if t.state != State::Queued {
-                    return;
-                }
-                t.state = State::Running;
-                if t.visible {
-                    Self::announce(&tx, id, &t.tool, State::Running, None);
-                }
+                slot = Some(background.await.expect("task slots stay open"));
             }
             changes.send_replace(());
 
@@ -2642,6 +2689,90 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(done.text, "ran");
+    }
+
+    /// Issue #183: handoff can arrive between the two polls in the biased select.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn handoff_between_watch_and_permit_polls_queues_in_background() {
+        let tasks = Tasks::new();
+        let background = tasks
+            .background_slots
+            .clone()
+            .acquire_many_owned(MAX_RUNNING as u32)
+            .await
+            .unwrap();
+        let (handoff, handed_off) = tokio::sync::watch::channel(false);
+        let coordinator = tasks.spawn_coordinator(
+            "script",
+            "serve",
+            futures_util::future::pending::<Done>(),
+            Instant::now(),
+            None,
+            handoff,
+        );
+        for _ in 0..MAX_RUNNING {
+            let id = tasks.spawn_awaited(
+                "bash",
+                "serve",
+                futures_util::future::pending::<Done>(),
+                Instant::now(),
+                handed_off.clone(),
+            );
+            state_is(&tasks, id, State::Running).await;
+        }
+        assert_eq!(tasks.slots.available_permits(), 0);
+
+        let (paused, pause) = tokio::sync::oneshot::channel();
+        let (resume, resumed) = std::sync::mpsc::channel();
+        let (waiting_for_background, background_wait) = tokio::sync::oneshot::channel();
+        let background_slots = tasks.background_slots.clone();
+        let id = tasks.spawn_owned(
+            "bash".into(),
+            "late".into(),
+            async move { Done::ok(background_slots.available_permits().to_string()) },
+            Instant::now(),
+            false,
+            Pool::Awaited(handed_off),
+            Origin {
+                before_foreground_acquire: Some(Box::new(move || {
+                    paused.send(()).unwrap();
+                    // Pause within this poll; yielding would poll the watch again.
+                    resumed.recv_timeout(Duration::from_secs(5)).unwrap();
+                })),
+                waiting_for_background: Some(waiting_for_background),
+                ..Origin::default()
+            },
+        );
+        tokio::time::timeout(Duration::from_secs(2), pause)
+            .await
+            .expect("worker did not poll foreground acquisition")
+            .unwrap();
+        assert!(!tasks.promote(coordinator).is_error);
+        let foreground = tokio::time::timeout(
+            Duration::from_secs(2),
+            tasks.slots.clone().acquire_many_owned(MAX_RUNNING as u32),
+        )
+        .await
+        .expect("running siblings did not release foreground permits")
+        .unwrap();
+        drop(foreground);
+        resume.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), background_wait)
+            .await
+            .expect("worker did not wait for a background permit")
+            .expect("worker exited without waiting for a background permit");
+        assert_eq!(tasks.state(id), Some(State::Queued));
+        assert_eq!(tasks.slots.available_permits(), MAX_RUNNING);
+        drop(background);
+
+        let done = tokio::time::timeout(Duration::from_secs(2), tasks.wait_result(id))
+            .await
+            .expect("worker did not start after a background permit freed");
+        assert_eq!(
+            done.text,
+            (MAX_RUNNING - 1).to_string(),
+            "the call must hold a background permit while it runs"
+        );
     }
 
     /// Calls a background coordinator starts are background work in every
