@@ -340,17 +340,16 @@ journals that may need work (`SessionStore::working`) and, for each:
 - leaves a journal not modified for 24 hours alone, logging it once;
 - first folds the listed journals: ones with no running turn, owed reply,
   open background task whose completion notice is still owed, or queued input
-  were stale entries and are forgotten without opening anything;
+  look like stale entries and are forgotten without opening a conversation. The
+  store decides again under each journal's writer lease (`forget_working`),
+  so a turn that started after the look keeps its entry;
 - opens the rest through the path a `Watch` uses (`Agent::recover`), at most
   four at a time. The conversation's driver runs the recovered turn at once. A
   journal another process holds the writer lease of is skipped and stays in the
   index;
-- once opened, if the root and every agent are idle, with empty inboxes,
-  nothing owed and no open background task whose notice is still owed,
-  forgets the entry (`forget_working`).
-
-Known gap: #98 (a journal that needs work can be missing from the index, and
-this rule then never looks at it).
+- once opened, each agent has replayed its journal under its lease and set its
+  entry to what the journal needs, so a stale entry is gone and the daemon
+  forgets nothing itself.
 
 Background tasks come back with their conversation: replaying its journal
 re-registers every task whose receipt was journaled and that was not settled,

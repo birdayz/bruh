@@ -851,3 +851,302 @@ fn a_started_detached_call_with_a_spool_runs_again(spool: String) {
     assert!(recovery.lost.is_empty());
     assert_eq!(recovery.rerun.len(), 1);
 }
+
+/// A journal that logs, in order, what it commits and what the working index
+/// is told.
+struct Ordered(RecordingSession, Arc<std::sync::Mutex<Vec<String>>>);
+
+impl SessionWriter for Ordered {
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+    fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+        for record in records {
+            if let SessionRecord::Durable(fact) = record {
+                self.1.lock().unwrap().push(format!("{fact:?}"));
+            }
+        }
+        self.0.append_records(records)
+    }
+    fn sync(&mut self) -> Result<()> {
+        self.0.sync()
+    }
+    fn set_working(&mut self, working: bool) -> Result<()> {
+        self.1
+            .lock()
+            .unwrap()
+            .push(if working { "mark" } else { "unmark" }.into());
+        Ok(())
+    }
+}
+
+/// #98 (b): a turn that starts from input no durable inbox keeps (no `put`
+/// marked first) is in the working index before its `TurnStarted` is durable.
+#[tokio::test]
+async fn the_working_marker_is_written_before_the_turn_starts() {
+    let provider = Script::new(vec![vec![Item::assistant("done")]]);
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let session = RecordingSession::default();
+    let mut agent = agent(provider).with_session(Box::new(Ordered(session, log.clone())));
+    let (tx, _rx) = crate::event::channel();
+    agent.run("go", &tx).await.unwrap();
+    let log = log.lock().unwrap().clone();
+    assert_eq!(log.first().map(String::as_str), Some("mark"), "{log:?}");
+    assert_eq!(
+        log.get(1).map(String::as_str),
+        Some("TurnStarted"),
+        "{log:?}"
+    );
+    assert_eq!(log.last().map(String::as_str), Some("unmark"), "{log:?}");
+}
+
+#[tokio::test]
+async fn failing_to_mark_leaves_the_turn_unstarted() {
+    struct CannotMark(RecordingSession);
+    impl SessionWriter for CannotMark {
+        fn path(&self) -> &Path {
+            self.0.path()
+        }
+        fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+            self.0.append_records(records)
+        }
+        fn sync(&mut self) -> Result<()> {
+            self.0.sync()
+        }
+        fn set_working(&mut self, working: bool) -> Result<()> {
+            anyhow::ensure!(!working, "marker write failed");
+            Ok(())
+        }
+    }
+
+    let provider = Script::new(vec![vec![Item::assistant("done")]]);
+    let session = RecordingSession::default();
+    let mut agent = agent(provider).with_session(Box::new(CannotMark(session.clone())));
+    let request = Fact::RequestAccepted {
+        from: "root".into(),
+        id: "7".into(),
+    };
+    assert!(agent.record_fact(request.clone()).is_err());
+    let (tx, _rx) = crate::event::channel();
+    assert!(agent.run("go", &tx).await.is_err());
+    let saved = journal(&session);
+    assert!(!facts(&saved).contains(&Fact::TurnStarted));
+    assert!(!facts(&saved).contains(&request));
+}
+
+/// A journal that remembers what the working index was told and has a
+/// durable inbox.
+struct IndexedInbox(
+    RecordingSession,
+    Arc<MemoryInbox>,
+    Arc<std::sync::Mutex<Vec<bool>>>,
+);
+
+impl SessionWriter for IndexedInbox {
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+    fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+        if records
+            .iter()
+            .any(|record| matches!(record, SessionRecord::Durable(Fact::Replied { .. })))
+        {
+            assert_eq!(
+                self.2.lock().unwrap().last(),
+                Some(&true),
+                "listed until Replied commits"
+            );
+        }
+        self.0.append_records(records)
+    }
+    fn sync(&mut self) -> Result<()> {
+        self.0.sync()
+    }
+    fn durable_inbox(&self) -> Option<Arc<dyn DurableInbox>> {
+        Some(self.1.clone())
+    }
+    fn set_working(&mut self, working: bool) -> Result<()> {
+        self.2.lock().unwrap().push(working);
+        Ok(())
+    }
+}
+
+/// #98 (c): a turn that accepted a request ends before the agents host
+/// delivers the reply and records `Replied`. Until then the journal needs an
+/// executor, so it stays in the working index; `Replied` takes it out.
+#[tokio::test]
+async fn a_reply_still_owed_keeps_the_journal_in_the_working_index() {
+    let provider = Script::new(vec![vec![Item::assistant("the answer")]]);
+    let index = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let store = Arc::new(MemoryInbox::default());
+    let session = RecordingSession::default();
+    let mut agent = agent(provider).with_session(Box::new(IndexedInbox(
+        session.clone(),
+        store.clone(),
+        index.clone(),
+    )));
+    let mut input =
+        crate::plugin::PluginInput::new("[request #7 from root]\nwork".to_string(), Vec::new());
+    input.origin = Some(crate::item::MessageOrigin::Agent);
+    agent.inbox().push_request(
+        input,
+        crate::session::StoredRequest {
+            from: "root".into(),
+            id: "7".into(),
+        },
+    );
+    let (tx, _rx) = crate::event::channel();
+    assert!(agent.run_pending(&tx).await.unwrap());
+    let fold = Durable::fold(&journal(&session));
+    assert!(!fold.working);
+    assert!(fold.needs_work(), "a reply is owed");
+    assert_eq!(index.lock().unwrap().last(), Some(&true), "still listed");
+
+    agent.record_fact(Fact::Replied { id: "7".into() }).unwrap();
+    assert!(!Durable::fold(&journal(&session)).needs_work());
+    assert_eq!(
+        index.lock().unwrap().last(),
+        Some(&false),
+        "replied: unlisted"
+    );
+}
+
+/// #98 (a): an agent that replays a journal reconciles the working index with
+/// it under its own lease: a marker a crash left behind for a journal that
+/// needs nothing is removed, and one a journal that owes a reply needs is
+/// written, whatever the index held.
+#[tokio::test]
+async fn replaying_a_journal_reconciles_its_working_marker() {
+    let ended = vec![
+        SessionRecord::Durable(Fact::TurnStarted),
+        SessionRecord::Item(Item::user("go")),
+        SessionRecord::Item(Item::assistant("done")),
+        SessionRecord::Durable(Fact::TurnEnded(Outcome::Done)),
+    ];
+    let mut owing = ended.clone();
+    owing.insert(
+        2,
+        SessionRecord::Durable(Fact::RequestAccepted {
+            from: "root".into(),
+            id: "7".into(),
+        }),
+    );
+    let running = vec![
+        SessionRecord::Durable(Fact::TurnStarted),
+        SessionRecord::Item(Item::user("go")),
+    ];
+    for (records, expected) in [(ended, false), (owing, true), (running, true)] {
+        let index = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut agent = agent(Script::new(vec![])).with_session(Box::new(Indexed(
+            RecordingSession::default(),
+            index.clone(),
+        )));
+        agent.recover(records).unwrap();
+        assert_eq!(index.lock().unwrap().last(), Some(&expected));
+    }
+}
+
+#[tokio::test]
+async fn a_one_shot_repair_clears_an_inherited_marker_without_marking_its_turn() {
+    let index = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut agent = agent(Script::new(vec![vec![Item::assistant("done")]])).with_session(Box::new(
+        Indexed(RecordingSession::default(), index.clone()),
+    ));
+    agent.set_working_index(false);
+    agent
+        .resume(vec![
+            SessionRecord::Durable(Fact::TurnStarted),
+            SessionRecord::Item(Item::user("earlier")),
+            SessionRecord::Item(Item::assistant("done")),
+            SessionRecord::Durable(Fact::TurnEnded(Outcome::Done)),
+        ])
+        .unwrap();
+    // The writer had a marker before the one-shot took over, so replay
+    // must actually request removal (not merely skip writing a new mark).
+    assert_eq!(*index.lock().unwrap(), [false]);
+    agent.run("go", &crate::event::channel().0).await.unwrap();
+    assert_eq!(*index.lock().unwrap(), [false]);
+}
+
+#[test]
+fn a_one_shot_does_not_remove_an_inherited_marker_for_an_owed_reply() {
+    let index = Arc::new(std::sync::Mutex::new(vec![true]));
+    let mut agent = agent(Script::new(vec![])).with_session(Box::new(Indexed(
+        RecordingSession::default(),
+        index.clone(),
+    )));
+    agent.set_working_index(false);
+    agent
+        .resume(vec![
+            SessionRecord::Durable(Fact::TurnStarted),
+            SessionRecord::Item(Item::user("interrupted")),
+            SessionRecord::Durable(Fact::RequestAccepted {
+                from: "root".into(),
+                id: "7".into(),
+            }),
+        ])
+        .unwrap();
+    assert!(!agent.is_working());
+    assert_eq!(*index.lock().unwrap(), [true]);
+}
+
+#[test]
+fn standalone_request_is_marked_before_acceptance() {
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut agent = agent(Script::new(vec![]))
+        .with_session(Box::new(Ordered(RecordingSession::default(), log.clone())));
+    agent
+        .record_fact(Fact::RequestAccepted {
+            from: "root".into(),
+            id: "7".into(),
+        })
+        .unwrap();
+    let log = log.lock().unwrap();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0], "mark");
+    assert!(log[1].starts_with("RequestAccepted"));
+}
+
+#[test]
+fn replay_that_ends_a_turn_never_unlists_a_reply_it_still_owes() {
+    let records = vec![
+        SessionRecord::Durable(Fact::TurnStarted),
+        SessionRecord::Item(Item::user("go")),
+        SessionRecord::Durable(Fact::RequestAccepted {
+            from: "root".into(),
+            id: "7".into(),
+        }),
+    ];
+    let index = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut agent = agent(Script::new(vec![])).with_session(Box::new(Indexed(
+        RecordingSession::default(),
+        index.clone(),
+    )));
+    agent.resume(records).unwrap();
+    assert!(!agent.is_working());
+    assert_eq!(*index.lock().unwrap(), [true]);
+}
+
+#[test]
+fn switching_journals_uses_only_the_destinations_owed_replies() {
+    let owing = |id: &str| {
+        SessionRecord::Durable(Fact::RequestAccepted {
+            from: "root".into(),
+            id: id.into(),
+        })
+    };
+    let mut agent = agent(Script::new(vec![]));
+    agent.resume(vec![owing("old")]).unwrap();
+    let index = Arc::new(std::sync::Mutex::new(Vec::new()));
+    agent
+        .switch_session(
+            vec![owing("new")],
+            Box::new(Indexed(RecordingSession::default(), index.clone())),
+        )
+        .unwrap();
+    assert_eq!(*index.lock().unwrap(), [true]);
+    agent
+        .record_fact(Fact::Replied { id: "new".into() })
+        .unwrap();
+    assert_eq!(*index.lock().unwrap(), [true, false]);
+}

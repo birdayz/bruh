@@ -76,6 +76,39 @@ impl Tool for Code {
     }
 }
 
+#[test]
+fn replay_without_a_runtime_indexes_an_owed_task_notice() {
+    let session = Session::new();
+    let (mut agent, _) = session.agent(vec![]);
+    let records = vec![
+        SessionRecord::Durable(Fact::TaskStarted(StartedTask {
+            id: "task-1".into(),
+            tool: "hang".into(),
+            args: "{}".into(),
+            call: None,
+            journal: session.path.to_string_lossy().into_owned(),
+        })),
+        SessionRecord::Durable(Fact::RequestAccepted {
+            from: "root".into(),
+            id: "7".into(),
+        }),
+    ];
+    assert!(agent.recover(records).unwrap().finished);
+    assert!(
+        !agent.tasks.notice_owed(),
+        "no live tasks without a runtime"
+    );
+    assert!(session.listed.load(Ordering::SeqCst));
+    agent.record_fact(Fact::Replied { id: "7".into() }).unwrap();
+    assert!(session.listed.load(Ordering::SeqCst));
+    agent
+        .record_fact(Fact::TaskNotified {
+            ids: vec!["task-1".into()],
+        })
+        .unwrap();
+    assert!(!session.listed.load(Ordering::SeqCst));
+}
+
 fn definition(name: &str, asyncness: Async) -> ToolDef {
     ToolDef {
         name: name.into(),

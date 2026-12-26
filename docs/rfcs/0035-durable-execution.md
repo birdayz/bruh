@@ -288,7 +288,8 @@ coarse, or out of date, to see what the code does:
    arrives as input; there is no outbox record, only `RequestAccepted` and
    `Replied` in the replying agent's journal. Known gap: #110.
 6. Executors act on `NeedsWork`. In the code they act on the working index, a
-   separate derived structure the model does not have. Known gap: #98.
+   separate derived structure the model does not have. It conservatively
+   lists journals that need work: see [the working index](#how-the-implementation-maps-to-the-model).
 7. Background tasks and held requests are not modelled.
 8. An idempotent tool presents the call id as a key, and the world applies a
    key once, so `AtMostOnce` covers idempotent calls. The code passes no key:
@@ -371,16 +372,20 @@ committed together, once every call of the group has returned).
   link. Human input and agent messages are put there when queued; runtime
   notes are not, because recovery regenerates them.
 - **The working index** is one marker file per journal in
-  `<sessions>/.working/` (a hash of the path), created with `TurnStarted` or a
-  queued entry, and removed once no turn runs, the inbox is empty and no
-  background task whose completion notice is still owed is open. It is
-  derived and conservative; an executor loads and folds each candidate.
-  Known gap: #98.
+  `<sessions>/.working/` (a hash of the path), created before the batch that
+  starts a turn or accepts a request is committed, or with a queued entry, and
+  removed once no turn runs, no reply is owed, the inbox is empty and no
+  background task whose completion notice is still owed is open. Removing
+  an existing journal's marker requires its lease; scanning also prunes
+  markers for missing journals. It is derived and
+  conservative; an executor loads and folds each candidate, and reconciles the
+  marker with the fold when it replays the journal.
 - **Executors**: the daemon (and `bruh web`) adopts on start and every 30 s,
   at most four at a time, skipping journals another writer holds and work
   older than 24 h; `--no-resume` turns adoption off. The TUI asks
   *background / stop / cancel* when quitting mid-turn beside a running daemon,
-  and suspends on `SIGHUP`/`SIGTERM`. One-shot runs are never indexed.
+  and suspends on `SIGHUP`/`SIGTERM`. One-shot runs do not add markers for
+  their turns.
 
 ## Storage changes and migration
 

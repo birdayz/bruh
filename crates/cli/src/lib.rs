@@ -1535,7 +1535,7 @@ async fn app(extensions: Extensions) -> Result<()> {
         });
     // Selection and replay share this authoritative load. Keep a continued
     // writer's lease before checking readiness or constructing session resources.
-    let (mut resumed_writer, resumed) = match &opts.resume {
+    let (mut resumed_writer, mut resumed) = match &opts.resume {
         Some(path) if continue_resume => {
             let store = session_store.as_ref().expect("session store").clone();
             let path = path.clone();
@@ -1811,14 +1811,15 @@ async fn app(extensions: Extensions) -> Result<()> {
         };
         // A fork preserves the complete source log, including plugin facts and
         // superseded conversation, not just today's visible history.
-        if !continue_resume && let Some(back) = &resumed {
+        if !continue_resume && let Some(back) = &mut resumed {
+            back.records
+                .extend(bruh_core::durable::Durable::copy_boundary(&back.records));
             session.append_records(&back.records)?;
         }
         eprintln!("session {}", bruh_tui::display_path(session.path()));
         session_path = Some(session.path().to_path_buf());
-        // A one-shot run is its own only executor: a daemon must never adopt
-        // it, so its turns stay out of the working index. They are journaled
-        // like any other, and `--resume` can still continue them.
+        // A one-shot does not add a marker for its new turn. Replay still
+        // preserves any inherited marker needed for work the journal owes.
         if opts.prompt.is_some() {
             agent.set_working_index(false);
         }

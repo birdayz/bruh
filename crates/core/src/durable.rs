@@ -65,6 +65,9 @@ pub enum Fact {
     RequestAccepted { from: String, id: String },
     /// The reply to request `id` is in the requester's durable inbox.
     Replied { id: String },
+    /// A history copy relinquishes the source's outstanding replies. It
+    /// preserves their facts as history, but does not claim delivery.
+    CopiedHistory,
     /// A turn that would have answered request `id` ended waiting on the
     /// background task `task` (its `future_id`): the request is answered by
     /// a later turn, once that task is no longer outstanding. Written after
@@ -181,6 +184,10 @@ impl Durable {
                     self.owed.remove(id);
                     self.held.remove(id);
                 }
+                Fact::CopiedHistory => {
+                    self.owed.clear();
+                    self.held.clear();
+                }
                 Fact::RequestHeld { id, task } => {
                     if self.owed.contains_key(id) {
                         self.held.insert(id.clone(), task.clone());
@@ -211,6 +218,13 @@ impl Durable {
             SessionRecord::Compacted(_) => self.attempts = 0,
             _ => {}
         }
+    }
+
+    /// A history-only destination keeps the full supplied prefix but must
+    /// not inherit requests that only the source agent can answer.
+    pub fn copy_boundary(records: &[SessionRecord]) -> Option<SessionRecord> {
+        (!Self::fold(records).owed.is_empty())
+            .then_some(SessionRecord::Durable(Fact::CopiedHistory))
     }
 
     /// Whether a turn or a reply needs an executor: a turn to drive, or a
@@ -281,14 +295,21 @@ impl Durable {
     /// deliver it. A notified task only waits for the model to collect it.
     /// Tasks a fork copied from its source do not count.
     pub fn needs_work_at(&self, journal: &std::path::Path) -> bool {
-        if self.needs_work() {
-            return true;
-        }
-        let canonical = journal.canonicalize();
-        [Some(journal), canonical.as_deref().ok()]
-            .into_iter()
-            .flatten()
-            .any(|path| self.tasks_of(path).iter().any(|open| !open.notified))
+        self.needs_work() || self.owed_task_notices_at(journal).next().is_some()
+    }
+
+    pub(crate) fn owed_task_notices_at<'a>(
+        &'a self,
+        journal: &'a std::path::Path,
+    ) -> impl Iterator<Item = &'a OpenTask> {
+        let canonical = journal.canonicalize().ok();
+        self.tasks.iter().filter(move |open| {
+            !open.notified
+                && (open.task.journal == journal.to_string_lossy()
+                    || canonical
+                        .as_ref()
+                        .is_some_and(|path| open.task.journal == path.to_string_lossy()))
+        })
     }
 }
 

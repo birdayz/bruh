@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 use crate::session::{Loaded, Meta, SessionRecord, SessionWriter};
 
@@ -136,7 +136,8 @@ pub trait SessionStore: Send + Sync {
     fn working(&self) -> Result<Vec<std::path::PathBuf>> {
         Ok(Vec::new())
     }
-    /// Drop `path` from that index once a load showed it needs no work.
+    /// Drop `path` from the index if idle with an empty inbox. Implementations
+    /// recheck the journal under its writer lease and leave busy journals alone.
     fn forget_working(&self, _path: &Path) -> Result<()> {
         Ok(())
     }
@@ -189,7 +190,7 @@ pub fn deferred(
         path: path.clone(),
         meta,
         pending: Vec::new(),
-        working: false,
+        mark_pending: false,
         inner: None,
     }));
     let view = DeferredStore {
@@ -205,8 +206,8 @@ struct Deferred {
     path: PathBuf,
     meta: Meta,
     pending: Vec<SessionRecord>,
-    /// The last `set_working`, applied to the journal when it is created.
-    working: bool,
+    /// An outstanding premark, cleared only after the actual writer marks.
+    mark_pending: bool,
     inner: Option<Box<dyn SessionWriter>>,
 }
 
@@ -214,27 +215,38 @@ impl Deferred {
     /// Create the journal, committing `records` after anything held back as
     /// one group.
     fn create(&mut self, records: &[SessionRecord]) -> Result<()> {
-        let mut inner = self.store.create(&self.path, &self.meta)?;
-        let mut group = std::mem::take(&mut self.pending);
-        group.extend_from_slice(records);
-        let result = if group.is_empty() {
-            Ok(())
-        } else {
-            inner.append_records(&group)
-        };
-        // A journal that was marked as working before it existed is indexed
-        // as soon as it does.
-        let result = result.and_then(|()| {
-            if self.working {
-                inner.set_working(true)
-            } else {
+        self.inner = Some(self.store.create(&self.path, &self.meta)?);
+        self.append_created(records)
+    }
+
+    fn apply_mark(&mut self) -> Result<()> {
+        if self.mark_pending
+            && let Some(inner) = &mut self.inner
+        {
+            inner
+                .set_working(true)
+                .context("index the new session before commit")?;
+            self.mark_pending = false;
+        }
+        Ok(())
+    }
+
+    fn append_created(&mut self, records: &[SessionRecord]) -> Result<()> {
+        // A rename can create the header and fail to publish the cached mark.
+        // That still leaves a live writer, but no batch may bypass the mark.
+        self.apply_mark()?;
+        let inner = self.inner.as_mut().expect("created writer");
+        if self.pending.is_empty() {
+            if records.is_empty() {
                 Ok(())
+            } else {
+                inner.append_records(records)
             }
-        });
-        // Keep the created writer either way: its journal exists now, and an
-        // uncertain group must not be retried on it (see `append_records`).
-        self.inner = Some(inner);
-        result
+        } else {
+            let mut group = std::mem::take(&mut self.pending);
+            group.extend_from_slice(records);
+            inner.append_records(&group)
+        }
     }
 }
 
@@ -265,8 +277,8 @@ impl SessionWriter for DeferredWriter {
 
     fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
         let mut state = lock(&self.state);
-        let result = if let Some(inner) = &mut state.inner {
-            inner.append_records(records)
+        let result = if state.inner.is_some() {
+            state.append_created(records)
         } else if records
             .iter()
             .any(|r| matches!(r, SessionRecord::Item(_) | SessionRecord::Compacted(_)))
@@ -298,11 +310,15 @@ impl SessionWriter for DeferredWriter {
 
     fn set_working(&mut self, working: bool) -> Result<()> {
         let mut state = lock(&self.state);
-        state.working = working;
-        state
-            .inner
-            .as_mut()
-            .map_or(Ok(()), |inner| inner.set_working(working))
+        state.mark_pending = working;
+        if working {
+            state.apply_mark()
+        } else {
+            state
+                .inner
+                .as_mut()
+                .map_or(Ok(()), |inner| inner.set_working(false))
+        }
     }
 
     /// The created journal's log, looked up as calls arrive: an agent asks
@@ -484,6 +500,9 @@ mod tests {
         Mutex<[usize; 3]>,
         /// Every `set_working` that reached a created journal.
         Mutex<Vec<bool>>,
+        /// The number of committed groups at each attempted mark.
+        Mutex<Vec<usize>>,
+        std::sync::atomic::AtomicBool,
     );
 
     struct EmptyInbox;
@@ -525,6 +544,12 @@ mod tests {
             Some(Arc::new(EmptyInbox))
         }
         fn set_working(&mut self, working: bool) -> Result<()> {
+            let groups = self.0.0.lock().unwrap()[&self.1].0.len();
+            self.0.3.lock().unwrap().push(groups);
+            ensure!(
+                !self.0.4.load(std::sync::atomic::Ordering::Relaxed),
+                "marker write failed"
+            );
             self.0.2.lock().unwrap().push(working);
             Ok(())
         }
@@ -661,6 +686,47 @@ mod tests {
         writer.set_working(false).unwrap();
         writer.append(&Item::user("hi")).unwrap();
         assert!(memory.2.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn deferred_marker_precedes_the_first_commit_even_when_it_fails() {
+        use crate::durable::Fact;
+        for fail in [false, true] {
+            let (memory, mut writer, _, path) = setup();
+            memory.4.store(fail, std::sync::atomic::Ordering::Relaxed);
+            writer.set_working(true).unwrap();
+            assert!(!writer.created());
+            let append = writer.append_records(&[
+                SessionRecord::Durable(Fact::TurnStarted),
+                SessionRecord::Item(Item::user("hello")),
+            ]);
+            assert_eq!(append.is_err(), fail);
+            assert_eq!(*memory.3.lock().unwrap(), [0], "marked before append");
+            assert_eq!(memory.0.lock().unwrap()[&path].0.len(), usize::from(!fail));
+        }
+    }
+
+    #[test]
+    fn a_failed_rename_time_mark_is_retried_before_append() {
+        let (memory, mut writer, store, path) = setup();
+        let order = std::sync::atomic::Ordering::Relaxed;
+        memory.4.store(true, order);
+        writer.append_records(&[usage()]).unwrap();
+        writer.set_working(true).unwrap();
+        assert!(store.rename(&path, 0, Some("named")).is_err());
+        assert!(writer.created());
+        assert!(writer.append(&Item::user("hello")).is_err());
+        assert!(memory.0.lock().unwrap()[&path].0.is_empty());
+        memory.4.store(false, order);
+        writer.append(&Item::user("hello")).unwrap();
+        assert_eq!(*memory.3.lock().unwrap(), [0, 0, 0]);
+        let journals = memory.0.lock().unwrap();
+        let groups = &journals[&path].0;
+        assert_eq!(groups.len(), 1);
+        assert!(matches!(
+            groups[0].as_slice(),
+            [SessionRecord::Usage(_), SessionRecord::Item(_)]
+        ));
     }
 
     #[test]

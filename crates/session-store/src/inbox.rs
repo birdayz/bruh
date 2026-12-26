@@ -3,9 +3,11 @@
 //!
 //! Both are plain files beside the journal, outside it: the inbox is written
 //! by producers that do not hold the journal's lease, so it cannot be a journal
-//! record. Nothing here takes a lock. Every entry is created whole (written to a
-//! temporary name, synced, then linked into place), so a crash leaves either
-//! nothing or a complete entry, and leftover temporary files are ignored.
+//! record. A per-inbox lock serializes publication with marker removal; it is
+//! independent of the journal lease. Every entry is created
+//! whole (written to a temporary name, synced, then linked into place), so a
+//! crash leaves either nothing or a complete entry, and leftover temporary
+//! files are ignored.
 //!
 //! - `<journal>.inbox/<id>.json`: one `StoredInput` per entry.
 //! - `<index>/<fnv1a64(journal path) in hex>`: a marker whose content is the
@@ -173,11 +175,27 @@ impl FileInbox {
         Ok(())
     }
 
+    /// Lock the inbox directory itself, which persists even when empty. Put
+    /// holds this from before marking through publication; unmark holds it
+    /// across the empty check and marker removal. Neither can leave the
+    /// other halfway through a change that would strand a queued entry.
+    fn lock_dir(&self) -> Result<std::fs::File> {
+        private_dir(&self.dir)?;
+        let dir = std::fs::File::open(&self.dir)?;
+        dir.lock()
+            .with_context(|| format!("lock {}", self.dir.display()))?;
+        Ok(dir)
+    }
+
     /// Drop the marker unless something is still queued for this journal.
     pub(crate) fn unmark(&self) -> Result<()> {
+        let dir = self.lock_dir()?;
+        let _lock = super::Unlock(&dir);
         if self.has_entries()? {
             return Ok(());
         }
+        #[cfg(test)]
+        crate::reach("unmark checked")?;
         remove_marker(&self.index, &self.journal)
     }
 
@@ -189,10 +207,13 @@ impl FileInbox {
 impl DurableInbox for FileInbox {
     fn put(&self, input: &StoredInput) -> Result<()> {
         validate_id(&input.id)?;
+        let dir = self.lock_dir()?;
+        let _lock = super::Unlock(&dir);
         // Marker first: a crash between the two leaves a stale marker, not an
         // entry nobody looks for.
         self.mark()?;
-        private_dir(&self.dir)?;
+        #[cfg(test)]
+        crate::reach("put marked")?;
         publish(
             &self.dir,
             &format!("{}.json", input.id),
@@ -294,10 +315,29 @@ pub(crate) fn working(index: &Path) -> Result<Vec<PathBuf>> {
     Ok(journals)
 }
 
-/// Drop `journal` from the index, unless its inbox still holds entries: one
-/// may have arrived after the load that showed nothing to do.
+/// Drop `journal`'s marker from the index at `index` if it needs no work,
+/// deciding under its writer lease: a load made without it is stale as soon
+/// as it is read, since a turn may start before the marker goes, and that
+/// turn's marker is the one removed. A journal another writer holds is left
+/// alone (its executor owns its marker); one that is gone is left to
+/// [`working`], which drops its marker.
 pub(crate) fn forget(index: &Path, journal: &Path) -> Result<()> {
-    FileInbox::new(journal, index)?.unmark()
+    if !journal.exists() {
+        return Ok(());
+    }
+    let (writer, loaded) = match crate::file_writer::FileWriter::open_and_load(journal) {
+        Ok(opened) => opened,
+        Err(error) if error.chain().any(|e| e.is::<bruh_core::session::InUse>()) => {
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    let path = bruh_core::session::SessionWriter::path(&writer).to_path_buf();
+    if !bruh_core::durable::Durable::fold(&loaded.records).needs_work_at(&path) {
+        FileInbox::new(&path, index)?.unmark()?;
+    }
+    drop(writer);
+    Ok(())
 }
 
 #[cfg(test)]
