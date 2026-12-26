@@ -3218,26 +3218,13 @@ mod tests {
     #[tokio::test]
     async fn a_command_without_its_durable_spool_is_not_run() {
         let (dir, ctx) = fixture();
-        let journal = dir.path().join("session.jsonl");
-        std::fs::write(&journal, "").unwrap();
-        // The call's spool cannot be made: its parent is read-only.
-        use std::os::unix::fs::PermissionsExt;
-        let calls = dir.path().join("session.jsonl.calls");
-        std::fs::create_dir(&calls).unwrap();
-        std::fs::set_permissions(&calls, std::fs::Permissions::from_mode(0o555)).unwrap();
-        if std::fs::create_dir(calls.join("probe")).is_ok() {
-            // Root ignores the mode: nothing to test here.
-            return;
-        }
+        // A regular file in place of a directory *above* the spool returns
+        // NotADirectory, not the separate AlreadyExists collision error.
+        let parent = dir.path().join("not-a-directory");
+        std::fs::write(&parent, "").unwrap();
+        let journal = parent.join("session.jsonl");
         let marker = dir.path().join("ran");
-        let out = call(
-            &journal,
-            "c1",
-            &ctx,
-            json!({ "command": format!("touch {}", marker.display()) }),
-        )
-        .await;
-        std::fs::set_permissions(&calls, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = call(&journal, "c1", &ctx, json!({ "command": "touch ran" })).await;
         assert!(out.is_error, "{}", out.text);
         assert!(out.text.contains("was not run"), "{}", out.text);
         assert!(!marker.exists(), "the command ran without its spool");

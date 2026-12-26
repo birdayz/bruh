@@ -11,6 +11,7 @@ struct Kept {
     path: PathBuf,
     batches: Arc<Mutex<Vec<Vec<SessionRecord>>>>,
     listed: Arc<std::sync::atomic::AtomicBool>,
+    parallel: Arc<Parallel>,
 }
 
 impl SessionWriter for Kept {
@@ -19,6 +20,7 @@ impl SessionWriter for Kept {
     }
     fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
         self.batches.lock().unwrap().push(records.to_vec());
+        self.parallel.appended(records);
         Ok(())
     }
     fn sync(&mut self) -> Result<()> {
@@ -93,6 +95,7 @@ struct Session {
     path: PathBuf,
     batches: Arc<Mutex<Vec<Vec<SessionRecord>>>>,
     listed: Arc<std::sync::atomic::AtomicBool>,
+    parallel: Arc<Parallel>,
 }
 
 impl Session {
@@ -104,6 +107,7 @@ impl Session {
             cwd,
             batches: Arc::default(),
             listed: Arc::default(),
+            parallel: Arc::default(),
             _dir: dir,
         }
     }
@@ -133,6 +137,7 @@ impl Session {
             path: path.to_path_buf(),
             batches: self.batches.clone(),
             listed: self.listed.clone(),
+            parallel: self.parallel.clone(),
         }));
         (agent, provider)
     }
@@ -906,23 +911,32 @@ async fn a_notified_task_does_not_keep_its_journal_listed() {
 // `code_start_never_journaled`, `code_settled_before_started` and
 // `code_spool_removed_before_result` against the real agent.
 
-/// A tool that answers once `Scripted` has done what it was asked (or after
-/// 5 s), so its result is committed after that and before `Scripted`'s.
-struct Now(Arc<tokio::sync::Notify>);
+#[derive(Default)]
+struct Parallel {
+    script_action_done: tokio::sync::Notify,
+    sibling_committed: tokio::sync::Notify,
+}
+
+impl Parallel {
+    fn appended(&self, records: &[SessionRecord]) {
+        if records.iter().any(|record| {
+            matches!(record, SessionRecord::Item(Item::ToolResult { id, .. }) if id == "n1")
+        }) {
+            self.sibling_committed.notify_one();
+        }
+    }
+}
+
+/// Answer only after `Scripted` has queued its task facts, so `n1` commits
+/// while those facts are waiting for `s2`.
+struct Now(Arc<Parallel>);
 
 #[async_trait]
 impl Tool for Now {
     async fn run(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
-        let _ = tokio::time::timeout(Duration::from_secs(5), self.0.notified()).await;
+        self.0.script_action_done.notified().await;
         ToolOut::Done(Done::ok("now"))
     }
-}
-
-/// Whether the result of call `id` is in the journal.
-fn journaled(batches: &Mutex<Vec<Vec<SessionRecord>>>, id: &str) -> bool {
-    batches.lock().unwrap().iter().flatten().any(
-        |record| matches!(record, SessionRecord::Item(Item::ToolResult { id: done, .. }) if done == id),
-    )
 }
 
 fn receipt_id(receipt: &serde_json::Value) -> String {
@@ -933,15 +947,8 @@ fn receipt_id(receipt: &serde_json::Value) -> String {
     object["future_id"].as_str().expect("a receipt").to_owned()
 }
 
-/// A coordinator (as `script` is) that does what its arguments say, lets
-/// `now` answer, then waits (up to 5 s) until the result of the call named
-/// `after` is in the journal, and says whether it saw it:
-/// - `start_cancel`: start `hang` in the background and cancel it;
-/// - `collect`: collect the task with that handle.
-struct Scripted(
-    Arc<Mutex<Vec<Vec<SessionRecord>>>>,
-    Arc<tokio::sync::Notify>,
-);
+/// Queue task facts, then let `n1` commit before returning `s2`.
+struct Scripted(Arc<Parallel>);
 
 #[async_trait]
 impl crate::execution::Coordinator for Scripted {
@@ -958,22 +965,16 @@ impl crate::execution::Coordinator for Scripted {
                 .await?;
         }
         if let Some(handle) = args["collect"].as_str() {
-            collected = host
-                .call(
-                    "tasks",
-                    serde_json::json!({"action": "collect", "id": handle}),
-                )
-                .await?;
+            let args = serde_json::json!({"action": "collect", "id": handle});
+            // A real script host request arrives on a spawned task, which
+            // does not inherit the parent's task-local journal.
+            collected = tokio::spawn(async move { host.call("tasks", args).await })
+                .await
+                .unwrap()?;
         }
-        self.1.notify_one();
-        let after = args["after"].as_str().unwrap_or_default();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let mut saw = journaled(&self.0, after);
-        while !saw && std::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            saw = journaled(&self.0, after);
-        }
-        Ok(serde_json::json!({ "saw": saw, "collected": collected }))
+        self.0.script_action_done.notify_one();
+        self.0.sibling_committed.notified().await;
+        Ok(serde_json::json!({ "collected": collected }))
     }
 }
 
@@ -987,14 +988,13 @@ impl Tool for Scripted {
     }
 }
 
-fn register_scripted(tools: &Registry, batches: &Arc<Mutex<Vec<Vec<SessionRecord>>>>) {
-    let done = Arc::new(tokio::sync::Notify::new());
+fn register_scripted(tools: &Registry, parallel: &Arc<Parallel>) {
     tools
-        .register(Arc::new(Now(done.clone())), definition("now", Async::Never))
+        .register(Arc::new(Now(parallel.clone())), definition("now", Async::Never))
         .unwrap();
     tools
         .register(
-            Arc::new(Scripted(batches.clone(), done)),
+            Arc::new(Scripted(parallel.clone())),
             definition("scripted", Async::Never),
         )
         .unwrap();
@@ -1021,18 +1021,16 @@ async fn a_result_is_committed_when_its_call_returns_not_with_its_group() {
     let (mut agent, _) = session.agent(vec![
         vec![
             call("n1", "now", "{}"),
-            call("s2", "scripted", r#"{"after":"n1"}"#),
+            call("s2", "scripted", "{}"),
         ],
         vec![Item::assistant("done")],
     ]);
-    register_scripted(&agent.tool_registry(), &session.batches);
+    register_scripted(agent.tool_registry(), &session.parallel);
     let (tx, _rx) = crate::event::channel();
-    agent.run("go", &tx).await.unwrap();
-    let out = result_of(&session.records(), "s2");
-    assert!(
-        out.contains(r#""saw":true"#),
-        "n1's result was not journaled while s2 ran: {out}"
-    );
+    tokio::time::timeout(Duration::from_secs(10), agent.run("go", &tx))
+        .await
+        .expect("n1's result must be journaled while s2 waits for it")
+        .unwrap();
 }
 
 /// A coordinator that waits to be released, then starts `hang` in the
@@ -1120,13 +1118,16 @@ async fn a_task_is_never_settled_in_the_journal_before_it_is_started() {
     let (mut agent, _) = session.agent(vec![
         vec![
             call("n1", "now", "{}"),
-            call("s2", "scripted", r#"{"start_cancel":true,"after":"n1"}"#),
+            call("s2", "scripted", r#"{"start_cancel":true}"#),
         ],
         vec![Item::assistant("done")],
     ]);
-    register_scripted(&agent.tool_registry(), &session.batches);
+    register_scripted(agent.tool_registry(), &session.parallel);
     let (tx, _rx) = crate::event::channel();
-    agent.run("go", &tx).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), agent.run("go", &tx))
+        .await
+        .expect("the sibling must commit while the script waits")
+        .unwrap();
     let records = session.records();
     let order: Vec<String> = records
         .iter()
@@ -1153,6 +1154,7 @@ struct Probed {
     batches: Arc<Mutex<Vec<Vec<SessionRecord>>>>,
     spool: PathBuf,
     seen: Arc<Mutex<Vec<bool>>>,
+    parallel: Arc<Parallel>,
 }
 
 impl SessionWriter for Probed {
@@ -1162,6 +1164,7 @@ impl SessionWriter for Probed {
     fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
         self.seen.lock().unwrap().push(self.spool.exists());
         self.batches.lock().unwrap().push(records.to_vec());
+        self.parallel.appended(records);
         Ok(())
     }
     fn sync(&mut self) -> Result<()> {
@@ -1187,8 +1190,8 @@ async fn a_collected_task_is_settled_with_the_result_that_collected_it() {
 
     let seen = Arc::new(Mutex::new(Vec::new()));
     let tools = crate::tools::builtin();
-    register_scripted(&tools, &session.batches);
-    let collect = serde_json::json!({ "collect": handle, "after": "n1" }).to_string();
+    register_scripted(&tools, &session.parallel);
+    let collect = serde_json::json!({ "collect": handle }).to_string();
     let provider = Script::new(vec![
         vec![call("n1", "now", "{}"), call("s2", "scripted", &collect)],
         vec![Item::assistant("collected")],
@@ -1206,6 +1209,7 @@ async fn a_collected_task_is_settled_with_the_result_that_collected_it() {
         batches: session.batches.clone(),
         spool: spool.clone(),
         seen: seen.clone(),
+        parallel: session.parallel.clone(),
     }));
     next.recover(session.records()).unwrap();
     let id = next.tasks().parse_public_id(&handle).unwrap();
@@ -1214,7 +1218,10 @@ async fn a_collected_task_is_settled_with_the_result_that_collected_it() {
     })
     .await;
     let (tx, _rx) = crate::event::channel();
-    assert!(next.run_pending(&tx).await.unwrap());
+    assert!(tokio::time::timeout(Duration::from_secs(10), next.run_pending(&tx))
+        .await
+        .expect("the sibling must commit while the script waits")
+        .unwrap());
 
     let batches = session.batches.lock().unwrap().clone();
     let seen = seen.lock().unwrap().clone();
@@ -1249,8 +1256,8 @@ async fn a_collected_task_is_settled_with_the_result_that_collected_it() {
     );
     assert!(!spool.exists(), "the settled task's spool is removed");
 
-    // A crash right after n1's batch: the task is still open, its spool
-    // still there, and a successor takes it back with its output.
+    // The journal prefix before the collecting result still has the task open.
+    assert!(seen[n1 - before], "the spool must exist at the sibling's append");
     let crashed: Vec<SessionRecord> = batches[..=n1].concat();
     assert!(
         Durable::fold(&crashed)
@@ -1258,4 +1265,39 @@ async fn a_collected_task_is_settled_with_the_result_that_collected_it() {
             .iter()
             .any(|open| open.task.id == handle)
     );
+}
+
+struct RefusesResult(PathBuf);
+
+impl SessionWriter for RefusesResult {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+        anyhow::ensure!(
+            !records.iter().any(|record| matches!(record, SessionRecord::Item(Item::ToolResult { id, .. }) if id == "fast")),
+            "injected result append failure"
+        );
+        Ok(())
+    }
+    fn sync(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_result_is_not_reported_if_its_append_failed() {
+    let session = Session::new();
+    let mut agent = Agent::new(
+        Script::new(vec![vec![call("fast", "sleep", r#"{"ms":1}"#)]]),
+        crate::tools::builtin(),
+        ToolCtx { cwd: session.cwd.clone() },
+    )
+    .with_session(Box::new(RefusesResult(session.path.clone())));
+    let (tx, mut rx) = crate::event::channel();
+    let error = agent.run("go", &tx).await.unwrap_err();
+    assert!(format!("{error:#}").contains("injected result append failure"));
+    while let Ok(event) = rx.try_recv() {
+        assert!(!matches!(event, Event::ToolEnd { id, .. } if id == "fast"));
+    }
 }

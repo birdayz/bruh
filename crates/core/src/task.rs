@@ -966,9 +966,9 @@ impl Tasks {
     /// journaled (`docs/specs/lifecycle.md`, "Background tasks across a
     /// restart"; the queue is `Bruh.Lifecycle.TaskFacts.applyFixed`):
     ///
-    /// - a task's `TaskStarted` goes with the result holding its receipt, or
-    ///   with the next batch once that result is committed: a journal never
-    ///   has a task whose receipt it lacks, nor a receipt whose task it lacks;
+    /// - a task's `TaskStarted` goes with the result of its owning invocation,
+    ///   or with the next batch if that invocation was already answered (a
+    ///   script starting work after its own background receipt);
     /// - a task's other facts go in order, never before its `TaskStarted`;
     /// - a `TaskSettled` goes with or after the result of the call that
     ///   collected or cancelled the task, and so does the removal of its
@@ -2578,6 +2578,44 @@ mod tests {
             ),
             "{facts:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn reusing_a_call_id_does_not_inherit_the_first_result_gate() {
+        let tasks = Tasks::new();
+        let journal = crate::process::Journal::new(Some(std::path::Path::new("/j.jsonl")));
+        let first = journal.clone().with_result_gate(Some(tasks.begin_result("c")));
+        assert!(tasks.take_facts(&["c"]).facts.is_empty());
+        let second = journal.with_result_gate(Some(tasks.begin_result("c")));
+
+        let mut handles = Vec::new();
+        for origin in [first, second] {
+            let id = tasks.spawn_in(origin, "hang", "{}", std::future::pending(), Instant::now());
+            assert!(!tasks.promote(id).is_error);
+            handles.push(tasks.public_id(id));
+        }
+        for (result, id) in [(&[][..], &handles[0]), (&["c"][..], &handles[1])] {
+            let facts = tasks.take_facts(result).facts;
+            assert!(matches!(facts.as_slice(), [crate::durable::Fact::TaskStarted(task)] if &task.id == id));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancelling_invocation_holds_the_settlement_and_the_call_spool() {
+        let tasks = Tasks::new();
+        let journal = crate::process::Journal::new(Some(std::path::Path::new("/j.jsonl")));
+        let id = tasks.spawn_in(journal.clone().with_call("c1"), "bash", "{}", std::future::pending(), Instant::now());
+        assert!(!tasks.promote(id).is_error);
+        assert_eq!(tasks.take_facts(&["c1"]).facts.len(), 1);
+        let cancelling = journal.with_result_gate(Some(tasks.begin_result("cancel")));
+        assert!(cancelling.enter(async { tasks.cancel(id) }).await);
+        let unrelated = tasks.take_facts(&["sibling"]);
+        assert!(unrelated.facts.is_empty() && unrelated.spools.is_empty());
+        assert!(tasks.holds_spool("c1"), "call-spool cleanup must wait too");
+        let settled = tasks.take_facts(&["cancel"]);
+        assert!(matches!(settled.facts.as_slice(), [crate::durable::Fact::TaskSettled { .. }]));
+        assert_eq!(settled.spools, crate::spool::task_spools("c1"));
+        assert!(!tasks.holds_spool("c1"));
     }
 
     #[tokio::test]

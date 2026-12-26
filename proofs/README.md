@@ -48,7 +48,9 @@ with the transitions the code takes. `Safety` is its
 invariant and `Guarantees` what follows from it; `Target` is where calls run;
 `Replay`, `CrashLoop`, `Phase`, `Inbox`, `Tasks` and `Liveness` are the rest. The model is one journal with one executor
 at a time (the lease is assumed), unique call ids, and a call as an id with an
-effect class; the provider and the working index are outside. The safety
+effect class; the provider and the working index are outside. The machine
+models the old group-wide return barrier: it does not cover a fast result
+being committed while a parallel sibling still runs. The safety
 theorems assume `Tools.WF`: a call that changes what the agent is attached to
 is a `script`, effectful and not a machine tool. A script sent to the
 background changes it too, under the guard argued at `Step.attachBg`. Where the calls run is in the

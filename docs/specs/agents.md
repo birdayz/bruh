@@ -134,8 +134,8 @@ Delivery uses the target's inbox ([input](input.md)): at its next safe step
 boundary if running, as a new turn if idle. Queue acceptance is not model
 delivery; acknowledgements say queued. Foreground tools and blocking collection
 postpone that boundary until they settle, regardless of incoming notes, requests
-or replies. Every call in the current response receives one result committed in
-call order before queued input enters the next provider request; explicit
+or replies. Every call in the current response receives one committed result
+before queued input enters the next provider request; explicit
 background receipts count as results. See [scheduling](scheduling.md).
 Agent sends themselves never establish a wait. At turn end the child drains the
 turn's buffered events before routing the answer. It must not wait for detached

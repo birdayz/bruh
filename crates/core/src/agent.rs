@@ -4428,7 +4428,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(p.requests(), 2);
-        let results: Vec<_> = a
+        let mut results: Vec<_> = a
             .items()
             .iter()
             .filter_map(|item| match item {
@@ -4436,6 +4436,7 @@ mod tests {
                 _ => None,
             })
             .collect();
+        results.sort_unstable();
         assert_eq!(results, [("one", "pong"), ("two", "pong")]);
     }
 

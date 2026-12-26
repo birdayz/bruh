@@ -86,9 +86,10 @@ fn push(contents: &mut Vec<Value>, role: &str, part: Value) {
 /// validator-skip sentinel: Gemini rejects an unsigned call outright.
 pub fn contents(items: &[Item], provider: &str, model: &str) -> Vec<Value> {
     let mut contents = Vec::new();
-    let mut call_names: HashMap<String, String> = HashMap::new();
+    let mut calls: HashMap<String, (usize, String)> = HashMap::new();
     let mut signed = false;
-    for item in items {
+    let mut items = items.iter().enumerate().peekable();
+    while let Some((index, item)) = items.next() {
         match item {
             Item::Message {
                 role: Role::User,
@@ -130,7 +131,7 @@ pub fn contents(items: &[Item], provider: &str, model: &str) -> Vec<Value> {
             }
             Item::ToolCall { id, name, args, .. } => {
                 let name = wire_tool_name(name);
-                call_names.insert(wire_id(id), name.clone());
+                calls.insert(wire_id(id), (index, name.clone()));
                 let args = serde_json::from_str::<Value>(args)
                     .ok()
                     .filter(Value::is_object)
@@ -144,30 +145,40 @@ pub fn contents(items: &[Item], provider: &str, model: &str) -> Vec<Value> {
                 signed = true;
                 push(&mut contents, "model", part);
             }
-            Item::ToolResult {
-                id,
-                output,
-                is_error,
-                images,
-                ..
-            } => {
+            Item::ToolResult { .. } => {
                 signed = false;
-                // Matched by name and order; an orphan cannot be expressed.
-                let Some(name) = call_names.get(&wire_id(id)) else {
-                    continue;
-                };
-                let key = if *is_error { "error" } else { "output" };
-                push(
-                    &mut contents,
-                    "user",
-                    json!({ "functionResponse": { "name": name, "response": { key: output } } }),
-                );
-                for image in images {
+                // The native API matches responses by name and position, not
+                // ID. In history, parallel results arrive in completion order.
+                let siblings = std::iter::from_fn(|| {
+                    items.next_if(|(_, next)| matches!(next, Item::ToolResult { .. }))
+                        .map(|(_, next)| next)
+                });
+                let mut responses: Vec<_> = std::iter::once(item)
+                    .chain(siblings)
+                    .filter_map(|result| {
+                        let Item::ToolResult { id, output, is_error, images, .. } = result else {
+                            unreachable!("only tool results in this block");
+                        };
+                        // An orphan cannot be expressed.
+                        let (index, name) = calls.get(&wire_id(id))?;
+                        Some((*index, name, output, is_error, images))
+                    })
+                    .collect();
+                responses.sort_by_key(|(index, ..)| *index);
+                for (_, name, output, is_error, images) in responses {
+                    let key = if *is_error { "error" } else { "output" };
                     push(
                         &mut contents,
                         "user",
-                        json!({ "inlineData": { "mimeType": image.media_type, "data": image.data } }),
+                        json!({ "functionResponse": { "name": name, "response": { key: output } } }),
                     );
+                    for image in images {
+                        push(
+                            &mut contents,
+                            "user",
+                            json!({ "inlineData": { "mimeType": image.media_type, "data": image.data } }),
+                        );
+                    }
                 }
             }
         }

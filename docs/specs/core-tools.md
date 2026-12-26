@@ -479,7 +479,7 @@ input, task completions and control wakeups do not release that wait or change i
 result into a receipt. Only explicit `background: true` returns an immediate
 ID-based receipt for work that permits background execution. Queued
 input enters the next provider request after every call in the current response
-has one result committed in call order. This is not a requirement to background
+has one committed result. This is not a requirement to background
 every slow call; execution deadlines, explicit interruption/cancellation and
 declared concurrency/batch ordering still apply.
 

@@ -1545,14 +1545,21 @@ impl Host for InvocationHost {
                                     (now < handoff && limit > cutoff.saturating_duration_since(now))
                                         .then_some(cutoff)
                                 });
-                        let done = match cutoff {
-                            Some(cutoff) => {
-                                drop(future);
-                                tasks.collect_before_handoff(id, cutoff).await
-                            }
-                            None => future.await,
-                        };
-                        crate::scheduling::apply_maps(done, maps).await
+                        // The script transport can run a host request on a
+                        // fresh task. Carry the collecting invocation's gate
+                        // past admission too, through settlement.
+                        journal
+                            .enter(async {
+                                let done = match cutoff {
+                                    Some(cutoff) => {
+                                        drop(future);
+                                        tasks.collect_before_handoff(id, cutoff).await
+                                    }
+                                    None => future.await,
+                                };
+                                crate::scheduling::apply_maps(done, maps).await
+                            })
+                            .await
                     }
                 }
             }
