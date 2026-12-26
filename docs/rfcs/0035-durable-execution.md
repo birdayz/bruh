@@ -288,10 +288,9 @@ coarse, or out of date, to see what the code does:
    through an outbox and an acknowledgement. In the code a request to an
    agent is an effectful call, answered as lost after an exit, and its reply
    arrives as input; there is no outbox record, only `RequestAccepted` and
-   `Replied` in the replying agent's journal. `Replied` is recorded once the
-   reply is durable at the requester: in its inbox, taken by native code that
-   awaited it, or taken by a script that
-   then returned.
+   `Replied` in the replying agent's journal. For awaited replies, there is
+   still a gap between recording `Replied` and committing the requester's
+   result. See [Durable agents](../specs/agents.md#durable-agents). Known gap: #110.
 6. Executors act on `NeedsWork`. In the code they act on the working index, a
    separate derived structure the model does not have. Known gap: #98.
 7. Background tasks and held requests are not modelled.

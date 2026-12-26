@@ -715,9 +715,8 @@ struct Request {
     held: Option<String>,
 }
 
-/// Requests whose awaited answers reached a durable place after their turn
-/// ended: the awaiting script returned with the answer, or it went to the
-/// requester's inbox. The driver records `Replied` for them (#110).
+/// Awaited answers taken by native code, taken by a script that returned, or
+/// redirected to the inbox. The driver records `Replied` for any still owed.
 #[derive(Default)]
 pub(crate) struct Acks {
     ids: Mutex<Vec<u64>>,
@@ -2535,8 +2534,7 @@ fn entry(slot: &Slot) -> Entry {
 /// Called under the table lock after checking the driver's session generation.
 /// An awaited request resolves its [`Answer`] instead, unless that was let go;
 /// every other requester gets one inbox reply. Returns the requests whose
-/// [`Answer`] it resolved: their `Replied` waits until the answer is durable
-/// ([`Acks`]).
+/// [`Answer`] it resolved, so the turn can defer recording `Replied` ([`Acks`]).
 fn reply_to(
     table: &Table,
     name: &str,
@@ -3146,16 +3144,14 @@ async fn drive(
     let inbox = agent.inbox();
     let owner = inbox.delivery().owner;
     let mut suspended = suspension.requested.subscribe();
-    // Awaited answers of the last turn not yet acknowledged durable (#110).
+    // Awaited answers of the last turn not yet acknowledged (#110).
     let mut deferred: BTreeSet<u64> = BTreeSet::new();
     loop {
         if *suspended.borrow() {
             park_suspended(&mut agent, &suspension).await;
         }
-        let acked = acks.take();
-        for id in &acked {
-            deferred.remove(id);
-        }
+        let mut acked = acks.take();
+        acked.retain(|id| deferred.remove(id));
         record_replied(&mut agent, &acked);
         // Arm the wake before looking, so a push between the look and the
         // wait is not missed.
@@ -3282,8 +3278,8 @@ async fn drive(
             continue;
         }
         // A restore answers an owed request with the last turn's outcome, the
-        // wrong text once another turn has run: an awaited answer still not
-        // acknowledged durable is recorded now, so redelivery after a restart
+        // wrong text once another turn has run: an unacknowledged answer is
+        // recorded now, so redelivery after a restart
         // covers an exit before the agent's next turn (#110).
         if !deferred.is_empty() {
             let ids: Vec<u64> = std::mem::take(&mut deferred).into_iter().collect();

@@ -126,11 +126,10 @@ impl Drop for Waiter {
 /// Holding an `Answer` keeps no turn alive and no agent running: the agent
 /// works on whatever it is; this only decides where its answer goes.
 ///
-/// **Acknowledged when durable.** The answering agent records the request
-/// `Replied` only once the answer is somewhere a restart keeps it: taken by
-/// native code that awaited it, or by a script that then returned, or put in
-/// the requester's inbox. Until then a restart delivers it to the inbox again
-/// (#110).
+/// **Deferred acknowledgement.** Resolving an answer at turn end leaves the
+/// request owed until native code takes it, a script returns after taking it,
+/// the answer is sent to the inbox, or the answering agent starts another
+/// turn. Taking the answer is not a journal commit; see #110.
 pub struct Answer {
     cell: Arc<Cell>,
     agents: Agents,
@@ -138,7 +137,7 @@ pub struct Answer {
     agent: String,
     requester: String,
     request: u64,
-    /// Where the answering agent learns that the answer is durable.
+    /// Where the answering agent receives acknowledgement of the answer.
     acks: Option<Arc<Acks>>,
     /// A script's handoff acknowledges it when the script ends, not on taking.
     deferred: bool,
