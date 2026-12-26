@@ -74,8 +74,9 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
         .expect("spill task does not panic")
 }
 
-/// Try to keep the largest uniform cut that fits: strings keep at most `t`
-/// bytes, arrays and objects at most `t / 8` entries (at least one).
+/// Try to keep the largest uniform cut that fits. Target `t` bytes per
+/// string and `t / 8` entries per container (at least one), skipping a
+/// cut when its marker would cost as much as the part it replaces.
 fn shrink(mut high: usize, clip: impl Fn(usize) -> Value) -> Option<Value> {
     let fits = |t: usize| {
         let candidate = clip(t);
@@ -134,22 +135,22 @@ fn clip(value: &Value, t: usize) -> Value {
             Value::String(format!("{}{marker}", &text[..end]))
         }
         Value::Array(items) => {
-            let mut kept: Vec<Value> = items
-                .iter()
-                .take(entries)
-                .map(|item| clip(item, t))
-                .collect();
+            let mut kept: Vec<Value> = items.iter().map(|item| clip(item, t)).collect();
             if items.len() > entries {
-                kept.push(json!(format!("…[{} items dropped]", items.len() - entries)));
-                smaller(value, Value::Array(kept))
-            } else {
-                Value::Array(kept)
+                let marker = json!(format!("…[{} items dropped]", items.len() - entries));
+                if drop_tail(
+                    marker.to_string().len(),
+                    kept[entries..].iter().map(json_bytes),
+                ) {
+                    kept.truncate(entries);
+                    kept.push(marker);
+                }
             }
+            Value::Array(kept)
         }
         Value::Object(fields) => {
             let mut kept: Map<String, Value> = fields
                 .iter()
-                .take(entries)
                 .map(|(key, value)| (key.clone(), clip(value, t)))
                 .collect();
             if fields.len() > entries {
@@ -158,27 +159,43 @@ fn clip(value: &Value, t: usize) -> Value {
                 while fields.contains_key(&marker_key) {
                     marker_key.push('.');
                 }
-                kept.insert(
-                    marker_key,
-                    json!(format!("[{} keys dropped]", fields.len() - entries)),
-                );
-                smaller(value, Value::Object(kept))
-            } else {
-                Value::Object(kept)
+                let marker = json!(format!("[{} keys dropped]", fields.len() - entries));
+                let marker_bytes = field_bytes(&marker_key, &marker);
+                let tail_sizes = kept
+                    .iter()
+                    .skip(entries)
+                    .map(|(key, value)| field_bytes(key, value));
+                if drop_tail(marker_bytes, tail_sizes) {
+                    kept = kept.into_iter().take(entries).collect();
+                    kept.insert(marker_key, marker);
+                }
             }
+            Value::Object(kept)
         }
         other => other.clone(),
     }
 }
 
-/// Like clipped strings, a container with a drop marker must not be larger
-/// than leaving the value alone, or the smallest trial can inflate a preview.
-fn smaller(original: &Value, marked: Value) -> Value {
-    if marked.to_string().len() < original.to_string().len() {
-        marked
-    } else {
-        original.clone()
+fn json_bytes(value: &Value) -> usize {
+    value.to_string().len()
+}
+
+fn field_bytes(key: &str, value: &Value) -> usize {
+    serde_json::to_string(key).expect("key serializes").len() + 1 + json_bytes(value)
+}
+
+/// Count against the already-clipped tail, not the original. A container
+/// marker must save space even if clipping the children would suffice. Each
+/// encoded item (including the marker) has one preceding comma.
+fn drop_tail(marker_bytes: usize, tail_sizes: impl Iterator<Item = usize>) -> bool {
+    let mut remaining = marker_bytes + 1;
+    for size in tail_sizes {
+        if size >= remaining {
+            return true;
+        }
+        remaining -= size + 1;
     }
+    false
 }
 
 #[cfg(test)]
@@ -336,19 +353,33 @@ mod tests {
     }
 
     #[test]
-    fn clipping_uses_the_encoded_size_of_a_short_suffix() {
-        let fields = (0..800)
-            .map(|index| (format!("k{index:04}"), json!("\0".repeat(6))))
+    fn small_array_tails_survive_even_when_their_siblings_are_clipped() {
+        let fields = (0..610)
+            .map(|index| (format!("k{index:04}"), json!(["x".repeat(1000), 0])))
             .collect::<Map<_, _>>();
         let fitted = render_value(Value::Object(fields));
         assert!(fitted.to_string().len() <= PRESENTATION_BYTES);
         let fitted = fitted.as_object().unwrap();
-        assert_eq!(fitted.len(), 800);
-        assert!(
-            fitted
-                .values()
-                .all(|value| value.as_str().unwrap().ends_with(" bytes dropped]"))
-        );
+        assert_eq!(fitted.len(), 610);
+        assert!(fitted.values().all(|value| {
+            value[0].as_str().unwrap().ends_with(" bytes dropped]") && value[1] == 0
+        }));
+    }
+
+    #[test]
+    fn clipping_uses_the_encoded_size_of_a_short_suffix() {
+        let mut fields = (0..800)
+            .map(|index| (format!("k{index:04}"), json!("\0".repeat(6))))
+            .collect::<Map<_, _>>();
+        fields.insert("plain".into(), json!("ok"));
+        let fitted = render_value(Value::Object(fields));
+        assert!(fitted.to_string().len() <= PRESENTATION_BYTES);
+        let fitted = fitted.as_object().unwrap();
+        assert_eq!(fitted.len(), 801);
+        assert_eq!(fitted["plain"], "ok");
+        assert!(fitted.iter().all(|(key, value)| {
+            key == "plain" || value.as_str().unwrap().ends_with(" bytes dropped]")
+        }));
     }
 
     #[test]
