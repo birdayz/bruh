@@ -1670,28 +1670,29 @@ async fn shorter_background_deadline_replaces_the_default_wall_time() {
 
     let engine = TypeScriptEngine {
         limits: bruh_core::managed::Managed::fixed(Limits {
-            wall_time: Duration::from_secs(10),
-            background_wall_time: Duration::from_millis(500),
+            wall_time: Duration::from_millis(240),
+            background_wall_time: Duration::from_millis(120),
             ..Limits::default()
         }),
         secret_guard: None,
         text: false,
     };
-    let source = "await sleep(1000); return 42;";
+    let source = "while (true) {}";
     let background = bruh_core::tool::BACKGROUND_ARG;
-    for args in [
-        json!({"source": source, (background): true}),
-        json!({"source": source, (background): true, "timeout_ms": 5000}),
-        json!({"source": source}),
+    for (args, deadline_ms) in [
+        (json!({"source": source, (background): true}), 120),
+        (json!({"source": source, (background): true, "timeout_ms": 1000}), 120),
+        (json!({"source": source}), 120),
+        (json!({"source": source, "timeout_ms": 1000}), 240),
+        (json!({"source": source, (background): true, "timeout_ms": 60}), 60),
     ] {
         let err = engine.execute(args, host()).await.unwrap_err();
-        assert!(err.contains("wall time limit exceeded"), "{err}");
+        let failure: Value = serde_json::from_str(&err).unwrap();
+        assert_eq!(
+            failure["error"],
+            wall_time_exceeded(Duration::from_millis(deadline_ms))
+        );
     }
-    let result = engine
-        .execute(json!({"source": source, "timeout_ms": 5000}), host())
-        .await
-        .unwrap();
-    assert_eq!(result["value"], 42);
 }
 
 #[tokio::test]
