@@ -4,7 +4,7 @@
   Models `bruh_agents::Agents` (crates/agents/src/lib.rs): the table of live
   agents of one session (`Table::slots`, lib.rs:544-576), creation in two critical
   sections around an await (`build_agent` lib.rs:1505-1643: `reserve` lib.rs:2891-2899, then
-  `install` lib.rs:1647-1741), `delete_as` (lib.rs:2124-2193), `Shared::close` (lib.rs:460-472) and
+  `install` lib.rs:1647-1743), `delete_as` (lib.rs:2124-2203), `Shared::close` (lib.rs:460-472) and
   `attach_root` (lib.rs:1003-1042).
 
   The root is agent `0`; it has no slot and is always live. A slot records its
@@ -36,7 +36,7 @@ namespace Bruh.Lifecycle.Tree
 
 open Bruh.Lifecycle
 
-/-- A live agent (`Slot`, crates/agents/src/lib.rs:657-690). -/
+/-- A live agent (`Slot`, crates/agents/src/lib.rs:657-695). -/
 structure Slot where
   name : Nat
   /-- `SlotSpec::parent`: its creator. -/
@@ -48,7 +48,7 @@ structure Slot where
   deriving DecidableEq, Repr
 
 /-- A creation in flight: between `reserve` (crates/agents/src/lib.rs:2891-2899)
-    and `install` (crates/agents/src/lib.rs:1647-1741). -/
+    and `install` (crates/agents/src/lib.rs:1647-1743). -/
 structure Build where
   name : Nat
   creator : Nat
@@ -74,7 +74,7 @@ structure Table where
   deriving DecidableEq, Repr
 
 /-- The table's operations: `reserve` (crates/agents/src/lib.rs:2891-2899),
-    `install` (lib.rs:1647-1741), `delete_as` (lib.rs:2124-2193),
+    `install` (lib.rs:1647-1743), `delete_as` (lib.rs:2124-2203),
     `Shared::close` (lib.rs:460-472), `attach_root` (lib.rs:1003-1042). -/
 inductive Act where
   /-- `build_agent`'s first critical section: `creator` reserves `name`. -/
@@ -131,7 +131,7 @@ def below (a : Nat) (s : Slot) : Bool := s.ancestors.contains a
 def doomed (a : Nat) (s : Slot) : Bool := s.name == a || below a s
 
 /-- The table's step function: one case per critical section of
-    crates/agents/src/lib.rs:1505-1741 (creation), lib.rs:2124-2193 (deletion),
+    crates/agents/src/lib.rs:1505-1743 (creation), lib.rs:2124-2203 (deletion),
     lib.rs:460-472 (close) and lib.rs:1003-1042 (session switch), as listed at `Act`. -/
 def apply (t : Table) : Act → Table
   | .reserve name creator =>

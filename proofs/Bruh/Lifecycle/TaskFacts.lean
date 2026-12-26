@@ -3,10 +3,10 @@
 
   A background task is recorded in its agent's journal by three facts
   (crates/core/src/durable.rs:78-83): `TaskStarted`, `TaskNotified`,
-  `TaskSettled`. The operation table queues them (`promote`, task.rs:1640-1692;
-  `take_notification`, task.rs:1733-1765; `Inner::settle`, task.rs:293-319)
+  `TaskSettled`. The operation table queues them (`promote`, task.rs:1687-1739;
+  `take_notification`, task.rs:1780-1812; `Inner::settle`, task.rs:293-319)
   and the agent takes them for its next batch (`Tasks::prepare_facts`,
-  task.rs:1004-1043; `Agent::commit_state`, agent.rs:3404-3485). The model
+  task.rs:1008-1047; `Agent::commit_state`, agent.rs:3404-3485). The model
   describes one task: `prepare_facts` decides fact by fact and blocks a task's
   later facts behind its earlier ones, so one task's facts are a projection.
 
@@ -32,11 +32,11 @@
   One agent confirms batches serially. Selection through confirmation is
   one step here: concurrent producers append after the snapshot (the queues
   are append-only until confirmation removes the selected indices, task.rs:191-204,
-  1045-1075). We order those producers after this step. A concurrent promote
-  may actually store a gate the write then releases (task.rs:1675-1683);
+  1049-1079). We order those producers after this step. A concurrent promote
+  may actually store a gate the write then releases (task.rs:1722-1730);
   like a promote just after confirmation it now waits for nothing, represented
   by `none`. We model the first offer of a spool for cleanup, not whether
-  removal succeeds or needs a retry (agent.rs:3474-3483; task.rs:980-984).
+  removal succeeds or needs a retry (agent.rs:3474-3483; task.rs:984-988).
 -/
 import Bruh.Lifecycle.Basic
 
@@ -71,7 +71,7 @@ structure Q where
   held : List (Option Nat × Kind) := []
   /-- Gates that are released (`ResultGate::release`, process.rs:71-73):
       `confirm_facts` releases those of the results its batch holds
-      (task.rs:1069-1074). -/
+      (task.rs:1073-1078). -/
   released : List Nat := []
   /-- Ghost: invocations whose results are in the journal. -/
   results : List Nat := []
@@ -87,17 +87,17 @@ structure Q where
   gate : Option Nat := none
   deriving DecidableEq, Repr
 
-/-- What produces a task's facts (task.rs:1640-1692, 1733-1765, 293-319) and
+/-- What produces a task's facts (task.rs:1687-1739, 1780-1812, 293-319) and
     what commits them (`Agent::commit_state`, agent.rs:3404-3485). -/
 inductive Act where
   /-- `promote` queues `TaskStarted` behind the gate of the invocation that
-      holds the receipt (task.rs:1662-1683). -/
+      holds the receipt (task.rs:1709-1730). -/
   | promote (key : Option Nat)
   /-- A task taken back from the journal after a restart is open in it from
-      the start (`Tasks::reattach`, task.rs:862-882): its `TaskStarted` is
+      the start (`Tasks::reattach`, task.rs:866-886): its `TaskStarted` is
       there already. -/
   | reattach
-  /-- `take_notification` queues `TaskNotified` (task.rs:1754-1762). -/
+  /-- `take_notification` queues `TaskNotified` (task.rs:1801-1809). -/
   | notify
   /-- `Inner::settle` queues `TaskSettled` (task.rs:293-319); `by_` is the
       gate of the invocation that collected or cancelled it, when one did
@@ -115,7 +115,7 @@ inductive Act where
   deriving DecidableEq, Repr
 
 /-- The gate `key` is released or in this batch (no gate: always): `ready` in `prepare_facts`
-    (task.rs:1015-1019). -/
+    (task.rs:1019-1023). -/
 def keyOk (calls : List Nat) : Option Nat → Bool
   | none => true
   | some c => calls.contains c
@@ -130,24 +130,24 @@ def foldOpen : Bool → List Kind → Bool
 
 /-! ## The queue -/
 
-/-- The facts `prepare_facts` selects (task.rs:1033-1041): the longest prefix
+/-- The facts `prepare_facts` selects (task.rs:1037-1045): the longest prefix
     of a task's held facts whose gates are released. -/
 def releasable (calls : List Nat) : List (Option Nat × Kind) → List (Option Nat × Kind)
   | [] => []
   | p :: rest => if keyOk calls p.1 then p :: releasable calls rest else []
 
-/-- The facts `prepare_facts` leaves for later (task.rs:1033-1041): from the first
+/-- The facts `prepare_facts` leaves for later (task.rs:1037-1045): from the first
     one whose gate is not released. -/
 def remaining (calls : List Nat) : List (Option Nat × Kind) → List (Option Nat × Kind)
   | [] => []
   | p :: rest => if keyOk calls p.1 then remaining calls rest else p :: rest
 
 /-- The snapshot (`prepare_facts`) of one task for a batch that would release
-    `rs` (task.rs:1004-1043): the gates that would be released, whether
+    `rs` (task.rs:1008-1047): the gates that would be released, whether
     its `TaskStarted` goes with this batch, the facts that go and those
     that stay. A task whose `TaskStarted` still waits releases nothing
-    (task.rs:1020-1032), and a fact that waits holds back the task's later
-    ones (task.rs:1033-1041). -/
+    (task.rs:1024-1036), and a fact that waits holds back the task's later
+    ones (task.rs:1037-1045). -/
 def take (q : Q) (rs : List Nat) :
     List Nat × Bool × List (Option Nat × Kind) × List (Option Nat × Kind) :=
   let calls := q.released ++ rs
@@ -161,11 +161,11 @@ def take (q : Q) (rs : List Nat) :
     if blocked then q.held else remaining calls q.held)
 
 /-- The queue and the agent's commits, one case per step of `Act`:
-    `promote` (task.rs:1640-1692), `take_notification` (task.rs:1733-1765),
-    `Inner::settle` (task.rs:293-319), `prepare_facts` (task.rs:1004-1043) inside
+    `promote` (task.rs:1687-1739), `take_notification` (task.rs:1780-1812),
+    `Inner::settle` (task.rs:293-319), `prepare_facts` (task.rs:1008-1047) inside
     `commit_state` (agent.rs:3404-3485). The batch is the results, then the
     `TaskStarted` facts, then the others in queue order (agent.rs:3445-3461);
-    `confirm_facts` consumes just that selection (task.rs:1045-1075),
+    `confirm_facts` consumes just that selection (task.rs:1049-1079),
     then the settled tasks’ spools are offered for removal, only after
     append succeeds (agent.rs:3467-3485, 3659-3689). -/
 def applyFixed (q : Q) : Act → Q

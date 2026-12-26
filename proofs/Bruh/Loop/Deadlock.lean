@@ -10,7 +10,7 @@ What is modelled
   cannot end its turn or answer its own requesters before the answer comes: a foreground script
   awaits it (`agents.ask`, `agents.spawn` with `wait: true`: crates/agents/src/script.rs:381-422,
   crates/agents/src/answer.rs), or the requester's requests are held for the background script
-  that awaits it (crates/agents/src/lib.rs:3730-3746).
+  that awaits it (crates/agents/src/lib.rs:3706, 3724-3747).
 * An agent is *active* while its turn runs or it holds requests for a task.
 * `ask`: only with the guard. In one session the guard is "the target is below the requester in
   the tree" (`Agents::queue`, crates/agents/src/lib.rs:1985-1991, `is_descendant`,
@@ -19,7 +19,7 @@ What is modelled
   "not itself" (`Inbox::admit_message`, crates/core/src/inbox.rs:483-485).
 * `start` / `accept`: the target's turn takes queued requests at a boundary (at least one).
 * `finish`: an agent with no blocking wait of its own ends its turn; that answers every request
-  the turn consumed (crates/agents/src/lib.rs:3724-3752).
+  the turn consumed (crates/agents/src/lib.rs:3724-3751, 3828-3837).
 * `timeout`: a wait stops blocking its requester because its script reached a deadline or was
   handed to the background (`FOREGROUND_WAIT` = 120 s, crates/core/src/tool.rs:1136,
   crates/core/src/scheduling.rs:113-125; script wall time, crates/script/src/lib.rs:71-72,
@@ -48,7 +48,7 @@ structure Wait where
   consumed : Bool
   deriving DecidableEq, Repr
 
-/-- The agents table as far as waiting goes (crates/agents/src/lib.rs:544-576, 657-690). -/
+/-- The agents table as far as waiting goes (crates/agents/src/lib.rs:544-576, 657-695). -/
 structure Sys where
   /-- Requests agents can still send. -/
   fuel : Nat
@@ -65,8 +65,8 @@ def consume (b : Nat) (sel : Wait → Bool) (w : Wait) : Wait :=
   if w.target = b ∧ w.consumed = false ∧ sel w = true then { w with consumed := true } else w
 
 /-- The transitions. `guard a b`: `a` may await `b`. `deadlines`: waits can time out.
-`ask`: crates/agents/src/lib.rs:1969-2049; `start`, `accept`: lib.rs:3310-3344 and
-crates/core/src/agent.rs:3005-3142; `finish`: lib.rs:3724-3752; `timeout`:
+`ask`: crates/agents/src/lib.rs:1969-2049; `start`, `accept`: lib.rs:3310-3349 and
+crates/core/src/agent.rs:3005-3142; `finish`: lib.rs:3724-3751, 3828-3837; `timeout`:
 crates/core/src/scheduling.rs:113-125. -/
 inductive Step (guard : Nat → Nat → Prop) (deadlines : Bool) : Sys → Sys → Prop
   | ask (s : Sys) (a b : Nat) (blocking : Bool) (f : Nat) :
