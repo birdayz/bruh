@@ -858,6 +858,21 @@ class LeftContainers(unittest.TestCase):
             tbench.retried("x", lambda: tries.append(1) or (False, "busy"), (60, 120), RuntimeError)
         self.assertEqual((len(tries), [c.args[0] for c in wait.call_args_list]), (1, [60]))
 
+    def test_a_base_queued_after_the_stop_is_not_built(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            task = Path(tmp) / "a"
+            task.mkdir()
+            (task / "task.toml").write_text('[environment]\ndocker_image = "x:1"\n')
+            tbench.STOPPING.set()
+            with mock.patch.object(tbench, "dataset_tasks", return_value={"a": task}), \
+                 mock.patch.object(tbench, "claude_versions", return_value=[]), \
+                 mock.patch.object(tbench, "docker_inspect", side_effect=lambda ref, fmt: "sha" if ref == "x:1" else None), \
+                 mock.patch.object(tbench.STOPPING, "wait", return_value=False), \
+                 mock.patch.object(tbench.subprocess, "run") as run, mock.patch("sys.stderr"), \
+                 self.assertRaisesRegex(tbench.ReadyImageError, "the run is stopping"):
+                tbench.prepare_images({"dataset": {"name": "tb"}}, ["a"], {})
+            run.assert_not_called()
+
     def test_a_stopping_run_builds_no_more_ready_images(self):
         with tempfile.TemporaryDirectory() as tmp:
             task = Path(tmp) / "a"

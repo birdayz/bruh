@@ -742,7 +742,6 @@ def prepare_images(plan: dict[str, Any], tasks: list[str] | None, env: dict[str,
     so setup inside a trial finds it all present and takes seconds. Images are
     kept between runs and rebuilt only when their recipe changes.
     """
-    import time
     from concurrent.futures import ThreadPoolExecutor
 
     dirs = dataset_tasks(plan["dataset"], env, tasks)
