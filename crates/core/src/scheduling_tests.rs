@@ -804,3 +804,101 @@ async fn foreground_work_finishing_within_its_wait_answers_inline() {
         .await;
     assert_eq!(out.text, "quick");
 }
+
+/// Issue #101: foreground work handed off after its foreground wait gives its
+/// foreground permit back. A full set of never-ending handed-off calls (servers,
+/// watchers) must not keep a later foreground call from starting.
+#[tokio::test]
+async fn handed_off_foreground_work_does_not_starve_later_foreground_calls() {
+    let inbox = Inbox::new();
+    let tasks = Tasks::with_inbox(inbox.clone());
+    for _ in 0..crate::task::MAX_RUNNING {
+        let batch = Batch::new(1, inbox.clone(), tasks.clone());
+        let out = batch
+            .resolve(
+                "bash",
+                "{}",
+                ToolOut::foreground_yielding(
+                    futures_util::future::pending::<Done>(),
+                    Duration::from_millis(20),
+                ),
+            )
+            .await;
+        let value: serde_json::Value = serde_json::from_str(&out.text).unwrap();
+        assert_eq!(value["status"], "running", "{}", out.text);
+        assert!(
+            value["reason"].as_str().unwrap().contains("still running"),
+            "{}",
+            out.text
+        );
+    }
+    let batch = Batch::new(1, inbox.clone(), tasks.clone());
+    let out = tokio::time::timeout(
+        Duration::from_secs(2),
+        batch.resolve("bash", "{}", ToolOut::foreground(async { Done::ok("ran") })),
+    )
+    .await
+    .expect("handed-off work starved a later foreground call");
+    assert_eq!(out.text, "ran");
+}
+
+/// A call that never started (every foreground slot busy) is not "still
+/// running": its receipt says so, and handed off it waits for a background
+/// permit rather than a foreground one.
+#[tokio::test]
+async fn a_never_started_call_is_not_reported_as_still_running() {
+    let inbox = Inbox::new();
+    let tasks = Tasks::with_inbox(inbox.clone());
+    let running = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let mut blockers = Vec::new();
+    for _ in 0..crate::task::MAX_RUNNING {
+        let batch = Batch::new(1, inbox.clone(), tasks.clone());
+        let running = running.clone();
+        let release = release.clone();
+        blockers.push(tokio::spawn(async move {
+            batch
+                .resolve(
+                    "bash",
+                    "{}",
+                    ToolOut::foreground(async move {
+                        running.fetch_add(1, Ordering::SeqCst);
+                        release.acquire().await.unwrap().forget();
+                        Done::ok("held")
+                    }),
+                )
+                .await
+        }));
+    }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while running.load(Ordering::SeqCst) < crate::task::MAX_RUNNING {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let batch = Batch::new(1, inbox.clone(), tasks.clone());
+    let out = batch
+        .resolve(
+            "bash",
+            "{}",
+            ToolOut::foreground_yielding(async { Done::ok("late") }, Duration::from_millis(20)),
+        )
+        .await;
+    let value: serde_json::Value = serde_json::from_str(&out.text).unwrap();
+    assert_eq!(value["status"], "queued", "{}", out.text);
+    let reason = value["reason"].as_str().unwrap();
+    assert!(reason.contains("not started"), "{}", out.text);
+    assert!(!reason.contains("still running"), "{}", out.text);
+    let id = tasks
+        .parse_public_id(value["future_id"].as_str().unwrap())
+        .unwrap();
+    // It runs in the background pool while every foreground slot stays busy.
+    finished(&tasks, id).await;
+    assert_eq!(tasks.collect_now(id).text, "late");
+    assert_eq!(running.load(Ordering::SeqCst), crate::task::MAX_RUNNING);
+    release.add_permits(crate::task::MAX_RUNNING);
+    for blocker in blockers {
+        assert_eq!(blocker.await.unwrap().text, "held");
+    }
+}

@@ -109,8 +109,9 @@ impl Batch {
                 tokio::select! {
                     done = tasks.wait_result(id) => done,
                     _ = tokio::time::sleep(remaining) => {
-                        // Still running: hand it to the background rather than
-                        // stop it, and tell the model so.
+                        // Not finished (running, or still queued for a slot):
+                        // hand it to the background rather than stop it, and
+                        // tell the model so.
                         cancellation.armed = false;
                         waiting.preparing();
                         return moved_to_background(tasks.promote(id), after);
@@ -132,14 +133,19 @@ fn moved_to_background(receipt: Done, after: std::time::Duration) -> Done {
     let mut value: serde_json::Value =
         serde_json::from_str(&receipt.text).unwrap_or_else(|_| serde_json::json!({}));
     if let Some(object) = value.as_object_mut() {
-        object.insert(
-            "reason".into(),
+        // Work still queued never started: every foreground slot was busy.
+        let reason = if object.get("status").and_then(|s| s.as_str()) == Some("queued") {
+            format!(
+                "not started after {}s because every foreground execution slot was busy, so it was moved to the background, where it starts when a background slot is free",
+                after.as_secs()
+            )
+        } else {
             format!(
                 "still running after {}s, so it was moved to the background rather than stopped",
                 after.as_secs()
             )
-            .into(),
-        );
+        };
+        object.insert("reason".into(), reason.into());
     }
     Done::ok(value.to_string())
 }
