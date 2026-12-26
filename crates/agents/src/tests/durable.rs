@@ -486,3 +486,71 @@ async fn a_running_stop_records_rejection_without_waiting_for_the_holder() {
     );
     assert!(answer.await.unwrap_err().0.contains("was stopped"));
 }
+/// A durable inbox whose writes wait until the test lets them through.
+struct SlowStore {
+    entered: std::sync::mpsc::SyncSender<()>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    kept: std::sync::Mutex<Vec<bruh_core::session::StoredInput>>,
+}
+
+impl bruh_core::session::DurableInbox for SlowStore {
+    fn put(&self, input: &bruh_core::session::StoredInput) -> Result<()> {
+        let _ = self.entered.send(());
+        let _ = self.release.lock().unwrap().recv();
+        self.kept.lock().unwrap().push(input.clone());
+        Ok(())
+    }
+    fn remove(&self, _: &[String]) -> Result<()> {
+        Ok(())
+    }
+    fn list(&self) -> Result<Vec<bruh_core::session::StoredInput>> {
+        Ok(self.kept.lock().unwrap().clone())
+    }
+}
+
+/// #112: a request's durable copy is written outside the session's agents
+/// table lock, so a slow disk under one send does not stall every other agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_durable_inbox_does_not_hold_the_agents_table() {
+    let s = session(script(serde_json::json!([{ "agent": "worker", "text": "done" }])));
+    s.agents.create(ROOT, create_request("worker")).await.unwrap();
+    let (entered, entered_rx) = std::sync::mpsc::sync_channel(1);
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let store = Arc::new(SlowStore {
+        entered,
+        release: std::sync::Mutex::new(release_rx),
+        kept: Default::default(),
+    });
+    {
+        let table = s.agents.shared.table.lock().unwrap();
+        let slot = table
+            .slots
+            .iter()
+            .find(|slot| slot.spec.name == "worker")
+            .unwrap();
+        slot.inbox.set_durable_inbox(Some(store.clone()));
+    }
+    let agents = s.agents.clone();
+    let sending = std::thread::spawn(move || agents.send(ROOT, "worker", "question"));
+    entered_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the send writes its durable copy");
+    // The table is free while the copy is written.
+    let (looked, looked_rx) = std::sync::mpsc::channel();
+    let agents = s.agents.clone();
+    std::thread::spawn(move || {
+        let _ = looked.send(agents.entry("worker").is_some());
+    });
+    let free = looked_rx.recv_timeout(Duration::from_secs(5));
+    release.send(()).unwrap();
+    assert_eq!(free, Ok(true), "the agents table waited for the disk");
+    assert!(matches!(
+        sending.join().unwrap().unwrap(),
+        Sent::Request { id: 1 }
+    ));
+    idle(&s.agents).await;
+    assert_eq!(
+        s.root.inbox().pending_users(),
+        ["[reply from worker to #1]\ndone"]
+    );
+}

@@ -1561,11 +1561,16 @@ impl Agent {
         why: &str,
         outcome: crate::durable::Outcome,
     ) -> Result<Vec<Item>> {
+        // Requesters learn what ended the turn: a failure is not a stop.
+        let status = match &outcome {
+            crate::durable::Outcome::Failed { .. } => crate::messaging::OutcomeStatus::Failed,
+            crate::durable::Outcome::Stopped | crate::durable::Outcome::Done => {
+                crate::messaging::OutcomeStatus::Stopped
+            }
+        };
         let result = self.repair_interrupt(why, outcome);
         match &result {
-            Ok(_) => self
-                .inbox
-                .finish_message_turn(crate::messaging::OutcomeStatus::Stopped, why),
+            Ok(_) => self.inbox.finish_message_turn(status, why),
             Err(error) => self.inbox.finish_message_turn(
                 crate::messaging::OutcomeStatus::Failed,
                 &format!("interruption repair failed: {}", model_error(error)),

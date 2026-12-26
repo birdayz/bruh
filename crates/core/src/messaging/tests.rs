@@ -1786,3 +1786,24 @@ fn compaction_records_cannot_rewrite_request_correlation_or_final() {
         }
     );
 }
+
+/// #112: requests a failed turn withdraws are reported failed, as the turn
+/// was, not stopped.
+#[tokio::test]
+async fn interrupting_a_failed_turn_reports_its_requests_failed() {
+    let mut agent = agent(vec![]);
+    let observed = Arc::new(Observed::default());
+    admit(&agent, "unread", Kind::Request, &observed);
+    agent
+        .interrupt_with(
+            "the turn failed",
+            crate::durable::Outcome::Failed {
+                reason: "the turn failed".into(),
+            },
+        )
+        .unwrap();
+    let outcomes = observed.outcomes.lock().unwrap();
+    assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+    assert_eq!(outcomes[0].status, OutcomeStatus::Failed);
+    assert_eq!(outcomes[0].text, "the turn failed");
+}
