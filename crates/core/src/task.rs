@@ -588,6 +588,8 @@ struct Origin {
     handle: Option<String>,
     /// Its completion notice was delivered before a restart.
     notified: bool,
+    /// A coordinator's handoffs stay provisional until the worker accepts its result.
+    ending: Option<crate::execution::Ending>,
 }
 
 /// `request #7`, or `requests #7, #8`.
@@ -863,6 +865,7 @@ impl Tasks {
                 journal: Some(journal),
                 handle: Some(open.task.id.clone()),
                 notified: open.notified,
+                ..Origin::default()
             },
         )
     }
@@ -1054,6 +1057,7 @@ impl Tasks {
         args: &str,
         fut: impl std::future::Future<Output = Done> + Send + 'static,
         started: Instant,
+        ending: Option<crate::execution::Ending>,
     ) -> u64 {
         self.spawn_owned(
             tool.into(),
@@ -1062,7 +1066,10 @@ impl Tasks {
             started,
             false,
             Pool::None,
-            Origin::default(),
+            Origin {
+                ending,
+                ..Origin::default()
+            },
         )
     }
 
@@ -1179,6 +1186,7 @@ impl Tasks {
         // never started: then nothing more is written.
         let ended = output::EndOnDrop(output);
         let public_id = self.public_id(id);
+        let ending = origin.ending;
         let future = async move {
             let _ended = ended;
             // Promoted while queued, foreground work stops waiting for a
@@ -1238,11 +1246,28 @@ impl Tasks {
                     true = promoted => drop(slot.take()),
                 }
             }
-            let outcome = match outcome {
+            let mut outcome = match outcome {
                 Some(outcome) => outcome,
                 None => run.await,
             };
             drop(slot);
+            let mut ending = ending;
+            if !outcome.as_ref().is_ok_and(|done| !done.is_error)
+                && let Some(ending) = ending.take()
+            {
+                let cleanup = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    if outcome.is_ok() {
+                        ending.finish(false);
+                    } else {
+                        drop(ending);
+                    }
+                }));
+                if let Err(panic) = cleanup
+                    && outcome.is_ok()
+                {
+                    outcome = Err(panic);
+                }
+            }
             let mut done = match outcome {
                 Ok(done) => done,
                 Err(panic) => {
@@ -1281,6 +1306,14 @@ impl Tasks {
                 forget_old_outputs(&mut g);
                 visible
             };
+            // Once the worker has stored the result, cancellation can no longer
+            // win. Dropping the guard on an earlier return routes provisional
+            // replies to the inbox instead, without taking it under Tasks.
+            if let Some(ending) = ending {
+                // Dropping a plugin's already-settled value must not suppress
+                // wakeups or change the accepted result if its destructor panics.
+                let _ = std::panic::catch_unwind(AssertUnwindSafe(|| ending.finish(true)));
+            }
             changes.send_replace(());
             // Never acquire the inbox lock while holding the Tasks lock: inbox
             // eligibility checks call back into this table in the other order.

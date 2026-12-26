@@ -1139,15 +1139,16 @@ request, as an inbox reply would carry it ([agents](agents.md#awaiting-an-answer
 The promise rejects with the reason when that turn fails or is stopped, or the
 agent is deleted or paused.
 
-- **One delivery.** While the script runs, an observed `spawn` result or an
-  `ask` promise receives its answer instead of the caller's inbox. An unobserved
+- **One final delivery.** While the script runs, an observed `spawn` result or an
+  `ask` promise receives its answer provisionally. An unobserved
   `spawn` never consumes an answer, including a fast reply or a failed turn while
   the script awaits unrelated work. It may be observed later in the same script;
-  otherwise its answer is released to the inbox when the execution ends. The
-  script has ended once its module settles (it returns or throws): outstanding
-  answers do not hold it open — their request was queued before the call resolved,
-  so no effect is left uncertain — and an answer not taken before then, or before
-  cancellation, goes to the caller's inbox as an ordinary `[reply from NAME to #N]`.
+  otherwise its answer is released to the inbox when the execution ends. Module
+  settlement (return or throw) stops new observations, but the execution may
+  still be running. Outstanding answers do not hold it open — their request was
+  queued before the call resolved, so no effect is left uncertain. An answer not
+  taken before settlement or cancellation goes to the caller's inbox as an
+  ordinary `[reply from NAME to #N]`.
   `agents.send` queues a follow-up without awaiting its answer.
 - **Time.** Awaiting is a wait: it costs wall time, never active time. A foreground
   script with `timeout_ms` may await within it; it holds the model step until the
@@ -1180,6 +1181,18 @@ answer only while the module is unsettled and the table is open, under the table
 lock, so taking an answer and ending or cancelling the script are strictly
 ordered: an answer not
 taken is dropped with the table, and dropping an `Answer` sends it to the inbox.
+Module settlement prevents further observations. A provisional observation
+becomes final only when the operation manager accepts a successful result,
+including after result preparation. Failure, timeout or cancellation that wins
+before that point routes the answer to the same live requester's inbox, even if
+logs or the error also show it. Already-ready untaken answers and fallback owed
+by a failed result are routed before publication. An untaken pending answer is
+released before publication and reaches the inbox when the child answers.
+To bound host memory, provisional takes are limited to 128 replies and 1 MiB
+of payload per execution. On overflow the execution fails; the overflowing
+reply and previously taken replies use the same inbox fallback, without
+truncation.
+Core implements this settlement with `Handoffs::put_settled` and `Settle`.
 The operations are registered nested in each agent's catalog when it has a
 coordinator; an agent without `script` has no use for them.
 
@@ -1193,7 +1206,10 @@ and what the execution holds is released exactly when it finished and
 dropped exactly when it was cancelled
 ([`Bruh.Lifecycle.Handoffs.hold_released_or_dropped`](../../proofs/Bruh/Lifecycle/Handoffs.lean)).
 In the model a value is only ready or not, and what dropping it means is the
-value's own business.
+value's own business. Its terminal step describes closing the coordinator's
+table and settling its holds, not the later publication of a task result.
+Provisional takes retained across that interval and their fallback are not
+modelled.
 
 Session IDs/cursors are opaque catalog handles scoped to the granted store and
 execution. Supplying an arbitrary path cannot read a journal. No store supplied

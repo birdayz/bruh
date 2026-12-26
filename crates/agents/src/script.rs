@@ -206,9 +206,10 @@ impl ScriptOp {
                  fails or is stopped or the agent is deleted. Run a script that waits on \
                  agents with background: true, or use agents.ask for a follow-up. The agent \
                  belongs to this script: cancelling the script stops its turn; ending lets it \
-                 go, and an answer not taken before the script ended reaches your inbox.",
+                 go. An answer you did not take, or that you took before the script failed, \
+                 timed out or was cancelled, reaches your inbox instead.",
                 create_parameters(
-                    "Its first request, queued for its first turn; its answer reaches your inbox unless wait is true.",
+                    "Its first request, queued for its first turn.",
                 ),
             ),
             Kind::Ask => (
@@ -217,8 +218,8 @@ impl ScriptOp {
                  message): it resolves to the final message of the turn that consumes the \
                  request, and rejects with the reason when that turn fails or is stopped or the \
                  agent is deleted or paused. Run a script that awaits agents with background: \
-                 true. An answer that arrives after the script ended reaches your inbox; \
-                 agents.send queues without awaiting.",
+                 true. An untaken answer, or one taken before the script failed, timed out \
+                 or was cancelled, reaches your inbox instead. agents.send queues without awaiting.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -451,9 +452,10 @@ const NOT_IN_A_SCRIPT: &str =
 
 /// Give the execution the answer to await. An execution that has already
 /// ended gives it back; dropping it sends the answer to the inbox.
-fn hand_over(handoffs: &Handoffs, answer: Answer) -> Result<u64, String> {
+pub(crate) fn hand_over(handoffs: &Handoffs, answer: Answer) -> Result<u64, String> {
+    let settle = Box::new(answer.settle());
     handoffs
-        .put(Box::pin(AnswerValue(answer)))
+        .put_settled(Box::pin(AnswerValue(answer)), settle)
         .map_err(|_| "the script has ended; the answer will reach your inbox".to_string())
 }
 

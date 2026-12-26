@@ -1898,7 +1898,8 @@ impl Agents {
         text: &str,
         life: Option<Life>,
     ) -> Result<Sent> {
-        self.queue(from, to, text, life, None).map(|(sent, _)| sent)
+        self.queue(from, to, text, life, None)
+            .map(|(sent, _, _)| sent)
     }
 
     /// Send `message` from `from` to `to`, one of its descendants, as a
@@ -1919,15 +1920,25 @@ impl Agents {
         life: Option<Life>,
     ) -> Result<Answer> {
         let cell = Arc::new(answer::Cell::default());
-        let (sent, generation) = self.queue(from, to, message, life, Some(cell.clone()))?;
+        let (sent, generation, requester_life) =
+            self.queue(from, to, message, life, Some(cell.clone()))?;
         let Sent::Request { id } = sent else {
             unreachable!("an awaited message is always a request")
         };
-        Ok(Answer::new(cell, self.handle(), generation, to, from, id))
+        Ok(Answer::new(
+            cell,
+            self.handle(),
+            generation,
+            to,
+            from,
+            requester_life,
+            id,
+        ))
     }
 
     /// Queue a request or a note; with `awaited`, only a request, answered
-    /// through that cell. Returns the table generation it was queued in.
+    /// through that cell. Returns the table generation and requester life
+    /// captured at admission, for awaited inbox fallback.
     fn queue(
         &self,
         from: &str,
@@ -1935,7 +1946,7 @@ impl Agents {
         text: &str,
         life: Option<Life>,
         awaited: Option<Arc<answer::Cell>>,
-    ) -> Result<(Sent, u64)> {
+    ) -> Result<(Sent, u64, Option<Life>)> {
         if from == to {
             bail!("an agent cannot send to itself");
         }
@@ -1997,9 +2008,17 @@ impl Agents {
             Sent::Note
         };
         let generation = table.generation;
+        let requester_life = table
+            .slots
+            .iter()
+            .find(|slot| slot.spec.name == from)
+            .map(|slot| Life {
+                generation,
+                serial: slot.life,
+            });
         drop(table);
         self.touch();
-        Ok((sent, generation))
+        Ok((sent, generation, requester_life))
     }
 
     /// Hold the agent `name`, as it is now, for `owner`, one of its ancestors:

@@ -1351,9 +1351,9 @@ fn run(
                      const code = p.exitCode ?? 0; if (name === 'exit') p._exiting = true; p.emit(name, code); }",
                 )
                 .map_err(|e| js_error(&ctx, e))?;
-            // Once the module settles the script has ended: no handed-over
-            // value is taken after that. One left untaken is dropped with the
-            // handoff table, which is what sends an agent's answer to the inbox.
+            // Module settlement closes observations but the execution can
+            // still be running. Untaken values are dropped with the handoff
+            // table, sending an agent's untaken answer to the inbox.
             let mut settled = false;
             let mut poll_after_turn = false;
             loop {
@@ -1448,6 +1448,11 @@ fn run(
                         let std::task::Poll::Ready(outcome) = outcome else {
                             continue;
                         };
+                        if outcome.is_none()
+                            && let Some(error) = handoffs.as_ref().and_then(|handoffs| handoffs.limit_error())
+                        {
+                            return Err(ScriptError(error.into()));
+                        }
                         awaiting.borrow_mut().remove(&id);
                         let (ok, text) = match outcome {
                             Some(Ok(value)) => (true, value.to_string()),

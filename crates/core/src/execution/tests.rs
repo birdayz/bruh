@@ -1246,6 +1246,7 @@ async fn dropping_agent_cancels_coordinator_even_when_pinned_catalog_retains_tas
         "{}",
         async move { finish(invocation.admit("coordinate", "{}", false).await).await },
         tokio::time::Instant::now(),
+        None,
     );
     started.notified().await;
     drop(agent);

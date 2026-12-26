@@ -1318,6 +1318,7 @@ pub(crate) enum WaitMode {
     /// the background it is promoted at once, like any background call.
     Coordinate {
         background: bool,
+        ending: Option<crate::execution::Ending>,
     },
     New {
         background: bool,
@@ -1370,7 +1371,14 @@ impl Future for Pending {
             let done = std::task::ready!(self.future.as_mut().poll(cx));
             match self.maps.pop_front() {
                 Some(map) => self.future = map(done),
-                None => return std::task::Poll::Ready(done),
+                None => {
+                    if let WaitMode::Coordinate { ending, .. } = &mut self.mode
+                        && let Some(ending) = ending.take()
+                    {
+                        ending.finish(!done.is_error);
+                    }
+                    return std::task::Poll::Ready(done);
+                }
             }
         }
     }
@@ -1427,12 +1435,13 @@ impl ToolOut {
         started: tokio::time::Instant,
         background: bool,
         yield_after: Option<std::time::Duration>,
+        ending: Option<crate::execution::Ending>,
         f: impl Future<Output = Done> + Send + 'static,
     ) -> Self {
         let Self::Deferred(mut pending) = Self::foreground(f) else {
             unreachable!()
         };
-        pending.mode = WaitMode::Coordinate { background };
+        pending.mode = WaitMode::Coordinate { background, ending };
         pending.started = started;
         pending.yield_after = yield_after.filter(|_| !background);
         Self::Deferred(pending)

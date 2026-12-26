@@ -7,6 +7,10 @@
   holds the execution owns until it ends (an `Owned` agent). Every action is
   one section under the table's lock (`State`, handoffs.rs:42-53).
 
+  The terminal step closes the coordinator's table and settles its holds.
+  Not modelled: provisional takes (`put_settled`) that can survive this step
+  until task result admission, or fallback of those taken values.
+
   Proved (the claim of handoffs.rs:7-11, "never both, never neither"):
   * `value_has_one_fate` — a handed-over value is taken by the live execution,
     or dropped with the table, or given back to its producer, exactly one of
