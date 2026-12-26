@@ -48,7 +48,7 @@ structure Wait where
   consumed : Bool
   deriving DecidableEq, Repr
 
-/-- The agents table as far as waiting goes (crates/agents/src/lib.rs:522-552, 633-664). -/
+/-- The agents table as far as waiting goes (crates/agents/src/lib.rs:522-552, 633-666). -/
 structure Sys where
   /-- Requests agents can still send. -/
   fuel : Nat
