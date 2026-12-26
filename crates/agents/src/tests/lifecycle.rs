@@ -577,7 +577,7 @@ async fn ends_without_another_step(shutdown: bool) {
     let after = dir.path().join("written-after-delete.txt");
     let termed = dir.path().join("long.termed");
     let command = format!(
-        "trap 'touch \"{t}\"; exit 143' TERM; sleep 300 & echo $ > \"{p}.tmp\"; mv \"{p}.tmp\" \"{p}\"; wait",
+        "trap 'touch \"{t}\"; exit 143' TERM; sleep 300 & echo $$ > \"{p}.tmp\"; mv \"{p}.tmp\" \"{p}\"; wait",
         p = pgid_file.display(),
         t = termed.display()
     );
