@@ -1199,6 +1199,7 @@ struct SwitchRequest {
     reload: bool,
     stream: WatchStream,
     snapshot: pb::Snapshot,
+    claim: tokio::sync::oneshot::Sender<()>,
     accepted: tokio::sync::oneshot::Sender<bool>,
 }
 
@@ -1546,8 +1547,15 @@ impl Link {
             let (stream, snapshot) = watch_snapshot(&self.client, &target).await?;
             let (stream, snapshot) =
                 hydrate_or_refresh(&self.client, &target, stream, snapshot).await?;
-            self.adopt_watch(generation, target, reload, stream, snapshot)
-                .await
+            self.adopt_watch(
+                generation,
+                target,
+                reload,
+                stream,
+                snapshot,
+                self.timing.attempt,
+            )
+            .await
         };
         // Bounded as reconnecting is: the terminal waits for this.
         self.block_on(async {
@@ -1569,6 +1577,7 @@ impl Link {
         reload: bool,
         stream: WatchStream,
         snapshot: pb::Snapshot,
+        claim_limit: Duration,
     ) -> Result<bool> {
         let mut updates = self.applied.subscribe();
         if self.route_for(generation).is_none()
@@ -1580,6 +1589,7 @@ impl Link {
             State::from_snapshot(&snapshot).is_some(),
             "snapshot contains no root status"
         );
+        let (claim, mut claimed) = tokio::sync::oneshot::channel();
         let (accepted, ready) = tokio::sync::oneshot::channel();
         self.switches
             .send(SwitchRequest {
@@ -1588,23 +1598,37 @@ impl Link {
                 reload,
                 stream,
                 snapshot,
+                claim,
                 accepted,
             })
             .map_err(|_| anyhow::anyhow!("the attached watch is no longer running"))?;
         let recovering = async {
             while !self.recovering.load(std::sync::atomic::Ordering::SeqCst) {
-                updates
-                    .changed()
-                    .await
-                    .context("the attached watch ended")?;
+                if updates.changed().await.is_err() {
+                    break;
+                }
             }
-            Ok(false)
         };
-        tokio::select! {
+        let accepted_claim = tokio::select! {
             biased;
-            accepted = ready => accepted.context("the attached watch ended before accepting the session"),
-            result = recovering => result,
+            claim = &mut claimed => claim.is_ok(),
+            _ = recovering => {
+                claimed.close();
+                claimed.try_recv().is_ok()
+            }
+            _ = tokio::time::sleep(claim_limit) => {
+                claimed.close();
+                claimed.try_recv().is_ok()
+            }
+        };
+        if !accepted_claim {
+            return Ok(false);
         }
+        // Once the pump claims the request it can commit synchronously. Finish
+        // that handoff instead of reporting a failure after mutating the route.
+        ready
+            .await
+            .context("the attached watch ended before accepting the session")
     }
 
     fn apply(
@@ -2123,8 +2147,7 @@ impl Link {
                 Some(request) = switches.recv() => {
                     // A caller that gave up waiting must not find its session
                     // selected later.
-                    if request.accepted.is_closed() || self.route_for(request.generation).is_none() {
-                        let _ = request.accepted.send(false);
+                    if self.route_for(request.generation).is_none() || request.claim.send(()).is_err() {
                         continue;
                     }
                     let stopped = *elsewhere.stop.borrow_and_update();
@@ -2913,12 +2936,15 @@ impl bruh_tui::link::Queue for Link {
                 self.block_on(async {
                     // The watch is prepared; only the pump's acknowledgement
                     // remains. Do not block input on an unresponsive source pump.
-                    tokio::time::timeout(
+                    self.adopt_watch(
+                        generation,
+                        id,
+                        false,
+                        stream,
+                        snapshot,
                         self.timing.call.min(Duration::from_millis(100)),
-                        self.adopt_watch(generation, id, false, stream, snapshot),
                     )
                     .await
-                    .context("fork saved but could not switch to it in time")?
                 })
             }) as bruh_tui::link::ForkOpening)
         })

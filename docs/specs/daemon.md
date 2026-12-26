@@ -226,7 +226,9 @@ still a local Unix-socket connection.
   `ListConversations` includes those known external journals as well as
   save-enabled hosted conversations whose files are not yet written. Unopened
   external journals must exist on disk; an open one can be joined before its
-  first write. The browser catalog still lists only the session directory. The CLI makes
+  first write. A journal currently held by a read-only ephemeral conversation
+  is not selectable on the socket. The browser catalog still lists only the
+  session directory. The CLI makes
   `--resume` absolute before sending it; this is a path on the daemon host,
   not an uploaded client file.
 - `journal`: a new conversation whose journal is written at this path (the

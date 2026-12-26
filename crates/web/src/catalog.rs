@@ -151,11 +151,16 @@ pub(crate) fn add_socket_entries(server: &Server, list: &mut Vec<pb::Conversatio
     // A read-only resume may have a durable row but no writable conversation
     // to join or park a draft in. Do not select its ephemeral owner.
     let ephemeral = |id: &str| server.hub.live(id).is_some_and(|c| c.is_ephemeral());
-    list.retain(|row| {
-        row.path
+    list.retain_mut(|row| {
+        let Some(id) = row
+            .path
             .as_deref()
             .and_then(|path| server.id_for(std::path::Path::new(path)).ok())
-            .is_none_or(|id| !ephemeral(&id))
+        else {
+            return true;
+        };
+        row.id = id;
+        !ephemeral(&row.id)
     });
     let external = server.external.lock().unwrap().clone();
     let mut listed: HashSet<_> = list.iter().filter_map(|s| s.path.clone()).collect();
