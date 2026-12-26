@@ -85,7 +85,7 @@ mid-grace lets go of its groups, so the next stop signals them again
 Graceful paths: quit, end of input, a handled signal, `agents delete`, a session
 switch (`attach_root`), a web conversation's close. Each wait has a deadline;
 after it, the hard phase runs regardless of how the processes, tools, providers
-or MCP servers behave. Known gap: #109.
+or MCP servers behave.
 
 **Proved: the bounds.** The awaits of each stop are transcribed into a term
 whose worst case is calculated and proved sound against every behaviour of
@@ -436,8 +436,12 @@ job that never returns cannot hold the exit; a final `kill_all` runs after it.
 
 `web` and `daemon` treat the same four signals as their normal stop: every
 session closes gracefully (concurrently, so the bound is one grace, not one per
-session), a final `process::shutdown` runs, and the process exits 0.
-Known gap: #109. A second signal exits at once.
+session), a final `process::shutdown` runs, and the process exits 0. A second
+signal exits at once. A suspending stop first halts every session's root turn
+(suspended where it is) and only then starts any session's grace, so no turn
+takes another step while processes anywhere are signalled. A session's
+resources (MCP servers, computer connections, configuration) get 4 s to close
+(`RESOURCES_DEADLINE`, twice the grace); what has not closed by then is dropped.
 
 ## When bruh dies without running anything
 

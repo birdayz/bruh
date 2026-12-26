@@ -39,10 +39,17 @@ impl SessionAgent {
             secrets.revoke_by_ref(None);
         }
         if let Some(resources) = self.resources.take() {
-            resources.close().await;
+            // Bounded like every other step of a close: resources that do not
+            // finish in time are dropped, which is their hard teardown.
+            let _ = tokio::time::timeout(RESOURCES_DEADLINE, resources.close()).await;
         }
     }
 }
+
+/// How long [`SessionAgent::close`] waits for its resources (MCP servers,
+/// computer connections, configuration) to close before dropping them.
+pub(crate) const RESOURCES_DEADLINE: std::time::Duration =
+    std::time::Duration::from_secs(2 * bruh_core::process::GRACE.as_secs());
 
 #[derive(Default)]
 pub struct ModelInfo {
