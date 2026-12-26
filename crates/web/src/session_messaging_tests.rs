@@ -307,7 +307,11 @@ async fn fresh_wait_reads_idle_close_outcome_while_owner_is_registered() {
         "fresh wait must remain live during outcome publication"
     );
     assert_eq!(duplicate.unwrap().unwrap(), receipt);
-    assert_eq!(pending.await.unwrap().status, OutcomeStatus::Interrupted);
+    assert_eq!(tokio::time::timeout(Duration::from_secs(5), pending)
+            .await
+            .expect("queued receipt did not settle after the close write resumed")
+            .unwrap()
+            .status, OutcomeStatus::Interrupted);
     assert!(
         client
             .send_with_id("late", "target", "too late", true)
@@ -321,7 +325,10 @@ async fn fresh_wait_reads_idle_close_outcome_while_owner_is_registered() {
     // Keep the socket and lease registered as during a gated resource close.
     let owner = directory.live_owner("target").unwrap().unwrap();
     assert_eq!(owner.identity, receipt.recipient);
-    let outcome = client.wait(&receipt.request_id).await.unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(5), client.wait(&receipt.request_id))
+        .await
+        .expect("fresh wait did not read the close outcome")
+        .unwrap();
     assert_eq!(outcome.status, OutcomeStatus::Interrupted);
     assert_eq!(outcome.text, "Conversation closed");
     registration.close().await;
