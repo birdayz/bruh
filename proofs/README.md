@@ -94,7 +94,6 @@ the counterexample refuted is proved in its place.
 | `Bruh.Lifecycle.TaskFacts.code_settled_before_started` | #103 |
 | `Bruh.Loop.Reply.silent_step_erases_the_answer` | #108 |
 | `Bruh.Lifecycle.Deadline.end_all_is_sequential`, `Bruh.Lifecycle.Deadline.sequential_close_exceeds_watchdog` | #109, fixed by #134; the model has not followed yet |
-| `Bruh.Loop.Deadlock.cross_session_ask_cycle_deadlocks` | #111 |
 | `Bruh.Loop.Inbox.commit_failure_discards_slice_tail` | #112 |
 | `Bruh.Config.Providers.superseded_build_is_published` | #113 |
 | `Bruh.Lifecycle.TaskFacts.code_spool_removed_before_result` | #114 |
@@ -106,7 +105,9 @@ model (`fixed_*`), as a statement of what the fix has to achieve.
 Other traces mark where a guarantee ends rather than a defect, and the specs say
 so in words: `Bruh.Config.Writers.external_edit_can_be_lost`,
 `Bruh.Config.Mcp.Call.send_after_revoke_reachable`,
-`Bruh.Loop.Fencing.revoked_yet_delivered`.
+`Bruh.Loop.Fencing.revoked_yet_delivered`,
+`Bruh.Loop.Deadlock.cross_session_ask_cycle_deadlocks` (the bound is the
+deadlines, #111).
 
 ## Build and check
 
