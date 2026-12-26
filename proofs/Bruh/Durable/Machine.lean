@@ -308,11 +308,11 @@ inductive Step (T : Tools) : St → St → Prop
   | ret (s : St) (c : Id) (ha : s.v.alive = true) (hl : s.v.launched c = true)
       (hr : s.v.ret c = none) (hd : s.v.sup c = true → s.w.spool c = .exited) :
       Step T s { s with v := { s.v with ret := upd s.v.ret c (some .real) } }
-  /-- Each result is committed in its own batch. The model still requires
-  every call of the group to have returned; the executor now commits each
-  result as its call returns (`Agent::run_calls`). -/
+  /-- Each result is committed as soon as its call returns, in its own batch
+  (`Agent::run_calls`; the previous group-return barrier is at
+  `crates/core/src/agent.rs:2257-2333` in the pinned revision). -/
   | commitResult (s : St) (c : Id) (k : Res) (ha : s.v.alive = true)
-      (hf : s.v.flying c = true) (hall : ∀ x, s.v.flying x = true → s.v.ret x ≠ none)
+      (hf : s.v.flying c = true)
       (hr : s.v.ret c = some k) :
       Step T s { s.commitT [.results [c] k] with
         v := { s.v with flying := upd s.v.flying c false, launched := upd s.v.launched c false,

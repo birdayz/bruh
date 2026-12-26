@@ -223,18 +223,20 @@ theorem code_spool_removed_before_result :
 
 /-! ## The repaired queue -/
 
-/-- The longest prefix of held facts whose justifying call is committed
+/-- Proof-side: the longest prefix of held facts whose justifying call is committed
     (`Tasks::take_facts`). -/
 def releasable (calls : List Nat) : List (Option Nat × Kind) → List (Option Nat × Kind)
   | [] => []
   | p :: rest => if keyOk calls p.1 then p :: releasable calls rest else []
 
-/-- What stays queued in `Tasks::take_facts`. -/
+/-- Proof-side: what stays queued in `Tasks::take_facts`. -/
 def remaining (calls : List Nat) : List (Option Nat × Kind) → List (Option Nat × Kind)
   | [] => []
   | p :: rest => if keyOk calls p.1 then remaining calls rest else p :: rest
 
-/-- The implemented queue (`Tasks::promote` and `Tasks::take_facts`):
+/-- The implemented queue (`Tasks::promote` and `Tasks::take_facts`;
+    their predecessors at the pinned revision are at
+    `crates/core/src/task.rs:1444-1491` and `crates/core/src/task.rs:928-939`):
     1. a `TaskStarted` whose receipt's call is already committed waits for no
        call (`promote`);
     2. a task's other facts are released only once its `TaskStarted` is, in

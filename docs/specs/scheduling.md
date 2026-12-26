@@ -186,8 +186,8 @@ For each model step:
 2. Run one provider request with its immutable request/catalog snapshot. Input
    arriving during it queues normally; it does not invalidate streamed output.
 3. Dispatch every returned tool call with existing gating and concurrency rules.
-   Consecutive parallel calls share a batch; exclusive calls retain their ordered
-   boundaries. Do not skip, cancel or background calls to reach input sooner.
+   Consecutive parallel calls with distinct IDs share a batch; exclusive calls
+   retain their ordered boundaries. Do not skip, cancel or background calls to reach input sooner.
 4. Wait for every foreground invocation and blocking collection to settle.
    Explicit background calls settle with receipts after admission. Input remains
    queued even if one parallel result is ready, another task completes, or a

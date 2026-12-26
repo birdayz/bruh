@@ -16,20 +16,22 @@ restart"):
   and `TaskSettled` in the batch of what ends the task for the model: the
   notice of its loss, the result of the collect, the result of the cancel.
 
-The transitions below commit them that way. Whether the live task table
-releases its queued facts into those batches is the `Bruh.Lifecycle` audit's
-subject. The implemented queue is modelled in
-`Bruh.Lifecycle.TaskFacts.applyFixed` (findings G1–G3).
+The transitions below commit them that way. H-receipt models a direct
+background call whose result contains the receipt. A script's result need
+not contain receipts for its nested calls, which are released by the owning
+invocation's result gate. The live queue is modelled in
+`Bruh.Lifecycle.TaskFacts.applyFixed` (findings G1–G3). The line citations
+below are for the pinned revision before that fix.
 
 Code modelled:
 
 * `crates/core/src/durable.rs:189-205`   the fold of the task facts
 * `crates/core/src/agent.rs:873-953`     `Agent::reattach_tasks`
 * `crates/core/src/task.rs:809-886`      `Tasks::reattach`, `Tasks::restore_lost`
-* `Tasks::take_notification`    queues a completion fact
-* `Tasks::take`, `Tasks::result_or_state`    collecting a result settles the task
-* `Inner::settle`      queues settlement and spool cleanup
-* `Agent::commit_state`   spools go once `TaskSettled` is journaled
+* `crates/core/src/task.rs:1532-1554`    `Tasks::take_notification`
+* `crates/core/src/task.rs:1262-1342`    collecting a result settles the task
+* `crates/core/src/task.rs:275-290`      `Inner::settle`
+* `crates/core/src/agent.rs:3299-3308`   spools go once `TaskSettled` is journaled
 -/
 import Bruh.Durable.Fold
 
@@ -66,11 +68,11 @@ def St.init : St :=
   ⟨fun _ => false, fun _ => false, fun _ => false, fun _ => false, fun _ => 0, fun _ => false,
     fun _ => false, fun _ => false, fun _ => false, true, fun _ => none⟩
 
-/-- The transitions of one journal's background tasks. -/
+/-- The transitions of one journal's background tasks (`crates/core/src/task.rs:1444`). -/
 inductive Step : St → St → Prop
   /-- A call returns a receipt: its result and `TaskStarted` in one batch
-  (H-receipt; `Tasks::promote` and `Tasks::take_facts`). A supervised
-  command has its spool before it starts
+  (H-receipt; `Tasks::promote`, `crates/core/src/task.rs:1444-1491`; `take_facts`,
+  `crates/core/src/task.rs:928-939`). A supervised command has its spool before it starts
   (`crates/core/src/tools/bash.rs:476-493`). -/
   | start (s : St) (t : Id) (sup : Bool) (ha : s.alive = true) (hf : s.started t = false) :
       Step s { s with started := upd s.started t true, opened := upd s.opened t true,
@@ -80,30 +82,31 @@ inductive Step : St → St → Prop
   | finish (s : St) (t : Id) (ha : s.alive = true) (hr : s.table t = some .running) :
       Step s { s with table := upd s.table t (some .finished) }
   /-- Its completion notice is accepted: the notice and `TaskNotified` in one
-  batch (H-report; `Tasks::take_notification` and `Agent::append_task_notifications`). -/
+  batch (H-report; `take_notification`, `crates/core/src/task.rs:1532-1554`;
+  `append_task_notifications`, `crates/core/src/agent.rs:3048-3095`). -/
   | notify (s : St) (t : Id) (ha : s.alive = true) (hr : s.table t = some .finished)
       (ho : s.opened t = true) (hn : s.notified t = false) :
       Step s { s with notified := upd s.notified t true, told := upd s.told t true,
                       tells := upd s.tells t (s.tells t + 1) }
   /-- The notice of a lost task is accepted: the notice and `TaskSettled` in
-  one batch (`Tasks::take_notification`). -/
+  one batch (`take_notification`, `crates/core/src/task.rs:1545-1547`). -/
   | notifyLost (s : St) (t : Id) (ha : s.alive = true) (hr : s.table t = some .lost)
       (ho : s.opened t = true) (hn : s.notified t = false) :
       Step s { s with opened := upd s.opened t false, told := upd s.told t true,
                       tells := upd s.tells t (s.tells t + 1) }
   /-- The model collects it: the collect's result and `TaskSettled` in one
-  batch (H-report; `Tasks::take` and `Tasks::result_or_state`).
+  batch (H-report; `Tasks::take` and `result_or_state`, `crates/core/src/task.rs:1262-1342`).
   A lost task's result says it was lost (`restore_lost`, `crates/core/src/task.rs:846-850`). -/
   | collect (s : St) (t : Id) (ha : s.alive = true)
       (hr : s.table t = some .finished ∨ s.table t = some .lost) (ho : s.opened t = true) :
       Step s { s with opened := upd s.opened t false, collected := upd s.collected t true }
   /-- The model cancels it: the cancel's result and `TaskSettled` in one batch
-  (`Tasks::cancel`). -/
+  (`Tasks::cancel`, `crates/core/src/task.rs:1562-1582`). -/
   | cancel (s : St) (t : Id) (ha : s.alive = true) (ho : s.opened t = true) :
       Step s { s with opened := upd s.opened t false, cancelled := upd s.cancelled t true,
                       table := upd s.table t none }
   /-- A settled task's spool is removed (`collect_dirs`, after the batch:
-  `Agent::commit_state`; or at the next replay, `crates/core/src/agent.rs:881-891`). -/
+  `crates/core/src/agent.rs:3299-3308`; or at the next replay, `crates/core/src/agent.rs:881-891`). -/
   | dropSpool (s : St) (t : Id) (ho : s.opened t = false) :
       Step s { s with spool := upd s.spool t false }
   /-- The executor exits: the table (`task::Inner::tasks`, `crates/core/src/task.rs:246`) is gone. -/

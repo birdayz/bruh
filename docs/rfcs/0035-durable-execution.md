@@ -311,7 +311,7 @@ that change what recovery may do (`bruh_core::durable`):
 | `InputAccepted { ids }` | in the batch that accepts durable inbox entries | `Accept` |
 | `RequestAccepted { from, id }` / `Replied { id }` | with an accepted request / after its reply is in the requester's inbox. Known gap: #110. | the outbox of a reply |
 | `RequestHeld { id, task }` | after a turn that holds request `id` for background task `task` ends; cleared by `Replied` | the outbox of a reply (not modelled) |
-| `TaskStarted` / `TaskNotified` / `TaskSettled` | with the receipt of a background task / with its completion notice / once collected, cancelled or reported lost | a detached call that outlives its turn (not modelled) |
+| `TaskStarted` / `TaskNotified` / `TaskSettled` | with or after the owning invocation's result / with its completion notice / with or after the collecting or cancelling result, or the notice of loss | a detached call that outlives its turn (not modelled) |
 
 There is no `StepStarted`: recovery treats "ready" and "sampling" alike (send
 the request again), so the fact would only cost a write per step. Assistant
@@ -369,8 +369,8 @@ cannot tell that rest from a step still owed.
   running anything, a live supervisor is waited for, and a spool with neither
   reports the command cut off.
 - **Background tasks**: a task outlives its call, so it has facts of its own:
-  `TaskStarted` (committed with the receipt that names it), `TaskNotified`
-  and `TaskSettled`, each in a batch that holds what justifies it
+  `TaskStarted` (committed with or after the owning invocation's result),
+  `TaskNotified` and `TaskSettled`, each gated by what justifies it
   ([lifecycle](../specs/lifecycle.md#background-tasks-across-a-restart)).
   Replaying the journal that
   wrote them re-registers each

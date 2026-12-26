@@ -80,7 +80,7 @@ inductive Internal (T : Tools) : St → St → Prop
       (hr : s.v.ret c = none) (hd : s.v.sup c = true → s.w.spool c = .exited) :
       Internal T s { s with v := { s.v with ret := upd s.v.ret c (some .real) } }
   | commitResult (s : St) (c : Id) (k : Res) (ha : s.v.alive = true)
-      (hf : s.v.flying c = true) (hall : ∀ x, s.v.flying x = true → s.v.ret x ≠ none)
+      (hf : s.v.flying c = true)
       (hr : s.v.ret c = some k) :
       Internal T s { s.commitT [.results [c] k] with
         v := { s.v with flying := upd s.v.flying c false, launched := upd s.v.launched c false,
@@ -98,7 +98,7 @@ theorem Internal.toStep {s s' : St} (h : Internal T s s') : Step T s s' := by
   | foundCutOff c ha hf hl hloc he hs => exact Step.foundCutOff _ c ha hf hl hloc he hs
   | procExit c hs => exact Step.procExit _ c hs
   | ret c ha hl hr hd => exact Step.ret _ c ha hl hr hd
-  | commitResult c k ha hf hall hr => exact Step.commitResult _ c k ha hf hall hr
+  | commitResult c k ha hf hr => exact Step.commitResult _ c k ha hf hr
 
 theorem Internal.alive {s s' : St} (h : Internal T s s') : s'.v.alive = s.v.alive := by
   cases h <;> rfl
@@ -202,7 +202,7 @@ theorem internal_decreases {s s' : St} (hi : Inv T s) (l : List Id)
     refine sum_map_lt l c (hl c (fp c (lf c hl')).1) ?_ ?_
     · intro x; simp only [weight]; grind [upd]
     · simp only [weight]; grind [upd]
-  | commitResult c k ha hf hall hr' =>
+  | commitResult c k ha hf hr' =>
     refine sum_map_lt l c (hl c (fp c hf).1) ?_ ?_
     · intro x
       simp only [weight, St.commitT_d, St.commitT_w, D.run, List.foldl, D.apply]
@@ -251,7 +251,7 @@ theorem quiescent_complete {s : St} (hi : Inv T s) (ha : s.v.alive = true)
           exact hq _ (Internal.ret s y ha hly hr (fun h => by rw [hsup] at h; exact absurd h (by simp)))
       cases hk : s.v.ret x with
       | none => exact hret x hfx hk
-      | some k => exact hq _ (Internal.commitResult s x k ha hfx hret hk)
+      | some k => exact hq _ (Internal.commitResult s x k ha hfx hk)
   -- and nothing is waiting to be started: a started call first, if there is one
   cases hi.pt ha c hc hans with
   | inl htodo =>

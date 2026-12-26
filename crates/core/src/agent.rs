@@ -3921,8 +3921,8 @@ impl ModelNext for ModelChain<'_, '_> {
 
 /// Split a tool batch into runs that may execute together.
 ///
-/// A maximal run of consecutive `Parallel` calls becomes one group; every
-/// `Exclusive` call becomes a group of its own. Consecutive rather than
+/// A run of consecutive `Parallel` calls with distinct IDs becomes one
+/// group; every `Exclusive` call becomes a group of its own. Consecutive rather than
 /// gathered, because the model wrote them in an order and reordering its work is
 /// not this function's business — `[read, read, edit, read]` runs the first two
 /// together, then the edit alone, then the last one.
@@ -3937,7 +3937,8 @@ fn batches(tools: &CatalogSnapshot, calls: Vec<PendingCall>) -> Vec<Vec<PendingC
                 if parallel
                     && last
                         .last()
-                        .is_some_and(|p| tools.concurrency(&p.name) == Concurrency::Parallel) =>
+                        .is_some_and(|p| tools.concurrency(&p.name) == Concurrency::Parallel)
+                    && !last.iter().any(|p| p.id == c.id) =>
             {
                 last.push(c);
             }

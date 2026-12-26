@@ -48,9 +48,8 @@ with the transitions the code takes. `Safety` is its
 invariant and `Guarantees` what follows from it; `Target` is where calls run;
 `Replay`, `CrashLoop`, `Phase`, `Inbox`, `Tasks` and `Liveness` are the rest. The model is one journal with one executor
 at a time (the lease is assumed), unique call ids, and a call as an id with an
-effect class; the provider and the working index are outside. The machine
-models the old group-wide return barrier: it does not cover a fast result
-being committed while a parallel sibling still runs. The safety
+effect class; the provider and the working index are outside. Each result can
+be committed while other calls of its group are still running. The safety
 theorems assume `Tools.WF`: a call that changes what the agent is attached to
 is a `script`, effectful and not a machine tool. A script sent to the
 background changes it too, under the guard argued at `Step.attachBg`. Where the calls run is in the
@@ -93,14 +92,14 @@ the counterexample refuted is proved in its place.
 |---|---|
 | `Bruh.Config.Mcp.Mounts.collision_leaves_revoked_tools_published` | #99, fixed by #118; the model has not followed yet |
 | `Bruh.Lifecycle.Tasks.foreground_starvation`, `Bruh.Lifecycle.Tasks.handed_off_work_keeps_its_foreground_permit` | #101, fixed by #122; the model has not followed yet |
-| `Bruh.Lifecycle.TaskFacts.code_start_never_journaled` | #102, fixed: the code is `applyFixed` |
-| `Bruh.Lifecycle.TaskFacts.code_settled_before_started` | #103, fixed: the code is `applyFixed` |
+| `Bruh.Lifecycle.TaskFacts.code_start_never_journaled` | #102, fixed by #145; `applyCode` is historical |
+| `Bruh.Lifecycle.TaskFacts.code_settled_before_started` | #103, fixed by #145; `applyCode` is historical |
 | `Bruh.Loop.Reply.silent_step_erases_the_answer` | #108 |
 | `Bruh.Lifecycle.Deadline.end_all_is_sequential`, `Bruh.Lifecycle.Deadline.sequential_close_exceeds_watchdog` | #109, fixed by #134; the model has not followed yet |
 | `Bruh.Loop.Deadlock.cross_session_ask_cycle_deadlocks` | #111 |
 | `Bruh.Loop.Inbox.commit_failure_discards_slice_tail` | #112 |
 | `Bruh.Config.Providers.superseded_build_is_published` | #113 |
-| `Bruh.Lifecycle.TaskFacts.code_spool_removed_before_result` | #114, fixed: the code is `applyFixed` |
+| `Bruh.Lifecycle.TaskFacts.code_spool_removed_before_result` | #114, fixed by #145; `applyCode` is historical |
 | `Bruh.Lifecycle.Retire.code_deleted_agent_acts` | #117 |
 
 `Bruh.Lifecycle.TaskFacts` and `Bruh.Lifecycle.Retire` also hold the repaired

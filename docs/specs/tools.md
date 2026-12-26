@@ -321,7 +321,9 @@ single turn owner commits each result as it returns. Cancellation, panic
 handling, tool failure data, and deferred-task ownership are unchanged.
 
 `Concurrency` is a direct-response ordering policy: consecutive `Parallel` calls
-share a batch, and each `Exclusive` call forms its own ordered batch. It is not
+share a batch unless the provider reused a call ID within it. Calls sharing
+an ID run in separate batches so their results remain unambiguous. Each
+`Exclusive` call forms its own ordered batch. This policy is not
 an execution lock. Once an explicit background invocation settles with a receipt,
 continuing work does not exclude later calls. Nested calls and other agents may also run
 concurrently. Tool I/O, including edits, is optimistic: no agent-wide or per-file

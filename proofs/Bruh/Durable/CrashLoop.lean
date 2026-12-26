@@ -69,7 +69,7 @@ theorem no_progress_step (hwf : T.WF) {s s' : St} (h : Reach T s) (st : Step T s
       have := hstart x
       simp [St.commitT_d, D.run, D.apply, hx] at this
       exact this
-  case commitResult c k ha hf hall hr =>
+  case commitResult c k ha hf hr =>
     exfalso
     have h1 := hans c
     have h2 := (hi.fp c hf).2.1

@@ -184,10 +184,11 @@ reported).
 
 Each fact rides a batch the agent commits anyway, chosen by what justifies it:
 
-- `TaskStarted` is committed in the same batch as the result that names it
-  (the receipt). A receipt held by a call whose result is already committed (a
-  background script that starts background work after its own receipt) is
-  journaled with the agent's next batch.
+- `TaskStarted` is committed with the result of the owning invocation (its
+  receipt for a direct background call). A script can consume a nested
+  receipt without including it in its own result. If the owning invocation
+  already has a committed result, the agent journals the start in its next
+  batch.
 - A task's other facts are never journaled before its `TaskStarted`, and keep
   their order.
 - `TaskSettled` goes with the result of the call that collected or cancelled
@@ -200,8 +201,7 @@ Each fact rides a batch the agent commits anyway, chosen by what justifies it:
 
 The spool of a settled task is removed only after `TaskSettled` is journaled.
 For a direct collecting call this keeps the spool until its output is in the
-journal. A call's own
-spool is not collected with its result while a task of that call (a command
+journal. A call's own spool is not collected with its result while a task of that call (a command
 moved to the background after its foreground wait) is open, so a spool that is
 gone always means a task that is settled or never started.
 

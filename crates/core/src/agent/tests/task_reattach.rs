@@ -1290,7 +1290,7 @@ async fn a_result_is_not_reported_if_its_append_failed() {
     let session = Session::new();
     let mut agent = Agent::new(
         Script::new(vec![vec![call("fast", "sleep", r#"{"ms":1}"#)]]),
-        crate::tools::builtin(),
+        crate::mock::tools(),
         ToolCtx { cwd: session.cwd.clone() },
     )
     .with_session(Box::new(RefusesResult(session.path.clone())));
@@ -1300,4 +1300,14 @@ async fn a_result_is_not_reported_if_its_append_failed() {
     while let Ok(event) = rx.try_recv() {
         assert!(!matches!(event, Event::ToolEnd { id, .. } if id == "fast"));
     }
+}
+
+#[tokio::test]
+async fn reusing_a_call_id_within_a_response_does_not_strand_the_first_task_start() {
+    let session = Session::new();
+    let (_agent, ids) = session
+        .run_calls(vec![call("same", "hang", "{}"), call("same", "quick", "{}")])
+        .await;
+    assert_eq!(ids.len(), 2, "both background tasks must be recorded");
+    assert!(ids.iter().all(|id| session.open(id)));
 }
