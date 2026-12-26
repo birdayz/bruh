@@ -21,8 +21,10 @@ and reports the generation as degraded.
 The CLI starts the config hub and MCP reconciler for every frontend: one-shot,
 plain REPL, and TUI. A command-line one-shot waits for the initially configured
 generations' bounded first setup attempt before its model step.
-Known gap: #113. Interactive
-frontends start immediately and show generations as applying while setup runs;
+Known gap: #184 (authorization preflight runs before the connection timeout).
+If a connector panics, its attempt reports the generation as degraded and
+schedules a retry, so the panic does not leave the one-shot waiting on that
+attempt. Interactive frontends start immediately and show generations as applying while setup runs;
 an unresponsive MCP server never delays the prompt or keyboard handling.
 Subsequent valid config revisions reconcile live.
 

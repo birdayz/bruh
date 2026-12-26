@@ -740,6 +740,19 @@ impl Providers {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(entries);
     }
 
+    /// Publish an already indexed registry. Returns the previous snapshot so
+    /// callers can drop retired instances outside their publication lock.
+    pub fn replace_from(&self, staged: &Self) -> Arc<ProviderEntries> {
+        let staged = staged.current();
+        std::mem::replace(
+            &mut *self
+                .entries
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            staged,
+        )
+    }
+
     pub fn get(&self, id: &ProviderId) -> Option<Arc<dyn Provider>> {
         self.current().get(id).cloned()
     }

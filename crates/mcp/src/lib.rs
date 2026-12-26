@@ -819,18 +819,21 @@ async fn drive(
                             let revision = entry.revision;
                             let router = Arc::clone(&elicitation);
                             setups.spawn(elicitation::scope(router, async move {
-                                let authorization_change = connector.authorization_change(&server).await;
-                                let (url_tx, url_rx) = oneshot::channel();
-                                let flow = connector.authorize(&id, &server, generation, Cancellation::from_receiver(cancellation), url_tx);
-                                tokio::pin!(flow);
-                                let result = tokio::select! {
-                                    result = &mut flow => result,
-                                    url = url_rx => {
-                                        if let Ok(url) = url { let _ = commands.send(Command::Url { id: id.clone(), generation, url }); }
-                                        flow.await
-                                    }
-                                };
-                                Finished { revision, id: id.clone(), generation, result, authorization_change }
+                                let (result, authorization_change) = setup_result(async {
+                                    let authorization_change = connector.authorization_change(&server).await;
+                                    let (url_tx, url_rx) = oneshot::channel();
+                                    let flow = connector.authorize(&id, &server, generation, Cancellation::from_receiver(cancellation), url_tx);
+                                    tokio::pin!(flow);
+                                    let result = tokio::select! {
+                                        result = &mut flow => result,
+                                        url = url_rx => {
+                                            if let Ok(url) = url { let _ = commands.send(Command::Url { id: id.clone(), generation, url }); }
+                                            flow.await
+                                        }
+                                    };
+                                    (result, authorization_change)
+                                }).await;
+                                Finished { revision, id, generation, result, authorization_change }
                             }));
                         } else { start_setup(&id, &mut entry, &connector, &elicitation, &mut setups); }
                         let state = if action == Action::Authenticate { ApplyState::Authorizing { url: None } } else { ApplyState::Applying };
@@ -1071,6 +1074,20 @@ fn reconcile(
     }
 }
 
+type SetupResult = (Result<Connected, ConnectError>, Option<RetrySignal>);
+
+/// A panicking connector must finish its attempt as an error, not disappear
+/// from the join set and leave the generation applying indefinitely.
+async fn setup_result(setup: impl Future<Output = SetupResult>) -> SetupResult {
+    use futures_util::FutureExt;
+    std::panic::AssertUnwindSafe(setup)
+        .catch_unwind()
+        .await
+        // The panic hook already reports details; don't expose the payload
+        // as a runtime diagnostic.
+        .unwrap_or_else(|_| (Err(ConnectError::new("MCP setup panicked")), None))
+}
+
 fn start_setup(
     id: &str,
     entry: &mut Running,
@@ -1086,11 +1103,15 @@ fn start_setup(
     let revision = entry.revision;
     let (cancel_setup, cancellation) = oneshot::channel();
     setups.spawn(elicitation::scope(elicitation, async move {
-        let authorization_change = connector.authorization_change(&server).await;
-        let cancellation = Cancellation::from_receiver(cancellation);
-        let result = connector
-            .connect(&id, &server, generation, cancellation)
-            .await;
+        let (result, authorization_change) = setup_result(async {
+            let authorization_change = connector.authorization_change(&server).await;
+            let cancellation = Cancellation::from_receiver(cancellation);
+            let result = connector
+                .connect(&id, &server, generation, cancellation)
+                .await;
+            (result, authorization_change)
+        })
+        .await;
         Finished {
             revision,
             id,
@@ -1559,7 +1580,7 @@ mod tests {
     use bruh_config::{ConfigHub, MemoryLoader};
     use bruh_core::tool::{Async, Concurrency};
     use bruh_core::{Tool, ToolCtx, ToolDef, ToolOut};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
     use tokio::sync::{mpsc, oneshot};
 
@@ -4075,5 +4096,157 @@ wait
         reconciler.close().await;
         owner.close().await;
         config_hub.close().await;
+    }
+
+    /// The preflight hook can fail before the connector is even polled.
+    struct PanickingPreflight(AtomicBool);
+
+    #[async_trait]
+    impl Connector for PanickingPreflight {
+        async fn authorization_change(&self, _: &McpServer) -> Option<RetrySignal> {
+            assert!(self.0.swap(true, Ordering::SeqCst), "preflight panic");
+            None
+        }
+
+        async fn connect(
+            &self,
+            _: &str,
+            _: &McpServer,
+            _: u64,
+            _: Cancellation,
+        ) -> Result<Connected, ConnectError> {
+            Ok(Connected::new(
+                tools("docs.query"),
+                Arc::new(FakeConnection {
+                    closes: Arc::default(),
+                }),
+            ))
+        }
+    }
+
+    /// The first panicking setup must settle as Degraded, without waiting for
+    /// the retry. An empty fixture lets us subscribe before starting setup.
+    #[tokio::test(start_paused = true)]
+    async fn a_panicking_setup_fails_its_attempt_and_settle_returns() {
+        let (loader, hub, registry, reconciler, mut requests) = fixture().await;
+        let mut statuses = reconciler.statuses();
+        loader.publish(configured(&[("docs", "fake")]));
+        let first = wait_for_catalog_test_event("first setup", requests.recv())
+            .await
+            .unwrap();
+        assert_eq!(registry.names().len(), 0);
+        let mut settle = Box::pin(reconciler.settle());
+        assert!(futures_util::poll!(&mut settle).is_pending());
+
+        // The test holds the answer sender until settle is pending, then
+        // drops it to make the connector's receiver unwrap panic.
+        drop(first.answer);
+        wait_for_catalog_test_event("settle after panic", settle).await;
+        let snapshot = reconciler.runtime().current();
+        assert_eq!(
+            snapshot.servers[0].state,
+            ApplyState::Degraded {
+                summary: "MCP setup panicked".into()
+            }
+        );
+        assert!(requests.try_recv().is_err(), "settled before retry");
+        let retry = wait_for_catalog_test_event("retry", requests.recv())
+            .await
+            .unwrap();
+        assert_eq!(retry.generation, first.generation);
+        retry
+            .answer
+            .send(Ok(Connected::new(
+                tools("docs.query"),
+                Arc::new(FakeConnection {
+                    closes: Arc::default(),
+                }),
+            )))
+            .ok()
+            .unwrap();
+        next_state(&mut statuses, "docs", |state| {
+            matches!(state, ApplyState::Ready { .. })
+        })
+        .await;
+        assert_eq!(registry.names(), ["docs.query"]);
+        reconciler.close().await;
+        hub.close().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_panicking_preflight_finishes_setup_without_calling_the_connector() {
+        let loader = MemoryLoader::new(configured(&[("docs", "fake")]));
+        let hub = ConfigHub::start(loader).await.unwrap();
+        let reconciler = Reconciler::start(
+            hub.handle(),
+            Registry::new(),
+            Arc::new(PanickingPreflight(AtomicBool::new(false))),
+        )
+        .await;
+        wait_for_catalog_test_event("preflight panic", reconciler.settle()).await;
+        assert_eq!(
+            reconciler.runtime().current().servers[0].state,
+            ApplyState::Degraded {
+                summary: "MCP setup panicked".into()
+            }
+        );
+        reconciler.close().await;
+        hub.close().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_panicking_interactive_authorization_degrades_and_retries() {
+        let (loader, hub, registry, reconciler, mut requests) = fixture().await;
+        let mut statuses = reconciler.statuses();
+        loader.publish(configured(&[("docs", "fake")]));
+        let first = wait_for_catalog_test_event("first setup", requests.recv())
+            .await
+            .unwrap();
+        first
+            .answer
+            .send(Err(ConnectError::authorization("login required")))
+            .ok()
+            .unwrap();
+        next_state(&mut statuses, "docs", |state| {
+            matches!(state, ApplyState::AuthorizationRequired { .. })
+        })
+        .await;
+        reconciler
+            .runtime()
+            .request("docs", first.generation, Action::Authenticate)
+            .unwrap();
+        let mut login = wait_for_catalog_test_event("authorization", requests.recv())
+            .await
+            .unwrap();
+        login
+            .authorization
+            .take()
+            .unwrap()
+            .send("https://example.com/authorize".into())
+            .unwrap();
+        next_state(&mut statuses, "docs", |state| {
+            matches!(state, ApplyState::Authorizing { url: Some(_) })
+        })
+        .await;
+        drop(login.answer); // The fake authorize future panics when its sender drops.
+        let degraded = next_state(&mut statuses, "docs", |state| {
+            matches!(state, ApplyState::Degraded { .. })
+        })
+        .await;
+        assert_eq!(degraded.generation, login.generation);
+        assert_eq!(
+            degraded.state,
+            ApplyState::Degraded {
+                summary: "MCP setup panicked".into()
+            }
+        );
+        assert!(registry.is_empty());
+        let retry = wait_for_catalog_test_event("noninteractive retry", requests.recv())
+            .await
+            .unwrap();
+        assert_eq!(retry.generation, login.generation);
+        assert!(retry.authorization.is_none());
+        reconciler.close().await;
+        hub.close().await;
     }
 }
