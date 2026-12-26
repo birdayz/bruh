@@ -3123,6 +3123,7 @@ async fn retired() -> ! {
 }
 
 /// One agent's life: wait for input, run a turn, answer what it consumed.
+#[allow(clippy::too_many_arguments)]
 async fn drive(
     agents: Agents,
     life: Life,
