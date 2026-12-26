@@ -476,26 +476,55 @@ async fn replay_keeps_the_durable_tail_after_a_failed_input_commit() {
     ));
     let inbox = agent.inbox();
     inbox.push_user("failed input");
+    inbox.push_action(crate::action::Action::Effort(None));
     inbox.push_user("durable human tail");
-    let mut reply = crate::plugin::PluginInput::new("durable agent tail", Vec::new());
-    reply.origin = Some(crate::item::MessageOrigin::Agent);
-    inbox.push_plugin(reply);
+    for text in ["first agent tail", "second agent tail"] {
+        let mut reply = crate::plugin::PluginInput::new(text, Vec::new());
+        reply.origin = Some(crate::item::MessageOrigin::Agent);
+        inbox.push_plugin(reply);
+    }
+    let tail_ids = || {
+        inbox
+            .delivery()
+            .inputs
+            .into_iter()
+            .filter(|input| {
+                input.state == crate::delivery::State::Queued && input.preview.ends_with("tail")
+            })
+            .map(|input| input.id)
+            .collect::<Vec<_>>()
+    };
+    let expected_ids = tail_ids();
+    assert_eq!(expected_ids.len(), 3);
     let (tx, _rx) = crate::event::channel();
-    for _ in 0..2 {
+    for attempt in 0..2 {
         assert!(agent.run_pending(&tx).await.is_err());
-        assert_eq!(
-            inbox.pending_users(),
-            ["durable human tail", "durable agent tail"]
-        );
-        assert_eq!(
-            store.list().unwrap().len(),
-            3,
-            "stale copies must not delete replayed entries"
-        );
+        let tail = if attempt == 0 {
+            // Feedback passes the command while the human input is blocked.
+            [
+                "first agent tail",
+                "second agent tail",
+                "durable human tail",
+            ]
+        } else {
+            [
+                "durable human tail",
+                "first agent tail",
+                "second agent tail",
+            ]
+        };
+        assert_eq!(inbox.pending_users(), tail);
+        assert_eq!(store.list().unwrap().len(), 4);
         agent.resume(agent.records().to_vec()).unwrap();
+        assert_eq!(tail_ids(), expected_ids);
         assert_eq!(
             inbox.pending_users(),
-            ["failed input", "durable human tail", "durable agent tail"]
+            [
+                "failed input",
+                "durable human tail",
+                "first agent tail",
+                "second agent tail"
+            ]
         );
     }
     agent.run_pending(&tx).await.unwrap();

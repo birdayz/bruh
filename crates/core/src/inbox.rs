@@ -871,28 +871,36 @@ impl Inbox {
         let mut restored = 0;
         let mut done = Vec::new();
         // Use the handle already shared by producers if one was installed.
-        let store = self.inner.queue.lock().unwrap().durable.clone().unwrap_or(store);
+        let store = self
+            .inner
+            .queue
+            .lock()
+            .unwrap()
+            .durable
+            .clone()
+            .unwrap_or(store);
         let entries = store.list()?;
         let mut queue = self.inner.queue.lock().unwrap();
         let generation = queue.generation;
-        let mut queued: std::collections::HashSet<_> = queue.entries.iter()
+        let mut queued: std::collections::HashSet<_> = queue
+            .entries
+            .iter()
             .filter(|entry| !entry.is_stale(generation))
             .filter_map(|entry| entry.stored.as_ref().map(|stored| stored.id.clone()))
             .collect();
-        let mut pending = Vec::new();
-        let mut before = std::collections::HashMap::new();
+        let order = (!queued.is_empty() && entries.len() > 1).then(|| {
+            entries
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| (entry.id.clone(), index))
+                .collect::<std::collections::HashMap<_, _>>()
+        });
         for entry in entries {
             if accepted.contains(&entry.id) {
                 done.push(entry.id);
                 continue;
             }
             if !queued.insert(entry.id.clone()) {
-                // The next retained input anchors the missing entries which
-                // preceded it in durable enqueue order. Keep its existing ID
-                // and position relative to the other retained inputs.
-                if !pending.is_empty() {
-                    before.insert(entry.id, std::mem::take(&mut pending));
-                }
                 continue;
             }
             let (item, request) = match entry.input {
@@ -915,26 +923,34 @@ impl Inbox {
                 store: store.clone(),
             };
             queue.enqueue_stored(item, Some(stored));
-            pending.push(queue.entries.pop_back().expect("just enqueued"));
             restored += 1;
         }
-        if !before.is_empty() {
-            let mut merged = VecDeque::with_capacity(queue.entries.len() + restored);
+        if let Some(order) = order {
+            // A failed slice may have drained feedback past a command and
+            // requeued it ahead of durable human input. Replay orders the
+            // durable subsequence by the store, keeping existing envelopes
+            // (including delivery IDs) and non-durable slots in place.
+            let mut ordered = Vec::new();
+            let mut slots = Vec::with_capacity(queue.entries.len());
             for entry in queue.entries.drain(..) {
                 if !entry.is_stale(generation)
-                    && let Some(missing) = entry
+                    && let Some(rank) = entry
                         .stored
                         .as_ref()
-                        .and_then(|stored| before.remove(&stored.id))
+                        .and_then(|stored| order.get(&stored.id))
                 {
-                    merged.extend(missing);
+                    ordered.push((*rank, entry));
+                    slots.push(None);
+                } else {
+                    slots.push(Some(entry));
                 }
-                merged.push_back(entry);
             }
-            debug_assert!(before.is_empty(), "each anchor was selected from the queue");
-            queue.entries = merged;
+            ordered.sort_unstable_by_key(|(rank, _)| *rank);
+            let mut ordered = ordered.into_iter().map(|(_, entry)| entry);
+            queue.entries.extend(slots.into_iter().map(|slot| {
+                slot.unwrap_or_else(|| ordered.next().expect("slot reserved for a durable input"))
+            }));
         }
-        queue.entries.extend(pending);
         // A deferred writer can open its store late. Publish it only after
         // enqueuing the snapshot, so a first producer's put cannot appear
         // both in this snapshot and in its own enqueue.
