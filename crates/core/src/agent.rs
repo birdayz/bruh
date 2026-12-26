@@ -1562,17 +1562,42 @@ impl Agent {
         self.interrupt_with(why, crate::durable::Outcome::Stopped)
     }
 
+    /// Repair the journal, then close message admission and settle requests.
+    /// A conversation that is idle has no turn to stop.
+    pub fn close_conversation(&mut self, why: &str) -> Result<Vec<Item>> {
+        use crate::messaging::OutcomeStatus;
+        let status = if self.working || self.phase() != Phase::Idle {
+            OutcomeStatus::Stopped
+        } else {
+            OutcomeStatus::Interrupted
+        };
+        let result = self.repair_interrupt(why, crate::durable::Outcome::Stopped);
+        match &result {
+            Ok(_) => self.inbox.close_messages_with(status, why),
+            Err(error) => self.inbox.close_messages_with(
+                OutcomeStatus::Failed,
+                &format!("interruption repair failed: {}", model_error(error)),
+            ),
+        }
+        result
+    }
+
     /// [`interrupt`](Self::interrupt), ending the journal's turn with `outcome`.
     pub fn interrupt_with(
         &mut self,
         why: &str,
         outcome: crate::durable::Outcome,
     ) -> Result<Vec<Item>> {
+        // Requesters learn what ended the turn: a failure is not a stop.
+        let status = match &outcome {
+            crate::durable::Outcome::Failed { .. } => crate::messaging::OutcomeStatus::Failed,
+            crate::durable::Outcome::Stopped | crate::durable::Outcome::Done => {
+                crate::messaging::OutcomeStatus::Stopped
+            }
+        };
         let result = self.repair_interrupt(why, outcome);
         match &result {
-            Ok(_) => self
-                .inbox
-                .finish_message_turn(crate::messaging::OutcomeStatus::Stopped, why),
+            Ok(_) => self.inbox.finish_message_turn(status, why),
             Err(error) => self.inbox.finish_message_turn(
                 crate::messaging::OutcomeStatus::Failed,
                 &format!("interruption repair failed: {}", model_error(error)),

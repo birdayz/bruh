@@ -1854,3 +1854,263 @@ async fn silence_to_a_joined_note_keeps_a_session_requests_answer() {
     assert_eq!(outcomes[0].status, OutcomeStatus::Completed);
     assert_eq!(outcomes[0].text, "the final answer");
 }
+
+/// Admit a message while the driver's repair of a non-idle failure commits.
+/// The provider's first repair is refused by preflight, leaving the driver
+/// to repair the running turn. The message arrives after core's first failure
+/// settlement, so the driver's repair determines its outcome.
+#[tokio::test]
+async fn interrupting_a_failed_turn_reports_its_requests_failed() {
+    use crate::durable::{Fact, Outcome as TurnOutcome};
+    use crate::plugin::{SessionCx, SessionPlugin};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct RefuseFirstEnd(Arc<AtomicBool>);
+    impl SessionPlugin for RefuseFirstEnd {
+        fn on_record(
+            &mut self,
+            record: &SessionRecord,
+            _: &mut SessionCx<'_>,
+        ) -> anyhow::Result<()> {
+            if matches!(record, SessionRecord::Durable(Fact::TurnEnded(_)))
+                && !self.0.swap(true, Ordering::SeqCst)
+            {
+                anyhow::bail!("first repair refused");
+            }
+            Ok(())
+        }
+    }
+
+    struct AdmitOnEnd(Option<(Inbox, Arc<Observed>)>);
+    impl SessionWriter for AdmitOnEnd {
+        fn path(&self) -> &Path {
+            Path::new("repairing-turn")
+        }
+        fn append_records(&mut self, records: &[SessionRecord]) -> anyhow::Result<()> {
+            if records.iter().any(|record| {
+                matches!(
+                    record,
+                    SessionRecord::Durable(Fact::TurnEnded(TurnOutcome::Failed { .. }))
+                )
+            }) && let Some((inbox, seen)) = self.0.take()
+            {
+                inbox
+                    .recipient()
+                    .admit(envelope("during-repair", Kind::Request), seen)
+                    .map_err(anyhow::Error::msg)?;
+            }
+            Ok(())
+        }
+        fn sync(&mut self) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    let refused = Arc::new(AtomicBool::new(false));
+    let agent = agent(vec![Err(anyhow::anyhow!("provider failed"))])
+        .with_plugin("repair-test", move |host| {
+            host.on_record(move || RefuseFirstEnd(refused.clone()))
+        })
+        .unwrap();
+    let observed = Arc::new(Observed::default());
+    let inbox = agent.inbox();
+    let agent = agent.with_session(Box::new(AdmitOnEnd(Some((
+        inbox.clone(),
+        observed.clone(),
+    )))));
+    inbox.push_user("start the turn");
+    let (mut driver, run) = crate::driver::start_owned(agent);
+    let task = tokio::spawn(run);
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let crate::driver::News::Ended(ended) =
+                driver.news.recv().await.expect("driver closed")
+            {
+                break ended;
+            }
+        }
+    })
+    .await
+    .expect("turn did not end");
+    assert_eq!(ended.phase, crate::state::Phase::Idle);
+    assert!(ended.error.is_some());
+    drop(driver);
+    task.await.unwrap();
+    let outcomes = observed.outcomes.lock().unwrap();
+    assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+    assert_eq!(outcomes[0].status, OutcomeStatus::Failed);
+    assert_eq!(outcomes[0].text, "the turn failed");
+}
+
+#[tokio::test]
+async fn closing_an_active_conversation_stops_the_turn_and_closes_admission() {
+    let started = Arc::new(tokio::sync::Notify::new());
+    let memory = Arc::new(Memory::default());
+    let mut agent = Agent::new(
+        Arc::new(Script {
+            steps: Mutex::default(),
+            barrier: Some(started.clone()),
+        }),
+        Registry::new(),
+        ToolCtx { cwd: "/".into() },
+    )
+    .with_session(Box::new(Writer(memory.clone())));
+    let observed = Arc::new(Observed::default());
+    admit(&agent, "read", Kind::Request, &observed);
+    let recipient = agent.inbox().recipient();
+    {
+        let tx = crate::event::channel().0;
+        let run = agent.run_pending(&tx);
+        tokio::pin!(run);
+        tokio::select! {
+            _ = started.notified() => {},
+            result = &mut run => panic!("turn unexpectedly ended: {result:?}"),
+        }
+    }
+    assert!(agent.is_working());
+    agent.close_conversation("closed").unwrap();
+    assert!(memory.records.lock().unwrap().iter().any(|record| matches!(
+        record,
+        SessionRecord::Durable(crate::durable::Fact::TurnEnded(
+            crate::durable::Outcome::Stopped
+        ))
+    )));
+    assert!(
+        recipient
+            .admit(envelope("late", Kind::Request), observed.clone())
+            .is_err()
+    );
+    let outcomes = observed.outcomes.lock().unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].status, OutcomeStatus::Stopped);
+}
+
+#[test]
+fn closing_an_idle_conversation_commits_its_repair_before_settlement() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Pause;
+    impl crate::plugin::SessionPlugin for Pause {
+        fn on_record(
+            &mut self,
+            _: &SessionRecord,
+            _: &mut crate::plugin::SessionCx<'_>,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+    #[async_trait::async_trait]
+    impl crate::stop::StopPolicy for Pause {
+        fn enabled(&self, _: &[SessionRecord]) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        async fn check(
+            &mut self,
+            _: crate::stop::StopSnapshot,
+            _: &mut dyn crate::InterceptorCx,
+        ) -> anyhow::Result<crate::stop::StopProposal> {
+            unreachable!("idle close does not call the model")
+        }
+        fn pause(&self, _: &[SessionRecord], _: &str) -> anyhow::Result<Vec<crate::PluginRecord>> {
+            Ok(vec![crate::PluginRecord::new(
+                "repair-test",
+                1,
+                serde_json::json!("paused"),
+            )])
+        }
+    }
+
+    struct CheckWriter(Writer, Arc<Mutex<Option<Recipient>>>);
+    impl SessionWriter for CheckWriter {
+        fn path(&self) -> &Path {
+            self.0.path()
+        }
+        fn append_records(&mut self, records: &[SessionRecord]) -> anyhow::Result<()> {
+            if records
+                .iter()
+                .any(|record| matches!(record, SessionRecord::Plugin(_)))
+            {
+                anyhow::ensure!(
+                    self.1.lock().unwrap().as_ref().unwrap().validate().is_ok(),
+                    "admission closed before repair"
+                );
+            }
+            self.0.append_records(records)
+        }
+        fn sync(&mut self) -> anyhow::Result<()> {
+            self.0.sync()
+        }
+    }
+    struct CheckOutcome(Arc<Memory>, Arc<Observed>, Arc<AtomicBool>);
+    impl Observer for CheckOutcome {
+        fn accepted(&self, accepted: Acceptance) {
+            self.1.accepted(accepted);
+        }
+        fn finished(&self, outcome: Outcome) {
+            let committed = self.0.records.lock().unwrap().iter().any(|record| {
+                matches!(record, SessionRecord::Plugin(record) if record.payload == "paused")
+            });
+            self.2.store(committed, Ordering::SeqCst);
+            self.1.finished(outcome);
+        }
+    }
+
+    let agent = agent(vec![])
+        .with_plugin("repair-test", |host| {
+            host.on_record(|| Pause)?;
+            host.stop_policy(Pause)
+        })
+        .unwrap();
+    let watched_recipient = Arc::new(Mutex::new(None));
+    let memory = Arc::new(Memory::default());
+    let mut agent = agent.with_session(Box::new(CheckWriter(
+        Writer(memory.clone()),
+        watched_recipient.clone(),
+    )));
+    let recipient = agent.inbox().recipient();
+    *watched_recipient.lock().unwrap() = Some(recipient.clone());
+    let observed = Arc::new(Observed::default());
+    let committed_before_outcome = Arc::new(AtomicBool::new(false));
+    recipient
+        .admit(
+            envelope("unread", Kind::Request),
+            Arc::new(CheckOutcome(
+                memory,
+                observed.clone(),
+                committed_before_outcome.clone(),
+            )),
+        )
+        .unwrap();
+    agent.close_conversation("closed").unwrap();
+    assert!(recipient.validate().is_err());
+    assert!(observed.accepted.lock().unwrap().is_empty());
+    assert!(
+        committed_before_outcome.load(Ordering::SeqCst),
+        "repair must commit before outcome publication"
+    );
+    let outcomes = observed.outcomes.lock().unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].status, OutcomeStatus::Interrupted);
+}
+
+#[tokio::test]
+async fn closing_an_idle_conversation_with_a_poisoned_journal_reports_failure() {
+    let mut agent = agent(vec![]).with_session(Box::new(Writer(Arc::new(Memory {
+        fail: true,
+        ..Default::default()
+    }))));
+    assert!(agent.record_fact(crate::durable::Fact::Suspended).is_err());
+    assert_eq!(agent.phase(), crate::state::Phase::Idle);
+    let observed = Arc::new(Observed::default());
+    admit(&agent, "unread", Kind::Request, &observed);
+    let recipient = agent.inbox().recipient();
+    assert!(agent.close_conversation("closed").is_err());
+    let outcomes = observed.outcomes.lock().unwrap();
+    assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+    assert_eq!(outcomes[0].status, OutcomeStatus::Failed);
+    assert!(
+        recipient
+            .admit(envelope("after-close", Kind::Request), observed.clone())
+            .is_err()
+    );
+}
