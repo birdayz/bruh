@@ -2955,8 +2955,14 @@ impl TurnReply {
                     self.final_text = None;
                 }
                 // A joined reply asks for no answer: the final already given
-                // stays the answer until the model gives another.
+                // to a request or after an earlier reply stays the answer
+                // until the model gives another. One given before anything
+                // forwardable (to a human or a note) is not the result to pass
+                // uphill.
                 if let Some(source) = reply_source(text) {
+                    if self.ids.is_empty() && self.sources.is_empty() {
+                        self.final_text = None;
+                    }
                     self.sources.insert(source.to_string());
                 }
             }

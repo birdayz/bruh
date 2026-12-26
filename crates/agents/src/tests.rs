@@ -824,6 +824,23 @@ fn a_joining_request_clears_the_final_candidate_but_keeps_committed_partial_work
     assert_eq!(reply.last(), Some("committed partial work"));
 }
 
+/// A final given to a human or a note before a descendant's reply joined is not
+/// that reply's result: silence to the reply forwards nothing uphill.
+#[test]
+fn a_reply_joining_after_a_final_to_a_note_clears_it() {
+    let mut reply = TurnReply::default();
+    reply.record(&Item::user_from(
+        "[note from peer]\nfyi",
+        Some(MessageOrigin::Agent),
+    ));
+    reply.final_text = Some("noted".into());
+    reply.record(&Item::user_from(
+        "[reply from digger to #2]\nfound it",
+        Some(MessageOrigin::Agent),
+    ));
+    assert!(reply.final_reply().is_none());
+}
+
 /// A joined reply asks for no answer (#108): the final already given stays the
 /// answer until the model gives another one.
 #[test]

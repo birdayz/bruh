@@ -21,6 +21,9 @@ None }` and called `Ledger::silent` (messaging.rs:248-250), so silence after a f
 `(no reply)`. The citations are of the commit in `cited-at`, before that fix.
 
 What the model hides
+* Passing a final uphill: a descendant's reply that joins a turn with no request and no earlier
+  reply clears the candidate (a final given to a human or a note is not that reply's result).
+  The model follows the answer to a request, which such a reply never clears.
 * Text is a number. A blank final is `Ev.blank`. Failure and stop outcomes (which carry the last
   assistant message instead) are not modelled.
 -/

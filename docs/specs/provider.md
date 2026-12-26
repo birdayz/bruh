@@ -48,8 +48,9 @@ provider opaque fields. A response ending without tool calls may contain only
 nonfinal commentary; that is no final reply, not permission to promote commentary.
 Core publishes the selected text through `Event::FinalResponse` only after the
 main response commits and finishes its tool exchange. Its optional text clears
-the prior candidate when no classified final exists; verified silent completion
-also clears it. This event is a candidate, not turn completion. In-session and
+the prior candidate when no classified final exists. A verified silent step emits
+none and leaves a final already given in the turn as its answer
+([agents](agents.md#requests-notes-and-replies)). This event is a candidate, not turn completion. In-session and
 cross-session requests share this selection; failures retain committed assistant
 text separately as partial work.
 
