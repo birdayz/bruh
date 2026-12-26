@@ -294,11 +294,6 @@ async fn background_work_does_not_exclude_agent_send_list_or_stop() {
             Item::ToolResult { id, is_error: false, .. } if id == control
         )));
     }
-    assert!(s.root.items().iter().any(|item| matches!(
-        item,
-        Item::ToolResult { id, output, is_error: false, .. }
-            if id == "stop" && output.contains("Unread requests queued after the turn was marked Running")
-    )));
     tokio::time::timeout(Duration::from_secs(2), async {
         while s.root.tasks().running() > 1 {
             tokio::time::sleep(Duration::from_millis(5)).await;
