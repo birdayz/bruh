@@ -167,9 +167,13 @@ cannot create a forward, but their turn can release one already held
 ([below](#a-request-waits-for-the-task-its-turn-waits-on)). Routing moves up the tree.
 
 Every accepted request gets exactly one reply, and a request that has been
-answered never runs. A turn that is stopped or fails answers every request the
-agent holds with that outcome, once per requester, whether or not the turn had
-read it; unread ones are withdrawn from its queue. See [held replies](#a-request-waits-for-the-task-its-turn-waits-on) for a Stop during successful settlement. The answer carries the turn's
+answered never runs. A failed turn answers every request the agent holds. A
+Stop answers requests already owed when the driver published the turn as
+Running, plus later requests the turn accepted. If Stop precedes publication,
+the cutoff is the Stop signal instead. Unread requests after the cutoff stay
+queued for the next turn; unread requests answered as stopped or failed are
+withdrawn. See [held replies](#a-request-waits-for-the-task-its-turn-waits-on)
+for a Stop during successful settlement. The answer carries the turn's
 last assistant message, if it said anything, so partial work is not lost. Notes
 and human input stay queued. Deleting an agent refuses everything queued for it. Requests to a paused
 agent must report the pause immediately rather than promise an eventual answer. Consumed
@@ -188,9 +192,8 @@ because its requester has no inbox any more or the session ended
 ([`Bruh.Loop.Requests.never_silently_lost`](../../proofs/Bruh/Loop/Requests.lean));
 an answered request never runs
 ([`Bruh.Loop.Requests.answered_never_runs`](../../proofs/Bruh/Loop/Requests.lean));
-a failed or stopped turn, a pause, a stop of an agent holding requests and a
-deletion answer everything the agent holds and leave no `Answer` waiting
-(excluding [Stop during successful settlement](#a-request-waits-for-the-task-its-turn-waits-on))
+a failed turn, a pause and a deletion answer everything the agent holds and
+leave no `Answer` waiting (Stop cutoffs are outside this model)
 ([`Bruh.Loop.Requests.failure_answers_everything`](../../proofs/Bruh/Loop/Requests.lean),
 [`Bruh.Loop.Requests.dead_slot_resolved`](../../proofs/Bruh/Loop/Requests.lean));
 and an owed request is held for a task, carried by a continued turn, still
@@ -234,8 +237,6 @@ earlier waits, so an unrelated collect does not hold a later reply.
 Cancelling the task ends the wait (a cancelled task is not outstanding), and an
 agent whose task table is gone was deleted, which answers anyway. Cancellation
 outside a turn wakes the agent to release held work.
-Known gap: #182. Until this is fixed, an outside-turn cancellation releases
-held work on the next input or an explicit Stop.
 A completion already queued for a task a background script collects still
 wakes the agent. A quiet release uses the saved eligible final if it is still in
 memory; a restore keeps the wait but not this fallback text. Only requests covered by that eligible final use it. A request that joins a

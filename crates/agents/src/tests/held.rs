@@ -504,10 +504,10 @@ impl Factory for Capturing {
 }
 
 /// #112: the task a request is held for is cancelled outside a turn (by the
-/// agent's own background script). The next input releases the saved
+/// agent's own background script). The cancellation wake releases the saved
 /// answer, even after an unrelated silent note turn re-held it.
 #[tokio::test]
-async fn the_next_input_releases_a_held_request_after_cancellation() {
+async fn cancellation_wakes_a_held_request_and_releases_its_saved_answer() {
     silent_rehold(false).await;
 }
 
@@ -575,7 +575,7 @@ async fn silent_rehold(add_request: bool) {
         };
         replies.push(format!("[reply from worker to #{id}]\n(no reply)"));
     } else {
-        worker.push_plugin(note.clone());
+        worker.push_plugin(note);
     }
     until("the silent note turn re-holds the request", || {
         let entry = agents.entry("worker").unwrap();
@@ -584,9 +584,7 @@ async fn silent_rehold(add_request: bool) {
     .await;
     assert!(root.pending_users().is_empty());
     assert!(tasks.cancel(id));
-    assert!(worker.is_empty(), "cancellation alone must not queue a wake");
-    assert!(root.pending_users().is_empty());
-    worker.push_plugin(note);
+    assert!(!worker.is_empty(), "cancellation must queue a wake");
     until("the held request is answered", || {
         !root.pending_users().is_empty()
     })
@@ -721,9 +719,9 @@ async fn a_request_number_already_replied_to_is_not_reused_after_restart() {
     );
 }
 
-/// After cancellation, the next input releases the saved uphill result.
+/// Cancellation wakes the owner and releases the saved uphill result.
 #[tokio::test]
-async fn the_next_input_releases_a_held_forward_after_cancellation() {
+async fn cancellation_wakes_a_held_forward_and_releases_its_saved_result() {
     settle_held_forward(ForwardEnd::CancelAfterNote).await;
 }
 
@@ -839,8 +837,19 @@ async fn deleting_a_forward_only_agent_notifies_its_creator() {
     settle_held_forward(ForwardEnd::Delete).await;
 }
 
+#[tokio::test]
+async fn stopping_a_running_cancellation_wake_preserves_a_later_request() {
+    settle_held_forward(ForwardEnd::StopCancellationWake { stop_idle: false }).await;
+}
+
+#[tokio::test]
+async fn stopping_a_cancellation_wake_before_and_after_publication_preserves_a_later_request() {
+    settle_held_forward(ForwardEnd::StopCancellationWake { stop_idle: true }).await;
+}
+
 #[derive(Clone, Copy)]
 enum ForwardEnd {
+    StopCancellationWake { stop_idle: bool },
     CancelAfterNote,
     Delete,
     Creator(&'static str),
@@ -890,7 +899,8 @@ async fn settle_held_forward(end: ForwardEnd) {
         ForwardEnd::Stop
         | ForwardEnd::OwnerDrop
         | ForwardEnd::StopWhileSettling
-        | ForwardEnd::StopDuringRelease => "Ready after the old stop.",
+        | ForwardEnd::StopDuringRelease
+        | ForwardEnd::StopCancellationWake { .. } => "Ready after the old stop.",
         _ => "",
     };
     let provider = Arc::new(Followup(
@@ -950,12 +960,30 @@ lead was deleted"
         ForwardEnd::Stop
         | ForwardEnd::OwnerDrop
         | ForwardEnd::StopWhileSettling
-        | ForwardEnd::StopDuringRelease => {
+        | ForwardEnd::StopDuringRelease
+        | ForwardEnd::StopCancellationWake { .. } => {
             let stop_late = matches!(
                 end,
                 ForwardEnd::StopWhileSettling | ForwardEnd::StopDuringRelease
             );
-            let release = if stop_late {
+            let release = if let ForwardEnd::StopCancellationWake { stop_idle } = end {
+                let entered = Arc::new(Notify::new());
+                let release = Arc::new(Notify::new());
+                *s.agents.shared.running_gate.lock().unwrap() = Some(SettlementGate {
+                    name: "lead".into(),
+                    entered: entered.clone(),
+                    release: release.clone(),
+                });
+                assert!(tasks.cancel(id));
+                if stop_idle {
+                    s.agents.stop(Some(ROOT), "lead").unwrap();
+                }
+                tokio::time::timeout(Duration::from_secs(30), entered.notified())
+                    .await
+                    .expect("the cancellation wake never published Running");
+                assert_eq!(s.agents.entry("lead").unwrap().state, State::Running);
+                Some(release)
+            } else if stop_late {
                 let entered = Arc::new(Notify::new());
                 let release = Arc::new(Notify::new());
                 *s.agents.shared.settlement_gate.lock().unwrap() = Some(SettlementGate {
@@ -990,6 +1018,7 @@ lead was deleted"
             else {
                 panic!("expected a fresh request");
             };
+            let release_was_gated = release.is_some();
             if let Some(release) = release {
                 release.notify_one();
             }
@@ -998,18 +1027,24 @@ lead was deleted"
                 || s.root.inbox().pending_users().len() == 3 && !s.agents.has_pending_turns(),
             )
             .await;
-            if matches!(end, ForwardEnd::StopDuringRelease) {
+            if matches!(
+                end,
+                ForwardEnd::StopDuringRelease | ForwardEnd::StopCancellationWake { .. }
+            ) {
                 assert_ne!(tasks.state(id), Some(bruh_core::task::State::Running));
             } else {
                 assert_eq!(tasks.state(id), Some(bruh_core::task::State::Running));
             }
             assert_eq!(
                 s.agents.entry("lead").unwrap().turns,
-                if stop_late { 4 } else { 3 }
+                if release_was_gated { 4 } else { 3 }
             );
-            replies.push(format!(
-                "[reply from lead]\nlead was stopped\n\nIts last message before that:\n{saved}"
-            ));
+            let stopped = if matches!(end, ForwardEnd::StopCancellationWake { .. }) {
+                "lead was stopped".to_owned()
+            } else {
+                format!("lead was stopped\n\nIts last message before that:\n{saved}")
+            };
+            replies.push(format!("[reply from lead]\n{stopped}"));
             replies.push(format!(
                 "[reply from lead to #{next}]\nReady after the old stop."
             ));
@@ -1043,11 +1078,7 @@ lead was deleted"
             replies.push(format!("[reply from lead]\n{saved}"));
             assert!(tasks.cancel(id));
             let lead = inbox_of(&s.agents.shared.table.lock().unwrap(), "lead").unwrap();
-            assert!(lead.is_empty(), "cancellation alone must not queue a wake");
-            assert!(matches!(
-                s.agents.send("digger", "lead", "wake").unwrap(),
-                Sent::Note
-            ));
+            assert!(!lead.is_empty(), "cancellation must queue a wake");
             4
         }
     };

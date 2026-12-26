@@ -12,7 +12,9 @@ What is modelled
 * Sending (`Agents::queue`, lib.rs:1969-2049; awaited through `ask_at`, lib.rs:1942-1964).
 * The driver's turn: start (lib.rs:3310-3344), acceptance of queued requests at a boundary, and the
   answer block at the turn's end (lib.rs:3683-3790): answer what was consumed, or hold it for a
-  waited-on task; a failed or stopped turn answers everything (`cancel_requests`, lib.rs:2637-2646).
+  waited-on task; failure answers everything (`cancel_requests`, lib.rs:2637-2646). At the
+  citation pin a stopped turn also answered everything; this model does not cover the later
+  Stop cutoff that preserves unread requests queued after turn publication or an idle Stop.
 * Pause (lib.rs:2714-2740), a stop while idle holding requests (lib.rs:3267-3299), deletion
   (`delete_as`, lib.rs:2124-2193), and the end of the table (`Shared::close`, lib.rs:460-472;
   `attach_root`, lib.rs:1003-1015) where `Waiter::drop` rejects awaited answers (answer.rs:103-110).

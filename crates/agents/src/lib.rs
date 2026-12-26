@@ -446,6 +446,8 @@ struct Shared {
     panel_view: Mutex<Option<PanelView>>,
     #[cfg(test)]
     settlement_gate: Mutex<Option<SettlementGate>>,
+    #[cfg(test)]
+    running_gate: Mutex<Option<SettlementGate>>,
 }
 
 #[cfg(test)]
@@ -673,6 +675,8 @@ struct Slot {
     cost: Cost,
     pending: Vec<Request>,
     stop: Arc<Notify>,
+    /// Request watermark attached to an idle Stop permit.
+    idle_stop_through: Option<u64>,
     /// Woken when a pause ends.
     resume: Arc<Notify>,
     driver: Option<Driver>,
@@ -815,6 +819,8 @@ impl Agents {
             panel_view: Mutex::new(None),
             #[cfg(test)]
             settlement_gate: Mutex::new(None),
+            #[cfg(test)]
+            running_gate: Mutex::new(None),
         });
         Agents {
             _owner: Some(Arc::new(Owner(shared.clone()))),
@@ -1726,6 +1732,7 @@ impl Agents {
             cost,
             pending,
             stop,
+            idle_stop_through: None,
             resume,
             driver: Some(Driver(driver)),
             suspension,
@@ -2635,7 +2642,16 @@ fn deliver(
 /// Answer every request this agent holds without running it. Requests it has
 /// not read yet leave its queue, so an answered request can never run later.
 fn cancel_requests(slot: &mut Slot, reason: &str) -> Vec<Request> {
-    let requests = std::mem::take(&mut slot.pending);
+    cancel_matching_requests(slot, reason, |_| true)
+}
+
+fn cancel_matching_requests(
+    slot: &mut Slot,
+    reason: &str,
+    matches: impl Fn(&Request) -> bool,
+) -> Vec<Request> {
+    let (requests, keep): (Vec<_>, Vec<_>) = slot.pending.drain(..).partition(matches);
+    slot.pending = keep;
     publish_requests(slot);
     let queued: Vec<u64> = requests
         .iter()
@@ -2647,6 +2663,7 @@ fn cancel_requests(slot: &mut Slot, reason: &str) -> Vec<Request> {
 
 // True when the stop settled idle work without involving a driver turn.
 fn signal_stop(table: &mut Table, name: &str) -> bool {
+    let through = table.next_request;
     let Some(slot) = slot_mut(table, name) else {
         return false;
     };
@@ -2657,11 +2674,12 @@ fn signal_stop(table: &mut Table, name: &str) -> bool {
         if !queued_work && slot.held_forward.is_some() {
             // There is no queued turn to cancel. A permit here would belong
             // to a future request the caller has not even sent yet.
-            stop_held_work(table, name, false);
+            stop_held_work(table, name, None);
             return true;
         }
         if queued_work {
-            // Not registered yet: stop the already queued work at its wake.
+            // Not registered yet: bind the permit to work already queued.
+            slot.idle_stop_through = Some(through);
             slot.stop.notify_one();
         }
     }
@@ -2670,7 +2688,7 @@ fn signal_stop(table: &mut Table, name: &str) -> bool {
 
 /// Settle stopped holds without stopping their independent task. A late stop
 /// during settlement must leave unserved queued requests for the next turn.
-fn stop_held_work(table: &mut Table, name: &str, include_unread: bool) -> Vec<u64> {
+fn stop_held_work(table: &mut Table, name: &str, through: Option<u64>) -> Vec<u64> {
     let Some(slot) = slot_mut(table, name) else {
         return Vec::new();
     };
@@ -2681,8 +2699,8 @@ fn stop_held_work(table: &mut Table, name: &str, include_unread: bool) -> Vec<u6
         format!("{name} was stopped"),
         last.as_deref().or(forward.as_deref()),
     );
-    let requests = if include_unread {
-        cancel_requests(slot, &text)
+    let requests = if let Some(through) = through {
+        cancel_matching_requests(slot, &text, |request| request.id <= through)
     } else {
         let (held, keep): (Vec<_>, Vec<_>) = slot
             .pending
@@ -2721,6 +2739,7 @@ fn pause(table: &mut Table, name: &str, reason: String) -> Vec<u64> {
          again when the user next speaks."
     );
     slot.state = State::Paused(reason);
+    slot.idle_stop_through = None;
     let forward = slot.held_forward.take().is_some();
     slot.held_said = None;
     slot.held_last = None;
@@ -3283,10 +3302,13 @@ async fn drive(
                         {
                             if !slot.inbox.is_empty() {
                                 slot.stop.notify_one();
+                            } else {
+                                slot.idle_stop_through = None;
                             }
                             break 'stop Some(Vec::new());
                         }
-                        Some(stop_held_work(&mut table, &name, true))
+                        let through = slot.idle_stop_through.take();
+                        Some(stop_held_work(&mut table, &name, through))
                     };
                     let Some(answered) = answered else {
                         retired().await
@@ -3312,6 +3334,7 @@ async fn drive(
             if table.generation != generation {
                 break 'start None;
             }
+            let published_through = table.next_request;
             let Some(slot) = slot_mut(&mut table, &name) else {
                 break 'start None;
             };
@@ -3324,7 +3347,7 @@ async fn drive(
                     &name,
                     format!("a failure: {}", model_error(&error)),
                 );
-                Some((true, false))
+                Some((true, false, 0))
             } else {
                 // Only a held request or forward inherits earlier waits.
                 if !slot.pending.iter().any(|request| request.held.is_some())
@@ -3344,10 +3367,11 @@ async fn drive(
                     .pending
                     .iter()
                     .any(|request| request.carried || request.held.is_some());
-                Some((false, inherited_request))
+                let stop_through = slot.idle_stop_through.take().unwrap_or(published_through);
+                Some((false, inherited_request, stop_through))
             }
         };
-        let Some((paused, inherited_request)) = start else {
+        let Some((paused, inherited_request, stop_through)) = start else {
             retired().await
         };
         agents.touch();
@@ -3601,6 +3625,21 @@ async fn drive(
                 answer
             }))
         };
+        #[cfg(test)]
+        {
+            let gate = {
+                let mut gate = shared.running_gate.lock().unwrap();
+                if gate.as_ref().is_some_and(|gate| gate.name == name) {
+                    gate.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(gate) = gate {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+            }
+        }
         // A host shutdown is not a stop: the turn is dropped where it is and
         // the journal keeps saying it is running (RFC 0035).
         let mut suspending = false;
@@ -3707,7 +3746,7 @@ async fn drive(
             let stop_release = late_stop && waited_on.is_none();
             let stopped_forward = stop_release && slot.held_forward.is_some();
             let stopped_release = if stop_release {
-                stop_held_work(&mut table, &name, false)
+                stop_held_work(&mut table, &name, None)
             } else {
                 Vec::new()
             };
@@ -3746,6 +3785,9 @@ async fn drive(
                         }
                     }
                 }
+                Err(text) if failure.is_none() => cancel_matching_requests(slot, text, |request| {
+                    request.id <= stop_through || ids.contains(&request.id)
+                }),
                 Err(text) => cancel_requests(slot, text),
             };
             publish_requests(slot);
@@ -3856,7 +3898,7 @@ async fn drive(
                 answered.extend(pause(&mut table, &name, format!("a failure: {error}")));
             }
             if late_stop && (held.is_some() || still_waiting && forwards) {
-                answered.extend(stop_held_work(&mut table, &name, false));
+                answered.extend(stop_held_work(&mut table, &name, None));
                 held = None;
             }
             Some((answered, held))
