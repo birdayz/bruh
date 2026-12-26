@@ -527,6 +527,188 @@ async fn replay_keeps_the_durable_tail_after_a_failed_input_commit() {
 }
 
 #[tokio::test]
+async fn a_failed_append_does_not_consume_task_facts_or_release_result_gates() {
+    struct RejectResult(RecordingSession, Arc<AtomicUsize>);
+    impl SessionWriter for RejectResult {
+        fn path(&self) -> &Path {
+            self.0.path()
+        }
+        fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+            if records
+                .iter()
+                .any(|record| matches!(record, SessionRecord::Item(Item::ToolResult { .. })))
+            {
+                self.1.fetch_add(1, Ordering::SeqCst);
+                anyhow::bail!("injected journal append failure");
+            }
+            self.0.append_records(records)
+        }
+        fn sync(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    let journal = RecordingSession::default();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let mut agent = agent(Script::new(vec![]))
+        .with_session(Box::new(RejectResult(journal.clone(), attempts.clone())));
+    let (tx, _rx) = crate::event::channel();
+    let mut waiting = agent.state.clone();
+    waiting.begin_turn("run the build").unwrap();
+    waiting
+        .provider_returned(vec![call("c1", "script", "{}")])
+        .unwrap();
+    let prefix = waiting
+        .items()
+        .iter()
+        .cloned()
+        .map(SessionRecord::Item)
+        .collect::<Vec<_>>();
+    agent.commit_state(waiting, &prefix, &tx).unwrap();
+
+    let gate = agent.tasks.begin_result("c1");
+    let origin = crate::process::Journal::new(agent.session_path()).with_call("c1");
+    let owner = origin.clone().with_result_gate(Some(gate.clone()));
+    let first = agent.tasks.spawn_in(
+        owner.clone(),
+        "build",
+        "{}",
+        std::future::pending(),
+        tokio::time::Instant::now(),
+    );
+    let receipt = agent.tasks.promote(first);
+    assert!(!receipt.is_error);
+    assert!(owner.enter(async { agent.tasks.cancel(first) }).await);
+    let first_id = agent.tasks.public_id(first);
+
+    let mut next = agent.state.clone();
+    let at = next.tool_finished("c1", receipt).unwrap();
+    let batch = [SessionRecord::Item(next.items()[at].clone())];
+    let err = agent.commit_state(next, &batch, &tx).unwrap_err();
+    assert!(err.to_string().contains("session append failed"), "{err:#}");
+    let prematurely_released = gate.ready();
+
+    let second = agent.tasks.spawn_in(
+        origin,
+        "build",
+        "{}",
+        std::future::pending(),
+        tokio::time::Instant::now(),
+    );
+    assert!(!agent.tasks.promote(second).is_error);
+    let second_id = agent.tasks.public_id(second);
+    let err = agent
+        .commit_state(agent.state.clone(), &[], &tx)
+        .unwrap_err();
+    assert!(err.to_string().contains("reopen/replay"), "{err:#}");
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+    let preserved = agent.tasks.take_facts(&["c1"]);
+    assert_eq!((prematurely_released, preserved.facts.len()), (false, 3));
+    assert!(
+        matches!(preserved.facts.as_slice(), [Fact::TaskStarted(first), Fact::TaskStarted(second), Fact::TaskSettled { ids }] if first.id == first_id && second.id == second_id && ids == &[first_id])
+    );
+    assert_eq!(preserved.spools, crate::spool::task_spools("c1"));
+}
+
+#[tokio::test]
+async fn a_written_task_batch_is_confirmed_even_if_catalog_and_projection_fail() {
+    struct CatalogFailure(AtPath);
+    impl SessionWriter for CatalogFailure {
+        fn path(&self) -> &Path {
+            self.0.path()
+        }
+        fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+            self.0.append_records(records)?;
+            if records
+                .iter()
+                .any(|record| matches!(record, SessionRecord::Durable(Fact::TaskSettled { .. })))
+            {
+                return Err(
+                    crate::session::PostCommitError("injected catalog failure".into()).into(),
+                );
+            }
+            Ok(())
+        }
+        fn sync(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    struct RejectTaskFact;
+    impl crate::plugin::SessionPlugin for RejectTaskFact {
+        fn on_record(
+            &mut self,
+            record: &SessionRecord,
+            _: &mut crate::plugin::SessionCx<'_>,
+        ) -> Result<()> {
+            anyhow::ensure!(
+                !matches!(record, SessionRecord::Durable(Fact::TaskStarted(_))),
+                "injected projection failure"
+            );
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent.jsonl");
+    let spool = crate::spool::calls_dir(&path).join(crate::spool::dir_name("c1"));
+    std::fs::create_dir_all(&spool).unwrap();
+    let recorded = RecordingSession::default();
+    let mut agent = agent(Script::new(vec![]))
+        .with_session(Box::new(CatalogFailure(AtPath(recorded.clone(), path))))
+        .with_plugin("reject-task", |host| host.on_record(|| RejectTaskFact))
+        .unwrap();
+    let (tx, _rx) = crate::event::channel();
+    let mut waiting = agent.state.clone();
+    waiting.begin_turn("run the build").unwrap();
+    waiting
+        .provider_returned(vec![call("c1", "script", "{}")])
+        .unwrap();
+    let prefix = waiting
+        .items()
+        .iter()
+        .cloned()
+        .map(SessionRecord::Item)
+        .collect::<Vec<_>>();
+    agent.commit_state(waiting, &prefix, &tx).unwrap();
+
+    let gate = agent.tasks.begin_result("c1");
+    let origin = crate::process::Journal::new(agent.session_path())
+        .with_call("c1")
+        .with_result_gate(Some(gate.clone()));
+    let id = agent.tasks.spawn_in(
+        origin.clone(),
+        "build",
+        "{}",
+        std::future::pending(),
+        tokio::time::Instant::now(),
+    );
+    let receipt = agent.tasks.promote(id);
+    assert!(!receipt.is_error);
+    assert!(origin.enter(async { agent.tasks.cancel(id) }).await);
+    let mut next = agent.state.clone();
+    let at = next.tool_finished("c1", receipt).unwrap();
+    let batch = [SessionRecord::Item(next.items()[at].clone())];
+    assert!(spool.exists());
+    let err = agent.commit_state(next, &batch, &tx).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("injected projection failure"),
+        "{err:#}"
+    );
+
+    let committed = journal(&recorded);
+    let handle = agent.tasks.public_id(id);
+    assert!(matches!(committed.as_slice(), [.., result,
+        SessionRecord::Durable(Fact::TaskStarted(task)),
+        SessionRecord::Durable(Fact::TaskSettled { ids }),
+    ] if result == &batch[0] && task.id == handle && ids == &[handle]));
+    assert!(gate.ready());
+    assert!(agent.tasks.prepare_facts(&["c1"]).facts.is_empty());
+    assert!(!spool.exists(), "a committed settlement retires its spool");
+}
+
+#[tokio::test]
 async fn a_failed_notice_batch_does_not_discard_the_unattempted_text() {
     struct RefuseNotices(RecordingSession);
     impl SessionWriter for RefuseNotices {
