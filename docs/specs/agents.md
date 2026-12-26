@@ -236,9 +236,9 @@ not hold it forever. A turn that starts with neither a held request nor a held f
 earlier waits, so an unrelated collect does not hold a later reply.
 Cancelling the task ends the wait (a cancelled task is not outstanding), and an
 agent whose task table is gone was deleted, which answers anyway. Cancellation
-outside a turn does not wake the agent: the held work releases on the next
-input or an explicit Stop.
-Known gap: #182.
+outside a turn wakes the agent to release held work.
+Known gap: #182. Until this is fixed, an outside-turn cancellation releases
+held work on the next input or an explicit Stop.
 A completion already queued for a task a background script collects still
 wakes the agent. A quiet release uses the saved eligible final if it is still in
 memory; a restore keeps the wait but not this fallback text. Only requests covered by that eligible final use it. A request that joins a

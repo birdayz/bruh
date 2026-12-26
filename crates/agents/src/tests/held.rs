@@ -584,6 +584,7 @@ async fn silent_rehold(add_request: bool) {
     .await;
     assert!(root.pending_users().is_empty());
     assert!(tasks.cancel(id));
+    assert!(worker.is_empty(), "cancellation alone must not queue a wake");
     assert!(root.pending_users().is_empty());
     worker.push_plugin(note);
     until("the held request is answered", || {
@@ -1041,6 +1042,8 @@ lead was deleted"
             assert!(s.agents.has_pending_turns());
             replies.push(format!("[reply from lead]\n{saved}"));
             assert!(tasks.cancel(id));
+            let lead = inbox_of(&s.agents.shared.table.lock().unwrap(), "lead").unwrap();
+            assert!(lead.is_empty(), "cancellation alone must not queue a wake");
             assert!(matches!(
                 s.agents.send("digger", "lead", "wake").unwrap(),
                 Sent::Note
