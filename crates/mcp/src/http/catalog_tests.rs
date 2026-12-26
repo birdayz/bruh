@@ -318,6 +318,8 @@ impl StreamableHttpClient for Live {
                     json!({"tools":[auth, {"name":"query", "inputSchema":{"type":"object", "properties":{"location":{"type":"integer"}}, "required":["location"]}, "outputSchema":{"type":"object", "properties":{"revision":{"type":"integer"}}, "required":["revision"]}}]})
                 } else if phase == 1 || phase == 3 {
                     json!({"tools":[auth], "nextCursor":"more"})
+                } else if phase == 7 {
+                    json!({"tools":[auth], "ttlMs":120_000})
                 } else {
                     json!({"tools":[auth]})
                 }
@@ -551,7 +553,7 @@ async fn idle_get_notifications_publish_complete_http_catalogs_and_retractions()
 async fn http_calls_and_catalog_discovery_progress_independently() {
     let temp = tempfile::tempdir().unwrap();
     let (client, events) = Live::new(false);
-    let (_loader, hub, registry, reconciler) = fixture(client.clone(), temp.path()).await;
+    let (loader, hub, registry, reconciler) = fixture(client.clone(), temp.path()).await;
     client.change(&events, 1);
     tokio::time::timeout(Duration::from_secs(5), client.page_started.notified())
         .await
@@ -597,7 +599,9 @@ async fn http_calls_and_catalog_discovery_progress_independently() {
     client.page_gate.add_permits(1);
     ready(&reconciler, 2).await;
     client.call_blocked.store(false, Ordering::SeqCst);
-    let mut statuses = reconciler.statuses();
+    set_ttl(&loader, &hub, CatalogTtl::Seconds(0), None).await;
+    let snapshot = reconciler.runtime().current();
+    let revision = registry.snapshot().revision();
     client.change(&events, 1);
     tokio::time::timeout(Duration::from_secs(5), client.page_started.notified())
         .await
@@ -623,19 +627,12 @@ async fn http_calls_and_catalog_discovery_progress_independently() {
         "discovery was not held during the call"
     );
     assert_eq!(client.page_gate.available_permits(), 0);
-    client.page_gate.add_permits(1);
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if matches!(
-                statuses.recv().await.unwrap().state,
-                ApplyState::Ready { tools: 2, .. }
-            ) {
-                break;
-            }
-        }
-    })
-    .await
-    .unwrap();
+    // The identical pass emits no READY event. A TTL waiter settles after
+    // acknowledgment, whether it joins this pass or asks for the next one.
+    client.page_gate.add_permits(2);
+    assert!(registry.refresh().await.is_empty());
+    assert_eq!(registry.snapshot().revision(), revision);
+    assert!(Arc::ptr_eq(&snapshot, &reconciler.runtime().current()));
     assert_eq!(client.count("tools/call"), 2);
     assert_eq!(client.count("initialize"), 1);
     reconciler.close().await;
@@ -1449,6 +1446,7 @@ async fn dropping_the_catalog_receiver_ends_local_discovery_before_transport_shu
         service.peer().clone(),
         changes,
         None,
+        Vec::new(),
         move |_| {
             // Keep a unique destructor inside the task's closure so its drop
             // proves the worker exited, not merely that its output was fenced.
@@ -1710,6 +1708,37 @@ async fn ttl_follows_the_clock_and_a_failed_refresh_keeps_the_catalog() {
     assert_eq!(client.count("tools/list"), 3);
     assert_eq!(registry.names(), ["live.authenticate", "live.query"]);
     assert_eq!(reconciler.runtime().current().servers[0].generation, 1);
+    reconciler.close().await;
+    hub.close().await;
+}
+
+#[tokio::test]
+async fn unchanged_rediscovery_renews_freshness_and_replaces_the_server_ttl_hint() {
+    let temp = tempfile::tempdir().unwrap();
+    let (client, _events) = Live::new(false);
+    let (loader, hub, registry, reconciler) = fixture(client.clone(), temp.path()).await;
+    set_ttl(&loader, &hub, CatalogTtl::Seconds(180), None).await;
+    let revision = registry.snapshot().revision();
+    let snapshot = reconciler.runtime().current();
+    let elapse = |seconds| async move {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        tokio::time::resume();
+    };
+    elapse(181).await;
+    client.phase.store(7, Ordering::SeqCst);
+    assert!(registry.refresh().await.is_empty());
+    assert_eq!(client.count("tools/list"), 2);
+    assert_eq!(registry.snapshot().revision(), revision);
+    assert!(Arc::ptr_eq(&snapshot, &reconciler.runtime().current()));
+
+    elapse(110).await;
+    assert!(registry.refresh().await.is_empty());
+    assert_eq!(client.count("tools/list"), 2);
+    elapse(11).await;
+    assert!(registry.refresh().await.is_empty());
+    assert_eq!(client.count("tools/list"), 3);
+    assert_eq!(client.count("initialize"), 1);
     reconciler.close().await;
     hub.close().await;
 }

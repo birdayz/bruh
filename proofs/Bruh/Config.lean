@@ -23,7 +23,7 @@ One module per mechanism. Every definition that models code cites it as
 | `Writers` | `config/src/schema.rs:1448-1796, 2451-2468` | `locked_edit_applies_to_latest`, `refused_edit_is_noop` |
 | `Providers` | `cli/src/configuration/providers/live.rs:138-191` | `quiescent_converged`, `publish_only_current` |
 | `Tools` | `core/src/tool.rs:2428-2926`, `core/src/agent.rs:1992-2008` | `name_has_one_owner`, `closed_source_stays_closed`, `no_stranded_tool`, `calls_resolve_against_advertised` |
-| `Mcp` | `mcp/src/lib.rs:692-1557`, `mcp/src/shared.rs`, `mcp/src/stdio.rs:447-548` | `connection_owned_or_closing`, `published_is_current`, `removal_fences`, `Mounts.held_catalog_is_current`, `Mounts.mounts_do_not_steer_the_server`; refuted: `Call.send_after_revoke_reachable` |
+| `Mcp` | `mcp/src/lib.rs:693-1570`, `mcp/src/shared.rs`, `mcp/src/stdio.rs:449-550` | `connection_owned_or_closing`, `published_is_current`, `removal_fences`, `Mounts.held_catalog_is_current`, `Mounts.mounts_do_not_steer_the_server`; refuted: `Call.send_after_revoke_reachable` |
 
 `Bruh.Check` fails the build when a declaration here rests on an axiom other
 than `propext`, `Classical.choice` and `Quot.sound`, so none uses `sorryAx`.

@@ -8,7 +8,7 @@ request waits for the task its turn waits on"; `docs/specs/scheduling.md` "The d
 What is modelled
 * A *wait*: a request whose answer its requester awaits. It is *blocking* while the requester
   cannot end its turn or answer its own requesters before the answer comes: a foreground script
-  awaits it (`agents.ask`, `agents.spawn` with `wait: true`: crates/agents/src/script.rs:381-422,
+  awaits it (`agents.ask`, `agents.spawn` with `wait: true`: crates/agents/src/script.rs:383-424,
   crates/agents/src/answer.rs), or the requester's requests are held for the background script
   that awaits it (crates/agents/src/lib.rs:3754, 3780-3803).
 * An agent is *active* while its turn runs or it holds requests for a task.

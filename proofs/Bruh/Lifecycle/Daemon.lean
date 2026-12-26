@@ -3,9 +3,9 @@
 
   Models one conversation hosted by a daemon (`Conversation`,
   crates/web/src/conversation.rs): its watchers (`WatcherGuard`, conversation.rs:3225-3229,
-  3655-3662), the leases RPCs hold on it (`ConversationLease`, conversation.rs:3294-3297,
-  3664-3694), the hub's idle reaper (`Hub::reap`, conversation.rs:4292-4311; `idle_for`,
-  conversation.rs:3499-3513), and the root loop's numbered turns with their `Stopper`
+  3663-3670), the leases RPCs hold on it (`ConversationLease`, conversation.rs:3302-3305,
+  3672-3702), the hub's idle reaper (`Hub::reap`, conversation.rs:4340-4359; `idle_for`,
+  conversation.rs:3507-3521), and the root loop's numbered turns with their `Stopper`
   (crates/core/src/driver.rs:50-74, 294-315).
 
   Proved:
@@ -28,9 +28,9 @@ open Bruh.Lifecycle
 /-- One conversation hosted by a daemon (`Conversation`,
     crates/web/src/conversation.rs:47). -/
 structure Conv where
-  /-- In `Hub::live` (conversation.rs:4010-4018). -/
+  /-- In `Hub::live` (conversation.rs:4018-4026). -/
   live : Bool := true
-  /-- `closing_started` (conversation.rs:3286-3288). -/
+  /-- `closing_started` (conversation.rs:3294-3296). -/
   closing : Bool := false
   /-- Ghost: closed by the idle reaper rather than by a host shutdown. -/
   reaped : Bool := false
@@ -53,17 +53,17 @@ structure Conv where
   deriving DecidableEq, Repr
 
 /-- What clients, the root loop and the hub do to one conversation
-    (conversation.rs:4041-4050 leases, conversation.rs:4292-4311 the reaper,
+    (conversation.rs:4049-4058 leases, conversation.rs:4340-4359 the reaper,
     driver.rs:60-66 stops). -/
 inductive Act where
-  /-- An RPC takes a lease (`acquire_or_with`, conversation.rs:4041-4050). -/
+  /-- An RPC takes a lease (`acquire_or_with`, conversation.rs:4049-4058). -/
   | lease
   | unlease
   /-- `Watch` under a lease (`ConversationLease::watcher`). -/
   | watch
   /-- The attachment ends: `WatcherGuard::drop`. -/
   | detach
-  /-- `Send` under a lease (conversation.rs:3300-3315): refused once closing. -/
+  /-- `Send` under a lease (conversation.rs:3308-3323): refused once closing. -/
   | send
   /-- The root loop starts a turn for queued input (driver.rs:294-297). -/
   | turnStart
@@ -74,22 +74,22 @@ inductive Act where
   | stop (n : Nat)
   /-- Ten minutes pass with nobody watching. -/
   | tick
-  /-- `Hub::reap` (conversation.rs:4292-4311). -/
+  /-- `Hub::reap` (conversation.rs:4340-4359). -/
   | reap
   /-- The host shuts down or the conversation is deleted or switched away
       from: it closes whatever it is doing, by design. -/
   | hostClose
   deriving DecidableEq, Repr
 
-/-- `idle_for` (conversation.rs:3499-3513). -/
+/-- `idle_for` (conversation.rs:3507-3521). -/
 def Conv.idle (c : Conv) : Bool :=
   c.watchers == 0 && c.leases == 0 && !c.running && !c.work && c.quiet
 
 /-- The conversation's step function. Leases and watchers:
-    crates/web/src/conversation.rs:4041-4050, 3664-3694, 3655-3662; `Send`:
-    conversation.rs:3300-3315; the root loop's turns and `Stopper`:
+    crates/web/src/conversation.rs:4049-4058, 3672-3702, 3663-3670; `Send`:
+    conversation.rs:3308-3323; the root loop's turns and `Stopper`:
     crates/core/src/driver.rs:50-74, 294-315; `Hub::reap`:
-    conversation.rs:4292-4311. -/
+    conversation.rs:4340-4359. -/
 def apply (c : Conv) : Act → Conv
   | .lease => if c.live && !c.closing then { c with leases := c.leases + 1 } else c
   | .unlease => if c.leases > 0 then { c with leases := c.leases - 1, quiet := false } else c

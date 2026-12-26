@@ -102,11 +102,11 @@ pub trait Connection: Send + Sync + 'static {
 /// A pending on-demand rediscovery; see [`Connection::rediscover`].
 pub type Rediscovery = Pin<Box<dyn Future<Output = Result<(), ConnectError>> + Send>>;
 
-/// One complete replacement catalog from a connection's discovery worker.
+/// One complete discovery result from a connection's worker.
 pub struct Catalog {
     /// `None` acknowledges an unchanged catalog on this SDK connection.
     tools: Option<ToolSet>,
-    /// Rediscovery requests this catalog answers, resolved after publication.
+    /// Rediscovery requests settled after the reconciler acknowledges the result.
     waiters: Vec<oneshot::Sender<Result<(), ConnectError>>>,
     /// The server's `ttlMs` for this catalog; see [`Connected::with_ttl`].
     ttl: Option<Duration>,
@@ -1358,7 +1358,7 @@ fn finish(
                                             return Unhealthy { revision, id, generation, summary: "MCP reconciler stopped".into() };
                                         }
                                         let _ = ack.await;
-                                        // A rediscovery settles only once its catalog is current.
+                                        // A rediscovery settles after the reconciler processes it.
                                         for waiter in waiters {
                                             let _ = waiter.send(Ok(()));
                                         }
@@ -2041,7 +2041,7 @@ mod tests {
                 concurrency: Concurrency::Exclusive,
             },
         );
-        updates.send(Catalog::from(grown)).await.unwrap();
+        updates.send(Catalog::from(grown.clone())).await.unwrap();
         let status = next_state(&mut statuses, "docs", |state| {
             matches!(
                 state,
@@ -2066,6 +2066,23 @@ mod tests {
         let notices = mcp_notices(&later).await;
         assert_eq!(notices.len(), 1, "{notices:?}");
         assert!(mcp_notices(&plain).await.is_empty());
+
+        // A changed catalog dropping the conflicting tool must restore the
+        // server here even while the local owner still holds the name.
+        updates.send(Catalog::from(tools("docs.query"))).await.unwrap();
+        next_state(&mut statuses, "docs", |state| {
+            matches!(state, ApplyState::Ready { tools: 1, .. })
+        })
+        .await;
+        assert_eq!(later.names(), ["docs.extra", "docs.query"]);
+        assert!(later.get("docs.extra").unwrap().mcp_origin().is_none());
+        assert!(mcp_notices(&later).await.is_empty());
+        updates.send(Catalog::from(grown)).await.unwrap();
+        next_state(&mut statuses, "docs", |state| {
+            matches!(state, ApplyState::Ready { tools: 2, .. })
+        })
+        .await;
+        assert_eq!(later.names(), ["docs.extra"]);
 
         // An identical refresh retries the rejected mount without replacing
         // the healthy registry or emitting a new runtime snapshot.

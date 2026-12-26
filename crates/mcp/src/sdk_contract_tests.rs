@@ -333,7 +333,7 @@ async fn modern(http: bool) {
     changes.check().unwrap();
     let registry = Registry::new();
     let source = registry
-        .register_set(tool_set(&peer, definitions.tools))
+        .register_set(tool_set(&peer, definitions.tools.clone()))
         .unwrap();
     let build_peer = peer.clone();
     let mut updates = refresh.start(
@@ -341,12 +341,15 @@ async fn modern(http: bool) {
         peer,
         changes,
         None,
+        definitions.tools,
         move |definitions| Some(tool_set(&build_peer, definitions)),
         |error| panic!("SDK contract refresh failed: {error}"),
     );
     let publisher = tokio::spawn(async move {
-        while let Some(tools) = updates.recv().await {
-            source.set(tools.tools).unwrap();
+        while let Some(catalog) = updates.recv().await {
+            if let Some(tools) = catalog.tools {
+                source.set(tools).unwrap();
+            }
         }
     });
     names(&registry, &["sdk.authenticate"]).await;

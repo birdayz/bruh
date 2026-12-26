@@ -317,9 +317,10 @@ server's definitions, atomically including removals and schema changes. An
 identical translated catalog on the same live connection updates freshness
 (including the server's
 TTL hint) without replacing executors or republishing to healthy mounts. Mounts
-with a recorded collision still retry: at the level of the mount model this
-is a publication of the current catalog, which leaves successful mounts
-unchanged. Reconnects always publish fresh executors, even if the server
+with a recorded collision still retry. The mount model proves that this retry
+restores a mount whose collision cleared without changing the catalog version
+([`Bruh.Config.Mcp.Mounts.retry_restores_cleared_collision`](../../proofs/Bruh/Config/Mcp.lean)).
+Reconnects always publish fresh executors, even if the server
 advertises the same tools. Core observes replacements at the next model-step
 boundary; pinned snapshots keep their original executors on the discovering
 session. Exposure and output caps remain live policy on every publication.
@@ -374,9 +375,10 @@ are served by one pass. TTL requests arriving during discovery join that pass.
 A successful pass goes through the same bounded, acknowledged catalog channel
 as a notification, so generation and publication
 fences, exposure, output caps and READY counts apply unchanged and publications
-keep discovery order. The refresher returns only after that publication has
-been acknowledged, so the step's snapshot already contains the new tools and
-output schemas. Stdio and HTTP share this mechanism.
+keep discovery order. The refresher waits for the reconciler to acknowledge the
+discovery. The next step therefore sees the replacement if the catalog changed,
+or retains the current definitions (including any recovered mount) if not.
+Stdio and HTTP share this mechanism.
 
 A failed or timed-out TTL rediscovery keeps the connection and its previously
 published catalog: no tools are dropped and the step is not failed. It produces
