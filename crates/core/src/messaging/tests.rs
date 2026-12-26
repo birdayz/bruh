@@ -1942,6 +1942,82 @@ async fn interrupting_a_failed_turn_reports_its_requests_failed() {
     assert_eq!(outcomes[0].text, "the turn failed");
 }
 
+#[test]
+fn closing_an_idle_conversation_commits_its_repair_before_settlement() {
+    struct Pause;
+    #[async_trait::async_trait]
+    impl crate::stop::StopPolicy for Pause {
+        fn enabled(&self, _: &[SessionRecord]) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        async fn check(
+            &mut self,
+            _: crate::stop::StopSnapshot,
+            _: &mut dyn crate::InterceptorCx,
+        ) -> anyhow::Result<crate::stop::StopProposal> {
+            unreachable!("idle close does not call the model")
+        }
+        fn pause(&self, _: &[SessionRecord], _: &str) -> anyhow::Result<Vec<crate::PluginRecord>> {
+            Ok(vec![crate::PluginRecord::new(
+                "repair-test",
+                1,
+                serde_json::json!("paused"),
+            )])
+        }
+    }
+
+    struct CheckWriter(Writer, Recipient);
+    impl SessionWriter for CheckWriter {
+        fn path(&self) -> &Path {
+            self.0.path()
+        }
+        fn append_records(&mut self, records: &[SessionRecord]) -> anyhow::Result<()> {
+            assert!(self.1.validate().is_ok(), "admission closed before repair");
+            self.0.append_records(records)
+        }
+        fn sync(&mut self) -> anyhow::Result<()> {
+            self.0.sync()
+        }
+    }
+    struct CheckOutcome(Arc<Memory>, Arc<Observed>);
+    impl Observer for CheckOutcome {
+        fn accepted(&self, _: Acceptance) {
+            panic!("the request was unread");
+        }
+        fn finished(&self, outcome: Outcome) {
+            assert!(
+                self.0.records.lock().unwrap().iter().any(|record| {
+                    matches!(record, SessionRecord::Plugin(record) if record.payload == "paused")
+                }),
+                "outcome published before the repair append"
+            );
+            self.1.finished(outcome);
+        }
+    }
+
+    let agent = agent(vec![])
+        .with_plugin("repair-test", |host| host.stop_policy(Pause))
+        .unwrap();
+    let recipient = agent.inbox().recipient();
+    let memory = Arc::new(Memory::default());
+    let mut agent = agent.with_session(Box::new(CheckWriter(
+        Writer(memory.clone()),
+        recipient.clone(),
+    )));
+    let observed = Arc::new(Observed::default());
+    recipient
+        .admit(
+            envelope("unread", Kind::Request),
+            Arc::new(CheckOutcome(memory, observed.clone())),
+        )
+        .unwrap();
+    agent.close_conversation("closed").unwrap();
+    assert!(recipient.validate().is_err());
+    let outcomes = observed.outcomes.lock().unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].status, OutcomeStatus::Interrupted);
+}
+
 #[tokio::test]
 async fn closing_an_idle_conversation_with_a_poisoned_journal_reports_failure() {
     let mut agent = agent(vec![]).with_session(Box::new(Writer(Arc::new(Memory {
