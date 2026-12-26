@@ -1188,7 +1188,7 @@ async fn background_task_lifecycle_reaches_task_view_with_full_results_and_froze
             let Some(EntryKind::ToolResult(sent)) =
                 bruh_web::proto_conv::item_to_entry(&Item::ToolResult {
                     id: result.id.clone(),
-                    output: done.text.clone(),
+                    output: done.text.clone().into(),
                     output_kind: done.output_kind,
                     metadata: done.metadata.clone(),
                     elapsed: None,

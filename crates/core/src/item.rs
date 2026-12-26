@@ -6,6 +6,8 @@
 //! Anthropic call things.
 
 use serde::{Deserialize, Serialize};
+use std::io::{self, Write};
+use std::sync::{Arc, OnceLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -94,6 +96,141 @@ pub enum MessageOrigin {
     Agent,
 }
 
+/// Shared authoritative tool-result text. Model history, journal records and
+/// the remote transcript can refer to these bytes without copying them.
+#[derive(Clone, Debug, Default)]
+pub struct ResultBody(Option<Arc<Body>>);
+
+#[derive(Clone, Debug, Default)]
+struct Body {
+    text: String,
+    json_bytes: OnceLock<usize>,
+}
+
+impl ResultBody {
+    pub fn as_str(&self) -> &str {
+        self.0.as_ref().map_or("", |body| body.text.as_str())
+    }
+
+    /// Modify a derived view without changing other holders of this body.
+    pub(crate) fn make_mut(&mut self) -> &mut String {
+        let body = Arc::make_mut(self.0.get_or_insert_with(Default::default));
+        body.json_bytes.take();
+        &mut body.text
+    }
+
+    /// JSON string size, including its quotes, computed once per payload.
+    pub(crate) fn json_bytes(&self) -> usize {
+        self.0
+            .as_ref()
+            .map_or(2, |body| *body.json_bytes.get_or_init(|| json_bytes(self)))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn result_body_clones_share_bytes_until_changed_and_measure_their_current_text() {
+    let body = ResultBody::from("line\n\"quotes\"\\\u{001f}→");
+    let size = serde_json::to_vec(body.as_str()).unwrap().len();
+    assert_eq!(body.json_bytes(), size);
+    let mut derived = body.clone();
+    assert!(std::ptr::eq(derived.as_str(), body.as_str()));
+    derived.push('\n');
+    assert_eq!(derived.json_bytes(), size + 2);
+    assert_eq!(body.json_bytes(), size);
+    derived.clear();
+    assert_eq!(derived.json_bytes(), 2);
+    assert_eq!(derived, ResultBody::default());
+}
+
+impl std::ops::Deref for ResultBody {
+    type Target = String;
+
+    fn deref(&self) -> &String {
+        static EMPTY: String = String::new();
+        self.0.as_ref().map_or(&EMPTY, |body| &body.text)
+    }
+}
+
+impl std::ops::DerefMut for ResultBody {
+    fn deref_mut(&mut self) -> &mut String {
+        self.make_mut()
+    }
+}
+
+impl From<String> for ResultBody {
+    fn from(text: String) -> Self {
+        Self((!text.is_empty()).then(|| {
+            Arc::new(Body {
+                text,
+                json_bytes: OnceLock::new(),
+            })
+        }))
+    }
+}
+
+impl From<ResultBody> for String {
+    fn from(body: ResultBody) -> Self {
+        body.0.map_or_else(String::new, |body| {
+            Arc::try_unwrap(body).map_or_else(|shared| shared.text.clone(), |owned| owned.text)
+        })
+    }
+}
+
+impl From<&str> for ResultBody {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl PartialEq for ResultBody {
+    fn eq(&self, other: &Self) -> bool {
+        matches!((&self.0, &other.0), (Some(a), Some(b)) if Arc::ptr_eq(a, b))
+            || self.as_str() == other.as_str()
+    }
+}
+
+impl PartialEq<str> for ResultBody {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for ResultBody {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl std::fmt::Display for ResultBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.as_str().fmt(f)
+    }
+}
+
+impl Serialize for ResultBody {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+pub(crate) fn json_bytes(value: &impl Serialize) -> usize {
+    #[derive(Default)]
+    struct Count(usize);
+    impl Write for Count {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.0 += data.len();
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count::default();
+    serde_json::to_writer(&mut count, value).expect("conversation value serializes");
+    count.0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Item {
@@ -137,7 +274,7 @@ pub enum Item {
 
     ToolResult {
         id: String,
-        output: String,
+        output: ResultBody,
         /// Declares how to decode the one authoritative output body.
         #[serde(default, skip_serializing_if = "crate::tool::OutputKind::is_text")]
         output_kind: crate::tool::OutputKind,
@@ -253,7 +390,7 @@ impl<'de> Deserialize<'de> for Item {
                     .map_err(serde::de::Error::custom)?;
                 Self::ToolResult {
                     id,
-                    output,
+                    output: output.into(),
                     output_kind,
                     metadata,
                     elapsed,

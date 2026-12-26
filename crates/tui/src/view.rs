@@ -4309,7 +4309,7 @@ mod tests {
         );
         let result = Item::ToolResult {
             id: "raw".into(),
-            output: done.text,
+            output: done.text.into(),
             is_error: false,
             output_kind: done.output_kind,
             metadata: done.metadata,
@@ -4363,7 +4363,7 @@ mod tests {
             assert!(done.metadata.notes.is_empty());
             let item = Item::ToolResult {
                 id: "read".into(),
-                output: done.text,
+                output: done.text.into(),
                 is_error: false,
                 output_kind: done.output_kind,
                 metadata: done.metadata,

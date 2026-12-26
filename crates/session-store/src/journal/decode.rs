@@ -229,7 +229,7 @@ fn conversation<'de, A: MapAccess<'de>>(
                 .map_err(de::Error::custom)?;
             Item::ToolResult {
                 id: f.id,
-                output: f.output,
+                output: f.output.into(),
                 output_kind: f.output_kind,
                 metadata: f.metadata,
                 elapsed: f.elapsed,

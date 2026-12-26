@@ -315,7 +315,7 @@ fn execution_audit_round_trips_both_backends_without_entering_conversation() {
         });
         let typed = Item::ToolResult {
             id: "outer".into(),
-            output: serde_json::json!({"answer": 42}).to_string(),
+            output: serde_json::json!({"answer": 42}).to_string().into(),
             output_kind: bruh_core::tool::OutputKind::Json,
             metadata: bruh_core::tool::ResultMetadata {
                 computer: Some("devbox".into()),

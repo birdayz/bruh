@@ -384,6 +384,8 @@ a session switched mid-way measure half again its real size; without it, every
 session in the lab, up to 220 MB, came within 2.1% of the body the provider
 actually built, and never under it. These request levels are counted from the call
 about to be sent, not measured after the fact, so they are never stale. The
+escaped JSON length of a shared tool-result body is measured once per payload.
+A changed view, such as a fitted image with an output note, has a new length. The
 percentage matters for them as much as for tokens: the default engine resends
 the conversation, images included, so it has to run while that request still
 fits. Its recent suffix counts image bytes, so the images that survive are the

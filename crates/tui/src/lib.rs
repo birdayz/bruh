@@ -11191,7 +11191,7 @@ mod tests {
                 output_kind: Default::default(),
                 metadata: Default::default(),
                 id: (*id).into(),
-                output: format!("{id} says ok"),
+                output: format!("{id} says ok").into(),
                 is_error: false,
                 elapsed: None,
                 presentation: None,

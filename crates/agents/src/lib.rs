@@ -433,7 +433,7 @@ struct Shared {
     save: Mutex<()>,
     changed: watch::Sender<u64>,
     /// Every event of every agent's turns, by agent name.
-    events: tokio::sync::broadcast::Sender<(String, Event)>,
+    events: tokio::sync::broadcast::Sender<(String, Arc<Event>)>,
     /// Shut down: nothing more is installed.
     closed: std::sync::atomic::AtomicBool,
     /// Native tools each agent gets for itself ([`Agents::add_agent_tools`]).
@@ -979,7 +979,7 @@ impl Agents {
     /// a frontend that shows agents live. The root's are not here; its
     /// frontend already has them. A receiver that falls more than 4096 events
     /// behind is told it lagged, and should rebuild from the journals.
-    pub fn events(&self) -> tokio::sync::broadcast::Receiver<(String, Event)> {
+    pub fn events(&self) -> tokio::sync::broadcast::Receiver<(String, Arc<Event>)> {
         self.shared.events.subscribe()
     }
 
@@ -1059,7 +1059,7 @@ impl Agents {
             let _ = self
                 .shared
                 .events
-                .send((ROOT.to_string(), Event::Error(error)));
+                .send((ROOT.to_string(), Arc::new(Event::Error(error))));
         }
         self.shared
             .panel_changed
@@ -2477,10 +2477,10 @@ impl Agents {
         if let Some(dir) = unreadable {
             let _ = self.shared.events.send((
                 who.to_string(),
-                Event::Error(format!(
+                Arc::new(Event::Error(format!(
                     "agents: refused to overwrite unreadable manifest in {}",
                     dir.display()
-                )),
+                ))),
             ));
             return;
         }
@@ -2516,7 +2516,7 @@ fn snapshot_manifest(table: &Table) -> Option<(PathBuf, Vec<Spec>)> {
 }
 
 fn save_manifest(
-    events: &tokio::sync::broadcast::Sender<(String, Event)>,
+    events: &tokio::sync::broadcast::Sender<(String, Arc<Event>)>,
     who: &str,
     manifest: Option<(PathBuf, Vec<Spec>)>,
 ) {
@@ -2525,10 +2525,10 @@ fn save_manifest(
     {
         let _ = events.send((
             who.to_string(),
-            Event::Error(format!(
+            Arc::new(Event::Error(format!(
                 "agents: could not save {}: {error:#}",
                 dir.display()
-            )),
+            ))),
         ));
     }
 }
@@ -3444,7 +3444,7 @@ async fn drive(
                         break;
                     }
                     let settings_changed = matches!(&event, Event::SettingsChanged(_));
-                    let _ = agents.shared.events.send((name.clone(), event.clone()));
+                    let _ = agents.shared.events.send((name.clone(), Arc::new(event.clone())));
                     match event {
                         Event::ToolStart { id, name, args, .. } => {
                             let now = Instant::now();

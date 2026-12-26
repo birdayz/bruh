@@ -1127,7 +1127,7 @@ async fn naming_input_is_bounded_whatever_the_session_length() {
             }));
             records.push(SessionRecord::Item(Item::ToolResult {
                 id: format!("call-{n}"),
-                output: format!("TOOL-OUTPUT {}", "y".repeat(50_000)),
+                output: format!("TOOL-OUTPUT {}", "y".repeat(50_000)).into(),
                 output_kind: Default::default(),
                 metadata: Default::default(),
                 elapsed: None,

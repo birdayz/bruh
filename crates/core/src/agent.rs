@@ -1395,7 +1395,7 @@ impl Agent {
                         })
                         .unwrap_or_default();
                     let done = Done {
-                        text: output.clone(),
+                        text: output.to_string(),
                         output_kind: *output_kind,
                         metadata: metadata.clone(),
                         records: Vec::new(),

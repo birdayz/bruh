@@ -447,11 +447,11 @@ async fn local_children_have_distinct_persistent_scratchpads() {
                         output,
                         is_error,
                         ..
-                    }) = event
+                    }) = event.as_ref()
                     && id == "scratch"
                 {
                     assert!(!is_error, "{output}");
-                    break PathBuf::from(output);
+                    break PathBuf::from(output.as_str());
                 }
             }
         })
@@ -524,11 +524,11 @@ async fn scoped_node_operations_fail_explicitly_instead_of_using_a_controller_or
                     output,
                     is_error,
                     ..
-                }) = event
+                }) = event.as_ref()
                 && id == "node_scope"
             {
                 assert!(!is_error, "{output}");
-                break serde_json::from_str::<Value>(&output).unwrap();
+                break serde_json::from_str::<Value>(output).unwrap();
             }
         }
     })

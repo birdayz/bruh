@@ -206,10 +206,21 @@ fn key(image: &Image, edge: Option<u32>, bytes: Option<u64>) -> Key {
 /// `items` as the provider with `limits` should receive them: every image over
 /// its `image_edge` or `image_bytes` replaced by a copy that fits, and the
 /// result's text saying so. History is not changed.
-pub(crate) async fn view(mut items: Vec<Item>, limits: RequestLimits) -> Vec<Item> {
+pub(crate) async fn view(items: Vec<Item>, limits: RequestLimits) -> Vec<Item> {
+    fitted_view(items.into(), limits).await.into_owned()
+}
+
+pub(crate) async fn fitted_view(
+    mut items: std::borrow::Cow<'_, [Item]>,
+    limits: RequestLimits,
+) -> std::borrow::Cow<'_, [Item]> {
     let edge = limits.image_edge.map(|edge| edge.max(IMAGE_EDGE_FLOOR));
     let max_bytes = limits.image_bytes;
-    if edge.is_none() && max_bytes.is_none() {
+    if (edge.is_none() && max_bytes.is_none())
+        || !items
+            .iter()
+            .any(|item| matches!(item, Item::ToolResult { images, .. } if !images.is_empty()))
+    {
         return items;
     }
     let keys: Vec<Vec<Key>> = items
@@ -253,7 +264,14 @@ pub(crate) async fn view(mut items: Vec<Item>, limits: RequestLimits) -> Vec<Ite
         }
     }
     let fitted = FITTED.lock().unwrap();
-    for (item, keys) in items.iter_mut().zip(&keys) {
+    if !keys
+        .iter()
+        .flatten()
+        .any(|key| matches!(fitted.get(key), Some(Some(_))))
+    {
+        return items;
+    }
+    for (item, keys) in items.to_mut().iter_mut().zip(&keys) {
         let Item::ToolResult { images, output, .. } = item else {
             continue;
         };
@@ -261,7 +279,10 @@ pub(crate) async fn view(mut items: Vec<Item>, limits: RequestLimits) -> Vec<Ite
         for (n, (image, key)) in images.iter_mut().zip(keys).enumerate() {
             if let Some(Some(copy)) = fitted.get(key) {
                 *image = copy.image.clone();
-                push_note(output, format!("[image{}: {}]", which(n, count), copy.note));
+                push_note(
+                    output.make_mut(),
+                    format!("[image{}: {}]", which(n, count), copy.note),
+                );
             }
         }
     }

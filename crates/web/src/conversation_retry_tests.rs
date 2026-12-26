@@ -17,10 +17,10 @@ fn boundary(fallback: bool) -> Event {
     }
 }
 
-fn texts(entries: &[pb::Entry]) -> Vec<&str> {
+fn texts(entries: &[impl std::borrow::Borrow<pb::Entry>]) -> Vec<&str> {
     entries
         .iter()
-        .filter_map(|entry| match &entry.kind {
+        .filter_map(|entry| match &entry.borrow().kind {
             Some(Kind::Message(message)) => Some(message.text.as_str()),
             Some(Kind::Reasoning(reasoning)) => Some(reasoning.text.as_str()),
             _ => None,
@@ -340,7 +340,7 @@ fn a_steps_usage_stamps_each_reasoning_item_with_its_own_time() {
         opaque: None,
     };
     let answer = Item::assistant("done");
-    let thought = |entries: &[pb::Entry]| -> Vec<Option<u64>> {
+    let thought = |entries: &[SettledEntry]| -> Vec<Option<u64>> {
         entries
             .iter()
             .filter_map(|entry| match &entry.kind {

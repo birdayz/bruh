@@ -80,7 +80,7 @@ struct CandidateSession {
     session: Session,
     provider: Arc<awaits::Gated>,
     entered: mpsc::UnboundedReceiver<String>,
-    events: broadcast::Receiver<(String, Event)>,
+    events: broadcast::Receiver<(String, Arc<Event>)>,
     checking: Arc<Notify>,
 }
 

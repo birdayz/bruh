@@ -72,7 +72,7 @@ struct Session {
     factory: Arc<Fixture>,
     root: Agent,
     dir: tempfile::TempDir,
-    events: tokio::sync::broadcast::Receiver<(String, Event)>,
+    events: tokio::sync::broadcast::Receiver<(String, Arc<Event>)>,
 }
 
 impl Session {
@@ -163,13 +163,14 @@ impl Session {
                         output,
                         is_error,
                         ..
-                    }) = event
+                    }) = event.as_ref()
                     && id == "child_script"
                 {
                     // The scripts return JSON text.
                     break (
-                        serde_json::from_str(&output).unwrap_or(Value::String(output)),
-                        is_error,
+                        serde_json::from_str(output)
+                            .unwrap_or_else(|_| Value::String(output.to_string())),
+                        *is_error,
                     );
                 }
             }

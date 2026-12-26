@@ -342,7 +342,7 @@ mod tests {
         ui.fold_event(
             Event::ToolEnd {
                 id: "call".into(),
-                output: text.clone(),
+                output: text.clone().into(),
                 is_error: false,
                 elapsed: None,
                 presentation: None,

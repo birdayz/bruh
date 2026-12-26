@@ -276,7 +276,7 @@ async fn a_summary_request_over_the_providers_limits_leaves_out_its_oldest_image
         });
         history.push(Item::ToolResult {
             id: format!("c{n}"),
-            output: format!("drawn {n}"),
+            output: format!("drawn {n}").into(),
             output_kind: Default::default(),
             metadata: Default::default(),
             is_error: false,

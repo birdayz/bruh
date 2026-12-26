@@ -86,7 +86,7 @@ async fn child_failure_report_reaches_humans_but_not_creator_reply_or_next_reque
     assert_eq!(entry.cost.output, 3);
     let human_events: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
     assert!(human_events.iter().any(|(name, event)| name == "helper"
-        && matches!(event, Event::Error(error) if error.contains(SECRET))));
+        && matches!(event.as_ref(), Event::Error(error) if error.contains(SECRET))));
     let (tx, _) = bruh_core::event::channel();
     s.root.run_pending(&tx).await.unwrap();
     let listed = results(&s.root);

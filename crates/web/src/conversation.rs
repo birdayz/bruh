@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, ensure};
 use bruh_core::driver::{self, News, Stopper};
 use bruh_core::inbox::Inbox;
-use bruh_core::item::{Cost, MessageOrigin};
+use bruh_core::item::{Cost, MessageOrigin, ResultBody};
 use bruh_core::plugin::Commands;
 use bruh_core::provider::ProviderId;
 use bruh_core::session::{Meta, SessionRecord};
@@ -135,7 +135,7 @@ struct AgentView {
     measured: bool,
     /// Settled entries; only ever appended to, or a result enriched in place,
     /// so an index names the same entry for the life of the view.
-    transcript: Vec<pb::Entry>,
+    transcript: Vec<SettledEntry>,
     /// Names this transcript's indices to clients; a new view gets a new one.
     epoch: u64,
     /// Changes only when an existing settled entry is enriched in place.
@@ -147,6 +147,63 @@ struct AgentView {
     /// Transcript indices of reasoning settled since the last main usage: the
     /// step whose thinking time that usage will carry.
     unthought: Vec<usize>,
+}
+
+/// The display fields of a settled entry, with its potentially large tool
+/// result held by reference to the same body as the journal. Only materialize
+/// that string when publishing a change, snapshot or page.
+#[derive(Clone, Debug, PartialEq)]
+struct SettledEntry {
+    proto: pb::Entry,
+    body: Option<ResultBody>,
+}
+
+impl SettledEntry {
+    fn new(proto: pb::Entry, body: Option<ResultBody>) -> Self {
+        Self { proto, body }
+    }
+
+    fn to_proto(&self) -> pb::Entry {
+        self.clone().into_proto()
+    }
+
+    fn into_proto(self) -> pb::Entry {
+        let mut proto = self.proto;
+        if let (Some(Kind::ToolResult(result)), Some(body)) = (&mut proto.kind, &self.body) {
+            result.output = body.as_str().to_owned();
+        }
+        proto
+    }
+
+    fn encoded_len(&self) -> usize {
+        use buffa::encoding::varint_len;
+        let shell = self.proto.encoded_len() as usize;
+        match (&self.proto.kind, &self.body) {
+            (Some(Kind::ToolResult(result)), Some(body)) if !body.is_empty() => {
+                // ToolResult.output has a one-byte field tag. Growing the
+                // nested message can also grow Entry.tool_result's length.
+                let before = result.encoded_len();
+                let field = 1 + varint_len(body.len() as u64) + body.len();
+                shell + field + varint_len(before as u64 + field as u64) - varint_len(before as u64)
+            }
+            _ => shell,
+        }
+    }
+}
+
+#[cfg(test)]
+impl std::borrow::Borrow<pb::Entry> for SettledEntry {
+    fn borrow(&self) -> &pb::Entry {
+        &self.proto
+    }
+}
+
+impl std::ops::Deref for SettledEntry {
+    type Target = pb::Entry;
+
+    fn deref(&self) -> &pb::Entry {
+        &self.proto
+    }
 }
 
 /// The host's projection of one agent's events into what `Watch` carries
@@ -236,7 +293,7 @@ impl AgentView {
         for past in past {
             match past {
                 Past::Item(item) => {
-                    view.settle(entry(&item));
+                    view.settle(stored_entry(&item));
                 }
                 Past::Thinking(thinking) => {
                     view.thought(&thinking);
@@ -264,7 +321,7 @@ impl AgentView {
                 && let Some(Kind::Reasoning(reasoning)) = self
                     .transcript
                     .get_mut(index)
-                    .and_then(|entry| entry.kind.as_mut())
+                    .and_then(|entry| entry.proto.kind.as_mut())
             {
                 reasoning.thinking_ms = Some(ms);
             }
@@ -293,12 +350,13 @@ impl AgentView {
         cursor: Option<&pb::TranscriptCursor>,
     ) -> pb::Agent {
         let resumed = cursor.and_then(|cursor| self.resume_end(cursor, budget));
-        let start = resumed.unwrap_or_else(|| {
-            crate::window::start(&self.transcript, self.transcript.len(), budget)
-        });
+        let start = resumed.unwrap_or_else(|| self.window_start(self.transcript.len(), budget));
         pb::Agent {
             status: self.status().into(),
-            transcript: self.transcript[start..].to_vec(),
+            transcript: self.transcript[start..]
+                .iter()
+                .map(SettledEntry::to_proto)
+                .collect(),
             streaming_text: self.text.clone(),
             streaming_reasoning: self.reasoning.clone(),
             delivery: self.delivery.clone().into(),
@@ -339,7 +397,7 @@ impl AgentView {
         let suffix = self.transcript.get(end..)?;
         let mut remaining = budget as u64;
         for entry in suffix {
-            remaining = remaining.checked_sub(u64::from(entry.encoded_len()))?;
+            remaining = remaining.checked_sub(entry.encoded_len() as u64)?;
         }
         let start = usize::try_from(cursor.start).ok()?;
         let mut calls: HashSet<&str> = self.transcript[start..end]
@@ -379,10 +437,26 @@ impl AgentView {
         }
     }
 
+    fn window_start(&self, before: usize, budget: usize) -> usize {
+        crate::window::start(
+            &self.transcript,
+            before,
+            budget,
+            |e| &e.proto,
+            SettledEntry::encoded_len,
+        )
+    }
+
     /// The page of settled entries ending just before `before`, and its start.
     fn page(&self, before: usize) -> (Vec<pb::Entry>, usize) {
-        let start = crate::window::start(&self.transcript, before, crate::window::PAGE_BUDGET);
-        (self.transcript[start..before].to_vec(), start)
+        let start = self.window_start(before, crate::window::PAGE_BUDGET);
+        (
+            self.transcript[start..before]
+                .iter()
+                .map(SettledEntry::to_proto)
+                .collect(),
+            start,
+        )
     }
 
     fn status(&self) -> pb::AgentStatus {
@@ -394,7 +468,7 @@ impl AgentView {
 
     /// Append a settled entry unless it is already there; the streamed text
     /// of its kind is now part of it.
-    fn settle(&mut self, mut entry: pb::Entry) -> Option<pb::Entry> {
+    fn settle(&mut self, mut entry: SettledEntry) -> Option<&SettledEntry> {
         match &entry.kind {
             Some(Kind::ToolCall(call)) if !self.calls.insert(call.id.clone()) => return None,
             Some(Kind::ToolResult(result)) if !self.results.insert(result.id.clone()) => {
@@ -419,7 +493,7 @@ impl AgentView {
                 {
                     return None;
                 }
-                if let Some(Kind::ToolResult(result)) = &mut entry.kind {
+                if let Some(Kind::ToolResult(result)) = &mut entry.proto.kind {
                     if result.presentation_json.is_none() {
                         result.presentation_json = old.presentation_json.clone();
                         result.effects = old.effects.clone();
@@ -431,9 +505,9 @@ impl AgentView {
                 if *previous == entry {
                     return None;
                 }
-                *previous = entry.clone();
+                *previous = entry;
                 self.revision += 1;
-                return Some(entry);
+                return Some(previous);
             }
             Some(Kind::Message(message))
                 if message.role.as_known() == Some(pb::message::Role::ROLE_ASSISTANT) =>
@@ -445,14 +519,14 @@ impl AgentView {
                 if entry.failed_attempt != Some(true) {
                     self.unthought.push(self.transcript.len());
                 }
-                if let Some(Kind::Reasoning(reasoning)) = &mut entry.kind {
+                if let Some(Kind::Reasoning(reasoning)) = &mut entry.proto.kind {
                     reasoning.index = self.transcript.len() as u64;
                 }
             }
             _ => {}
         }
-        self.transcript.push(entry.clone());
-        Some(entry)
+        self.transcript.push(entry);
+        self.transcript.last()
     }
 
     fn delivery(&mut self, snapshot: &bruh_core::delivery::Snapshot) -> Option<Change> {
@@ -498,8 +572,8 @@ impl AgentView {
         for item in items {
             let mut entry = entry(&item);
             entry.failed_attempt = Some(true);
-            if let Some(entry) = self.settle(entry) {
-                changes.push(Change::Entry(Box::new(entry)));
+            if let Some(entry) = self.settle(SettledEntry::new(entry, None)) {
+                changes.push(Change::Entry(Box::new(entry.to_proto())));
             }
         }
         changes
@@ -542,8 +616,8 @@ impl AgentView {
                 })));
             }
             Event::Item(item) => {
-                if let Some(entry) = self.settle(entry(item)) {
-                    changes.push(Change::Entry(Box::new(entry)));
+                if let Some(entry) = self.settle(stored_entry(item)) {
+                    changes.push(Change::Entry(Box::new(entry.to_proto())));
                 }
             }
             Event::ToolStart { id, name, args, of } => {
@@ -566,8 +640,8 @@ impl AgentView {
                     }))),
                     ..Default::default()
                 };
-                if let Some(entry) = self.settle(call) {
-                    changes.push(Change::Entry(Box::new(entry)));
+                if let Some(entry) = self.settle(SettledEntry::new(call, None)) {
+                    changes.push(Change::Entry(Box::new(entry.to_proto())));
                 }
             }
             Event::ToolEnd {
@@ -584,7 +658,6 @@ impl AgentView {
                 let result = pb::Entry {
                     kind: Some(Kind::ToolResult(Box::new(pb::ToolResult {
                         id: id.clone(),
-                        output: output.clone(),
                         output_kind: output_kind_proto(*output_kind).into(),
                         metadata_json: metadata_json(metadata),
                         is_error: *is_error,
@@ -595,8 +668,8 @@ impl AgentView {
                     }))),
                     ..Default::default()
                 };
-                if let Some(entry) = self.settle(result) {
-                    changes.push(Change::Entry(Box::new(entry)));
+                if let Some(entry) = self.settle(SettledEntry::new(result, Some(output.clone()))) {
+                    changes.push(Change::Entry(Box::new(entry.to_proto())));
                 }
                 self.status.activity = Default::default();
                 status = true;
@@ -974,6 +1047,39 @@ mod execution_tests {
     use bruh_core::tool::{CodeExecution, ToolPresentation};
 
     #[test]
+    fn settled_result_keeps_its_shared_body_and_counts_exact_wire_bytes() {
+        for len in [0, 1, 120, 127, 128, 16_380, 16_384] {
+            let item = Item::ToolResult {
+                id: "test".into(),
+                output: "x".repeat(len).into(),
+                output_kind: Default::default(),
+                metadata: Default::default(),
+                elapsed: Some(Duration::from_millis(10)),
+                is_error: false,
+                presentation: None,
+                synthetic: None,
+                images: Vec::new(),
+            };
+            let Item::ToolResult { output, .. } = &item else {
+                unreachable!()
+            };
+            let mut view = AgentView::with_history("root", [item.clone()]);
+            let stored = &mut view.transcript[0];
+            assert!(std::ptr::eq(
+                output.as_str(),
+                stored.body.as_ref().unwrap().as_str()
+            ));
+            stored.proto.failed_attempt = Some(false);
+            let wire = stored.to_proto();
+            assert_eq!(stored.encoded_len(), wire.encoded_len() as usize);
+            let Some(Kind::ToolResult(result)) = wire.kind else {
+                panic!("tool result")
+            };
+            assert_eq!(result.output, output.as_str());
+        }
+    }
+
+    #[test]
     fn typed_result_metadata_survives_live_and_resumed_transport() {
         use bruh_core::tool::{OutputKind, ResultMetadata};
         for output_kind in [OutputKind::RawText, OutputKind::Json, OutputKind::Text] {
@@ -1003,7 +1109,7 @@ mod execution_tests {
                 synthetic: None,
                 images: vec![],
             });
-            for entry in [&live.transcript[0], &resumed] {
+            for entry in [&live.transcript[0].to_proto(), &resumed] {
                 let Some(Kind::ToolResult(result)) = &entry.kind else {
                     panic!("tool result")
                 };
@@ -1067,7 +1173,8 @@ mod execution_tests {
         assert_eq!(updates.len(), 1);
         assert!(view.fold(&Event::Item(item)).is_empty());
         assert_eq!(view.transcript.len(), 1);
-        let Some(Kind::ToolResult(result)) = &view.transcript[0].kind else {
+        let live = view.transcript[0].to_proto();
+        let Some(Kind::ToolResult(result)) = &live.kind else {
             panic!("tool result")
         };
         assert_eq!(result.images.len(), 1);
@@ -1259,6 +1366,11 @@ mod execution_tests {
 /// An item as the browser shows it: attachment manifests and browser activity
 /// become cards and provider opaque data stays behind.
 pub fn entry(item: &Item) -> pb::Entry {
+    stored_entry(item).into_proto()
+}
+
+fn stored_entry(item: &Item) -> SettledEntry {
+    let mut body = None;
     let kind = match item {
         Item::Message {
             role, text, origin, ..
@@ -1340,9 +1452,9 @@ pub fn entry(item: &Item) -> pb::Entry {
         } => {
             let (presentation_json, effects) =
                 crate::effects::presentation_to_proto(presentation.as_ref());
+            body = Some(output.clone());
             Kind::ToolResult(Box::new(pb::ToolResult {
                 id: id.clone(),
-                output: output.clone(),
                 output_kind: output_kind_proto(*output_kind).into(),
                 metadata_json: metadata_json(metadata),
                 is_error: *is_error,
@@ -1370,10 +1482,13 @@ pub fn entry(item: &Item) -> pb::Entry {
             }))
         }
     };
-    pb::Entry {
-        kind: Some(kind),
-        ..Default::default()
-    }
+    SettledEntry::new(
+        pb::Entry {
+            kind: Some(kind),
+            ..Default::default()
+        },
+        body,
+    )
 }
 
 /// The presentation journaled with each result, by the result's place in
@@ -2551,7 +2666,8 @@ impl Conversation {
                     let interrupted: Vec<pb::Entry> =
                         ended.interrupted.iter().flatten().map(entry).collect();
                     for item in ended.interrupted.iter().flatten() {
-                        if let Some(entry) = root.settle(entry(item)) {
+                        if let Some(entry) = root.settle(stored_entry(item)) {
+                            let entry = entry.to_proto();
                             self.publish(root.update(Change::Entry(Box::new(entry))));
                         }
                     }
@@ -2623,7 +2739,7 @@ impl Conversation {
     async fn watch_agents(
         self: &Arc<Self>,
         agents: bruh_agents::Agents,
-        mut events: broadcast::Receiver<(String, Event)>,
+        mut events: broadcast::Receiver<(String, Arc<Event>)>,
     ) {
         let mut changed = agents.subscribe();
         loop {
@@ -2636,10 +2752,12 @@ impl Conversation {
                         if !self.view.lock().unwrap().agents.iter().any(|agent| agent.status.name == name) {
                             self.refresh_agents();
                         }
-                        let event = if matches!(event, Event::Delivery(_)) {
+                        let delivery;
+                        let event = if matches!(event.as_ref(), Event::Delivery(_)) {
                             let Some(snapshot) = agents.delivery(&name) else { continue };
-                            Event::Delivery(snapshot)
-                        } else { event };
+                            delivery = Event::Delivery(snapshot);
+                            &delivery
+                        } else { event.as_ref() };
                         let mut view = self.view.lock().unwrap();
                         let at = match view.agents.iter().position(|a| a.status.name == name) {
                             Some(at) => at,
@@ -2657,7 +2775,7 @@ impl Conversation {
                             continue;
                         }
                         let saved_status = agent.status.clone();
-                        let mut changes = agent.fold(&event);
+                        let mut changes = agent.fold(event);
                         agent.status = saved_status;
                         changes.retain(|c| !matches!(c, Change::Status(_)));
                         for change in changes {

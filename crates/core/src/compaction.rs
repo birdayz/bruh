@@ -760,15 +760,15 @@ impl CompactorInterceptor {
 
     #[cfg(test)]
     fn should_compact(&self, call: &ModelCall) -> bool {
-        should_compact(call, self.compactor.trigger(call).unwrap())
+        should_compact(call, &call.history, self.compactor.trigger(call).unwrap())
     }
 }
 
 /// Whether `trigger` fires for this call, never later than the ceiling: a
 /// percentage above it is taken as the ceiling, and a token count is clamped
 /// to the ceiling's share of the window when the window is known.
-fn should_compact(call: &ModelCall, trigger: Trigger) -> bool {
-    let levels = levels(call);
+fn should_compact(call: &ModelCall, history: &[Item], trigger: Trigger) -> bool {
+    let levels = levels(call, history);
     match trigger {
         Trigger::Percent(percent) => {
             let percent = percent.min(CEILING_PERCENT);
@@ -810,9 +810,8 @@ impl Level {
 /// measured input against the window, and the request about to be sent against the provider's request
 /// limits. The request levels are counted from this call, so unlike the token
 /// level they are never stale.
-fn levels(call: &ModelCall) -> [Level; 3] {
-    let images = call
-        .history
+fn levels(call: &ModelCall, history: &[Item]) -> [Level; 3] {
+    let images = history
         .iter()
         .map(|item| match item {
             Item::ToolResult { images, .. } => images.len() as u64,
@@ -833,7 +832,12 @@ fn levels(call: &ModelCall) -> [Level; 3] {
         },
         Level {
             name: "request size",
-            used: Some(request_bytes(call)),
+            used: Some(request_bytes_of(
+                &call.model,
+                &call.system,
+                history,
+                &call.tools,
+            )),
             limit: info.request_limits.bytes,
         },
     ]
@@ -850,6 +854,7 @@ fn levels(call: &ModelCall) -> [Level; 3] {
 /// within 2.1% of the body actually sent, and never under it. Matched by model
 /// rather than provider name, so a payload tagged under a provider's former
 /// name still counts.
+#[cfg(test)]
 fn request_bytes(call: &ModelCall) -> u64 {
     request_bytes_of(&call.model, &call.system, &call.history, &call.tools)
 }
@@ -866,9 +871,7 @@ pub(crate) fn request_bytes_of(
             let foreign = item
                 .opaque()
                 .filter(|opaque| opaque.model != model)
-                .map_or(0, |opaque| {
-                    serde_json::to_vec(opaque).expect("Opaque serializes").len()
-                });
+                .map_or(0, |opaque| crate::item::json_bytes(opaque));
             item_bytes(item).saturating_sub(foreign)
         })
         .sum();
@@ -932,7 +935,7 @@ pub(crate) fn fit_auxiliary(
             let image = carried.remove(0);
             images -= 1;
             bytes = bytes.saturating_sub(image.data.len() as u64) + NOTE.len() as u64;
-            output.push_str(NOTE);
+            output.make_mut().push_str(NOTE);
         }
     }
     items
@@ -947,30 +950,26 @@ impl ModelInterceptor for CompactorInterceptor {
         cx: &mut dyn InterceptorCx,
     ) -> Result<Response> {
         // Measured as it will be sent: each image fitted to this provider.
-        let sent = ModelCall {
-            provider: call.provider.clone(),
-            model: call.model.clone(),
-            model_info: call.model_info,
-            effort: call.effort.clone(),
-            system: call.system.clone(),
-            history: crate::images::view(call.history.clone(), call.model_info.request_limits)
-                .await,
-            tools: call.tools.clone(),
-        };
+        let sent = crate::images::fitted_view(
+            call.history.as_slice().into(),
+            call.model_info.request_limits,
+        )
+        .await;
         // One generation for the decision and the compaction it starts: a
         // reload meanwhile applies from the next step.
         let instance = self.compactor.generations.pin()?;
-        let trigger = instance.triggers.resolve(&sent.provider, &sent.model);
-        if should_compact(&sent, trigger) {
+        let trigger = instance.triggers.resolve(&call.provider, &call.model);
+        if should_compact(&call, &sent, trigger) {
             let history = self
                 .compactor
-                .compact_with(&instance, &call.history, &sent.provider, &sent.model, cx)
+                .compact_with(&instance, &call.history, &call.provider, &call.model, cx)
                 .await
                 .context("automatic compaction failed")?
                 .filter(|history| history != &call.history);
             if let Some(history) = history {
                 call.history = history;
-            } else if let Some(level) = levels(&sent).iter().find(|level| level.reaches(100)) {
+            } else if let Some(level) = levels(&call, &sent).iter().find(|level| level.reaches(100))
+            {
                 anyhow::bail!(
                     "automatic compaction could not reduce history at the {} limit; \
                      reduce the latest input/tool output or start a new session",
@@ -1475,7 +1474,27 @@ fn item_bytes(item: &Item) -> usize {
         Item::ToolResult { images, .. } => images.iter().map(|i| i.data.len()).sum(),
         _ => 0,
     };
-    serde_json::to_vec(item).expect("Item serializes").len() + images
+    let body_bytes = if let Item::ToolResult {
+        id, output, output_kind, metadata, elapsed, is_error, synthetic, ..
+    } = item {
+        // Serialize the same envelope, substituting only the cached text
+        // length. Do not copy transient images or presentation to do so.
+        let shell = Item::ToolResult {
+            id: id.clone(),
+            output: Default::default(),
+            output_kind: *output_kind,
+            metadata: metadata.clone(),
+            elapsed: *elapsed,
+            is_error: *is_error,
+            synthetic: *synthetic,
+            presentation: None,
+            images: Vec::new(),
+        };
+        crate::item::json_bytes(&shell) + output.json_bytes() - 2
+    } else {
+        crate::item::json_bytes(item)
+    };
+    body_bytes + images
 }
 
 #[cfg(test)]
@@ -1790,7 +1809,7 @@ fn summary_input(history: &[Item]) -> Vec<Item> {
                         "preview": preview,
                         "note": "old output omitted while compacting; re-run the tool if needed",
                     })
-                    .to_string(),
+                    .to_string().into(),
                     output_kind: crate::tool::OutputKind::Text,
                     metadata,
                     is_error: *is_error,
@@ -2797,6 +2816,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cached_result_size_matches_serialization_plus_images() {
+        let item = Item::ToolResult {
+            id: "escaped\" id".into(),
+            output: "line\n\"quotes\"\\\u{001f}→".into(),
+            output_kind: crate::tool::OutputKind::RawText,
+            metadata: crate::tool::ResultMetadata {
+                notes: vec!["a note\n".into()],
+                ..Default::default()
+            },
+            elapsed: Some(std::time::Duration::from_secs(2)),
+            is_error: true,
+            presentation: None,
+            synthetic: Some(crate::item::Synthetic::MayHaveRun),
+            images: vec![crate::item::Image {
+                data: "QUJD".into(),
+                media_type: "image/png".into(),
+            }],
+        };
+        let expected = serde_json::to_vec(&item).unwrap().len() + 4;
+        assert_eq!(item_bytes(&item), expected);
+        assert_eq!(item_bytes(&item.clone()), expected);
+    }
+
     #[tokio::test]
     async fn large_old_tool_results_are_marked_before_summarising() {
         let history = vec![
@@ -2809,7 +2852,7 @@ mod tests {
             },
             Item::ToolResult {
                 id: "c1".into(),
-                output: "x".repeat(10_000),
+                output: "x".repeat(10_000).into(),
                 output_kind: Default::default(),
                 metadata: Default::default(),
                 is_error: false,

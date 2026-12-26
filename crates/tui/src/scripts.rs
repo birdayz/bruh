@@ -770,7 +770,7 @@ mod tests {
                     },
                     bruh_core::Item::ToolResult {
                         id: id.into(),
-                        output: String::new(),
+                        output: Default::default(),
                         is_error: false,
                         presentation: Some(presentation.clone()),
                         output_kind: Default::default(),
