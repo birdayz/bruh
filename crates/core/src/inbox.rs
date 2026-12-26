@@ -879,12 +879,20 @@ impl Inbox {
             .filter(|entry| !entry.is_stale(generation))
             .filter_map(|entry| entry.stored.as_ref().map(|stored| stored.id.clone()))
             .collect();
+        let mut pending = Vec::new();
+        let mut before = std::collections::HashMap::new();
         for entry in entries {
             if accepted.contains(&entry.id) {
                 done.push(entry.id);
                 continue;
             }
             if !queued.insert(entry.id.clone()) {
+                // The next retained input anchors the missing entries which
+                // preceded it in durable enqueue order. Keep its existing ID
+                // and position relative to the other retained inputs.
+                if !pending.is_empty() {
+                    before.insert(entry.id, std::mem::take(&mut pending));
+                }
                 continue;
             }
             let (item, request) = match entry.input {
@@ -907,8 +915,26 @@ impl Inbox {
                 store: store.clone(),
             };
             queue.enqueue_stored(item, Some(stored));
+            pending.push(queue.entries.pop_back().expect("just enqueued"));
             restored += 1;
         }
+        if !before.is_empty() {
+            let mut merged = VecDeque::with_capacity(queue.entries.len() + restored);
+            for entry in queue.entries.drain(..) {
+                if !entry.is_stale(generation)
+                    && let Some(missing) = entry
+                        .stored
+                        .as_ref()
+                        .and_then(|stored| before.remove(&stored.id))
+                {
+                    merged.extend(missing);
+                }
+                merged.push_back(entry);
+            }
+            debug_assert!(before.is_empty(), "each anchor was selected from the queue");
+            queue.entries = merged;
+        }
+        queue.entries.extend(pending);
         // A deferred writer can open its store late. Publish it only after
         // enqueuing the snapshot, so a first producer's put cannot appear
         // both in this snapshot and in its own enqueue.

@@ -957,8 +957,10 @@ theorem commit_failure_keeps_slice_tail {M B : Nat} (s : Sys) (k : Nat)
     (hk : k < (drain M B s.running s.queue).1.length) :
     let (slice, rest) := drain M B s.running s.queue
     let tail := (slice.drop k).drop 1
-    let t := { s with queue := tail ++ rest, log := s.log ++ slice.take k,
-                     dropped := s.dropped ++ (slice.drop k).take 1 }
+    let t := { s with
+      queue := tail ++ rest
+      log := s.log ++ slice.take k
+      dropped := s.dropped ++ (slice.drop k).take 1 }
     FStep M B s t ∧ ∀ e ∈ tail, e ∈ t.queue :=
   ⟨FStep.drainFail s k hk, fun _ he => List.mem_append_left _ he⟩
 
@@ -966,7 +968,8 @@ theorem commit_failure_keeps_slice_tail {M B : Nat} (s : Sys) (k : Nat)
 again. (The trace that refuted "no loss" before #112 failed the second commit; failing the first
 shows the tail coming back.) -/
 theorem commit_failure_requeues_the_second :
-    ∃ s : Sys, FReach 32 65536 s ∧ (⟨1, .user, 7⟩ : Entry) ∈ s.queue := by
+    ∃ s : Sys, FReach 32 65536 s ∧ (⟨0, .user, 5⟩ : Entry) ∈ s.dropped ∧
+      (⟨1, .user, 7⟩ : Entry) ∈ s.queue := by
   refine ⟨_, FReach.step (FReach.step (FReach.step FReach.init
     (FStep.ok (Step.enqueue {} .user 5))) (FStep.ok (Step.enqueue _ .user 7)))
     (FStep.drainFail _ 0 (by decide)), ?_⟩

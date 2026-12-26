@@ -402,9 +402,11 @@ front of the queue in their order
 ([`Bruh.Loop.Inbox.commit_failure_keeps_slice_tail`](../../proofs/Bruh/Loop/Inbox.lean)).
 Entries no longer marked queued, for example after revocation, are skipped.
 The session is poisoned and has to be reopened. Replay restores unaccepted
-entries from the [durable inbox](session.md). When the commit that fails is the
-batch of task notices claimed so far, those notices' markers are discarded and
-not put back; the entry that was to follow is queued again.
+entries from the [durable inbox](session.md). If replay retains the queued tail,
+restored inputs retain their original order relative to that tail, rather than
+joining behind it. When the commit that fails is the batch of task notices
+claimed so far, those notices' markers are discarded and not put back; the
+entry that was to follow is queued again.
 
 ## The root's loop
 
