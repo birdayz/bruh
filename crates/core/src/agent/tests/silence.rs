@@ -397,7 +397,7 @@ async fn silence_to_a_reply_that_came_with_control_work_is_still_an_error() {
 async fn nonsilent_measured_failure_is_not_accepted_or_retried_as_silence() {
     let recorded = RecordingSession::default();
     let mut a = Agent::new(
-        Arc::new(MeasuredFailureProvider),
+        Arc::new(MeasuredFailureProvider { wrapped: false }),
         Registry::new(),
         ToolCtx {
             cwd: std::env::temp_dir(),

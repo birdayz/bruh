@@ -217,7 +217,7 @@ async fn measured_failure_does_not_replace_the_previous_final_response() {
     let (tx, _rx) = crate::event::channel();
     agent.run("first", &tx).await.unwrap();
     agent
-        .switch_provider(Arc::new(MeasuredFailureProvider))
+        .switch_provider(Arc::new(MeasuredFailureProvider { wrapped: false }))
         .unwrap();
     assert!(agent.run("next", &tx).await.is_err());
     assert!(matches!(
