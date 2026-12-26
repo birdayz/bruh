@@ -74,8 +74,9 @@ pub enum Event {
     /// authoritative record.
     Item(Item),
 
-    /// A committed main response ended its tool exchange, or verified silent
-    /// completion cleared its answer. This is a candidate, not turn completion.
+    /// A committed main response ended its tool exchange. This is a candidate,
+    /// not turn completion. A verified silent step emits none: it does not
+    /// unsay a final already given in the turn.
     FinalResponse {
         text: Option<String>,
     },

@@ -463,9 +463,10 @@ theorem crossed_reachable : Reach (fun a b => a ≠ b) false crossed := by
   exact Reach.step h3 (Step.accept _ 1 (fun _ => true) (by decide)
     ⟨⟨0, 1, true, false⟩, by decide, rfl, rfl, rfl⟩)
 
-/-- **Refuted across sessions: "no deadlock".** With the only guard "not itself" and no
+/-- **Where "no deadlock" ends: across sessions.** With the only guard "not itself" and no
 deadline, two session roots can each await the other: a reachable state where both turns run,
-both requests are consumed, and no step is possible. Only a deadline ends it. -/
+both requests are consumed, and no step is possible. Only a deadline ends it; that is the
+decided behaviour, with the deadlines as its bound (`docs/specs/session-messaging.md`, #111). -/
 theorem cross_session_ask_cycle_deadlocks :
     Reach (fun a b => a ≠ b) false crossed ∧ ¬ crossed.quiescent ∧
       ∀ t, ¬ Step (fun a b => a ≠ b) false crossed t := by

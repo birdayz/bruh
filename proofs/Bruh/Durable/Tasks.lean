@@ -16,11 +16,12 @@ restart"):
   and `TaskSettled` in the batch of what ends the task for the model: the
   notice of its loss, the result of the collect, the result of the cancel.
 
-The transitions below commit them that way. Whether the live task table
-releases its queued facts into those batches is the `Bruh.Lifecycle` audit's
-subject; it found executions where it does not (its findings G1 and G2, and
-F4 in this audit's report), and for those executions the theorems here do not
-apply.
+The transitions below commit them that way. H-receipt models a direct
+background call whose result contains the receipt. A script's result need
+not contain receipts for its nested calls, which are released by the owning
+invocation's result gate. The release rules are specified separately in
+`Bruh.Lifecycle.TaskFacts.applyFixed` (findings G1–G3). The line citations
+below describe the pinned revision before that fix.
 
 Code modelled:
 

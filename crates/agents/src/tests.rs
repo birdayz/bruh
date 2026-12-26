@@ -811,19 +811,55 @@ fn request_ids_come_from_committed_agent_input() {
 }
 
 #[test]
-fn joining_input_clears_the_final_candidate_but_keeps_committed_partial_work() {
-    for input in [
+fn a_joining_request_clears_the_final_candidate_but_keeps_committed_partial_work() {
+    let mut reply = TurnReply::default();
+    reply.record(&Item::assistant("committed partial work"));
+    reply.final_text = Some("superseded candidate".into());
+    reply.record(&Item::user_from(
         "[request #4 from root]\njoin this turn",
+        Some(MessageOrigin::Agent),
+    ));
+    assert!(reply.final_reply().is_none());
+    assert_eq!(reply.reply(), "(no reply)");
+    assert_eq!(reply.last(), Some("committed partial work"));
+}
+
+/// A final given to a human or a note before a descendant's reply joined is not
+/// that reply's result: silence to the reply forwards nothing uphill.
+#[test]
+fn a_reply_joining_after_a_final_to_a_note_clears_it() {
+    let mut reply = TurnReply::default();
+    reply.record(&Item::user_from(
+        "[note from peer]\nfyi",
+        Some(MessageOrigin::Agent),
+    ));
+    reply.final_text = Some("noted".into());
+    reply.record(&Item::user_from(
+        "[reply from digger to #2]\nfound it",
+        Some(MessageOrigin::Agent),
+    ));
+    assert!(reply.final_reply().is_none());
+}
+
+/// A joined reply asks for no answer (#108): the final already given stays the
+/// answer until the model gives another one.
+#[test]
+fn a_joining_reply_keeps_the_final_already_given() {
+    for input in [
         "[reply from helper]\ncontinue this turn",
         "[reply from helper to #2, #3]\ncontinue this turn",
     ] {
         let mut reply = TurnReply::default();
-        reply.record(&Item::assistant("committed partial work"));
-        reply.final_text = Some("superseded candidate".into());
+        reply.record(&Item::user_from(
+            "[request #1 from root]\nwhat is it?",
+            Some(MessageOrigin::Agent),
+        ));
+        reply.final_text = Some("the answer".into());
         reply.record(&Item::user_from(input, Some(MessageOrigin::Agent)));
-        assert!(reply.final_reply().is_none());
-        assert_eq!(reply.reply(), "(no reply)");
-        assert_eq!(reply.last(), Some("committed partial work"));
+        assert_eq!(reply.reply(), "the answer");
+        assert_eq!(reply.sources.len(), 1);
+        reply.final_text = Some("a later final".into());
+        assert_eq!(reply.reply(), "a later final");
     }
 }
 
@@ -965,6 +1001,44 @@ async fn a_creator_silent_after_a_descendant_reply_forwards_nothing() {
     assert_eq!(
         s.root.inbox().pending_users(),
         ["[reply from lead to #1]\nDelegated; waiting for results."]
+    );
+}
+
+/// #108: a request is answered with a final message; a note joins the same
+/// turn and the model says nothing to it. The requester still gets the final.
+#[tokio::test]
+async fn silence_to_a_joined_note_keeps_the_answer_already_given() {
+    let (provider, mut entered) = awaits::Gated::new(
+        serde_json::json!([
+            { "agent": "helper", "text": "The answer is 42." },
+            { "agent": "helper", "usage": { "input": 100, "output": 2 } },
+        ]),
+        &["helper"],
+    );
+    let s = session(provider.clone());
+    s.agents
+        .create(ROOT, create_request("helper"))
+        .await
+        .unwrap();
+    s.agents.create(ROOT, create_request("peer")).await.unwrap();
+    s.agents
+        .send(ROOT, "helper", "what is the answer?")
+        .unwrap();
+    awaits::entered(&mut entered, "helper").await;
+    assert!(matches!(
+        s.agents.send("peer", "helper", "fyi: unrelated").unwrap(),
+        Sent::Note
+    ));
+    provider.open("helper");
+    awaits::entered(&mut entered, "helper").await;
+    provider.open("helper");
+    idle(&s.agents).await;
+    let helper = s.agents.entry("helper").unwrap();
+    assert_eq!(helper.turns, 1, "the note joined the turn that answered");
+    assert_eq!(helper.last_reply.as_deref(), Some("The answer is 42."));
+    assert_eq!(
+        s.root.inbox().pending_users(),
+        ["[reply from helper to #1]\nThe answer is 42."]
     );
 }
 

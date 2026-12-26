@@ -245,10 +245,6 @@ impl Ledger {
         self.final_text = final_text;
     }
 
-    pub(crate) fn silent(&mut self) {
-        self.final_text = None;
-    }
-
     pub(crate) fn discard(&mut self, ids: &[u64], reason: &str) -> Vec<Notice> {
         let mut notices = Vec::new();
         for id in ids {

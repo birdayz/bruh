@@ -845,6 +845,73 @@ async fn cancellation_during_result_preparation_releases_a_taken_handoff() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_coordinator_failure_is_not_collectible_during_reply_fallback() {
+    use crate::execution::{Ending, Handoffs, Settle};
+    use serde_json::Value;
+    use std::task::{Context, Poll, Waker};
+
+    struct Recovery {
+        starting: oneshot::Sender<Result<Value, String>>,
+        release: std::sync::mpsc::Receiver<()>,
+    }
+    impl Settle for Recovery {
+        fn lost(self: Box<Self>, result: Result<Value, String>) {
+            self.starting.send(result).unwrap();
+            self.release.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+    }
+
+    let (_, tasks, _) = setup(1);
+    let handoffs = Handoffs::new();
+    let (starting, started) = oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let ticket = handoffs
+        .put_settled(
+            Box::pin(std::future::ready(Ok(Value::from("exact reply")))),
+            Box::new(Recovery {
+                starting,
+                release: blocked,
+            }),
+        )
+        .ok()
+        .unwrap();
+    let ending = Ending::new(handoffs.clone());
+    let id = tasks.spawn_coordinator(
+        "script",
+        "{}",
+        async move {
+            assert_eq!(
+                handoffs.poll(ticket, &mut Context::from_waker(Waker::noop())),
+                Poll::Ready(Some(Ok(Value::from("exact reply"))))
+            );
+            Done::err("failed after taking reply")
+        },
+        tokio::time::Instant::now(),
+        Some(ending),
+    );
+    tasks.promote(id);
+    let reply = tokio::time::timeout(Duration::from_secs(10), started)
+        .await
+        .unwrap()
+        .unwrap();
+    let state_during_fallback = tasks.state(id);
+    let early = tasks.collect_now(id);
+    release.send(()).unwrap();
+    assert_eq!(reply, Ok(Value::from("exact reply")));
+    assert_eq!(state_during_fallback, Some(State::Running));
+    assert!(
+        !early.text.contains("failed after taking reply"),
+        "{}",
+        early.text
+    );
+    let result = tokio::time::timeout(Duration::from_secs(10), tasks.wait_result(id))
+        .await
+        .unwrap();
+    assert!(result.is_error);
+    assert_eq!(result.text, "failed after taking reply");
+}
+
 #[tokio::test]
 async fn a_coordinator_with_its_own_deadline_is_waited_for() {
     let (_inbox, _tasks, batch) = setup(1);

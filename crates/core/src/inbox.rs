@@ -50,6 +50,7 @@ impl Entry {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Envelope {
+    order: u64,
     pub input_id: Option<u64>,
     pub entry: Entry,
     /// Where this entry is kept durably until it is accepted (RFC 0035).
@@ -122,6 +123,7 @@ impl std::ops::Deref for Envelope {
 #[derive(Default)]
 struct Queue {
     entries: VecDeque<Envelope>,
+    next_entry: u64,
     /// The current journal's durable inbox, when it has one.
     durable: Option<Arc<dyn crate::session::DurableInbox>>,
     delivery: crate::delivery::Ledger,
@@ -165,7 +167,9 @@ impl Queue {
             )),
             Entry::Action(_) => None,
         };
+        self.next_entry += 1;
         self.entries.push_back(Envelope {
+            order: self.next_entry,
             input_id,
             entry,
             stored,
@@ -523,10 +527,6 @@ impl Inbox {
         Ok(())
     }
 
-    pub(crate) fn silent_message_response(&self) {
-        self.inner.queue.lock().unwrap().messages.silent();
-    }
-
     pub(crate) fn finish_message_turn(
         &self,
         status: crate::messaging::OutcomeStatus,
@@ -874,9 +874,21 @@ impl Inbox {
     ) -> anyhow::Result<usize> {
         let mut restored = 0;
         let mut done = Vec::new();
-        for entry in store.list()? {
+        // Use the handle already shared by producers if one was installed.
+        let store = self.inner.queue.lock().unwrap().durable.clone().unwrap_or(store);
+        let entries = store.list()?;
+        let mut queue = self.inner.queue.lock().unwrap();
+        let generation = queue.generation;
+        let mut queued: std::collections::HashSet<_> = queue.entries.iter()
+            .filter(|entry| !entry.is_stale(generation))
+            .filter_map(|entry| entry.stored.as_ref().map(|stored| stored.id.clone()))
+            .collect();
+        for entry in entries {
             if accepted.contains(&entry.id) {
                 done.push(entry.id);
+                continue;
+            }
+            if !queued.insert(entry.id.clone()) {
                 continue;
             }
             let (item, request) = match entry.input {
@@ -890,7 +902,6 @@ impl Inbox {
                     let mut input = PluginInput::new(text, Vec::new());
                     input.origin = origin;
                     input.answer_optional = answer_optional;
-                    let generation = self.generation();
                     (Entry::Plugin { input, generation }, request)
                 }
             };
@@ -899,8 +910,20 @@ impl Inbox {
                 request,
                 store: store.clone(),
             };
-            self.push_stored(item, Some(stored));
+            queue.enqueue_stored(item, Some(stored));
             restored += 1;
+        }
+        // A deferred writer can open its store late. Publish it only after
+        // enqueuing the snapshot, so a first producer's put cannot appear
+        // both in this snapshot and in its own enqueue.
+        queue.durable.get_or_insert(store.clone());
+        if restored > 0 {
+            queue.revision += 1;
+        }
+        drop(queue);
+        if restored > 0 {
+            self.notify_changed();
+            self.inner.wake.notify_one();
         }
         if !done.is_empty() {
             let _ = store.remove(&done);
@@ -1107,8 +1130,16 @@ impl Inbox {
     pub(crate) fn generation(&self) -> u64 {
         self.inner.queue.lock().unwrap().generation
     }
+    #[cfg(test)]
     pub(crate) fn new_session(&self) {
-        self.replace_session_identity(None);
+        self.replace_session_identity(None, None);
+    }
+
+    /// Reload the same journal (`Agent::resume` or `Agent::recover`).
+    /// Keep its unaccepted durable entries and their delivery IDs. Entries
+    /// left behind by a previous executor are queued by `restore_durable`.
+    pub(crate) fn reload_session(&self, accepted: &std::collections::BTreeSet<String>) {
+        self.replace_session_identity(None, Some(accepted));
     }
 
     /// Start the conversation at `path`, whose durable inbox is `durable`.
@@ -1119,10 +1150,14 @@ impl Inbox {
         path: Option<std::path::PathBuf>,
         durable: Option<Arc<dyn crate::session::DurableInbox>>,
     ) {
-        self.replace_session_identity(Some((path, durable)));
+        self.replace_session_identity(Some((path, durable)), None);
     }
 
-    fn replace_session_identity(&self, session: Option<SessionIdentity>) {
+    fn replace_session_identity(
+        &self,
+        session: Option<SessionIdentity>,
+        reload: Option<&std::collections::BTreeSet<String>>,
+    ) {
         #[cfg(test)]
         let _settlement = self.lock_message_settlement();
         #[cfg(not(test))]
@@ -1138,18 +1173,11 @@ impl Inbox {
             true,
             true,
         );
+        let previous_generation = queue.generation;
         queue.generation += 1;
         queue.messages.live = true;
         queue.revision += 1;
         queue.boundary_compaction = None;
-        for input in &mut queue.delivery.inputs {
-            if input.state == crate::delivery::State::Accepted
-                || (input.state == crate::delivery::State::Queued && input.operation_id.is_none())
-            {
-                input.state = crate::delivery::State::Discarded;
-                input.reason = Some("conversation replaced; not submitted".into());
-            }
-        }
         queue.pending_switch = None;
         queue.sealed_for_switch = false;
         queue.turn_from_handoff = false;
@@ -1160,13 +1188,45 @@ impl Inbox {
         // Retain invalidated native input until the agent can publish its
         // disposition. It is never eligible in the replacement conversation.
         let mut forgotten = Vec::new();
-        queue.entries.retain(|entry| {
+        let mut retained = std::collections::HashSet::new();
+        let mut accepted_on_reload = std::collections::HashSet::new();
+        let generation = queue.generation;
+        let store = queue.durable.clone();
+        queue.entries.retain_mut(|entry| {
+            // A put can complete just as the inbox switches to another store.
+            // Do not retag an entry that still belongs to the old one.
+            if let Some(accepted) = reload
+                && !entry.is_stale(previous_generation)
+                && let Some(stored) = &entry.stored
+                && store.as_ref().is_some_and(|store| Arc::ptr_eq(store, &stored.store))
+            {
+                if accepted.contains(&stored.id) {
+                    accepted_on_reload.extend(entry.input_id);
+                    return false;
+                }
+                if let Entry::Plugin { generation: tagged, .. } = &mut entry.entry {
+                    *tagged = generation;
+                }
+                retained.extend(entry.input_id);
+                return true;
+            }
             let keep = matches!(entry.entry, Entry::TaskFinished(_) | Entry::Plugin { .. });
             if !keep {
                 forgotten.extend(entry.stored.clone());
             }
             keep
         });
+        queue.delivery.inputs.retain(|input| !accepted_on_reload.contains(&input.id));
+        for input in &mut queue.delivery.inputs {
+            if retained.contains(&input.id) {
+                input.generation = generation;
+            } else if input.state == crate::delivery::State::Accepted
+                || (input.state == crate::delivery::State::Queued && input.operation_id.is_none())
+            {
+                input.state = crate::delivery::State::Discarded;
+                input.reason = Some("conversation replaced; not submitted".into());
+            }
+        }
         drop(queue);
         Stored::forget(forgotten);
         for notice in notices {
@@ -1708,7 +1768,7 @@ impl Inbox {
     /// Commands block subsequent user intent, not current-work feedback. Stale
     /// native input is also acquired for disposition, never model delivery. The
     /// first entry always moves even if it alone exceeds the byte budget.
-    pub(crate) fn drain_tracked(&self) -> (Vec<Envelope>, crate::delivery::Acceptance) {
+    pub(crate) fn drain_tracked(&self) -> Drained {
         let mut queue = self.inner.queue.lock().unwrap();
         let mut user_blocked = queue.user_intents_blocked();
         let generation = queue.generation;
@@ -1753,17 +1813,70 @@ impl Inbox {
                 self.inner.wake.notify_one();
             }
         }
-        let acceptance = crate::delivery::Acceptance {
-            inbox: self.clone(),
-            ids: out.iter().filter_map(|entry| entry.input_id).collect(),
-        };
-        (out, acceptance)
+        Drained {
+            pending: out.into(),
+            acceptance: crate::delivery::Acceptance {
+                inbox: self.clone(),
+                ids: Vec::new(),
+            },
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn drain(&self) -> Vec<Entry> {
-        let (entries, _acceptance) = self.drain_tracked();
-        entries.into_iter().map(|envelope| envelope.entry).collect()
+        self.drain_tracked()
+            .map(|envelope| envelope.entry)
+            .collect()
+    }
+}
+
+/// An input slice acquired by the driver. Only attempted entries belong to
+/// the delivery guard; an early return puts the unattempted tail back.
+pub(crate) struct Drained {
+    pending: VecDeque<Envelope>,
+    acceptance: crate::delivery::Acceptance,
+}
+
+impl Iterator for Drained {
+    type Item = Envelope;
+
+    fn next(&mut self) -> Option<Envelope> {
+        let envelope = self.pending.pop_front()?;
+        self.acceptance.ids.extend(envelope.input_id);
+        Some(envelope)
+    }
+}
+
+impl Drained {
+    /// A known pre-append failure can retry the current envelope too.
+    pub(crate) fn retry(&mut self, envelope: Envelope) {
+        if envelope.input_id.is_some() {
+            debug_assert_eq!(self.acceptance.ids.last().copied(), envelope.input_id);
+            self.acceptance.ids.pop();
+        }
+        self.pending.push_front(envelope);
+    }
+}
+
+impl Drop for Drained {
+    fn drop(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let inbox = &self.acceptance.inbox;
+        let mut queue = inbox.inner.queue.lock().unwrap();
+        // A slice can skip blocked actions/human inputs. Restore their exact
+        // order relative to the tail and any arrivals during acceptance.
+        // This is not a producer submission. Advancing its revision would
+        // defeat the driver's no-progress park after a failed commit.
+        queue.entries.append(&mut self.pending);
+        queue
+            .entries
+            .make_contiguous()
+            .sort_unstable_by_key(|envelope| envelope.order);
+        drop(queue);
+        inbox.notify_changed();
+        inbox.inner.wake.notify_one();
     }
 }
 

@@ -35,10 +35,10 @@ pub trait Release: Send {
     fn release(self: Box<Self>);
 }
 
-/// What becomes of a taken value when its execution ends.
+/// Fallback for a ready value that the execution cannot keep.
 pub trait Settle: Send {
-    /// The execution failed, hit a limit or was cancelled after taking the
-    /// value: `value` is what it took.
+    /// Invoked after an unsuccessful provisional take, or immediately from
+    /// polling a ready value that overflowed the budget (never observed).
     fn lost(self: Box<Self>, value: Result<Value, String>);
 }
 
@@ -277,8 +277,34 @@ impl Ending {
         Self(Some(handoffs))
     }
 
-    /// The execution ended without being cancelled; `returned` when it
-    /// returned rather than failing or hitting a limit.
+    /// Route any replies already owed to the inbox before publishing a result.
+    /// A successful provisional take and an owned agent still depend on
+    /// whether the operation manager accepts the result or cancellation wins.
+    pub(crate) fn before_publish(&self, success: bool) {
+        let Some(handoffs) = &self.0 else { return };
+        let (values, untaken, lost) = {
+            let mut state = handoffs.0.lock().unwrap();
+            state.ended = true;
+            let lost = if !success || state.limit_hit {
+                std::mem::take(&mut state.taken)
+            } else {
+                Vec::new()
+            };
+            (
+                std::mem::take(&mut state.values),
+                std::mem::take(&mut state.settles),
+                lost,
+            )
+        };
+        drop(values);
+        drop(untaken);
+        for (settle, value) in lost {
+            settle.lost(value);
+        }
+    }
+
+    /// The result was accepted without being cancelled; `returned` when it
+    /// succeeded rather than failing or hitting a limit.
     pub(crate) fn finish(mut self, returned: bool) {
         if let Some(handoffs) = self.0.take() {
             if returned {

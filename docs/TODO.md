@@ -18,8 +18,8 @@ Specs live in `docs/specs/`; this is the queue, not the design of record.
       the card may be missing. Fix: the coordinator waits for its submitted
       fact settlements before building its result.
 - [ ] Reused tool call IDs. A call ID reused within one conversation (a
-      provider repeating an ID, two calls with one ID in a response, our hashed
-      ID rewriting colliding) is keyed by ID everywhere: core restores a
+      provider repeating an ID across responses, our hashed ID rewriting
+      colliding) is keyed by ID everywhere: core restores a
       result's presentation by call ID (so a reused ID, or a background
       script's final audit after its receipt, can decorate another result),
       the web transcript merges a second exchange into the first, and live

@@ -9,9 +9,9 @@
 
   | module | models | headline theorems |
   |---|---|---|
-  | `Tasks`, `TasksOwn` | `task::Tasks` (operation table) | `tasks_owned`, `open_task_is_supervised`, `no_orphan_future`, `close_cancels_everything`, `wait_resolves_after_close`, `coordinator_holds_no_permit` |
+  | `Tasks`, `TasksOwn` | `task::Tasks` (operation table) | `tasks_owned`, `open_task_is_supervised`, `no_orphan_future`, `close_cancels_everything`, `wait_resolves_after_close`, `coordinator_holds_no_permit`, `permit_holder_is_running` |
   | `TasksResults` | results, notices, journal facts per task | `terminal_is_final`, `result_delivered_once`, `one_notice`, `background_task_accounted`, `notice_is_owed`, `journal_facts_once`, `dropping_an_observer_cancels_nothing`, `collecting_open_work_changes_nothing`; refuted without its hypothesis: `notice_lost_when_drained_observed` |
-  | `TasksSlots` | execution permits | `slots_bounded`; refuted: `handed_off_work_keeps_its_foreground_permit`, `foreground_starvation` |
+  | `TasksSlots` | execution permits and the handoff | `slots_bounded`, `handed_off_work_gives_its_foreground_permit_back`, `handed_off_permits_all_come_back`, `handed_off_work_cannot_starve_foreground_calls`, `foreground_call_runs_beside_handed_off_work`, `handed_off_work_runs_in_neither_pool`, `handed_off_queued_work_waits_for_a_background_permit`, `explicit_background_leaves_foreground_free`; refuted: `nested_work_of_background_scripts_starves_foreground_calls` |
   | `TasksTeardown` | after `close_inner` | `pending_never_grows`, `a_worker_can_always_go`, `workers_settle_after_close`, `settle_schedule_exists`, `interrupt_window` |
   | `TaskFacts` | `take_facts` / `commit_state` | refuted: `code_settled_before_started`, `code_start_never_journaled`, `code_spool_removed_before_result`; the repair: `fixed_started_first`, `fixed_start_is_released`, `fixed_spool_after_result` |
   | `Process` | `process::Scope`, `Group`, `STOPPING`, the grace loop | `no_group_outlives_teardown`, `waited_group_is_gone_or_killed`, `closed_scope_admits_nothing`, `suspended_detached_is_left_alone`, `hard_kill_reaches_every_owned_group`, `closed_scope_kills_on_adoption`, `Registry.one_live_graceful_signal`, `GraceLoop.grace_loop_bound` |

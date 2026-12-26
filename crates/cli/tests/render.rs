@@ -164,8 +164,9 @@ fn script_failure_keeps_diagnostics_and_leaves_its_source_to_the_detail_view() {
         "the source is in Ctrl-O: {transcript}"
     );
     for expected in [
+        // Its duration: milliseconds, or seconds on a loaded machine.
         "✘ ",
-        "ms script",
+        "s script",
         "⎿ Error",
         "execution exploded",
         "script.ts:",

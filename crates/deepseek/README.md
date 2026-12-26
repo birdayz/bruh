@@ -85,7 +85,7 @@ request wasted on a request that could not succeed anyway.
 
 A reply that still ends with `finish_reason: "length"` is a resample failure
 ([provider spec](../../docs/specs/provider.md)): nothing of it is committed, and
-the step is sampled again within the retry bound.
+the step is sampled again within the retry bound, without a model-facing notice.
 
 ## Thinking
 

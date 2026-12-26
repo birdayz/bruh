@@ -10,7 +10,8 @@ pub struct StopSnapshot {
     pub records: Vec<SessionRecord>,
     /// Zero-based logical journal position of the candidate response's first Item.
     pub candidate: usize,
-    /// The actual main-request prefix plus its accepted response.
+    /// The materialized main-request prefix plus its accepted response,
+    /// excluding request-only retry instructions.
     pub conversation: AuxiliaryRequest,
 }
 

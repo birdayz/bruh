@@ -235,8 +235,20 @@ pub struct ResponseFailure {
     message: String,
     usage: Usage,
     ttft: Option<std::time::Duration>,
-    silent: bool,
-    resample: bool,
+    kind: FailureKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureKind {
+    Other,
+    Silent,
+    Resample(ResampleReason),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResampleReason {
+    WithoutNotice,
+    Truncated,
 }
 
 impl ResponseFailure {
@@ -249,8 +261,7 @@ impl ResponseFailure {
             message: message.into(),
             usage,
             ttft,
-            silent: false,
-            resample: false,
+            kind: FailureKind::Other,
         }
     }
 
@@ -265,31 +276,52 @@ impl ResponseFailure {
         ttft: Option<std::time::Duration>,
     ) -> Self {
         ResponseFailure {
-            silent: true,
+            kind: FailureKind::Silent,
             ..Self::new(message, usage, ttft)
         }
     }
 
     pub fn is_silent(&self) -> bool {
-        self.silent
+        self.kind == FailureKind::Silent
     }
 
-    /// The service discarded a tool call the model made (malformed or
-    /// unexpected). Not a refusal, truncation or quota failure: a conversation
-    /// step samples the same request again, boundedly (`docs/specs/provider.md`).
+    /// Resample a measured failure boundedly without adding a notice to the
+    /// request. Use this for a rejected tool call or to preserve an existing
+    /// unchanged-request retry. For a truncation with a notice, use
+    /// [`Self::truncated`].
     pub fn resample(
         message: impl Into<String>,
         usage: Usage,
         ttft: Option<std::time::Duration>,
     ) -> Self {
         ResponseFailure {
-            resample: true,
+            kind: FailureKind::Resample(ResampleReason::WithoutNotice),
+            ..Self::new(message, usage, ttft)
+        }
+    }
+
+    /// The measured response hit the requested output limit. A conversation
+    /// step discards it and resamples boundedly with a request-only notice.
+    pub fn truncated(
+        message: impl Into<String>,
+        usage: Usage,
+        ttft: Option<std::time::Duration>,
+    ) -> Self {
+        ResponseFailure {
+            kind: FailureKind::Resample(ResampleReason::Truncated),
             ..Self::new(message, usage, ttft)
         }
     }
 
     pub fn is_resample(&self) -> bool {
-        self.resample
+        self.resample_reason().is_some()
+    }
+
+    pub(crate) fn resample_reason(&self) -> Option<ResampleReason> {
+        match self.kind {
+            FailureKind::Resample(reason) => Some(reason),
+            _ => None,
+        }
     }
 
     pub fn usage(&self) -> Usage {

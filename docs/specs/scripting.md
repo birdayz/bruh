@@ -1185,7 +1185,8 @@ Module settlement prevents further observations. A provisional observation
 becomes final only when the operation manager accepts a successful result,
 including after result preparation. Failure, timeout or cancellation that wins
 before that point routes the answer to the same live requester's inbox, even if
-logs or the error also show it.
+logs or the error also show it. Untaken replies and any fallback owed by a
+failed result are routed before that result becomes observable.
 To bound host memory, provisional takes are limited to 128 replies and 1 MiB
 of payload per execution. On overflow the execution fails; the overflowing
 reply and previously taken replies use the same inbox fallback, without

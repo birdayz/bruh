@@ -308,8 +308,10 @@ inductive Step (T : Tools) : St → St → Prop
   | ret (s : St) (c : Id) (ha : s.v.alive = true) (hl : s.v.launched c = true)
       (hr : s.v.ret c = none) (hd : s.v.sup c = true → s.w.spool c = .exited) :
       Step T s { s with v := { s.v with ret := upd s.v.ret c (some .real) } }
-  /-- Once every call of the group has returned, each result is committed in
-  its own batch (`run_calls`, `crates/core/src/agent.rs:2257-2333`). -/
+  /-- At the pinned revision, once every call of the group has returned,
+  each result is committed in its own batch (`run_calls`,
+  `crates/core/src/agent.rs:2257-2333`). The current executor does not wait
+  for the group; this model still does. -/
   | commitResult (s : St) (c : Id) (k : Res) (ha : s.v.alive = true)
       (hf : s.v.flying c = true) (hall : ∀ x, s.v.flying x = true → s.v.ret x ≠ none)
       (hr : s.v.ret c = some k) :

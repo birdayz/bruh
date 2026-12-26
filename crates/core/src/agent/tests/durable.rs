@@ -378,7 +378,7 @@ impl DurableInbox for MemoryInbox {
     }
 }
 
-struct WithInbox(RecordingSession, Arc<MemoryInbox>);
+struct WithInbox(RecordingSession, Arc<dyn DurableInbox>);
 
 impl SessionWriter for WithInbox {
     fn path(&self) -> &Path {
@@ -850,4 +850,597 @@ fn a_started_detached_call_with_a_spool_runs_again(spool: String) {
     let recovery = agent.recover(records).unwrap();
     assert!(recovery.lost.is_empty());
     assert_eq!(recovery.rerun.len(), 1);
+}
+
+/// A durable inbox that records removals made before journaled acceptance.
+struct Checked {
+    inner: MemoryInbox,
+    session: RecordingSession,
+    early: Mutex<Vec<String>>,
+}
+
+impl DurableInbox for Checked {
+    fn put(&self, input: &StoredInput) -> Result<()> {
+        self.inner.put(input)
+    }
+    fn remove(&self, ids: &[String]) -> Result<()> {
+        let accepted = Durable::fold(&journal(&self.session)).accepted;
+        self.early
+            .lock()
+            .unwrap()
+            .extend(ids.iter().filter(|id| !accepted.contains(*id)).cloned());
+        self.inner.remove(ids)
+    }
+    fn list(&self) -> Result<Vec<StoredInput>> {
+        self.inner.list()
+    }
+}
+
+struct WithChecked(PathBuf, Arc<Checked>);
+
+impl SessionWriter for WithChecked {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+        self.1.session.clone().append_records(records)
+    }
+    fn sync(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn durable_inbox(&self) -> Option<Arc<dyn DurableInbox>> {
+        Some(self.1.clone())
+    }
+}
+
+#[tokio::test]
+async fn recovering_the_live_journal_keeps_queued_input_until_accepted() {
+    reload_keeps_queued_input(false).await;
+}
+
+#[tokio::test]
+async fn resuming_the_current_path_keeps_queued_input_until_accepted() {
+    reload_keeps_queued_input(true).await;
+}
+
+async fn reload_keeps_queued_input(use_picker: bool) {
+    let session = RecordingSession::default();
+    let store = Arc::new(Checked {
+        inner: MemoryInbox::default(),
+        session: session.clone(),
+        early: Mutex::default(),
+    });
+    let mut agent = agent(Script::new(vec![vec![Item::assistant("hi")]]))
+        .with_session(Box::new(WithChecked("recording".into(), store.clone())));
+    let inbox = agent.inbox();
+    let resume = use_picker.then(|| {
+        agent.set_session_store(Some(Arc::new(NameStore::default())));
+        inbox.push_action(Action::Resume("recording".into()))
+    });
+    let mut message = crate::plugin::PluginInput::new("[note from worker]\nhello", Vec::new());
+    message.origin = Some(crate::item::MessageOrigin::Agent);
+    inbox.push_plugin(message);
+    inbox.push_user("and you?");
+    assert_eq!(store.list().unwrap().len(), 2);
+
+    let original_ids: Vec<_> = inbox.delivery().inputs.iter().map(|input| input.id).collect();
+    let (tx, mut rx) = crate::event::channel();
+    if !use_picker {
+        agent.recover(journal(&session)).unwrap();
+    }
+    agent.run_pending(&tx).await.unwrap();
+    let mut discarded = false;
+    let mut resumed = false;
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            Event::ActionFinished { action, result: Ok(ActionOutcome::Resumed(_)), .. }
+                if Some(action.id) == resume => resumed = true,
+            Event::Notice { message, .. } => discarded |= message.contains("discarded"),
+            _ => {}
+        }
+    }
+    assert_eq!(resumed, use_picker, "the queued picker action must succeed");
+    let users: Vec<_> = journal(&session)
+        .into_iter()
+        .filter_map(|record| match record {
+            SessionRecord::Item(Item::Message {
+                role: crate::item::Role::User,
+                text,
+                ..
+            }) => Some(text),
+            _ => None,
+        })
+        .collect();
+    let removed_early = store.early.lock().unwrap().clone();
+    assert!(
+        removed_early.is_empty(),
+        "forgotten before acceptance: {removed_early:?}"
+    );
+    assert_eq!(users, ["[note from worker]\nhello", "and you?"]);
+    assert!(store.list().unwrap().is_empty());
+    assert!(!discarded, "delivered input was announced as discarded");
+    let delivery = inbox.delivery();
+    assert_eq!(delivery.inputs.len(), 2);
+    for (input, original) in delivery.inputs.iter().zip(original_ids) {
+        assert_eq!(input.id, original);
+        assert_eq!(input.generation, delivery.generation);
+        assert_eq!(input.state, crate::delivery::State::Submitted);
+    }
+}
+
+#[tokio::test]
+async fn reloading_after_a_switch_does_not_restore_stale_notes_in_the_old_journal() {
+    let source = Arc::new(Checked {
+        inner: MemoryInbox::default(),
+        session: RecordingSession::default(),
+        early: Mutex::default(),
+    });
+    let destination = Arc::new(Checked {
+        inner: MemoryInbox::default(),
+        session: RecordingSession::default(),
+        early: Mutex::default(),
+    });
+    let mut agent = agent(Script::new(vec![]))
+        .with_session(Box::new(WithChecked("source".into(), source.clone())));
+    let mut note = crate::plugin::PluginInput::new("for the source", Vec::new());
+    note.origin = Some(crate::item::MessageOrigin::Agent);
+    agent.inbox().push_plugin(note);
+    assert_eq!(source.list().unwrap().len(), 1);
+
+    agent
+        .switch_session(vec![], Box::new(WithChecked("destination".into(), destination)))
+        .unwrap();
+    agent.recover(vec![]).unwrap();
+    let (tx, _rx) = crate::event::channel();
+    assert!(!agent.run_pending(&tx).await.unwrap());
+    assert!(source.list().unwrap().is_empty());
+
+    agent
+        .switch_session(vec![], Box::new(WithChecked("source".into(), source)))
+        .unwrap();
+    assert!(!agent.run_pending(&tx).await.unwrap());
+}
+
+struct PausedPut {
+    inner: MemoryInbox,
+    entered: tokio::sync::Notify,
+    resume: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl DurableInbox for PausedPut {
+    fn put(&self, input: &StoredInput) -> Result<()> {
+        self.entered.notify_one();
+        self.resume.lock().unwrap().recv_timeout(std::time::Duration::from_secs(10))?;
+        self.inner.put(input)
+    }
+    fn remove(&self, ids: &[String]) -> Result<()> {
+        self.inner.remove(ids)
+    }
+    fn list(&self) -> Result<Vec<StoredInput>> {
+        self.inner.list()
+    }
+}
+
+#[tokio::test]
+async fn reloading_does_not_retarget_a_put_that_crossed_a_switch() {
+    let (release, resume) = std::sync::mpsc::channel();
+    let old = Arc::new(PausedPut {
+        inner: MemoryInbox::default(),
+        entered: tokio::sync::Notify::new(),
+        resume: Mutex::new(resume),
+    });
+    let mut agent = agent(Script::new(vec![vec![Item::assistant("unexpected")]]))
+        .with_session(Box::new(WithInbox(RecordingSession::default(), old.clone())));
+    let inbox = agent.inbox();
+    let put = tokio::task::spawn_blocking(move || inbox.push_user("for the old journal"));
+    tokio::time::timeout(std::time::Duration::from_secs(10), old.entered.notified()).await.unwrap();
+
+    let current = RecordingSession::default();
+    agent.switch_session(vec![], Box::new(WithInbox(current.clone(), Arc::new(MemoryInbox::default())))).unwrap();
+    release.send(()).unwrap();
+    put.await.unwrap();
+    assert_eq!(old.list().unwrap().len(), 1);
+
+    agent.recover(journal(&current)).unwrap();
+    let (tx, _rx) = crate::event::channel();
+    assert!(!agent.run_pending(&tx).await.unwrap());
+    assert!(old.list().unwrap().is_empty(), "the invalidated input is discarded");
+    assert!(!agent.items().iter().any(|item| matches!(item, Item::Message { text, .. } if text == "for the old journal")));
+}
+
+#[tokio::test]
+async fn reloading_leaves_an_already_accepted_input_out_of_the_live_queue() {
+    let store = Arc::new(MemoryInbox::default());
+    let mut agent = agent(Script::new(vec![])).with_session(Box::new(WithInbox(
+        RecordingSession::default(), store.clone(),
+    )));
+    agent.inbox().push_user("already accepted");
+    let id = store.list().unwrap().pop().unwrap().id;
+    agent.recover(vec![
+        SessionRecord::Durable(Fact::TurnStarted),
+        SessionRecord::Item(Item::user("already accepted")),
+        SessionRecord::Durable(Fact::InputAccepted { ids: vec![id] }),
+        SessionRecord::Item(Item::assistant("answered")),
+        SessionRecord::Durable(Fact::TurnEnded(Outcome::Done)),
+    ]).unwrap();
+    assert!(agent.inbox().delivery().inputs.is_empty());
+    assert!(store.list().unwrap().is_empty());
+    let (tx, _rx) = crate::event::channel();
+    assert!(!agent.run_pending(&tx).await.unwrap());
+}
+
+#[test]
+fn a_late_opened_inbox_is_not_visible_to_producers_during_restore() {
+    struct PushDuringList {
+        inbox: Mutex<Option<crate::inbox::Inbox>>,
+        inner: MemoryInbox,
+    }
+
+    impl DurableInbox for PushDuringList {
+        fn put(&self, input: &StoredInput) -> Result<()> {
+            self.inner.put(input)
+        }
+        fn remove(&self, ids: &[String]) -> Result<()> {
+            self.inner.remove(ids)
+        }
+        fn list(&self) -> Result<Vec<StoredInput>> {
+            if let Some(inbox) = self.inbox.lock().unwrap().take() {
+                inbox.push_user("arrived during restore");
+            }
+            self.inner.list()
+        }
+    }
+
+    let agent = agent(Script::new(vec![]));
+    let inbox = agent.inbox();
+    let store = Arc::new(PushDuringList {
+        inbox: Mutex::new(Some(inbox.clone())),
+        inner: MemoryInbox::default(),
+    });
+    assert_eq!(inbox.restore_durable(store.clone(), &Default::default()).unwrap(), 0);
+    assert!(store.inner.list().unwrap().is_empty(), "the store should not be published during the listing");
+    inbox.push_user("arrived after restore");
+    assert_eq!(store.inner.list().unwrap().len(), 1, "the store is available after restoration");
+    assert_eq!(inbox.pending_users(), ["arrived during restore", "arrived after restore"]);
+}
+
+/// A journal that logs, in order, what it commits and what the working index
+/// is told.
+struct Ordered(RecordingSession, Arc<std::sync::Mutex<Vec<String>>>);
+
+impl SessionWriter for Ordered {
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+    fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+        for record in records {
+            if let SessionRecord::Durable(fact) = record {
+                self.1.lock().unwrap().push(format!("{fact:?}"));
+            }
+        }
+        self.0.append_records(records)
+    }
+    fn sync(&mut self) -> Result<()> {
+        self.0.sync()
+    }
+    fn set_working(&mut self, working: bool) -> Result<()> {
+        self.1
+            .lock()
+            .unwrap()
+            .push(if working { "mark" } else { "unmark" }.into());
+        Ok(())
+    }
+}
+
+/// #98 (b): a turn that starts from input no durable inbox keeps (no `put`
+/// marked first) is in the working index before its `TurnStarted` is durable.
+#[tokio::test]
+async fn the_working_marker_is_written_before_the_turn_starts() {
+    let provider = Script::new(vec![vec![Item::assistant("done")]]);
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let session = RecordingSession::default();
+    let mut agent = agent(provider).with_session(Box::new(Ordered(session, log.clone())));
+    let (tx, _rx) = crate::event::channel();
+    agent.run("go", &tx).await.unwrap();
+    let log = log.lock().unwrap().clone();
+    assert_eq!(log.first().map(String::as_str), Some("mark"), "{log:?}");
+    assert_eq!(
+        log.get(1).map(String::as_str),
+        Some("TurnStarted"),
+        "{log:?}"
+    );
+    assert_eq!(log.last().map(String::as_str), Some("unmark"), "{log:?}");
+}
+
+#[tokio::test]
+async fn failing_to_mark_leaves_the_turn_unstarted() {
+    struct CannotMark(RecordingSession, Arc<std::sync::atomic::AtomicBool>);
+    impl SessionWriter for CannotMark {
+        fn path(&self) -> &Path {
+            self.0.path()
+        }
+        fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+            self.0.append_records(records)
+        }
+        fn sync(&mut self) -> Result<()> {
+            self.0.sync()
+        }
+        fn set_working(&mut self, working: bool) -> Result<()> {
+            anyhow::ensure!(
+                !working || !self.1.load(Ordering::SeqCst),
+                "marker write failed"
+            );
+            Ok(())
+        }
+    }
+
+    let provider = Script::new(vec![vec![Item::assistant("done")]]);
+    let session = RecordingSession::default();
+    let failing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mut agent =
+        agent(provider).with_session(Box::new(CannotMark(session.clone(), failing.clone())));
+    let request = Fact::RequestAccepted {
+        from: "root".into(),
+        id: "7".into(),
+    };
+    assert!(agent.record_fact(request.clone()).is_err());
+    let (tx, _rx) = crate::event::channel();
+    agent.inbox().push_user("go");
+    let later = agent
+        .inbox()
+        .push_plugin(crate::plugin::PluginInput::runtime("later", Vec::new()))
+        .unwrap();
+    let revision = agent.inbox().input_revision();
+    assert!(agent.run_pending(&tx).await.is_err());
+    assert_eq!(
+        agent.inbox().input_revision(),
+        revision,
+        "no new input for the driver to retry"
+    );
+    assert_eq!(agent.inbox().pending_users(), ["go", "later"]);
+    assert_eq!(
+        agent
+            .inbox()
+            .delivery()
+            .inputs
+            .iter()
+            .find(|input| input.id == later)
+            .unwrap()
+            .state,
+        crate::delivery::State::Queued
+    );
+    let saved = journal(&session);
+    assert!(!facts(&saved).contains(&Fact::TurnStarted));
+    assert!(!facts(&saved).contains(&request));
+    failing.store(false, Ordering::SeqCst);
+    assert!(agent.run_pending(&tx).await.unwrap());
+    let users: Vec<_> = journal(&session)
+        .into_iter()
+        .filter_map(|record| match record {
+            SessionRecord::Item(Item::Message {
+                role: crate::item::Role::User,
+                text,
+                ..
+            }) => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(users, ["go", "later"]);
+}
+
+/// A journal that remembers what the working index was told and has a
+/// durable inbox.
+struct IndexedInbox(
+    RecordingSession,
+    Arc<MemoryInbox>,
+    Arc<std::sync::Mutex<Vec<bool>>>,
+);
+
+impl SessionWriter for IndexedInbox {
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+    fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+        if records
+            .iter()
+            .any(|record| matches!(record, SessionRecord::Durable(Fact::Replied { .. })))
+        {
+            assert_eq!(
+                self.2.lock().unwrap().last(),
+                Some(&true),
+                "listed until Replied commits"
+            );
+        }
+        self.0.append_records(records)
+    }
+    fn sync(&mut self) -> Result<()> {
+        self.0.sync()
+    }
+    fn durable_inbox(&self) -> Option<Arc<dyn DurableInbox>> {
+        Some(self.1.clone())
+    }
+    fn set_working(&mut self, working: bool) -> Result<()> {
+        self.2.lock().unwrap().push(working);
+        Ok(())
+    }
+}
+
+/// #98 (c): a turn that accepted a request ends before the agents host
+/// delivers the reply and records `Replied`. Until then the journal needs an
+/// executor, so it stays in the working index; `Replied` takes it out.
+#[tokio::test]
+async fn a_reply_still_owed_keeps_the_journal_in_the_working_index() {
+    let provider = Script::new(vec![vec![Item::assistant("the answer")]]);
+    let index = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let store = Arc::new(MemoryInbox::default());
+    let session = RecordingSession::default();
+    let mut agent = agent(provider).with_session(Box::new(IndexedInbox(
+        session.clone(),
+        store.clone(),
+        index.clone(),
+    )));
+    let mut input =
+        crate::plugin::PluginInput::new("[request #7 from root]\nwork".to_string(), Vec::new());
+    input.origin = Some(crate::item::MessageOrigin::Agent);
+    agent.inbox().push_request(
+        input,
+        crate::session::StoredRequest {
+            from: "root".into(),
+            id: "7".into(),
+        },
+    );
+    let (tx, _rx) = crate::event::channel();
+    assert!(agent.run_pending(&tx).await.unwrap());
+    let fold = Durable::fold(&journal(&session));
+    assert!(!fold.working);
+    assert!(fold.needs_work(), "a reply is owed");
+    assert_eq!(index.lock().unwrap().last(), Some(&true), "still listed");
+
+    agent.record_fact(Fact::Replied { id: "7".into() }).unwrap();
+    assert!(!Durable::fold(&journal(&session)).needs_work());
+    assert_eq!(
+        index.lock().unwrap().last(),
+        Some(&false),
+        "replied: unlisted"
+    );
+}
+
+/// #98 (a): an agent that replays a journal reconciles the working index with
+/// it under its own lease: a marker a crash left behind for a journal that
+/// needs nothing is removed, and one a journal that owes a reply needs is
+/// written, whatever the index held.
+#[tokio::test]
+async fn replaying_a_journal_reconciles_its_working_marker() {
+    let ended = vec![
+        SessionRecord::Durable(Fact::TurnStarted),
+        SessionRecord::Item(Item::user("go")),
+        SessionRecord::Item(Item::assistant("done")),
+        SessionRecord::Durable(Fact::TurnEnded(Outcome::Done)),
+    ];
+    let mut owing = ended.clone();
+    owing.insert(
+        2,
+        SessionRecord::Durable(Fact::RequestAccepted {
+            from: "root".into(),
+            id: "7".into(),
+        }),
+    );
+    let running = vec![
+        SessionRecord::Durable(Fact::TurnStarted),
+        SessionRecord::Item(Item::user("go")),
+    ];
+    for (records, expected) in [(ended, false), (owing, true), (running, true)] {
+        let index = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut agent = agent(Script::new(vec![])).with_session(Box::new(Indexed(
+            RecordingSession::default(),
+            index.clone(),
+        )));
+        agent.recover(records).unwrap();
+        assert_eq!(index.lock().unwrap().last(), Some(&expected));
+    }
+}
+
+#[tokio::test]
+async fn a_one_shot_repair_clears_an_inherited_marker_without_marking_its_turn() {
+    let index = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut agent = agent(Script::new(vec![vec![Item::assistant("done")]])).with_session(Box::new(
+        Indexed(RecordingSession::default(), index.clone()),
+    ));
+    agent.set_working_index(false);
+    agent
+        .resume(vec![
+            SessionRecord::Durable(Fact::TurnStarted),
+            SessionRecord::Item(Item::user("earlier")),
+            SessionRecord::Item(Item::assistant("done")),
+            SessionRecord::Durable(Fact::TurnEnded(Outcome::Done)),
+        ])
+        .unwrap();
+    // The writer had a marker before the one-shot took over, so replay
+    // must actually request removal (not merely skip writing a new mark).
+    assert_eq!(*index.lock().unwrap(), [false]);
+    agent.run("go", &crate::event::channel().0).await.unwrap();
+    assert_eq!(*index.lock().unwrap(), [false]);
+}
+
+#[test]
+fn a_one_shot_does_not_remove_an_inherited_marker_for_an_owed_reply() {
+    let index = Arc::new(std::sync::Mutex::new(vec![true]));
+    let mut agent = agent(Script::new(vec![])).with_session(Box::new(Indexed(
+        RecordingSession::default(),
+        index.clone(),
+    )));
+    agent.set_working_index(false);
+    agent
+        .resume(vec![
+            SessionRecord::Durable(Fact::TurnStarted),
+            SessionRecord::Item(Item::user("interrupted")),
+            SessionRecord::Durable(Fact::RequestAccepted {
+                from: "root".into(),
+                id: "7".into(),
+            }),
+        ])
+        .unwrap();
+    assert!(!agent.is_working());
+    assert_eq!(*index.lock().unwrap(), [true]);
+}
+
+#[test]
+fn standalone_request_is_marked_before_acceptance() {
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut agent = agent(Script::new(vec![]))
+        .with_session(Box::new(Ordered(RecordingSession::default(), log.clone())));
+    agent
+        .record_fact(Fact::RequestAccepted {
+            from: "root".into(),
+            id: "7".into(),
+        })
+        .unwrap();
+    let log = log.lock().unwrap();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0], "mark");
+    assert!(log[1].starts_with("RequestAccepted"));
+}
+
+#[test]
+fn replay_that_ends_a_turn_never_unlists_a_reply_it_still_owes() {
+    let records = vec![
+        SessionRecord::Durable(Fact::TurnStarted),
+        SessionRecord::Item(Item::user("go")),
+        SessionRecord::Durable(Fact::RequestAccepted {
+            from: "root".into(),
+            id: "7".into(),
+        }),
+    ];
+    let index = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut agent = agent(Script::new(vec![])).with_session(Box::new(Indexed(
+        RecordingSession::default(),
+        index.clone(),
+    )));
+    agent.resume(records).unwrap();
+    assert!(!agent.is_working());
+    assert_eq!(*index.lock().unwrap(), [true]);
+}
+
+#[test]
+fn switching_journals_uses_only_the_destinations_owed_replies() {
+    let owing = |id: &str| {
+        SessionRecord::Durable(Fact::RequestAccepted {
+            from: "root".into(),
+            id: id.into(),
+        })
+    };
+    let mut agent = agent(Script::new(vec![]));
+    agent.resume(vec![owing("old")]).unwrap();
+    let index = Arc::new(std::sync::Mutex::new(Vec::new()));
+    agent
+        .switch_session(
+            vec![owing("new")],
+            Box::new(Indexed(RecordingSession::default(), index.clone())),
+        )
+        .unwrap();
+    assert_eq!(*index.lock().unwrap(), [true]);
+    agent
+        .record_fact(Fact::Replied { id: "new".into() })
+        .unwrap();
+    assert_eq!(*index.lock().unwrap(), [true, false]);
 }

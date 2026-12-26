@@ -27,8 +27,8 @@ use crate::interceptor::{
 use crate::item::{Cost, Item, Role, Usage};
 use crate::plugin::{Commands, PluginHost, PluginRuntime};
 use crate::provider::{
-    EffortOptions, EffortRefusal, Provider, ProviderId, Providers, Request, Response,
-    ResponseFailure,
+    EffortOptions, EffortRefusal, Provider, ProviderId, Providers, Request, ResampleReason,
+    Response, ResponseFailure,
 };
 use crate::session::{
     AuxiliaryCall, AuxiliaryOutcome, ItemShape, PostCommitError, SessionRecord, SessionWriter,
@@ -206,11 +206,21 @@ pub struct Agent {
     /// journal for the next executor, and nothing more is committed here.
     suspended: bool,
     /// Whether a running turn is listed in the store's working index, where
-    /// executors look for work. A one-shot run turns it off: its process is
-    /// the only executor it should ever have.
+    /// executors look for work. A one-shot run turns off adding markers;
+    /// outstanding work may still need a marker inherited from replay.
     index_working: bool,
-    /// What this agent last told the working index about its journal.
-    listed: bool,
+    /// What this agent last told the working index about its journal;
+    /// `None` when unknown (a replayed journal may have left a marker), so
+    /// the next sync writes whatever the journal needs.
+    listed: Option<bool>,
+    /// Requests whose reply this journal still owes (`RequestAccepted`
+    /// without `Replied` after any copy boundary). Kept in step with every
+    /// commit; while any is owed
+    /// the journal stays in the working index (RFC 0035).
+    owed: std::collections::BTreeSet<String>,
+    /// Replayed task notices not yet committed as notified or settled. They
+    /// keep the marker even when replay could not rebuild the live task table.
+    replayed_notices: std::collections::BTreeSet<String>,
     /// Calls a recovered turn runs before its next model step.
     recovering: Option<Vec<crate::state::PendingCall>>,
     /// Where the journal last said this agent's calls run (its last
@@ -359,7 +369,9 @@ impl Agent {
             invoked: Vec::new(),
             announced_repairs: Vec::new(),
             working: false,
-            listed: false,
+            listed: Some(false),
+            owed: Default::default(),
+            replayed_notices: Default::default(),
             suspended: false,
             index_working: true,
             recovering: None,
@@ -804,18 +816,30 @@ impl Agent {
         let (plugins, state, recovery) = self.replay_continuing(records, model, effort)?;
         self.install_replayed(plugins, state);
         if recovery.finished {
-            self.working = false;
-            // Still listed for the background tasks the journal keeps open.
-            self.listed = true;
-            self.sync_working_index(&crate::event::channel().0);
             return Ok(recovery);
         }
-        self.working = true;
         self.recovering = Some(recovery.rerun.clone());
         let mut note = crate::plugin::PluginInput::new(recovery.note(), Vec::new());
         note.origin = Some(crate::item::MessageOrigin::Runtime);
         self.inbox.push_plugin(note);
         Ok(recovery)
+    }
+
+    /// Take what the working index follows from the replayed journal. What
+    /// the index holds for it is unknown: the next sync, under this agent's
+    /// lease, writes what the journal needs, removing a marker a crash left
+    /// stale or restoring one that is missing.
+    fn adopt_fold(&mut self) -> crate::durable::Durable {
+        let fold = crate::durable::Durable::fold(self.records());
+        self.working = fold.working;
+        self.owed = fold.owed.keys().cloned().collect();
+        self.replayed_notices = self.session_path().map_or_else(Default::default, |path| {
+            fold.owed_task_notices_at(path)
+                .map(|open| open.task.id.clone())
+                .collect()
+        });
+        self.listed = None;
+        fold
     }
 
     /// Install projections a replay built, as `resume` does.
@@ -824,18 +848,19 @@ impl Agent {
         self.grounding = Default::default();
         self.state = state;
         self.startup_effort = None;
-        let fold = crate::durable::Durable::fold(self.records());
-        self.working = fold.working;
+        let fold = self.adopt_fold();
         self.restore_attachment(&fold, false);
-        self.listed = self.working;
-        self.inbox.new_session();
+        // Keep pending durable input already queued for this journal. The
+        // restore below adds the unaccepted entries not already queued.
+        self.inbox.reload_session(&fold.accepted);
         self.inbox.set_settings(self.settings());
         self.restore_inbox();
         self.publish_snapshot();
         self.announced_repairs.clear();
         self.refresh_scratchpad(None);
         self.attach_call_log();
-        self.reattach_tasks();
+        self.reattach_tasks(&fold);
+        self.reconcile_working_index(&fold);
     }
 
     /// Put this agent back where its journal last recorded its calls ran
@@ -870,11 +895,10 @@ impl Agent {
     /// a detached tool started by one of this agent's calls runs that call
     /// again, which reattaches to its supervised command; any other task ran
     /// inside a process that is gone and is reported lost.
-    fn reattach_tasks(&mut self) {
+    fn reattach_tasks(&mut self, fold: &crate::durable::Durable) {
         let Some(path) = self.session_path().map(Path::to_path_buf) else {
             return;
         };
-        let fold = crate::durable::Durable::fold(self.records());
         let issued = fold.issued_by(&path);
         self.tasks
             .restore_issued(issued.iter().map(|task| task.id.clone()));
@@ -949,7 +973,6 @@ impl Agent {
                 }
             }
         }
-        self.sync_working_index(&crate::event::channel().0);
     }
 
     /// Queue what the journal's durable inbox still holds (RFC 0035).
@@ -994,9 +1017,9 @@ impl Agent {
     }
 
     /// List (the default) or do not list this agent's running turn in the
-    /// store's working index. Unlisted, no other executor is ever pointed at
-    /// the journal, though it still records every durable fact and can be
-    /// continued by name.
+    /// store's working index. Opting out does not remove a marker for work
+    /// the journal already owes. It still records every durable fact and
+    /// can be continued by name.
     pub fn set_working_index(&mut self, on: bool) {
         self.index_working = on;
     }
@@ -1022,12 +1045,16 @@ impl Agent {
         let (tx, _rx) = crate::event::channel();
         // Not through `commit_state`: this is no part of a turn and must never
         // start or end one.
-        commit_records(
-            &mut self.session,
-            &mut self.plugins,
-            &[SessionRecord::Durable(fact)],
-            &tx,
-        )
+        if matches!(fact, crate::durable::Fact::RequestAccepted { .. }) {
+            self.require_working_marker()?;
+        }
+        let records = [SessionRecord::Durable(fact)];
+        commit_records(&mut self.session, &mut self.plugins, &records, &tx)?;
+        // A recorded `Replied` may be the last thing keeping the journal
+        // in the working index.
+        self.track_working(&records);
+        self.reconcile_listing_without_events(self.wants_working_marker());
+        Ok(())
     }
 
     /// End the journal's running turn as failed without interrupting
@@ -1110,24 +1137,26 @@ impl Agent {
             std::mem::replace(&mut self.state, state),
         );
         self.startup_effort = None;
-        let fold = crate::durable::Durable::fold(self.records());
-        self.working = fold.working;
-        self.listed = self.working;
         if writer.is_some() {
             self.session = writer;
             self.session_detached = false;
         }
+        let fold = self.adopt_fold();
         // The live attachment is this process's; the journal says where its
         // history ran. The agent goes where the journal says.
         self.restore_attachment(&fold, false);
         self.inbox
             .finish_message_turn(crate::messaging::OutcomeStatus::Completed, "");
-        self.inbox.new_session_at(
-            self.session_path().map(Path::to_path_buf),
-            self.session
-                .as_ref()
-                .and_then(|session| session.durable_inbox()),
-        );
+        if reload_current {
+            self.inbox.reload_session(&fold.accepted);
+        } else {
+            self.inbox.new_session_at(
+                self.session_path().map(Path::to_path_buf),
+                self.session
+                    .as_ref()
+                    .and_then(|session| session.durable_inbox()),
+            );
+        }
         self.inbox.set_settings(self.settings());
         self.restore_inbox();
         let unpublished = self.publish_snapshot();
@@ -1137,6 +1166,7 @@ impl Agent {
         self.announced_repairs.clear();
         self.refresh_scratchpad(None);
         self.attach_call_log();
+        self.reconcile_working_index(&fold);
         Ok(repairs)
     }
 
@@ -1197,10 +1227,10 @@ impl Agent {
         } else {
             &mut self.session
         };
+        // The installer reconciles the marker against the whole repaired
+        // fold. Ending a turn alone is not enough to clear it: a reply or
+        // task notice may still be owed.
         commit_replayed(target, &mut plugins, &repair_records)?;
-        if working && let Some(writer) = target {
-            let _ = writer.set_working(false);
-        }
         Ok((plugins, state, repairs))
     }
 
@@ -1814,6 +1844,7 @@ impl Agent {
         let mut requested = false;
         let mut candidate: Option<CandidateStop> = None;
         let mut step_retry: Option<(crate::retry::RetryPolicy, u32, u64)> = None;
+        let mut retry_after_truncation = false;
         if let Some(error) = self.durable_error.take() {
             let _ = tx.send(Event::Error(error));
         }
@@ -1987,6 +2018,7 @@ impl Agent {
                     host: &host,
                     inbox: &self.inbox,
                     waiting: &provider_wait,
+                    retry_after_truncation,
                     cx,
                 };
                 poll_controls(chain.run(call), &self.inbox, || {
@@ -2019,10 +2051,20 @@ impl Agent {
             let leaf_resample = self
                 .invoked
                 .last()
-                .is_some_and(|invocation| invocation.resample);
+                .and_then(|invocation| invocation.resample);
+            let result = result.and_then(|resp| {
+                if let Some(id) = repeated_call_id(resp.items.iter().filter_map(|item| match item {
+                    Item::ToolCall { id, .. } => Some(id.as_str()),
+                    _ => None,
+                })) {
+                    anyhow::bail!("tool call ID {id:?} appears more than once in the response");
+                }
+                Ok(resp)
+            });
             let resp = match result {
                 Ok(resp) => {
                     step_retry = None;
+                    retry_after_truncation = false;
                     resp
                 }
                 Err(err) => {
@@ -2036,17 +2078,19 @@ impl Agent {
                     // others are still due), silence ends the step quietly. When
                     // an answer is owed (human input, requests, tool results, or
                     // waking controls), discard the empty turn, retry boundedly,
-                    // and fail explicitly if every attempt stays empty. A tool
-                    // call the service rejected is resampled within the same
-                    // bound, owed or not: the model was trying to act.
+                    // and fail explicitly if every attempt stays empty. A
+                    // rejected call or truncated response is resampled within
+                    // the same bound, owed or not.
                     let silent = leaf_silent && silent_failure(&err);
-                    let resample = !silent && leaf_resample && resample_failure(&err);
-                    let err = if silent || resample {
+                    let resample =
+                        leaf_resample.filter(|reason| resample_failure(&err) == Some(*reason));
+                    let err = if silent || resample.is_some() {
                         if silent && !self.state.answer_owed() {
                             step_retry = None;
+                            retry_after_truncation = false;
                             self.state.provider_silent()?;
-                            self.inbox.silent_message_response();
-                            let _ = tx.send(Event::FinalResponse { text: None });
+                            // Silence answers nothing new: a final already
+                            // given in this turn stays its answer.
                             self.announce(tx);
                             continue;
                         }
@@ -2060,6 +2104,7 @@ impl Agent {
                                 crate::retry::jittered_delay(base_ms, policy.max_backoff_ms);
                             let next_base = base_ms.saturating_mul(2).min(policy.max_backoff_ms);
                             step_retry = Some((policy, attempt, next_base));
+                            retry_after_truncation = resample == Some(ResampleReason::Truncated);
                             let _ = tx.send(Event::Retry {
                                 attempt,
                                 max_retries: step_budget,
@@ -2073,10 +2118,11 @@ impl Agent {
                         if retried > 0 {
                             err.context(format!(
                                 "model returned {} after {retried} {}",
-                                if silent {
-                                    "an empty response"
-                                } else {
-                                    "a rejected tool call"
+                                match resample {
+                                    Some(ResampleReason::Truncated) => "a truncated response",
+                                    Some(ResampleReason::WithoutNotice) =>
+                                        "a rejected tool call",
+                                    None => "an empty response",
                                 },
                                 if retried == 1 { "retry" } else { "retries" }
                             ))
@@ -2177,15 +2223,21 @@ impl Agent {
 
             // Run neighbours together where every tool in the run said it is
             // safe to. Order is still the model's: a run of parallel-safe calls
-            // goes at once, an exclusive call goes alone, and results are
-            // recorded in the order they were asked for so history does not
-            // depend on which finished first.
+            // goes at once, and an exclusive call goes alone. Each result is
+            // committed when it returns, before advancing to the next batch.
             //
             // This orders direct calls within this response, not continuing
             // operations or nested calls. Tool I/O remains optimistic; a pending
             // receipt does not retain an execution lock against later batches.
             self.run_calls(&catalog, calls, tx).await?;
         }
+    }
+
+    fn reject_repeated_call_id(&mut self, id: &str, tx: &EventTx) -> Result<()> {
+        let reason = format!("tool call ID {id:?} appears more than once in the response");
+        self.repair_interrupt(&reason, crate::durable::Outcome::Failed { reason: reason.clone() })?;
+        self.announce(tx);
+        Err(anyhow::anyhow!(reason))
     }
 
     /// Run calls the model asked for, or that a recovered turn left open, and
@@ -2196,6 +2248,11 @@ impl Agent {
         calls: Vec<crate::state::PendingCall>,
         tx: &EventTx,
     ) -> Result<()> {
+        // A journal written before response validation may still contain
+        // ambiguous pending calls. Repair that turn instead of invoking them.
+        if let Some(id) = repeated_call_id(calls.iter().map(|call| call.id.as_str())) {
+            return self.reject_repeated_call_id(id, tx);
+        }
         for group in batches(catalog, calls) {
             // Written ahead: a call without this fact provably never ran,
             // so recovery may run it; one with it may have (RFC 0035).
@@ -2212,12 +2269,8 @@ impl Agent {
                 });
             }
 
-            // Report each as it lands (one proposing plugin facts ends once
-            // they are committed, its durable Item before its ToolEnd), record
-            // them all in the order asked for. Those are different orders on purpose: a user watching
-            // wants the fast one now, and history that depended on which
-            // call happened to win would not replay the same twice.
-            let mut done: Vec<Option<Done>> = (0..group.len()).map(|_| None).collect();
+            // Commit each result before showing it, even while slower calls
+            // in the group are still running.
             {
                 // Each invocation owns only its execution inputs. Keeping
                 // &Agent across these awaits would require every mutable
@@ -2255,128 +2308,113 @@ impl Agent {
                     .collect();
 
                 while let Some((i, out)) = self.during_controls(running.next(), tx).await? {
-                    // A result proposing plugin facts is not yet what the
-                    // conversation holds: they may be refused below. It
-                    // ends once committed, as what was committed.
-                    if out.records.is_empty() {
-                        let _ = tx.send(Event::ToolEnd {
-                            id: group[i].id.clone(),
-                            output: out.text.clone(),
-                            output_kind: out.output_kind,
-                            metadata: Box::new(out.metadata.clone()),
-                            elapsed: out.elapsed,
-                            is_error: out.is_error,
-                            presentation: out.presentation.clone(),
-                        });
-                    }
-                    done[i] = Some(out);
+                    self.commit_result(&group[i], out, tx)?;
                 }
             }
+        }
+        Ok(())
+    }
 
-            for (c, out) in group.into_iter().zip(done) {
-                // Every future either yielded or panicked into a `Done`, so
-                // a gap here would be a bug in this loop rather than a tool
-                // failure.
-                let mut out = out.expect("a tool call produced no result");
-                let trace_presentation = out.presentation.clone();
-                // A presentation built from what the call did (the commits
-                // it made, the tests it ran) cannot be rebuilt from its call
-                // and result on resume, so it is kept, as a script's is.
-                let unrebuildable = !out.commits().is_empty()
-                    || !out.pushes().is_empty()
-                    || !out.tests().is_empty()
-                    || !out.skills().is_empty()
-                    || !out.messages().is_empty();
-                let trace = std::mem::take(&mut out.execution_trace);
-                let omitted = std::mem::take(&mut out.execution_omitted);
-                let facts = std::mem::take(&mut out.records);
-                let owner = out.records_owner.take();
-                let deferred = !facts.is_empty();
-                let mut next = self.state.clone();
-                let at = next.tool_finished(c.id.clone(), out)?;
-                let mut records: Vec<_> = next.items()[at..]
+    /// Commit the result of call `c`, the moment it lands.
+    fn commit_result(
+        &mut self,
+        c: &crate::state::PendingCall,
+        mut out: Done,
+        tx: &EventTx,
+    ) -> Result<()> {
+        let trace_presentation = out.presentation.clone();
+        // A presentation built from what the call did (the commits
+        // it made, the tests it ran) cannot be rebuilt from its call
+        // and result on resume, so it is kept, as a script's is.
+        let unrebuildable = !out.commits().is_empty()
+            || !out.pushes().is_empty()
+            || !out.tests().is_empty()
+            || !out.skills().is_empty()
+            || !out.messages().is_empty();
+        let trace = std::mem::take(&mut out.execution_trace);
+        let omitted = std::mem::take(&mut out.execution_omitted);
+        let facts = std::mem::take(&mut out.records);
+        let owner = out.records_owner.take();
+        let mut next = self.state.clone();
+        let at = next.tool_finished(c.id.clone(), out)?;
+        let mut records: Vec<_> = next.items()[at..]
+            .iter()
+            .cloned()
+            .map(SessionRecord::Item)
+            .collect();
+        if !trace.is_empty() || !omitted.is_empty() || unrebuildable {
+            records.push(SessionRecord::Execution(crate::session::ExecutionTrace {
+                call_id: c.id.clone(),
+                calls: trace,
+                omitted,
+                presentation: trace_presentation,
+            }));
+        }
+        records.extend(facts.iter().cloned().map(SessionRecord::Plugin));
+        if !facts.is_empty() {
+            let admitted = owner
+                .as_deref()
+                .ok_or_else(|| {
+                    anyhow::anyhow!("tool is not registered to emit plugin records")
+                })
+                .and_then(|owner| crate::plugin::validate_owned(owner, &facts))
+                .and_then(|()| self.plugins.preflight(&records));
+            if let Err(error) = admitted {
+                let _ = tx.send(Event::Error(diagnostic_error(&error)));
+                next = self.state.clone();
+                let at = next.tool_finished(
+                    c.id.clone(),
+                    Done::err(format!("plugin load rejected: {}", model_error(&error))),
+                )?;
+                records = next.items()[at..]
                     .iter()
                     .cloned()
                     .map(SessionRecord::Item)
                     .collect();
-                if !trace.is_empty() || !omitted.is_empty() || unrebuildable {
-                    records.push(SessionRecord::Execution(crate::session::ExecutionTrace {
-                        call_id: c.id.clone(),
-                        calls: trace,
-                        omitted,
-                        presentation: trace_presentation,
-                    }));
-                }
-                records.extend(facts.iter().cloned().map(SessionRecord::Plugin));
-                if !facts.is_empty() {
-                    let admitted = owner
-                        .as_deref()
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("tool is not registered to emit plugin records")
-                        })
-                        .and_then(|owner| crate::plugin::validate_owned(owner, &facts))
-                        .and_then(|()| self.plugins.preflight(&records));
-                    if let Err(error) = admitted {
-                        let _ = tx.send(Event::Error(diagnostic_error(&error)));
-                        next = self.state.clone();
-                        let at = next.tool_finished(
-                            c.id.clone(),
-                            Done::err(format!("plugin load rejected: {}", model_error(&error))),
-                        )?;
-                        records = next.items()[at..]
-                            .iter()
-                            .cloned()
-                            .map(SessionRecord::Item)
-                            .collect();
-                    }
-                }
-                self.commit_state(next, &records, tx)?;
-                if deferred {
-                    // The end of a call whose facts waited: what was committed,
-                    // a refusal included, and never what was only proposed.
-                    let committed = records.iter().find_map(|record| match record {
-                        SessionRecord::Item(Item::ToolResult {
-                            id,
-                            output,
-                            output_kind,
-                            metadata,
-                            elapsed,
-                            is_error,
-                            presentation,
-                            ..
-                        }) if *id == c.id => Some(Event::ToolEnd {
-                            id: id.clone(),
-                            output: output.clone(),
-                            output_kind: *output_kind,
-                            metadata: Box::new(metadata.clone()),
-                            elapsed: *elapsed,
-                            is_error: *is_error,
-                            presentation: presentation.clone(),
-                        }),
-                        _ => None,
-                    });
-                    if let Some(end) = committed {
-                        let _ = tx.send(end);
-                    }
-                }
-                if records
-                    .iter()
-                    .any(|record| matches!(record, SessionRecord::Execution(_)))
-                {
-                    self.execution_audit.remove(self.inbox.generation(), &c.id);
-                }
-                // The journal has the result now: a detached command's spool
-                // has nothing left to tell a later executor.
-                // Not while a background task this call became still runs
-                // in it: only settling the task may remove it.
-                if let Some(journal) = self.session_path()
-                    && !self.tasks.holds_spool(&c.id)
-                {
-                    crate::spool::collect(journal, std::slice::from_ref(&c.id));
-                }
-                self.announce(tx);
             }
         }
+        self.commit_state(next, &records, tx)?;
+        // Report the committed result, not a proposal plugin preflight refused.
+        let committed = records.iter().find_map(|record| match record {
+            SessionRecord::Item(Item::ToolResult {
+                id,
+                output,
+                output_kind,
+                metadata,
+                elapsed,
+                is_error,
+                presentation,
+                ..
+            }) if *id == c.id => Some(Event::ToolEnd {
+                id: id.clone(),
+                output: output.clone(),
+                output_kind: *output_kind,
+                metadata: Box::new(metadata.clone()),
+                elapsed: *elapsed,
+                is_error: *is_error,
+                presentation: presentation.clone(),
+            }),
+            _ => None,
+        });
+        if let Some(end) = committed {
+            let _ = tx.send(end);
+        }
+        if records
+            .iter()
+            .any(|record| matches!(record, SessionRecord::Execution(_)))
+        {
+            self.execution_audit.remove(self.inbox.generation(), &c.id);
+        }
+        // The journal has the result now: a detached command's spool
+        // has nothing left to tell a later executor.
+        // Not while a background task this call became still runs
+        // in it: only settling the task may remove it.
+        if let Some(journal) = self.session_path()
+            && !self.tasks.holds_spool(&c.id)
+        {
+            crate::spool::collect(journal, std::slice::from_ref(&c.id));
+        }
+        self.announce(tx);
         Ok(())
     }
 
@@ -2584,8 +2622,10 @@ impl Agent {
             user_request: self.plugins.user_request(),
             extension,
             extension_operations,
+            // The script's own calls inherit its gate without its spool ID.
             journal: crate::process::Journal::new(self.session_path())
-                .with_scratchpad(self.scratchpad()),
+                .with_scratchpad(self.scratchpad())
+                .with_result_gate(self.session.as_ref().map(|_| self.tasks.begin_result(call_id))),
             handoffs: None,
             background: false,
             calls: self.execution_calls.clone(),
@@ -2934,110 +2974,129 @@ impl Agent {
 
     /// Turn one bounded FIFO slice into durable user conversation items.
     fn accept_inbox(&mut self, tx: &EventTx) -> Result<usize> {
-        let (entries, _acceptance) = self.inbox.drain_tracked();
+        let mut entries = self.inbox.drain_tracked();
         let mut notifications = Vec::new();
         let mut appended = 0;
 
-        for envelope in entries {
-            let ids: Vec<_> = envelope.input_id.into_iter().collect();
-            match envelope.entry {
-                InboxEntry::User(text) => {
-                    appended += self.append_task_notifications(&mut notifications, tx)?;
-                    let mut next = self.state.clone();
-                    let at = next.accept_input(text)?;
-                    let record = self.records().len();
-                    let mut records: Vec<_> = next.items()[at..]
-                        .iter()
-                        .cloned()
-                        .map(SessionRecord::Item)
-                        .collect();
-                    records.extend(acceptance_facts(envelope.stored.as_ref()));
-                    self.commit_state(next, &records, tx)?;
-                    crate::inbox::Stored::forget(envelope.stored);
-                    let record = self.input_record(record);
-                    self.inbox.accepted_delivery(&ids, record);
-                    self.inbox.set_turn_handoff(false);
-                    if let Some(req) = self.inbox.cancel_pending_switch() {
-                        let _ = tx.send(Event::Notice {
-                            source: "session".into(),
-                            message: format!(
-                                "cancelled switch to {} due to new user input",
-                                req.target.label()
-                            ),
-                        });
-                    }
-                    self.announce(tx);
-                    appended += 1;
-                }
-                InboxEntry::Plugin { input, generation } => {
-                    appended += self.append_task_notifications(&mut notifications, tx)?;
-                    if generation != self.inbox.generation() {
+        while let Some(envelope) = entries.next() {
+            let retry = envelope.clone();
+            let result = (|| -> Result<()> {
+                let ids: Vec<_> = envelope.input_id.into_iter().collect();
+                match envelope.entry {
+                    InboxEntry::User(text) => {
+                        appended += self.append_task_notifications(&mut notifications, tx)?;
+                        let mut next = self.state.clone();
+                        let at = next.accept_input(text)?;
+                        let record = self.records().len();
+                        let mut records: Vec<_> = next.items()[at..]
+                            .iter()
+                            .cloned()
+                            .map(SessionRecord::Item)
+                            .collect();
+                        records.extend(acceptance_facts(envelope.stored.as_ref()));
+                        self.commit_state(next, &records, tx)?;
                         crate::inbox::Stored::forget(envelope.stored);
-                        self.inbox
-                            .discard_unaccepted(&ids, "conversation replaced; not delivered");
-                        let _ = tx.send(Event::Notice {
+                        let record = self.input_record(record);
+                        self.inbox.accepted_delivery(&ids, record);
+                        self.inbox.set_turn_handoff(false);
+                        if let Some(req) = self.inbox.cancel_pending_switch() {
+                            let _ = tx.send(Event::Notice {
+                                source: "session".into(),
+                                message: format!(
+                                    "cancelled switch to {} due to new user input",
+                                    req.target.label()
+                                ),
+                            });
+                        }
+                        self.announce(tx);
+                        appended += 1;
+                    }
+                    InboxEntry::Plugin { input, generation } => {
+                        appended += self.append_task_notifications(&mut notifications, tx)?;
+                        if generation != self.inbox.generation() {
+                            crate::inbox::Stored::forget(envelope.stored);
+                            self.inbox
+                                .discard_unaccepted(&ids, "conversation replaced; not delivered");
+                            let _ = tx.send(Event::Notice {
                             source: "input".into(),
                             message: "Queued input discarded: its conversation was replaced; it was not delivered.".into(),
                         });
-                        continue;
+                            return Ok(());
+                        }
+                        let mut next = self.state.clone();
+                        let at = next.len();
+                        let has_text = input.text.is_some();
+                        let is_handoff = input.is_handoff;
+                        if let Some(text) = input.text {
+                            if input.answer_optional {
+                                next.accept_unowed_input(text, input.origin)?;
+                            } else {
+                                next.accept_input_from(text, input.origin)?;
+                            }
+                        }
+                        let mut records: Vec<_> = next.items()[at..]
+                            .iter()
+                            .cloned()
+                            .map(SessionRecord::Item)
+                            .collect();
+                        records.extend(input.records.into_iter().map(SessionRecord::Plugin));
+                        records.extend(acceptance_facts(envelope.stored.as_ref()));
+                        if let Err(error) = self.plugins.preflight(&records) {
+                            crate::inbox::Stored::forget(envelope.stored);
+                            self.inbox.discard_unaccepted(
+                                &ids,
+                                &format!("plugin input rejected: {}", diagnostic_error(&error)),
+                            );
+                            let _ = tx.send(Event::Error(format!(
+                                "plugin input rejected: {}",
+                                diagnostic_error(&error)
+                            )));
+                            return Ok(());
+                        }
+                        let record = self.records().len();
+                        self.commit_state(next, &records, tx)?;
+                        crate::inbox::Stored::forget(envelope.stored);
+                        let record = self.input_record(record);
+                        self.inbox.accepted_delivery(&ids, record);
+                        if is_handoff && appended == 0 {
+                            self.inbox.set_turn_handoff(true);
+                        }
+                        self.announce(tx);
+                        appended += usize::from(has_text);
                     }
-                    let mut next = self.state.clone();
-                    let at = next.len();
-                    let has_text = input.text.is_some();
-                    let is_handoff = input.is_handoff;
-                    if let Some(text) = input.text {
-                        if input.answer_optional {
-                            next.accept_unowed_input(text, input.origin)?;
+                    InboxEntry::Action(_) => unreachable!("input drain stops at commands"),
+                    InboxEntry::TaskFinished(id) => {
+                        // Taking a notification mutates the task table. Do
+                        // the fallible premark before taking the first one,
+                        // not during the eventual coalesced message commit.
+                        if !self.working && notifications.is_empty() {
+                            self.require_working_marker()?;
+                        }
+                        if let Some(notification) = self.tasks.take_notification(id) {
+                            notifications.push((
+                                envelope
+                                    .input_id
+                                    .expect("task marker has an input identity"),
+                                notification,
+                            ));
                         } else {
-                            next.accept_input_from(text, input.origin)?;
+                            if notifications.is_empty() {
+                                self.reconcile_listing(self.wants_working_marker(), tx);
+                            }
+                            self.inbox.discard_unaccepted(
+                                &ids,
+                                "task result already collected or notification obsolete",
+                            );
                         }
                     }
-                    let mut records: Vec<_> = next.items()[at..]
-                        .iter()
-                        .cloned()
-                        .map(SessionRecord::Item)
-                        .collect();
-                    records.extend(input.records.into_iter().map(SessionRecord::Plugin));
-                    records.extend(acceptance_facts(envelope.stored.as_ref()));
-                    if let Err(error) = self.plugins.preflight(&records) {
-                        crate::inbox::Stored::forget(envelope.stored);
-                        self.inbox.discard_unaccepted(
-                            &ids,
-                            &format!("plugin input rejected: {}", diagnostic_error(&error)),
-                        );
-                        let _ = tx.send(Event::Error(format!(
-                            "plugin input rejected: {}",
-                            diagnostic_error(&error)
-                        )));
-                        continue;
-                    }
-                    let record = self.records().len();
-                    self.commit_state(next, &records, tx)?;
-                    crate::inbox::Stored::forget(envelope.stored);
-                    let record = self.input_record(record);
-                    self.inbox.accepted_delivery(&ids, record);
-                    if is_handoff && appended == 0 {
-                        self.inbox.set_turn_handoff(true);
-                    }
-                    self.announce(tx);
-                    appended += usize::from(has_text);
                 }
-                InboxEntry::Action(_) => unreachable!("input drain stops at commands"),
-                InboxEntry::TaskFinished(id) => {
-                    if let Some(notification) = self.tasks.take_notification(id) {
-                        notifications.push((
-                            envelope
-                                .input_id
-                                .expect("task marker has an input identity"),
-                            notification,
-                        ));
-                    } else {
-                        self.inbox.discard_unaccepted(
-                            &ids,
-                            "task result already collected or notification obsolete",
-                        );
-                    }
+                Ok(())
+            })();
+            if let Err(error) = result {
+                if error.is::<crate::session::IndexMarkError>() {
+                    entries.retry(retry);
                 }
+                return Err(error);
             }
         }
         appended += self.append_task_notifications(&mut notifications, tx)?;
@@ -3190,40 +3249,97 @@ impl Agent {
 
     /// Follow `TurnStarted`/`TurnEnded` in committed records, and keep the
     /// storage index of journals that may need work in step.
-    fn track_working(&mut self, records: &[SessionRecord], tx: &EventTx) {
+    fn track_working(&mut self, records: &[SessionRecord]) {
         use crate::durable::Fact;
         for record in records {
             match record {
                 SessionRecord::Durable(Fact::TurnStarted) => self.working = true,
                 SessionRecord::Durable(Fact::TurnEnded(_)) => self.working = false,
+                SessionRecord::Durable(Fact::RequestAccepted { id, .. }) => {
+                    self.owed.insert(id.clone());
+                }
+                SessionRecord::Durable(Fact::Replied { id }) => {
+                    self.owed.remove(id);
+                }
+                SessionRecord::Durable(Fact::CopiedHistory) => self.owed.clear(),
+                SessionRecord::Durable(Fact::TaskNotified { ids } | Fact::TaskSettled { ids }) => {
+                    for id in ids {
+                        self.replayed_notices.remove(id);
+                    }
+                }
                 _ => {}
             }
         }
-        self.sync_working_index(tx);
     }
 
     /// List the journal in the store's working index while some executor has
-    /// to act on it: a running turn, or a background task open in it whose
-    /// notice a later executor must still deliver (docs/specs/daemon.md).
-    fn sync_working_index(&mut self, tx: &EventTx) {
-        let want = self.working || self.tasks.notice_owed();
-        if want == self.listed || !self.index_working {
-            return;
+    /// to act on it: a running turn, a reply still owed, or a background task
+    /// open in it whose notice a later executor must still deliver
+    /// (docs/specs/daemon.md): what `Durable::needs_work_at` counts.
+    fn wants_working_marker(&self) -> bool {
+        self.working
+            || !self.owed.is_empty()
+            || !self.replayed_notices.is_empty()
+            || self.tasks.notice_owed()
+    }
+
+    /// On replay use the repaired fold, even when no task could be restored
+    /// into a live table (for instance a replay without a runtime).
+    fn reconcile_working_index(&mut self, fold: &crate::durable::Durable) {
+        let want = self
+            .session_path()
+            .is_some_and(|path| fold.needs_work_at(path));
+        self.reconcile_listing_without_events(want);
+    }
+
+    /// No driver event channel is available on these commit/replay paths.
+    fn reconcile_listing_without_events(&mut self, want: bool) {
+        if let Err(error) = self.set_listed(want) {
+            let message = diagnostic_error(&error);
+            self.durable_error = Some(match self.durable_error.take() {
+                Some(previous) => format!("{previous}; {message}"),
+                None => message,
+            });
         }
-        let Some(session) = &mut self.session else {
-            return;
-        };
-        match session.set_working(want) {
-            Ok(()) => self.listed = want,
-            // The index is derived: a missed update costs a resume or a
-            // wasted load, never the journal.
-            Err(error) => {
-                let _ = tx.send(Event::Error(format!(
-                    "could not update the index of running sessions: {}",
-                    diagnostic_error(&error)
-                )));
+    }
+
+    /// Reconcile after commit/replay; failure cannot undo the journal.
+    fn reconcile_listing(&mut self, want: bool, tx: &EventTx) {
+        if let Err(error) = self.set_listed(want) {
+            let _ = tx.send(Event::Error(diagnostic_error(&error)));
+        }
+    }
+
+    /// Require a real marker before a commit/claim. A marker-only failure
+    /// is retryable. If materializing the writer failed, it may already
+    /// have published the header, so this executor must reopen instead.
+    fn require_working_marker(&mut self) -> Result<()> {
+        match self.set_listed(true) {
+            Err(error) if !error.is::<crate::session::IndexMarkError>() => {
+                self.plugins.poison(model_error(&error));
+                Err(error).context("session preparation failed; reopen before continuing")
             }
+            result => result,
         }
+    }
+
+    /// Tell the working index whether the journal needs work.
+    fn set_listed(&mut self, want: bool) -> Result<()> {
+        if Some(want) != self.listed
+            // A one-shot must not add markers, but it can remove one it
+            // inherited from an earlier interactive turn on this journal.
+            && (!want || self.index_working)
+            && let Some(session) = &mut self.session
+        {
+            let update = if want {
+                session.prepare_working()
+            } else {
+                session.set_working(false)
+            };
+            update.context("could not update the index of running sessions")?;
+            self.listed = Some(want);
+        }
+        Ok(())
     }
 
     /// Where the input committed at `record` landed: past the `TurnStarted`
@@ -3256,6 +3372,19 @@ impl Agent {
         // batch: there is no moment where the journal holds the turn's input
         // but not the fact that work began (RFC 0035).
         let starts = !self.working && next.phase() != Phase::Idle;
+        // The marker before the fact that makes it necessary: a batch that
+        // starts a turn or accepts a request is listed before it is durable,
+        // so an exit right after the commit leaves the journal in the index.
+        // A failed commit leaves a stale marker, which costs one load.
+        let owes = records.iter().any(|record| {
+            matches!(
+                record,
+                SessionRecord::Durable(crate::durable::Fact::RequestAccepted { .. })
+            )
+        });
+        if starts || owes {
+            self.require_working_marker()?;
+        }
         // What background tasks did since the last batch goes with this one:
         // a receipt in it is journaled together with its task.
         let results: Vec<&str> = records
@@ -3306,7 +3435,8 @@ impl Agent {
                 self.tasks.retry_spools(left);
             }
         }
-        self.track_working(records, tx);
+        self.track_working(records);
+        self.reconcile_listing(self.wants_working_marker(), tx);
         self.state = next;
         if self.scratchpad.is_none() {
             self.refresh_scratchpad(Some(tx));
@@ -3351,15 +3481,17 @@ fn silent_failure(error: &anyhow::Error) -> bool {
         })
 }
 
-/// Whether a provider error is a tool call the service rejected, however wrapped.
-fn resample_failure(error: &anyhow::Error) -> bool {
+/// Why a provider could resample a measured error, however wrapped.
+fn resample_failure(error: &anyhow::Error) -> Option<ResampleReason> {
     error
         .downcast_ref::<ResponseFailure>()
-        .is_some_and(ResponseFailure::is_resample)
-        || error.chain().any(|cause| {
-            cause
-                .downcast_ref::<ResponseFailure>()
-                .is_some_and(ResponseFailure::is_resample)
+        .and_then(ResponseFailure::resample_reason)
+        .or_else(|| {
+            error.chain().find_map(|cause| {
+                cause
+                    .downcast_ref::<ResponseFailure>()
+                    .and_then(ResponseFailure::resample_reason)
+            })
         })
 }
 
@@ -3477,7 +3609,9 @@ fn commit_records(
     if let Some(writer) = session
         && let Err(error) = writer.append_records(records)
     {
-        if error.downcast_ref::<PostCommitError>().is_some() {
+        if error.is::<crate::session::IndexMarkError>() {
+            return Err(error);
+        } else if error.downcast_ref::<PostCommitError>().is_some() {
             let _ = tx.send(Event::Error(diagnostic_error(&error)));
         } else {
             plugins.poison(model_error(&error));
@@ -3594,7 +3728,7 @@ struct ModelInvocation {
     /// The provider answered with a silent [`ResponseFailure`].
     silent: bool,
     /// The provider answered with a resample [`ResponseFailure`].
-    resample: bool,
+    resample: Option<ResampleReason>,
 }
 
 #[derive(Clone)]
@@ -3783,6 +3917,7 @@ struct ModelChain<'a, 'host> {
     host: &'a Mutex<ModelHost<'host>>,
     inbox: &'a Inbox,
     waiting: &'a crate::delivery::Waiting,
+    retry_after_truncation: bool,
     cx: NativeInterceptorCx,
 }
 
@@ -3815,6 +3950,7 @@ impl ModelNext for ModelChain<'_, '_> {
                 host: self.host,
                 inbox: self.inbox,
                 waiting: self.waiting,
+                retry_after_truncation: self.retry_after_truncation,
                 cx: self.cx.clone(),
             };
             let mut cx = self.cx.clone();
@@ -3870,7 +4006,7 @@ impl ModelNext for ModelChain<'_, '_> {
                 elapsed: std::time::Duration::ZERO,
                 usage: None,
                 silent: false,
-                resample: false,
+                resample: None,
                 conversation: capture_stop.then(|| AuxiliaryRequest {
                     model: Some(call.model.clone()),
                     system: call.system.clone(),
@@ -3883,6 +4019,14 @@ impl ModelNext for ModelChain<'_, '_> {
         };
         let mut sendable = encode(&context);
         crate::result::project(&mut sendable.items);
+        if self.retry_after_truncation {
+            // Append to the request, not the projection committed above.
+            sendable.items.push(Item::user_from(
+                "[runtime] Your previous response hit the output limit and was discarded. \
+                 No tool calls from it ran. Continue the task with less reasoning or shorter tool calls.",
+                Some(crate::item::MessageOrigin::Runtime),
+            ));
+        }
         // Fitted to this provider, from the originals history keeps.
         sendable.items = crate::images::view(sendable.items, call.model_info.request_limits).await;
         let started = std::time::Instant::now();
@@ -3916,7 +4060,7 @@ impl ModelNext for ModelChain<'_, '_> {
         let mut host = self.host.lock().unwrap();
         host.invoked[invocation].elapsed = elapsed;
         host.invoked[invocation].silent = response.as_ref().is_err_and(silent_failure);
-        host.invoked[invocation].resample = response.as_ref().is_err_and(resample_failure);
+        host.invoked[invocation].resample = response.as_ref().err().and_then(resample_failure);
         host.invoked[invocation].usage = match &response {
             Ok(response) => Some(UsageRecord {
                 usage: response.usage,
@@ -3935,6 +4079,12 @@ impl ModelNext for ModelChain<'_, '_> {
         };
         response
     }
+}
+
+/// An ID may appear in later responses, but must be unique within this one.
+fn repeated_call_id<'a>(mut ids: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let mut seen = std::collections::HashSet::new();
+    ids.find(|id| !seen.insert(*id))
 }
 
 /// Split a tool batch into runs that may execute together.
@@ -4446,7 +4596,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(p.requests(), 2);
-        let results: Vec<_> = a
+        let mut results: Vec<_> = a
             .items()
             .iter()
             .filter_map(|item| match item {
@@ -4454,6 +4604,7 @@ mod tests {
                 _ => None,
             })
             .collect();
+        results.sort_unstable();
         assert_eq!(results, [("one", "pong"), ("two", "pong")]);
     }
 
@@ -7733,10 +7884,9 @@ mod tests {
         );
     }
 
-    /// And history keeps the model's order regardless, so a replay does not
-    /// depend on which call happened to win the race.
-    #[tokio::test]
-    async fn history_keeps_the_order_the_model_asked_for() {
+    /// History preserves the order in which the results were committed.
+    #[tokio::test(start_paused = true)]
+    async fn history_keeps_the_order_in_which_results_landed() {
         let p = Script::new(vec![
             vec![
                 call("slow", "sleep", r#"{"ms":400}"#),
@@ -7757,7 +7907,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(ids, vec!["slow", "fast"]);
+        assert_eq!(ids, vec!["fast", "slow"]);
     }
 
     /// Names only: the metadata half of a store, for the naming action.

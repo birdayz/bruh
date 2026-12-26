@@ -25,7 +25,7 @@ until they finish or explicit interruption/cancellation applies. An explicit
 background invocation returns an operation receipt once ownership is secured,
 leaving later model steps free for useful independent work. Queued inputs enter
 the next provider request only after every call in the current response batch has
-one committed result, in call order. Input arriving during a provider request
+one committed result. Input arriving during a provider request
 likewise waits; it does not invalidate streamed output.
 
 A parent that needs to answer a child's clarification while awaiting that child's
@@ -104,6 +104,7 @@ running uncounted by either pool; not yet started (every foreground slot was
 busy), it leaves the foreground queue to wait for a background permit, and its
 receipt says it had not started rather than that it was still running. Handed-off
 servers and watchers therefore never keep later foreground calls from starting.
+Known gap: #129.
 There is no agent-wide tool-execution lock: owned background work cannot exclude later tool
 calls merely because it is still running. Direct response batches retain their
 declared ordering; nested and cross-agent I/O remain optimistic rather than
@@ -117,9 +118,22 @@ Work admitted as background work draws on the background pool only: with
 eight background commands that never end, a foreground call still starts at
 once
 ([`Bruh.Lifecycle.Tasks.explicit_background_leaves_foreground_free`](../../proofs/Bruh/Lifecycle/TasksSlots.lean),
-one checked execution of the model). The model reduces each semaphore to a
-count of permits held and has no clock. It is of the code before a handoff gave
-its foreground permit back, so it does not show that return.
+one checked execution of the model). For work that a direct call hands off,
+the step by which its worker gives the foreground permit back is enabled
+whatever its command does
+([`Bruh.Lifecycle.Tasks.handed_off_work_gives_its_foreground_permit_back`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)),
+and when handed-off work holds every foreground permit, such steps alone let a
+queued foreground call start: no command has to end for it
+([`Bruh.Lifecycle.Tasks.handed_off_work_cannot_starve_foreground_calls`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)).
+Two more checked executions: work handed off while it runs keeps running and
+is counted by neither pool
+([`Bruh.Lifecycle.Tasks.handed_off_work_runs_in_neither_pool`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)),
+and work handed off before it started stays queued behind a full background
+pool and starts on a background permit when one frees
+([`Bruh.Lifecycle.Tasks.handed_off_queued_work_waits_for_a_background_permit`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)).
+The model reduces each semaphore to a count of permits held and has no clock.
+A worker takes its permit and marks its entry running in one step of it, and
+that a worker is polled after its handoff is left to the runtime.
 
 ## Foreground, background and wait deadlines
 
@@ -185,7 +199,9 @@ For each model step:
 1. Accept eligible input before constructing the request, as in [input](input.md).
 2. Run one provider request with its immutable request/catalog snapshot. Input
    arriving during it queues normally; it does not invalidate streamed output.
-3. Dispatch every returned tool call with existing gating and concurrency rules.
+3. Dispatch each call from an accepted response with existing gating and
+   concurrency rules. [Malformed duplicate IDs](provider.md#tool-call-ids)
+   cause rejection before dispatch.
    Consecutive parallel calls share a batch; exclusive calls retain their ordered
    boundaries. Do not skip, cancel or background calls to reach input sooner.
 4. Wait for every foreground invocation and blocking collection to settle.
@@ -195,7 +211,8 @@ For each model step:
    permitted immediate controls, plugin settlements and frontend events without
    creating an early model boundary. Explicit interruption/cancellation retains
    its existing semantics.
-5. Commit all invocation results in original call order. Invalidate completion
+5. Commit each invocation's result as it returns, without waiting for its
+   parallel siblings. After all calls have a result, invalidate completion
    markers whose results were collected, then accept an eligible input slice and
    construct the next provider request containing those results and messages.
 
@@ -284,6 +301,9 @@ arrived. Success and failure are treated identically for waiting and batch order
   that marker remains eligible at the next boundary.
 - A marker whose result was collected, or whose notification was already accepted,
   does not trigger an otherwise empty provider request.
+- A marker reaching a boundary while its operation is observed (a foreground
+  call or collector is waiting on it) is not delivered then, and not lost: the
+  last observer to go queues it again if the notice is still owed.
 - Several waiters cannot consume the same final result twice. A losing collector
   receives the normal already-collected outcome, not a new operation.
   Proved for every interleaving of collectors, completion, cancellation and
@@ -356,8 +376,9 @@ Adjacent task markers may share one accepted Item but retain separate input IDs.
 Rejected plugin input, stale generations and obsolete task markers receive an
 explicit disposition. An input removed for acceptance is still queued until it
 commits; a failed commit must not leave it falsely labelled accepted. After a
-failed commit the rest of the drained slice is labelled discarded, not left
-queued ([input](input.md#draining-and-waking), #112). The label of a session
+failed append the failed entry is discarded from the live queue; unattempted
+entries return to the queue. A marker failure before any append also restores
+the triggering entry ([input](input.md#draining-and-waking)). The label of a session
 message records what its sender can know: one whose owner handle is revoked
 between its drain and its commit is committed, and still gets no acceptance
 and the outcome interrupted
@@ -410,8 +431,8 @@ The implementation is incomplete until these pass:
 2. **Batches:** parallel A/B waits remain open until both settle. Completing A
    cannot release B, including through A's completion marker. Exclusive and later
    parallel batches still run in declared order despite queued input. Every call
-   receives exactly one result, committed in call order before any input Item or
-   next provider request. Errors do not bypass this rule.
+   receives exactly one result, committed as it returns and before any input Item
+   or next provider request. Errors do not bypass this rule.
 3. **Next-request delivery:** after the batch settles, the next provider snapshot
    includes the completed results and eligible queued input in merge order. Input
    need not wait for the tool loop's final answer. Provider streams and edits are
