@@ -229,17 +229,17 @@ def tasksShutdown : D := .seq terminate (.seq .instant settle)
 /-- `Tasks::interrupt_and_shutdown` (task.rs:1890-1894). -/
 def interruptAndShutdown : D := .seq .instant (.seq terminate (.seq .instant settle))
 
-/-- `retire` (crates/agents/src/lib.rs:482-506) for `n` agents: their scopes
-    terminated at once (lib.rs:486-491), then closed and aborted, then one shared
-    deadline for every driver and worker (lib.rs:498-505). -/
+/-- `retire` (crates/agents/src/lib.rs:491-515) for `n` agents: their scopes
+    terminated at once (lib.rs:495-500), then closed and aborted, then one shared
+    deadline for every driver and worker (lib.rs:507-514). -/
 def retire (n : Nat) : D :=
   .seq (.all n terminate) (.seq .instant (.timeout GRACE (.each n (.seq .unbounded .unbounded))))
 
-/-- `Agents::shutdown` (crates/agents/src/lib.rs:842-847): the slots leave the
+/-- `Agents::shutdown` (crates/agents/src/lib.rs:858-863): the slots leave the
     table and their turns are stopped, neither an await, then `retire`. -/
 def agentsShutdown (n : Nat) : D := retire n
 
-/-- `Agents::suspend` (crates/agents/src/lib.rs:856-878): wait for every
+/-- `Agents::suspend` (crates/agents/src/lib.rs:872-894): wait for every
     driver's acknowledgement under one deadline, then retire. -/
 def agentsSuspend (n : Nat) : D := .seq (.timeout GRACE (.each n .unbounded)) (retire n)
 
@@ -250,24 +250,23 @@ def agentsSuspend (n : Nat) : D := .seq (.timeout GRACE (.each n .unbounded)) (r
 def sessionClose : D :=
   .seq tasksShutdown (.seq .instant (.timeout RESOURCES_DEADLINE .unbounded))
 
-/-- `Conversation::close_as(true)` (crates/web/src/conversation.rs:3546-3587):
-    suspend the agents (conversation.rs:3560-3563), then join every task of
-    the conversation (conversation.rs:3574-3577): its root's task, which
-    closes the session (conversation.rs:2199-2205), and its watchers
-    (conversation.rs:2208-2417).
+/-- `Conversation::close_as(true)` (crates/web/src/conversation.rs:3547-3597):
+    suspend the agents (conversation.rs:3561-3564), then await the root while
+    joining watchers within `TASKS_DEADLINE` (conversation.rs:3580-3589,
+    3643-3652). Closing messaging has its own `TASKS_DEADLINE`
+    (conversation.rs:3593-3597, crates/web/src/session_messaging.rs:1432-1434).
 
-    The term is the root's task alone, from its close on. The rest is taken
-    as instant, and the bounds below hold only given that: each task reaching
-    its end once `closed` is cancelled (the root's task its close, once its
-    loop is told to end, conversation.rs:2177-2190; a watcher the end of the
-    refresh it is in), and the close of the session's messaging
-    (conversation.rs:3581-3584). None of these has a deadline of its own. -/
+    After agent suspension, the term models only the root from its session
+    close (conversation.rs:2200-2206). It takes reaching the root's close
+    (conversation.rs:2178-2191), the bounded watcher join, and the bounded
+    messaging close as instant: the bounds below omit those elapsed times. -/
 def conversationSuspend (n : Nat) : D :=
   .seq (agentsSuspend n) (.seq .instant sessionClose)
 
-/-- `Conversation::close_as(false)` (crates/web/src/conversation.rs:3546-3587):
-    the root's processes and the agents at once (conversation.rs:3565-3570), then the same
-    ending, with the same awaits taken as instant. -/
+/-- `Conversation::close_as(false)` (crates/web/src/conversation.rs:3547-3597):
+    terminate the root's processes and shut down the agents at once
+    (conversation.rs:3566-3571), then the same ending. As with suspension, this
+    model omits the bounded watcher join and messaging close. -/
 def conversationClose (n : Nat) : D :=
   .seq (.par terminate (agentsShutdown n)) (.seq .instant sessionClose)
 
@@ -276,8 +275,8 @@ def joinAll : List D → D
   | [] => .instant
   | c :: cs => .par c (joinAll cs)
 
-/-- `Hub::end_all` (crates/web/src/conversation.rs:4261-4280): every
-    conversation is closed at once (conversation.rs:4275-4279). -/
+/-- `Hub::end_all` (crates/web/src/conversation.rs:4326-4345): every
+    conversation is closed at once (conversation.rs:4340-4344). -/
 def endAll (cs : List D) : D := joinAll cs
 
 /-- The teardown of the frontends that own their work, under its deadline

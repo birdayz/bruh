@@ -18,10 +18,17 @@ impl StopPolicy for CandidateGate {
 
     async fn check(
         &mut self,
-        _: StopSnapshot,
+        snapshot: StopSnapshot,
         _: &mut dyn bruh_core::InterceptorCx,
     ) -> Result<StopProposal> {
-        if std::mem::take(&mut self.first) {
+        if self.first
+            && snapshot.conversation.items.last().is_some_and(|item| {
+                matches!(
+                    item, Item::Message { role: Role::Assistant, text, .. } if text == CANDIDATE
+                )
+            })
+        {
+            self.first = false;
             self.checking.notify_one();
             // Incoming input cancels this check after the candidate has committed.
             std::future::pending::<()>().await;
@@ -79,6 +86,10 @@ struct CandidateSession {
 
 impl CandidateSession {
     fn new(steps: serde_json::Value) -> Self {
+        Self::with_tools(steps, Registry::new(), Vec::new())
+    }
+
+    fn with_tools(steps: serde_json::Value, registry: Registry, tools: Vec<String>) -> Self {
         let (provider, entered) = awaits::Gated::new(steps, &["helper"]);
         let checking = Arc::new(Notify::new());
         let agents = Agents::new(
@@ -88,8 +99,8 @@ impl CandidateSession {
                 },
                 checking: checking.clone(),
             }),
-            Registry::new(),
-            Vec::new(),
+            registry,
+            tools,
             Limits {
                 depth: 3,
                 ..Limits::default()
@@ -141,6 +152,12 @@ impl CandidateSession {
             .await
             .unwrap();
         let first = agents.ask(ROOT, "helper", "first").unwrap();
+        self.start_candidate().await;
+        self.running();
+        first
+    }
+
+    async fn start_candidate(&mut self) {
         awaits::entered(&mut self.entered, "helper").await;
         self.provider.open("helper");
         self.observe(
@@ -150,11 +167,14 @@ impl CandidateSession {
         tokio::time::timeout(Duration::from_secs(10), self.checking.notified())
             .await
             .expect("helper never checked its committed candidate");
-        self.running();
-        first
     }
 
     async fn continuing(&mut self, input: &str) {
+        self.observe_joining(input).await;
+        self.running();
+    }
+
+    async fn observe_joining(&mut self, input: &str) {
         awaits::entered(&mut self.entered, "helper").await;
         self.observe(|event| {
             matches!(event, Event::Item(Item::Message {
@@ -165,7 +185,42 @@ impl CandidateSession {
             }) if text == input)
         })
         .await;
-        self.running();
+    }
+
+    async fn send_descendant_reply(&self) -> (u64, String) {
+        self.session
+            .agents
+            .create("helper", create_request("digger"))
+            .await
+            .unwrap();
+        let Sent::Request { id } = self
+            .session
+            .agents
+            .send("helper", "digger", "find the detail")
+            .unwrap()
+        else {
+            panic!("the descendant receives a request");
+        };
+        (
+            id,
+            format!("[reply from digger to #{id}]\nFound the missing detail."),
+        )
+    }
+
+    async fn finish_inherited_request(&mut self, id: u64) {
+        self.start_candidate().await;
+        let (_, reply) = self.send_descendant_reply().await;
+        self.observe_joining(&reply).await;
+        self.provider.open("helper");
+        idle(&self.session.agents).await;
+
+        assert_eq!(
+            self.session.root.inbox().pending_users(),
+            [format!("[reply from helper to #{id}]\n{CANDIDATE}")]
+        );
+        let entry = self.session.agents.entry("helper").unwrap();
+        assert!(entry.waiting.is_empty());
+        assert_eq!(entry.last_reply.as_deref(), Some(CANDIDATE));
     }
 
     fn running(&self) {
@@ -304,6 +359,77 @@ async fn silence_to_a_joined_descendant_reply_keeps_the_answer_already_given() {
     descendant_reply_joins(None).await;
 }
 
+#[tokio::test]
+async fn silence_to_a_joined_reply_keeps_the_answer_to_a_held_request() {
+    let (registry, finish) = held::builds();
+    let mut s = CandidateSession::with_tools(
+        serde_json::json!([
+            { "agent": "helper", "calls": [{"id": "build", "name": "build", "args": "{}"}] },
+            { "agent": "helper", "calls": [{
+                "id": "wait", "name": "tasks",
+                "args": serde_json::json!({"action": "collect", "now": true}).to_string(),
+                "future_id_from": "build"
+            }] },
+            { "agent": "helper", "text": "Waiting for the build." },
+            { "agent": "helper", "text": CANDIDATE },
+            { "agent": "digger", "text": "Found the missing detail." },
+            { "agent": "helper", "usage": {"input": 100, "output": 2} },
+        ]),
+        registry,
+        vec!["tasks".into()],
+    );
+    s.session
+        .agents
+        .create(ROOT, create_request("helper"))
+        .await
+        .unwrap();
+    let Sent::Request { id } = s.session.agents.send(ROOT, "helper", "first").unwrap() else {
+        panic!("the original message is a request");
+    };
+    for _ in 0..3 {
+        awaits::entered(&mut s.entered, "helper").await;
+        s.provider.open("helper");
+    }
+    let held = held::held(&s.session.agents, "helper").await;
+    assert!(s.session.root.inbox().is_empty());
+    assert_eq!(held.requests, [id]);
+
+    finish.send_replace(true);
+    s.finish_inherited_request(id).await;
+}
+
+#[tokio::test]
+async fn silence_to_a_joined_reply_keeps_the_answer_to_a_carried_request() {
+    let mut before = CandidateSession::new(serde_json::json!([]));
+    before
+        .session
+        .agents
+        .create(ROOT, create_request("helper"))
+        .await
+        .unwrap();
+    let Sent::Request { id } = before.session.agents.send(ROOT, "helper", "first").unwrap() else {
+        panic!("the original message is a request");
+    };
+    // The request is accepted before the provider starts. Suspend in that
+    // round trip, so the new executor inherits an accepted, unanswered request.
+    awaits::entered(&mut before.entered, "helper").await;
+    before.session.agents.suspend(Duration::from_secs(5)).await;
+    assert!(before.session.root.inbox().is_empty());
+
+    let mut after = CandidateSession::new(serde_json::json!([
+        { "agent": "helper", "text": CANDIDATE },
+        { "agent": "digger", "text": "Found the missing detail." },
+        { "agent": "helper", "usage": {"input": 100, "output": 2} },
+    ]));
+    after
+        .session
+        .agents
+        .attach_root(after.session.root.inbox(), Some(&before.session.journal));
+    let (restored, failed) = after.session.agents.restore().await;
+    assert_eq!(restored, ["helper"], "{failed:?}");
+    after.finish_inherited_request(id).await;
+}
+
 async fn descendant_reply_joins(continued: Option<&str>) {
     let step = match continued {
         Some(text) => serde_json::json!({"agent": "helper", "text": text}),
@@ -316,20 +442,7 @@ async fn descendant_reply_joins(continued: Option<&str>) {
     ]));
     let first = s.start().await;
     let first_id = first.request();
-    s.session
-        .agents
-        .create("helper", create_request("digger"))
-        .await
-        .unwrap();
-    let Sent::Request { id: digger_id } = s
-        .session
-        .agents
-        .send("helper", "digger", "find the detail")
-        .unwrap()
-    else {
-        panic!("the descendant receives a request");
-    };
-    let reply = format!("[reply from digger to #{digger_id}]\nFound the missing detail.");
+    let (digger_id, reply) = s.send_descendant_reply().await;
     s.continuing(&reply).await;
     s.provider.open("helper");
     assert_eq!(

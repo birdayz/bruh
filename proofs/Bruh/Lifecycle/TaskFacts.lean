@@ -6,7 +6,7 @@
   `TaskSettled`. The operation table queues them (`promote`, task.rs:1640-1692;
   `take_notification`, task.rs:1733-1765; `Inner::settle`, task.rs:293-319)
   and the agent takes them for its next batch (`Tasks::prepare_facts`,
-  task.rs:1004-1043; `Agent::commit_state`, agent.rs:3401-3482). The model
+  task.rs:1004-1043; `Agent::commit_state`, agent.rs:3404-3485). The model
   describes one task: `prepare_facts` decides fact by fact and blocks a task's
   later facts behind its earlier ones, so one task's facts are a projection.
 
@@ -27,7 +27,7 @@
 
   `failed_append_keeps_task_facts` and `retry_commits_task_facts` (#167):
   only an accepted append consumes the snapshot. `PostCommitError` counts
-  as accepted, even when projection subsequently fails (agent.rs:3656-3686).
+  as accepted, even when projection subsequently fails (agent.rs:3659-3689).
 
   One agent confirms batches serially. Selection through confirmation is
   one step here: concurrent producers append after the snapshot (the queues
@@ -36,7 +36,7 @@
   may actually store a gate the write then releases (task.rs:1675-1683);
   like a promote just after confirmation it now waits for nothing, represented
   by `none`. We model the first offer of a spool for cleanup, not whether
-  removal succeeds or needs a retry (agent.rs:3471-3480; task.rs:980-984).
+  removal succeeds or needs a retry (agent.rs:3474-3483; task.rs:980-984).
 -/
 import Bruh.Lifecycle.Basic
 
@@ -78,7 +78,7 @@ structure Q where
   /-- This task's facts in the journal, in journal order. -/
   journal : List Kind := []
   /-- Its spool was offered for removal (`spool::collect_dirs`,
-      agent.rs:3471-3480). -/
+      agent.rs:3474-3483). -/
   spoolOffered : Bool := false
   /-- Ghost: `Inner::settle` queued its `TaskSettled` (it does so once:
       task.rs:297-300). -/
@@ -88,7 +88,7 @@ structure Q where
   deriving DecidableEq, Repr
 
 /-- What produces a task's facts (task.rs:1640-1692, 1733-1765, 293-319) and
-    what commits them (`Agent::commit_state`, agent.rs:3401-3482). -/
+    what commits them (`Agent::commit_state`, agent.rs:3404-3485). -/
 inductive Act where
   /-- `promote` queues `TaskStarted` behind the gate of the invocation that
       holds the receipt (task.rs:1662-1683). -/
@@ -104,12 +104,12 @@ inductive Act where
       and it writes to the task's journal (task.rs:304-307). -/
   | settle (by_ : Option Nat)
   /-- `commit_state` commits a batch holding the results of these
-      invocations (agent.rs:3425-3482). A group's results are committed one
-      by one as its calls return (agent.rs:2336-2338), so `results` is one
+      invocations (agent.rs:3428-3485). A group's results are committed one
+      by one as its calls return (agent.rs:2339-2341), so `results` is one
       result or none. The model allows any list. -/
   | commit (results : List Nat)
   /-- An append fails before confirmation (`commit_records_with`,
-      agent.rs:3656-3681). The model permits later retries even when the
+      agent.rs:3659-3684). The model permits later retries even when the
       actual executor would be poisoned. -/
   | commitFail (results : List Nat)
   deriving DecidableEq, Repr
@@ -163,11 +163,11 @@ def take (q : Q) (rs : List Nat) :
 /-- The queue and the agent's commits, one case per step of `Act`:
     `promote` (task.rs:1640-1692), `take_notification` (task.rs:1733-1765),
     `Inner::settle` (task.rs:293-319), `prepare_facts` (task.rs:1004-1043) inside
-    `commit_state` (agent.rs:3401-3482). The batch is the results, then the
-    `TaskStarted` facts, then the others in queue order (agent.rs:3442-3458);
+    `commit_state` (agent.rs:3404-3485). The batch is the results, then the
+    `TaskStarted` facts, then the others in queue order (agent.rs:3445-3461);
     `confirm_facts` consumes just that selection (task.rs:1045-1075),
     then the settled tasks’ spools are offered for removal, only after
-    append succeeds (agent.rs:3464-3482, 3656-3686). -/
+    append succeeds (agent.rs:3467-3485, 3659-3689). -/
 def applyFixed (q : Q) : Act → Q
   | .promote key =>
     if q.start = .none then

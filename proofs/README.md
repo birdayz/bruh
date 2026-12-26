@@ -97,7 +97,6 @@ the counterexample refuted is proved in its place.
 | Theorem | Issue |
 |---|---|
 | `Bruh.Config.Providers.superseded_build_is_published` | #113, fixed by #177; model follow-up #179 |
-| `Bruh.Loop.Reply.held_request_loses_its_answer_to_a_joined_reply` | #163, read from the code and not reproduced yet |
 
 Other traces mark where a guarantee ends rather than a defect, and the specs say
 so in words: `Bruh.Config.Writers.external_edit_can_be_lost`,
@@ -188,6 +187,11 @@ the ones to read; their new numbers are a guess to correct by hand. Then
 `proofs/check.sh`.
 
 `proofs/test_citations.py` tests the checker itself.
+
+The move to the #163 runtime commit re-reads the reply watcher, the compactor
+ownership example, and the bounded watcher and messaging close in the deadline
+model. The remaining changed anchors move by line offset only: #179 tracks
+their review, and #188 tracks the remaining Loop model changes after #139.
 
 ## The audit
 
