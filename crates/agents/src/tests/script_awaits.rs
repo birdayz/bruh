@@ -800,6 +800,13 @@ async fn spawn_send_list_models_and_stop_operate_directly_in_the_agents_namespac
             .contains("Stopping spare's turn"),
         "{v}"
     );
+    assert!(
+        v["stopped"]
+            .as_str()
+            .unwrap()
+            .contains("Later unread requests stay queued."),
+        "{v}"
+    );
     assert_eq!(v["deleted"], "Deleted spare.");
     entered(&mut entered_rx, "worker").await;
     provider.open("worker");

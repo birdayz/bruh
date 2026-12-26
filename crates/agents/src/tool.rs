@@ -209,8 +209,9 @@ impl Tool for AgentsTool {
                 };
                 match self.agents.stop_as(Some(&self.me), self.life, &name) {
                     Ok(()) => ToolOut::ok(format!(
-                        "Stopping {name}'s turn. Its pending requests are answered as stopped, with any \
-                         partial work; it keeps its conversation and runs again on the next message."
+                        "Stopping {name}'s turn. Requests covered by Stop are answered as stopped, with any \
+                         partial work. Later unread requests stay queued. The agent keeps its \
+                         conversation and can run again."
                     )),
                     Err(error) => ToolOut::err(model_error(&error)),
                 }

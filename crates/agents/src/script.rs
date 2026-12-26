@@ -203,8 +203,8 @@ impl ScriptOp {
                  so a long task cannot hold the script past its wall time; the reply wakes you \
                  after the script ends. Pass wait: true to await the agent's answer instead, \
                  the text an inbox reply would carry, including any held-turn fallback. \
-                 It rejects when the answering turn fails \
-                 or is stopped, or the agent is deleted or paused. Run a script that waits on \
+                 It rejects when the answering turn fails, Stop covers the request, or the \
+                 agent is deleted or paused. Later unread requests can survive Stop. Run a script that waits on \
                  agents with background: true, or use agents.ask for a follow-up. The agent \
                  belongs to this script: cancelling the script stops its turn; ending lets it \
                  go. An answer you did not take, or that you took before the script failed, \
@@ -217,7 +217,9 @@ impl ScriptOp {
                 "agents.ask",
                 "Ask an agent below you and await its answer. Call it as agents.ask(name, \
                  message): it resolves to the text an inbox reply would carry, including any \
-                 held-turn fallback. It rejects when the answering turn fails or is stopped, or the agent is deleted or paused. Run a script that awaits agents with background: \
+                 held-turn fallback. It rejects when the answering turn fails, Stop covers the \
+                 request, or the agent is deleted or paused. Later unread requests can survive \
+                 Stop. Run a script that awaits agents with background: \
                  true. An untaken answer, or one taken before the script failed, timed out \
                  or was cancelled, reaches your inbox instead. agents.send queues without awaiting.",
                 json!({
@@ -546,8 +548,9 @@ impl Tool for ScriptOp {
             Kind::Stop => match serde_json::from_value::<NameArgs>(args) {
                 Ok(args) => match self.agents.stop_as(Some(&self.me), self.life, &args.name) {
                     Ok(()) => ToolOut::ok(format!(
-                        "Stopping {}'s turn. Its pending requests are answered as stopped, with any \
-                         partial work; it keeps its conversation and runs again on the next message.",
+                        "Stopping {}'s turn. Requests covered by Stop are answered as stopped, with any \
+                         partial work. Later unread requests stay queued. The agent keeps its \
+                         conversation and can run again.",
                         args.name
                     )),
                     Err(error) => ToolOut::err(model_error(&error)),
