@@ -912,7 +912,10 @@ impl Invocation {
         let inbox = self.inbox.clone();
         let self_call_id = self.call_id.clone();
         let self_background = self.background;
-        let Some(tracked) = self.tasks.track(self.journal.clone().enter(Handoffs::enter(
+        // A process the tool starts while it runs belongs to the agent's
+        // scope, as one started by the work it hands back does.
+        let scope = self.tasks.scope().clone();
+        let Some(tracked) = self.tasks.track(scope.enter(self.journal.clone().enter(Handoffs::enter(
             handoffs,
             async move {
                 if let Some(tool) = tool {
@@ -996,7 +999,7 @@ impl Invocation {
                     ToolOut::Done(done.with_schedules(schedules, 0).with_messages(messages, 0))
                 }
             },
-        ))) else {
+        )))) else {
             return ToolOut::err(format!("tool `{failure_name}` was cancelled"));
         };
         let handle = tokio::spawn(tracked);

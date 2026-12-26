@@ -86,6 +86,9 @@ pub struct Task {
     /// Foreground operations are owned here but do not become background UI.
     visible: bool,
     observers: usize,
+    /// Its completion marker was drained while it was observed: the last
+    /// observer to go queues it again (see [`Tasks::take_notification`]).
+    marker_owed: bool,
     handle: Option<tokio::task::JoinHandle<TrackedOutput<()>>>,
     /// What it has written so far, for a frontend; dropped for old tasks.
     output: Option<Arc<output::Output>>,
@@ -526,11 +529,21 @@ pub(crate) struct Observation {
 
 impl Drop for Observation {
     fn drop(&mut self) {
-        {
+        let requeue = {
             let mut inner = self.tasks.inner.lock().unwrap();
-            if let Some(task) = self.id.and_then(|id| inner.tasks.get_mut(&id)) {
-                task.observers -= 1;
-            }
+            self.id.filter(|id| {
+                inner.tasks.get_mut(id).is_some_and(|task| {
+                    task.observers -= 1;
+                    let owed = task.marker_owed && Tasks::eligible(task);
+                    if task.observers == 0 {
+                        task.marker_owed = false;
+                    }
+                    owed
+                })
+            })
+        };
+        if let Some(id) = requeue {
+            self.tasks.inbox.push_task_finished(id);
         }
         self.tasks.changed();
     }
@@ -863,6 +876,7 @@ impl Tasks {
                     notified: open.notified,
                     visible: true,
                     observers: 0,
+                    marker_owed: false,
                     handle: None,
                     output: Some(output),
                     journal,
@@ -1044,6 +1058,7 @@ impl Tasks {
                     notified: origin.notified,
                     visible,
                     observers: 0,
+                    marker_owed: false,
                     handle: None,
                     output: Some(output.clone()),
                     journal: journal.clone(),
@@ -1533,6 +1548,11 @@ impl Tasks {
         let mut g = self.inner.lock().unwrap();
         let task = g.tasks.get_mut(&id)?;
         if !Self::eligible(task) {
+            // Observed now, but its notice is still owed once nobody is:
+            // the marker is queued again then, not lost.
+            if task.observers > 0 && task.visible && task.result.is_some() && !task.notified {
+                task.marker_owed = true;
+            }
             return None;
         }
         task.notified = true;
@@ -2466,6 +2486,39 @@ mod tests {
         assert!(!tasks.notification_eligible(id));
         assert!(tasks.take_notification(id).is_none());
         assert_eq!(tasks.wait_result(id).await.text, "built");
+    }
+
+    /// A marker drained while its task is observed is not lost: the last
+    /// observer to go queues it again (#117, H1).
+    #[tokio::test]
+    async fn a_marker_drained_while_observed_is_queued_again() {
+        let tasks = Tasks::new();
+        let id = tasks.spawn("bash", "build", async { Done::ok("built") });
+        let first = tasks.observe(id);
+        let second = tasks.observe(id);
+        state_is(&tasks, id, State::Finished).await;
+        assert_eq!(tasks.inbox.drain(), [crate::inbox::Entry::TaskFinished(id)]);
+        assert!(tasks.take_notification(id).is_none());
+        drop(first);
+        assert!(tasks.inbox.drain().is_empty());
+        drop(second);
+        assert_eq!(tasks.inbox.drain(), [crate::inbox::Entry::TaskFinished(id)]);
+        assert!(tasks.take_notification(id).is_some());
+    }
+
+    /// An owed marker whose result is collected before the last observer
+    /// goes is not queued again.
+    #[tokio::test]
+    async fn an_owed_marker_collected_while_observed_is_not_queued_again() {
+        let tasks = Tasks::new();
+        let id = tasks.spawn("bash", "build", async { Done::ok("built") });
+        let observation = tasks.observe(id);
+        state_is(&tasks, id, State::Finished).await;
+        assert_eq!(tasks.inbox.drain(), [crate::inbox::Entry::TaskFinished(id)]);
+        assert!(tasks.take_notification(id).is_none());
+        assert_eq!(tasks.wait_result(id).await.text, "built");
+        drop(observation);
+        assert!(tasks.inbox.drain().is_empty());
     }
 
     #[tokio::test]

@@ -473,11 +473,12 @@ impl Drop for Driver {
     }
 }
 
-/// End removed agents gracefully: `SIGTERM` the process groups their
-/// operations own while those operations (and the turns that started them)
-/// still run to reap them, wait up to `grace`, `SIGKILL` the rest, then close
-/// their operation tables, abort their drivers, and wait — under one shared
-/// `grace` deadline — for the drivers and operation futures to finish dropping.
+/// End removed agents gracefully (their turns already stopped by
+/// [`stop_retired`], except a suspension's parked ones): `SIGTERM` the process groups their
+/// operations own while those operations still run to reap them, wait up to
+/// `grace`, `SIGKILL` the rest, then close their operation tables, abort their
+/// drivers, and wait — under one shared `grace` deadline — for the drivers and
+/// operation futures to finish dropping.
 async fn retire(mut slots: Vec<Slot>, grace: Duration) {
     if slots.is_empty() {
         return;
@@ -504,12 +505,24 @@ async fn retire(mut slots: Vec<Slot>, grace: Duration) {
     }
 }
 
+/// Stop the turns of slots already out of the table. A stopped driver finds
+/// its slot gone and holds its turn unpolled until it is aborted: the turn
+/// takes no further step while its processes are signalled, and its calls
+/// still reap them.
+fn stop_retired(slots: &[Slot]) {
+    for slot in slots {
+        slot.stop.notify_one();
+    }
+}
+
 /// Retire `slots` in the background when a runtime is available; dropping
-/// them is the immediate fallback.
+/// them is the immediate fallback. Their turns are stopped before this
+/// returns, so a caller (`delete`) that has returned sees no further step.
 fn retire_later(slots: Vec<Slot>) {
     if slots.is_empty() {
         return;
     }
+    stop_retired(&slots);
     match tokio::runtime::Handle::try_current() {
         Ok(runtime) => {
             runtime.spawn(retire(slots, bruh_core::process::GRACE));
@@ -825,7 +838,10 @@ impl Agents {
     /// it on a normal close, quit or session end. Bounded by about `grace`
     /// twice over, however the agents behave.
     pub async fn shutdown(&self, grace: Duration) {
-        retire(self.shared.close(), grace).await;
+        // Stopped first, so no agent takes another step during the grace.
+        let slots = self.shared.close();
+        stop_retired(&slots);
+        retire(slots, grace).await;
     }
 
     /// End every agent for a host shutdown whose agents another executor
@@ -877,9 +893,7 @@ impl Agents {
             .iter()
             .filter(|slot| slot.state == State::Running || slot.operations.tally().running > 0)
             .count();
-        for slot in &slots {
-            slot.stop.notify_one();
-        }
+        stop_retired(&slots);
         let mut scopes: Vec<bruh_core::process::Scope> = root_scope.into_iter().collect();
         for slot in &slots {
             scopes.push(slot.scope.clone());
@@ -3469,14 +3483,37 @@ async fn drive(
         // A host shutdown is not a stop: the turn is dropped where it is and
         // the journal keeps saying it is running (RFC 0035).
         let mut suspending = false;
-        let outcome = tokio::select! {
-            biased;
-            _ = requested(&mut suspended) => {
-                suspending = true;
-                None
+        let outcome = {
+            let turn = agent.run_pending(&tx);
+            tokio::pin!(turn);
+            let outcome = tokio::select! {
+                biased;
+                _ = requested(&mut suspended) => {
+                    suspending = true;
+                    None
+                }
+                _ = &mut stopped => None,
+                result = &mut turn => Some(result),
+            };
+            // Stopped because the agent was retired (deleted, or its table
+            // shut down): the turn is held, never polled again, so it takes
+            // no further step, yet its calls keep running to reap their
+            // processes through the grace `retire` gives them. Dropping it
+            // would `SIGKILL` them at once. The driver is aborted after it.
+            if outcome.is_none() && !suspending {
+                let gone = {
+                    let table = shared.table.lock().unwrap();
+                    table.generation != generation
+                        || !table
+                            .slots
+                            .iter()
+                            .any(|slot| slot.spec.name == name && slot.life == life.serial)
+                };
+                if gone {
+                    retired().await
+                }
             }
-            _ = &mut stopped => None,
-            result = agent.run_pending(&tx) => Some(result),
+            outcome
         };
         if let Some(Err(error)) = &outcome {
             let _ = tx.send(Event::Error(diagnostic_error(error)));

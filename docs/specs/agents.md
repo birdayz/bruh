@@ -31,7 +31,7 @@ standalone `agents` tool is retired. Operations:
 | `list` | every live agent in tree order: state, model, turns, who it is answering (and the task a held request waits for, [below](#a-request-waits-for-the-task-its-turn-waits-on)), the first line of its last reply; then names still being created and saved agents that could not be reopened, with why. |
 | `models` | what agents can run on: every provider (ready, or why not), its default model, and each model's context window and effort levels, marking the caller's own; optional `provider` narrows it to one and lists all its models (otherwise 40 per provider). |
 | `stop` | cancels the agent's current turn and the calls attached to it; it keeps its conversation and every operation already handed off (background tasks keep running). |
-| `delete` | removes the agent and every agent below it at once, then ends them gracefully: their processes get `SIGTERM` and a grace, then `SIGKILL`, then their drivers stop ([lifecycle](lifecycle.md)); their journals stay. Known gap: #117. |
+| `delete` | removes the agent and every agent below it at once, then ends them gracefully: their turns are stopped first, so none takes another step once `delete` has returned, their processes get `SIGTERM` and a grace, then `SIGKILL`, then their drivers stop ([lifecycle](lifecycle.md)); their journals stay. |
 
 Every selectable provider is the structured pair `{type, name}`. `spawn` inputs,
 `models` filters/results, manifests, journal metadata and restored agent specs
