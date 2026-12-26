@@ -17,7 +17,9 @@ What the model hides (abstractions)
   authoritative queue state; `Bruh.Loop.Inbox.feedback_accepted_within` assumes boundaries occur.
 * Journal commits: `Step.drain` accepts the whole drained slice. The code commits the slice entry
   by entry and returns early on the first failed commit (agent.rs:2941-3045); that is modelled
-  separately by `FStep.drainFail` (see `commit_failure_keeps_slice_tail`).
+  separately by `FStep.drainFail` (see `commit_failure_keeps_slice_tail`). Task markers are
+  committed in batches: when a batch of claimed notices fails, the code discards every marker of
+  that batch and queues again the entry that was to follow, where `drainFail` drops one entry.
 * Concurrency: every transition is one critical section of `Inner.queue` (inbox.rs:355), so
   interleaving is exactly the nondeterministic choice of the next `Step`.
 -/
@@ -878,8 +880,8 @@ theorem feedback_accepted_within {M B : Nat} (hM : 0 < M) {k : Nat} {s t : Sys}
 /-- The queue with failing commits: `Agent::accept_inbox` commits a drained slice entry by entry
 and returns on the first failed commit (the `?` at agent.rs:2945, 2955, 2973, 3015, 3043). Since
 #112 the part of the slice after the failing entry goes back to the front of the queue
-(`Inbox::requeue_front`), and only the failing entry is marked discarded by
-`Acceptance::drop` (delivery.rs:211-216). The citations are of the commit in `cited-at`, before
+(`Inbox::requeue_front`), and only the failing entry (for a batch of task notices, that batch's
+markers) is marked discarded by `Acceptance::drop` (delivery.rs:211-216). The citations are of the commit in `cited-at`, before
 that fix, when the whole uncommitted tail was dropped. -/
 inductive FStep (M B : Nat) : Sys → Sys → Prop
   | ok {s t : Sys} {l : Label} : Step M B s l t → FStep M B s t
@@ -946,15 +948,17 @@ theorem freach_inv {M B : Nat} {s : Sys} (h : FReach M B s) : Inv s := by
   | init => exact inv_init
   | step _ hs ih => exact fstep_inv hs ih
 
-/-- **A failed commit loses only the entry it failed on.** Every entry of the drained slice after
+/-- **A failed commit loses only the entry it failed on** (in the model, where a commit is one
+entry). Every entry of the drained slice after
 the failing one is queued again (issue #112). -/
 theorem commit_failure_keeps_slice_tail {M B : Nat} (s : Sys) (k : Nat)
     (hk : k < (drain M B s.running s.queue).1.length) :
     ∃ t, FStep M B s t ∧ ∀ e ∈ ((drain M B s.running s.queue).1.drop k).drop 1, e ∈ t.queue :=
   ⟨_, FStep.drainFail s k hk, fun _ he => List.mem_append_left _ he⟩
 
-/-- The trace that refuted "no loss" before #112: two human messages queued, both drained, the
-commit of the first fails. The second is queued again. -/
+/-- Two human messages queued, both drained, the commit of the first fails: the second is queued
+again. (The trace that refuted "no loss" before #112 failed the second commit; failing the first
+shows the tail coming back.) -/
 theorem commit_failure_requeues_the_second :
     ∃ s : Sys, FReach 32 65536 s ∧ (⟨1, .user, 7⟩ : Entry) ∈ s.queue := by
   refine ⟨_, FReach.step (FReach.step (FReach.step FReach.init

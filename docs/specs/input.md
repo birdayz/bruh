@@ -401,9 +401,10 @@ entry is marked discarded, and the entries of the drained slice after it go back
 to the front of the queue in their order, still queued, as if they had never been
 drained
 ([`Bruh.Loop.Inbox.commit_failure_keeps_slice_tail`](../../proofs/Bruh/Loop/Inbox.lean)).
-The session is poisoned and has to be reopened; a reopen that restores the
-durable inbox into the same queue does not queue those entries twice. Task
-notices already claimed for the failed batch are not put back.
+The session is poisoned and has to be reopened, into a fresh queue. When the
+commit that fails is the batch of task notices claimed so far, those notices'
+markers are discarded and not put back; the entry that was to follow is queued
+again.
 
 ## The root's loop
 

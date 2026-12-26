@@ -874,22 +874,9 @@ impl Inbox {
     ) -> anyhow::Result<usize> {
         let mut restored = 0;
         let mut done = Vec::new();
-        // A slice whose acceptance failed was put back in memory: those
-        // entries are queued already.
-        let queued: std::collections::BTreeSet<String> = {
-            let queue = self.inner.queue.lock().unwrap();
-            queue
-                .entries
-                .iter()
-                .filter_map(|envelope| envelope.stored.as_ref().map(|stored| stored.id.clone()))
-                .collect()
-        };
         for entry in store.list()? {
             if accepted.contains(&entry.id) {
                 done.push(entry.id);
-                continue;
-            }
-            if queued.contains(&entry.id) {
                 continue;
             }
             let (item, request) = match entry.input {
