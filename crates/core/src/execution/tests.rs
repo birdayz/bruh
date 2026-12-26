@@ -2108,8 +2108,16 @@ async fn a_failed_execution_loses_the_settled_value_it_took() {
         let args = json!({ "fail": fail }).to_string();
         let done = finish(invocation.admit("coordinate", &args, false).await).await;
         assert_eq!(done.is_error, fail, "{}", done.text);
-        assert_eq!(kept.load(Ordering::SeqCst), usize::from(!fail), "fail={fail}");
-        assert_eq!(lost.load(Ordering::SeqCst), usize::from(fail), "fail={fail}");
+        assert_eq!(
+            kept.load(Ordering::SeqCst),
+            usize::from(!fail),
+            "fail={fail}"
+        );
+        assert_eq!(
+            lost.load(Ordering::SeqCst),
+            usize::from(fail),
+            "fail={fail}"
+        );
     }
 }
 

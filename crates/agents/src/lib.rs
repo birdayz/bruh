@@ -1909,7 +1909,8 @@ impl Agents {
         text: &str,
         life: Option<Life>,
     ) -> Result<Sent> {
-        self.queue(from, to, text, life, None).map(|(sent, _, _)| sent)
+        self.queue(from, to, text, life, None)
+            .map(|(sent, _, _)| sent)
     }
 
     /// Send `message` from `from` to `to`, one of its descendants, as a
@@ -1930,12 +1931,19 @@ impl Agents {
         life: Option<Life>,
     ) -> Result<Answer> {
         let cell = Arc::new(answer::Cell::default());
-        let (sent, generation, acks) =
-            self.queue(from, to, message, life, Some(cell.clone()))?;
+        let (sent, generation, acks) = self.queue(from, to, message, life, Some(cell.clone()))?;
         let Sent::Request { id } = sent else {
             unreachable!("an awaited message is always a request")
         };
-        Ok(Answer::new(cell, self.handle(), generation, to, from, id, acks))
+        Ok(Answer::new(
+            cell,
+            self.handle(),
+            generation,
+            to,
+            from,
+            id,
+            acks,
+        ))
     }
 
     /// Queue a request or a note; with `awaited`, only a request, answered
