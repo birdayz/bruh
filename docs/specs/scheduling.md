@@ -284,6 +284,9 @@ arrived. Success and failure are treated identically for waiting and batch order
   that marker remains eligible at the next boundary.
 - A marker whose result was collected, or whose notification was already accepted,
   does not trigger an otherwise empty provider request.
+- A marker reaching a boundary while its operation is observed (a foreground
+  call or collector is waiting on it) is not delivered then, and not lost: the
+  last observer to go queues it again if the notice is still owed.
 - Several waiters cannot consume the same final result twice. A losing collector
   receives the normal already-collected outcome, not a new operation.
   Proved for every interleaving of collectors, completion, cancellation and

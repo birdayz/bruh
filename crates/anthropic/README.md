@@ -101,11 +101,11 @@ the catalog does not say. `with_max_tokens` pins one instead.
 
 Thinking is spent inside that ceiling, and at a high effort adaptive thinking
 can spend all of it. A reply that reaches `max_tokens` with nothing but thinking
-is unusable, and the same request with the same ceiling fails the same way
-again, so a ceiling below the model's own buys no saving; it manufactures that
-failure. Seen live: at `max` effort and a fixed 32000, a request that had to
-rebuild a 65-step loop's plan thought for five minutes, was cut off, and did
-exactly that again on the next message.
+is unusable. Sending the same request again without feedback can hit the same
+limit, so a ceiling below the model's own buys no saving. Seen live: at `max`
+effort and a fixed 32000, a request that had to rebuild a 65-step loop's plan
+thought for five minutes, was cut off, and did exactly that again on the next
+message.
 
 ## Thinking shape
 
@@ -203,18 +203,24 @@ supported deltas must match their block and carry string payloads. Blocks may
 overlap; completed Items retain their content-index order, not stop-event order.
 Redacted and unknown blocks participate in the same lifecycle. Unknown event,
 block and delta types remain forward-compatible. Completion requires a message
-delta with a stop reason and then message stop, with no unfinished blocks.
-Malformed known frames and terminal failures retain response id and measured
-usage, and never return executable partial calls.
+delta with a stop reason and then message stop. Blocks must all close unless
+the service reports `max_tokens`. Malformed known frames and terminal failures
+retain response id and measured usage, and never return executable partial calls.
 
 `end_turn` and `stop_sequence` are complete assistant answers; `tool_use`
 requires completed client calls. A refusal returns assistant prose, preserving its
 structured explanation exactly when no text was streamed; without received prose
-or an explanation it fails explicitly. It never returns executable client calls. `max_tokens` and
-`model_context_window_exceeded` fail with measured usage even beside prose or
-closed calls, because the content is truncated. `pause_turn` also fails until
-the provider seam supports continuing that paused turn. Unknown or missing stop
-reasons fail explicitly rather than pretending the turn completed.
+or an explanation it fails explicitly. It never returns executable client calls.
+A terminal `max_tokens` response is an output-limit resample
+([provider](../../docs/specs/provider.md)), whether or not its final block closed.
+Nothing from the truncated response is replayed or executed, including calls
+that closed before the cutoff. Core accounts for the attempt and retries the
+step within its usual bound with a notice to the model. An unterminated SSE
+stream is still a transport failure, not a confirmed output-limit stop.
+`model_context_window_exceeded` remains a terminal failure with measured usage.
+`pause_turn` also fails until the provider seam supports continuing that paused
+turn. Unknown or missing stop reasons fail explicitly rather than pretending the
+turn completed.
 
 A response with no assistant text and no tool call, thinking alone included,
 fails as unusable. Only a plain `end_turn` with null `stop_details` reports it

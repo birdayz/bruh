@@ -1787,6 +1787,74 @@ fn compaction_records_cannot_rewrite_request_correlation_or_final() {
     );
 }
 
+/// Admits a session note into the agent's own inbox while the response that
+/// answers a session request is in flight, then says nothing to the note.
+struct NoteDuringFirst {
+    inbox: Mutex<Option<Inbox>>,
+    observed: Arc<Observed>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait]
+impl Provider for NoteDuringFirst {
+    fn name(&self) -> &str {
+        "script"
+    }
+
+    fn default_model(&self) -> &str {
+        "test"
+    }
+
+    async fn stream(&self, _: Request<'_>, _: &EventTx) -> anyhow::Result<Response> {
+        match self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => {
+                let inbox = self.inbox.lock().unwrap().clone().expect("inbox installed");
+                inbox
+                    .recipient()
+                    .admit(envelope("note", Kind::Note), self.observed.clone())
+                    .unwrap();
+                Ok(Response {
+                    items: vec![Item::assistant("the final answer")],
+                    usage: Usage::default(),
+                    ttft: None,
+                })
+            }
+            _ => Err(crate::provider::ResponseFailure::silent(
+                "completed without usable output",
+                Usage::default(),
+                None,
+            )
+            .into()),
+        }
+    }
+}
+
+/// #108: silence to a note that joined the turn does not erase the answer a
+/// session request already has.
+#[tokio::test]
+async fn silence_to_a_joined_note_keeps_a_session_requests_answer() {
+    let observed = Arc::new(Observed::default());
+    let provider = Arc::new(NoteDuringFirst {
+        inbox: Mutex::new(None),
+        observed: observed.clone(),
+        calls: Default::default(),
+    });
+    let mut agent = Agent::new(
+        provider.clone(),
+        Registry::new(),
+        ToolCtx { cwd: "/".into() },
+    );
+    *provider.inbox.lock().unwrap() = Some(agent.inbox());
+    admit(&agent, "req", Kind::Request, &observed);
+    let (tx, _rx) = crate::event::channel();
+    agent.run_pending(&tx).await.unwrap();
+    *provider.inbox.lock().unwrap() = None;
+    let outcomes = observed.outcomes.lock().unwrap().clone();
+    assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+    assert_eq!(outcomes[0].status, OutcomeStatus::Completed);
+    assert_eq!(outcomes[0].text, "the final answer");
+}
+
 /// Refuses to append the user message with this text.
 struct RefuseText(&'static str);
 impl SessionWriter for RefuseText {

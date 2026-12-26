@@ -899,3 +899,72 @@ async fn a_notified_task_does_not_keep_its_journal_listed() {
     .await;
     assert!(next.tasks().take(id).unwrap().text.contains("finished"));
 }
+
+struct StartsAProcess {
+    in_run: bool,
+    table: crate::process::Scope,
+    seen: Arc<Mutex<Vec<(bool, bool, bool)>>>,
+}
+
+async fn start_and_look(
+    table: crate::process::Scope,
+    seen: Arc<Mutex<Vec<(bool, bool, bool)>>>,
+    in_run: bool,
+) -> Done {
+    let mut cmd = tokio::process::Command::new("sleep");
+    cmd.arg("5");
+    crate::process::isolate(&mut cmd);
+    let mut child = cmd.spawn().unwrap();
+    let group = crate::process::Group::adopt(child.id());
+    let pgid = group.pgid().unwrap();
+    seen.lock().unwrap().push((
+        in_run,
+        table.groups().contains(&pgid),
+        crate::process::Scope::root().groups().contains(&pgid),
+    ));
+    drop(group);
+    let _ = child.wait().await;
+    Done::ok("looked")
+}
+
+#[async_trait]
+impl Tool for StartsAProcess {
+    async fn run(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
+        if self.in_run {
+            ToolOut::Done(start_and_look(self.table.clone(), self.seen.clone(), true).await)
+        } else {
+            ToolOut::foreground(start_and_look(self.table.clone(), self.seen.clone(), false))
+        }
+    }
+}
+
+/// A process a tool starts inside `Tool::run` is in the agent's scope, as
+/// one started by the work it hands back is (#117): ending the agent ends both.
+#[tokio::test]
+async fn a_process_started_inside_run_is_in_the_agents_scope() {
+    let session = Session::new();
+    let (mut agent, _) = session.agent(vec![
+        vec![call("p1", "inrun", "{}"), call("p2", "deferred", "{}")],
+        vec![Item::assistant("looked")],
+    ]);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let table = agent.tasks().scope().clone();
+    for (name, in_run) in [("inrun", true), ("deferred", false)] {
+        agent
+            .tool_registry()
+            .register(
+                Arc::new(StartsAProcess {
+                    in_run,
+                    table: table.clone(),
+                    seen: seen.clone(),
+                }),
+                definition(name, Async::Never),
+            )
+            .unwrap();
+    }
+    let (tx, _rx) = crate::event::channel();
+    agent.run("go", &tx).await.unwrap();
+    let mut seen = seen.lock().unwrap().clone();
+    seen.sort();
+    assert_eq!(seen, vec![(false, true, true), (true, true, true)]);
+}

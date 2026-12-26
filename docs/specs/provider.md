@@ -48,8 +48,9 @@ provider opaque fields. A response ending without tool calls may contain only
 nonfinal commentary; that is no final reply, not permission to promote commentary.
 Core publishes the selected text through `Event::FinalResponse` only after the
 main response commits and finishes its tool exchange. Its optional text clears
-the prior candidate when no classified final exists; verified silent completion
-also clears it. This event is a candidate, not turn completion. In-session and
+the prior candidate when no classified final exists. A verified silent step emits
+none and leaves a final already given in the turn as its answer
+([agents](agents.md#requests-notes-and-replies)). This event is a candidate, not turn completion. In-session and
 cross-session requests share this selection; failures retain committed assistant
 text separately as partial work.
 
@@ -412,13 +413,20 @@ whether an answer is owed ([input](input.md#answers)):
   error.
 
 A measured response that ended because the service discarded a tool call the
-model made (malformed or unexpected), or that was cut off at the output limit
-the provider requested, is a *resample* failure
-(`ResponseFailure::resample`). Nothing of it is committed or executed. In a
-conversation step core records its usage and samples the step again, owed or
-not, within the same per-step bound and backoff as silent retries, then
-surfaces the failure. Each provider's `README.md` names the wire reasons it maps
-here.
+model made (malformed or unexpected), or that was cut off at the requested
+output limit, can be a *resample* failure. Nothing of it is committed or
+executed. In a conversation step core records its usage and samples the step
+again, owed or not, within the same per-step bound and backoff as silent
+retries, then surfaces the failure.
+
+- `ResponseFailure::resample` retries without model feedback. Use it for a
+  rejected tool call or when preserving an existing unchanged-request retry.
+- `ResponseFailure::truncated` retries a confirmed output-limit stop and
+  appends a runtime notice to the retry request: the preceding response hit the
+  output limit, no calls from it ran, and the model should continue with less
+  reasoning or shorter tool calls. The notice is not committed to history.
+
+Each provider's `README.md` names the wire reasons it maps here.
 
 Request output controls are provider-neutral: `ToolChoice::None` suppresses new
 tool calls without removing advertised definitions where the provider supports
