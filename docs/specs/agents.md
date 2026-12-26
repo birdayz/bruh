@@ -166,7 +166,7 @@ cannot create a forward, but their turn can release one already held
 Every accepted request gets exactly one reply, and a request that has been
 answered never runs. A turn that is stopped or fails answers every request the
 agent holds with that outcome, once per requester, whether or not the turn had
-read it; unread ones are withdrawn from its queue. The answer carries the turn's
+read it; unread ones are withdrawn from its queue. See [held replies](#a-request-waits-for-the-task-its-turn-waits-on) for a Stop during successful settlement. The answer carries the turn's
 last assistant message, if it said anything, so partial work is not lost. Notes
 and human input stay queued. Deleting an agent refuses everything queued for it. Requests to a paused
 agent must report the pause immediately rather than promise an eventual answer. Consumed
@@ -187,7 +187,7 @@ an answered request never runs
 ([`Bruh.Loop.Requests.answered_never_runs`](../../proofs/Bruh/Loop/Requests.lean));
 a failed or stopped turn, a pause, a stop of an agent holding requests and a
 deletion answer everything the agent holds and leave no `Answer` waiting
-(except for a Stop during successful settlement, described below)
+(excluding [Stop during successful settlement](#a-request-waits-for-the-task-its-turn-waits-on))
 ([`Bruh.Loop.Requests.failure_answers_everything`](../../proofs/Bruh/Loop/Requests.lean),
 [`Bruh.Loop.Requests.dead_slot_resolved`](../../proofs/Bruh/Loop/Requests.lean));
 and an owed request is held for a task, carried by a continued turn, still
@@ -258,6 +258,9 @@ as pending work for one-shot or EOF draining. The forward lives only in memory.
 Held requests are pending like any other and are answered at once by a stop
 (`NAME was stopped` with the held turn's last assistant message), a failure (as
 above), a deletion (`NAME was deleted`) or a pause (`NAME paused after …`).
+If Stop arrives after successful execution but before settlement of work held
+from this or an earlier turn, it stops those held replies but leaves unread
+requests queued for the next turn.
 A request, reply or note arriving while requests are held starts a turn as it
 would for an idle agent; that turn serves the held requests too, and holds
 them all again if the task is still outstanding when it ends. Replies group by

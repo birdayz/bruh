@@ -985,6 +985,9 @@ lead was deleted"
             };
             if matches!(end, ForwardEnd::CancelThenStop) {
                 assert!(tasks.cancel(id));
+                // The first Stop clears the hold but leaves the silent wake.
+                // A second Stop must not arm a permit for a future request.
+                s.agents.stop(Some(ROOT), "lead").unwrap();
             }
             if matches!(end, ForwardEnd::OwnerDrop) {
                 drop(s.agents.own(ROOT, "lead").unwrap());
