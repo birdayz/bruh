@@ -1149,6 +1149,7 @@ impl Inbox {
             true,
             true,
         );
+        let previous_generation = queue.generation;
         queue.generation += 1;
         queue.messages.live = true;
         queue.revision += 1;
@@ -1175,19 +1176,18 @@ impl Inbox {
             // A reload restores a durable entry from the store: its old copy
             // goes now, neither drained as discarded (forgetting the entry
             // the restored copy needs) nor announced as undelivered.
-            if !forget && entry.stored.is_some() {
+            // Already-stale entries are still discarded, not reloaded.
+            if !forget && entry.stored.is_some() && !entry.is_stale(previous_generation) {
                 return false;
             }
             let keep = matches!(entry.entry, Entry::TaskFinished(_) | Entry::Plugin { .. });
-            if !keep {
+            if forget && !keep {
                 forgotten.extend(entry.stored.clone());
             }
             keep
         });
         drop(queue);
-        if forget {
-            Stored::forget(forgotten);
-        }
+        Stored::forget(forgotten);
         for notice in notices {
             notice.publish();
         }

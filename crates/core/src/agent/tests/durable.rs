@@ -876,14 +876,14 @@ impl DurableInbox for Checked {
     }
 }
 
-struct WithChecked(RecordingSession, Arc<Checked>);
+struct WithChecked(PathBuf, Arc<Checked>);
 
 impl SessionWriter for WithChecked {
     fn path(&self) -> &Path {
-        self.0.path()
+        &self.0
     }
     fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
-        self.0.append_records(records)
+        self.1.session.clone().append_records(records)
     }
     fn sync(&mut self) -> Result<()> {
         Ok(())
@@ -894,7 +894,16 @@ impl SessionWriter for WithChecked {
 }
 
 #[tokio::test]
-async fn reloading_the_live_journal_keeps_queued_input_until_it_is_accepted() {
+async fn recovering_the_live_journal_keeps_queued_input_until_accepted() {
+    reload_keeps_queued_input(false).await;
+}
+
+#[tokio::test]
+async fn resuming_the_current_path_keeps_queued_input_until_accepted() {
+    reload_keeps_queued_input(true).await;
+}
+
+async fn reload_keeps_queued_input(use_picker: bool) {
     let session = RecordingSession::default();
     let store = Arc::new(Checked {
         inner: MemoryInbox::default(),
@@ -902,7 +911,7 @@ async fn reloading_the_live_journal_keeps_queued_input_until_it_is_accepted() {
         early: Mutex::default(),
     });
     let mut agent = agent(Script::new(vec![vec![Item::assistant("hi")]]))
-        .with_session(Box::new(WithChecked(session.clone(), store.clone())));
+        .with_session(Box::new(WithChecked("recording".into(), store.clone())));
     let inbox = agent.inbox();
     let mut message = crate::plugin::PluginInput::new("[note from worker]\nhello", Vec::new());
     message.origin = Some(crate::item::MessageOrigin::Agent);
@@ -910,10 +919,25 @@ async fn reloading_the_live_journal_keeps_queued_input_until_it_is_accepted() {
     inbox.push_user("and you?");
     assert_eq!(store.list().unwrap().len(), 2);
 
-    // The live agent reloads its own journal (as a reattaching frontend does).
-    agent.recover(journal(&session)).unwrap();
-
     let (tx, mut rx) = crate::event::channel();
+    if use_picker {
+        agent.set_session_store(Some(Arc::new(NameStore::default())));
+        let outcome = agent
+            .apply_action(
+                &PendingAction {
+                    id: 1,
+                    generation: inbox.generation(),
+                    action: Action::Resume("recording".into()),
+                    running: true,
+                },
+                &tx,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(outcome, ActionOutcome::Resumed(_)));
+    } else {
+        agent.recover(journal(&session)).unwrap();
+    }
     agent.run_pending(&tx).await.unwrap();
     drop(tx);
     let mut discarded = false;
@@ -941,4 +965,37 @@ async fn reloading_the_live_journal_keeps_queued_input_until_it_is_accepted() {
     assert_eq!(users, ["[note from worker]\nhello", "and you?"]);
     assert!(store.list().unwrap().is_empty());
     assert!(!discarded, "delivered input was announced as discarded");
+}
+
+#[tokio::test]
+async fn reloading_after_a_switch_does_not_restore_stale_notes_in_the_old_journal() {
+    let source = Arc::new(Checked {
+        inner: MemoryInbox::default(),
+        session: RecordingSession::default(),
+        early: Mutex::default(),
+    });
+    let destination = Arc::new(Checked {
+        inner: MemoryInbox::default(),
+        session: RecordingSession::default(),
+        early: Mutex::default(),
+    });
+    let mut agent = agent(Script::new(vec![]))
+        .with_session(Box::new(WithChecked("source".into(), source.clone())));
+    let mut note = crate::plugin::PluginInput::new("for the source", Vec::new());
+    note.origin = Some(crate::item::MessageOrigin::Agent);
+    agent.inbox().push_plugin(note);
+    assert_eq!(source.list().unwrap().len(), 1);
+
+    agent
+        .switch_session(vec![], Box::new(WithChecked("destination".into(), destination)))
+        .unwrap();
+    agent.recover(vec![]).unwrap();
+    let (tx, _rx) = crate::event::channel();
+    assert!(!agent.run_pending(&tx).await.unwrap());
+    assert!(source.list().unwrap().is_empty());
+
+    agent
+        .switch_session(vec![], Box::new(WithChecked("source".into(), source)))
+        .unwrap();
+    assert!(!agent.run_pending(&tx).await.unwrap());
 }

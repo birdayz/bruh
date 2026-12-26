@@ -1124,12 +1124,16 @@ impl Agent {
         self.restore_attachment(&fold, false);
         self.inbox
             .finish_message_turn(crate::messaging::OutcomeStatus::Completed, "");
-        self.inbox.new_session_at(
-            self.session_path().map(Path::to_path_buf),
-            self.session
-                .as_ref()
-                .and_then(|session| session.durable_inbox()),
-        );
+        if reload_current {
+            self.inbox.reload_session();
+        } else {
+            self.inbox.new_session_at(
+                self.session_path().map(Path::to_path_buf),
+                self.session
+                    .as_ref()
+                    .and_then(|session| session.durable_inbox()),
+            );
+        }
         self.inbox.set_settings(self.settings());
         self.restore_inbox();
         let unpublished = self.publish_snapshot();
