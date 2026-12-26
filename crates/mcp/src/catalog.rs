@@ -219,12 +219,14 @@ impl Refresh {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn start(
         &self,
         id: String,
         peer: Peer<RoleClient>,
         mut changes: Changes,
         diagnostics: Option<Diagnostics>,
+        mut previous: Vec<ListedTool>,
         build: impl Fn(Vec<ListedTool>) -> Option<ToolSet> + Send + Sync + 'static,
         fail: impl Fn(ConnectError) + Send + Sync + 'static,
     ) -> mpsc::Receiver<crate::Catalog> {
@@ -246,10 +248,13 @@ impl Refresh {
                         },
                         Some(waiter) = requested.recv() => {
                             waiters.push(waiter);
-                            changes.changed.has_changed().unwrap_or(false)
+                            let notified = changes.changed.has_changed().unwrap_or(false);
+                            if notified {
+                                changes.changed.borrow_and_update();
+                            }
+                            notified
                         }
                     };
-                    changes.changed.mark_unchanged();
                     while let Ok(waiter) = requested.try_recv() {
                         waiters.push(waiter);
                     }
@@ -263,25 +268,42 @@ impl Refresh {
                     };
                     // A pass only requests asked for ends when they all give
                     // up: publishing it later would change a running turn.
-                    let result = if notified {
-                        Some(list.await)
-                    } else {
+                    tokio::pin!(list);
+                    let result = loop {
                         tokio::select! {
-                            result = list => Some(result),
-                            _ = abandoned(&mut waiters) => None,
+                            result = &mut list => break Some(result),
+                            Some(waiter) = requested.recv() => {
+                                waiters.retain(|waiter| !waiter.is_closed());
+                                waiters.push(waiter);
+                            }
+                            _ = abandoned(&mut waiters), if !notified => break None,
                         }
                     };
                     let Some(result) = result else {
                         continue;
                     };
+                    while let Ok(waiter) = requested.try_recv() {
+                        waiters.push(waiter);
+                    }
                     match result {
                         Ok(listing) => {
-                            let Some(tools) = build(listing.tools) else {
-                                return;
+                            // The key includes every translated definition and executor
+                            // argument. This worker and its auth/fence belong to exactly
+                            // one connection, and the channel preserves publication order.
+                            let tools = if previous == listing.tools {
+                                None
+                            } else {
+                                let Some(tools) = build(listing.tools.clone()) else {
+                                    return;
+                                };
+                                Some(tools)
                             };
                             waiters.retain(|waiter| !waiter.is_closed());
                             if !notified && waiters.is_empty() {
                                 continue;
+                            }
+                            if tools.is_some() {
+                                previous = listing.tools;
                             }
                             let catalog = crate::Catalog {
                                 tools,

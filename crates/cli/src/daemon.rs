@@ -454,8 +454,19 @@ impl CliFactory {
     /// A conversation's MCP servers as attached terminals see them: the
     /// in-process Ctrl-M projection, kept current, and its actions.
     fn mcp_servers(&self, runtime: bruh_mcp::RuntimeHandle) -> Arc<dyn bruh_web::McpServers> {
+        if let Some(host) = &self.host_mcp {
+            return host.view.clone();
+        }
+        Arc::new(DaemonMcp::new(runtime, self.config.clone()))
+    }
+}
+
+impl DaemonMcp {
+    fn new(
+        runtime: bruh_mcp::RuntimeHandle,
+        config: bruh_config::ConfigHandle<bruh_config::Config>,
+    ) -> Self {
         let path = bruh_config::default_path();
-        let config = self.config.clone();
         let project = {
             let path = path.clone();
             let config = config.clone();
@@ -510,13 +521,15 @@ impl CliFactory {
                 });
             }
         });
-        Arc::new(DaemonMcp {
+        Self {
             servers,
             settings,
             control: crate::McpManagement { runtime, path },
-        })
+        }
     }
+}
 
+impl CliFactory {
     /// A terminal's session when `terminal_notice` is given, else a browser
     /// conversation's. Only the browser's is watchable.
     async fn build_scoped(
@@ -1289,8 +1302,7 @@ impl bruh_web::Factory for CliFactory {
             .await
     }
     fn mcp(&self) -> Option<Arc<dyn bruh_web::McpServers>> {
-        let host = self.host_mcp.as_ref()?;
-        Some(self.mcp_servers(host.runtime()))
+        Some(self.host_mcp.as_ref()?.view.clone())
     }
     fn execution_host(
         &self,

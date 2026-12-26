@@ -1139,7 +1139,7 @@ pub const FOREGROUND_WAIT: std::time::Duration = std::time::Duration::from_secs(
 ///
 /// The host derives the provider advertisement from this whole value. A source
 /// replaces definitions atomically; core never reads these fields piecemeal.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ToolDef {
     pub name: String,
     pub description: String,

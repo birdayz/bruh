@@ -88,7 +88,7 @@ pub trait Connection: Send + Sync + 'static {
     }
     /// Rediscover the complete catalog now, through the same serialized
     /// discovery and acknowledged publication as a `list_changed` refresh.
-    /// Resolves once the replacement has been published, or with the failure;
+    /// Resolves once discovery has been acknowledged, or with the failure;
     /// a failure leaves the connection and its published catalog alone.
     /// Dropping the future gives up: a pass only it asked for is cancelled.
     /// `None` when this connection cannot rediscover on demand.
@@ -104,7 +104,8 @@ pub type Rediscovery = Pin<Box<dyn Future<Output = Result<(), ConnectError>> + S
 
 /// One complete replacement catalog from a connection's discovery worker.
 pub struct Catalog {
-    tools: ToolSet,
+    /// `None` acknowledges an unchanged catalog on this SDK connection.
+    tools: Option<ToolSet>,
     /// Rediscovery requests this catalog answers, resolved after publication.
     waiters: Vec<oneshot::Sender<Result<(), ConnectError>>>,
     /// The server's `ttlMs` for this catalog; see [`Connected::with_ttl`].
@@ -114,7 +115,7 @@ pub struct Catalog {
 impl From<ToolSet> for Catalog {
     fn from(tools: ToolSet) -> Self {
         Self {
-            tools,
+            tools: Some(tools),
             waiters: Vec::new(),
             ttl: None,
         }
@@ -308,7 +309,7 @@ enum Command {
     Catalog {
         id: String,
         generation: u64,
-        tools: ToolSet,
+        tools: Option<ToolSet>,
         ttl: Option<Duration>,
         connection: Arc<dyn Connection>,
         published: oneshot::Sender<()>,
@@ -1441,18 +1442,30 @@ fn publish_catalog(
     entry: &mut Running,
     id: &str,
     connection: &dyn Connection,
-    tools: ToolSet,
+    tools: Option<ToolSet>,
     ttl: Option<Duration>,
     statuses: &broadcast::Sender<Status>,
     runtime: &mut Runtime,
 ) -> Result<bool, bruh_core::tool::Rejected> {
     let publish = || {
-        let count = tools.len();
-        let catalog: Arc<[bruh_core::ToolSummary]> = tools.described().into();
-        entry.source.set(tools)?;
+        let metadata = match tools {
+            Some(tools) => {
+                let count = tools.len();
+                let catalog: Arc<[bruh_core::ToolSummary]> = tools.described().into();
+                entry.source.set(tools)?;
+                Some((count, catalog))
+            }
+            None => {
+                entry.source.retry_rejected()?;
+                None
+            }
+        };
         entry.fetched = Some(Instant::now());
         entry.refresh_failed = None;
         entry.server_ttl = ttl;
+        let Some((count, catalog)) = metadata else {
+            return Ok(true);
+        };
         send_status(
             statuses,
             runtime,
@@ -2012,7 +2025,7 @@ mod tests {
 
         // Opened later; its own tool collides with nothing published yet.
         let later = Registry::new();
-        let _own = later.register_set(tools("docs.extra")).unwrap();
+        let own = later.register_set(tools("docs.extra")).unwrap();
         let _mount = reconciler.mount(&later, None);
         assert_eq!(later.names(), ["docs.extra", "docs.query"]);
 
@@ -2054,16 +2067,28 @@ mod tests {
         assert_eq!(notices.len(), 1, "{notices:?}");
         assert!(mcp_notices(&plain).await.is_empty());
 
-        // Without the collision, the next publication returns it there.
+        // An identical refresh retries the rejected mount without replacing
+        // the healthy registry or emitting a new runtime snapshot.
+        let plain_revision = plain.snapshot().revision();
+        let current = reconciler.runtime().current();
+        own.close();
+        let (ack, done) = oneshot::channel();
         updates
-            .send(Catalog::from(tools("docs.query")))
+            .send(Catalog {
+                tools: None,
+                waiters: vec![ack],
+                ttl: Some(Duration::from_secs(30)),
+            })
             .await
             .unwrap();
-        next_state(&mut statuses, "docs", |state| {
-            matches!(state, ApplyState::Ready { tools: 1, .. })
-        })
-        .await;
+        wait_for_catalog_test_event("unchanged catalog acknowledgment", done)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(later.names(), ["docs.extra", "docs.query"]);
+        assert!(later.get("docs.extra").unwrap().mcp_origin().is_some());
+        assert_eq!(plain.snapshot().revision(), plain_revision);
+        assert!(Arc::ptr_eq(&current, &reconciler.runtime().current()));
         assert!(mcp_notices(&later).await.is_empty());
 
         drop(updates);
@@ -2795,7 +2820,7 @@ mod tests {
             .send(Command::Catalog {
                 id: "docs".into(),
                 generation: 1,
-                tools: tools("docs.never_live"),
+                tools: Some(tools("docs.never_live")),
                 ttl: None,
                 connection: connection.clone(),
                 published,
@@ -2949,7 +2974,7 @@ mod tests {
             .send(Command::Catalog {
                 id: "docs".into(),
                 generation,
-                tools: tools("docs.stale"),
+                tools: Some(tools("docs.stale")),
                 ttl: None,
                 connection: old,
                 published,

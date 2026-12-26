@@ -638,7 +638,7 @@ where
     });
     *connection.monitor.lock().unwrap() = Some(monitor);
     let ttl = definitions.ttl;
-    let tools = connection.tools(definitions.tools);
+    let tools = connection.tools(definitions.tools.clone());
     let weak = Arc::downgrade(&connection);
     let failed = weak.clone();
     let catalogs = connection.refresh.start(
@@ -646,6 +646,7 @@ where
         connection.peer.clone(),
         changed,
         Some(connection.diagnostics.clone()),
+        definitions.tools,
         move |definitions| {
             let connection = weak.upgrade()?;
             (!connection.revoked.load(Ordering::Acquire)).then(|| connection.tools(definitions))
@@ -716,6 +717,7 @@ pub(crate) async fn list_with_diagnostics(
             out.push(tool);
         }
         let Some(next) = next else {
+            out.sort_unstable_by(|a, b| a.def.name.cmp(&b.def.name));
             return Ok(Listing {
                 tools: out,
                 ttl: ttl.map(Duration::from_millis),

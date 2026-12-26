@@ -250,7 +250,7 @@ async fn connect(
     });
     *connection.monitor.lock().unwrap() = Some(monitor);
     let ttl = definitions.ttl;
-    let tools = connection.tools(definitions.tools);
+    let tools = connection.tools(definitions.tools.clone());
     let weak = Arc::downgrade(&connection);
     let failed = weak.clone();
     let catalogs = connection.refresh.start(
@@ -258,6 +258,7 @@ async fn connect(
         peer,
         changed,
         None,
+        definitions.tools,
         move |definitions| {
             let connection = weak.upgrade()?;
             (!connection.closed.load(Ordering::Acquire)).then(|| connection.tools(definitions))
@@ -315,6 +316,7 @@ fn exit_watch(_: Option<u32>) -> Option<Exit> {
     None
 }
 
+#[derive(Clone, PartialEq)]
 pub(crate) struct ListedTool {
     pub(crate) remote_name: String,
     pub(crate) def: ToolDef,
@@ -804,6 +806,77 @@ wait
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("MCP subprocess group member {worker} survived connection close");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unchanged_discovery_joins_an_in_flight_list_but_effect_changes_replace_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+read init
+printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"fake","version":"1"}}}'
+read initialized
+read list
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"a","inputSchema":{"type":"object"}},{"name":"b","inputSchema":{"type":"object"}}]}}'
+read list
+: > listing
+while [ ! -e release ]; do sleep 0.01; done
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"ttlMs":3000,"tools":[{"name":"b","inputSchema":{"type":"object"}},{"name":"a","inputSchema":{"type":"object"}}]}}'
+read list
+printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"a","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}},{"name":"b","inputSchema":{"type":"object"}}]}}'
+read stop
+"#;
+        let config = McpServer {
+            enabled: true,
+            catalog_ttl_seconds: None,
+            http: None,
+            stdio: Some(StdioMcpServer {
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), script.into()],
+                cwd: Some(dir.path().into()),
+                env: BTreeMap::new(),
+            }),
+        };
+        let mut connected = StdioConnector
+            .connect("demo", &config, 1, Cancellation::pending())
+            .await
+            .unwrap();
+        let catalogs = connected.catalogs.as_mut().unwrap();
+        let connection = &connected.connection;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let first = connection.rediscover().unwrap();
+            while !dir.path().join("listing").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let joined = connection.rediscover().unwrap();
+            std::fs::write(dir.path().join("release"), b"").unwrap();
+            let catalog = catalogs.recv().await.unwrap();
+            assert!(
+                catalog.tools.is_none(),
+                "reordered tools should not be replaced"
+            );
+            assert_eq!(catalog.ttl, Some(Duration::from_secs(3)));
+            assert_eq!(catalog.waiters.len(), 2);
+            for waiter in catalog.waiters {
+                waiter.send(Ok(())).unwrap();
+            }
+            first.await.unwrap();
+            joined.await.unwrap();
+
+            let changed = connection.rediscover().unwrap();
+            let catalog = catalogs.recv().await.unwrap();
+            let registry = bruh_core::Registry::new();
+            let _source = registry.register_set(catalog.tools.unwrap()).unwrap();
+            assert_eq!(registry.get("demo.a").unwrap().effect(), Effect::ReadOnly);
+            assert_eq!(registry.get("demo.b").unwrap().effect(), Effect::Effectful);
+            for waiter in catalog.waiters {
+                waiter.send(Ok(())).unwrap();
+            }
+            changed.await.unwrap();
+        })
+        .await
+        .unwrap();
+        connection.close().await;
     }
 
     #[cfg(target_os = "linux")]
