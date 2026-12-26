@@ -745,7 +745,8 @@ impl Invocation {
                 .then_some(crate::tool::FOREGROUND_WAIT);
             let started = tokio::time::Instant::now();
             let handoffs = Handoffs::new();
-            let (handoff, handed_off) = tokio::sync::watch::channel(false);
+            // `tx` signals the handoff of this execution; its nested calls watch it.
+            let (tx, handed_off) = tokio::sync::watch::channel(false);
             let host = Arc::new(InvocationHost {
                 foreground_handoff: yield_after.map(|after| started + after),
                 handoff: handed_off,
@@ -772,7 +773,7 @@ impl Invocation {
             });
             // The whole execution, not each host await, owns the detachable task.
             let ending = Some(Ending::new(handoffs.clone()));
-            return ToolOut::coordinate(started, background, yield_after, ending, handoff, async move {
+            return ToolOut::coordinate(started, background, yield_after, ending, tx, async move {
                 let _ = host.scope.set(crate::process::Scope::current());
                 // Its call log starts afresh: a call id can repeat, and an
                 // earlier script's calls under it must not mix with these.
