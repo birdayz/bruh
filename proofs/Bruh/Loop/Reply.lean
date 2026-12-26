@@ -172,7 +172,8 @@ theorem watcher_answer_is_answer (evs : List Ev) (h : Ev.request ∈ evs) :
     (evs.foldl watch ⟨none, false⟩).final = answer evs :=
   watch_after_request evs h _ _
 
-/-- **Refuted for the code: a held request gets the turn's final (#163).** A turn that serves a
+/-- **Refuted for the code, by reading it: a held request gets the turn's final (#163).** Not
+reproduced with a test yet. A turn that serves a
 request held for a task, or carried from a prior executor, reads no request. The model gives its
 final, a descendant's reply joins, and the model says nothing to it. The specs' answer is that
 final (`answer`); the watcher has dropped it, and the request is answered `(no reply)`. In a turn

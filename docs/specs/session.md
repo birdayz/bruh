@@ -124,9 +124,12 @@ and while an executor has the journal open its queue holds exactly the stored
 entries the journal has not accepted, which are the ones the next executor
 queues again
 ([`Bruh.Durable.Inbox.queue_is_unaccepted_store`](../../proofs/Bruh/Durable/Inbox.lean));
-and an executor that reloads its own journal keeps every queued entry queued
-and in the store, and drops none
+and an executor that reloads its own journal keeps every queued entry that has
+its copy in the store queued and stored, and drops none of them
 ([`Bruh.Durable.Inbox.reload_keeps_queued`](../../proofs/Bruh/Durable/Inbox.lean)).
+Input that was queued without a copy, because the journal has no durable inbox
+or the write failed, is not in the model: a reload drops a human message that
+has none.
 On the journal's side an id is accepted exactly when an `InputAccepted` fact
 names it, and nothing undoes that
 ([`Bruh.Durable.fold_accepted`](../../proofs/Bruh/Durable/Fold.lean)).

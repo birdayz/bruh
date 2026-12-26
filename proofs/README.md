@@ -104,7 +104,7 @@ the counterexample refuted is proved in its place.
 | `Bruh.Lifecycle.Tasks.nested_work_of_background_scripts_starves_foreground_calls` | #129 |
 | `Bruh.Lifecycle.Retire.suspend_retires_an_agent_it_did_not_ask` | #152, fixed by #155; the model has not followed yet ([#158](https://github.com/birdayz/bruh/issues/158)) |
 | `Bruh.Durable.Inbox.Overlap.put_overlapping_a_reload_is_accepted_twice` | #162 |
-| `Bruh.Loop.Reply.held_request_loses_its_answer_to_a_joined_reply` | #163 |
+| `Bruh.Loop.Reply.held_request_loses_its_answer_to_a_joined_reply` | #163, read from the code and not reproduced yet |
 
 `Bruh.Lifecycle.TaskFacts` also holds the repaired model (`fixed_*`), as a
 statement of what the fix has to achieve.

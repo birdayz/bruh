@@ -23,6 +23,12 @@ Not modelled: order. `restore_durable` re-queues in ascending `(seq, id)`
 (`crates/session-store/src/inbox.rs:245`), where `seq` is wall-clock nanoseconds made
 strictly increasing within one process (`crates/core/src/inbox.rs:1828-1842`).
 
+Not modelled: input queued without a copy in the store. `persist` is best
+effort (`crates/core/src/inbox.rs:782-807`): with no durable inbox, or when the
+write fails, the input is queued all the same. Every entry here has its copy.
+A reload drops a queued human message that has none, as a replacement does
+(`crates/core/src/inbox.rs:1209-1214`).
+
 A put is one step here. In the code it is two, the write to the store and then
 the enqueue (`push_user`, `crates/core/src/inbox.rs:773-780`), with no lock held
 between them, and `restore_durable` reads the store before it takes the queue's
@@ -64,7 +70,7 @@ keeps the queued entries of this store that the journal has not accepted and
 takes the accepted ones out of the queue (`crates/core/src/inbox.rs:1194-1208`);
 `restore_durable` then queues the stored entries that are not queued
 (`inbox.rs:878-889`) and removes the accepted ones from the store
-(`inbox.rs:883-886, 924-926`). Nothing is dropped. -/
+(`inbox.rs:883-886, 924-926`). No entry of the store is dropped. -/
 def reloaded (s : St) : St :=
   { s with stored := fun i => s.stored i && !s.accepted i,
            queued := fun i => (s.queued i || s.stored i) && !s.accepted i }
@@ -177,7 +183,8 @@ theorem queue_is_unaccepted_store {s : St} (h : Reach s) (ha : s.alive = true) (
 
 /-- **A reload keeps the queue.** When a live executor reloads its own journal,
 every queued entry stays queued and stays in the store, and nothing is marked
-discarded: unaccepted input survives the reload. -/
+discarded: unaccepted input that has its copy in the store survives the reload.
+Every entry of this model has one. -/
 theorem reload_keeps_queued {s : St} (h : Reach s) (i : Id) (hq : s.queued i = true) :
     (reloaded s).queued i = true ∧ (reloaded s).stored i = true ∧
       (reloaded s).discarded = s.discarded := by
@@ -187,7 +194,8 @@ theorem reload_keeps_queued {s : St} (h : Reach s) (i : Id) (hq : s.queued i = t
 /-! ## Counterexample: a put that overlaps a reload (#162)
 
 `accepted_once` is about a put that is one step. This is one entry with the put
-as the code has it. Reproduced against the code: issue #162.
+as the code has it. Reproduced against the code with a test of `bruh-core`,
+whose text is in issue #162.
 -/
 
 namespace Overlap
