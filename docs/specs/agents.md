@@ -116,7 +116,8 @@ other narrow workers rarely load skills.
   request is served after the turn reads it; a request held for a task or carried
   across a restart is served from the start of the turn. A later step in which
   the model answers a note or a reply with silence does not erase the answer
-  ([`Bruh.Loop.Reply.answer_is_final`](../../proofs/Bruh/Loop/Reply.lean)).
+  ([`Bruh.Loop.Reply.answer_is_final`](../../proofs/Bruh/Loop/Reply.lean),
+  [`Bruh.Loop.Reply.watcher_inherited_answer_is_answer`](../../proofs/Bruh/Loop/Reply.lean)).
   Request numbers are unique within a
   session and continue past every restored journal's highest.
 - To **anyone else** — the creator, a sibling, the root: a **note**,
@@ -224,12 +225,6 @@ serves the same held requests, with the same requesters and reply header. The
 answer normally uses the final message of the first turn that ends without a
 waited-on task outstanding, subject to the quiet release below. A turn may
 wait on further tasks the same way.
-Known gap: #163 (a descendant's reply that joins after the final of a turn that
-serves a held request, or of a continued turn that answers requests carried
-over a restart ([Durable agents](#durable-agents)), takes the final from them,
-so the watcher loses the new final. Settlement uses a saved eligible final for
-covered requests if available, otherwise `(no reply)`:
-[`Bruh.Loop.Reply.held_request_loses_its_answer_to_a_joined_reply`](../../proofs/Bruh/Loop/Reply.lean)).
 
 Only an attempted collect counts, not a task merely started in the turn: a
 service (`bash.bg` dev server, a watcher) started while serving a request must

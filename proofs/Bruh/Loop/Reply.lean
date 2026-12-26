@@ -16,19 +16,18 @@ What is modelled
 * The step in which the model says nothing and nothing was owed (crates/core/src/agent.rs:2114-2122):
   it emits no final-response event and leaves the ledger alone.
 
-Since #108 the code is the specs' reading for a request read in the turn: a joined descendant
-reply clears the in-session candidate only before any request or reply was read
-(`TurnReply::record`, lib.rs:2997-3000), and silence after a final no longer answers `(no reply)`.
+#108 preserved a final for requests read in the turn. #163 also preserves it for requests
+already owed when the turn starts, held for a task or carried across restart. The line citations
+refer to the pinned implementation, before #163.
 
 What the model hides
 * `step` is the watcher's fold once the turn has read a request (`watcher_answer_is_answer`).
-  Before that, a descendant's reply that joins a turn with no request and no earlier reply clears
+  In a turn with no inherited request, read request, or earlier reply, a descendant's reply clears
   the candidate: a final given to a human or a note is not that reply's result to pass uphill
   (`watch`).
-* A request carried from a prior executor or held for a task in an earlier turn is answered by a
-  turn that did not read it (lib.rs:3598-3600). The watcher candidate from that turn is
-  modelled by `watch`: a joined reply still clears the final in this case
-  (`held_request_loses_its_answer_to_a_joined_reply`, #163).
+* The model takes whether a request is inherited as an initial condition, rather than modelling
+  how a request is held or recovered. A serving turn that inherits a request starts with
+  `forwardable` already true (`watcher_inherited_answer_is_answer`, #163).
 * Text is a number. A blank final is `Ev.blank`. Failure and stop outcomes (which carry the last
   assistant message instead) are not modelled.
 -/
@@ -118,8 +117,8 @@ theorem joined_request_then_silence_has_no_answer :
 /-! ## The watcher's fold, from the start of a turn -/
 
 /-- What the turn's watcher keeps (`TurnReply`, crates/agents/src/lib.rs:2961-2969): the candidate
-(`final_text`), and whether the turn has read a request or a descendant's reply (`ids` or
-`sources` is not empty). -/
+(`final_text`), and whether the candidate can serve a request or a descendant's reply (`ids` or
+`sources` is not empty at the pinned revision, or the turn inherits a request after #163). -/
 structure Watch where
   final : Option Nat
   forwardable : Bool
@@ -165,25 +164,30 @@ theorem watch_after_request (evs : List Ev) (h : Ev.request ∈ evs) (w : Watch)
         · exact h1
       exact ih h' _ _
 
-/-- **For a turn that read a request, `answer` is what the watcher holds.** The watcher starts a
-turn with no candidate and nothing read (`TurnReply::default`, crates/agents/src/lib.rs:3278).
+/-- **For a turn that read a request, `answer` is what the watcher holds.** With no inherited
+request, the watcher starts with no candidate and nothing read (`TurnReply::default`,
+crates/agents/src/lib.rs:3278).
 Whatever came before the request, a final to a human, a note, a descendant's reply, the
 candidate at the turn's end is the one `step` computes. -/
 theorem watcher_answer_is_answer (evs : List Ev) (h : Ev.request ∈ evs) :
     (evs.foldl watch ⟨none, false⟩).final = answer evs :=
   watch_after_request evs h _ _
 
-/-- **Refuted for the code, by reading it: a held request gets the turn's final (#163).** Not
-reproduced with a test yet. A turn that serves a
-request held for a task, or carried from a prior executor, reads no request. The model gives its
-final, a descendant's reply joins, and the model says nothing to it. The specs' answer is that
-final (`answer`); the watcher has dropped it. This theorem checks the watcher candidate,
-not the later settlement, which can use a saved eligible final. In a turn that serves no
-request the same drop is meant: a final given to a human or a note is not passed
-uphill. -/
+/-- **Historical counterexample (#163).** Before the fix a turn that only inherited
+requests started with the same watcher state as a turn that owed none. After a final,
+a joined reply cleared the watcher candidate and a silent step left it gone. This
+models the candidate, not the later settlement, which can use a saved eligible final.
+The Rust regression covers both held and carried requests; clearing is still correct
+for turns that owe none. -/
 theorem held_request_loses_its_answer_to_a_joined_reply :
     ([Ev.final 42, .reply, .silent].foldl watch ⟨none, false⟩).final = none ∧
       answer [.final 42, .reply, .silent] = some 42 := by
   decide
+
+/-- An inherited request is owed from the start. With no candidate yet, the
+watcher therefore agrees with `answer` over the entire serving turn. -/
+theorem watcher_inherited_answer_is_answer (evs : List Ev) :
+    (evs.foldl watch ⟨none, true⟩).final = answer evs :=
+  watch_forwardable evs ⟨none, true⟩ rfl
 
 end Bruh.Loop.Reply
