@@ -752,6 +752,7 @@ async fn a_coordinator_outliving_its_wait_moves_to_the_background_too() {
                 false,
                 Some(Duration::from_millis(50)),
                 None,
+                tokio::sync::watch::channel(false).0,
                 async move {
                     finish_rx.await.unwrap();
                     Done::ok("ran")
@@ -805,6 +806,7 @@ async fn cancellation_during_result_preparation_releases_a_taken_handoff() {
         true,
         None,
         Some(Ending::new(handoffs.clone())),
+        tokio::sync::watch::channel(false).0,
         async move {
             assert_eq!(
                 handoffs.poll(ticket, &mut Context::from_waker(Waker::noop())),
@@ -889,6 +891,7 @@ async fn a_coordinator_failure_is_not_collectible_during_reply_fallback() {
         },
         tokio::time::Instant::now(),
         Some(ending),
+        tokio::sync::watch::channel(false).0,
     );
     tasks.promote(id);
     let reply = tokio::time::timeout(Duration::from_secs(10), started)
@@ -961,6 +964,7 @@ async fn panicking_reply_fallback_fails_the_task_instead_of_stranding_waiters() 
         },
         tokio::time::Instant::now(),
         Some(ending),
+        tokio::sync::watch::channel(false).0,
     );
     let result = tokio::time::timeout(Duration::from_secs(2), tasks.wait_result(id))
         .await
@@ -981,10 +985,17 @@ async fn a_coordinator_with_its_own_deadline_is_waited_for() {
         .resolve(
             "script",
             "{}",
-            ToolOut::coordinate(tokio::time::Instant::now(), false, None, None, async {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                Done::ok("waited")
-            }),
+            ToolOut::coordinate(
+                tokio::time::Instant::now(),
+                false,
+                None,
+                None,
+                tokio::sync::watch::channel(false).0,
+                async {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    Done::ok("waited")
+                },
+            ),
         )
         .await;
     assert_eq!(out.text, "waited");

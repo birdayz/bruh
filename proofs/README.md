@@ -101,7 +101,7 @@ the counterexample refuted is proved in its place.
 | `Bruh.Lifecycle.TaskFacts.code_settled_before_started` | #103, fixed by #145; `applyCode` is historical |
 | `Bruh.Config.Providers.superseded_build_is_published` | #113 |
 | `Bruh.Lifecycle.TaskFacts.code_spool_removed_before_result` | #114, fixed by #145; `applyCode` is historical |
-| `Bruh.Lifecycle.Tasks.nested_work_of_background_scripts_starves_foreground_calls` | #129 |
+| `Bruh.Lifecycle.Tasks.nested_work_of_background_scripts_starves_foreground_calls` | #129, fixed by #154; the model has not followed yet |
 | `Bruh.Lifecycle.Retire.suspend_retires_an_agent_it_did_not_ask` | #152, fixed by #155; the model has not followed yet ([#158](https://github.com/birdayz/bruh/issues/158)) |
 
 `Bruh.Lifecycle.TaskFacts` also holds the repaired model (`fixed_*`), as a

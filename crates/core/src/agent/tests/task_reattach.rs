@@ -1510,3 +1510,150 @@ async fn a_process_started_inside_run_is_in_the_agents_scope() {
     seen.sort();
     assert_eq!(seen, vec![(false, true, true), (true, true, true)]);
 }
+
+// Issue #129, reproduced by the correctness initiative (#95, audit-lifecycle).
+
+/// A foreground tool that never ends: a server, a watcher. It counts the
+/// commands that started.
+struct Serve(Arc<std::sync::atomic::AtomicUsize>);
+
+#[async_trait]
+impl Tool for Serve {
+    async fn run(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
+        let started = self.0.clone();
+        ToolOut::foreground(async move {
+            started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::future::pending().await
+        })
+    }
+}
+
+/// A foreground tool that ends at once.
+struct Ping;
+
+#[async_trait]
+impl Tool for Ping {
+    async fn run(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
+        ToolOut::foreground(async { Done::ok("pong") })
+    }
+}
+
+/// A coordinator (as `script` is) that awaits one nested foreground call.
+struct Awaits(&'static str);
+
+#[async_trait]
+impl crate::execution::Coordinator for Awaits {
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        host: Arc<dyn crate::execution::Host>,
+    ) -> Result<serde_json::Value, String> {
+        host.call(self.0, serde_json::json!({})).await
+    }
+}
+
+#[async_trait]
+impl Tool for Awaits {
+    fn coordinator(&self) -> Option<&dyn crate::execution::Coordinator> {
+        Some(self)
+    }
+    async fn run(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
+        unreachable!("a coordinator runs through its host")
+    }
+}
+
+/// `scripts` background scripts, each awaiting a nested foreground command
+/// that does not end; then one more foreground call, direct or nested in a
+/// script. Whether that call's turn finished within thirty seconds, and how many
+/// of the scripts are listed as background tasks.
+async fn background_scripts_then_a_foreground_call(scripts: usize, nested: bool) -> (bool, usize) {
+    let session = Session::new();
+    let services: Vec<Item> = (0..scripts)
+        .map(|i| call(&format!("s{i}"), "svc", r#"{"background":true}"#))
+        .collect();
+    let probe = if nested {
+        call("p", "probe", "{}")
+    } else {
+        call("p", "ping", "{}")
+    };
+    let steps = vec![
+        services,
+        vec![Item::assistant("started")],
+        vec![probe],
+        vec![Item::assistant("answered")],
+    ];
+    let (mut agent, _provider) = session.agent(steps);
+    let registry = agent.tool_registry();
+    let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    registry
+        .register(
+            Arc::new(Serve(started.clone())),
+            definition("serve", Async::Never),
+        )
+        .unwrap();
+    registry
+        .register(Arc::new(Ping), definition("ping", Async::Never))
+        .unwrap();
+    registry
+        .register(
+            Arc::new(Awaits("serve")),
+            definition("svc", Async::Sometimes),
+        )
+        .unwrap();
+    registry
+        .register(Arc::new(Awaits("ping")), definition("probe", Async::Never))
+        .unwrap();
+    let (tx, _rx) = crate::event::channel();
+    agent.run("start the services", &tx).await.unwrap();
+    eventually("the scripts never became background tasks", || {
+        agent
+            .tasks()
+            .listing()
+            .iter()
+            .filter(|t| t.tool == "svc")
+            .count()
+            == scripts
+    })
+    .await;
+    eventually("the scripts' commands never started", || {
+        started.load(std::sync::atomic::Ordering::SeqCst) == scripts
+    })
+    .await;
+    let background = agent
+        .tasks()
+        .listing()
+        .iter()
+        .filter(|t| t.tool == "svc")
+        .count();
+    let finished =
+        match tokio::time::timeout(Duration::from_secs(30), agent.run("is it up?", &tx)).await {
+            Ok(turn) => {
+                turn.expect("the turn ended with an error, which is not what is measured here");
+                true
+            }
+            Err(_) => false,
+        };
+    (finished, background)
+}
+
+/// Issue #129: a script handed off or started in the background is a
+/// background task, and so are the calls it awaits: a full set of background
+/// scripts, each awaiting a command that never ends, must leave the
+/// foreground pool to later foreground calls, direct or nested.
+#[tokio::test]
+async fn background_scripts_awaiting_endless_commands_leave_foreground_calls_free() {
+    let max = crate::task::MAX_RUNNING;
+    for nested in [false, true] {
+        let kind = if nested {
+            "nested in a script"
+        } else {
+            "direct"
+        };
+        let (finished, background) = background_scripts_then_a_foreground_call(max, nested).await;
+        assert_eq!(background, max);
+        assert!(
+            finished,
+            "{max} background scripts' nested calls starved a foreground call, {kind}"
+        );
+    }
+}
