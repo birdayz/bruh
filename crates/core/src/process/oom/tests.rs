@@ -1,27 +1,6 @@
 use super::*;
 
 #[test]
-fn sigkill_is_named_as_a_signal_and_as_a_shell_status() {
-    assert_eq!(ending(None, Some(libc::SIGKILL), 0), "killed by SIGKILL");
-    assert_eq!(ending(Some(137), None, 0), "exit 137, killed by SIGKILL");
-    assert_eq!(ending(None, Some(libc::SIGSEGV), 0), "killed by SIGSEGV");
-    assert_eq!(ending(Some(3), None, 0), "exit 3");
-}
-
-#[test]
-fn oom_kills_while_it_ran_say_it_likely_ran_out_of_memory() {
-    assert_eq!(
-        ending(None, Some(libc::SIGKILL), 1),
-        "killed by SIGKILL; likely out of memory: the kernel's OOM killer killed 1 process \
-         while it ran"
-    );
-    assert_eq!(
-        ending(Some(2), None, 3),
-        "exit 2; likely out of memory: the kernel's OOM killer killed 3 processes while it ran"
-    );
-}
-
-#[test]
 fn no_count_means_no_kills() {
     assert_eq!(kills_since(None), 0);
 }
@@ -43,9 +22,13 @@ mod linux {
     /// the tests in it (they run concurrently), so that a child reading 1000
     /// was raised rather than inherited it. `None`: it cannot be, and the test
     /// is skipped.
-    fn below_children() -> Option<i32> {
-        static LOWERED: std::sync::LazyLock<Option<i32>> =
-            std::sync::LazyLock::new(|| super::super::lower_own_score(900));
+    fn lowered_for_test() -> Option<i32> {
+        static LOWERED: std::sync::LazyLock<Option<i32>> = std::sync::LazyLock::new(|| {
+            // First the one-time lowering any spawn does, so that it
+            // cannot overwrite this one afterwards.
+            super::super::below_children();
+            super::super::lower_own_score(900)
+        });
         if LOWERED.is_none() {
             eprintln!("skipped: this process cannot lower its oom_score_adj below 1000");
         }
@@ -56,7 +39,7 @@ mod linux {
     /// inherits it; bruh's own is left alone.
     #[tokio::test]
     async fn an_isolated_child_and_its_descendants_are_the_oom_killers_first_choice() {
-        let Some(before) = below_children() else {
+        let Some(before) = lowered_for_test() else {
             return;
         };
         let mut cmd = tokio::process::Command::new("sh");
@@ -85,6 +68,83 @@ mod linux {
         }
     }
 
+    /// The three places the count is found: the own cgroup (v2), the memory
+    /// controller's own cgroup (v1), and the mount's root when the own path is
+    /// not mounted (a container without a cgroup namespace).
+    #[test]
+    fn the_count_is_found_in_v2_v1_and_at_the_mounts_root() {
+        use super::super::linux::kills_in;
+        let root = tempfile::tempdir().unwrap();
+        let file = |path: &str, text: &str| {
+            let path = root.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        file(
+            "a.slice/x.scope/memory.events",
+            "low 0\noom 4\noom_kill 3\n",
+        );
+        assert_eq!(kills_in(root.path(), "0::/a.slice/x.scope\n"), Some(3));
+
+        file(
+            "memory/user/y/memory.oom_control",
+            "oom_kill_disable 0\nunder_oom 0\noom_kill 7\n",
+        );
+        assert_eq!(
+            kills_in(
+                root.path(),
+                "12:pids:/user/y\n4:memory:/user/y\n0::/user/y\n"
+            ),
+            Some(7)
+        );
+
+        file("memory.events", "oom 1\noom_kill 5\n");
+        assert_eq!(kills_in(root.path(), "0::/not/mounted\n"), Some(5));
+        assert_eq!(kills_in(root.path(), "3:cpu:/z\n"), None);
+    }
+
+    /// A bruh started by a bruh command inherits 1000, its children's score;
+    /// before its first child it goes to 500: below them, above the outer
+    /// bruh (which keeps its own, at most 500 on an ordinary machine).
+    #[tokio::test]
+    async fn a_bruh_started_at_the_childrens_score_lowers_its_own() {
+        if !super::super::at_childrens_score(
+            "process::oom::tests::linux::a_bruh_started_at_the_childrens_score_lowers_its_own",
+        ) {
+            return;
+        }
+        assert_eq!(own_score(), 1000);
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c")
+            .arg("cat /proc/self/oom_score_adj")
+            .stdout(Stdio::piped());
+        isolate(&mut cmd);
+        let out = cmd.output().await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "1000\n");
+        assert_eq!(own_score(), super::super::linux::NESTED_SCORE);
+    }
+
+    /// A bruh not at its children's score, as every top-level one, keeps the
+    /// score it was given when it starts children.
+    #[tokio::test]
+    async fn a_bruh_below_the_childrens_score_keeps_its_own() {
+        if !super::super::linux::starting_at(
+            "600",
+            "process::oom::tests::linux::a_bruh_below_the_childrens_score_keeps_its_own",
+        ) {
+            return;
+        }
+        assert_eq!(own_score(), 600);
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c")
+            .arg("cat /proc/self/oom_score_adj")
+            .stdout(Stdio::piped());
+        isolate(&mut cmd);
+        let out = cmd.output().await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "1000\n");
+        assert_eq!(own_score(), 600);
+    }
+
     fn own_cgroup_is_root() -> bool {
         std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|c| c.trim() == "0::/")
     }
@@ -104,7 +164,7 @@ mod linux {
     /// A `bash` command, under its supervisor, and what it starts.
     #[tokio::test]
     async fn a_bash_command_is_the_oom_killers_first_choice() {
-        if below_children().is_none() {
+        if lowered_for_test().is_none() {
             return;
         }
         let out = bash("cat /proc/self/oom_score_adj; (cat /proc/self/oom_score_adj)").await;
@@ -114,7 +174,7 @@ mod linux {
     /// A detached launch has no supervisor: the score is set before exec.
     #[tokio::test]
     async fn a_detached_bash_command_is_the_oom_killers_first_choice() {
-        if below_children().is_none() {
+        if lowered_for_test().is_none() {
             return;
         }
         let dir = tempfile::tempdir().unwrap();

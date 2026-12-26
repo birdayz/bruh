@@ -1264,10 +1264,9 @@ wait
         assert_eq!(done.images[0].data, "AA==");
     }
 
-    #[cfg(unix)]
-    /// A stdio server is the OOM killer's first choice over bruh. The test
-    /// process first lowers its own score: run from a bruh command it would
-    /// otherwise pass on 1000 itself.
+    /// A stdio server is the OOM killer's first choice over bruh. Skipped
+    /// where this process cannot get below 1000 (the minimum it inherited):
+    /// there a server reading 1000 proves nothing.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_stdio_server_is_the_oom_killers_first_choice() {
@@ -1315,6 +1314,7 @@ wait
         assert_eq!(done.text, "score=1000");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn ambient_bw_session_is_stripped_while_explicit_config_env_is_preserved() {
         struct RestoreEnv(Option<std::ffi::OsString>);

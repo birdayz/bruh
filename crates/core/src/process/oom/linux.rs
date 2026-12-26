@@ -36,6 +36,73 @@ pub(super) fn prefer(cmd: &mut tokio::process::Command) {
     }
 }
 
+/// Where a bruh started at its children's score goes: between the outer
+/// bruh (which keeps the score it was given, normally 0 or a service's) and
+/// its own children at 1000. The kernel's badness is roughly
+/// `rss + adj × memory / 1000`, so at 500 the nested bruh stays below its
+/// children unless it holds half the memory, and above an outer bruh at 0
+/// unless that one does. Lowering all the way would tie it with the outer
+/// bruh, which would then be killed for its size instead of its own tool.
+/// One level only: a bruh started under a nested bruh also goes to 500 and
+/// ties with it.
+pub(crate) const NESTED_SCORE: i32 = 500;
+
+pub(super) fn below_children() {
+    const PATH: &str = "/proc/self/oom_score_adj";
+    let at_children =
+        std::fs::read_to_string(PATH).is_ok_and(|score| score.trim() == child_score!());
+    // Refused only where the inherited minimum is above it: then as low as
+    // that minimum allows, still below the children.
+    if at_children && std::fs::write(PATH, NESTED_SCORE.to_string()).is_err() {
+        let _ = lower_own_score(999);
+    }
+}
+
+/// For tests: run the test `name` alone in a fresh copy of this test binary
+/// that starts at the children's score, 1000, as a bruh started by a bruh
+/// command does. True in the copy: run the test's body. False in the
+/// parent, which has already run the copy and asserted it passed, or skipped
+/// it where the copy could not get to [`NESTED_SCORE`] (an inherited minimum
+/// above it, where the nested score is another).
+#[cfg(test)]
+pub(crate) fn at_childrens_score(name: &str) -> bool {
+    starting_at(child_score!(), name)
+}
+
+/// For tests: as [`at_childrens_score`], with the copy starting at `score`
+/// (after checking it could also go to 500).
+#[cfg(test)]
+pub(crate) fn starting_at(score: &str, name: &str) -> bool {
+    const HELPER: &str = "BRUH_TEST_OOM_AT_CHILDREN";
+    if std::env::var_os(HELPER).is_some() {
+        return true;
+    }
+    let output = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "echo {NESTED_SCORE} 2>/dev/null > /proc/self/oom_score_adj || exit 77; \
+             echo \"$1\" > /proc/self/oom_score_adj && shift && exec \"$@\""
+        ))
+        .arg("sh")
+        .arg(score)
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--test-threads=1"])
+        .env(HELPER, "1")
+        .output()
+        .unwrap();
+    if output.status.code() == Some(77) {
+        eprintln!("skipped: this process cannot set its oom_score_adj to {NESTED_SCORE}");
+        return false;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
 pub(super) fn lower_own_score(at_most: i32) -> Option<i32> {
     const PATH: &str = "/proc/self/oom_score_adj";
     // Below the inherited minimum the kernel refuses (EACCES); the first
@@ -56,17 +123,22 @@ pub(super) fn lower_own_score(at_most: i32) -> Option<i32> {
 /// the mount), the mount's root.
 pub(super) fn kills() -> Option<u64> {
     let cgroups = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    kills_in(Path::new("/sys/fs/cgroup"), &cgroups)
+}
+
+/// [`kills`] for the cgroup hierarchy mounted at `root` and the
+/// `/proc/self/cgroup` text `cgroups`.
+pub(super) fn kills_in(root: &Path, cgroups: &str) -> Option<u64> {
     cgroups.lines().find_map(|line| {
         let mut fields = line.splitn(3, ':');
         let (_, controllers, path) = (fields.next()?, fields.next()?, fields.next()?);
         let (mount, file) = if controllers.is_empty() {
-            ("/sys/fs/cgroup", "memory.events")
+            (root.to_path_buf(), "memory.events")
         } else if controllers.split(',').any(|c| c == "memory") {
-            ("/sys/fs/cgroup/memory", "memory.oom_control")
+            (root.join("memory"), "memory.oom_control")
         } else {
             return None;
         };
-        let mount = Path::new(mount);
         let own = mount.join(path.trim_start_matches('/'));
         read_count(&own.join(file)).or_else(|| read_count(&mount.join(file)))
     })
