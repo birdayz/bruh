@@ -4,6 +4,7 @@ use bruh_core::tools::spill::Spill;
 use serde_json::{Map, Value, json};
 
 const OUTPUT: Spill<'static> = Spill::SCRIPT;
+const PRESENTATION_BYTES: usize = 32 * 1024;
 
 /// Fit the model-facing text (console output, then the result or error) into
 /// `max` bytes, keeping its head; over it the whole is saved to a file whose
@@ -43,14 +44,28 @@ pub(crate) async fn cap_text(
     .await
 }
 
-/// Fit a value for presentation into `max` JSON bytes: the largest strings,
-/// arrays and objects are cut first, each cut saying what it dropped, so it
-/// stays valid JSON.
-pub(crate) fn fit(value: &Value, max: usize) -> Value {
-    if value.to_string().len() <= max {
+/// Fit a value for presentation into 32 KiB of compact JSON. Keep every
+/// top-level field if it fits after clipping their values; otherwise clip
+/// the root too. Never pass on an oversized candidate.
+pub(crate) fn fit(value: &Value) -> Value {
+    if value.to_string().len() <= PRESENTATION_BYTES {
         return value.clone();
     }
-    shrink(value, max)
+    let upper = extent(value).max(2);
+    let with_root_fields = match value {
+        Value::Object(fields) => shrink(upper, |t| {
+            Value::Object(
+                fields
+                    .iter()
+                    .map(|(key, value)| (key.clone(), clip(value, t)))
+                    .collect(),
+            )
+        }),
+        _ => None,
+    };
+    with_root_fields
+        .or_else(|| shrink(upper, |t| clip(value, t)))
+        .unwrap_or_else(|| json!("…[value omitted: exceeds presentation limit]"))
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
@@ -59,27 +74,15 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
         .expect("spill task does not panic")
 }
 
-/// The largest uniform cut that fits: strings keep at most `t` bytes, arrays and
-/// objects at most `t / 8` entries (at least one), found by binary search. Only
-/// the result's own fields are kept whatever the cut.
-fn shrink(result: &Value, budget: usize) -> Value {
+/// Try to keep the largest uniform cut that fits: strings keep at most `t`
+/// bytes, arrays and objects at most `t / 8` entries (at least one).
+fn shrink(mut high: usize, clip: impl Fn(usize) -> Value) -> Option<Value> {
     let fits = |t: usize| {
-        let candidate = clip_fields(result, t);
-        (candidate.to_string().len() <= budget).then_some(candidate)
+        let candidate = clip(t);
+        (candidate.to_string().len() <= PRESENTATION_BYTES).then_some(candidate)
     };
-    let (mut low, mut high) = (1usize, extent(result).max(2));
-    let Some(mut best) = fits(low) else {
-        // Not even the smallest cut fits: keep only the field names.
-        return match result {
-            Value::Object(fields) => Value::Object(
-                fields
-                    .keys()
-                    .map(|key| (key.clone(), Value::Null))
-                    .collect(),
-            ),
-            _ => Value::Null,
-        };
-    };
+    let mut low = 1;
+    let mut best = fits(low)?;
     while low + 1 < high {
         let middle = low + (high - low) / 2;
         match fits(middle) {
@@ -90,7 +93,7 @@ fn shrink(result: &Value, budget: usize) -> Value {
             None => high = middle,
         }
     }
-    best
+    Some(best)
 }
 
 /// One past the largest cut that could matter.
@@ -104,18 +107,6 @@ fn extent(value: &Value) -> usize {
             (fields.len() * 8 + 1).max(fields.values().map(extent).max().unwrap_or(0))
         }
         _ => 0,
-    }
-}
-
-fn clip_fields(result: &Value, t: usize) -> Value {
-    match result {
-        Value::Object(fields) => Value::Object(
-            fields
-                .iter()
-                .map(|(key, value)| (key.clone(), clip(value, t)))
-                .collect(),
-        ),
-        other => clip(other, t),
     }
 }
 
@@ -151,8 +142,13 @@ fn clip(value: &Value, t: usize) -> Value {
                 .map(|(key, value)| (key.clone(), clip(value, t)))
                 .collect();
             if fields.len() > entries {
+                // A truncation marker must not replace a real field.
+                let mut marker_key = String::from("…");
+                while fields.contains_key(&marker_key) {
+                    marker_key.push('.');
+                }
                 kept.insert(
-                    "…".into(),
+                    marker_key,
                     json!(format!("[{} keys dropped]", fields.len() - entries)),
                 );
             }
@@ -259,6 +255,37 @@ mod tests {
     }
 
     #[test]
+    fn presentation_drops_top_level_keys_when_they_do_not_fit() {
+        let fields = (0..3300)
+            .map(|index| (format!("k{index:04}"), json!(1)))
+            .collect::<Map<_, _>>();
+        let fitted = fit(&Value::Object(fields));
+        assert!(fitted.to_string().len() <= PRESENTATION_BYTES);
+        let fitted = fitted.as_object().unwrap();
+        let dropped = 3300 - (fitted.len() - 1);
+        assert!(dropped > 0);
+        assert_eq!(fitted["…"], json!(format!("[{dropped} keys dropped]")));
+        assert_eq!(fitted["k0000"], 1);
+        assert!(fitted.iter().all(|(key, value)| key == "…" || value == 1));
+    }
+
+    #[test]
+    fn presentation_marks_when_even_one_top_level_key_does_not_fit() {
+        let key = "\"".repeat(PRESENTATION_BYTES);
+        let fitted = fit(&json!({key: 1}));
+        assert!(fitted.to_string().len() <= PRESENTATION_BYTES);
+        assert!(fitted.as_str().unwrap().contains("omitted"));
+    }
+
+    #[test]
+    fn object_cut_marker_does_not_replace_a_real_field() {
+        assert_eq!(
+            clip(&json!({"…": "keep", "🚀": 1}), 8),
+            json!({"…": "keep", "….": "[1 keys dropped]"}),
+        );
+    }
+
+    #[test]
     fn presentation_values_cut_their_largest_parts_first() {
         let value = json!({
             "huge": "x".repeat(100_000),
@@ -266,8 +293,8 @@ mod tests {
             "many": (0..5000).collect::<Vec<_>>(),
             "n": 7,
         });
-        let fitted = fit(&value, 4096);
-        assert!(fitted.to_string().len() <= 4096);
+        let fitted = fit(&value);
+        assert!(fitted.to_string().len() <= PRESENTATION_BYTES);
         assert_eq!(fitted["small"], "kept whole");
         assert_eq!(fitted["n"], 7);
         assert!(
@@ -284,6 +311,6 @@ mod tests {
                 .unwrap()
                 .ends_with(" items dropped]")
         );
-        assert_eq!(fit(&json!([1, 2]), 4096), json!([1, 2]));
+        assert_eq!(fit(&json!([1, 2])), json!([1, 2]));
     }
 }
