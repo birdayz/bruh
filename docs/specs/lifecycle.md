@@ -318,7 +318,8 @@ the model hears about every task it was waiting for.
 
 | Operation | Ends | Keeps |
 |---|---|---|
-| `agents stop`, Esc, web/TUI stop | the current turn and its attached foreground operations (hard: dropped with the turn); for a named idle child, any held replies settle as stopped | the agent, its conversation, and every operation explicitly handed off (background tasks) |
+| Esc, web/TUI stop | the current turn and its attached foreground operations (hard: dropped with the turn) | the agent, its conversation, and every operation explicitly handed off (background tasks) |
+| `agents stop`, named Stop RPC | the named child's current turn and attached operations, or its idle held replies as stopped | the agent, its conversation, and independent background tasks |
 | `tasks cancel` | that operation (hard) | everything else |
 | `agents delete` | the agent and its descendants, their operations and processes (graceful) | their journals |
 | in-place session replacement, session switch, conversation close | every agent of that session and every operation (graceful; 10 s shared deadline for `sessions.switch` with observed countdown and `Esc` kill-now escalation) | journals |

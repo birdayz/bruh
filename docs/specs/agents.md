@@ -225,7 +225,8 @@ wait on further tasks the same way.
 Known gap: #163 (a descendant's reply that joins after the final of a turn that
 serves a held request, or of a continued turn that answers requests carried
 over a restart ([Durable agents](#durable-agents)), takes the final from them,
-and they are answered `(no reply)`; read from the code, not reproduced yet:
+so the watcher loses the new final. Settlement uses a saved eligible final for
+covered requests if available, otherwise `(no reply)`:
 [`Bruh.Loop.Reply.held_request_loses_its_answer_to_a_joined_reply`](../../proofs/Bruh/Loop/Reply.lean)).
 
 Only an attempted collect counts, not a task merely started in the turn: a
@@ -560,7 +561,8 @@ Known gap: #110.
   The requests it
   had accepted are answered when that continued turn ends, whatever the
   outcome, even though this process never read them. Requests still queued in its
-  durable inbox run as usual, and new request numbers continue past all of them.
+  durable inbox run as usual unless already answered. New request numbers
+  continue past the restored request watermark.
 - **Owed after the turn ended.** A child that is not working but still owes
   replies (the host exited before delivering) delivers one reply per requester
   on restore, from its last turn: its final response (`(no reply)` if blank),

@@ -787,6 +787,11 @@ async fn stop_after_core_returns_still_settles_a_held_forward() {
 }
 
 #[tokio::test]
+async fn stop_after_a_completion_wake_still_settles_the_forward_as_stopped() {
+    settle_held_forward(ForwardEnd::StopDuringRelease).await;
+}
+
+#[tokio::test]
 async fn a_creators_answer_with_same_text_is_not_forwarded_twice() {
     settle_held_forward(ForwardEnd::Creator("The fix is ready.")).await;
 }
@@ -798,6 +803,7 @@ enum ForwardEnd {
     Stop,
     OwnerDrop,
     StopWhileSettling,
+    StopDuringRelease,
 }
 
 async fn settle_held_forward(end: ForwardEnd) {
@@ -829,7 +835,7 @@ async fn settle_held_forward(end: ForwardEnd) {
         }
     }
 
-    let (registry, _finish) = builds();
+    let (registry, finish) = builds();
     let lead = |value: serde_json::Value| {
         let mut value = value;
         value["agent"] = "lead".into();
@@ -837,9 +843,10 @@ async fn settle_held_forward(end: ForwardEnd) {
     };
     let followup = match end {
         ForwardEnd::Creator(text) => text,
-        ForwardEnd::Stop | ForwardEnd::OwnerDrop | ForwardEnd::StopWhileSettling => {
-            "Ready after the old stop."
-        }
+        ForwardEnd::Stop
+        | ForwardEnd::OwnerDrop
+        | ForwardEnd::StopWhileSettling
+        | ForwardEnd::StopDuringRelease => "Ready after the old stop.",
         _ => "",
     };
     let provider = Arc::new(Followup(
@@ -885,8 +892,14 @@ async fn settle_held_forward(end: ForwardEnd) {
     let id = tasks.parse_public_id(task).unwrap();
     let saved = "The bug is found; building the fix.";
     let turn = match end {
-        ForwardEnd::Stop | ForwardEnd::OwnerDrop | ForwardEnd::StopWhileSettling => {
-            let stop_late = matches!(end, ForwardEnd::StopWhileSettling);
+        ForwardEnd::Stop
+        | ForwardEnd::OwnerDrop
+        | ForwardEnd::StopWhileSettling
+        | ForwardEnd::StopDuringRelease => {
+            let stop_late = matches!(
+                end,
+                ForwardEnd::StopWhileSettling | ForwardEnd::StopDuringRelease
+            );
             let release = if stop_late {
                 let entered = Arc::new(Notify::new());
                 let release = Arc::new(Notify::new());
@@ -895,10 +908,14 @@ async fn settle_held_forward(end: ForwardEnd) {
                     entered: entered.clone(),
                     release: release.clone(),
                 });
-                assert!(matches!(
-                    s.agents.send("digger", "lead", "fyi").unwrap(),
-                    Sent::Note
-                ));
+                if matches!(end, ForwardEnd::StopDuringRelease) {
+                    finish.send(true).unwrap();
+                } else {
+                    assert!(matches!(
+                        s.agents.send("digger", "lead", "fyi").unwrap(),
+                        Sent::Note
+                    ));
+                }
                 tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
                     .await
                     .unwrap();
@@ -926,7 +943,11 @@ async fn settle_held_forward(end: ForwardEnd) {
                 || s.root.inbox().pending_users().len() == 3 && !s.agents.has_pending_turns(),
             )
             .await;
-            assert_eq!(tasks.state(id), Some(bruh_core::task::State::Running));
+            if matches!(end, ForwardEnd::StopDuringRelease) {
+                assert_ne!(tasks.state(id), Some(bruh_core::task::State::Running));
+            } else {
+                assert_eq!(tasks.state(id), Some(bruh_core::task::State::Running));
+            }
             assert_eq!(
                 s.agents.entry("lead").unwrap().turns,
                 if stop_late { 4 } else { 3 }

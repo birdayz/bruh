@@ -775,7 +775,7 @@ async fn park_suspended(agent: &mut Agent, suspension: &Suspension) -> ! {
 pub enum Sent {
     /// Queued, not necessarily submitted to the recipient model; no reply.
     Note,
-    /// Queued; the target's final turn reply will arrive in the sender's inbox.
+    /// Queued; the request's eventual outcome will reach the sender's inbox.
     Request { id: u64 },
 }
 
@@ -1302,8 +1302,8 @@ impl Agents {
     /// A request the cut-off turn had accepted is answered when that turn, now
     /// continued, ends. One a finished (or given-up) turn left unanswered,
     /// because the host exited before delivering, is answered now from that
-    /// turn's outcome, once per requester. A request still queued in the
-    /// durable inbox runs as it would have. Nobody awaits any of them any more
+    /// turn's outcome, once per requester. An unanswered request still queued
+    /// in the durable inbox runs as it would have. Nobody awaits any of them any more
     /// (an `Answer` lived in the dead process), so replies go to inboxes.
     fn recovered_requests(
         &self,
@@ -2082,7 +2082,7 @@ impl Agents {
     }
 
     /// Stop one incarnation's current turn, or the turn its queued input is
-    /// about to start. An idle agent with held work also gets a stop wake.
+    /// about to start. It also settles an idle agent's held work.
     fn stop_incarnation(&self, name: &str, life: Life) {
         let mut table = self.shared.table.lock().unwrap();
         if table.generation != life.generation {
@@ -2610,7 +2610,7 @@ fn reply_to_one(table: &Table, name: &str, requester: &str, ids: &[u64], text: &
 #[derive(Default)]
 struct Owed {
     pending: Vec<Request>,
-    /// The highest request id among them, so new ids never collide.
+    /// Recovery watermark across queued, accepted, and answered requests.
     highest: u64,
 }
 
@@ -3682,6 +3682,16 @@ async fn drive(
                     &mut std::task::Context::from_waker(std::task::Waker::noop()),
                 )
                 .is_ready();
+            // A releasing hold has not yet been delivered. Stop it before
+            // routing this turn's success, leaving fresh requests untouched.
+            let stop_release = late_stop && slot.operations.waited_on().is_none();
+            let stopped_forward = stop_release && slot.held_forward.is_some();
+            let stopped_release = if stop_release {
+                stop_held_work(&mut table, &name, false)
+            } else {
+                Vec::new()
+            };
+            let slot = slot_mut(&mut table, &name).expect("validated under the same lock");
             // A finished turn answers what it consumed; anything that arrived
             // after its last step waits for the next turn. A stopped or failed
             // turn answers everything it was asked, and what it had not read
@@ -3794,7 +3804,8 @@ async fn drive(
             let still_waiting =
                 reply.is_ok() && (held.is_some() || slot.operations.waited_on().is_some());
             let prior = slot.held_forward.take();
-            let new_forward = !said_nothing
+            let new_forward = !stopped_forward
+                && !said_nothing
                 && answer.is_empty()
                 && held.is_none()
                 && sources
@@ -3817,11 +3828,8 @@ async fn drive(
                 request.from == parent
                     && (reply.is_err() || request_text.ok() == forward_text.as_deref())
             });
-            let mut answered: Vec<u64> = answer
-                .iter()
-                .chain(never.iter())
-                .map(|request| request.id)
-                .collect();
+            let mut answered = stopped_release;
+            answered.extend(answer.iter().chain(never.iter()).map(|request| request.id));
             let answer = if let Some((said, ids)) = held_text {
                 let (prior, fresh) = answer
                     .into_iter()
