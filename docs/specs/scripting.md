@@ -92,7 +92,9 @@ shape; there is no ambient authority. Local ES modules are supported as describe
 below; package resolution, CommonJS files and remote imports are not.
 
 The interpreter runs off Tokio workers. Host operations are asynchronous and
-resolve promises in the owning runtime. Between due event-loop turns, once guest
+resolve promises in the owning runtime. Pending host operations keep the loop
+alive even after the module settles, including operations started by a
+`beforeExit` listener. Between due event-loop turns, once guest
 jobs and nextTicks have drained, ready host responses and agent-answer wakeups
 get a chance to run even when an immediate keeps scheduling another immediate. A fresh runtime context belongs to each
 execution; module state is not shared between agents or restored after restart.

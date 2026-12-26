@@ -1696,6 +1696,39 @@ async fn shorter_background_deadline_replaces_the_default_wall_time() {
 }
 
 #[tokio::test]
+async fn before_exit_waits_for_a_host_call_made_after_module_settlement() {
+    struct DelayedEcho;
+    #[async_trait::async_trait]
+    impl Host for DelayedEcho {
+        fn operations(&self) -> Vec<Operation> {
+            host().operations()
+        }
+
+        async fn call(&self, _: &str, args: Value) -> Result<Value, String> {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            Ok(args)
+        }
+    }
+
+    let execution = execute(
+        r#"
+        process.once('beforeExit', async () => {
+            const reply = await tools.echo({value: 42});
+            console.log('beforeExit finished', reply.value);
+        });
+        process.on('exit', () => console.log('exit'));
+        return 7;
+        "#,
+        Arc::new(DelayedEcho),
+        Limits::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(execution.value, json!(7));
+    assert_eq!(execution.logs, ["beforeExit finished 42", "exit"]);
+}
+
+#[tokio::test]
 async fn unsettled_top_level_await_exits_promptly_instead_of_waiting_for_wall_time() {
     for source in [
         "await new Promise(() => {});",
