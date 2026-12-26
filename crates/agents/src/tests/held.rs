@@ -675,58 +675,24 @@ async fn a_result_passed_uphill_waits_for_the_task_its_turn_waits_on() {
     );
 }
 
-/// #112: a request that leaves the agent's queue without being read (core
-/// discards it, here simulated by a withdrawal) is answered when the turn
-/// ends, instead of staying owed with nothing left to answer it.
 #[tokio::test]
-async fn a_request_dropped_before_it_was_read_is_answered() {
-    let s = session(script(serde_json::json!([
-        { "agent": "worker", "text": "noted" },
-    ])));
+async fn a_request_number_already_replied_to_is_not_reused_after_restart() {
+    let s = session(script(serde_json::json!([])));
     s.agents
         .create(ROOT, create_request("worker"))
         .await
         .unwrap();
-    s.agents.create(ROOT, create_request("peer")).await.unwrap();
-    s.agents.send(ROOT, "worker", "do it").unwrap();
     let journal = s.agents.entry("worker").unwrap().journal.unwrap();
-    let store = bruh_core::session_store::SessionStore::durable_inbox(
-        &bruh_session_store::JsonlStore::new(s._dir.path()).unwrap(),
-        &journal,
-    )
-    .unwrap();
-    let leftover = store
-        .list()
-        .unwrap()
-        .pop()
-        .expect("the queued request on disk");
-    {
-        let mut table = s.agents.shared.table.lock().unwrap();
-        let slot = slot_mut(&mut table, "worker").unwrap();
-        let input = slot.pending[0].input.unwrap();
-        slot.inbox.withdraw(&[input], "dropped before acceptance");
-    }
-    assert!(matches!(
-        s.agents.send("peer", "worker", "fyi").unwrap(),
-        Sent::Note
-    ));
-    idle(&s.agents).await;
-    assert_eq!(
-        s.root.inbox().pending_users(),
-        ["[reply from worker to #1]\nworker never read request #1: it was not delivered"]
-    );
-    assert!(s.agents.entry("worker").unwrap().waiting.is_empty());
-    until("the discarded reply is journaled", || {
-        s.agents.records("worker").unwrap().iter().any(|record| {
-            matches!(record,
-                SessionRecord::Durable(bruh_core::durable::Fact::Replied { id }) if id == "1"
-            )
-        })
-    })
-    .await;
     s.agents.suspend(Duration::from_secs(5)).await;
-    // Leave the exact queued input behind as an uncertain unlink could do.
-    store.put(&leftover).unwrap();
+    // Legacy Stop could acknowledge an unread request without any request
+    // Item or accepted fact. The replied number alone must advance allocation.
+    let (mut writer, _) = bruh_session_store::open_unlisted(&journal).unwrap();
+    writer
+        .append_records(&[SessionRecord::Durable(bruh_core::durable::Fact::Replied {
+            id: "41".into(),
+        })])
+        .unwrap();
+    drop(writer);
     let restored = Agents::new(
         Arc::new(Fixture {
             provider: script(serde_json::json!([
@@ -739,22 +705,16 @@ async fn a_request_dropped_before_it_was_read_is_answered() {
     );
     restored.attach_root(s.root.inbox(), Some(&s.journal));
     let (reopened, failed) = restored.restore().await;
-    assert!(
-        reopened.iter().any(|name| name == "worker") && failed.is_empty(),
-        "{failed:?}"
-    );
-    assert!(
-        store.list().unwrap().is_empty(),
-        "the answered request was not restored"
-    );
+    assert_eq!(reopened, ["worker"], "{failed:?}");
     let Sent::Request { id } = restored.send(ROOT, "worker", "try again").unwrap() else {
         panic!("expected a request");
     };
-    assert_eq!(id, 2);
+    assert_eq!(id, 42);
     idle(&restored).await;
-    assert!(s.root.inbox().pending_users().iter().any(|reply| reply
-        == "[reply from worker to #2]
-Handled after restart."));
+    assert_eq!(
+        s.root.inbox().pending_users(),
+        ["[reply from worker to #42]\nHandled after restart."]
+    );
 }
 
 /// #112: a held forward whose task is cancelled outside a turn is sent with

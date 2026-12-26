@@ -203,7 +203,7 @@ impl ScriptOp {
                  so a long task cannot hold the script past its wall time; the reply wakes you \
                  after the script ends. Pass wait: true to await the agent's answer instead, \
                  the text an inbox reply would carry, including any held-turn fallback. \
-                 It rejects when the request is discarded unread, the answering turn fails \
+                 It rejects when the answering turn fails \
                  or is stopped, or the agent is deleted or paused. Run a script that waits on \
                  agents with background: true, or use agents.ask for a follow-up. The agent \
                  belongs to this script: cancelling the script stops its turn; ending lets it \
@@ -217,8 +217,7 @@ impl ScriptOp {
                 "agents.ask",
                 "Ask an agent below you and await its answer. Call it as agents.ask(name, \
                  message): it resolves to the text an inbox reply would carry, including any \
-                 held-turn fallback. It rejects when the request is discarded unread, the \
-                 answering turn fails or is stopped, or the agent is deleted or paused. Run a script that awaits agents with background: \
+                 held-turn fallback. It rejects when the answering turn fails or is stopped, or the agent is deleted or paused. Run a script that awaits agents with background: \
                  true. An untaken answer, or one taken before the script failed, timed out \
                  or was cancelled, reaches your inbox instead. agents.send queues without awaiting.",
                 json!({

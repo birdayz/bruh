@@ -10,7 +10,7 @@
 //!   the requester's inbox. A script's take is provisional until the whole
 //!   execution succeeds; failure, timeout or cancellation routes the answer
 //!   to the same live inbox.
-//! - **Failure rejects.** A discarded unread request, a stopped or failed turn,
+//! - **Failure rejects.** A stopped or failed turn,
 //!   a deletion, a pause or session end resolves the [`Answer`] to [`Unanswered`].
 //! - **Ownership.** Dropping an armed [`Owned`] stops that agent's current
 //!   turn or settles its idle held replies as stopped.
@@ -112,7 +112,7 @@ impl Drop for Waiter {
 /// The answer to one request, still to come.
 ///
 /// Await it for the text an inbox reply would carry, including any held-turn
-/// fallback (see the agents spec). A discarded unread request, a failed or
+/// fallback (see the agents spec). A failed or
 /// stopped turn, deletion or pause of the agent or an ancestor, or session end
 /// resolves to [`Unanswered`] with the same reason an inbox reply would carry.
 ///

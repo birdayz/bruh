@@ -158,7 +158,7 @@ pub enum MessageOutcome {
     /// The request's answer (possibly saved held-work text), bounded to
     /// [`MESSAGE_TEXT_BYTES`], and its full size.
     Answer { text: String, bytes: usize },
-    /// Why the request was discarded or could not be answered.
+    /// Why the request could not be answered.
     Failure(String),
 }
 

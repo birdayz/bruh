@@ -1285,7 +1285,7 @@ export type MessageSent = Message<"bruh.web.v1.MessageSent"> & {
     case: "answer";
   } | {
     /**
-     * Why there is none: the request was discarded or could not be answered.
+     * Why there is none: the request could not be answered.
      * At most 8 KiB; one cut short ends saying how much is missing.
      *
      * @generated from field: string failure = 9;

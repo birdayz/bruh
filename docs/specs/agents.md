@@ -195,10 +195,10 @@ queued, or being served by the running turn
 The model is the agent's slot in the table, each step one critical section of
 the table's lock. It hides message text and what a turn does. A request core
 drops without accepting it (an entry of an older generation, or input a
-plugin's preflight refuses) is never held. At normal turn end it gets
-`NAME never read request #N: it was not delivered`; on failure or stop it gets
-that outcome instead. The model shows a no-wait example of answering a discard
-([`Bruh.Loop.Requests.discarded_request_is_answered`](../../proofs/Bruh/Loop/Requests.lean)).
+plugin's preflight refuses) is never held. If that turn ends normally, the
+request can be left without an answer, as the model demonstrates
+([`Bruh.Loop.Requests.discarded_request_is_stranded`](../../proofs/Bruh/Loop/Requests.lean)).
+Known gap: #174.
 Across a restart, see
 [Durable agents](#durable-agents).
 
@@ -216,8 +216,8 @@ collected it since, whoever collected: the turn itself, or a script of the
 agent's that runs in the background. It is
 **outstanding** while it runs, and after it ends until its completion notice is
 delivered. A turn that ends normally while a task it waits on is outstanding
-keeps the requests it served **held** for that task. It still answers any
-request that was dropped unread. The task's completion notice wakes the agent, and the turn it starts
+keeps the requests it served **held** for that task. The task's completion notice wakes the agent,
+and the turn it starts
 serves the same held requests, with the same requesters and reply header. The
 answer normally uses the final message of the first turn that ends without a
 waited-on task outstanding, subject to the quiet release below. A turn may
@@ -237,7 +237,7 @@ Cancelling the task ends the wait (a cancelled task is not outstanding), and an
 agent whose task table is gone was deleted, which answers anyway. A cancel
 outside a turn (by the agent's own background script) wakes the agent, and the
 wake answers the held requests; so does the notice of a task such a script
-collected. A quiet release uses the held turn's last text if it is still in
+collected. A quiet release uses the saved eligible final if it is still in
 memory; a restore keeps the wait but not this fallback text. Only requests covered by that eligible final use it. A request that joins a
 silent re-hold never inherits the saved answer to an older request.
 
@@ -385,7 +385,7 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   never to another incarnation with that name. The request proof models taking
   as final, not provisional script takes or this fallback. This does not change
   the durable reply acknowledgement ([Durable agents](#durable-agents)).
-- **Failure rejects.** A discarded unread request, a turn that fails or is stopped, a deletion of the agent
+- **Failure rejects.** A turn that fails or is stopped, a deletion of the agent
   or one above it, a pause, or the end of the session resolves the `Answer` to an
   error whose reason is what the inbox reply would have said, partial work
   included (`lead was stopped`, `lead failed: …`, `lead was deleted`).
@@ -561,8 +561,8 @@ Known gap: #110.
   The requests it
   had accepted are answered when that continued turn ends, whatever the
   outcome, even though this process never read them. Requests still queued in its
-  durable inbox run as usual unless already answered. New request numbers
-  continue past the restored request watermark.
+  durable inbox run as usual. New request numbers continue past the restored
+  request watermark, including numeric `Replied` IDs.
 - **Owed after the turn ended.** A child that is not working but still owes
   replies (the host exited before delivering) delivers one reply per requester
   on restore, from its last turn: its final response (`(no reply)` if blank),
@@ -575,8 +575,9 @@ Known gap: #110.
   "was stopped". Processes then end as in `shutdown`. `stop`, `delete`,
   `shutdown` and closing keep their behaviour: requesters are answered, and a
   stop or pause records `Replied` for what it answered.
-- A queued request whose journal already records `Replied` is not replayed,
-  even if removing its durable input failed. Its number stays used.
+- A numeric `Replied` ID does not suppress queued input on restore: older
+  versions could reuse that number for a different request. An already answered
+  request whose durable input was not removed can replay. Known gap: #174.
 - Awaiting an `Answer` is in-process only. After a restart an owed reply goes to
   the requester's inbox, as if its `Answer` had been released. Known gap: #110.
 - **Held requests** ([above](#a-request-waits-for-the-task-its-turn-waits-on))

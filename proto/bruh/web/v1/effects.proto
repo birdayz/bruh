@@ -361,7 +361,7 @@ message MessageSent {
     // The request's answer, including saved text for a silent held-work
     // release, at most 8 KiB of it.
     string answer = 8;
-    // Why there is none: the request was discarded or could not be answered.
+    // Why there is none: the request could not be answered.
     // At most 8 KiB; one cut short ends saying how much is missing.
     string failure = 9;
   }

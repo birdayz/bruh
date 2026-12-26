@@ -1321,18 +1321,11 @@ impl Agents {
         }).collect();
         owed.highest = replied.last().copied().unwrap_or(0);
         let inbox = agent.inbox();
-        let mut already_answered = Vec::new();
         for (input, request) in inbox.stored_requests() {
             let Some(id) = numeric(&request.id) else {
                 continue;
             };
             owed.highest = owed.highest.max(id);
-            if replied.contains(&id) {
-                // A failed store removal may leave an already answered
-                // request behind. Fence it before installing this driver.
-                already_answered.push(input.context("stored request lacks a delivery id")?);
-                continue;
-            }
             owed.pending.push(Request {
                 id,
                 from: request.from,
@@ -1341,9 +1334,6 @@ impl Agents {
                 carried: false,
                 held: None,
             });
-        }
-        if !already_answered.is_empty() {
-            inbox.withdraw(&already_answered, "request already answered before restart");
         }
         let accepted: Vec<(u64, String)> = fold
             .owed
@@ -3684,7 +3674,10 @@ async fn drive(
                 .is_ready();
             // A releasing hold has not yet been delivered. Stop it before
             // routing this turn's success, leaving fresh requests untouched.
-            let stop_release = late_stop && slot.operations.waited_on().is_none();
+            // Tasks settle independently of the agents table. Use one
+            // observation to decide both late Stop and hold/release routing.
+            let waited_on = reply.is_ok().then(|| slot.operations.waited_on()).flatten();
+            let stop_release = late_stop && waited_on.is_none();
             let stopped_forward = stop_release && slot.held_forward.is_some();
             let stopped_release = if stop_release {
                 stop_held_work(&mut table, &name, false)
@@ -3697,41 +3690,16 @@ async fn drive(
             // turn answers everything it was asked, and what it had not read
             // yet leaves its queue: an answered request never runs later.
             //
-            // A normal end waiting on a background task holds consumed
-            // requests for it; dropped unread requests get a disposition now.
+            // A normal end waiting on a background task holds served requests.
             let mut held: Option<(String, Vec<u64>)> = None;
-            // A request core dropped without accepting it (one of an older
-            // generation, or input a plugin refused) was neither consumed nor
-            // is it still queued: nothing else would ever answer it.
-            let never_read: BTreeSet<u64> = slot
-                .pending
-                .iter()
-                .filter(|request| {
-                    !request.carried
-                        && request.held.is_none()
-                        && !ids.contains(&request.id)
-                        && request
-                            .input
-                            .is_some_and(|input| !slot.inbox.is_queued(input))
-                })
-                .map(|request| request.id)
-                .collect();
             let held_before = slot.held_said.take();
             let held_last = slot.held_last.take();
-            let (answer, never) = match &reply {
+            let answer = match &reply {
                 Ok(_) => {
-                    // Never held: what was never read is answered at once.
-                    let (never, rest): (Vec<_>, Vec<_>) = slot
-                        .pending
-                        .drain(..)
-                        .partition(|request| never_read.contains(&request.id));
-                    let (answer, keep): (Vec<_>, Vec<_>) = rest.into_iter().partition(|request| {
+                    let (answer, keep): (Vec<_>, Vec<_>) = slot.pending.drain(..).partition(|request| {
                         request.carried || request.held.is_some() || ids.contains(&request.id)
                     });
-                    match (!answer.is_empty())
-                        .then(|| slot.operations.waited_on())
-                        .flatten()
-                    {
+                    match waited_on.as_ref().filter(|_| !answer.is_empty()) {
                         Some(task) => {
                             let ids = answer.iter().map(|request| request.id).collect();
                             slot.pending = answer
@@ -3742,16 +3710,16 @@ async fn drive(
                                 })
                                 .chain(keep)
                                 .collect();
-                            held = Some((task, ids));
-                            (Vec::new(), never)
+                            held = Some((task.clone(), ids));
+                            Vec::new()
                         }
                         None => {
                             slot.pending = keep;
-                            (answer, never)
+                            answer
                         }
                     }
                 }
-                Err(text) => (cancel_requests(slot, text), Vec::new()),
+                Err(text) => cancel_requests(slot, text),
             };
             publish_requests(slot);
             slot.held_said = held.as_ref().and_then(|(_, ids)| {
@@ -3791,7 +3759,7 @@ async fn drive(
             };
             // A hold that ended without a turn that spoke (its task was
             // cancelled, or collected by the agent's own background script)
-            // answers with what the held turn said last, not with silence.
+            // uses the eligible final saved for the affected requests.
             let outcome = reply.as_deref().map_err(String::as_str);
             let held_text = held_before
                 .as_ref()
@@ -3801,10 +3769,10 @@ async fn drive(
             // A result passed uphill waits for the task its turn waits on, as
             // a request does: the forward is held, with what the turn said,
             // and the first turn that ends without such a wait sends it.
-            let still_waiting =
-                reply.is_ok() && (held.is_some() || slot.operations.waited_on().is_some());
+            let still_waiting = waited_on.is_some();
             let prior = slot.held_forward.take();
             let new_forward = !stopped_forward
+                && stopped_release.is_empty()
                 && !said_nothing
                 && answer.is_empty()
                 && held.is_none()
@@ -3829,7 +3797,7 @@ async fn drive(
                     && (reply.is_err() || request_text.ok() == forward_text.as_deref())
             });
             let mut answered = stopped_release;
-            answered.extend(answer.iter().chain(never.iter()).map(|request| request.id));
+            answered.extend(answer.iter().map(|request| request.id));
             let answer = if let Some((said, ids)) = held_text {
                 let (prior, fresh) = answer
                     .into_iter()
@@ -3840,13 +3808,6 @@ async fn drive(
                 answer
             };
             reply_to(&table, &name, answer, outcome);
-            for request in never {
-                let reason = format!(
-                    "{name} never read request #{}: it was not delivered",
-                    request.id
-                );
-                reply_to(&table, &name, vec![request], Err(&reason));
-            }
             if forwards && let Some(said) = forward_text {
                 if still_waiting {
                     // Waiting on its own work: the real result comes later.
