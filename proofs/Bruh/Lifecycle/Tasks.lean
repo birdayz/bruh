@@ -3,8 +3,8 @@
 
   Models `bruh_core::task::Tasks` (crates/core/src/task.rs) together with the
   two places that drive it: `scheduling::Batch::resolve_observed`
-  (crates/core/src/scheduling.rs:43-125) and the nested host call
-  (crates/core/src/execution.rs:1478-1650).
+  (crates/core/src/scheduling.rs:43-129) and the nested host call
+  (crates/core/src/execution.rs:1478-1653).
 
   One list element is one task id (`Inner::next`, task.rs:252, never reused).
   It carries the table entry (`Task`, task.rs:70-111) *and* the spawned worker
@@ -44,8 +44,9 @@ def St.isOpen : St → Bool
   | _ => false
 
 /-- Which execution pool a worker draws its permit from (`Pool`,
-    task.rs:618-626): `Tasks::slots` (foreground, task.rs:644-646,
-    `spawn_foreground` task.rs:1088-1104), `Tasks::background_slots`
+    task.rs:618-630): `Tasks::slots` (foreground, task.rs:644-646,
+    `spawn_foreground` task.rs:1088-1104 or
+    `spawn_awaited` task.rs:1106-1127), `Tasks::background_slots`
     (task.rs:647-649, `spawn_with` task.rs:818-834), or none for a coordinator
     (`spawn_coordinator`, task.rs:1131-1151). -/
 inductive Pool where
@@ -128,8 +129,10 @@ structure Task where
       have not pushed it yet (task.rs:582-584). -/
   requeues : Nat := 0
   /-- A call that a script awaits (crates/core/src/execution.rs:1536-1551):
-      foreground work that no invocation hands off (`Task.promote`). -/
-  nested : Bool := false
+      the id of the coordinator whose handoff it watches (task.rs:1171-1181).
+      We do not restrict admission to a live coordinator: this only adds
+      executions to the model. -/
+  coordinator : Option Nat := none
   deriving DecidableEq, Repr
 
 /-- The table (`Inner`, task.rs:251-254). -/
@@ -140,6 +143,18 @@ structure State where
   hard : Bool := false
   tasks : List Task := []
   deriving DecidableEq, Repr
+
+/-- The handoff watch shared by the coordinator and every call it awaits
+    (execution.rs:747-754, 1541-1544; task.rs:1171-1181). `promote` sends
+    true when it makes the coordinator visible (task.rs:1651-1658); that
+    bit, like the signal, stays set even after collection. -/
+def State.signals (s : State) (j : Nat) : Bool :=
+  s.tasks[j]?.any (fun c => c.pool == .coord && c.visible)
+
+/-- Foreground work watches either its own handoff or its coordinator's
+    (task.rs:1171-1181, 1276-1287, 1318-1325). -/
+def Task.handed (signals : Nat → Bool) (t : Task) : Bool :=
+  t.visible || t.coordinator.any signals
 
 /-- `MAX_RUNNING` (task.rs:45). -/
 def maxRunning : Nat := 8
@@ -164,9 +179,9 @@ def Task.spawned (closed : Bool) (pool : Pool) (visible : Bool) : Task :=
   else { st := .queued, pool := pool, visible := visible, worker := .waiting, installing := true }
 
 /-- A call that a script awaits: the nested host call admits it as foreground
-    work, hidden (`spawn_foreground`, crates/core/src/execution.rs:1536-1551). -/
-def Task.spawnedNested (closed : Bool) : Task :=
-  { Task.spawned closed .fg false with nested := true }
+    work, hidden (`spawn_awaited`, crates/core/src/execution.rs:1536-1553). -/
+def Task.spawnedNested (closed : Bool) (coordinator : Nat) : Task :=
+  { Task.spawned closed .fg false with coordinator := some coordinator }
 
 /-- `reattach` (task.rs:862-882): `spawn_owned` under the handle the journal
     recorded; the task is open in its journal from the start. -/
@@ -190,9 +205,8 @@ def Task.install (closed : Bool) (t : Task) : Task :=
 
 /-- The worker takes a permit of its pool and checks its entry
     (task.rs:1271-1305). `free`: a permit of that pool is available.
-    Foreground work whose handoff was already signalled still takes a
-    foreground permit that is free at that moment (the choice prefers the
-    permit, task.rs:1280-1287); `Task.release` then gives it back. -/
+    `hasPermit` excludes a foreground permit if the handoff is already
+    signalled: the biased choice prefers the handoff (task.rs:1276-1288). -/
 def Task.start (closed free : Bool) (t : Task) : Task :=
   if t.worker == .waiting then
     if t.pool != .coord && !free then t
@@ -246,10 +260,10 @@ def Task.cancelAttached (t : Task) : Task :=
     `Task.requeue` or `Task.release`. Only ever called on a task the calling
     invocation just admitted (scheduling.rs:79, 88, 123; execution.rs:1531):
     never on one taken back from a journal, and never on a call that a script
-    awaits, for which the nested host call waits and has no handoff
-    (execution.rs:1536-1551). -/
+    awaits: it stays hidden and watches the script's handoff instead
+    (execution.rs:1536-1553). -/
 def Task.promote (t : Task) : Task :=
-  if !t.present || t.restored || t.nested then t
+  if !t.present || t.restored || t.coordinator.isSome then t
   else if !t.st.isOpen && !t.result then t
   else
     let t1 := { t with visible := true,
@@ -261,17 +275,17 @@ def Task.promote (t : Task) : Task :=
     (task.rs:1276-1285): not started, it is queued work like any background
     task. The handoff is signalled where the task becomes visible
     (task.rs:1652-1658), and foreground work becomes visible nowhere else, so
-    `visible` stands for the signal. -/
-def Task.requeue (t : Task) : Task :=
-  if t.worker == .waiting && t.pool == .fg && t.visible then { t with pool := .bg } else t
+    `visible` of the coordinator or direct call stands for the signal. -/
+def Task.requeue (signals : Nat → Bool) (t : Task) : Task :=
+  if t.worker == .waiting && t.pool == .fg && t.handed signals then { t with pool := .bg } else t
 
 /-- The worker of foreground work, running its tool's future with a foreground
     permit, learns of its handoff and gives the permit back
     (task.rs:1318-1325). The future keeps running, polled by the same worker,
     and counts against neither pool: already running, it does not queue for a
     background permit. -/
-def Task.release (t : Task) : Task :=
-  if t.worker == .body && t.pool == .fg && t.visible && t.holds then { t with holds := false }
+def Task.release (signals : Nat → Bool) (t : Task) : Task :=
+  if t.worker == .body && t.pool == .fg && t.handed signals && t.holds then { t with holds := false }
   else t
 
 /-- `Tasks::result_or_state` (task.rs:1506-1537), the one place a result is
@@ -357,7 +371,7 @@ inductive Act where
   | spawn (pool : Pool) (visible : Bool)
   /-- A script's nested host call admits the command it awaits
       (`Task.spawnedNested`). -/
-  | spawnNested
+  | spawnNested (coordinator : Nat)
   | reattach (notified : Bool)
   | restoreLost (notified : Bool)
   | install (i : Nat)
@@ -392,9 +406,13 @@ def poolOf (s : State) (i : Nat) : Pool :=
   | some t => t.pool
   | none => .coord
 
-/-- A permit of task `i`'s pool is free (`Semaphore::acquire_owned`, task.rs:1274). -/
+/-- A permit is available and the handoff branch does not take priority
+    (task.rs:1271-1288). As with acquiring the permit and marking the entry
+    running, we take polling both branches as one step. A concurrent handoff
+    can instead follow that step, leaving its permit to `Task.release`. -/
 def hasPermit (s : State) (i : Nat) : Bool :=
-  decide (used (poolOf s i) s < maxRunning)
+  decide (used (poolOf s i) s < maxRunning) &&
+    !s.tasks[i]?.any (fun t => t.pool == .fg && t.handed s.signals)
 
 /-- The table's step function: one case per critical section of task.rs (one
     `inner.lock()`) or step of a worker, each delegating to the operation
@@ -403,7 +421,7 @@ def hasPermit (s : State) (i : Nat) : Bool :=
     (task.rs:1890-1894). -/
 def apply (s : State) : Act → State
   | .spawn pool visible => { s with tasks := s.tasks ++ [Task.spawned s.closed pool visible] }
-  | .spawnNested => { s with tasks := s.tasks ++ [Task.spawnedNested s.closed] }
+  | .spawnNested j => { s with tasks := s.tasks ++ [Task.spawnedNested s.closed j] }
   | .reattach n => { s with tasks := s.tasks ++ [Task.reattached s.closed n] }
   | .restoreLost n => { s with tasks := s.tasks ++ [Task.restoredLost n] }
   | .install i => { s with tasks := modAt s.tasks i (Task.install s.closed) }
@@ -414,8 +432,8 @@ def apply (s : State) : Act → State
   | .cancel i => { s with tasks := modAt s.tasks i Task.cancel }
   | .cancelAttached i => { s with tasks := modAt s.tasks i Task.cancelAttached }
   | .promote i => { s with tasks := modAt s.tasks i Task.promote }
-  | .requeue i => { s with tasks := modAt s.tasks i Task.requeue }
-  | .release i => { s with tasks := modAt s.tasks i Task.release }
+  | .requeue i => { s with tasks := modAt s.tasks i (Task.requeue s.signals) }
+  | .release i => { s with tasks := modAt s.tasks i (Task.release s.signals) }
   | .collect i => { s with tasks := modAt s.tasks i Task.collect }
   | .observe i => { s with tasks := modAt s.tasks i Task.observe }
   | .unobserve i => { s with tasks := modAt s.tasks i Task.unobserve }

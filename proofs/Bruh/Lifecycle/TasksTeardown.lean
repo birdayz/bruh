@@ -47,7 +47,7 @@ theorem pending_never_grows (s : State) (a : Act) (hc : s.closed = true) :
   cases a with
   | spawn pool vis =>
     exact app _ (by simp [hc, Task.spawned, pendingT, Worker.alive])
-  | spawnNested =>
+  | spawnNested j =>
     exact app _ (by simp [hc, Task.spawnedNested, Task.spawned, pendingT, Worker.alive])
   | reattach n =>
     exact app _ (by simp [hc, Task.reattached, Task.spawned, pendingT, Worker.alive])

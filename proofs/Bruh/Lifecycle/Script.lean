@@ -376,7 +376,7 @@ def rank : Party → Nat
     a party of strictly lower rank, and the lowest is the outside world. So
     nested admission cannot deadlock on its own resources; it can only wait
     for outside work to end, which may be for ever when that work is a server
-    (`Tasks.nested_work_of_background_scripts_starves_foreground_calls`). -/
+    in the same pool (`Tasks.nested_work_leaves_foreground_free`). -/
 theorem no_resource_deadlock (p : Party) : ¬ Reach WaitsFor p p := by
   intro h
   have := ranked_acyclic WaitsFor rank (by

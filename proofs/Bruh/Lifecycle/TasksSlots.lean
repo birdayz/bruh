@@ -3,9 +3,9 @@
 
   * `slots_bounded`: at most `MAX_RUNNING` workers of each pool hold a permit,
     in every reachable state.
-  * "Background work cannot starve foreground calls" (task.rs:28-36), for work
-    that a direct call hands to the background after its foreground wait
-    (crates/core/src/scheduling.rs:113-126):
+  * "Background work cannot starve foreground calls" (task.rs:28-37), for work
+    handed off by a direct call, including calls a script awaits
+    (crates/core/src/scheduling.rs:68-81, 113-126; task.rs:1171-1181):
     `handed_off_work_gives_its_foreground_permit_back`: the step by which the
     worker of such work gives its foreground permit back is enabled, whatever
     its command does; `handed_off_permits_all_come_back`: those steps alone
@@ -18,10 +18,9 @@
     `handed_off_work_runs_in_neither_pool` (running work that was handed off
     holds no permit at all, so the bound is on permits, not on running
     operations) and `handed_off_queued_work_waits_for_a_background_permit`.
-  * The refutation that is left (#129):
-    `nested_work_of_background_scripts_starves_foreground_calls`. A command
-    that a script awaits is a foreground call of its own, which nothing hands
-    off, whatever becomes of the script.
+  * `queued_handoff_skips_foreground`: the handoff has priority over the
+    permit. `nested_work_leaves_foreground_free` and
+    `nested_work_returns_foreground_permits` check both paths for #129.
 -/
 import Bruh.Lifecycle.TasksOwn
 import Bruh.Lifecycle.TasksResults
@@ -56,7 +55,7 @@ theorem slots_step (s : State) (a : Act) (own : OwnAll s) (h : SlotsOk s) :
     simpa using this
   cases a with
   | spawn pool vis => exact app _ (by unfold holdsIn Task.spawned; grind)
-  | spawnNested => exact app _ (by unfold holdsIn Task.spawnedNested Task.spawned; grind)
+  | spawnNested _ => exact app _ (by unfold holdsIn Task.spawnedNested Task.spawned; grind)
   | reattach n => exact app _ (by unfold holdsIn Task.reattached Task.spawned; grind)
   | restoreLost n => exact app _ (by unfold holdsIn Task.restoredLost; grind)
   | install i => exact mono i _ (by intro u _; unfold holdsIn Task.install; grind)
@@ -66,7 +65,7 @@ theorem slots_step (s : State) (a : Act) (own : OwnAll s) (h : SlotsOk s) :
     · obtain ⟨h1, h2⟩ := hp
       have room : used p s < maxRunning := by
         subst h2
-        simpa [hasPermit] using h1
+        simpa [hasPermit] using (Bool.and_eq_true_iff.mp h1).1
       have := countP_modAt_le (holdsIn p) s.tasks i (Task.start s.closed (hasPermit s i))
       unfold used at room
       omega
@@ -154,12 +153,13 @@ def handOff (i : Nat) : List Act := directCall i ++ [.promote i]
 
 /-- Proof-side: one for a task that was handed off and still holds a
     foreground permit, which its worker owes back. -/
-def owedT (t : Task) : Nat := if t.visible && holdsIn .fg t then 1 else 0
+def owedT (signals : Nat → Bool) (t : Task) : Nat := if t.handed signals && holdsIn .fg t then 1 else 0
 
 /-- Proof-side: the foreground permits that handed-off work still holds. -/
-def owed (s : State) : Nat := sumOf owedT s.tasks
+def owed (s : State) : Nat := sumOf (owedT s.signals) s.tasks
 
-theorem owedT_pos {t : Task} (h : 0 < owedT t) : t.visible = true ∧ holdsIn .fg t = true := by
+theorem owedT_pos {signals : Nat → Bool} {t : Task} (h : 0 < owedT signals t) :
+    t.handed signals = true ∧ holdsIn .fg t = true := by
   unfold owedT at h
   split at h
   · rename_i c
@@ -173,50 +173,67 @@ theorem holds_of_holdsIn {p : Pool} {t : Task} (h : holdsIn p t = true) :
 
 /-- Giving the permit back changes nothing else about the work: it is as
     open, as running and as owned as before. -/
-theorem release_keeps_running (t : Task) :
-    t.release.st = t.st ∧ t.release.worker = t.worker ∧ t.release.handle = t.handle ∧
-    t.release.aborted = t.aborted ∧ t.release.visible = t.visible ∧
-    t.release.pool = t.pool ∧ t.release.present = t.present := by
+theorem release_keeps_running (signals : Nat → Bool) (t : Task) :
+    (t.release signals).st = t.st ∧ (t.release signals).worker = t.worker ∧ (t.release signals).handle = t.handle ∧
+    (t.release signals).aborted = t.aborted ∧ (t.release signals).visible = t.visible ∧
+    (t.release signals).pool = t.pool ∧ (t.release signals).present = t.present := by
   unfold Task.release
   split <;> simp
+
+/-- No release changes the watch that a nested worker reads. -/
+theorem signals_release (s : State) (i : Nat) : (apply s (.release i)).signals = s.signals := by
+  funext j
+  unfold State.signals
+  by_cases e : i = j
+  · subst j
+    simp only [apply, getElem?_modAt_eq]
+    cases s.tasks[i]? with
+    | none => rfl
+    | some t =>
+      obtain ⟨_, _, _, _, hv, hp, _⟩ := release_keeps_running s.signals t
+      simp [hp, hv]
+  · simp only [apply, getElem?_modAt_ne _ _ _ _ e]
 
 /-- The step itself, in any state: handed-off work whose worker runs with a
     foreground permit gives it back. -/
 theorem release_gives_back (s : State) (i : Nat) (t : Task) (hi : s.tasks[i]? = some t)
-    (hv : t.visible = true) (hf : holdsIn .fg t = true) (hw : t.worker = .body) :
+    (hv : t.handed s.signals = true) (hf : holdsIn .fg t = true) (hw : t.worker = .body) :
     (apply s (.release i)).tasks[i]? = some { t with holds := false } ∧
       owed (apply s (.release i)) < owed s := by
   obtain ⟨hh, hp⟩ := holds_of_holdsIn hf
-  have hr : t.release = { t with holds := false } := by
+  have hr : t.release s.signals = { t with holds := false } := by
     unfold Task.release
     simp [hw, hp, hv, hh]
   refine ⟨?_, ?_⟩
-  · show (modAt s.tasks i Task.release)[i]? = _
+  · show (modAt s.tasks i (Task.release s.signals))[i]? = _
     rw [getElem?_modAt_eq, hi]
     simp [hr]
-  · refine sumOf_modAt_lt owedT s.tasks i Task.release t hi ?_
+  · unfold owed
+    rw [signals_release]
+    refine sumOf_modAt_lt (owedT s.signals) s.tasks i (Task.release s.signals) t hi ?_
     rw [hr]
     simp [owedT, holdsIn, hv, hh, hp]
 
 /-- A release leaves every holder of a foreground permit handed off, if every
     one was before. -/
-theorem release_keeps_visible_holders (x : Task)
-    (hx : holdsIn .fg x = true → x.visible = true) :
-    holdsIn .fg x.release = true → x.release.visible = true := by
+theorem release_keeps_handed_holders (signals : Nat → Bool) (x : Task)
+    (hx : holdsIn .fg x = true → x.handed signals = true) :
+    holdsIn .fg (x.release signals) = true → (x.release signals).handed signals = true := by
   unfold Task.release
   split
   · simp [holdsIn]
   · exact hx
 
 /-- **`handed_off_work_gives_its_foreground_permit_back`.** Work that a call
-    handed to the background (it is visible) and whose worker still holds a
-    foreground permit gives that permit back by a step of the worker's own:
+    handed to the background (it or its coordinator is visible) and whose
+    worker still holds a foreground permit gives that permit back by a step
+    of the worker's own:
     the step is enabled in every reachable state, it needs nothing from the
     command, and after it the work holds no permit and runs on
     (`release_keeps_running`). A handed-off server does not keep a foreground
     slot for as long as it lives. -/
 theorem handed_off_work_gives_its_foreground_permit_back (acts : List Act) (i : Nat) (t : Task)
-    (hi : (run apply init acts).tasks[i]? = some t) (hv : t.visible = true)
+    (hi : (run apply init acts).tasks[i]? = some t) (hv : t.handed (run apply init acts).signals = true)
     (hf : holdsIn .fg t = true) :
     (apply (run apply init acts) (.release i)).tasks[i]? = some { t with holds := false } ∧
       owed (apply (run apply init acts) (.release i)) < owed (run apply init acts) :=
@@ -234,7 +251,7 @@ theorem releases_reach_zero (b : Nat) : ∀ (s : State), owed s ≤ b → OwnAll
     by_cases hz : owed s = 0
     · exact ⟨[], by simp, by simpa using hz⟩
     · obtain ⟨i, u, hu, hpos⟩ :=
-        exists_pos_of_sumOf_pos owedT s.tasks (by unfold owed at hz; omega)
+        exists_pos_of_sumOf_pos (owedT s.signals) s.tasks (by unfold owed at hz; omega)
       obtain ⟨huv, huf⟩ := owedT_pos hpos
       have hub := (own.2 u (List.mem_of_getElem? hu)).holds_worker (holds_of_holdsIn huf).1
       obtain ⟨_, hlt⟩ := release_gives_back s i u hu huv huf hub
@@ -253,12 +270,12 @@ theorem releases_reach_zero (b : Nat) : ∀ (s : State), owed s ≤ b → OwnAll
 theorem handed_off_permits_all_come_back (acts : List Act) :
     ∃ more, (∀ a ∈ more, ∃ i, a = Act.release i) ∧
       ∀ t ∈ (run apply (run apply init acts) more).tasks,
-        t.visible = true → holdsIn .fg t = false := by
+        t.handed (run apply (run apply init acts) more).signals = true → holdsIn .fg t = false := by
   obtain ⟨more, hm, h0⟩ :=
     releases_reach_zero _ (run apply init acts) (Nat.le_refl _) (tasks_owned acts)
   refine ⟨more, hm, ?_⟩
   intro t ht hv
-  have z := sumOf_eq_zero owedT _ h0 t ht
+  have z := sumOf_eq_zero (owedT _) _ h0 t ht
   unfold owedT at z
   cases hf : holdsIn .fg t with
   | false => rfl
@@ -269,21 +286,25 @@ theorem handed_off_permits_all_come_back (acts : List Act) :
 structure Waits (j : Nat) (t : Task) (s : State) : Prop where
   there : s.tasks[j]? = some t
   opened : s.closed = false
-  handed : ∀ u ∈ s.tasks, holdsIn .fg u = true → u.visible = true
+  handed : ∀ u ∈ s.tasks, holdsIn .fg u = true → u.handed s.signals = true
+  foreground : t.handed s.signals = false
 
 theorem waits_release (j : Nat) (t : Task) (hw : t.worker = .waiting) (s : State) (a : Act)
     (ha : ∃ i, a = Act.release i) (h : Waits j t s) : Waits j t (apply s a) := by
   obtain ⟨i, rfl⟩ := ha
-  obtain ⟨h1, h2, h3⟩ := h
+  obtain ⟨h1, h2, h3, h4⟩ := h
   -- a worker that waits holds nothing to give back
-  have ht : t.release = t := by
+  have ht : t.release s.signals = t := by
     unfold Task.release
     simp [hw]
-  refine ⟨?_, h2, forall_modAt
-    (P := fun (u : Task) => holdsIn .fg u = true → u.visible = true)
-    release_keeps_visible_holders h3⟩
-  show (modAt s.tasks i Task.release)[j]? = some t
-  rw [getElem?_modAt_some s.tasks i j Task.release t h1]
+  refine ⟨?_, h2, ?handed, ?foreground⟩
+  case handed =>
+    rw [signals_release]
+    exact forall_modAt (P := fun (u : Task) => holdsIn .fg u = true → u.handed s.signals = true)
+      (release_keeps_handed_holders s.signals) h3
+  case foreground => rw [signals_release]; exact h4
+  show (modAt s.tasks i (Task.release s.signals))[j]? = some t
+  rw [getElem?_modAt_some s.tasks i j (Task.release s.signals) t h1]
   split
   · rw [ht]
   · rfl
@@ -295,10 +316,10 @@ theorem starts_when_free (s : State) (j : Nat) (t : Task) (h0 : owed s = 0) (k :
     (hp : t.pool = .fg) :
     ∃ t', (apply s (.start j)).tasks[j]? = some t' ∧ t'.st = .running ∧
       holdsIn .fg t' = true := by
-  obtain ⟨hj, hopen, hall⟩ := k
+  obtain ⟨hj, hopen, hall, hfg⟩ := k
   have nofg : ∀ u ∈ s.tasks, holdsIn .fg u = false := by
     intro u hu
-    have z := sumOf_eq_zero owedT s.tasks h0 u hu
+    have z := sumOf_eq_zero (owedT s.signals) s.tasks h0 u hu
     unfold owedT at z
     cases hf : holdsIn .fg u with
     | false => rfl
@@ -307,7 +328,7 @@ theorem starts_when_free (s : State) (j : Nat) (t : Task) (h0 : owed s = 0) (k :
     have hu0 : used .fg s = 0 := by
       unfold used
       exact List.countP_eq_zero.mpr (by intro u hu; simp [nofg u hu])
-    simp [hasPermit, poolOf, hj, hp, hu0, maxRunning]
+    simp [hasPermit, poolOf, hj, hp, hu0, maxRunning, hfg]
   refine ⟨Task.start s.closed (hasPermit s j) t, ?_, ?_⟩
   · show (modAt s.tasks j (Task.start s.closed (hasPermit s j)))[j]? = _
     rw [getElem?_modAt_eq, hj]
@@ -324,14 +345,16 @@ theorem handed_off_work_cannot_starve_foreground_calls (acts : List Act) (j : Na
     (hj : (run apply init acts).tasks[j]? = some t) (hpres : t.present = true)
     (hq : t.st = .queued) (hw : t.worker = .waiting) (hp : t.pool = .fg)
     (hopen : (run apply init acts).closed = false)
-    (hall : ∀ u ∈ (run apply init acts).tasks, holdsIn .fg u = true → u.visible = true) :
+    (hfg : t.handed (run apply init acts).signals = false)
+    (hall : ∀ u ∈ (run apply init acts).tasks,
+      holdsIn .fg u = true → u.handed (run apply init acts).signals = true) :
     ∃ more, (∀ a ∈ more, ∃ i, a = Act.release i) ∧
       ∃ t', (apply (run apply (run apply init acts) more) (.start j)).tasks[j]? = some t' ∧
         t'.st = .running ∧ holdsIn .fg t' = true := by
   obtain ⟨more, hm, h0⟩ :=
     releases_reach_zero _ (run apply init acts) (Nat.le_refl _) (tasks_owned acts)
   have keep := invariant_run_of apply (Waits j t) (fun a => ∃ i, a = Act.release i)
-    (waits_release j t hw) more _ hm ⟨hj, hopen, hall⟩
+    (waits_release j t hw) more _ hm ⟨hj, hopen, hall, hfg⟩
   exact ⟨more, hm, starts_when_free _ j t h0 keep hpres hq hw hp⟩
 
 /-! ### The same, on executions of the code's tests -/
@@ -414,225 +437,57 @@ theorem handed_off_queued_work_waits_for_a_background_permit :
       maxRunning := by
   decide
 
-/-! ## What is left: the commands that scripts await (#129)
+/-! ## A script's handoff is its awaited calls' handoff (#129) -/
 
-  A command that a script awaits is a foreground call of its own: the nested
-  host call admits it with `spawn_foreground` and waits for its result
-  (crates/core/src/execution.rs:1536-1551). No invocation hands it off, which
-  is what `Task.promote` says of a nested call. The script is a coordinator and
-  holds no permit; handed off after its foreground wait, or started in the
-  background, it is a background task, and the command it awaits keeps a
-  *foreground* permit for as long as it runs.
+/-- The handoff includes every call the script awaits, whether or not its
+    worker has started. The call needs no receipt of its own. -/
+theorem background_script_signals_nested (s : State) (j : Nat) (c t : Task)
+    (hc : s.tasks[j]? = some c) (hp : c.pool = .coord) (hv : c.visible = true)
+    (ht : t.coordinator = some j) : t.handed s.signals = true := by
+  simp [Task.handed, ht, State.signals, hc, hp, hv]
 
-  The model does not tie a script to the command it awaits. The scripts are in
-  the trace below to show what they are while their commands run: background
-  tasks that hold no permit. -/
+/-- Even with a free permit, a queued worker watching a signalled handoff
+    cannot take a foreground permit: its next queue is the background one.
+    This includes a worker admitted after the signal (task.rs:1276-1288). -/
+theorem queued_handoff_skips_foreground (s : State) (i : Nat) (t : Task)
+    (hi : s.tasks[i]? = some t) (hw : t.worker = .waiting) (hp : t.pool = .fg)
+    (hv : t.handed s.signals = true) :
+    (apply s (.start i)).tasks[i]? = some t ∧
+    (apply s (.requeue i)).tasks[i]? = some { t with pool := .bg } := by
+  simp [apply, getElem?_modAt_eq, hi, Task.start, Task.requeue, hasPermit, hw, hp, hv]
 
-/-- A script (a coordinator: no permit) that is a background task, by its
-    handoff or from the start (crates/core/src/scheduling.rs:68-76, 113-126). -/
-def backgroundScript (i : Nat) : List Act :=
-  [.spawn .coord false, .install i, .start i, .promote i]
+/-- A script awaits one more call (crates/core/src/execution.rs:1536-1553). Try the
+    foreground permit, then the background one if the handoff won. -/
+def nestedCall (j i : Nat) : List Act :=
+  [.spawnNested j, .install i, .start i, .requeue i, .start i]
 
-/-- A call that a script awaits (crates/core/src/execution.rs:1536-1551). Its
-    worker starts if a foreground permit is free and stays queued otherwise. -/
-def nestedCall (i : Nat) : List Act := [.spawnNested, .install i, .start i]
+/-- Proof-side trace: a script, handed off or not, awaits eight calls. -/
+def scriptCalls (background : Bool) : List Act :=
+  [.spawn .coord false, .install 0, .start 0] ++ (if background then [.promote 0] else []) ++
+    nestedCall 0 1 ++ nestedCall 0 2 ++ nestedCall 0 3 ++ nestedCall 0 4 ++
+    nestedCall 0 5 ++ nestedCall 0 6 ++ nestedCall 0 7 ++ nestedCall 0 8
 
-/-- Proof-side trace: eight background scripts (tasks 0 to 7), the command
-    each awaits (tasks 8 to 15), then one more nested call (task 16). The
-    reproduction `audit/lifecycle/repro/task_reattach_f1b.rs` runs it against
-    the code. -/
-def nestedTrace : List Act :=
-  backgroundScript 0 ++ backgroundScript 1 ++ backgroundScript 2 ++ backgroundScript 3 ++
-    backgroundScript 4 ++ backgroundScript 5 ++ backgroundScript 6 ++ backgroundScript 7 ++
-    nestedCall 8 ++ nestedCall 9 ++ nestedCall 10 ++ nestedCall 11 ++ nestedCall 12 ++
-    nestedCall 13 ++ nestedCall 14 ++ nestedCall 15 ++ nestedCall 16
-
-/-- What gives a permit of tasks 8 to 15 back: the command ends (`finish`,
-    task.rs:1330), or its aborted worker is dropped (`dropWorker`, after a
-    cancellation, task.rs:1773-1798). -/
-def freesNested : Act → Bool
-  | .finish i _ => decide (8 ≤ i ∧ i < 16)
-  | .dropWorker i => decide (8 ≤ i ∧ i < 16)
-  | _ => false
-
-/-- Proof-side: tasks 8 to 15 are nested calls that run and hold foreground
-    permits; task 16 is a nested call that is not running. -/
-structure Starved (s : State) : Prop where
-  commands : ∀ i, i < 8 → ∃ t, s.tasks[8 + i]? = some t ∧ t.holds = true ∧ t.pool = .fg ∧
-    t.visible = false ∧ t.worker = .body ∧ t.nested = true
-  last : ∃ t, s.tasks[16]? = some t ∧ t.pool = .fg ∧ t.visible = false ∧ t.nested = true ∧
-    t.st ≠ .running
-
-/-- Proof-side: `Starved`, decidable. -/
-def starvedB (s : State) : Bool :=
-  (List.range 8).all (fun i =>
-    match s.tasks[8 + i]? with
-    | some t => t.holds && t.pool == .fg && !t.visible && t.worker == .body && t.nested
-    | none => false) &&
-  (match s.tasks[16]? with
-   | some t => t.pool == .fg && !t.visible && t.nested && t.st != .running
-   | none => false)
-
-theorem starved_of_check (s : State) (h : starvedB s = true) : Starved s := by
-  unfold starvedB at h
-  simp only [Bool.and_eq_true, List.all_eq_true, List.mem_range] at h
-  obtain ⟨h1, h2⟩ := h
-  constructor
-  · intro i hi
-    have := h1 i hi
-    split at this
-    · rename_i t ht
-      exact ⟨t, ht, by simp_all⟩
-    · simp at this
-  · split at h2
-    · rename_i t ht
-      exact ⟨t, ht, by simp_all⟩
-    · simp at h2
-
-theorem starved_no_permit (s : State) (h : Starved s) : hasPermit s 16 = false := by
-  obtain ⟨hs, t, h16, hp, _, _, _⟩ := h
-  have full : 8 ≤ (s.tasks.drop 8).countP (holdsIn .fg) :=
-    le_countP_of_prefix (holdsIn .fg) 8 (s.tasks.drop 8) (by
-      intro i hi
-      obtain ⟨u, hu, hh, hpu, _, _, _⟩ := hs i hi
-      exact ⟨u, by simpa [List.getElem?_drop] using hu, by simp [holdsIn, hh, hpu]⟩)
-  have le : (s.tasks.drop 8).countP (holdsIn .fg) ≤ s.tasks.countP (holdsIn .fg) :=
-    (List.drop_sublist 8 s.tasks).countP_le
-  have hpool : poolOf s 16 = .fg := by simp [poolOf, h16, hp]
-  simp only [hasPermit, hpool, used, maxRunning, decide_eq_false_iff_not]
-  omega
-
-theorem starved_step (s : State) (a : Act) (ha : freesNested a = false) (h : Starved s) :
-    Starved (apply s a) := by
-  have noPermit := starved_no_permit s h
-  obtain ⟨hs, t16, h16, hp16, hv16, hn16, hst16⟩ := h
-  -- an operation `f` on index `j` that keeps a running nested holder as it is
-  -- when `j` is one of 8..15, and keeps task 16 a nested call that is not
-  -- running when `j = 16`
-  have via : ∀ (j : Nat) (f : Task → Task),
-      (8 ≤ j ∧ j < 16 → ∀ t, t.holds = true → t.pool = .fg → t.visible = false →
-        t.worker = .body → t.nested = true →
-        (f t).holds = true ∧ (f t).pool = .fg ∧ (f t).visible = false ∧
-          (f t).worker = .body ∧ (f t).nested = true) →
-      (j = 16 → (f t16).pool = .fg ∧ (f t16).visible = false ∧ (f t16).nested = true ∧
-        (f t16).st ≠ .running) →
-      Starved { s with tasks := modAt s.tasks j f } := by
-    intro j f hk hl
-    constructor
-    · intro i hi
-      obtain ⟨t, ht, hh, hp, hv, hw, hnest⟩ := hs i hi
-      refine ⟨_, getElem?_modAt_some s.tasks j (8 + i) f t ht, ?_⟩
-      split
-      · rename_i e
-        exact hk (by omega) t hh hp hv hw hnest
-      · exact ⟨hh, hp, hv, hw, hnest⟩
-    · refine ⟨_, getElem?_modAt_some s.tasks j 16 f t16 h16, ?_⟩
-      split
-      · rename_i e
-        exact hl e
-      · exact ⟨hp16, hv16, hn16, hst16⟩
-  have app : ∀ (x : Task), Starved { s with tasks := s.tasks ++ [x] } := by
-    intro x
-    constructor
-    · intro i hi
-      obtain ⟨t, ht, rest⟩ := hs i hi
-      exact ⟨t, getElem?_append_some _ ht, rest⟩
-    · exact ⟨t16, getElem?_append_some _ h16, hp16, hv16, hn16, hst16⟩
-  cases a with
-  | spawn pool vis => exact app _
-  | spawnNested => exact app _
-  | reattach n => exact app _
-  | restoreLost n => exact app _
-  | install i =>
-    exact via i _ (by intro _ t; unfold Task.install; grind) (by intro _; unfold Task.install; grind)
-  | start i =>
-    refine via i _ (by intro _ t; unfold Task.start; grind) ?_
-    intro e
-    subst e
-    show (Task.start s.closed (hasPermit s 16) t16).pool = .fg ∧ _
-    rw [noPermit]
-    unfold Task.start
-    grind
-  | finish i err =>
-    have hi : ¬ (8 ≤ i ∧ i < 16) := by simpa [freesNested] using ha
-    exact via i _ (fun h => absurd h hi) (by intro _; unfold Task.finish; grind)
-  | push i =>
-    exact via i _ (by intro _ t; unfold Task.push; grind) (by intro _; unfold Task.push; grind)
-  | dropWorker i =>
-    have hi : ¬ (8 ≤ i ∧ i < 16) := by simpa [freesNested] using ha
-    exact via i _ (fun h => absurd h hi) (by intro _; unfold Task.dropWorker; grind)
-  | cancel i =>
-    exact via i _ (by intro _ t; unfold Task.cancel Task.settle; grind)
-      (by intro _; unfold Task.cancel Task.settle; grind)
-  | cancelAttached i =>
-    exact via i _ (by intro _ t; unfold Task.cancelAttached Task.cancel Task.settle; grind)
-      (by intro _; unfold Task.cancelAttached Task.cancel Task.settle; grind)
-  | promote i =>
-    -- no invocation hands a nested call off: `Task.promote` leaves it as it is
-    exact via i _ (by intro _ t; unfold Task.promote; grind) (by intro _; unfold Task.promote; grind)
-  | requeue i =>
-    exact via i _ (by intro _ t; unfold Task.requeue; grind) (by intro _; unfold Task.requeue; grind)
-  | release i =>
-    exact via i _ (by intro _ t; unfold Task.release; grind) (by intro _; unfold Task.release; grind)
-  | collect i =>
-    exact via i _ (by intro _ t; unfold Task.collect Task.settle; grind)
-      (by intro _; unfold Task.collect Task.settle; grind)
-  | observe i =>
-    exact via i _ (by intro _ t; unfold Task.observe; grind) (by intro _; unfold Task.observe; grind)
-  | unobserve i =>
-    exact via i _ (by intro _ t; unfold Task.unobserve; grind)
-      (by intro _; unfold Task.unobserve; grind)
-  | drain i =>
-    exact via i _ (by intro _ t; unfold Task.drain Task.eligible Task.settle; grind)
-      (by intro _; unfold Task.drain Task.eligible Task.settle; grind)
-  | drainObserved i =>
-    exact via i _ (by intro _ t; unfold Task.drainObserved; grind)
-      (by intro _; unfold Task.drainObserved; grind)
-  | pushOwed i =>
-    exact via i _ (by intro _ t; unfold Task.pushOwed; grind)
-      (by intro _; unfold Task.pushOwed; grind)
-  | close =>
-    constructor
-    · intro i hi
-      obtain ⟨t, ht, hh, hp, hv, hw, hnest⟩ := hs i hi
-      refine ⟨t.closeOne, by simp [apply, ht], ?_⟩
-      unfold Task.closeOne; grind
-    · refine ⟨t16.closeOne, by simp [apply, h16], ?_⟩
-      unfold Task.closeOne; grind
-  | interruptClose => exact ⟨hs, t16, h16, hp16, hv16, hn16, hst16⟩
-
-/-- The state `nestedTrace` reaches: eight background scripts that hold no
-    permit, the eight commands they await, hidden, running, with all eight
-    foreground permits, and a ninth nested call that is queued. -/
-theorem nested_work_holds_the_foreground_pool :
-    (run apply init nestedTrace).tasks.map (fun t => (t.pool, t.visible, t.st, t.holds)) =
-      List.replicate 8 (Pool.coord, true, St.running, false) ++
-      List.replicate 8 (Pool.fg, false, St.running, true) ++
-      [(Pool.fg, false, St.queued, false)] ∧
-    used .fg (run apply init nestedTrace) = maxRunning ∧
-    used .bg (run apply init nestedTrace) = 0 := by
+/-- One checked execution: eight background commands can fill the background
+    pool and keep a ninth one queued, but not a foreground call. The calls
+    awaiting a background permit are hidden, not new receipts (task.rs:2609-2679). -/
+theorem nested_work_leaves_foreground_free :
+    let s := run apply init (scriptCalls true ++ nestedCall 0 9 ++ directCall 10)
+    s.tasks.map (fun t => (t.pool, t.visible, t.st, t.holds)) =
+      [(Pool.coord, true, St.running, false)] ++
+      List.replicate 8 (Pool.bg, false, St.running, true) ++
+      [(Pool.bg, false, St.queued, false), (Pool.fg, false, St.running, true)] ∧
+    used .fg s = 1 ∧ used .bg s = maxRunning := by
   decide
 
-/-- **`nested_work_of_background_scripts_starves_foreground_calls`.** From the
-    state `nestedTrace` reaches, whatever happens next, the ninth nested call
-    never starts, as long as none of the eight commands ends or has its
-    aborted worker dropped. More calls, collections, cancellations of other
-    work, the handoff of any direct call or of the scripts themselves change
-    nothing. Neither does an attempt to hand one of the commands off:
-    `Task.promote` leaves a nested call as it is. That is the reading of
-    crates/core/src/execution.rs:1536-1551 on which the statement rests, and
-    the reproduction named at `nestedTrace` agrees with it; a fix of #129
-    changes `Task.promote` or adds a step, and this statement with it. The
-    ninth call is a nested one because a direct call would wait its foreground
-    wait out and then leave for the background pool
-    (`handed_off_queued_work_waits_for_a_background_permit`). -/
-theorem nested_work_of_background_scripts_starves_foreground_calls (more : List Act)
-    (hm : ∀ a ∈ more, freesNested a = false) :
-    ∃ t, (run apply (run apply init nestedTrace) more).tasks[16]? = some t ∧
-      t.st ≠ .running := by
-  have base : Starved (run apply init nestedTrace) := starved_of_check _ (by decide)
-  have := invariant_run_of apply Starved (fun a => freesNested a = false) starved_step more _ hm base
-  obtain ⟨t, ht, _, _, _, hst⟩ := this.last
-  exact ⟨t, ht, hst⟩
+/-- One checked execution: a coordinator's handoff frees the eight permits
+    of the calls it awaits, without finishing any of them (task.rs:2570-2607). -/
+theorem nested_work_returns_foreground_permits :
+    let s := run apply init (scriptCalls false ++ [.promote 0])
+    let s' := run apply s [.release 1, .release 2, .release 3, .release 4,
+      .release 5, .release 6, .release 7, .release 8]
+    used .fg s = maxRunning ∧ used .fg s' = 0 ∧ used .bg s' = 0 ∧
+    s'.tasks.map (fun t => (t.visible, t.st, t.holds)) =
+      [(true, St.running, false)] ++ List.replicate 8 (false, St.running, false) := by
+  decide
 
 end Bruh.Lifecycle.Tasks

@@ -97,9 +97,7 @@ the counterexample refuted is proved in its place.
 | Theorem | Issue |
 |---|---|
 | `Bruh.Config.Providers.superseded_build_is_published` | #113 |
-| `Bruh.Lifecycle.Tasks.nested_work_of_background_scripts_starves_foreground_calls` | #129, fixed by #154; the model has not followed yet |
 | `Bruh.Loop.Reply.held_request_loses_its_answer_to_a_joined_reply` | #163, read from the code and not reproduced yet |
-| `Bruh.Lifecycle.TaskFacts.failed_commit_drops_task_facts` | #167, fixed by #171; the model has not followed yet |
 
 Other traces mark where a guarantee ends rather than a defect, and the specs say
 so in words: `Bruh.Config.Writers.external_edit_can_be_lost`,
@@ -190,12 +188,6 @@ the ones to read; their new numbers are a guess to correct by hand. Then
 `proofs/check.sh`.
 
 `proofs/test_citations.py` tests the checker itself.
-
-### Citations not read
-
-The citations of `Lifecycle/Handoffs.lean` to `handoffs.rs`, rewritten by
-#136, still have the numbers guessed when the pin moved to 46f39847.
-`drift` no longer reports them. #168 tracks reading them against the new code.
 
 ## The audit
 

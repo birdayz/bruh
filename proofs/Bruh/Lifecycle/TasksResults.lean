@@ -58,7 +58,7 @@ theorem res_spawned (c : Bool) (pool : Pool) (vis : Bool) : Res (Task.spawned c 
   unfold Task.spawned
   constructor <;> grind [St.isOpen]
 
-theorem res_spawnedNested (c : Bool) : Res (Task.spawnedNested c) := by
+theorem res_spawnedNested (c : Bool) (j : Nat) : Res (Task.spawnedNested c j) := by
   unfold Task.spawnedNested Task.spawned
   constructor <;> grind [St.isOpen]
 
@@ -110,12 +110,12 @@ theorem res_promote {t : Task} (r : Res t) : Res t.promote := by
   unfold Task.promote
   constructor <;> grind [St.isOpen]
 
-theorem res_requeue {t : Task} (r : Res t) : Res t.requeue := by
+theorem res_requeue (signals : Nat → Bool) {t : Task} (r : Res t) : Res (t.requeue signals) := by
   obtain ⟨r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12⟩ := r
   unfold Task.requeue
   constructor <;> grind [St.isOpen]
 
-theorem res_release {t : Task} (r : Res t) : Res t.release := by
+theorem res_release (signals : Nat → Bool) {t : Task} (r : Res t) : Res (t.release signals) := by
   obtain ⟨r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12⟩ := r
   unfold Task.release
   constructor <;> grind [St.isOpen]
@@ -168,12 +168,12 @@ theorem resAll_step (s : State) (a : Act) (inv : ResAll s) : ResAll (apply s a) 
     rcases h with h | h
     · exact inv t h
     · exact h ▸ res_spawned _ pool vis
-  | spawnNested =>
+  | spawnNested j =>
     intro t h
     simp only [apply, List.mem_append, List.mem_singleton] at h
     rcases h with h | h
     · exact inv t h
-    · exact h ▸ res_spawnedNested _
+    · exact h ▸ res_spawnedNested _ _
   | reattach n =>
     intro t h
     simp only [apply, List.mem_append, List.mem_singleton] at h
@@ -194,8 +194,8 @@ theorem resAll_step (s : State) (a : Act) (inv : ResAll s) : ResAll (apply s a) 
   | cancel i => exact forall_modAt (fun _ r => res_cancel r) inv
   | cancelAttached i => exact forall_modAt (fun _ r => res_cancelAttached r) inv
   | promote i => exact forall_modAt (fun _ r => res_promote r) inv
-  | requeue i => exact forall_modAt (fun _ r => res_requeue r) inv
-  | release i => exact forall_modAt (fun _ r => res_release r) inv
+  | requeue i => exact forall_modAt (fun _ r => res_requeue _ r) inv
+  | release i => exact forall_modAt (fun _ r => res_release _ r) inv
   | collect i => exact forall_modAt (fun _ r => res_collect r) inv
   | observe i => exact forall_modAt (fun _ r => res_observe r) inv
   | unobserve i => exact forall_modAt (fun _ r => res_unobserve r) inv
@@ -355,7 +355,7 @@ theorem owed_observed_step (s : State) (a : Act)
     rcases h with h | h
     · exact inv t h
     · subst h; unfold Task.spawned; grind
-  | spawnNested =>
+  | spawnNested j =>
     intro t h
     simp only [apply, List.mem_append, List.mem_singleton] at h
     rcases h with h | h
@@ -503,7 +503,7 @@ theorem terminal_is_final (s : State) (a : Act) (j : Nat) (t : Task)
     · rfl
   cases a with
   | spawn pool vis => exact ⟨t, getElem?_append_some _ hj, rfl⟩
-  | spawnNested => exact ⟨t, getElem?_append_some _ hj, rfl⟩
+  | spawnNested j => exact ⟨t, getElem?_append_some _ hj, rfl⟩
   | reattach n => exact ⟨t, getElem?_append_some _ hj, rfl⟩
   | restoreLost n => exact ⟨t, getElem?_append_some _ hj, rfl⟩
   | install i => exact via i _ (by unfold Task.install; grind)

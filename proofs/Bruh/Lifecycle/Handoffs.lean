@@ -1,24 +1,21 @@
 /-
   Bruh.Lifecycle.Handoffs — what a script execution owns until it ends.
 
-  Models `execution::Handoffs` (crates/core/src/execution/handoffs.rs): the
-  per-execution table of values handed over to be awaited outside the call
-  that produced them (an agent's `Answer`, crates/agents/src/answer.rs) and of
-  holds the execution owns until it ends (an `Owned` agent). Every action is
-  one section under the table's lock (`State`, handoffs.rs:58-69).
+  Models `execution::Handoffs` (crates/core/src/execution/handoffs.rs).
+  A ticket leaves `State::values` once. For `put_settled` that is not yet a
+  final disposition: a successful poll moves the reply into `State::taken`,
+  and the worker can still return it through `Settle::lost` (#136).
 
-  The terminal step closes the coordinator's table and settles its holds.
-  Not modelled: provisional takes (`put_settled`) that can survive this step
-  until task result admission, or fallback of those taken values.
+  `close_for_result` ends the table and releases its holds but leaves those
+  replies for the worker (`Ending`, crates/core/src/execution.rs:775-797, task.rs:1264-1266).
+  Failure resolves them before result publication, success after storage;
+  an early return drops the guard (task.rs:1331-1347, 1359-1393).
 
-  Proved (the claim of handoffs.rs:7-11, "never both, never neither"):
-  * `value_has_one_fate` — a handed-over value is taken by the live execution,
-    or dropped with the table, or given back to its producer, exactly one of
-    the three once the execution has ended, and that fate never changes;
-  * `nothing_taken_after_end` — once the execution finished or was cancelled,
-    no value is taken;
-  * `hold_released_or_dropped` — a hold is released exactly when the execution
-    finished and dropped exactly when it was cancelled.
+  Each step is a lock section, counting the cleanup it assigns, not when
+  each destructor or callback runs outside the lock (handoffs.rs:263-307).
+  Readiness, whether a take exceeds the budget and the worker's outcome are
+  inputs. We do not model bytes, the presentation cache (`watched`), the
+  effect of a callback on an inbox, or the task table's result race here.
 -/
 import Bruh.Lifecycle.Basic
 
@@ -26,301 +23,274 @@ namespace Bruh.Lifecycle.Handoffs
 
 open Bruh.Lifecycle
 
-/-- What became of a handed-over value (the fates of handoffs.rs:7-11). -/
+/-- How a value leaves the waiting set (`insert`, `poll`, `end`;
+    handoffs.rs:110-125, 143-176, 236-250). -/
 inductive Fate where
-  /-- In the table (`State::values`), not ready or not polled yet. -/
-  | waiting
-  /-- `Handoffs::poll` returned it to the execution (handoffs.rs:143-161). -/
-  | taken
-  /-- Dropped with the table (`finish`/`cancel`, handoffs.rs:211-222). What dropping means
-      is the value's business: an `Answer` goes to its requester's inbox. -/
-  | dropped
-  /-- `put` refused it: the execution had ended (handoffs.rs:95-104). The producer disposes
-      of it, which for an `Answer` is again its requester's inbox. -/
-  | givenBack
+  | waiting | taken | overflow | dropped | givenBack
   deriving DecidableEq, Repr
 
-/-- One handed-over value (`State::values`,
-    crates/core/src/execution/handoffs.rs:58-69). -/
+/-- One ticket (`values`, `settles` and `taken`, handoffs.rs:58-68).
+    Keep a ghost entry even after removal, including for a refused offer. -/
 structure Value where
-  fate : Fate
-  /-- The underlying future is ready (an answer arrived). -/
+  fate : Fate := .waiting
   ready : Bool := false
-  /-- Ghost: transitions out of `waiting`. -/
-  settled : Nat := 0
+  /-- Put with a `Settle` (handoffs.rs:99-108). -/
+  provisional : Bool := false
+  /-- Ghost: exits from the waiting set, or rejection on arrival. -/
+  exits : Nat := 0
+  /-- `some true`: kept; `some false`: `Settle::lost` (handoffs.rs:38-43). -/
+  decision : Option Bool := none
+  /-- Ghost: how often a take was kept or recovered. -/
+  decisions : Nat := 0
   deriving DecidableEq, Repr
 
-/-- What became of a hold (`Release`, handoffs.rs:31-36). -/
+/-- What became of a hold (`Release`, handoffs.rs:31-36, 280-288). -/
 inductive HoldFate where
-  | held
-  /-- `release()`: the execution finished; the agent keeps working. -/
-  | released
-  /-- Dropped without release: cancelled; the agent's turn is stopped. -/
-  | dropped
-  | givenBack
+  | held | released | dropped | givenBack
   deriving DecidableEq, Repr
 
-/-- How the execution ended (`State::ended`, handoffs.rs:73-74): `finish`
-    (handoffs.rs:211-217) or `cancel` (handoffs.rs:225-227). -/
+/-- What closed the table *first* (`end`, handoffs.rs:202-227, 236-250).
+    Failure, like a successful return, releases rather than drops holds. -/
 inductive End where
   | running | finished | cancelled
   deriving DecidableEq, Repr
 
-/-- The table (`State`, handoffs.rs:58-69). -/
+/-- The table (`State`, handoffs.rs:58-75). `verdict` records the first
+    non-preserving `end` and whether it keeps takes (`Ending`, handoffs.rs:309-336). -/
 structure State where
   ended : End := .running
   values : List Value := []
   holds : List HoldFate := []
+  limitHit : Bool := false
+  verdict : Option Bool := none
   deriving DecidableEq, Repr
 
-/-- The table's operations, each one section under the table's lock. Bare
-    line ranges below are in crates/core/src/execution/handoffs.rs (`put` is
-    handoffs.rs:95-104). -/
+/-- Table operations (`put`, `put_settled`, `hold`, `poll` and the four
+    endings, handoffs.rs:93-136, 143-176, 202-227). -/
 inductive Act where
-  /-- `Handoffs::put` (handoffs.rs:95-104). -/
-  | put
-  /-- The value's future becomes ready (the environment). -/
+  | put (provisional : Bool)
   | arrive (i : Nat)
-  /-- `Handoffs::poll` (handoffs.rs:143-161), by the interpreter. -/
-  | poll (i : Nat)
-  /-- `Handoffs::hold` (handoffs.rs:129-136). -/
+  | poll (i : Nat) (overBudget : Bool)
   | hold
-  /-- `Handoffs::finish` (handoffs.rs:211-217): the execution returned, failed or hit a limit. -/
+  | closeForResult
   | finish
-  /-- `Handoffs::cancel` (handoffs.rs:225-227): `Ending` dropped without `finish`
-      (handoffs.rs:330-336). -/
+  | fail
   | cancel
   deriving DecidableEq, Repr
 
-/-- `Handoffs::poll` on one value (handoffs.rs:143-161): taken if ready, and
-    only by an execution that has not ended. -/
-def Value.poll (ended : Bool) (v : Value) : Value :=
-  if !ended && v.fate == .waiting && v.ready then { v with fate := .taken, settled := v.settled + 1 }
+/-- The ready reply that exceeds the budget goes straight to `lost`,
+    without being observed (`poll`, handoffs.rs:151-169). -/
+def Value.overflows (overBudget : Bool) (v : Value) : Bool :=
+  v.fate == .waiting && v.ready && v.provisional && overBudget
+
+/-- The live table polls one ticket (handoffs.rs:143-176). -/
+def Value.poll (overBudget : Bool) (v : Value) : Value :=
+  if v.overflows overBudget then
+    { v with fate := .overflow, exits := v.exits + 1, decision := some false,
+             decisions := v.decisions + 1 }
+  else if v.fate == .waiting && v.ready then { v with fate := .taken, exits := v.exits + 1 }
   else v
 
-/-- A value still in the table when it ends is dropped (`end`,
-    handoffs.rs:236-243, called by `finish` and `cancel`). -/
-def Value.drop (v : Value) : Value :=
-  if v.fate == .waiting then { v with fate := .dropped, settled := v.settled + 1 } else v
+/-- `end` drops waiting values and optionally drains provisional takes
+    for `Ended::cleanup` (handoffs.rs:236-250, 277-300). `none` is
+    `preserve_taken`: only the worker will decide them. -/
+def Value.cleanup (verdict : Option Bool) (v : Value) : Value :=
+  if v.fate == .waiting then { v with fate := .dropped, exits := v.exits + 1 }
+  else if v.fate == .taken && v.provisional && verdict.isSome then
+    { v with decision := verdict, decisions := v.decisions + 1 }
+  else v
 
 /-- `Handoffs::ended` (handoffs.rs:230-232). -/
 def isEnded (s : State) : Bool := s.ended != .running
 
-/-- The table's step function: one case per section under its lock
-    (handoffs.rs:95-104 `put`, handoffs.rs:129-136 `hold`, handoffs.rs:143-161 `poll`, handoffs.rs:211-217 `finish`,
-    handoffs.rs:225-227 `cancel`). -/
+/-- `end` and the disposition its caller chooses (handoffs.rs:202-227,
+    236-250, 280-297). After the first non-preserving end the lists are
+    empty. A repeated cleanup then has nothing to do. -/
+def close (s : State) (cancelled : Bool) (verdict : Option Bool) : State :=
+  if s.verdict.isSome then s
+  else { s with
+    ended := if isEnded s then s.ended else if cancelled then .cancelled else .finished
+    values := s.values.map (Value.cleanup verdict)
+    holds := s.holds.map (fun h =>
+      if h == .held then (if cancelled then .dropped else .released) else h)
+    verdict := verdict }
+
+/-- One step under the table lock (handoffs.rs:110-125, 129-136, 143-176,
+    202-227). `finish` can be called without `close_for_result` by other
+    users of the table. The budget forces recovery even then. -/
 def apply (s : State) : Act → State
-  | .put =>
-    if isEnded s then { s with values := s.values ++ [{ fate := .givenBack, settled := 1 }] }
-    else { s with values := s.values ++ [{ fate := .waiting }] }
+  | .put p =>
+    let v : Value := if isEnded s then { fate := .givenBack, provisional := p, exits := 1 }
+                     else { provisional := p }
+    { s with values := s.values ++ [v] }
   | .arrive i => { s with values := modAt s.values i (fun v => { v with ready := true }) }
-  | .poll i => { s with values := modAt s.values i (Value.poll (isEnded s)) }
-  | .hold =>
-    if isEnded s then { s with holds := s.holds ++ [.givenBack] }
-    else { s with holds := s.holds ++ [.held] }
-  | .finish =>
-    if isEnded s then s
-    else { ended := .finished, values := s.values.map Value.drop,
-           holds := s.holds.map (fun h => if h = .held then .released else h) }
-  | .cancel =>
-    if isEnded s then s
-    else { ended := .cancelled, values := s.values.map Value.drop,
-           holds := s.holds.map (fun h => if h = .held then .dropped else h) }
+  | .poll i over =>
+    if isEnded s || s.limitHit then s
+    else { s with values := modAt s.values i (Value.poll over),
+                  limitHit := s.values[i]?.any (Value.overflows over) }
+  | .hold => { s with holds := s.holds ++ [if isEnded s then .givenBack else .held] }
+  | .closeForResult => close s false none
+  | .finish => close s false (some (!s.limitHit))
+  | .fail => close s false (some false)
+  | .cancel => close s true (some false)
+
+/-- Proof-side: one ticket's two decisions. -/
+structure Valid (ended : End) (verdict : Option Bool) (v : Value) : Prop where
+  once : v.exits = if v.fate = .waiting then 0 else 1
+  waiting : v.fate = .waiting → ended = .running ∧ v.decision = none ∧ v.decisions = 0
+  taken : v.fate = .taken → v.provisional = true →
+    v.decision = verdict ∧ v.decisions = if verdict.isSome then 1 else 0
+  overflow : v.fate = .overflow → v.decision = some false ∧ v.decisions = 1
+
+/-- Proof-side: the first close disposes of a hold. -/
+def HoldOk (e : End) (h : HoldFate) : Prop :=
+  (e = .running → h = .held) ∧
+  (e = .finished → h = .released ∨ h = .givenBack) ∧
+  (e = .cancelled → h = .dropped ∨ h = .givenBack)
 
 /-- Proof-side: the table's invariant. -/
 structure Inv (s : State) : Prop where
-  /-- A value that left `waiting` did so once. -/
-  once : ∀ v ∈ s.values, (v.fate = .waiting ∧ v.settled = 0) ∨ (v.fate ≠ .waiting ∧ v.settled = 1)
-  /-- An ended table holds no value. -/
-  drained : isEnded s = true → ∀ v ∈ s.values, v.fate ≠ .waiting
-  /-- A value is given back only by an ended table; none is dropped by a running one. -/
-  running : isEnded s = false → ∀ v ∈ s.values, v.fate = .waiting ∨ v.fate = .taken
-  holds_running : s.ended = .running → ∀ h ∈ s.holds, h = .held
-  holds_finished : s.ended = .finished → ∀ h ∈ s.holds, h = .released ∨ h = .givenBack
-  holds_cancelled : s.ended = .cancelled → ∀ h ∈ s.holds, h = .dropped ∨ h = .givenBack
+  live : s.ended = .running → s.verdict = none
+  limit : s.limitHit = true → s.verdict ≠ some true
+  values : ∀ v ∈ s.values, Valid s.ended s.verdict v
+  holds : ∀ h ∈ s.holds, HoldOk s.ended h
 
-theorem inv_init : Inv {} := by
-  constructor <;> simp [isEnded]
+theorem valid_poll {v : Value} (h : Valid .running none v) (over : Bool) :
+    Valid .running none (v.poll over) := by
+  obtain ⟨ho, hw, ht, hl⟩ := h
+  unfold Value.poll Value.overflows
+  constructor <;> grind
+
+theorem valid_cleanup {v : Value} {e : End} (h : Valid e none v) (d : Option Bool) (e' : End) :
+    Valid e' d (v.cleanup d) := by
+  obtain ⟨ho, hw, ht, hl⟩ := h
+  cases d <;> unfold Value.cleanup <;> constructor <;> grind
+
+theorem inv_close (s : State) (h : Inv s) (cancelled : Bool) (d : Option Bool)
+    (hl : s.limitHit = true → d ≠ some true) : Inv (close s cancelled d) := by
+  unfold close
+  split
+  · exact h
+  · rename_i hn
+    have hd : s.verdict = none := by simpa using hn
+    refine ⟨?_, hl, ?_, ?_⟩
+    · simp [isEnded]; grind
+    · intro v hv
+      obtain ⟨w, hw, rfl⟩ := List.mem_map.mp hv
+      have hw' := h.values w hw
+      rw [hd] at hw'
+      exact valid_cleanup hw' d _
+    · intro x hx
+      obtain ⟨w, hw, rfl⟩ := List.mem_map.mp hx
+      have := h.holds w hw
+      unfold HoldOk isEnded at *
+      cases he : s.ended <;> grind
 
 theorem inv_step (s : State) (a : Act) (h : Inv s) : Inv (apply s a) := by
-  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
   cases a with
-  | put =>
-    simp only [apply]
-    split
-    · rename_i he
-      refine ⟨?_, ?_, ?_, h4, h5, h6⟩
-      · intro v hv
-        simp only [List.mem_append, List.mem_singleton] at hv
-        rcases hv with hv | hv
-        · exact h1 v hv
-        · subst hv; simp
-      · intro _ v hv
-        simp only [List.mem_append, List.mem_singleton] at hv
-        rcases hv with hv | hv
-        · exact h2 he v hv
-        · subst hv; simp
-      · intro hr
-        have : isEnded s = false := hr
-        rw [he] at this
-        exact absurd this (by simp)
-    · rename_i he
-      have he' : isEnded s = false := by simpa using he
-      refine ⟨?_, ?_, ?_, h4, h5, h6⟩
-      · intro v hv
-        simp only [List.mem_append, List.mem_singleton] at hv
-        rcases hv with hv | hv
-        · exact h1 v hv
-        · subst hv; simp
-      · intro hr
-        have : isEnded s = true := hr
-        rw [he'] at this
-        exact absurd this (by simp)
-      · intro _ v hv
-        simp only [List.mem_append, List.mem_singleton] at hv
-        rcases hv with hv | hv
-        · exact h3 he' v hv
-        · subst hv; simp
+  | put p =>
+    refine ⟨h.live, h.limit, ?_, h.holds⟩
+    intro v hv
+    simp only [apply, List.mem_append, List.mem_singleton] at hv
+    rcases hv with hv | rfl
+    · exact h.values v hv
+    · cases he : s.ended <;> simp [apply, isEnded, he] <;> constructor <;> simp
   | arrive i =>
-    refine ⟨?_, ?_, ?_, h4, h5, h6⟩
-    · exact forall_modAt (by intro v hv; simpa using hv) h1
-    · intro he
-      exact forall_modAt (by intro v hv; simpa using hv) (h2 he)
-    · intro he
-      exact forall_modAt (by intro v hv; simpa using hv) (h3 he)
-  | poll i =>
-    refine ⟨?_, ?_, ?_, h4, h5, h6⟩
-    · exact forall_modAt (by intro v hv; unfold Value.poll; grind) h1
-    · intro he
-      exact forall_modAt (by intro v hv; unfold Value.poll; grind) (h2 he)
-    · intro he
-      exact forall_modAt (by intro v hv; unfold Value.poll; grind) (h3 he)
+    refine ⟨h.live, h.limit, ?_, h.holds⟩
+    exact forall_modAt (by intro v hv; obtain ⟨a,b,c,d⟩ := hv; exact ⟨a,b,c,d⟩) h.values
+  | poll i over =>
+    simp only [apply]
+    split
+    · exact h
+    · rename_i he
+      have hr : s.ended = .running := by simp [isEnded] at he; exact he.1
+      have hd := h.live hr
+      refine ⟨h.live, by simp [hd], ?_, h.holds⟩
+      have hv := h.values
+      simp only [hr, hd] at hv ⊢
+      exact forall_modAt (fun _ hw => valid_poll hw over) hv
   | hold =>
-    simp only [apply]
-    split
-    · rename_i he
-      refine ⟨h1, h2, h3, ?_, ?_, ?_⟩
-      · intro hr
-        have hr' : s.ended = .running := hr
-        simp [isEnded, hr'] at he
-      · intro hf x hx
-        simp only [List.mem_append, List.mem_singleton] at hx
-        rcases hx with hx | hx
-        · exact h5 hf x hx
-        · exact Or.inr hx
-      · intro hf x hx
-        simp only [List.mem_append, List.mem_singleton] at hx
-        rcases hx with hx | hx
-        · exact h6 hf x hx
-        · exact Or.inr hx
-    · rename_i he
-      have hr : s.ended = .running := by
-        simp only [isEnded, bne_iff_ne, ne_eq, Decidable.not_not] at he
-        exact he
-      refine ⟨h1, h2, h3, ?_, ?_, ?_⟩
-      · intro _ x hx
-        simp only [List.mem_append, List.mem_singleton] at hx
-        rcases hx with hx | hx
-        · exact h4 hr x hx
-        · exact hx
-      · intro hf; rw [hr] at hf; exact absurd hf (by simp)
-      · intro hf; rw [hr] at hf; exact absurd hf (by simp)
-  | finish =>
-    simp only [apply]
-    split
-    · exact ⟨h1, h2, h3, h4, h5, h6⟩
-    · rename_i he
-      have hr : s.ended = .running := by
-        simp only [isEnded, bne_iff_ne, ne_eq, Decidable.not_not] at he
-        exact he
-      refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-      · intro v hv
-        simp only [List.mem_map] at hv
-        obtain ⟨u, hu, rfl⟩ := hv
-        have := h1 u hu
-        unfold Value.drop; grind
-      · intro _ v hv
-        simp only [List.mem_map] at hv
-        obtain ⟨u, hu, rfl⟩ := hv
-        unfold Value.drop; grind
-      · intro hfalse; simp [isEnded] at hfalse
-      · intro hfalse; simp at hfalse
-      · intro _ x hx
-        simp only [List.mem_map] at hx
-        obtain ⟨u, hu, rfl⟩ := hx
-        have := h4 hr u hu
-        simp [this]
-      · intro hfalse; simp at hfalse
-  | cancel =>
-    simp only [apply]
-    split
-    · exact ⟨h1, h2, h3, h4, h5, h6⟩
-    · rename_i he
-      have hr : s.ended = .running := by
-        simp only [isEnded, bne_iff_ne, ne_eq, Decidable.not_not] at he
-        exact he
-      refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-      · intro v hv
-        simp only [List.mem_map] at hv
-        obtain ⟨u, hu, rfl⟩ := hv
-        have := h1 u hu
-        unfold Value.drop; grind
-      · intro _ v hv
-        simp only [List.mem_map] at hv
-        obtain ⟨u, hu, rfl⟩ := hv
-        unfold Value.drop; grind
-      · intro hfalse; simp [isEnded] at hfalse
-      · intro hfalse; simp at hfalse
-      · intro hfalse; simp at hfalse
-      · intro _ x hx
-        simp only [List.mem_map] at hx
-        obtain ⟨u, hu, rfl⟩ := hx
-        have := h4 hr u hu
-        simp [this]
+    refine ⟨h.live, h.limit, h.values, ?_⟩
+    intro x hx
+    simp only [apply, List.mem_append, List.mem_singleton] at hx
+    rcases hx with hx | rfl
+    · exact h.holds x hx
+    · cases he : s.ended <;> simp [apply, HoldOk, isEnded, he]
+  | closeForResult => exact inv_close _ h _ _ (by simp)
+  | finish => exact inv_close _ h _ _ (by intro he; simp [he])
+  | fail => exact inv_close _ h _ _ (by simp)
+  | cancel => exact inv_close _ h _ _ (by simp)
 
 theorem inv_run (acts : List Act) : Inv (run apply {} acts) :=
-  invariant_run apply Inv inv_step acts {} inv_init
+  invariant_run apply Inv inv_step acts {} (by constructor <;> simp)
 
-/-- **`value_has_one_fate`.** Once the execution has ended, every value ever
-    handed to it was taken by the execution, or dropped with the table, or
-    given back to its producer — one of the three — and it left the table
-    exactly once: never taken *and* dropped, never left behind. -/
+/-- Once the table closes, each offer has one fate as a waiting value.
+    A take can still be provisional; recovery is not a second exit. -/
 theorem value_has_one_fate (acts : List Act) (v : Value)
     (hv : v ∈ (run apply {} acts).values) (he : isEnded (run apply {} acts) = true) :
-    (v.fate = .taken ∨ v.fate = .dropped ∨ v.fate = .givenBack) ∧ v.settled = 1 := by
-  have inv := inv_run acts
-  have hne := inv.drained he v hv
-  rcases inv.once v hv with ⟨h, _⟩ | ⟨_, h⟩
-  · exact absurd h hne
-  · refine ⟨?_, h⟩
-    cases hf : v.fate <;> simp_all
+    (v.fate = .taken ∨ v.fate = .overflow ∨ v.fate = .dropped ∨ v.fate = .givenBack) ∧
+      v.exits = 1 := by
+  have h := (inv_run acts).values v hv
+  have hw : v.fate ≠ .waiting := by
+    intro e
+    simp [isEnded, (h.waiting e).1] at he
+  exact ⟨by cases hf : v.fate <;> grind, by simp [h.once, hw]⟩
 
-/-- **`nothing_taken_after_end`.** `poll` on an ended table takes nothing:
-    taking a value and ending the execution are ordered by the table's lock. -/
-theorem nothing_taken_after_end (s : State) (i : Nat) (he : isEnded s = true) :
-    (apply s (.poll i)).values = s.values := by
-  simp only [apply, he]
-  have : ∀ l : List Value, modAt l i (Value.poll true) = l := by
-    intro l
-    induction l generalizing i with
-    | nil => rfl
-    | cons x xs ih =>
-      cases i with
-      | zero => simp [modAt, Value.poll]
-      | succ n => simp [modAt, ih]
-  exact this _
+/-- No poll after close can take anything, even before result admission. -/
+theorem nothing_taken_after_end (s : State) (i : Nat) (over : Bool) (he : isEnded s = true) :
+    apply s (.poll i over) = s := by simp [apply, he]
 
-/-- **`hold_released_or_dropped`.** What an execution holds (the agents it
-    created) is released exactly when it finished and dropped — which stops
-    those agents' current turns — exactly when it was cancelled. A hold offered
-    after the end is given back. -/
+/-- A hold is released on return, dropped if cancellation closes the table
+    first, or given back on a late offer. -/
 theorem hold_released_or_dropped (acts : List Act) (h : HoldFate)
-    (hh : h ∈ (run apply {} acts).holds) :
-    ((run apply {} acts).ended = .running → h = .held) ∧
-    ((run apply {} acts).ended = .finished → h = .released ∨ h = .givenBack) ∧
-    ((run apply {} acts).ended = .cancelled → h = .dropped ∨ h = .givenBack) := by
-  have inv := inv_run acts
-  exact ⟨fun e => inv.holds_running e h hh, fun e => inv.holds_finished e h hh,
-    fun e => inv.holds_cancelled e h hh⟩
+    (hh : h ∈ (run apply {} acts).holds) : HoldOk (run apply {} acts).ended h :=
+  (inv_run acts).holds h hh
+
+/-- A provisional take follows the worker's verdict once. While the worker
+    owns it there is no decision yet; overflow rules out keeping it. -/
+theorem provisional_take_decided_once (acts : List Act) (v : Value)
+    (hv : v ∈ (run apply {} acts).values) (ht : v.fate = .taken) (hp : v.provisional = true) :
+    let s := run apply {} acts
+    v.decision = s.verdict ∧ v.decisions = (if s.verdict.isSome then 1 else 0) ∧
+      (s.limitHit = true → v.decision ≠ some true) := by
+  have h := inv_run acts
+  obtain ⟨hd, hn⟩ := (h.values v hv).taken ht hp
+  exact ⟨hd, hn, by rw [hd]; exact h.limit⟩
+
+/-- The overflowing reply goes straight to fallback, not into `taken`. -/
+theorem overflow_recovers_the_reply (acts : List Act) (v : Value)
+    (hv : v ∈ (run apply {} acts).values) (ho : v.fate = .overflow) :
+    v.decision = some false ∧ v.decisions = 1 :=
+  ((inv_run acts).values v hv).overflow ho
+
+/-- The worker's first decision: the coordinator preserves provisional
+    replies, then failure or guard drop recovers them, and successful
+    admission keeps them unless a poll exceeded the budget. -/
+theorem worker_decides_after_close (s : State) (h : s.verdict = none) :
+    let t := apply s .closeForResult
+    t.verdict = none ∧ (apply t .fail).verdict = some false ∧
+      (apply t .cancel).verdict = some false ∧
+      (apply t .finish).verdict = some (!s.limitHit) := by
+  simp [apply, close, h]
+
+/-- One poll witnessed by the interpreter. At coordinator return its reply
+    is still provisional. Error and cancellation recover it; success keeps it. -/
+theorem one_provisional_take :
+    let t := run apply {} [.put true, .arrive 0, .poll 0 false, .closeForResult]
+    t.values.map (·.decision) = [none] ∧
+      (apply t .finish).values.map (·.decision) = [some true] ∧
+      (apply t .fail).values.map (·.decision) = [some false] ∧
+      (apply t .cancel).values.map (·.decision) = [some false] := by
+  decide
+
+/-- A checked execution of both stages: overflow is immediate, earlier
+    takes are recovered by the worker, and the holds were released at close. -/
+theorem overflow_then_close :
+    let t := run apply {} [.hold, .put true, .put true, .arrive 0, .arrive 1,
+      .poll 0 false, .poll 1 true, .closeForResult]
+    t.limitHit = true ∧ t.values.map (·.decision) = [none, some false] ∧
+      (apply t .finish).values.map (·.decision) = [some false, some false] ∧
+      (apply t .cancel).holds = [.released] := by
+  decide
 
 end Bruh.Lifecycle.Handoffs

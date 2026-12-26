@@ -58,8 +58,8 @@ theorem own_spawned {c h : Bool} (hc : h = true → c = true) (pool : Pool) (vis
   unfold Task.spawned
   constructor <;> grind [St.isOpen]
 
-theorem own_spawnedNested {c h : Bool} (hc : h = true → c = true) :
-    Own c h (Task.spawnedNested c) := by
+theorem own_spawnedNested (j : Nat) {c h : Bool} (hc : h = true → c = true) :
+    Own c h (Task.spawnedNested c j) := by
   unfold Task.spawnedNested Task.spawned
   constructor <;> grind [St.isOpen]
 
@@ -115,12 +115,12 @@ theorem own_promote {c h : Bool} {t : Task} (o : Own c h t) : Own c h t.promote 
   unfold Task.promote
   constructor <;> grind [St.isOpen]
 
-theorem own_requeue {c h : Bool} {t : Task} (o : Own c h t) : Own c h t.requeue := by
+theorem own_requeue (signals : Nat → Bool) {c h : Bool} {t : Task} (o : Own c h t) : Own c h (t.requeue signals) := by
   obtain ⟨o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11⟩ := o
   unfold Task.requeue
   constructor <;> grind [St.isOpen]
 
-theorem own_release {c h : Bool} {t : Task} (o : Own c h t) : Own c h t.release := by
+theorem own_release (signals : Nat → Bool) {c h : Bool} {t : Task} (o : Own c h t) : Own c h (t.release signals) := by
   obtain ⟨o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11⟩ := o
   unfold Task.release
   constructor <;> grind [St.isOpen]
@@ -188,13 +188,13 @@ theorem ownAll_step (s : State) (a : Act) (inv : OwnAll s) : OwnAll (apply s a) 
     rcases h with h | h
     · exact ht t h
     · exact h ▸ own_spawned hc pool vis
-  | spawnNested =>
+  | spawnNested j =>
     refine ⟨hc, ?_⟩
     intro t h
     simp only [apply, List.mem_append, List.mem_singleton] at h
     rcases h with h | h
     · exact ht t h
-    · exact h ▸ own_spawnedNested hc
+    · exact h ▸ own_spawnedNested _ hc
   | reattach n =>
     refine ⟨hc, ?_⟩
     intro t h
@@ -217,8 +217,8 @@ theorem ownAll_step (s : State) (a : Act) (inv : OwnAll s) : OwnAll (apply s a) 
   | cancel i => exact ⟨hc, forall_modAt (fun _ o => own_cancel o) ht⟩
   | cancelAttached i => exact ⟨hc, forall_modAt (fun _ o => own_cancelAttached o) ht⟩
   | promote i => exact ⟨hc, forall_modAt (fun _ o => own_promote o) ht⟩
-  | requeue i => exact ⟨hc, forall_modAt (fun _ o => own_requeue o) ht⟩
-  | release i => exact ⟨hc, forall_modAt (fun _ o => own_release o) ht⟩
+  | requeue i => exact ⟨hc, forall_modAt (fun _ o => own_requeue _ o) ht⟩
+  | release i => exact ⟨hc, forall_modAt (fun _ o => own_release _ o) ht⟩
   | collect i => exact ⟨hc, forall_modAt (fun _ o => own_collect o) ht⟩
   | observe i => exact ⟨hc, forall_modAt (fun _ o => own_observe o) ht⟩
   | unobserve i => exact ⟨hc, forall_modAt (fun _ o => own_unobserve o) ht⟩

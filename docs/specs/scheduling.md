@@ -127,6 +127,8 @@ eight background commands that never end, a foreground call still starts at
 once
 ([`Bruh.Lifecycle.Tasks.explicit_background_leaves_foreground_free`](../../proofs/Bruh/Lifecycle/TasksSlots.lean),
 one checked execution of the model). For work that a direct call hands off,
+including the calls a handed-off script awaits
+([`Bruh.Lifecycle.Tasks.background_script_signals_nested`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)),
 the step by which its worker gives the foreground permit back is enabled
 whatever its command does
 ([`Bruh.Lifecycle.Tasks.handed_off_work_gives_its_foreground_permit_back`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)),
@@ -139,6 +141,14 @@ is counted by neither pool
 and work handed off before it started stays queued behind a full background
 pool and starts on a background permit when one frees
 ([`Bruh.Lifecycle.Tasks.handed_off_queued_work_waits_for_a_background_permit`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)).
+This priority is checked even when a foreground permit is free: a queued
+worker whose handoff has been signalled cannot take it
+([`Bruh.Lifecycle.Tasks.queued_handoff_skips_foreground`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)).
+Two traces check nested work: calls of a background script fill the background
+pool while a foreground call runs, and a script handed off with eight running
+calls frees the foreground pool without ending any of them
+([`Bruh.Lifecycle.Tasks.nested_work_leaves_foreground_free`](../../proofs/Bruh/Lifecycle/TasksSlots.lean),
+[`Bruh.Lifecycle.Tasks.nested_work_returns_foreground_permits`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)).
 The model reduces each semaphore to a count of permits held and has no clock.
 A worker takes its permit and marks its entry running in one step of it, and
 that a worker is polled after its handoff is left to the runtime.
