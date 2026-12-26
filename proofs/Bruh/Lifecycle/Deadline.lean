@@ -231,10 +231,10 @@ def interruptAndShutdown : D := .seq .instant (.seq terminate (.seq .instant set
 def retire (n : Nat) : D :=
   .seq (.all n terminate) (.seq .instant (.timeout GRACE (.each n (.seq .unbounded .unbounded))))
 
-/-- `Agents::shutdown` (crates/agents/src/lib.rs:821-823). -/
+/-- `Agents::shutdown` (crates/agents/src/lib.rs:827-829). -/
 def agentsShutdown (n : Nat) : D := retire n
 
-/-- `Agents::suspend` (crates/agents/src/lib.rs:832-854): wait for every
+/-- `Agents::suspend` (crates/agents/src/lib.rs:838-860): wait for every
     driver's acknowledgement under one deadline, then retire. -/
 def agentsSuspend (n : Nat) : D := .seq (.timeout GRACE (.each n .unbounded)) (retire n)
 
