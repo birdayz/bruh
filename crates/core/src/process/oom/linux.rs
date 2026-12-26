@@ -45,7 +45,7 @@ pub(super) fn prefer(cmd: &mut tokio::process::Command) {
 /// bruh, which would then be killed for its size instead of its own tool.
 /// One level only: a bruh started under a nested bruh also goes to 500 and
 /// ties with it.
-pub(super) const NESTED_SCORE: i32 = 500;
+pub(crate) const NESTED_SCORE: i32 = 500;
 
 pub(super) fn below_children() {
     const PATH: &str = "/proc/self/oom_score_adj";
@@ -60,9 +60,10 @@ pub(super) fn below_children() {
 
 /// For tests: run the test `name` alone in a fresh copy of this test binary
 /// that starts at the children's score, 1000, as a bruh started by a bruh
-/// command does; true in that copy, which then runs the test. Skipped
-/// (false, nothing asserted) where the copy could not get to 500 from there:
-/// an inherited minimum above it, where the nested score is another.
+/// command does. True in the copy: run the test's body. False in the
+/// parent, which has already run the copy and asserted it passed, or skipped
+/// it where the copy could not get to [`NESTED_SCORE`] (an inherited minimum
+/// above it, where the nested score is another).
 #[cfg(test)]
 pub(crate) fn at_childrens_score(name: &str) -> bool {
     starting_at(child_score!(), name)
@@ -78,10 +79,10 @@ pub(crate) fn starting_at(score: &str, name: &str) -> bool {
     }
     let output = std::process::Command::new("sh")
         .arg("-c")
-        .arg(
-            "echo 500 2>/dev/null > /proc/self/oom_score_adj || exit 77; \
-             echo \"$1\" > /proc/self/oom_score_adj && shift && exec \"$@\"",
-        )
+        .arg(format!(
+            "echo {NESTED_SCORE} 2>/dev/null > /proc/self/oom_score_adj || exit 77; \
+             echo \"$1\" > /proc/self/oom_score_adj && shift && exec \"$@\""
+        ))
         .arg("sh")
         .arg(score)
         .arg(std::env::current_exe().unwrap())

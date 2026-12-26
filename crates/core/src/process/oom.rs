@@ -18,10 +18,11 @@
 //! size, so before it starts its first child it lowers its own to 500
 //! ([`below_children`]): below its children, and still above the bruh that
 //! started it, for which it is one more tool process. One level only: a bruh
-//! started under a nested bruh goes to 500 too, and ties with it. With 1000 a child's badness is at least the
-//! whole memory it may use, more than bruh's can be, so the killer takes every
-//! tool process before bruh. On macOS there is no such killer to
-//! steer (memory pressure is handled by jetsam and swap), and this is a no-op.
+//! started under a nested bruh goes to 500 too, and ties with it. With 1000 a
+//! child's badness is at least the whole memory it may use, more than bruh's
+//! can be, so the killer takes every tool process before bruh. On macOS there
+//! is no such killer to steer (memory pressure is handled by jetsam and swap),
+//! and this is a no-op.
 //!
 //! [`kills`] reads how many processes of bruh's cgroup the OOM killer has
 //! killed, so a command that ended badly while that count rose can say it
@@ -44,9 +45,9 @@ pub fn prefer(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command
 /// Rank this process below the children [`prefer`] and [`SHELL_PREFIX`]
 /// raise: when it runs at their score, which a bruh started by a bruh command
 /// inherits, lower its own to 500, once: between the outer bruh and its own
-/// children. Where the inherited minimum is above 500, as low as it allows. Any other score is left as
-/// it was given. Called by [`prefer`]; a caller that uses [`SHELL_PREFIX`]
-/// calls it before spawning.
+/// children. Where the inherited minimum is above 500, as low as it allows.
+/// Any other score is left as it was given. Called by [`prefer`]; a caller
+/// that uses [`SHELL_PREFIX`] calls it before spawning.
 pub fn below_children() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(sys::below_children);
@@ -90,7 +91,7 @@ mod linux;
 #[cfg(target_os = "linux")]
 use linux as sys;
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) use linux::at_childrens_score;
+pub(crate) use linux::{NESTED_SCORE, at_childrens_score};
 
 #[cfg(target_os = "macos")]
 mod macos;

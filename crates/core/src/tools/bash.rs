@@ -2081,7 +2081,10 @@ mod tests {
         assert_eq!(score().trim(), "1000");
         let dir = tempfile::tempdir().unwrap();
         let _ = supervised_command(&tokio::process::Command::new("true"), dir.path());
-        assert_eq!(score().trim(), "500");
+        assert_eq!(
+            score().trim(),
+            crate::process::oom::NESTED_SCORE.to_string()
+        );
     }
 
     #[test]

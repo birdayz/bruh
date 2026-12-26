@@ -230,11 +230,12 @@ would tie it with the outer bruh, which would then be killed for its size in
 place of the tool it ran. This holds for one level: a bruh started under a
 nested bruh also goes to 500 and ties with it, decided by size (rare, and a
 score derived from the parent's would need the parent's score, which the
-child cannot read once it is raised). The floor for an unprivileged write is the minimum
-the process inherited, which only a privileged writer sets (systemd's
-`OOMScoreAdjust`), not its parent's current score; where that minimum is
-above 500, the nested bruh goes to the lowest of 600, 700, 800, 900 and 999 it
-allows.
+child cannot read once it is raised).
+
+The floor for an unprivileged write is the minimum the process inherited,
+which only a privileged writer sets (systemd's `OOMScoreAdjust`), not its
+parent's current score; where that minimum is above 500, the nested bruh goes
+to the lowest of 600, 700, 800, 900 and 999 it allows.
 
 The score is the machine's, not only bruh's: in a machine-wide OOM these
 children go before every other process, not just before bruh, and a detached
