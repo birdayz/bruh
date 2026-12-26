@@ -403,7 +403,9 @@ fn terminal_stop_policy_cannot_execute_truncated_or_unauthorized_calls() {
 fn max_tokens_can_discard_an_unfinished_block_but_not_mask_a_sparse_index() {
     let mut blocks = tool(0, "t1");
     blocks.pop();
-    let error = replay(complete(blocks.clone(), json!("max_tokens"))).unwrap_err();
+    let error = replay(complete(blocks.clone(), json!("max_tokens")))
+        .err()
+        .expect("a truncated response must not return items");
     let failure = error.downcast_ref::<ResponseFailure>().unwrap();
     assert!(failure.is_resample() && !failure.is_silent(), "{error}");
     assert!(error.to_string().contains("max_tokens"));
