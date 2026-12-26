@@ -58,6 +58,11 @@ theorem own_spawned {c h : Bool} (hc : h = true → c = true) (pool : Pool) (vis
   unfold Task.spawned
   constructor <;> grind [St.isOpen]
 
+theorem own_spawnedNested {c h : Bool} (hc : h = true → c = true) :
+    Own c h (Task.spawnedNested c) := by
+  unfold Task.spawnedNested Task.spawned
+  constructor <;> grind [St.isOpen]
+
 theorem own_reattached {c h : Bool} (hc : h = true → c = true) (n : Bool) :
     Own c h (Task.reattached c n) := by
   unfold Task.reattached Task.spawned
@@ -178,6 +183,13 @@ theorem ownAll_step (s : State) (a : Act) (inv : OwnAll s) : OwnAll (apply s a) 
     rcases h with h | h
     · exact ht t h
     · exact h ▸ own_spawned hc pool vis
+  | spawnNested =>
+    refine ⟨hc, ?_⟩
+    intro t h
+    simp only [apply, List.mem_append, List.mem_singleton] at h
+    rcases h with h | h
+    · exact ht t h
+    · exact h ▸ own_spawnedNested hc
   | reattach n =>
     refine ⟨hc, ?_⟩
     intro t h

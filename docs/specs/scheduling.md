@@ -118,19 +118,22 @@ Work admitted as background work draws on the background pool only: with
 eight background commands that never end, a foreground call still starts at
 once
 ([`Bruh.Lifecycle.Tasks.explicit_background_leaves_foreground_free`](../../proofs/Bruh/Lifecycle/TasksSlots.lean),
-one checked execution of the model). Work that a direct call hands off gives
-its foreground permit back by a step of its worker's own, whatever its command
-does
+one checked execution of the model). For work that a direct call hands off,
+the step by which its worker gives the foreground permit back is enabled
+whatever its command does
 ([`Bruh.Lifecycle.Tasks.handed_off_work_gives_its_foreground_permit_back`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)),
-so when handed-off work holds every foreground permit a queued foreground call
-still starts and no command has to end for it
+and when handed-off work holds every foreground permit, such steps alone let a
+queued foreground call start: no command has to end for it
 ([`Bruh.Lifecycle.Tasks.handed_off_work_cannot_starve_foreground_calls`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)).
-Handed off while it runs, the work is counted by neither pool
-([`Bruh.Lifecycle.Tasks.handed_off_work_runs_in_neither_pool`](../../proofs/Bruh/Lifecycle/TasksSlots.lean));
-handed off before it started, it waits for a background permit
+Two more checked executions: work handed off while it runs keeps running and
+is counted by neither pool
+([`Bruh.Lifecycle.Tasks.handed_off_work_runs_in_neither_pool`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)),
+and work handed off before it started stays queued behind a full background
+pool and starts on a background permit when one frees
 ([`Bruh.Lifecycle.Tasks.handed_off_queued_work_waits_for_a_background_permit`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)).
-The model reduces each semaphore to a count of permits held and has no clock;
-a worker takes its permit and marks its entry running in one step of it.
+The model reduces each semaphore to a count of permits held and has no clock.
+A worker takes its permit and marks its entry running in one step of it, and
+that a worker is polled after its handoff is left to the runtime.
 
 ## Foreground, background and wait deadlines
 

@@ -54,6 +54,10 @@ theorem res_spawned (c : Bool) (pool : Pool) (vis : Bool) : Res (Task.spawned c 
   unfold Task.spawned
   constructor <;> grind [St.isOpen]
 
+theorem res_spawnedNested (c : Bool) : Res (Task.spawnedNested c) := by
+  unfold Task.spawnedNested Task.spawned
+  constructor <;> grind [St.isOpen]
+
 theorem res_reattached (c n : Bool) : Res (Task.reattached c n) := by
   unfold Task.reattached Task.spawned
   constructor <;> grind [St.isOpen]
@@ -155,6 +159,12 @@ theorem resAll_step (s : State) (a : Act) (inv : ResAll s) : ResAll (apply s a) 
     rcases h with h | h
     · exact inv t h
     · exact h ▸ res_spawned _ pool vis
+  | spawnNested =>
+    intro t h
+    simp only [apply, List.mem_append, List.mem_singleton] at h
+    rcases h with h | h
+    · exact inv t h
+    · exact h ▸ res_spawnedNested _
   | reattach n =>
     intro t h
     simp only [apply, List.mem_append, List.mem_singleton] at h
@@ -286,6 +296,12 @@ theorem no_hazard_step (s : State) (a : Act) (ha : ∀ i, a ≠ .drainObserved i
     rcases h with h | h
     · exact inv t h
     · subst h; unfold Task.spawned; split <;> rfl
+  | spawnNested =>
+    intro t h
+    simp only [apply, List.mem_append, List.mem_singleton] at h
+    rcases h with h | h
+    · exact inv t h
+    · subst h; unfold Task.spawnedNested Task.spawned; split <;> rfl
   | reattach n =>
     intro t h
     simp only [apply, List.mem_append, List.mem_singleton] at h
@@ -418,6 +434,7 @@ theorem terminal_is_final (s : State) (a : Act) (j : Nat) (t : Task)
     · rfl
   cases a with
   | spawn pool vis => exact ⟨t, getElem?_append_some _ hj, rfl⟩
+  | spawnNested => exact ⟨t, getElem?_append_some _ hj, rfl⟩
   | reattach n => exact ⟨t, getElem?_append_some _ hj, rfl⟩
   | restoreLost n => exact ⟨t, getElem?_append_some _ hj, rfl⟩
   | install i => exact via i _ (by unfold Task.install; grind)

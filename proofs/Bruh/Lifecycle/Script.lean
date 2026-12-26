@@ -314,7 +314,7 @@ theorem ranked_acyclic {α : Type} (r : α → α → Prop) (rank : α → Nat)
     admission. A coordinator awaiting its nested calls and a turn awaiting its
     batch hold neither (`Tasks.coordinator_holds_no_permit`,
     `Admission.waiting_script_holds_no_admission`), and neither does work that
-    was handed off while it runs
+    was handed off while it runs, once its worker has given its permit back
     (`Tasks.handed_off_work_gives_its_foreground_permit_back`), so nothing can
     wait for them through a resource. The permits are task.rs:1103-1120, the
     admissions crates/script/src/lib.rs:642-648. -/

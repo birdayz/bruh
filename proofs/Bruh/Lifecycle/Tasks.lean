@@ -20,8 +20,11 @@
   Two pairs of steps that the code takes one after the other, with no await
   between, are one action each here: a worker takes its permit and marks its
   entry `running` (`Task.start`), and it drops its permit and records its
-  result (`Task.finish`). Between the halves another worker can see the permit
-  taken or free; no theorem depends on that.
+  result (`Task.finish`). Between the halves a worker holds its permit while it
+  is not yet, or no longer, running its tool's future. Two statements are exact
+  only up to these merges: `permit_holder_is_running`, and that `Task.release`
+  is enabled for a worker that holds a foreground permit after its handoff.
+  What they say of the code is that such a worker needs only steps of its own.
 -/
 import Bruh.Lifecycle.Basic
 
@@ -119,6 +122,9 @@ structure Task where
   markers : Nat := 0
   /-- Ghost: one of its markers was discarded while something observed it. -/
   hazard : Bool := false
+  /-- A call that a script awaits (crates/core/src/execution.rs:1523-1538):
+      foreground work that no invocation hands off (`Task.promote`). -/
+  nested : Bool := false
   deriving DecidableEq, Repr
 
 /-- The table (`Inner`, task.rs:244-247). -/
@@ -151,6 +157,11 @@ def Task.settle (t : Task) : Task :=
 def Task.spawned (closed : Bool) (pool : Pool) (visible : Bool) : Task :=
   if closed then { st := .cancelled, pool := pool, visible := visible }
   else { st := .queued, pool := pool, visible := visible, worker := .waiting, installing := true }
+
+/-- A call that a script awaits: the nested host call admits it as foreground
+    work, hidden (`spawn_foreground`, crates/core/src/execution.rs:1523-1538). -/
+def Task.spawnedNested (closed : Bool) : Task :=
+  { Task.spawned closed .fg false with nested := true }
 
 /-- `reattach` (task.rs:809-829): `spawn_owned` under the handle the journal
     recorded; the task is open in its journal from the start. -/
@@ -201,8 +212,7 @@ def Task.finish (err : Bool) (t : Task) : Task :=
 /-- The worker pushes its completion marker (task.rs:1202-1204). It holds no
     permit by then: `Task.finish` dropped it. -/
 def Task.push (t : Task) : Task :=
-  if t.worker == .epilogue then { t with worker := .gone, holds := false, markers := t.markers + 1 }
-  else t
+  if t.worker == .epilogue then { t with worker := .gone, markers := t.markers + 1 } else t
 
 /-- The runtime drops an aborted worker at an await point (`spawn_owned` has
     two: its permit, task.rs:1103-1120, and the tool's future,
@@ -229,10 +239,12 @@ def Task.cancelAttached (t : Task) : Task :=
 /-- `Tasks::promote` (task.rs:1444-1491). For foreground work it also signals
     the handoff (task.rs:1456-1458), on which the worker acts by itself:
     `Task.requeue` or `Task.release`. Only ever called on a task the calling
-    invocation just admitted (scheduling.rs:73, 82, 117; execution.rs:1518),
-    never on one taken back from a journal. -/
+    invocation just admitted (scheduling.rs:73, 82, 117; execution.rs:1518):
+    never on one taken back from a journal, and never on a call that a script
+    awaits, for which the nested host call waits and has no handoff
+    (execution.rs:1523-1538). -/
 def Task.promote (t : Task) : Task :=
-  if !t.present || t.restored then t
+  if !t.present || t.restored || t.nested then t
   else if !t.st.isOpen && !t.result then t
   else
     let t1 := { t with visible := true,
@@ -314,8 +326,13 @@ def Task.closeOne (t : Task) : Task :=
     after the operation above that cites its code; admission is
     task.rs:763-779, 945-961 and task.rs:963-979. -/
 inductive Act where
-  /-- Admit work (`spawn_foreground`, `spawn_with`, `spawn_coordinator`). -/
+  /-- Admit work (`spawn_foreground`, `spawn_with`, `spawn_coordinator`). The
+      code admits foreground work and coordinators hidden and background work
+      visible; the model allows every pair, which only adds executions. -/
   | spawn (pool : Pool) (visible : Bool)
+  /-- A script's nested host call admits the command it awaits
+      (`Task.spawnedNested`). -/
+  | spawnNested
   | reattach (notified : Bool)
   | restoreLost (notified : Bool)
   | install (i : Nat)
@@ -359,6 +376,7 @@ def hasPermit (s : State) (i : Nat) : Bool :=
     (task.rs:1679-1683). -/
 def apply (s : State) : Act → State
   | .spawn pool visible => { s with tasks := s.tasks ++ [Task.spawned s.closed pool visible] }
+  | .spawnNested => { s with tasks := s.tasks ++ [Task.spawnedNested s.closed] }
   | .reattach n => { s with tasks := s.tasks ++ [Task.reattached s.closed n] }
   | .restoreLost n => { s with tasks := s.tasks ++ [Task.restoredLost n] }
   | .install i => { s with tasks := modAt s.tasks i (Task.install s.closed) }
