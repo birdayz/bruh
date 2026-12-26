@@ -1177,7 +1177,7 @@ async fn a_script_that_throws_or_times_out_after_taking_a_reply_delivers_it() {
     ] {
         let source = format!(
             "const reply = await agents.ask('helper', 'What is it?'); \
-             if (reply !== 'The answer.') throw new Error('unexpected answer'); {ending}"
+             if (reply !== 'The answer.') throw new Error('unexpected answer');              await agents.spawn({{name: 'took-answer'}}); {ending}"
         );
         let call = serde_json::json!({"calls": [{
             "id": "taking", "name": "script",
@@ -1199,6 +1199,10 @@ async fn a_script_that_throws_or_times_out_after_taking_a_reply_delivers_it() {
         let (tx, _rx) = bruh_core::event::channel();
         s.root.run("Find out.", &tx).await.unwrap();
         let result = result_of(&s.root, "taking");
+        assert!(
+            s.agents.entry("took-answer").is_some(),
+            "script did not take the answer: {result}"
+        );
         assert!(
             result.as_str().is_some_and(|text| text.contains(expected)),
             "{result}"

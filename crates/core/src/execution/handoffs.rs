@@ -15,7 +15,7 @@
 //!
 //! A value may come with a [`Settle`]: once the value is taken, the execution's
 //! end decides it. An execution that returns had the value when its result was
-//! made ([`Settle::kept`]); one that fails, hits a limit or is cancelled after
+//! made; one that fails, hits a limit or is cancelled after
 //! taking it made no result that carries it ([`Settle::lost`]), so the value
 //! goes where it would have gone had nothing taken it.
 
@@ -38,8 +38,6 @@ pub trait Release: Send {
 
 /// What becomes of a taken value when its execution ends.
 pub trait Settle: Send {
-    /// The execution returned after taking the value.
-    fn kept(self: Box<Self>);
     /// The execution failed, hit a limit or was cancelled after taking the
     /// value: `value` is what it took.
     fn lost(self: Box<Self>, value: Result<Value, String>);
@@ -90,14 +88,7 @@ impl Handoffs {
     /// Hand `value` to the execution; returns its ticket. Once the execution
     /// has ended the value is given back, for the caller to dispose of.
     pub fn put(&self, value: Handoff) -> Result<u64, Handoff> {
-        let mut state = self.0.lock().unwrap();
-        if state.ended {
-            return Err(value);
-        }
-        state.next += 1;
-        let ticket = state.next;
-        state.values.insert(ticket, value);
-        Ok(ticket)
+        self.insert(value, None).map_err(|(value, _)| value)
     }
 
     /// Hand `value` to the execution with what decides it once taken
@@ -107,6 +98,15 @@ impl Handoffs {
         value: Handoff,
         settle: Box<dyn Settle>,
     ) -> Result<u64, (Handoff, Box<dyn Settle>)> {
+        self.insert(value, Some(settle))
+            .map_err(|(value, settle)| (value, settle.expect("settlement supplied")))
+    }
+
+    fn insert(
+        &self,
+        value: Handoff,
+        settle: Option<Box<dyn Settle>>,
+    ) -> Result<u64, (Handoff, Option<Box<dyn Settle>>)> {
         let mut state = self.0.lock().unwrap();
         if state.ended {
             return Err((value, settle));
@@ -114,7 +114,9 @@ impl Handoffs {
         state.next += 1;
         let ticket = state.next;
         state.values.insert(ticket, value);
-        state.settles.insert(ticket, settle);
+        if let Some(settle) = settle {
+            state.settles.insert(ticket, settle);
+        }
         Ok(ticket)
     }
 
@@ -179,9 +181,6 @@ impl Handoffs {
         drop(ended.values);
         for hold in ended.holds {
             hold.release();
-        }
-        for (settle, _) in ended.taken {
-            settle.kept();
         }
     }
 
@@ -357,13 +356,10 @@ mod tests {
     }
 
     /// Counts what became of a settled value.
-    struct Settled(Arc<AtomicUsize>, Arc<Mutex<Vec<Result<Value, String>>>>);
+    struct Settled(Arc<Mutex<Vec<Result<Value, String>>>>);
     impl Settle for Settled {
-        fn kept(self: Box<Self>) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
         fn lost(self: Box<Self>, value: Result<Value, String>) {
-            self.1.lock().unwrap().push(value);
+            self.0.lock().unwrap().push(value);
         }
     }
 
@@ -371,9 +367,8 @@ mod tests {
     fn a_taken_settled_value_is_kept_on_return_and_lost_on_failure_or_cancel() {
         for end in ["finish", "fail", "cancel"] {
             let handoffs = Handoffs::new();
-            let kept = Arc::new(AtomicUsize::new(0));
             let lost = Arc::new(Mutex::new(Vec::new()));
-            let settled = || Box::new(Settled(kept.clone(), lost.clone()));
+            let settled = || Box::new(Settled(lost.clone()));
             let taken = handoffs
                 .put_settled(Box::pin(async { Ok(Value::from("answer")) }), settled())
                 .ok()
@@ -393,7 +388,6 @@ mod tests {
                 _ => handoffs.cancel(),
             }
             // A value never taken decides itself; only the taken one is settled.
-            assert_eq!(kept.load(Ordering::SeqCst), usize::from(end == "finish"));
             let expected = if end == "finish" {
                 Vec::new()
             } else {

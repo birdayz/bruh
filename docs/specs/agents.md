@@ -266,7 +266,8 @@ script takes it, and reads it when it finishes; the ticket is not part of the
 message. A failure cut short ends saying how much is missing. An answer the
 script did not take goes to the inbox as a reply, and the request shows as
 queued. An answer taken before failure, timeout or cancellation also goes to
-the inbox; the captured outcome can still appear in the execution's card. `agents.spawn` keeps its own card ([web](web.md#agents)), which a reply
+the inbox; the captured outcome can still appear in the execution's card.
+`agents.spawn` keeps its own card ([web](web.md#agents)), which a reply
 to its task links to. `sessions.send` and `sessions.ask` report the
 same effect through the host ([session messaging](session-messaging.md#what-a-call-sent)).
 
@@ -346,11 +347,10 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   awaited it. Arrival and release are serialized on the answer, so there is no
   window in which an answer reaches both places or neither. Requests of the same
   turn from the same requester that nobody awaits still get one inbox reply.
-- **Not lost with its script.** A script that took an answer and then fails,
+- **Provisional script take.** A script that took an answer and then fails,
   hits its wall time or is cancelled made no result that carries it: the answer
-  goes to the requester's inbox as if its `Answer` had been released. The
-  answering agent records it delivered only then, or once the script returned
-  ([Durable agents](#durable-agents)).
+  goes to the requester's inbox as if its `Answer` had been released. This
+  does not change the durable reply acknowledgement ([Durable agents](#durable-agents)).
 - **Failure rejects.** A turn that fails or is stopped, a deletion of the agent
   or one above it, a pause, or the end of the session resolves the `Answer` to an
   error whose reason is what the inbox reply would have said, partial work
@@ -519,19 +519,7 @@ keeps one for the root's current conversation, not one for a conversation the
 root has since replaced, which is never delivered), so a restart while the
 recipient is mid-turn does not lose them. Delivery is at least once: an exit between the
 reply and `Replied` delivers it again on restore.
-An answer that resolved an awaited `Answer` is still only in the requester's
-memory. At normal turn end, `Replied` is deferred until native code takes the
-answer, the script that took it returns, or the answer reaches the
-requester's inbox (the `Answer` was released, or the script that took it
-failed, hit its wall time or was cancelled). A host exit before that leaves the
-request owed, and the restore delivers it to the inbox. A restore answers from
-the agent's last turn, so an answer still unacknowledged when the agent's next
-turn starts is recorded then: redelivery covers an exit before that turn. A stop
-or pause, and a failed turn, record what they rejected at once, as before.
-Native code taking the answer or a script returning is not a commit of the
-requester's call result. If it has not committed when the host exits and the
-reply was already recorded (including the next-turn and stop/pause cases),
-recovery cannot deliver the answer. Known gap: #110.
+Known gap: #110.
 
 - **Restore** uses `Agent::recover`, not `resume`: a child that was mid-turn
   continues on its own (its driver starts on the runtime note recovery queues),
@@ -553,7 +541,7 @@ recovery cannot deliver the answer. Known gap: #110.
   `shutdown` and closing keep their behaviour: requesters are answered, and a
   stop or pause records `Replied` for what it answered.
 - Awaiting an `Answer` is in-process only. After a restart an owed reply goes to
-  the requester's inbox, as if its `Answer` had been released.
+  the requester's inbox, as if its `Answer` had been released. Known gap: #110.
 - **Held requests** ([above](#a-request-waits-for-the-task-its-turn-waits-on))
   record `RequestHeld{id, task}` after the turn that holds them ends. On
   restore, a child that is not working keeps an owed request held for a task
