@@ -176,16 +176,47 @@ orphaned.
 
 A background task outlives the call that started it: the call's result is only
 its receipt. So the task itself is recorded in its agent's journal, as durable
-facts committed in the same batch as the result that names it:
-`TaskStarted` (its `future_id`, tool, arguments, the call that started it and
-the journal that wrote the fact), `TaskNotified` when its completion notice is
-accepted into history, and `TaskSettled` once nothing more can be asked of it
-(its result was collected, it was cancelled, or its loss was reported).
-Known gap: #102, #103, #114. The
-spool of a settled task is removed only after `TaskSettled` is journaled, and
-a call's own spool is not collected with its result while a task of that call
-(a command moved to the background after its foreground wait) is open, so a
-spool that is gone always means a task that is settled or never started.
+facts: `TaskStarted` (its `future_id`, tool, arguments, the call that started
+it and the journal that wrote the fact), `TaskNotified` when its completion
+notice is accepted into history, and `TaskSettled` once nothing more can be
+asked of it (its result was collected, it was cancelled, or its loss was
+reported).
+
+Each fact rides a batch the agent commits anyway, chosen by what justifies it:
+
+- `TaskStarted` is committed with the result of the owning invocation (its
+  receipt for a direct background call). A script can consume a nested
+  receipt without including it in its own result. If the owning invocation
+  already has a committed result, the agent journals the start in its next
+  batch.
+- A task's other facts are never journaled before its `TaskStarted`, and keep
+  their order.
+- `TaskSettled` goes with the result of the call that collected or cancelled
+  the task (for a call a script makes, the script's call), or with a later
+  batch, never before: until that result is durable, a restart must still find
+  the task open. One settled by no call (a reported loss, a teardown) waits
+  only for its `TaskStarted`. A collect inside a script that was handed off
+  has no journaled result of its own: it uses the script's gate, and its
+  output can be lost if the script's output was not collected before restart.
+
+The spool of a settled task is removed only after `TaskSettled` is journaled.
+For a direct collecting call this keeps the spool until its output is in the
+journal. A call's own spool is not collected with its result while a task of
+that call (a command moved to the background after its foreground wait) is
+open, so a spool that is gone always means a task that is settled or never
+started.
+
+**Proved** of the audit's repair specification, for one task in any sequence
+of promotions, notices, settles and commits: its journal facts begin with its one `TaskStarted`
+([`Bruh.Lifecycle.TaskFacts.fixed_started_first`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)),
+a `TaskStarted` never waits for a result already committed and the next batch
+takes one that waits for none
+([`Bruh.Lifecycle.TaskFacts.fixed_start_is_released`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)),
+and the spool goes only once the collecting call's result is committed
+([`Bruh.Lifecycle.TaskFacts.fixed_spool_after_result`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)).
+`Tasks::take_facts` follows these release rules. The proof is of the queue
+specification, not a transcription of the Rust implementation or of how the
+agent attributes a settlement to a call.
 
 **Proved** for the live table, in every interleaving of collectors,
 completion, cancellation and close: a background task never leaves the table
@@ -253,7 +284,7 @@ modelled.
 Whether a reattached command was still running depends on how the last process
 ended: a daemon's suspend leaves it running, so it is adopted; a frontend that
 owns its work stops it on exit, so `--resume` reports the task cut off. Either way
-the model hears about every task it was waiting for. Known gap: #102.
+the model hears about every task it was waiting for.
 
 ## Stop is not delete
 
@@ -577,7 +608,11 @@ guarantee.
 **Proved** for one journal and the executors that take it one after another,
 where any step may be the last before an exit (a crash, or a hand-off that
 leaves supervised commands running) and the next executor has the journal and
-the spools and nothing else:
+the spools and nothing else. The Lean executor model still waits for every
+call in a parallel group to return before committing results. Its recovery
+proofs do not cover a prefix where one result has committed while another
+call in the same group is still running. The proof transcription and shared
+citation pin will follow the implementation in [#150](https://github.com/birdayz/bruh/issues/150):
 
 - **The journal is the state.** The state every transition reads is the fold
   of the journal
