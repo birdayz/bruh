@@ -35,6 +35,9 @@ Both must be clean before anything is done.
   the seam every provider shares.
 - Tool failure is data, not an `Err` — the model has to see it and try again.
 - No network in tests. Record a fixture instead.
+- No personal data in tracked files: docs, bench scripts and tests write `$HOME`,
+  `~`, `Path.home()` or a placeholder user, never a real home path, hostname,
+  tailnet or scratch directory; `scripts/check-personal-data.py` enforces it in CI.
 - Linux and macOS only. Platform code is chosen where a module is declared
   (`sys/linux.rs`, `sys/macos.rs`), never with `cfg` inside a function:
   [`docs/specs/platforms.md`](docs/specs/platforms.md).

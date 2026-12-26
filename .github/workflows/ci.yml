@@ -102,6 +102,8 @@ jobs:
         with:
           persist-credentials: false
       - run: shellcheck packaging/install.sh scripts/release/*.sh proofs/check.sh
+      - name: No personal paths or markers in tracked files
+        run: python3 scripts/check-personal-data.py
       - name: The installer installs a local release and uninstalls it
         run: scripts/release/test-installer.sh
       - name: actionlint

@@ -350,7 +350,7 @@ class Cli(unittest.TestCase):
         home, work, bin_dir = run.prepare(root, run.Model("codex/default", "m"), run.PROVIDER_SETTINGS)
         cfg = json.loads((home / ".bruh/config.yaml").read_text())
         self.assertEqual(cfg["tools"], {"mode": "script"})
-        self.assertEqual(cfg["providers"], {"codex": {"default": {"auth_path": "/home/birdy/.codex/auth.json"}}})
+        self.assertEqual(cfg["providers"], {"codex": {"default": {"auth_path": str(Path.home() / ".codex/auth.json")}}})
         self.assertEqual(len(cfg["mcp"]), 16)
         self.assertTrue((bin_dir / "adb").exists() and (work / "slow_report.sh").exists())
         env = run.child_env(home, bin_dir)
