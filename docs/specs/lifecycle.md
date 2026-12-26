@@ -20,12 +20,10 @@ frontend session (TUI, plain, one-shot, a web conversation)
    ├─ operation table (Tasks) ─ background and foreground operations
    │    └─ process Scope ─ process groups (bash, local exec, script child processes)
    ├─ script executions ─ interpreter thread, host-call futures
-   ├─ MCP sessions (frontend resources; the daemon's own, mounted) ─ stdio server process groups
+   ├─ MCP sessions (frontend resources; the daemon's own, mounted) ─ stdio server process groups (in the root scope)
    └─ agents table (owned through the frontend's `Agents` handle)
       └─ child Agent (its driver task) ─ the same subtree, recursively
 ```
-
-Known gap: #100 (the MCP sessions' stdio server process groups).
 
 A host supporting [live forks](forks.md) owns multiple such session subtrees.
 Fork provenance is a historical link, not an ownership edge to the source. A
@@ -277,7 +275,9 @@ a pgid of 0 or 1 is never signalled.
 
 A `Group` is adopted into the task-local `Scope::current()`: the operation table
 of the agent whose operation is running (`Tasks` runs every operation inside its
-scope), else the process-wide root scope. Every group is also in the root scope.
+scope), else the process-wide root scope. MCP stdio servers are shared by a
+session's agents and adopted into the root scope
+([MCP](mcp.md#process-ownership)). Every group is also in the root scope.
 Task-locals are not inherited by `tokio::spawn`/`JoinSet`, so code that spawns
 processes from such tasks captures the scope first (`Scope::current()`,
 `Group::adopt_in`, `Scope::enter`). Known gap: #117.
@@ -409,9 +409,10 @@ The first signal:
    would return and the turn would take another model step after the human
    asked to stop. The teardown below reaps the processes;
 2. drops the frontend (its terminal guards restore the terminal);
-3. runs the normal teardown — agents, the root's operations, compute ports and
-   mounts, computer connections, MCP, configuration — under one 10 s deadline,
-   after which every owned group is `SIGKILL`ed;
+3. runs the normal teardown — agents and the root's operations, then MCP (its
+   servers end through their own close, before the root scope's shutdown signals
+   what is left), compute ports and mounts, computer connections, configuration —
+   under one 10 s deadline, after which every owned group is `SIGKILL`ed;
 4. skips the resume hint after `SIGHUP` (there is no terminal to print on);
 5. exits with `128 + signal`.
 
@@ -471,8 +472,8 @@ Limits: a reaper killed together with bruh (`kill -9` of both, a cgroup-wide
 kill) cannot help — though a cgroup-wide kill takes the orphans too. Between a
 leader being reaped and its `-pgid` line, a bruh killed in that instant leaves a
 stale entry; the reaper would signal a pgid only if it had been reused within
-that window. MCP stdio servers are not yet reported to the reaper; they end on
-stdin end-of-file, which bruh's death causes.
+that window. MCP stdio servers are adopted groups like any other, so the reaper
+ends them too.
 
 ## Panics
 

@@ -1,5 +1,3 @@
-#[cfg(unix)]
-use std::os::unix::process::CommandExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -8,6 +6,7 @@ use async_trait::async_trait;
 use bruh_config::McpServer;
 #[cfg(test)]
 use bruh_config::StdioMcpServer;
+use bruh_core::process::{Group, Scope};
 use bruh_core::tool::{Async, Concurrency, Done, Effect};
 use bruh_core::{Tool, ToolCtx, ToolDef, ToolOut, ToolSet};
 use rmcp::{
@@ -99,23 +98,14 @@ async fn connect(
         .envs(&config.env)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(std::process::Stdio::piped());
     if let Some(cwd) = &config.cwd {
         command.current_dir(cwd);
     }
-    #[cfg(unix)]
-    unsafe {
-        command.as_std_mut().pre_exec(|| {
-            if libc::setpgid(0, 0) == 0 {
-                Ok(())
-            } else {
-                Err(std::io::Error::last_os_error())
-            }
-        });
-    }
-    // A server that runs out of memory is the OOM killer's choice, not bruh.
-    bruh_core::process::oom::prefer(&mut command);
+    // Its own process group, owned like every other (in the root scope, so a
+    // shutdown and the crash reaper reach it too). A server that runs out of
+    // memory is the OOM killer's choice, not bruh.
+    bruh_core::process::isolate(&mut command);
     let mut child = tokio::task::spawn_blocking(move || command.spawn())
         .await
         .map_err(|error| ConnectError::new(format!("MCP process launcher stopped: {error}")))?
@@ -133,16 +123,16 @@ async fn connect(
             let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
         })
     });
+    let group = Group::adopt_in(child.id(), &Scope::root());
     #[cfg(unix)]
-    let process_group = child.id().map(|id| id as i32);
+    let process_group = group.pgid();
     let child_pid = child.id();
 
     let mut session = Session {
         child,
         stderr,
         service: None,
-        #[cfg(unix)]
-        process_group,
+        group: Some(group),
     };
     let refresh = crate::catalog::Refresh::default();
     let (handler, mut changed) = match &elicitation {
@@ -662,21 +652,17 @@ struct Session {
     child: Child,
     service: Option<RunningService<RoleClient, crate::catalog::Handler>>,
     stderr: Option<tokio::task::JoinHandle<()>>,
-    #[cfg(unix)]
-    process_group: Option<i32>,
+    /// The server's process group; dropped while owned, it is `SIGKILL`ed.
+    group: Option<Group>,
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
         // Async setup can be aborted by a newer desired generation. Drop is the
-        // emergency fence for that path: kill the whole group now; ordinary
-        // close uses `terminate` and awaits the child and stderr drainer.
-        #[cfg(unix)]
-        if let Some(group) = self.process_group.take() {
-            unsafe {
-                libc::kill(-group, libc::SIGKILL);
-            }
-        }
+        // emergency fence for that path: dropping the group kills all of it
+        // now; ordinary close uses `terminate` and awaits the child and
+        // stderr drainer.
+        drop(self.group.take());
         let _ = self.child.start_kill();
         if let Some(stderr) = self.stderr.take() {
             stderr.abort();
@@ -689,32 +675,21 @@ impl Session {
         if let Some(service) = &self.service {
             service.cancellation_token().cancel();
         }
-        #[cfg(unix)]
-        if let Some(group) = self.process_group {
-            unsafe {
-                libc::kill(-group, libc::SIGTERM);
+        // The whole group gets `SIGTERM` and the grace, then `SIGKILL` for
+        // whatever is left of it, the leader's children included, however
+        // soon the leader itself exits. The child is reaped meanwhile, so its
+        // zombie does not hold the group open.
+        match self.group.take() {
+            Some(group) => {
+                let (_, _) = tokio::join!(
+                    group.terminate(libc::SIGTERM, bruh_core::process::GRACE),
+                    self.child.wait()
+                );
             }
-        }
-        #[cfg(not(unix))]
-        let _ = self.child.start_kill();
-
-        if tokio::time::timeout(Duration::from_secs(2), self.child.wait())
-            .await
-            .is_err()
-        {
-            #[cfg(unix)]
-            if let Some(group) = self.process_group {
-                unsafe {
-                    libc::kill(-group, libc::SIGKILL);
-                }
+            None => {
+                let _ = self.child.start_kill();
+                let _ = self.child.wait().await;
             }
-            #[cfg(not(unix))]
-            let _ = self.child.start_kill();
-            let _ = self.child.wait().await;
-        }
-        #[cfg(unix)]
-        {
-            self.process_group = None;
         }
         if let Some(mut service) = self.service.take() {
             let _ = service.close_with_timeout(Duration::from_secs(2)).await;
