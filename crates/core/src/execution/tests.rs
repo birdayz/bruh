@@ -57,6 +57,8 @@ fn host(invocation: Invocation) -> InvocationHost {
     InvocationHost {
         invocation,
         foreground_handoff: None,
+        // No coordinator task sends on it: its nested calls stay foreground.
+        handoff: tokio::sync::watch::channel(false).1,
         collected: Arc::new(Mutex::new(Collected::default())),
         scope: std::sync::OnceLock::new(),
         files: crate::fs_op::Files::default(),
@@ -1247,6 +1249,7 @@ async fn dropping_agent_cancels_coordinator_even_when_pinned_catalog_retains_tas
         async move { finish(invocation.admit("coordinate", "{}", false).await).await },
         tokio::time::Instant::now(),
         None,
+        tokio::sync::watch::channel(false).0,
     );
     started.notified().await;
     drop(agent);
@@ -3448,4 +3451,152 @@ async fn the_call_log_records_streaming_children_as_they_exited_or_started_and_a
         cut.is_error && cut.result == UNSETTLED && cut.elapsed_ms.is_none(),
         "{cut:?}"
     );
+}
+
+/// A leaf that runs until released, like a server or `tail -f`.
+struct Serve {
+    started: Arc<AtomicUsize>,
+    release: Arc<tokio::sync::Semaphore>,
+}
+#[async_trait]
+impl Tool for Serve {
+    async fn run(&self, args: Value, _: &ToolCtx) -> ToolOut {
+        let started = self.started.clone();
+        let release = self.release.clone();
+        let quick = args["value"] == 0;
+        ToolOut::foreground(async move {
+            if quick {
+                return Done::ok("quick");
+            }
+            started.fetch_add(1, Ordering::SeqCst);
+            release.acquire().await.unwrap().forget();
+            Done::ok("served")
+        })
+    }
+}
+
+/// A script that awaits one nested `serve` call.
+struct AwaitServe;
+#[async_trait]
+impl Coordinator for AwaitServe {
+    async fn execute(&self, args: Value, host: Arc<dyn Host>) -> Result<Value, String> {
+        host.call("serve", json!({"value": args["value"]})).await
+    }
+}
+#[async_trait]
+impl Tool for AwaitServe {
+    fn coordinator(&self) -> Option<&dyn Coordinator> {
+        Some(self)
+    }
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+        unreachable!()
+    }
+}
+
+/// Issue #129: a full set of background scripts, each awaiting a nested call
+/// that never ends, must not keep a later script's nested call from running.
+#[tokio::test]
+async fn nested_calls_of_background_scripts_do_not_starve_later_foreground_calls() {
+    let registry = Registry::new();
+    let started = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    registry
+        .register(
+            Arc::new(Serve {
+                started: started.clone(),
+                release: release.clone(),
+            }),
+            definition("serve"),
+        )
+        .unwrap();
+    let mut def = definition("script");
+    def.asyncness = Async::Sometimes;
+    registry.register(Arc::new(AwaitServe), def).unwrap();
+    let invocation = invocation(&registry);
+    for _ in 0..crate::task::MAX_RUNNING {
+        let batch =
+            crate::scheduling::Batch::new(1, invocation.inbox.clone(), invocation.tasks.clone());
+        let args = r#"{"value":1,"background":true}"#;
+        let out = invocation.admit("script", args, false).await;
+        let receipt = batch.resolve("script", args, out).await;
+        assert!(receipt.text.contains("future_id"), "{}", receipt.text);
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while started.load(Ordering::SeqCst) < crate::task::MAX_RUNNING {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the background scripts' nested calls did not start");
+    let batch =
+        crate::scheduling::Batch::new(1, invocation.inbox.clone(), invocation.tasks.clone());
+    let args = r#"{"value":0}"#;
+    let out = invocation.admit("script", args, false).await;
+    let done = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        batch.resolve("script", args, out),
+    )
+    .await
+    .expect("background scripts' nested calls starved a later nested call");
+    assert!(done.text.contains("quick"), "{}", done.text);
+    release.add_permits(crate::task::MAX_RUNNING);
+}
+
+/// Issue #129 through a real handoff: scripts awaiting endless commands are
+/// handed off after their foreground wait while those commands run; the
+/// commands give their foreground permits back, so a later script's nested
+/// call still runs.
+#[tokio::test(start_paused = true)]
+async fn nested_calls_running_when_their_script_is_handed_off_free_the_foreground_pool() {
+    let registry = Registry::new();
+    let started = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    registry
+        .register(
+            Arc::new(Serve {
+                started: started.clone(),
+                release: release.clone(),
+            }),
+            definition("serve"),
+        )
+        .unwrap();
+    let mut def = definition("script");
+    def.asyncness = Async::Sometimes;
+    registry.register(Arc::new(AwaitServe), def).unwrap();
+    let invocation = invocation(&registry);
+    let scripts = (0..crate::task::MAX_RUNNING).map(|_| {
+        let invocation = invocation.clone();
+        async move {
+            let batch = crate::scheduling::Batch::new(
+                1,
+                invocation.inbox.clone(),
+                invocation.tasks.clone(),
+            );
+            let args = r#"{"value":1}"#;
+            let out = invocation.admit("script", args, false).await;
+            batch.resolve("script", args, out).await
+        }
+    });
+    // Each waits out its foreground wait (virtual time) and is handed off.
+    let receipts = futures_util::future::join_all(scripts).await;
+    for receipt in &receipts {
+        assert!(
+            receipt.text.contains("moved to the background"),
+            "{}",
+            receipt.text
+        );
+    }
+    assert_eq!(started.load(Ordering::SeqCst), crate::task::MAX_RUNNING);
+    let batch =
+        crate::scheduling::Batch::new(1, invocation.inbox.clone(), invocation.tasks.clone());
+    let args = r#"{"value":0}"#;
+    let out = invocation.admit("script", args, false).await;
+    let done = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        batch.resolve("script", args, out),
+    )
+    .await
+    .expect("handed-off scripts' running nested calls kept their foreground permits");
+    assert!(done.text.contains("quick"), "{}", done.text);
+    release.add_permits(crate::task::MAX_RUNNING);
 }
