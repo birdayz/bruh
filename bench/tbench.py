@@ -372,10 +372,14 @@ def compose_prefix(trial: str) -> str:
 
 
 def trial_dirs(run_dir: Path) -> list[Path]:
-    """Every trial directory of a run, its jobs' and those moved to infra-excluded/: a
-    directory with Harbor's lock.json and its config.json (a job directory has a lock.json
-    too, but no config.json)."""
-    return sorted(p.parent for p in run_dir.glob("**/lock.json") if (p.parent / "config.json").exists())
+    """Every trial directory of a run, its jobs' and those moved to infra-excluded/: one
+    whose Harbor config.json names a `trial_name` (a job directory's config names a job)."""
+    def is_trial(config: Path) -> bool:
+        try:
+            return "trial_name" in json.loads(config.read_text())
+        except (OSError, ValueError):
+            return False
+    return sorted(p.parent for p in run_dir.glob("**/config.json") if is_trial(p))
 
 
 def remove_trial_containers(trials: list[Path]) -> None:
@@ -536,7 +540,8 @@ def failure_reason(done: subprocess.CompletedProcess) -> str:
 
 def retried(what: str, attempt: Any, delays: tuple[int, ...], error: type[Exception]) -> Any:
     """attempt() until it returns (True, value), trying again after each delay and logging each
-    failure's reason; `error` with the last reason once every try has failed."""
+    failure's reason; `error` with the last reason once every try has failed, or as soon as
+    the run is stopping (STOPPING), which also cuts a wait short."""
     for n in range(len(delays) + 1):
         ok, value = attempt()
         if ok:
@@ -545,7 +550,8 @@ def retried(what: str, attempt: Any, delays: tuple[int, ...], error: type[Except
             raise error(f"{what} failed {n + 1} times: {value}")
         print(f"tbench: {what} failed (try {n + 1} of {len(delays) + 1}), "
               f"trying again in {delays[n]}s: {value}", file=sys.stderr)
-        time.sleep(delays[n])
+        if STOPPING.wait(delays[n]):
+            raise error(f"{what} failed {n + 1} times, and the run is stopping: {value}")
     raise AssertionError("unreachable")
 
 
@@ -768,8 +774,10 @@ def prepare_images(plan: dict[str, Any], tasks: list[str] | None, env: dict[str,
         # take Debian's npm; the last try leaves out what only Claude Code needs.
         lean = tuple(p for p in READY_PACKAGES if p not in ("nodejs", "npm"))
         for attempt, packages in enumerate((READY_PACKAGES, READY_PACKAGES, lean)):
-            if attempt == 1:
-                time.sleep(120)
+            # A stopping run builds nothing more (systemd's SIGTERM has just
+            # failed the build in flight); its job is not run anyway.
+            if STOPPING.is_set() or (attempt == 1 and STOPPING.wait(120)):
+                raise ReadyImageError(f"building {ready} stopped: the run is stopping")
             done = subprocess.run(
                 ["docker", "build", "-q", "-t", ready, "--label", f"tbench.recipe={label}",
                  "--build-arg", f"BASE={base}", "--build-arg", f"PACKAGES={' '.join(packages)}",

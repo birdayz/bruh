@@ -472,7 +472,7 @@ class PullImage(unittest.TestCase):
             code, err = outcomes[len(calls) - 1]
             return mock.Mock(returncode=code, stdout="", stderr=err)
         with mock.patch.object(tbench.subprocess, "run", side_effect=run), \
-             mock.patch("time.sleep", side_effect=sleeps.append), \
+             mock.patch.object(tbench.STOPPING, "wait", side_effect=lambda t: sleeps.append(t) or False), \
              mock.patch("sys.stderr") as stderr:
             try:
                 tbench.pull_image("x:1", delays=(1, 2))
@@ -500,7 +500,7 @@ class PullImage(unittest.TestCase):
                  mock.patch.object(tbench, "claude_versions", return_value=[]), \
                  mock.patch.object(tbench, "docker_inspect", return_value=None), \
                  mock.patch.object(tbench, "pull_image", side_effect=tbench.ReadyImageError("down")) as pull, \
-                 mock.patch.object(tbench.subprocess, "run") as run, mock.patch("time.sleep"), mock.patch("sys.stderr"), \
+                 mock.patch.object(tbench.subprocess, "run") as run, mock.patch.object(tbench.STOPPING, "wait", return_value=False), mock.patch("sys.stderr"), \
                  self.assertRaisesRegex(tbench.ReadyImageError, "down"):
                 tbench.prepare_images(plan, ["a"], {})
             pull.assert_called_once_with("x:1")
@@ -512,7 +512,7 @@ class PullImage(unittest.TestCase):
         def run(cmd, **kwargs):
             calls.append(cmd)
             return mock.Mock(returncode=1, stdout="", stderr="")
-        with mock.patch.object(tbench.subprocess, "run", side_effect=run), mock.patch("time.sleep") as sleep, \
+        with mock.patch.object(tbench.subprocess, "run", side_effect=run), mock.patch.object(tbench.STOPPING, "wait", return_value=False) as sleep, \
              mock.patch("sys.stderr"), self.assertRaisesRegex(tbench.ReadyImageError, "exit status 1"):
             tbench.pull_image("x:1", delays=(5, 7))
         self.assertEqual(len(calls), 3)
@@ -532,7 +532,7 @@ class EgressProbe(unittest.TestCase):
             return mock.Mock(returncode=code, stdout="", stderr=err)
         with mock.patch.object(tbench, "egress_probe_command", return_value=["docker", "run", "probe"]), \
              mock.patch.object(tbench.subprocess, "run", side_effect=run), \
-             mock.patch("time.sleep", side_effect=sleeps.append), mock.patch("sys.stderr"):
+             mock.patch.object(tbench.STOPPING, "wait", side_effect=lambda t: sleeps.append(t) or False), mock.patch("sys.stderr"):
             result = tbench.egress_control_support(timeout=9, delays=delays)
         return result, calls, sleeps
 
@@ -733,8 +733,11 @@ class LeftContainers(unittest.TestCase):
             for p in ("job-01/a__1", "infra-excluded/job-04-x/b__2", "infra-excluded/c__3"):
                 Path(tmp, p).mkdir(parents=True)
                 Path(tmp, p, "lock.json").write_text("{}")
-                Path(tmp, p, "config.json").write_text("{}")
-            Path(tmp, "job-01", "lock.json").write_text("{}")  # harbor's job lock
+                Path(tmp, p, "config.json").write_text(json.dumps({"trial_name": Path(p).name}))
+            Path(tmp, "job-01", "lock.json").write_text("{}")  # harbor's job directory
+            Path(tmp, "job-01", "config.json").write_text(json.dumps({"job_name": "job-01"}))
+            Path(tmp, "job-01", "b__9").mkdir()
+            Path(tmp, "job-01", "b__9", "config.json").write_text("{not json")  # half-written
             self.assertEqual(sorted(p.name for p in tbench.trial_dirs(Path(tmp))), ["a__1", "b__2", "c__3"])
 
     def run_jobs(self, harbor, jobs=("job-01",)):
@@ -749,7 +752,7 @@ class LeftContainers(unittest.TestCase):
             trial = run / job / f"{job}-task__1"
             trial.mkdir(parents=True)
             (trial / "lock.json").write_text("{}")
-            (trial / "config.json").write_text("{}")
+            (trial / "config.json").write_text(json.dumps({"trial_name": trial.name}))
         self.swept, self.ran = [], []
 
         def fake_harbor(args, env):
@@ -809,11 +812,18 @@ class LeftContainers(unittest.TestCase):
             if ends_of_its_own_after is not None and state["waits"] > ends_of_its_own_after:
                 return 1
             if state["code"] is not None:
-                return state["code"]
+                state["after"] += 1
+                if state["after"] >= 3:  # a few seconds of teardown after the SIGTERM
+                    return state["code"]
             raise tbench.subprocess.TimeoutExpired("harbor", timeout)
+        state["after"] = 0
         process.wait.side_effect = wait
         process.terminate.side_effect = lambda: state.update(code=143)
         return process
+
+    def stopping_after_start(self, stopping):
+        calls = iter([False])
+        stopping.is_set.side_effect = lambda: next(calls, True)
 
     def test_a_harbor_that_missed_the_stop_is_sent_one_after_the_grace(self):
         process = self.fake_process()
@@ -821,7 +831,7 @@ class LeftContainers(unittest.TestCase):
         with mock.patch.object(tbench, "STOPPING") as stopping, \
              mock.patch.object(tbench, "HARBOR_STOP_GRACE", 0), \
              mock.patch.object(tbench.subprocess, "Popen", return_value=process):
-            stopping.is_set.side_effect = [False, True, True, True]  # set after it started
+            self.stopping_after_start(stopping)  # set after it started
             self.assertEqual(tbench.harbor(["run"], {}), 143)
         process.terminate.assert_called_once_with()
 
@@ -830,15 +840,42 @@ class LeftContainers(unittest.TestCase):
         with mock.patch.object(tbench, "STOPPING") as stopping, \
              mock.patch.object(tbench, "HARBOR_STOP_GRACE", 60), \
              mock.patch.object(tbench.subprocess, "Popen", return_value=process):
-            stopping.is_set.side_effect = [False, True, True, True]
+            self.stopping_after_start(stopping)
             self.assertEqual(tbench.harbor(["run"], {}), 1)
         process.terminate.assert_not_called()
 
     def test_retries_stop_waiting_once_stopping(self):
         tbench.STOPPING.set()
-        with mock.patch("time.sleep") as sleep, self.assertRaisesRegex(RuntimeError, "failed 1 times: busy"):
+        with mock.patch.object(tbench.STOPPING, "wait") as wait, \
+             self.assertRaisesRegex(RuntimeError, "failed 1 times: busy"):
             tbench.retried("x", lambda: (False, "busy"), (60, 120), RuntimeError)
-        sleep.assert_not_called()
+        wait.assert_not_called()
+
+    def test_a_stop_during_a_retry_wait_cuts_it_short(self):
+        tries = []
+        with mock.patch.object(tbench.STOPPING, "wait", return_value=True) as wait, mock.patch("sys.stderr"), \
+             self.assertRaisesRegex(RuntimeError, "failed 1 times, and the run is stopping: busy"):
+            tbench.retried("x", lambda: tries.append(1) or (False, "busy"), (60, 120), RuntimeError)
+        self.assertEqual((len(tries), [c.args[0] for c in wait.call_args_list]), (1, [60]))
+
+    def test_a_stopping_run_builds_no_more_ready_images(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            task = Path(tmp) / "a"
+            task.mkdir()
+            (task / "task.toml").write_text('[environment]\ndocker_image = "x:1"\n')
+            builds = []
+
+            def run(cmd, **kwargs):
+                builds.append(cmd[:2])
+                tbench.STOPPING.set()  # systemd's SIGTERM fails the build in flight
+                return mock.Mock(returncode=1, stdout="", stderr="killed")
+            with mock.patch.object(tbench, "dataset_tasks", return_value={"a": task}), \
+                 mock.patch.object(tbench, "claude_versions", return_value=[]), \
+                 mock.patch.object(tbench, "docker_inspect", side_effect=lambda ref, fmt: "sha" if ref == "x:1" else None), \
+                 mock.patch.object(tbench.subprocess, "run", side_effect=run), mock.patch("sys.stderr"), \
+                 self.assertRaisesRegex(tbench.ReadyImageError, "the run is stopping"):
+                tbench.prepare_images({"dataset": {"name": "tb"}}, ["a"], {})
+            self.assertEqual(builds, [["docker", "build"]])
 
 
 @unittest.skipIf(HarborDocker is None, "needs harbor (just bench-test)")
