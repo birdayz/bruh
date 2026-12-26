@@ -489,6 +489,26 @@ async fn completed_finishes_before_late_events_or_transport_idle() {
 }
 
 #[tokio::test]
+async fn interactions_only_classifies_measured_empty_normal_completion_as_silent() {
+    let (tx, _rx) = bruh_core::event::channel();
+    let provider = GoogleAi::api_key_for_test("test", "http://unused");
+    for (status, usage, silent) in [
+        ("completed", Value::Null, false),
+        ("completed", json!({"total_input_tokens":13,"total_output_tokens":5}), true),
+        ("requires_action", json!({"total_input_tokens":13,"total_output_tokens":5}), false),
+    ] {
+        let measured = usage.is_object();
+        let body = futures_util::stream::iter([Ok(bytes::Bytes::from(completed(status, usage)))]);
+        let error = provider
+            .interaction(&request(HYDROGEN, &[], &[], None), std::time::Instant::now(), body, &tx)
+            .await.unwrap_err();
+        let failure = error.downcast_ref::<ResponseFailure>();
+        assert_eq!(failure.is_some_and(ResponseFailure::is_silent), silent, "{status}");
+        assert_eq!(failure.map(|f| f.usage().input), measured.then_some(13));
+    }
+}
+
+#[tokio::test]
 async fn incomplete_failed_truncated_and_error_frame_streams_fail() {
     let items = [user("hi")];
     let incomplete = plan(|_, _| Reply::sse(summary_turn("incomplete"))).await;

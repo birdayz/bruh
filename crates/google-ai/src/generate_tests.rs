@@ -469,6 +469,25 @@ async fn an_empty_finish_reason_is_not_terminal_and_a_usage_trailer_is_optional(
 }
 
 #[tokio::test]
+async fn generate_content_only_classifies_measured_empty_stops_as_silent() {
+    for metadata in [None, Some(usage())] {
+        let measured = metadata.is_some();
+        let (provider, _) = generating(move || {
+            let mut end = json!({"candidates":[{"finishReason":"STOP"}]});
+            if let Some(metadata) = &metadata {
+                end["usageMetadata"] = metadata.clone();
+            }
+            Reply::sse(chunk(end))
+        }).await;
+        let error = run(&provider, request(PRO, &[], &[], None))
+            .await.0.err().expect("an empty response cannot succeed");
+        let failure = error.downcast_ref::<ResponseFailure>();
+        assert_eq!(failure.is_some_and(ResponseFailure::is_silent), measured);
+        assert_eq!(failure.map(|f| f.usage().input), measured.then_some(50));
+    }
+}
+
+#[tokio::test]
 async fn truncated_refused_blocked_and_error_streams_fail() {
     let items = [user("hi")];
 
