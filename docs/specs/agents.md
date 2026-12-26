@@ -232,8 +232,8 @@ agent whose task table is gone was deleted, which answers anyway. A cancel
 outside a turn (by the agent's own background script) wakes the agent, and the
 wake answers the held requests; so does the notice of a task such a script
 collected. A quiet release uses the held turn's last text if it is still in
-memory; a restore keeps the wait but not this fallback text. Only previously
-held requests use that fallback, even when the releasing turn accepts new input.
+memory; a restore keeps the wait but not this fallback text. Only requests covered by that eligible final use it. A request that joins a
+silent re-hold never inherits the saved answer to an older request.
 
 The hold covers a result passed uphill too. A turn that would pass a
 descendant's reply on to its creator (it answers no request) and ends waiting

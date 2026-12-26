@@ -488,6 +488,15 @@ impl Factory for Capturing {
 /// held turn said, even after an unrelated silent note turn re-held it.
 #[tokio::test]
 async fn a_held_request_whose_task_is_cancelled_outside_a_turn_is_answered() {
+    silent_rehold(false).await;
+}
+
+#[tokio::test]
+async fn a_request_joining_a_silent_rehold_does_not_inherit_the_saved_answer() {
+    silent_rehold(true).await;
+}
+
+async fn silent_rehold(add_request: bool) {
     let (registry, _finish) = builds();
     let (s, factory) = capturing_session(
         script(serde_json::json!([
@@ -508,7 +517,16 @@ async fn a_held_request_whose_task_is_cancelled_outside_a_turn_is_answered() {
     let mut note = PluginInput::runtime("[note from observer]\nNo answer needed.", Vec::new());
     note.origin = Some(MessageOrigin::Agent);
     note.answer_optional = true;
-    worker.push_plugin(note);
+    let mut replies = vec![format!("[reply from worker to #1]\n{FILLER}")];
+    if add_request {
+        let Sent::Request { id } = agents.send(ROOT, "worker", "check something else").unwrap()
+        else {
+            panic!("expected a follow-up request");
+        };
+        replies.push(format!("[reply from worker to #{id}]\n(no reply)"));
+    } else {
+        worker.push_plugin(note);
+    }
     until("the silent note turn re-holds the request", || {
         let entry = agents.entry("worker").unwrap();
         entry.turns == 2 && entry.state == State::Idle && entry.held.is_some()
@@ -521,18 +539,20 @@ async fn a_held_request_whose_task_is_cancelled_outside_a_turn_is_answered() {
     })
     .await;
     idle(agents).await;
-    assert_eq!(
-        root.pending_users(),
-        [format!("[reply from worker to #1]\n{FILLER}")]
-    );
+    assert_eq!(root.pending_users(), replies);
     assert!(agents.entry("worker").unwrap().held.is_none());
+    let accepted = if add_request {
+        "check something else"
+    } else {
+        "No answer needed."
+    };
     assert!(
         agents
             .records("worker")
             .unwrap()
             .iter()
             .any(|record| matches!(record,
-        SessionRecord::Item(Item::Message { text, .. }) if text.contains("No answer needed.")))
+        SessionRecord::Item(Item::Message { text, .. }) if text.contains(accepted)))
     );
 }
 
@@ -636,6 +656,39 @@ async fn a_request_dropped_before_it_was_read_is_answered() {
         ["[reply from worker to #1]\nworker never read request #1: it was not delivered"]
     );
     assert!(s.agents.entry("worker").unwrap().waiting.is_empty());
+    until("the discarded reply is journaled", || {
+        s.agents.records("worker").unwrap().iter().any(|record| {
+            matches!(record,
+                SessionRecord::Durable(bruh_core::durable::Fact::Replied { id }) if id == "1"
+            )
+        })
+    })
+    .await;
+    s.agents.suspend(Duration::from_secs(5)).await;
+    let restored = Agents::new(
+        Arc::new(Fixture {
+            provider: script(serde_json::json!([
+                { "agent": "worker", "text": "Handled after restart." },
+            ])),
+        }),
+        Registry::new(),
+        Vec::new(),
+        Limits::default(),
+    );
+    restored.attach_root(s.root.inbox(), Some(&s.journal));
+    let (reopened, failed) = restored.restore().await;
+    assert!(
+        reopened.iter().any(|name| name == "worker") && failed.is_empty(),
+        "{failed:?}"
+    );
+    let Sent::Request { id } = restored.send(ROOT, "worker", "try again").unwrap() else {
+        panic!("expected a request");
+    };
+    assert_eq!(id, 2);
+    idle(&restored).await;
+    assert!(s.root.inbox().pending_users().iter().any(|reply| reply
+        == "[reply from worker to #2]
+Handled after restart."));
 }
 
 /// #112: a held forward whose task is cancelled outside a turn is sent with
@@ -718,6 +771,7 @@ async fn settle_held_forward(end: ForwardEnd) {
     };
     let followup = match end {
         ForwardEnd::Creator(text) => text,
+        ForwardEnd::StopWhileSettling => "Ready after the old stop.",
         _ => "",
     };
     let provider = Arc::new(Followup(
@@ -806,6 +860,21 @@ async fn settle_held_forward(end: ForwardEnd) {
                 "[reply from lead]\nlead was stopped\n\nIts last message before that:\n{saved}"
             ));
             assert_eq!(s.root.inbox().pending_users(), replies);
+            if stop_late {
+                let Sent::Request { id } = s.agents.send(ROOT, "lead", "Is it ready?").unwrap()
+                else {
+                    panic!("expected a fresh request");
+                };
+                until("fresh request after late stop is answered", || {
+                    s.root.inbox().pending_users().len() == 3
+                })
+                .await;
+                replies.push(format!(
+                    "[reply from lead to #{id}]
+Ready after the old stop."
+                ));
+                assert_eq!(s.root.inbox().pending_users(), replies);
+            }
             return;
         }
         ForwardEnd::Creator(text) => {

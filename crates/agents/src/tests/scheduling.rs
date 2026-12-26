@@ -212,7 +212,7 @@ fn agent_prompt_explains_idle_resumption_and_upward_synthesis() {
             "your final message goes to your creator, not back to the replying descendant"
         )
     );
-    assert!(prompt.contains("one turn receive one final reply"));
+    assert!(prompt.contains("Replies to X with the same outcome"));
 }
 
 #[tokio::test]
