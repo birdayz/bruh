@@ -521,18 +521,22 @@ mod tests {
 
     #[test]
     fn keeps_assistant_text_before_and_after_a_tool_call() {
-        let out = messages(
-            "system",
-            &[
-                Item::user("ask"),
-                Item::assistant("first"),
+        for (before, after, expected) in [
+            (Some("first"), "second", "first\n\nsecond"),
+            (Some("first"), "", "first"),
+            (Some(""), "second", "second"),
+            (None, "second", "second"),
+        ] {
+            let mut items = vec![Item::user("ask")];
+            items.extend(before.map(Item::assistant));
+            items.extend([
                 Item::ToolCall {
                     id: "call_1".into(),
                     name: "demo".into(),
                     args: "{}".into(),
                     opaque: None,
                 },
-                Item::assistant("second"),
+                Item::assistant(after),
                 Item::ToolResult {
                     id: "call_1".into(),
                     output: "ok".into(),
@@ -544,17 +548,18 @@ mod tests {
                     output_kind: Default::default(),
                     metadata: Default::default(),
                 },
-            ],
-        );
+            ]);
+            let out = messages("system", &items);
 
-        assert_eq!(out.len(), 4);
-        assert_eq!(out[2]["role"], "assistant");
-        assert_eq!(out[2]["content"], "first\n\nsecond");
-        assert_eq!(out[2]["tool_calls"][0]["id"], "call_1");
-        assert_eq!(
-            out[3],
-            json!({"role": "tool", "tool_call_id": "call_1", "content": "ok"})
-        );
+            assert_eq!(out.len(), 4);
+            assert_eq!(out[2]["role"], "assistant");
+            assert_eq!(out[2]["content"], expected, "{before:?} / {after:?}");
+            assert_eq!(out[2]["tool_calls"][0]["id"], "call_1");
+            assert_eq!(
+                out[3],
+                json!({"role": "tool", "tool_call_id": "call_1", "content": "ok"})
+            );
+        }
     }
 
     #[test]
