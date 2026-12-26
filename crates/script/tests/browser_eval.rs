@@ -88,7 +88,7 @@ async fn a_script_receives_the_eval_value_as_an_object() {
                 output,
                 is_error,
                 ..
-            } if id == "s1" => Some((output.clone(), *is_error)),
+            } if id == "s1" => Some((output.to_string(), *is_error)),
             _ => None,
         })
         .expect("the script's result");

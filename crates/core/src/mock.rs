@@ -1402,7 +1402,7 @@ mod tests {
         .unwrap();
         let result = |output: String| Item::ToolResult {
             id: "background".into(),
-            output,
+            output: output.into(),
             is_error: false,
             images: Vec::new(),
             synthetic: None,

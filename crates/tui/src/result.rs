@@ -108,7 +108,7 @@ pub fn effects(result: &pb::ToolResult) -> Effects {
 pub(crate) fn sent(done: &bruh_core::tool::Done) -> pb::ToolResult {
     let item = bruh_core::Item::ToolResult {
         id: "call".into(),
-        output: done.text.clone(),
+        output: done.text.clone().into(),
         is_error: done.is_error,
         presentation: done.presentation.clone(),
         output_kind: done.output_kind,

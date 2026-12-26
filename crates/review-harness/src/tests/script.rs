@@ -34,7 +34,7 @@ async fn run_script(s: &mut Session, source: &str) -> Value {
         })
         .expect("the script's result");
     // The scripts return JSON text.
-    serde_json::from_str(&output).unwrap_or(Value::String(output))
+    serde_json::from_str(&output).unwrap_or(Value::String(output.into()))
 }
 
 #[tokio::test]

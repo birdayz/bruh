@@ -298,7 +298,7 @@ fn entries_keep_origins_tool_metadata_presentations_images_and_elapsed_time() {
     }];
     let EntryKind::ToolResult(result) = entry(&Item::ToolResult {
         id: "c1".into(),
-        output: done.text.clone(),
+        output: done.text.clone().into(),
         output_kind: done.output_kind,
         metadata: done.metadata.clone(),
         elapsed: done.elapsed,

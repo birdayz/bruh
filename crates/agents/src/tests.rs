@@ -425,7 +425,7 @@ fn results(agent: &Agent) -> Vec<(String, bool)> {
         .filter_map(|item| match item {
             Item::ToolResult {
                 output, is_error, ..
-            } => Some((output.clone(), *is_error)),
+            } => Some((output.to_string(), *is_error)),
             _ => None,
         })
         .collect()

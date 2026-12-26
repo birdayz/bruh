@@ -468,7 +468,7 @@ impl HarnessHost {
                             Item::ToolCall { name, args, .. } => {
                                 ("tool_call".into(), format!("{name}: {args}"))
                             }
-                            Item::ToolResult { output, .. } => ("tool_result".into(), output),
+                            Item::ToolResult { output, .. } => ("tool_result".into(), output.into()),
                         };
                         let room = MAX_BYTES - 1024 - size;
                         let cost =

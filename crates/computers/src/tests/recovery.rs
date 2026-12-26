@@ -240,7 +240,7 @@ fn result_of(records: &[SessionRecord], id: &str) -> (bool, String) {
                 output,
                 is_error,
                 ..
-            }) if result == id => Some((*is_error, output.clone())),
+            }) if result == id => Some((*is_error, output.to_string())),
             _ => None,
         })
         .unwrap_or_else(|| panic!("{id} has a result"))

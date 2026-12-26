@@ -20,7 +20,7 @@ fn script_result(session: &Path, call_id: &str) -> String {
                 output,
                 is_error,
                 ..
-            } if id == call_id => Some((output.clone(), *is_error)),
+            } if id == call_id => Some((output.to_string(), *is_error)),
             _ => None,
         })
         .expect("script tool result");

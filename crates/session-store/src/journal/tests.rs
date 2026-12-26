@@ -129,7 +129,7 @@ fn typed_results_survive_actual_journal_write_read_and_replay() {
     else {
         unreachable!();
     };
-    *output = serde_json::json!({"answer": 42}).to_string();
+    *output = serde_json::json!({"answer": 42}).to_string().into();
     *output_kind = OutputKind::Json;
     metadata.read = None;
     let expected = vec![typed, structured];

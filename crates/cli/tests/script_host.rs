@@ -73,7 +73,7 @@ fn result(loaded: &Loaded) -> (String, bool) {
                 output,
                 is_error,
                 ..
-            } if id == "script-1" => Some((output.clone(), *is_error)),
+            } if id == "script-1" => Some((output.to_string(), *is_error)),
             _ => None,
         })
         .expect("script result in durable provider conversation")
