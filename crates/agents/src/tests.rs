@@ -1004,69 +1004,35 @@ async fn a_creator_silent_after_a_descendant_reply_forwards_nothing() {
     );
 }
 
-/// Sends a sibling's note to `helper` while helper's first provider request is
-/// in flight, so the note joins the turn that answers the request.
-struct NoteWhileAnswering {
-    inner: Arc<Mock>,
-    agents: std::sync::Mutex<Option<Agents>>,
-    calls: std::sync::atomic::AtomicUsize,
-}
-
-#[async_trait]
-impl bruh_core::Provider for NoteWhileAnswering {
-    fn name(&self) -> &str {
-        "mock"
-    }
-    fn default_model(&self) -> &str {
-        "mock-1"
-    }
-    async fn stream(
-        &self,
-        req: bruh_core::provider::Request<'_>,
-        tx: &bruh_core::EventTx,
-    ) -> Result<bruh_core::Response> {
-        if req.system.contains("You are the agent `helper`")
-            && self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
-        {
-            let agents = self
-                .agents
-                .lock()
-                .unwrap()
-                .clone()
-                .expect("agents installed");
-            assert!(matches!(
-                agents.send("peer", "helper", "fyi: unrelated").unwrap(),
-                Sent::Note
-            ));
-        }
-        self.inner.stream(req, tx).await
-    }
-}
-
 /// #108: a request is answered with a final message; a note joins the same
 /// turn and the model says nothing to it. The requester still gets the final.
 #[tokio::test]
 async fn silence_to_a_joined_note_keeps_the_answer_already_given() {
-    let provider = Arc::new(NoteWhileAnswering {
-        inner: script(serde_json::json!([
+    let (provider, mut entered) = awaits::Gated::new(
+        serde_json::json!([
             { "agent": "helper", "text": "The answer is 42." },
             { "agent": "helper", "usage": { "input": 100, "output": 2 } },
-        ])),
-        agents: std::sync::Mutex::new(None),
-        calls: Default::default(),
-    });
+        ]),
+        &["helper"],
+    );
     let s = session(provider.clone());
     s.agents
         .create(ROOT, create_request("helper"))
         .await
         .unwrap();
     s.agents.create(ROOT, create_request("peer")).await.unwrap();
-    *provider.agents.lock().unwrap() = Some(s.agents.clone());
     s.agents
         .send(ROOT, "helper", "what is the answer?")
         .unwrap();
+    awaits::entered(&mut entered, "helper").await;
+    assert!(matches!(
+        s.agents.send("peer", "helper", "fyi: unrelated").unwrap(),
+        Sent::Note
+    ));
+    provider.open("helper");
+    awaits::entered(&mut entered, "helper").await;
+    provider.open("helper");
     idle(&s.agents).await;
-    *provider.agents.lock().unwrap() = None;
     let helper = s.agents.entry("helper").unwrap();
     assert_eq!(helper.turns, 1, "the note joined the turn that answered");
     assert_eq!(helper.last_reply.as_deref(), Some("The answer is 42."));

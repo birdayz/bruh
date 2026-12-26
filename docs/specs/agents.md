@@ -153,9 +153,11 @@ uphill, below) is headed `[reply from NAME]`.
 It enters the requester's inbox directly with agent origin. Replies are not
 requests and are never automatically answered back to the replying child. If a
 turn consumes a descendant's reply after its original request was already answered,
-its final goes to its creator when there are no current requesters. This lets nested
-agents delegate, go idle, and report the eventual result upward without a polling
-turn or an explicit forwarding send. The fallback only applies to descendant-reply
+its final goes to its creator when there are no current requesters. Only a final
+written after the turn consumed its first descendant reply is eligible to go
+uphill; silence to another reply that joins later does not erase it. This lets
+nested agents delegate, go idle, and report the eventual result upward without
+a polling turn or an explicit forwarding send. The fallback only applies to descendant-reply
 turns, not ordinary notes or human messages; routing always moves up the tree.
 
 Every accepted request gets exactly one reply, and a request that has been

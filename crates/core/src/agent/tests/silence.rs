@@ -47,13 +47,15 @@ const SILENT_THOUGHT: &str =
 
 /// Silence emits no final response: it does not unsay a final already given
 /// in the turn (#108).
-fn assert_silent_completion(events: &[Event]) {
-    assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event, Event::FinalResponse { text: None })),
-        "{events:?}"
-    );
+fn assert_silent_completion(events: &[Event], previous: &str) {
+    let finals: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::FinalResponse { text } => Some(text.as_deref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(finals, [Some(previous)], "{events:?}");
     assert_quiet_completion(events);
 }
 
@@ -98,7 +100,7 @@ async fn silence_answers_a_reply_while_others_are_due() {
     assert_eq!(kinds(a.items()), ["user", "assistant", "user"]);
     assert_eq!(a.cost().steps, 2, "the silent step is accounted");
     assert_eq!(recorded.0.lock().unwrap().usage[1].input, 58_906);
-    assert_silent_completion(&drain(rx));
+    assert_silent_completion(&drain(rx), "both are running");
 
     a.inbox()
         .push_plugin(from_agent("[reply from slow]\nslow verdict", true));

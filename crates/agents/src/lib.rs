@@ -2955,10 +2955,9 @@ impl TurnReply {
                     self.final_text = None;
                 }
                 // A joined reply asks for no answer: the final already given
-                // to a request or after an earlier reply stays the answer
-                // until the model gives another. One given before anything
-                // forwardable (to a human or a note) is not the result to pass
-                // uphill.
+                // to a request read in this turn or after an earlier reply
+                // stays the answer. A final written before anything forwardable
+                // (to a human or a note) is not the result to pass uphill.
                 if let Some(source) = reply_source(text) {
                     if self.ids.is_empty() && self.sources.is_empty() {
                         self.final_text = None;
@@ -3569,7 +3568,7 @@ async fn drive(
             slot.held_said = held
                 .as_ref()
                 .and_then(|_| turn_reply.last().map(str::to_owned));
-            // Silence answers a reply or note; there is nothing to show or pass on.
+            // A successful turn without an eligible final has nothing to display or forward.
             let said_nothing = reply.is_ok() && turn_reply.final_reply().is_none();
             if let Ok(text) = &reply
                 && !said_nothing
