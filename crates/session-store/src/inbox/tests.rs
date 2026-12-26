@@ -227,9 +227,9 @@ fn at(point: &'static str, run: impl FnOnce() -> Result<()> + 'static) {
 /// not forgotten.
 #[test]
 fn forgetting_a_journal_found_settled_keeps_a_turn_that_started_since() {
+    use bruh_core::Item;
     use bruh_core::durable::{Durable, Fact, Outcome};
     use bruh_core::session::SessionRecord;
-    use bruh_core::Item;
     let (_dir, store) = store();
     let (mut writer, path) = journal(&store, "b.jsonl");
     // An earlier turn ended; its marker was left behind (the process died

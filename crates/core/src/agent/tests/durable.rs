@@ -892,7 +892,11 @@ async fn the_working_marker_is_written_before_the_turn_starts() {
     agent.run("go", &tx).await.unwrap();
     let log = log.lock().unwrap().clone();
     assert_eq!(log.first().map(String::as_str), Some("mark"), "{log:?}");
-    assert_eq!(log.get(1).map(String::as_str), Some("TurnStarted"), "{log:?}");
+    assert_eq!(
+        log.get(1).map(String::as_str),
+        Some("TurnStarted"),
+        "{log:?}"
+    );
     assert_eq!(log.last().map(String::as_str), Some("unmark"), "{log:?}");
 }
 
@@ -954,11 +958,13 @@ async fn a_reply_still_owed_keeps_the_journal_in_the_working_index() {
     assert!(fold.needs_work(), "a reply is owed");
     assert_eq!(index.lock().unwrap().last(), Some(&true), "still listed");
 
-    agent
-        .record_fact(Fact::Replied { id: "7".into() })
-        .unwrap();
+    agent.record_fact(Fact::Replied { id: "7".into() }).unwrap();
     assert!(!Durable::fold(&journal(&session)).needs_work());
-    assert_eq!(index.lock().unwrap().last(), Some(&false), "replied: unlisted");
+    assert_eq!(
+        index.lock().unwrap().last(),
+        Some(&false),
+        "replied: unlisted"
+    );
 }
 
 /// #98 (a): an agent that replays a journal reconciles the working index with

@@ -182,7 +182,8 @@ impl FileInbox {
     fn lock_dir(&self) -> Result<std::fs::File> {
         private_dir(&self.dir)?;
         let dir = std::fs::File::open(&self.dir)?;
-        dir.lock().with_context(|| format!("lock {}", self.dir.display()))?;
+        dir.lock()
+            .with_context(|| format!("lock {}", self.dir.display()))?;
         Ok(dir)
     }
 
