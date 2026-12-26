@@ -134,3 +134,124 @@ async fn closing_a_conversation_ends_watch_refuses_dead_inbox_writes_and_reap_re
 
     server.close().await;
 }
+
+/// The context-window request never answers, and drops its sender only when
+/// the watcher stops polling it.
+struct HeldWindow {
+    entered: tokio::sync::Notify,
+    alive: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+}
+
+#[async_trait]
+impl Provider for HeldWindow {
+    fn name(&self) -> &str {
+        "mock"
+    }
+
+    fn default_model(&self) -> &str {
+        "mock-2"
+    }
+
+    async fn stream(
+        &self,
+        _: bruh_core::provider::Request<'_>,
+        _: &bruh_core::EventTx,
+    ) -> Result<bruh_core::provider::Response> {
+        unreachable!("only the context-window lookup uses this provider")
+    }
+
+    async fn context_window(&self, _: &str) -> Option<u64> {
+        let _alive = self.alive.lock().unwrap().take().unwrap();
+        self.entered.notify_one();
+        std::future::pending().await
+    }
+}
+
+struct WindowFactory {
+    inner: Arc<Fixture>,
+    window: Arc<HeldWindow>,
+}
+
+#[async_trait]
+impl Factory for WindowFactory {
+    async fn create(&self, cwd: std::path::PathBuf) -> Result<SessionAgent> {
+        self.inner.create(cwd).await
+    }
+
+    fn provider(&self, id: Option<&ProviderId>) -> Result<Arc<dyn Provider>> {
+        if id.is_some_and(|id| id.kind == "mock" && id.name == "work") {
+            Ok(self.window.clone())
+        } else {
+            self.inner.provider(id)
+        }
+    }
+
+    fn providers(&self) -> Vec<ProviderChoice> {
+        self.inner.providers()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_a_conversation_cancels_the_agent_watcher_context_lookup() {
+    let (dir, fixture, closed, factory) = fixture_with_factory(json!([]), true, None);
+    let (alive, dropped) = tokio::sync::oneshot::channel();
+    let window = Arc::new(HeldWindow {
+        entered: tokio::sync::Notify::new(),
+        alive: Mutex::new(Some(alive)),
+    });
+    let server = Server::new(
+        Arc::new(WindowFactory {
+            inner: factory,
+            window: window.clone(),
+        }),
+        fixture.store.clone(),
+        Options::new(
+            "127.0.0.1:7777".parse().unwrap(),
+            dir.path().into(),
+            dir.path().join("sessions"),
+            TOKEN.into(),
+        )
+        .unwrap(),
+    );
+    let id = create(&server).await;
+    let mut tab = watch(&server, &id).await;
+    let snapshot = next(&mut tab).await;
+    // Let the one-off open lookup finish before adding a new provider to the
+    // view. The following lookup is the agent watcher's change branch.
+    context_windows(&mut tab, &snapshot, &[("root", "128000")]).await;
+    let conversation = server.hub.live(&id).unwrap();
+    conversation
+        .agents()
+        .unwrap()
+        .create(
+            bruh_agents::ROOT,
+            bruh_agents::Create {
+                name: "helper".into(),
+                provider: Some(ProviderId::new("mock", "work")),
+                model: Some("mock-2".into()),
+                effort: None,
+                cwd: dir.path().into(),
+                computer: None,
+                tools: None,
+            },
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), window.entered.notified())
+        .await
+        .expect("the agent watcher never entered the provider lookup");
+
+    tokio::time::timeout(crate::runtime::RESOURCES_DEADLINE * 3, conversation.close())
+        .await
+        .expect("conversation close waited for the stalled provider lookup");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), dropped)
+            .await
+            .expect("the provider lookup outlived the conversation")
+            .is_err()
+    );
+    assert_eq!(closed.load(Ordering::SeqCst), 1);
+    let unfinished = conversation.unfinished().unwrap();
+    assert_eq!(unfinished.watchers, 1, "{unfinished:?}");
+    assert!(!unfinished.messaging, "{unfinished:?}");
+}

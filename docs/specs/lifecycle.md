@@ -101,7 +101,6 @@ Graceful paths: quit, end of input, a handled signal, `agents delete`, a session
 switch (`attach_root`), a web conversation's close. Each wait has a deadline;
 after it, the hard phase runs regardless of how the processes, tools, providers
 or MCP servers behave.
-Known gap: #156.
 
 **Proved: the bounds.** The awaits of each stop are transcribed into a term
 whose worst case is calculated and proved sound against every behaviour of
@@ -125,12 +124,20 @@ processes, tools, providers and servers
 frontends'; `RESOURCES_DEADLINE` (4 s) is what a hosted session's resources
 get to close. The terms are transcribed by hand from the functions they name,
 and only awaits take time in the model: synchronous code and scheduling delay
-do not. A hosted conversation's close joins every task of the conversation
-and closes its session messaging; neither has a deadline of its own (#156). The
-conversation's terms take as instant each task reaching its end once the
-conversation is closed (its root's task the close of the session, a watcher
-the end of the refresh it is in) and the close of the messaging, and count
-the session's close from there.
+do not. A hosted conversation's close joins its root's task, which closes the
+session, together with its watchers; the watchers get `TASKS_DEADLINE` (the
+grace) once the conversation is closed, and one still running then (in a
+provider's context-window lookup, a browser's status, a journal read) is
+aborted: they hold nothing that needs a graceful end. Its session messaging
+then gets `TASKS_DEADLINE` to close, after which its server is aborted. The
+close records how many watchers it aborted and whether it aborted the
+messaging, and reports either as a host diagnostic. The conversation's terms take as instant the root's task reaching
+the close of the session once its loop is told to end, and count from there.
+The Lean model still takes the watchers' join and the messaging's close as
+instant too; with their deadlines a conversation's close takes one `GRACE`
+more than the table says (16.04 s to suspend, 14.04 s to close). The model
+update is tracked in [#170](https://github.com/birdayz/bruh/issues/170).
+Known gap: #170.
 
 **Proved: after the close, nothing is left waiting.** Once an operation table
 is closed no operation is open and none can become open
@@ -515,7 +522,9 @@ A session's resources (MCP servers, computer connections, configuration) get 4 s
 Proved for the awaits of the close: any number of sessions take what one does,
 at most 14.04 s when suspending and 12.04 s when closing
 ([`Bruh.Lifecycle.Deadline.hub_suspend_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean),
-[`Bruh.Lifecycle.Deadline.hub_close_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean)).
+[`Bruh.Lifecycle.Deadline.hub_close_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean));
+with the watchers' and the messaging's deadlines one `GRACE` more.
+Known gap: #170.
 That is the sessions' close alone. The rest of the daemon's stop (the server's
 own waits before it, the host's MCP servers and the final `process::shutdown`
 after it) shares the watchdog's 15 s with it, and the terminal's embedded host

@@ -1417,11 +1417,20 @@ pub struct Registration {
     task: Option<tokio::task::JoinHandle<Result<()>>>,
 }
 impl Registration {
+    /// Revoke the endpoint and wait for its server to end. Dropped before
+    /// that, it aborts the server.
     pub async fn close(mut self) {
         self.revoke();
-        if let Some(task) = self.task.take() {
+        if let Some(task) = self.task.as_mut() {
             let _ = task.await;
         }
+        self.task = None;
+    }
+
+    /// [`Self::close`] within `deadline`; after it the server is aborted.
+    /// Returns whether it ended by itself.
+    pub async fn close_within(self, deadline: std::time::Duration) -> bool {
+        tokio::time::timeout(deadline, self.close()).await.is_ok()
     }
 
     fn revoke(&mut self) {
