@@ -504,31 +504,11 @@ impl Agent {
             *grounding = Default::default();
         }
         if *scanned < records.len() {
-            let ledger = Arc::make_mut(grounding);
-            let resolve = |path: &str| resolve_directory(&cwd, Path::new(path)).display().to_string();
-            let path_of = |args: &str| -> Option<String> {
-                let value: serde_json::Value = serde_json::from_str(args).ok()?;
-                value.get("path")?.as_str().map(String::from)
-            };
-            for record in &records[*scanned..] {
-                match record {
-                    SessionRecord::Item(Item::ToolCall { name, args, .. }) => {
-                        if let Some(path) = path_of(args) {
-                            ledger.touch(name, resolve(&path), true);
-                        }
-                    }
-                    SessionRecord::Execution(trace) => {
-                        for call in &trace.calls {
-                            let local = call.computer.as_deref().is_none_or(|c| c == "local");
-                            if let Some(path) = path_of(&call.arguments) {
-                                let path = if local { resolve(&path) } else { path };
-                                ledger.touch(&call.name, path, local);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            crate::compaction::Grounding::scan(
+                Arc::make_mut(grounding),
+                &records[*scanned..],
+                &cwd,
+            );
             *scanned = records.len();
         }
         let mut grounding = (*self.grounding.1).clone();
@@ -827,6 +807,7 @@ impl Agent {
     /// Install projections a replay built, as `resume` does.
     fn install_replayed(&mut self, plugins: PluginRuntime, state: State) {
         self.plugins = plugins;
+        self.grounding = Default::default();
         self.state = state;
         self.startup_effort = None;
         self.working = crate::durable::Durable::fold(self.records()).working;
@@ -1592,8 +1573,10 @@ impl Agent {
             .ok_or_else(|| anyhow::anyhow!("no compactor configured"))?;
         let before = self.state.len();
         let history = self.state.items().to_vec();
+        let provider = self.provider.id();
+        let model = self.state.model().to_string();
         let result = self
-            .during_controls(compactor.compact(&history, &mut cx), tx)
+            .during_controls(compactor.compact(&history, &provider, &model, &mut cx), tx)
             .await?
             .context("compaction failed");
         self.flush_auxiliary(tx)?;

@@ -43,6 +43,24 @@ const RECENT_BYTES: usize = 32 * 1024;
 const SUMMARY_BYTES: usize = 64 * 1024;
 const SUMMARY_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// The strategy fields of a scope that has them all ([`Config`], [`Override`]).
+macro_rules! strategy_of {
+    ($scope:expr) => {
+        Strategy {
+            prompt: $scope.prompt,
+            summary_chars: $scope.summary_chars,
+            tail_items: $scope.tail_items,
+            tail_bytes: $scope.tail_bytes,
+            file_ledger: $scope.file_ledger,
+            reattach_bytes: $scope.reattach_bytes,
+            reattach_file_bytes: $scope.reattach_file_bytes,
+            transcript: $scope.transcript,
+            mask: $scope.mask,
+            mask_min_freed_percent: $scope.mask_min_freed_percent,
+        }
+    };
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Engine {
@@ -68,31 +86,41 @@ pub struct Config {
     /// Triggers for a provider type, instance and/or model.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<Override>,
-    /// What the summary is asked to keep; [`Prompt::Default`] when unset.
-    #[serde(skip_serializing_if = "is_default")]
-    pub prompt: Prompt,
-    /// Upper bound on the summary the prompt asks for, in characters.
+    /// The summary instruction; [`Prompt::Default`] when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<Prompt>,
+    /// The summary length the instruction asks for, in characters (12000).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary_chars: Option<usize>,
-    /// Most items of recent history kept verbatim after the summary.
+    /// Most items of recent history kept verbatim after the checkpoint (32).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tail_items: Option<usize>,
-    /// Most serialized bytes of recent history kept verbatim after the summary.
+    /// Most serialized bytes of recent history kept verbatim (32 KiB).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tail_bytes: Option<usize>,
-    /// After the summary, ground the checkpoint in what the tools did: the
-    /// files read and modified, the current content of the most recently
-    /// modified local files, and a transcript file of the replaced history.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub reground: bool,
-    /// Before summarizing, replace large old tool results with previews and
-    /// keep everything else verbatim; summarize only when that frees too little.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub mask: bool,
-}
-
-fn is_default<T: Default + PartialEq>(value: &T) -> bool {
-    *value == T::default()
+    /// List the files read and modified through the file tools after the
+    /// summary, built from the session's tool calls (off).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_ledger: Option<bool>,
+    /// Attach the current content of the most recently modified local files,
+    /// read from disk, up to this many bytes in all; 0 is off (the default).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reattach_bytes: Option<usize>,
+    /// The most bytes attached of any one file (12 KiB).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reattach_file_bytes: Option<usize>,
+    /// Write the replaced history to a transcript file in the session
+    /// scratchpad and point to it from the checkpoint (off).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<bool>,
+    /// Replace large old tool results with previews before summarizing, and
+    /// summarize only when that frees too little (off).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mask: Option<bool>,
+    /// The share of history (1–100) masking must free to be used instead of a
+    /// summary (30).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mask_min_freed_percent: Option<u64>,
 }
 
 /// The summary instruction.
@@ -107,28 +135,26 @@ pub enum Prompt {
     Checkpoint,
 }
 
-/// How a compactor shapes its replacement: what it asks the summarizer for and
-/// how much recent history it keeps verbatim.
+/// The built-in strategies' settings for one request, every field resolved:
+/// what the summarizer is asked for, how much recent history stays verbatim,
+/// what grounds the checkpoint, and whether masking comes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shape {
     pub prompt: Prompt,
     pub summary_chars: usize,
     pub tail_items: usize,
     pub tail_bytes: usize,
-    pub reground: bool,
+    pub file_ledger: bool,
+    pub reattach_bytes: usize,
+    pub reattach_file_bytes: usize,
+    pub transcript: bool,
     pub mask: bool,
+    pub mask_min_freed_percent: u64,
 }
 
 impl Default for Shape {
     fn default() -> Self {
-        Shape {
-            prompt: Prompt::Default,
-            summary_chars: SUMMARY_CHARS,
-            tail_items: RECENT_ITEMS,
-            tail_bytes: RECENT_BYTES,
-            reground: false,
-            mask: false,
-        }
+        Strategy::default().shape()
     }
 }
 
@@ -142,6 +168,97 @@ impl Shape {
             Prompt::Checkpoint => format!(
                 "{CHECKPOINT_PROMPT} Stay under {chars} characters. Return only the checkpoint."
             ),
+        }
+    }
+
+    /// Whether this reads [`InterceptorCx::grounding`].
+    fn grounded(&self) -> bool {
+        self.file_ledger || self.reattach_bytes > 0 || self.transcript
+    }
+}
+
+/// The longest summary that may be asked for: a checkpoint over
+/// `SUMMARY_BYTES / 2` is refused, and characters may take several bytes.
+const MAX_SUMMARY_CHARS: usize = 24_000;
+const DEFAULT_REATTACH_FILE_BYTES: usize = 12 * 1024;
+const DEFAULT_MASK_MIN_FREED_PERCENT: u64 = 30;
+
+/// The strategy settings of one scope (the global section or an override);
+/// an unset field falls through to a wider scope, then to the default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Strategy {
+    pub prompt: Option<Prompt>,
+    pub summary_chars: Option<usize>,
+    pub tail_items: Option<usize>,
+    pub tail_bytes: Option<usize>,
+    pub file_ledger: Option<bool>,
+    pub reattach_bytes: Option<usize>,
+    pub reattach_file_bytes: Option<usize>,
+    pub transcript: Option<bool>,
+    pub mask: Option<bool>,
+    pub mask_min_freed_percent: Option<u64>,
+}
+
+impl Strategy {
+    fn is_empty(&self) -> bool {
+        *self == Strategy::default()
+    }
+
+    fn validate(&self, at: &str) -> Result<()> {
+        for (name, value) in [
+            ("tail_items", self.tail_items),
+            ("tail_bytes", self.tail_bytes),
+            ("reattach_file_bytes", self.reattach_file_bytes),
+        ] {
+            anyhow::ensure!(value != Some(0), "{at}.{name} must be positive");
+        }
+        if let Some(chars) = self.summary_chars {
+            anyhow::ensure!(
+                (1..=MAX_SUMMARY_CHARS).contains(&chars),
+                "{at}.summary_chars must be 1..={MAX_SUMMARY_CHARS}, not {chars}"
+            );
+        }
+        if let Some(percent) = self.mask_min_freed_percent {
+            anyhow::ensure!(
+                (1..=100).contains(&percent),
+                "{at}.mask_min_freed_percent must be 1..=100, not {percent}"
+            );
+        }
+        Ok(())
+    }
+
+    /// This scope's settings, with `wider`'s where this one sets none.
+    fn over(self, wider: Strategy) -> Strategy {
+        Strategy {
+            prompt: self.prompt.or(wider.prompt),
+            summary_chars: self.summary_chars.or(wider.summary_chars),
+            tail_items: self.tail_items.or(wider.tail_items),
+            tail_bytes: self.tail_bytes.or(wider.tail_bytes),
+            file_ledger: self.file_ledger.or(wider.file_ledger),
+            reattach_bytes: self.reattach_bytes.or(wider.reattach_bytes),
+            reattach_file_bytes: self.reattach_file_bytes.or(wider.reattach_file_bytes),
+            transcript: self.transcript.or(wider.transcript),
+            mask: self.mask.or(wider.mask),
+            mask_min_freed_percent: self.mask_min_freed_percent.or(wider.mask_min_freed_percent),
+        }
+    }
+
+    fn shape(self) -> Shape {
+        Shape {
+            prompt: self.prompt.unwrap_or_default(),
+            summary_chars: self.summary_chars.unwrap_or(SUMMARY_CHARS),
+            tail_items: self.tail_items.unwrap_or(RECENT_ITEMS),
+            tail_bytes: self.tail_bytes.unwrap_or(RECENT_BYTES),
+            file_ledger: self.file_ledger.unwrap_or(false),
+            reattach_bytes: self.reattach_bytes.unwrap_or(0),
+            reattach_file_bytes: self
+                .reattach_file_bytes
+                .unwrap_or(DEFAULT_REATTACH_FILE_BYTES),
+            transcript: self.transcript.unwrap_or(false),
+            mask: self.mask.unwrap_or(false),
+            mask_min_freed_percent: self
+                .mask_min_freed_percent
+                .unwrap_or(DEFAULT_MASK_MIN_FREED_PERCENT),
         }
     }
 }
@@ -161,34 +278,35 @@ impl Config {
                 "{at}: a provider name or model, when given, must not be empty"
             );
             anyhow::ensure!(
-                entry.settings().trigger(&at)?.is_some(),
-                "{at} sets no trigger: give trigger_percent or trigger_tokens"
+                entry.settings().trigger(&at)?.is_some() || !entry.strategy().is_empty(),
+                "{at} sets nothing: give a trigger or a strategy setting"
             );
+            entry.strategy().validate(&at)?;
             anyhow::ensure!(
                 seen.insert((&entry.provider.kind, &entry.provider.name, &entry.model)),
                 "{at} repeats an earlier entry's provider and model"
             );
         }
-        for (name, value) in [
-            ("summary_chars", self.summary_chars),
-            ("tail_items", self.tail_items),
-            ("tail_bytes", self.tail_bytes),
-        ] {
-            anyhow::ensure!(value != Some(0), "compaction.{name} must be positive");
-        }
+        self.strategy().validate("compaction")?;
         Ok(())
     }
 
-    pub fn shape(&self) -> Shape {
-        let default = Shape::default();
-        Shape {
-            prompt: self.prompt,
-            summary_chars: self.summary_chars.unwrap_or(default.summary_chars),
-            tail_items: self.tail_items.unwrap_or(default.tail_items),
-            tail_bytes: self.tail_bytes.unwrap_or(default.tail_bytes),
-            reground: self.reground,
-            mask: self.mask,
+    /// The strategy settings of every scope, resolved per request like the
+    /// triggers.
+    pub fn strategies(&self) -> Strategies {
+        Strategies {
+            global: self.strategy(),
+            overrides: self
+                .overrides
+                .iter()
+                .filter(|entry| !entry.strategy().is_empty())
+                .map(|entry| (entry.clone(), entry.strategy()))
+                .collect(),
         }
+    }
+
+    fn strategy(&self) -> Strategy {
+        strategy_of!(self)
     }
 
     /// Everything that decides when this configuration compacts, validated.
@@ -242,7 +360,7 @@ impl TriggerSettings {
 
 /// A trigger for the provider type `provider.type`, narrowed to one instance
 /// by `provider.name` and/or to one model by `model`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Override {
     pub provider: ProviderMatch,
@@ -252,9 +370,33 @@ pub struct Override {
     pub trigger_percent: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<Prompt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_chars: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_items: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_ledger: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reattach_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reattach_file_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_min_freed_percent: Option<u64>,
 }
 
 impl Override {
+    fn strategy(&self) -> Strategy {
+        strategy_of!(self)
+    }
+
     fn settings(&self) -> TriggerSettings {
         TriggerSettings {
             trigger_percent: self.trigger_percent,
@@ -279,7 +421,7 @@ impl Override {
 }
 
 /// A provider type, and optionally one of its instances.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderMatch {
     #[serde(rename = "type")]
@@ -315,6 +457,38 @@ impl Triggers {
             .map(|(_, trigger)| *trigger)
             .or(self.global)
             .unwrap_or_default()
+    }
+}
+
+/// All the strategy configuration of one compactor generation: a pure value,
+/// resolved per request for the provider instance and model it calls.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Strategies {
+    global: Strategy,
+    overrides: Vec<(Override, Strategy)>,
+}
+
+impl Strategies {
+    /// Field by field, the most specific matching entry that sets it, then
+    /// the global section, then the default.
+    pub fn resolve(&self, provider: &crate::provider::ProviderId, model: &str) -> Shape {
+        let mut matching: Vec<_> = self
+            .overrides
+            .iter()
+            .filter(|(entry, _)| entry.matches(provider, model))
+            .collect();
+        matching.sort_by_key(|(entry, _)| entry.specificity());
+        matching
+            .into_iter()
+            .fold(self.global, |wider, (_, narrower)| narrower.over(wider))
+            .shape()
+    }
+
+    /// Whether any scope reads [`InterceptorCx::grounding`].
+    fn grounded(&self) -> bool {
+        std::iter::once(&self.global)
+            .chain(self.overrides.iter().map(|(_, strategy)| strategy))
+            .any(|strategy| strategy.over(self.global).shape().grounded())
     }
 }
 
@@ -381,13 +555,26 @@ pub trait Compactor: Send {
         history: &[Item],
         cx: &mut dyn InterceptorCx,
     ) -> Result<Option<Vec<Item>>>;
+
+    /// [`compact`](Self::compact) with the built-in strategies' settings
+    /// resolved for this request's provider and model. An engine that takes
+    /// no settings ignores them.
+    async fn compact_with(
+        &mut self,
+        history: &[Item],
+        shape: &Shape,
+        cx: &mut dyn InterceptorCx,
+    ) -> Result<Option<Vec<Item>>> {
+        let _ = shape;
+        self.compact(history, cx).await
+    }
 }
 
 /// One managed compactor generation: the engine and when it runs.
 pub struct Instance {
     triggers: Triggers,
     engine: Mutex<Box<dyn Compactor>>,
-    grounding: bool,
+    strategies: Strategies,
 }
 
 impl Instance {
@@ -399,7 +586,7 @@ impl Instance {
         Instance {
             triggers,
             engine: Mutex::new(engine),
-            grounding: false,
+            strategies: Strategies::default(),
         }
     }
 
@@ -410,7 +597,11 @@ impl Instance {
     /// Whether the engine reads [`InterceptorCx::grounding`], so the agent
     /// keeps the file ledger only when it is used.
     pub fn wants_grounding(&self) -> bool {
-        self.grounding
+        self.strategies.grounded()
+    }
+
+    pub fn strategies(&self) -> &Strategies {
+        &self.strategies
     }
 
     #[cfg(test)]
@@ -433,14 +624,24 @@ impl SharedCompactor {
     pub(crate) async fn compact(
         &self,
         history: &[Item],
+        provider: &crate::provider::ProviderId,
+        model: &str,
         cx: &mut dyn InterceptorCx,
     ) -> Result<Option<Vec<Item>>> {
         let instance = self.0.pin()?;
-        instance.engine.lock().await.compact(history, cx).await
+        let shape = instance.strategies.resolve(provider, model);
+        instance
+            .engine
+            .lock()
+            .await
+            .compact_with(history, &shape, cx)
+            .await
     }
 
     pub(crate) fn wants_grounding(&self) -> bool {
-        self.0.pin().is_ok_and(|instance| instance.grounding)
+        self.0
+            .pin()
+            .is_ok_and(|instance| instance.wants_grounding())
     }
 
     /// The trigger for the provider instance and model this call goes to.
@@ -676,11 +877,12 @@ impl ModelInterceptor for CompactorInterceptor {
         let instance = self.compactor.0.pin()?;
         let trigger = instance.triggers.resolve(&sent.provider, &sent.model);
         if should_compact(&sent, trigger) {
+            let shape = instance.strategies.resolve(&sent.provider, &sent.model);
             let history = instance
                 .engine
                 .lock()
                 .await
-                .compact(&call.history, cx)
+                .compact_with(&call.history, &shape, cx)
                 .await
                 .context("automatic compaction failed")?
                 .filter(|history| history != &call.history);
@@ -714,16 +916,14 @@ pub fn build(config: Config) -> Instance {
     let engine: Box<dyn Compactor> = match config.engine {
         Engine::Default => Box::new(LlmCompactor {
             structured_output: config.structured_output,
-            shape: config.shape(),
         }),
         Engine::Chunked => Box::new(ChunkedCompactor {
             structured_output: config.structured_output,
-            shape: config.shape(),
             ..Default::default()
         }),
     };
     let mut instance = Instance::boxed(engine, config.triggers());
-    instance.grounding = config.reground;
+    instance.strategies = config.strategies();
     instance
 }
 
@@ -732,7 +932,6 @@ pub fn build(config: Config) -> Instance {
 #[derive(Default)]
 pub struct LlmCompactor {
     structured_output: bool,
-    shape: Shape,
 }
 
 #[async_trait]
@@ -742,11 +941,20 @@ impl Compactor for LlmCompactor {
         history: &[Item],
         cx: &mut dyn InterceptorCx,
     ) -> Result<Option<Vec<Item>>> {
-        let Some((user_at, tail_at)) = compaction_boundary(history, &self.shape) else {
+        self.compact_with(history, &Shape::default(), cx).await
+    }
+
+    async fn compact_with(
+        &mut self,
+        history: &[Item],
+        shape: &Shape,
+        cx: &mut dyn InterceptorCx,
+    ) -> Result<Option<Vec<Item>>> {
+        let Some((user_at, tail_at)) = compaction_boundary(history, shape) else {
             return Ok(None);
         };
-        if self.shape.mask
-            && let Some(masked) = mask(history, tail_at)
+        if shape.mask
+            && let Some(masked) = mask(history, tail_at, shape.mask_min_freed_percent)
         {
             return Ok(Some(masked));
         }
@@ -764,7 +972,7 @@ impl Compactor for LlmCompactor {
         } else {
             "Return only the summary text."
         };
-        let prompt = self.shape.prompt();
+        let prompt = shape.prompt();
         request.items.push(Item::user(format!(
             "{prompt}\nDo not continue the task or call tools. The latest user instruction and \
              recent exchanges will also be retained verbatim. {format_instruction}"
@@ -773,7 +981,7 @@ impl Compactor for LlmCompactor {
         cx.progress("compaction", 0, bytes);
         let summary = request_summary(request, cx).await?;
         cx.progress("compaction", bytes, bytes);
-        let summary = ground(summary, &history[..tail_at], &self.shape, cx.grounding().cloned()).await;
+        let summary = ground(summary, &history[..tail_at], shape, cx.grounding().cloned()).await;
         Ok(Some(replacement(history, user_at, tail_at, summary)))
     }
 }
@@ -784,7 +992,6 @@ impl Compactor for LlmCompactor {
 #[derive(Default)]
 pub struct ChunkedCompactor {
     structured_output: bool,
-    shape: Shape,
     pending: Option<SummaryProgress>,
 }
 
@@ -801,18 +1008,27 @@ impl Compactor for ChunkedCompactor {
         history: &[Item],
         cx: &mut dyn InterceptorCx,
     ) -> Result<Option<Vec<Item>>> {
-        let Some((user_at, tail_at)) = compaction_boundary(history, &self.shape) else {
+        self.compact_with(history, &Shape::default(), cx).await
+    }
+
+    async fn compact_with(
+        &mut self,
+        history: &[Item],
+        shape: &Shape,
+        cx: &mut dyn InterceptorCx,
+    ) -> Result<Option<Vec<Item>>> {
+        let Some((user_at, tail_at)) = compaction_boundary(history, shape) else {
             self.pending = None;
             return Ok(None);
         };
-        if self.shape.mask
-            && let Some(masked) = mask(history, tail_at)
+        if shape.mask
+            && let Some(masked) = mask(history, tail_at, shape.mask_min_freed_percent)
         {
             self.pending = None;
             return Ok(Some(masked));
         }
-        let summary = self.summarize(&history[..tail_at], cx).await?;
-        let summary = ground(summary, &history[..tail_at], &self.shape, cx.grounding().cloned()).await;
+        let summary = self.summarize(&history[..tail_at], shape, cx).await?;
+        let summary = ground(summary, &history[..tail_at], shape, cx.grounding().cloned()).await;
         Ok(Some(replacement(history, user_at, tail_at, summary)))
     }
 }
@@ -829,7 +1045,7 @@ fn compaction_boundary(history: &[Item], shape: &Shape) -> Option<(usize, usize)
 }
 
 /// What the session's tools did, as the agent saw it: the input to
-/// [`Shape::reground`].
+/// [`Shape`]'s file ledger, reattached files and transcript.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Grounding {
     /// A local directory the model can read, for the transcript file.
@@ -849,6 +1065,40 @@ pub struct FileTouch {
 }
 
 impl Grounding {
+    /// Record the file tool calls of journal records, direct and nested in
+    /// a script; relative local paths are taken against `cwd`.
+    pub fn scan(&mut self, records: &[crate::session::SessionRecord], cwd: &std::path::Path) {
+        use crate::session::SessionRecord;
+        let resolve = |path: &str| {
+            crate::execution::normalize_path(&cwd.join(path))
+                .display()
+                .to_string()
+        };
+        let path_of = |args: &str| -> Option<String> {
+            let value: serde_json::Value = serde_json::from_str(args).ok()?;
+            value.get("path")?.as_str().map(String::from)
+        };
+        for record in records {
+            match record {
+                SessionRecord::Item(Item::ToolCall { name, args, .. }) => {
+                    if let Some(path) = path_of(args) {
+                        self.touch(name, resolve(&path), true);
+                    }
+                }
+                SessionRecord::Execution(trace) => {
+                    for call in &trace.calls {
+                        let local = call.computer.as_deref().is_none_or(|c| c == "local");
+                        if let Some(path) = path_of(&call.arguments) {
+                            let path = if local { resolve(&path) } else { path };
+                            self.touch(&call.name, path, local);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Record one file tool call. `name` is the tool's (or a script's nested
     /// call's) name; other tools are ignored.
     pub fn touch(&mut self, name: &str, path: String, local: bool) {
@@ -870,8 +1120,6 @@ impl Grounding {
     }
 }
 
-const GROUND_FILE_BYTES: usize = 12 * 1024;
-const GROUND_TOTAL_BYTES: usize = 32 * 1024;
 const GROUND_PATHS: usize = 60;
 const GROUND_RESULT_BYTES: usize = 64 * 1024;
 
@@ -884,7 +1132,7 @@ async fn ground(
     shape: &Shape,
     grounding: Option<Grounding>,
 ) -> String {
-    if !shape.reground {
+    if !shape.grounded() {
         return summary;
     }
     let Some(grounding) = grounding else {
@@ -906,17 +1154,20 @@ async fn ground(
         }
         text
     };
-    if !modified.is_empty() || !read.is_empty() {
+    if shape.file_ledger && (!modified.is_empty() || !read.is_empty()) {
         out.push_str("\n\n## Files (from the session's tool calls, oldest first)");
         if !modified.is_empty() {
             let paths: Vec<&str> = modified.iter().map(|f| f.path.as_str()).collect();
-            out.push_str(&format!("\nModified (they exist on disk with these changes):\n- {}", list(&paths)));
+            out.push_str(&format!(
+                "\nModified (they exist on disk with these changes):\n- {}",
+                list(&paths)
+            ));
         }
         if !read.is_empty() {
             out.push_str(&format!("\nRead:\n- {}", list(&read)));
         }
     }
-    let mut budget = GROUND_TOTAL_BYTES;
+    let mut budget = shape.reattach_bytes;
     let mut shown = Vec::new();
     for file in modified.iter().rev().filter(|f| f.local) {
         if budget < 512 {
@@ -928,18 +1179,25 @@ async fn ground(
         let Ok(text) = String::from_utf8(bytes) else {
             continue;
         };
-        let limit = budget.min(GROUND_FILE_BYTES);
+        let limit = budget.min(shape.reattach_file_bytes);
         let mut end = text.len().min(limit);
         while !text.is_char_boundary(end) {
             end -= 1;
         }
         let note = if end < text.len() {
-            format!(" (first {end} of {} bytes; read the rest when needed)", text.len())
+            format!(
+                " (first {end} of {} bytes; read the rest when needed)",
+                text.len()
+            )
         } else {
             String::new()
         };
         budget -= end;
-        shown.push(format!("### {}{note}\n```\n{}\n```", file.path, &text[..end]));
+        shown.push(format!(
+            "### {}{note}\n```\n{}\n```",
+            file.path,
+            &text[..end]
+        ));
     }
     if !shown.is_empty() {
         out.push_str(
@@ -948,7 +1206,8 @@ async fn ground(
         );
         out.push_str(&shown.join("\n"));
     }
-    if let Some(dir) = &grounding.scratchpad
+    if shape.transcript
+        && let Some(dir) = &grounding.scratchpad
         && let Some(path) = write_transcript(dir, replaced).await
     {
         out.push_str(&format!(
@@ -966,8 +1225,14 @@ async fn write_transcript(dir: &std::path::Path, items: &[Item]) -> Option<std::
     let mut text = String::new();
     for item in items {
         match item {
-            Item::Message { role, text: body, .. } => {
-                let who = if *role == Role::User { "user" } else { "assistant" };
+            Item::Message {
+                role, text: body, ..
+            } => {
+                let who = if *role == Role::User {
+                    "user"
+                } else {
+                    "assistant"
+                };
                 text.push_str(&format!("\n## {who}\n{body}\n"));
             }
             Item::Reasoning { .. } => {}
@@ -1004,12 +1269,10 @@ async fn write_transcript(dir: &std::path::Path, items: &[Item]) -> Option<std::
     Some(path)
 }
 
-const MASK_MIN_FREED: f64 = 0.3;
-
 /// Old tool results outside the retained suffix, replaced by the previews the
 /// summarizer sees, everything else verbatim; `None` when that frees less than
-/// [`MASK_MIN_FREED`] of the history, so a summary is needed instead.
-fn mask(history: &[Item], tail_at: usize) -> Option<Vec<Item>> {
+/// `min_freed_percent` of the history, so a summary is needed instead.
+fn mask(history: &[Item], tail_at: usize, min_freed_percent: u64) -> Option<Vec<Item>> {
     let before: usize = history.iter().map(item_bytes).sum();
     let mut masked = summary_input(&history[..tail_at]);
     // summary_input also drops provider-native replay data; keep it here, so
@@ -1021,7 +1284,8 @@ fn mask(history: &[Item], tail_at: usize) -> Option<Vec<Item>> {
     }
     masked.extend_from_slice(&history[tail_at..]);
     let after: usize = masked.iter().map(item_bytes).sum();
-    (before > 0 && (before - after.min(before)) as f64 / before as f64 >= MASK_MIN_FREED).then_some(masked)
+    let freed = before.saturating_sub(after);
+    (before > 0 && freed * 100 >= before * min_freed_percent as usize).then_some(masked)
 }
 
 fn replacement(history: &[Item], user_at: usize, tail_at: usize, summary: String) -> Vec<Item> {
@@ -1118,7 +1382,12 @@ fn recent_tail_within(history: &[Item], max_items: usize, max_bytes: usize) -> u
 }
 
 impl ChunkedCompactor {
-    async fn summarize(&mut self, history: &[Item], cx: &mut dyn InterceptorCx) -> Result<String> {
+    async fn summarize(
+        &mut self,
+        history: &[Item],
+        shape: &Shape,
+        cx: &mut dyn InterceptorCx,
+    ) -> Result<String> {
         let mut summary_items = crate::encode::encode(&summary_input(history)).items;
         crate::result::project(&mut summary_items);
         summary_items.push(Item::user(SUMMARY_REQUEST));
@@ -1127,8 +1396,7 @@ impl ChunkedCompactor {
             self.pending = None;
             cx.progress("compaction", 0, bytes);
             let summary =
-                request_chunk_summary(summary_items, self.structured_output, &self.shape, cx)
-                    .await?;
+                request_chunk_summary(summary_items, self.structured_output, shape, cx).await?;
             cx.progress("compaction", bytes, bytes);
             return Ok(summary);
         }
@@ -1162,7 +1430,7 @@ impl ChunkedCompactor {
             let checkpoint = request_chunk_summary(
                 fragment_items(&pending.checkpoint, &remaining[..end]),
                 self.structured_output,
-                &self.shape,
+                shape,
                 cx,
             )
             .await
@@ -2033,8 +2301,7 @@ mod tests {
                 name: name.map(Into::into),
             },
             model: model.map(Into::into),
-            trigger_percent: None,
-            trigger_tokens: None,
+            ..Default::default()
         }
     }
 

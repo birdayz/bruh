@@ -339,41 +339,149 @@ async fn default_cancellation_and_deadline_never_launch_more_requests() {
     }
 }
 
+fn provider() -> crate::provider::ProviderId {
+    crate::provider::ProviderId::new("anthropic", "default")
+}
+
+fn shaped(yaml: &str) -> Shape {
+    let config: Config = serde_json::from_str(yaml).unwrap();
+    config.validate().unwrap();
+    config.strategies().resolve(&provider(), "model")
+}
+
+#[test]
+fn strategy_settings_default_to_the_unchanged_behaviour() {
+    let shape = Config::default().strategies().resolve(&provider(), "model");
+    assert_eq!(shape, Shape::default());
+    assert_eq!(shape.prompt, Prompt::Default);
+    assert_eq!(
+        (shape.summary_chars, shape.tail_items, shape.tail_bytes),
+        (12_000, 32, 32 * 1024)
+    );
+    assert!(!shape.file_ledger && !shape.transcript && !shape.mask);
+    assert_eq!(shape.reattach_bytes, 0);
+    assert!(!Config::default().strategies().grounded());
+}
+
+#[test]
+fn overrides_set_strategy_fields_most_specific_first_and_fall_through_per_field() {
+    let config: Config = serde_json::from_str(
+        r#"{"prompt": "checkpoint", "summary_chars": 9000, "overrides": [
+            {"provider": {"type": "anthropic"}, "summary_chars": 15000, "mask": true},
+            {"provider": {"type": "anthropic"}, "model": "model", "mask": false, "trigger_tokens": 100000},
+            {"provider": {"type": "other"}, "reattach_bytes": 4096}]}"#,
+    )
+    .unwrap();
+    config.validate().unwrap();
+    let strategies = config.strategies();
+    let shape = strategies.resolve(&provider(), "model");
+    assert_eq!(
+        shape.prompt,
+        Prompt::Checkpoint,
+        "global, where no entry sets it"
+    );
+    assert_eq!(shape.summary_chars, 15_000, "the provider entry");
+    assert!(!shape.mask, "the model entry beats the provider entry");
+    let other_model = strategies.resolve(&provider(), "another");
+    assert!(other_model.mask);
+    let elsewhere = strategies.resolve(&crate::provider::ProviderId::new("x", "y"), "model");
+    assert_eq!(elsewhere.summary_chars, 9000);
+    assert!(strategies.grounded(), "one scope reattaches files");
+    assert_eq!(
+        config.triggers().resolve(&provider(), "model"),
+        Trigger::Tokens(100_000)
+    );
+}
+
+#[test]
+fn strategy_settings_are_validated_in_every_scope() {
+    for yaml in [
+        r#"{"summary_chars": 0}"#,
+        r#"{"summary_chars": 30000}"#,
+        r#"{"tail_items": 0}"#,
+        r#"{"tail_bytes": 0}"#,
+        r#"{"reattach_file_bytes": 0}"#,
+        r#"{"mask_min_freed_percent": 0}"#,
+        r#"{"mask_min_freed_percent": 101}"#,
+        r#"{"overrides": [{"provider": {"type": "a"}, "tail_items": 0}]}"#,
+        r#"{"overrides": [{"provider": {"type": "a"}}]}"#,
+        r#"{"unknown_setting": 1}"#,
+    ] {
+        let parsed = serde_json::from_str::<Config>(yaml);
+        assert!(
+            parsed.is_err() || parsed.unwrap().validate().is_err(),
+            "accepted {yaml}"
+        );
+    }
+    shaped(
+        r#"{"overrides": [{"provider": {"type": "a"}, "prompt": "checkpoint"}], "reattach_bytes": 0}"#,
+    );
+}
+
 #[tokio::test]
-async fn shape_sets_the_prompt_and_the_verbatim_tail() {
+async fn the_prompt_and_its_length_reach_the_summary_request_as_its_last_item() {
     let (history, mut cx) = fixture();
     cx.reply = vec![Item::assistant("checkpoint")];
-    let config = Config {
-        prompt: Prompt::Checkpoint,
-        summary_chars: Some(5000),
-        tail_items: Some(1),
-        ..Default::default()
-    };
-    config.validate().unwrap();
-    let mut compactor = LlmCompactor {
-        structured_output: false,
-        shape: config.shape(),
-    };
-    let compacted = compactor.compact(&history, &mut cx).await.unwrap().unwrap();
-    let Some(Item::Message { text, .. }) = cx.seen[0].items.last() else {
+    let shape = shaped(r#"{"prompt": "checkpoint", "summary_chars": 5000}"#);
+    LlmCompactor::default()
+        .compact_with(&history, &shape, &mut cx)
+        .await
+        .unwrap()
+        .unwrap();
+    let request = &cx.seen[0];
+    // Cache-friendly: the conversation is resent unchanged and the instruction
+    // comes after it.
+    assert_eq!(
+        request.items[..request.items.len() - 1],
+        cx.conversation.items[..]
+    );
+    let Some(Item::Message { text, .. }) = request.items.last() else {
         panic!("summary instruction")
     };
     assert!(text.starts_with(CHECKPOINT_PROMPT));
     assert!(text.contains("under 5000 characters"));
-    let newest = newest_exchange(&history);
+    let Some(Item::Message { text, .. }) = ChunkedCompactor::default()
+        .compact_with(&history, &shape, &mut cx)
+        .await
+        .unwrap()
+        .map(|h| h[0].clone())
+    else {
+        panic!("checkpoint")
+    };
+    assert!(text.contains("checkpoint"));
+    assert!(cx.seen[1].system.starts_with(CHECKPOINT_PROMPT));
+}
+
+#[tokio::test]
+async fn the_tail_settings_bound_the_verbatim_suffix() {
+    let mut history = vec![Item::user("work")];
+    for i in 0..10 {
+        history.extend(result(&format!("c{i}"), "small"));
+    }
+    let (_, mut cx) = fixture();
+    cx.reply = vec![Item::assistant("checkpoint")];
+    let kept = |shape: &Shape| {
+        let tail = recent_tail_within(&history, shape.tail_items, shape.tail_bytes);
+        history.len() - tail
+    };
     assert_eq!(
-        &compacted[compacted.len() - (history.len() - newest)..],
-        &history[newest..]
+        kept(&Shape::default()),
+        history.len(),
+        "all of it fits the default"
     );
-    assert!(compacted.len() <= 2 + history.len() - newest);
-    assert!(
-        Config {
-            tail_bytes: Some(0),
-            ..Default::default()
-        }
-        .validate()
-        .is_err()
+    assert_eq!(kept(&shaped(r#"{"tail_items": 4}"#)), 4);
+    assert_eq!(
+        kept(&shaped(r#"{"tail_bytes": 1}"#)),
+        2,
+        "the newest exchange whatever its size"
     );
+    let compacted = LlmCompactor::default()
+        .compact_with(&history, &shaped(r#"{"tail_items": 4}"#), &mut cx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(compacted.len(), 2 + 4);
+    assert!(compacted.ends_with(&history[history.len() - 4..]));
 }
 
 fn result(id: &str, output: &str) -> [Item; 2] {
@@ -405,8 +513,59 @@ fn the_ledger_keeps_each_file_once_at_its_last_touch_and_remembers_writes() {
     ledger.touch("read", "/b".into(), true);
     ledger.touch("read.text", "/a".into(), true);
     ledger.touch("bash", "/c".into(), true);
-    let files: Vec<_> = ledger.files.iter().map(|f| (f.path.as_str(), f.modified)).collect();
+    let files: Vec<_> = ledger
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.modified))
+        .collect();
     assert_eq!(files, [("/b", false), ("/a", true)]);
+}
+
+#[test]
+fn the_ledger_reads_direct_and_nested_file_calls_from_the_journal() {
+    use crate::session::{ExecutionTrace, SessionRecord};
+    let nested = |name: &str, args: &str, computer: &str| crate::tool::ExecutionCall {
+        name: name.into(),
+        arguments: args.into(),
+        result: String::new(),
+        is_error: false,
+        computer: Some(computer.into()),
+        elapsed_ms: None,
+        images: 0,
+    };
+    let records = vec![
+        SessionRecord::Item(Item::ToolCall {
+            id: "1".into(),
+            name: "edit".into(),
+            args: r#"{"path":"src/a.rs"}"#.into(),
+            opaque: None,
+        }),
+        SessionRecord::Execution(ExecutionTrace {
+            call_id: "2".into(),
+            calls: vec![
+                nested("read", r#"{"path":"../b.rs"}"#, "local"),
+                nested("write", r#"{"path":"/srv/c.rs"}"#, "devbox"),
+                nested("bash", r#"{"command":"cat d"}"#, "local"),
+            ],
+            omitted: Default::default(),
+            presentation: None,
+        }),
+    ];
+    let mut ledger = Grounding::default();
+    ledger.scan(&records, std::path::Path::new("/work/app"));
+    let files: Vec<_> = ledger
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.modified, f.local))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ("/work/app/src/a.rs", true, true),
+            ("/work/b.rs", false, true),
+            ("/srv/c.rs", true, false),
+        ]
+    );
 }
 
 #[test]
@@ -416,7 +575,7 @@ fn masking_previews_old_results_keeps_the_rest_and_declines_when_it_frees_little
     history.push(Item::assistant("my own words stay"));
     history.extend(result("new", &"y".repeat(50_000)));
     let tail_at = 4;
-    let masked = mask(&history, tail_at).unwrap();
+    let masked = mask(&history, tail_at, 30).unwrap();
     assert_eq!(masked.len(), history.len());
     assert_eq!(masked[..2], history[..2]);
     assert_eq!(masked[3..], history[3..]);
@@ -425,35 +584,114 @@ fn masking_previews_old_results_keeps_the_rest_and_declines_when_it_frees_little
     };
     assert!(output.contains("\"compacted\":true"));
     assert!(crate::encode::is_sendable(&masked));
+    // About half the history is freed: enough at 30%, not at 60%.
+    assert!(mask(&history, tail_at, 60).is_none());
     // Masked once, nothing large is left before the tail: summarize instead.
-    assert!(mask(&masked, tail_at).is_none());
+    assert!(mask(&masked, tail_at, 30).is_none());
 }
 
 #[tokio::test]
-async fn grounding_appends_the_ledger_current_files_and_a_transcript() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("lib.rs");
-    std::fs::write(&file, "fn exact() {}\n").unwrap();
+async fn mask_first_replaces_history_without_a_summary_request_and_summarizes_when_it_cannot() {
+    let mut history = vec![Item::user("work")];
+    history.extend(result("old", &"x".repeat(50_000)));
+    history.extend(result("new", "done"));
+    let (_, mut cx) = fixture();
+    cx.reply = vec![Item::assistant("checkpoint")];
+    let shape = shaped(r#"{"mask": true, "tail_items": 2}"#);
+    for engine in [
+        &mut LlmCompactor::default() as &mut dyn Compactor,
+        &mut ChunkedCompactor::default(),
+    ] {
+        let masked = engine
+            .compact_with(&history, &shape, &mut cx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(cx.seen.is_empty(), "no model request");
+        assert_eq!(masked.len(), history.len());
+        let again = engine
+            .compact_with(&masked, &shape, &mut cx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cx.seen.len(), 1, "nothing left to mask: a summary");
+        assert!(is_checkpoint(&again[0]));
+        cx.seen.clear();
+    }
+}
+
+fn ledger_in(dir: &std::path::Path) -> (Grounding, std::path::PathBuf) {
+    let file = dir.join("lib.rs");
+    std::fs::write(
+        &file,
+        format!("fn exact() {{}}\n{}", "// pad\n".repeat(100)),
+    )
+    .unwrap();
     let mut ledger = Grounding {
-        scratchpad: Some(dir.path().to_path_buf()),
+        scratchpad: Some(dir.to_path_buf()),
         ..Default::default()
     };
     ledger.touch("read", "/elsewhere/notes.md".into(), true);
     ledger.touch("edit", file.display().to_string(), true);
     ledger.touch("write", "/remote/x.rs".into(), false);
-    let shape = Shape {
-        reground: true,
-        ..Default::default()
-    };
+    (ledger, file)
+}
+
+#[tokio::test]
+async fn each_grounding_setting_adds_only_its_own_section() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ledger, _) = ledger_in(dir.path());
     let mut replaced = vec![Item::user("work")];
     replaced.extend(result("c", "error: exact message"));
-    let out = ground("summary".into(), &replaced, &shape, Some(ledger.clone())).await;
+    let run = |yaml: &'static str| {
+        let ledger = ledger.clone();
+        let replaced = replaced.clone();
+        async move { ground("summary".into(), &replaced, &shaped(yaml), Some(ledger)).await }
+    };
+
+    assert_eq!(run("{}").await, "summary");
+
+    let out = run(r#"{"file_ledger": true}"#).await;
     assert!(out.starts_with("summary\n\n## Files"));
-    assert!(out.contains("/elsewhere/notes.md"));
-    assert!(out.contains("/remote/x.rs"));
-    assert!(out.contains("fn exact() {}"));
-    let path = out.split("is in ").nth(1).unwrap().split(". For exact").next().unwrap();
-    assert!(std::fs::read_to_string(path).unwrap().contains("error: exact message"));
-    let off = Shape::default();
-    assert_eq!(ground("summary".into(), &replaced, &off, Some(ledger)).await, "summary");
+    assert!(out.contains("/elsewhere/notes.md") && out.contains("/remote/x.rs"));
+    assert!(!out.contains("fn exact") && !out.contains("Earlier transcript"));
+
+    let out = run(r#"{"reattach_bytes": 32768}"#).await;
+    assert!(out.contains("fn exact() {}"), "the local modified file");
+    assert!(!out.contains("## Files") && !out.contains("Earlier transcript"));
+    assert!(
+        !out.contains("/remote/x.rs"),
+        "a remote file is not read here"
+    );
+
+    let out = run(r#"{"reattach_bytes": 32768, "reattach_file_bytes": 20}"#).await;
+    assert!(out.contains("(first 20 of"), "{out}");
+
+    let out = run(r#"{"transcript": true}"#).await;
+    assert!(!out.contains("## Files") && !out.contains("fn exact"));
+    let path = out
+        .split("is in ")
+        .nth(1)
+        .unwrap()
+        .split(". For exact")
+        .next()
+        .unwrap();
+    assert!(path.starts_with(dir.path().to_str().unwrap()));
+    assert!(
+        std::fs::read_to_string(path)
+            .unwrap()
+            .contains("error: exact message")
+    );
+
+    // Without a session there is nothing to ground in.
+    assert_eq!(
+        ground(
+            "summary".into(),
+            &replaced,
+            &shaped(r#"{"file_ledger": true}"#),
+            None
+        )
+        .await,
+        "summary"
+    );
 }

@@ -222,26 +222,50 @@ writes the whole context again instead of reading it. The `chunked` engine sends
 a different prompt, with no prefix to share, and uses the provider's default
 effort.
 
-Both engines take the same shape settings. `compaction.prompt` picks the
-summary instruction: `default` (decisions, constraints, paths, commands and
-results, open problems, the plan) or `checkpoint` (sections for the
-requirements, what is verified and what is not, knowledge needed verbatim, dead
-ends and the next steps). `compaction.summary_chars` is the length the
-instruction asks for (12000 when unset). `compaction.tail_items` and
-`compaction.tail_bytes` bound the recent suffix kept verbatim after the
-checkpoint (32 items and 32 KiB when unset); the newest exchange is kept whatever
-its size. These exist to be measured (bench/hillclimb/compactor.md); a setting
-that loses is removed again.
+### Strategies
 
-`compaction.reground` appends to the checkpoint what the session's tools did,
-built by code rather than recalled by the summarizer: the files read and
-modified through the file tools (including a script's nested calls), the
-current content of the most recently modified local files read from disk
-(12 KiB each, 32 KiB in all), and a pointer to a plain-text transcript of the
-replaced history written to the session scratchpad. `compaction.mask` first
-replaces large tool results before the recent suffix with the previews the
-chunked summarizer sees, keeping messages and tool calls verbatim, and makes no
-model request; it summarizes only when that frees less than 30% of history.
+Both engines take the same strategy settings. All are optional; unset, each
+keeps the behaviour the engines had before it existed. They are plain values in
+the managed compactor generation (`Strategies`), resolved per request for the
+provider and model it calls, like the triggers below; the state they need at run
+time (the file ledger) lives with each agent, not in the generation.
+
+- `prompt` picks the summary instruction: `default` (decisions, constraints,
+  paths, commands and results, open problems, the plan) or `checkpoint`
+  (sections for the requirements, what is verified and what is not, knowledge
+  needed verbatim, dead ends and the next steps).
+- `summary_chars` is the length the instruction asks for (12000; at most 24000,
+  since a checkpoint over 32 KiB is refused).
+- `tail_items` and `tail_bytes` bound the recent suffix kept verbatim after the
+  checkpoint (32 items, 32 KiB); the newest exchange is kept whatever its size.
+- `file_ledger: true` appends the files read and modified through the file
+  tools (`read`, `write`, `edit`, directly or nested in a script), oldest first,
+  built from the journal's tool calls rather than recalled by the summarizer.
+  Files touched only through shell commands are not in it. The list is
+  cumulative over the session, so it survives every later compaction.
+- `reattach_bytes: N` appends the current content of the most recently
+  modified files, read from disk when the checkpoint is made, up to N bytes in
+  all and `reattach_file_bytes` (12 KiB) of any one; 0 (the default) is off.
+  Only files on this machine are read; a file modified on an attached computer
+  is listed, not attached.
+- `transcript: true` writes the replaced history as plain text (messages, tool
+  calls, tool output up to 64 KiB per result; no reasoning) to
+  `compaction/transcript-<ms>.md` in the session scratchpad, and the checkpoint
+  says to search it for exact code, error text or output instead of guessing or
+  redoing work. Without a local scratchpad there is no transcript.
+- `mask: true` first replaces tool results over 2000 bytes before the recent
+  suffix with the preview the chunked summarizer sees, keeping messages, tool
+  calls and replay data verbatim, and makes no model request. It is used only
+  when it frees at least `mask_min_freed_percent` (30) of history; otherwise the
+  engine summarizes as usual, so repeated masking ends in a summary once nothing
+  large is left. A masked history has no checkpoint, so the ledger, reattached
+  files and transcript come with the next summary.
+
+None of these changes the default engine's summary request before its final
+instruction: the prompt settings change only that last user item, and the
+ledger, files and transcript are appended to the validated summary after the
+request, so the request keeps its cached prefix. Like the triggers, the settings
+reload with the `compaction` section from the next model step.
 
 The `chunked` engine is an explicit alternative for already oversized sessions.
 Its requests preview old tool output and omit native replay data; they are bounded
@@ -322,7 +346,11 @@ compaction:
 
 An entry replaces the whole trigger, it does not combine with a less specific
 one. Matching is exact on type, instance name and model id; an entry needs a
-type and a trigger, and may not repeat another entry's provider and model.
+type and a trigger or a strategy setting, and may not repeat another entry's
+provider and model. Strategy settings (above) resolve the same way but field by
+field: each comes from the most specific matching entry that sets it, then the
+global section, then its default, so a provider entry can set the prompt and a
+model entry the trigger.
 Providers do not supply triggers of their own: the defaults are the same for
 every provider. A session that switches provider or model gets the trigger for
 the new one from its next request.

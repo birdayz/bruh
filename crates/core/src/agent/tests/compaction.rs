@@ -508,3 +508,38 @@ async fn cancelling_either_engine_preserves_history_and_journals_one_failed_atte
         );
     }
 }
+
+/// The agent keeps the file ledger from its journal and hands it to a compactor
+/// configured to use it; a replayed session starts a new ledger.
+#[tokio::test]
+async fn the_file_ledger_reaches_the_checkpoint_from_the_agents_journal() {
+    let p = Script::new(vec![
+        vec![call("1", "read", r#"{"path":"notes.md"}"#)],
+        vec![Item::assistant("done")],
+        vec![Item::assistant("checkpoint")],
+    ]);
+    let mut a = agent(p.clone())
+        .with_plugin("compaction", |host| {
+            crate::compaction::install_with_config(
+                host,
+                Config {
+                    file_ledger: Some(true),
+                    tail_items: Some(1),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let (tx, _rx) = crate::event::channel();
+    a.run("look at the notes", &tx).await.unwrap();
+    a.compact(&tx).await.unwrap();
+    let Item::Message { text, .. } = &a.items()[0] else {
+        panic!("checkpoint first")
+    };
+    let expected = std::env::temp_dir().join("notes.md");
+    assert!(text.contains("## Files"), "{text}");
+    assert!(text.contains(&expected.display().to_string()), "{text}");
+    assert!(a.grounding.0 > 0);
+    a.install_replayed(PluginRuntime::default(), a.state.clone());
+    assert_eq!(a.grounding.0, 0);
+}
