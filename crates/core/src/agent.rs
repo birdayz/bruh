@@ -3652,8 +3652,9 @@ fn commit_records(
     commit_records_with(session, plugins, records, tx, |_| {})
 }
 
-/// Run the task-table acknowledgement after the journal accepted the batch,
-/// before an error applying it to the plugin projection can stop the agent.
+/// Run the hook before projection after a successful append (including
+/// `PostCommitError`), or without an append for an in-memory or empty batch.
+/// An empty batch can still retry spool cleanup for committed settlements.
 fn commit_records_with(
     session: &mut Option<Box<dyn SessionWriter>>,
     plugins: &mut PluginRuntime,
