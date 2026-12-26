@@ -40,6 +40,7 @@ import time
 import statistics
 import subprocess
 import sys
+import threading
 import tomllib
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -360,18 +361,21 @@ def task_images(run_dir: Path) -> set[str]:
     return refs
 
 
-def compose_project(trial: str) -> str:
-    """Harbor's Docker Compose project name for a trial's environment (`<trial>__env`, or
-    `<trial>__<key>` for a separate verifier): lower case, other characters as `-`."""
+def compose_prefix(trial: str) -> str:
+    """What every Docker Compose project Harbor names after a trial starts with: its
+    environment is `<trial>__env`, a separate verifier `<trial>__verifier__<key>`, sanitized
+    as Harbor does (lower case, other characters as `-`). Returns `<sanitized trial>__`."""
     name = trial.lower()
     if not re.match(r"^[a-z0-9]", name):
         name = "0" + name
-    return re.sub(r"[^a-z0-9_-]", "-", name)
+    return re.sub(r"[^a-z0-9_-]", "-", name) + "__"
 
 
 def trial_dirs(run_dir: Path) -> list[Path]:
-    """Every trial directory of a run: its jobs' and those moved to infra-excluded/."""
-    return sorted(p.parent for p in run_dir.glob("**/lock.json"))
+    """Every trial directory of a run, its jobs' and those moved to infra-excluded/: a
+    directory with Harbor's lock.json and its config.json (a job directory has a lock.json
+    too, but no config.json)."""
+    return sorted(p.parent for p in run_dir.glob("**/lock.json") if (p.parent / "config.json").exists())
 
 
 def remove_trial_containers(trials: list[Path]) -> None:
@@ -382,7 +386,7 @@ def remove_trial_containers(trials: list[Path]) -> None:
     agent is being set up): those containers keep running for hours. Only
     Compose projects named after these trials are touched.
     """
-    prefixes = tuple(compose_project(t.name) + "__" for t in trials)
+    prefixes = tuple(compose_prefix(t.name) for t in trials)
     if not prefixes:
         return
     label = '{{.ID}}\t{{.Label "com.docker.compose.project"}}'
@@ -435,9 +439,32 @@ app()
 """
 
 
+# Set when the run is being stopped (SIGTERM, see execute): no harbor starts after
+# it, and one that started as it was set is stopped like the ones before it.
+STOPPING = threading.Event()
+
+
+# A harbor still running this long after the stop began missed the SIGTERM
+# (it started as the stop was being signalled) and is sent one.
+HARBOR_STOP_GRACE = 10.0
+
+
 def harbor(args: list[str], env: dict[str, str]) -> int:
+    if STOPPING.is_set():
+        return 128 + signal.SIGTERM
     command = [sys.executable, "-c", HARBOR_MAIN]
-    return subprocess.run(command + args, cwd=ROOT, env=env).returncode
+    process = subprocess.Popen(command + args, cwd=ROOT, env=env)
+    stopping_since = None
+    while True:
+        try:
+            return process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+        if STOPPING.is_set() and stopping_since is None:
+            stopping_since = time.monotonic()
+        if stopping_since is not None and time.monotonic() - stopping_since >= HARBOR_STOP_GRACE:
+            process.terminate()
+            stopping_since = math.inf  # once
 
 
 class EgressProbeError(RuntimeError):
@@ -514,7 +541,7 @@ def retried(what: str, attempt: Any, delays: tuple[int, ...], error: type[Except
         ok, value = attempt()
         if ok:
             return value
-        if n == len(delays):
+        if n == len(delays) or STOPPING.is_set():
             raise error(f"{what} failed {n + 1} times: {value}")
         print(f"tbench: {what} failed (try {n + 1} of {len(delays) + 1}), "
               f"trying again in {delays[n]}s: {value}", file=sys.stderr)
@@ -933,7 +960,6 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
     and the next one's image builds overlap with the other lane's trials.
     Trials in flight are lanes × concurrency.
     """
-    import threading
     from concurrent.futures import ThreadPoolExecutor
 
     manifest_path = run_dir / "manifest.json"
@@ -958,6 +984,8 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
                    for name in manifest["jobs"] if not job_done(run_dir / name)}
 
     def run_job(name: str) -> int:
+        if STOPPING.is_set():
+            return 128 + signal.SIGTERM
         if job_done(run_dir / name):
             return 0
         env = harbor_env()
@@ -1004,11 +1032,15 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
     # Containers an earlier, killed attempt of this run left running.
     remove_trial_containers(trial_dirs(run_dir))
 
-    def stopped(signum: int, frame: Any) -> None:
-        raise SystemExit(128 + signum)
-    # A stopped unit sends SIGTERM to harbor and tbench alike: tbench then
-    # waits for its harbor jobs to end and removes what they left running.
-    previous = signal.signal(signal.SIGTERM, stopped) if threading.current_thread() is threading.main_thread() else None
+    # A stopped unit sends SIGTERM to harbor and tbench alike (`uv run` forwards
+    # a second one). tbench does not die of it: the handler only marks the run as
+    # stopping, so no new job or harbor starts, the harbor jobs already running
+    # end of their own SIGTERM, each lane removes what its job left running, and
+    # then the run ends with 143. Any number of SIGTERMs mean the same.
+    STOPPING.clear()
+    previous = None
+    if threading.current_thread() is threading.main_thread():
+        previous = signal.signal(signal.SIGTERM, lambda signum, frame: STOPPING.set())
     try:
         with ThreadPoolExecutor(lanes) as pool:
             codes = list(pool.map(run_job, manifest["jobs"]))
@@ -1018,6 +1050,9 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
             signal.signal(signal.SIGTERM, previous)
         if stop_sync:
             stop_sync()
+    if STOPPING.is_set():
+        print("tbench: stopped; `tbench resume` continues the run", file=sys.stderr)
+        return 128 + signal.SIGTERM
     status = next((c for c in codes if c), 0)
     report = build_report([run_dir])
     write_report(run_dir, report)

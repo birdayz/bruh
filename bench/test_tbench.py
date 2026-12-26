@@ -700,13 +700,16 @@ class ExecuteEgress(unittest.TestCase):
 
 
 class LeftContainers(unittest.TestCase):
-    def test_compose_projects_are_named_as_harbor_names_them(self):
-        self.assertEqual(tbench.compose_project("Foo.Bar__X9"), "foo-bar__x9")
-        self.assertEqual(tbench.compose_project("_a"), "0_a")
+    def setUp(self):
+        self.addCleanup(tbench.STOPPING.clear)
+
+    def test_compose_prefixes_are_sanitized_as_harbor_sanitizes(self):
+        self.assertEqual(tbench.compose_prefix("Foo.Bar__X9"), "foo-bar__x9__")
+        self.assertEqual(tbench.compose_prefix("_a"), "0_a__")
 
     def test_only_this_runs_trials_lose_their_containers_and_networks(self):
         listings = {
-            "ps": "c1\ta__x1__env\nc2\ta__x10__env\nc3\tother__y__env\nc4\tb__z__verifier\n",
+            "ps": "c1\ta__x1__env\nc2\ta__x10__env\nc3\tother__y__env\nc4\tb__z__verifier__k\n",
             "network": "n1\ta__x1__env\nn2\tother__y__env\n",
         }
         calls = []
@@ -725,55 +728,133 @@ class LeftContainers(unittest.TestCase):
             tbench.remove_trial_containers([])
         run.assert_not_called()
 
-    def test_trial_dirs_include_excluded_ones(self):
+    def test_trial_dirs_are_trials_only_excluded_ones_too(self):
         with tempfile.TemporaryDirectory() as tmp:
             for p in ("job-01/a__1", "infra-excluded/job-04-x/b__2", "infra-excluded/c__3"):
                 Path(tmp, p).mkdir(parents=True)
                 Path(tmp, p, "lock.json").write_text("{}")
-            Path(tmp, "job-01", "result.json").write_text("{}")
+                Path(tmp, p, "config.json").write_text("{}")
+            Path(tmp, "job-01", "lock.json").write_text("{}")  # harbor's job lock
             self.assertEqual(sorted(p.name for p in tbench.trial_dirs(Path(tmp))), ["a__1", "b__2", "c__3"])
 
-    def run_job(self, harbor):
+    def run_jobs(self, harbor, jobs=("job-01",)):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         run = Path(tmp.name)
         (run / "manifest.json").write_text(json.dumps({
-            "jobs": ["job-01"], "ready": False, "suite": "full", "model": "m",
+            "jobs": list(jobs), "ready": False, "suite": "full", "model": "m",
             "effort": "medium", "attempts": 1, "source": {"commit": "abc"},
             "dataset": {"name": "tb", "version": "sha256:x"}, "arms": {}}))
-        (run / "job-01" / "a__1").mkdir(parents=True)
-        (run / "job-01" / "a__1" / "lock.json").write_text("{}")
-        swept = []
+        for job in jobs:
+            trial = run / job / f"{job}-task__1"
+            trial.mkdir(parents=True)
+            (trial / "lock.json").write_text("{}")
+            (trial / "config.json").write_text("{}")
+        self.swept, self.ran = [], []
+
+        def fake_harbor(args, env):
+            self.ran.append(Path(args[2]).stem)
+            return harbor()
         with mock.patch.object(tbench, "remove_trial_containers",
-                               side_effect=lambda trials: swept.append(sorted(t.name for t in trials))), \
+                               side_effect=lambda trials: self.swept.append(sorted(t.name for t in trials))), \
              mock.patch.object(tbench, "job_needs_egress_control", return_value=False), \
-             mock.patch.object(tbench, "harbor", side_effect=harbor), \
+             mock.patch.object(tbench, "harbor", side_effect=fake_harbor), \
              mock.patch.object(tbench, "docker_images", return_value={}), \
              mock.patch.object(tbench, "append_ledger"), mock.patch("sys.stderr"):
-            try:
-                code = tbench.execute(run, False, lanes=1)
-            except SystemExit as e:
-                code = ("exit", e.code)
-        return code, swept
+            return tbench.execute(run, False, lanes=1)
 
     def test_containers_are_swept_before_after_each_job_and_at_the_end(self):
-        code, swept = self.run_job(lambda args, env: 0)
-        self.assertEqual(code, 0)
-        self.assertEqual(swept, [["a__1"]] * 3)
+        self.assertEqual(self.run_jobs(lambda: 0), 0)
+        self.assertEqual(self.swept, [["job-01-task__1"]] * 3)
 
-    def test_a_stopped_run_waits_for_its_job_and_sweeps(self):
+    def sigterm(self, times):
         import signal
 
-        def harbor(args, env):
-            os.kill(os.getpid(), signal.SIGTERM)  # systemctl stop: harbor and tbench alike
-            import time
-            time.sleep(0.2)
+        def harbor():
+            for _ in range(times):  # systemctl stop, and `uv run` forwarding it
+                os.kill(os.getpid(), signal.SIGTERM)
+            # harbor ends of its own SIGTERM, after tbench's handler has run
+            self.assertTrue(tbench.STOPPING.wait(5))
             return 1
+        return harbor
+
+    def test_a_stopped_run_sweeps_after_its_job_and_ends_143(self):
+        import signal
         before = signal.getsignal(signal.SIGTERM)
-        code, swept = self.run_job(harbor)
-        self.assertEqual(code, ("exit", 128 + signal.SIGTERM))
-        self.assertEqual(swept, [["a__1"]] * 3)  # start, after the job, at the end
-        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+        for times in (1, 2, 5):
+            with self.subTest(sigterms=times):
+                tbench.STOPPING.clear()
+                self.assertEqual(self.run_jobs(self.sigterm(times)), 143)
+                # start, after the job (its lane), at the end, in that order
+                self.assertEqual(self.swept, [["job-01-task__1"]] * 3)
+                self.assertIs(signal.getsignal(signal.SIGTERM), before)
+
+    def test_no_job_starts_after_a_stop(self):
+        code = self.run_jobs(self.sigterm(1), jobs=("job-01", "job-02"))
+        self.assertEqual(code, 143)
+        self.assertEqual(self.ran, ["job-01"])
+
+    def test_harbor_is_not_started_once_stopping(self):
+        tbench.STOPPING.set()
+        with mock.patch.object(tbench.subprocess, "Popen") as popen:
+            self.assertEqual(tbench.harbor(["run"], {}), 143)
+        popen.assert_not_called()
+
+    def fake_process(self, ends_of_its_own_after=None):
+        process = mock.Mock()
+        state = {"waits": 0, "code": None}
+
+        def wait(timeout=None):
+            state["waits"] += 1
+            if ends_of_its_own_after is not None and state["waits"] > ends_of_its_own_after:
+                return 1
+            if state["code"] is not None:
+                return state["code"]
+            raise tbench.subprocess.TimeoutExpired("harbor", timeout)
+        process.wait.side_effect = wait
+        process.terminate.side_effect = lambda: state.update(code=143)
+        return process
+
+    def test_a_harbor_that_missed_the_stop_is_sent_one_after_the_grace(self):
+        process = self.fake_process()
+        tbench.STOPPING.set()
+        with mock.patch.object(tbench, "STOPPING") as stopping, \
+             mock.patch.object(tbench, "HARBOR_STOP_GRACE", 0), \
+             mock.patch.object(tbench.subprocess, "Popen", return_value=process):
+            stopping.is_set.side_effect = [False, True, True, True]  # set after it started
+            self.assertEqual(tbench.harbor(["run"], {}), 143)
+        process.terminate.assert_called_once_with()
+
+    def test_a_harbor_that_ends_of_its_own_sigterm_is_not_signalled_again(self):
+        process = self.fake_process(ends_of_its_own_after=2)
+        with mock.patch.object(tbench, "STOPPING") as stopping, \
+             mock.patch.object(tbench, "HARBOR_STOP_GRACE", 60), \
+             mock.patch.object(tbench.subprocess, "Popen", return_value=process):
+            stopping.is_set.side_effect = [False, True, True, True]
+            self.assertEqual(tbench.harbor(["run"], {}), 1)
+        process.terminate.assert_not_called()
+
+    def test_retries_stop_waiting_once_stopping(self):
+        tbench.STOPPING.set()
+        with mock.patch("time.sleep") as sleep, self.assertRaisesRegex(RuntimeError, "failed 1 times: busy"):
+            tbench.retried("x", lambda: (False, "busy"), (60, 120), RuntimeError)
+        sleep.assert_not_called()
+
+
+@unittest.skipIf(HarborDocker is None, "needs harbor (just bench-test)")
+class LeftContainersAgainstHarbor(unittest.TestCase):
+    def test_harbors_project_names_start_with_the_prefix(self):
+        from harbor.environments.docker.docker import _sanitize_docker_compose_project_name as sanitize
+        from harbor.trial.trial import Trial
+        for trial in ("Foo.Bar__X9", "_lead__a1", "break-filter-js-from-html__9VJh4qC"):
+            with self.subTest(trial=trial):
+                prefix = tbench.compose_prefix(trial)
+                self.assertTrue(sanitize(f"{trial}__env").startswith(prefix))
+                fake = mock.Mock()
+                fake.config.trial_name = trial
+                for key in ("tests", "k" * 40):
+                    verifier = Trial._separate_verifier_session_id(fake, key)
+                    self.assertTrue(sanitize(verifier).startswith(prefix), (verifier, prefix))
 
 
 class ReadyPrune(unittest.TestCase):
