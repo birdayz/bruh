@@ -936,9 +936,9 @@ impl Tasks {
             .any(|task| task.open_in_journal && !task.notified)
     }
 
-    /// Whether an open task of call `call` may still need that call's own
-    /// spool: a command moved to the background after its foreground wait
-    /// runs in it, and only settling the task may remove it.
+    /// Whether this call's own spool is still needed by its background task.
+    /// Keep it while the task is open and while its settlement awaits a
+    /// journal commit, even if it is already settled in memory.
     pub(crate) fn holds_spool(&self, call: &str) -> bool {
         let g = self.inner.lock().unwrap();
         if g.tasks

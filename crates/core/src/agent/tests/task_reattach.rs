@@ -907,9 +907,8 @@ async fn a_notified_task_does_not_keep_its_journal_listed() {
 
 // ---- In which batch a task's facts ride (#102, #103, #114) ----
 //
-// The queue is `Bruh.Lifecycle.TaskFacts.applyFixed`; these are the traces of
-// `code_start_never_journaled`, `code_settled_before_started` and
-// `code_spool_removed_before_result` against the real agent.
+// Adapt the audit's G1–G3 traces to check the release rules specified by
+// `Bruh.Lifecycle.TaskFacts.applyFixed` against the Rust agent.
 
 #[derive(Default)]
 struct Parallel {
