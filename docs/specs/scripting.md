@@ -671,10 +671,10 @@ already happened. The head is kept and the whole text is written to a new
 owner-only file in the temporary directory whose path the marker names, the
 same marker the MCP wrapper uses for oversized output. The value shown in the
 terminal and web is capped at 32 KiB of compact JSON. The largest strings,
-arrays and objects are cut first, each cut saying how much it dropped. Root
-object fields are kept if cutting their contents is enough; otherwise root
-fields are cut and counted too. If even an abbreviated value cannot fit, a
-notice replaces the value.
+arrays and objects are cut first, each cut saying how much it dropped. For a
+root object the renderer first tries clipping only field values, then can cut
+and count root fields as well. If the clipping pass cannot produce a value
+within the cap, a notice replaces the value.
 
 The interpreter's larger internal result bound (`output_bytes`, 1 MiB) still
 applies, and exceeding it remains an error, for the default export and for

@@ -44,9 +44,9 @@ pub(crate) async fn cap_text(
     .await
 }
 
-/// Fit a value for presentation into 32 KiB of compact JSON. Keep every
-/// top-level field if it fits after clipping their values; otherwise clip
-/// the root too. Never pass on an oversized candidate.
+/// Fit a value for presentation into 32 KiB of compact JSON. Try clipping
+/// the field values of a root object before clipping the root itself.
+/// Never pass on an oversized candidate.
 pub(crate) fn fit(value: &Value) -> Value {
     if value.to_string().len() <= PRESENTATION_BYTES {
         return value.clone();
@@ -118,11 +118,20 @@ fn clip(value: &Value, t: usize) -> Value {
             while !text.is_char_boundary(end) {
                 end -= 1;
             }
-            Value::String(format!(
-                "{}…[{} bytes dropped]",
-                &text[..end],
-                text.len() - end
-            ))
+            let dropped = &text[end..];
+            let marker = format!("…[{} bytes dropped]", dropped.len());
+            // A marker can cost more than a short suffix. Don't let the
+            // smallest trial inflate a value that would have fit as-is.
+            if dropped.len() <= marker.len()
+                && serde_json::to_string(dropped)
+                    .expect("string serializes")
+                    .len()
+                    - 2
+                    <= marker.len()
+            {
+                return value.clone();
+            }
+            Value::String(format!("{}{marker}", &text[..end]))
         }
         Value::Array(items) => {
             let mut kept: Vec<Value> = items
@@ -161,6 +170,18 @@ fn clip(value: &Value, t: usize) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bruh_core::tool::{Done, ToolPresentation, ToolRenderer};
+
+    fn render_value(value: Value) -> Value {
+        let tool = crate::tool::TypeScriptTool::default();
+        let done = Done::json(json!({"result": {"value": value}}));
+        let Some(ToolPresentation::CodeExecution(presentation)) =
+            tool.render(&json!({"source": "return value"}), &done)
+        else {
+            panic!("expected a script presentation");
+        };
+        presentation.value.expect("expected a presented value")
+    }
 
     fn saved(marker: &str) -> std::path::PathBuf {
         let at = marker.find("saved to ").expect("a saved path") + "saved to ".len();
@@ -259,7 +280,7 @@ mod tests {
         let fields = (0..3300)
             .map(|index| (format!("k{index:04}"), json!(1)))
             .collect::<Map<_, _>>();
-        let fitted = fit(&Value::Object(fields));
+        let fitted = render_value(Value::Object(fields));
         assert!(fitted.to_string().len() <= PRESENTATION_BYTES);
         let fitted = fitted.as_object().unwrap();
         let dropped = 3300 - (fitted.len() - 1);
@@ -271,18 +292,44 @@ mod tests {
 
     #[test]
     fn presentation_marks_when_even_one_top_level_key_does_not_fit() {
-        let key = "\"".repeat(PRESENTATION_BYTES);
-        let fitted = fit(&json!({key: 1}));
+        let key = "\"".repeat(17_000);
+        let fitted = render_value(json!({key: 1}));
         assert!(fitted.to_string().len() <= PRESENTATION_BYTES);
         assert!(fitted.as_str().unwrap().contains("omitted"));
     }
 
     #[test]
-    fn object_cut_marker_does_not_replace_a_real_field() {
-        assert_eq!(
-            clip(&json!({"…": "keep", "🚀": 1}), 8),
-            json!({"…": "keep", "….": "[1 keys dropped]"}),
+    fn clipping_a_long_string_keeps_small_sibling_fields() {
+        let mut fields: Map<_, _> = (0..1200)
+            .map(|index| (format!("k{index:04}"), json!("ok")))
+            .collect();
+        fields.insert("large".into(), json!("x".repeat(40_000)));
+        let fitted = render_value(Value::Object(fields));
+        assert!(fitted.to_string().len() <= PRESENTATION_BYTES);
+        let fitted = fitted.as_object().unwrap();
+        assert_eq!(fitted.len(), 1201);
+        for index in 0..1200 {
+            assert_eq!(fitted[&format!("k{index:04}")], "ok");
+        }
+        assert!(
+            fitted["large"]
+                .as_str()
+                .unwrap()
+                .ends_with(" bytes dropped]")
         );
+    }
+
+    #[test]
+    fn object_cut_marker_does_not_replace_a_real_field() {
+        let mut fields = Map::new();
+        fields.insert("…".into(), json!("keep"));
+        fields.extend((0..3300).map(|index| (format!("🚀{index:04}"), json!(1))));
+        let fitted = render_value(Value::Object(fields));
+        assert!(fitted.to_string().len() <= PRESENTATION_BYTES);
+        assert_eq!(fitted["…"], "keep");
+        let dropped = 3301 - (fitted.as_object().unwrap().len() - 1);
+        assert!(dropped > 0);
+        assert_eq!(fitted["…."], json!(format!("[{dropped} keys dropped]")));
     }
 
     #[test]
