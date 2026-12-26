@@ -1611,43 +1611,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_one_hour_cache_ttl_marks_every_breakpoint_and_sends_its_beta() {
-        let (url, seen) = serve(vec![(200, THINKING_TOOL_CALL)]);
-        let mut provider = against(&url).await;
-        provider.cache_ttl = Some(CacheTtl::OneHour);
-        let (tx, _rx) = bruh_core::event::channel();
-        let items = [bruh_core::item::Item::user("hello")];
-        provider
-            .stream(
-                Request {
-                    system: "You are bruh, a coding agent.",
-                    items: &items,
-                    ..request("claude-opus-5-5")
-                },
-                &tx,
-            )
-            .await
-            .unwrap();
-        let sent = seen.recv_timeout(Duration::from_secs(1)).unwrap();
-        assert_eq!(
-            sent.headers["anthropic-beta"],
-            format!("{BETAS},{EXTENDED_CACHE_TTL}")
-        );
-        let marks: Vec<_> = sent.body["system"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .chain(
-                sent.body["messages"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .flat_map(|m| m["content"].as_array().unwrap().iter()),
-            )
-            .filter_map(|block| block.get("cache_control"))
-            .collect();
+        let (beta, marks) = sent_with_cache_ttl(Some(CacheTtl::OneHour)).await;
+        assert_eq!(beta, format!("{BETAS},{EXTENDED_CACHE_TTL}"));
         assert_eq!(marks.len(), 2, "{marks:?}");
         for mark in marks {
-            assert_eq!(*mark, serde_json::json!({"type": "ephemeral", "ttl": "1h"}));
+            assert_eq!(mark, serde_json::json!({"type": "ephemeral", "ttl": "1h"}));
         }
     }
 

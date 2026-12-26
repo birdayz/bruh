@@ -46,15 +46,15 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from bench.cost import COST_WEIGHTS, cache_ttl, cost_units  # noqa: E402
 from bench.harbor.journal import (  # noqa: E402
     EDIT_FAILURES, SCRIPT_ERRORS, cache_gaps, integrity, mechanisms, session_stats)
 
 # Exceptions that are the agent's own failure even without a verdict.
 SCORED_EXCEPTIONS = {"AgentSafetyRefusalError"}
 TOKENS = ("steps", "input", "uncached", "output", "reasoning", "cache_write", "cost")
-# Cost units: input-token equivalents at Anthropic's relative prices (bench/README.md): fresh input
-# 1, cache read 0.1, output 5, a cache write 1.25 (five-minute entry) or 2 (one-hour entry).
-WRITE_WEIGHT = {"5m": 1.25, "1h": 2.0}
+# Cost units (bench/cost.py): a cache write weighs 1.25 for a five-minute entry, 2 for one hour.
+WRITE_WEIGHT = {"5m": COST_WEIGHTS["cache_write"], "1h": COST_WEIGHTS["cache_write_1h"]}
 MECHANISMS = ("edits", "edit_failures", "rereads", "writes", "script_errors", "cut_results",
               "spill_reads", "large_results")
 RATIOS = ("steps", "input", "uncached", "output", "reasoning", "cache_write", "cost", "result_bytes")
@@ -76,34 +76,20 @@ def run_dirs(patterns: list[str]) -> list[Path]:
     return dirs
 
 
-def cache_ttl(result: dict[str, Any]) -> str:
-    """The prompt-cache lifetime a trial's bruh config asked for: '1h' when any provider instance
-    in its inline config sets cache_ttl: 1h, else Anthropic's default '5m'."""
-    config = (((result.get("config") or {}).get("agent") or {}).get("kwargs") or {}).get("config")
-    providers = config.get("providers") if isinstance(config, dict) else None
-    for instances in (providers or {}).values():
-        for settings in (instances or {}).values() if isinstance(instances, dict) else ():
-            if isinstance(settings, dict) and settings.get("cache_ttl") == "1h":
-                return "1h"
-    return "5m"
-
-
 def trial(trial_dir: Path, write_weight: float = WRITE_WEIGHT["5m"]) -> dict[str, float]:
     """One trial's numbers: tokens from session_stats, mechanisms from the journal."""
     journal = trial_dir / "agent" / "bruh" / "session.jsonl"
     out: dict[str, float] = dict.fromkeys(TOKENS, 0)
     if journal.is_file():
         stats = session_stats(journal)
-        fresh = stats["input"] - stats["cached_input"] - stats["cache_write"]
         out.update(steps=stats["steps"], input=stats["input"], output=stats["output"],
                    reasoning=stats["reasoning"], uncached=stats["input"] - stats["cached_input"],
-                   cost=fresh + 0.1 * stats["cached_input"] + write_weight * stats["cache_write"]
-                   + 5 * stats["output"])
+                   cache_write=stats["cache_write"],
+                   cost=cost_units(stats["input"], stats["cached_input"], stats["cache_write"], stats["output"],
+                                   write_weight=write_weight))
         out.update(mechanisms(journal))
         out.update(integrity(journal))
         out.update(cache_gaps(journal))
-        # The column and the cost weigh the same written tokens (cache_gaps counts them too).
-        out["cache_write"] = stats["cache_write"]
     for key in (*MECHANISMS, *DETAIL, "result_bytes"):
         out.setdefault(key, 0)
     return out

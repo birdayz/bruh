@@ -1273,6 +1273,34 @@ pub unsafe fn run(extensions: Extensions) -> std::process::ExitCode {
     lifecycle::exit_code(result)
 }
 
+/// How machine tools reach the attached computer; every agent's system prompt carries it.
+const MACHINES_PROMPT: &str = "Machine tools run on this agent's attached computer: local until you call await compute.attach({computer}) inside script, then everything runs there, never locally, until compute.detach({}). compute.list({}) shows computers, capabilities and working directories. Local startup instructions and skills describe the controller, not necessarily the selected remote project. Read remote project instructions explicitly. Never reinterpret a path from one computer as a path on another.";
+
+/// The system prompt a session's agents start from, in the terminal, the
+/// daemon and one-shot `-p` alike: the default prompt with what the `prompt`
+/// settings add to it, then how machine tools work.
+pub(crate) fn agent_system_prompt(prompt: &bruh_config::PromptSettings) -> String {
+    format!(
+        "{}\n\n{MACHINES_PROMPT}",
+        bruh_core::system_prompt(prompt.integrity)
+    )
+}
+
+#[cfg(test)]
+mod agent_system_prompt_tests {
+    use super::*;
+
+    #[test]
+    fn the_integrity_paragraph_is_in_the_agent_prompt_exactly_when_on() {
+        for integrity in [false, true] {
+            let prompt = agent_system_prompt(&bruh_config::PromptSettings { integrity });
+            assert!(prompt.starts_with(bruh_core::SYSTEM_PROMPT));
+            assert!(prompt.ends_with(MACHINES_PROMPT));
+            assert_eq!(prompt.contains(bruh_core::INTEGRITY_PROMPT), integrity);
+        }
+    }
+}
+
 async fn app(extensions: Extensions) -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("session")) {
@@ -1644,10 +1672,7 @@ async fn app(extensions: Extensions) -> Result<()> {
             .set_exposure(bruh_core::tool::Exposure::Nested)?;
     }
     let runtime_tools = toolbox.clone();
-    let system = format!(
-        "{}\n\nMachine tools run on this agent's attached computer: local until you call await compute.attach({{computer}}) inside script, then everything runs there, never locally, until compute.detach({{}}). compute.list({{}}) shows computers, capabilities and working directories. Local startup instructions and skills describe the controller, not necessarily the selected remote project. Read remote project instructions explicitly. Never reinterpret a path from one computer as a path on another.",
-        bruh_core::system_prompt(components.prompt.integrity)
-    );
+    let system = agent_system_prompt(&components.prompt);
     let home_dir = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from);

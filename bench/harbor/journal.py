@@ -729,14 +729,14 @@ def integrity(path: Path) -> dict[str, int]:
 def cache_gaps(path: Path) -> dict[str, int]:
     """Prompt-cache behaviour and the pauses that decide it, from one journal.
 
-    `cache_write`: tokens written to the cache. `cache_rebuilds`: model steps after the first
+    `cache_rebuilds`: model steps after the first
     whose cache write is at least half the prompt (the cached prefix was gone: expired, evicted or
     changed). `gaps_5m`, `gaps_60m`: requests that came over five minutes or over an hour after
     the one before started (its own model time plus the longest tool call before the next): the
     pauses a five-minute and a one-hour cache entry outlive or not. The journal has no wall clock,
     so a gap is the measured model and tool time, a lower bound.
     """
-    counts = dict.fromkeys(("cache_write", "cache_rebuilds", "gaps_5m", "gaps_60m"), 0)
+    counts = dict.fromkeys(("cache_rebuilds", "gaps_5m", "gaps_60m"), 0)
     steps = 0
     model = tools = 0
 
@@ -755,7 +755,6 @@ def cache_gaps(path: Path) -> dict[str, int]:
             model, tools = int(data.get("elapsed_ms") or 0), 0
             steps += 1
             write, prompt = int(data.get("cache_write") or 0), int(data.get("input") or 0)
-            counts["cache_write"] += write
             counts["cache_rebuilds"] += steps > 1 and prompt > 0 and 2 * write >= prompt
         elif kind == "item" and data.get("type") == "tool_result":
             tools = max(tools, _millis(data.get("elapsed")))

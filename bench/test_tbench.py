@@ -153,6 +153,21 @@ class Reading(unittest.TestCase):
         trial.tokens["cache_write_1h"] = 60  # one-hour entries cost more to write
         self.assertAlmostEqual(trial.cost_units, 100 * 1 + 800 * 0.1 + 40 * 1.25 + 60 * 2.0 + 100 * 5)
 
+    def test_a_bruh_arm_with_one_hour_cache_writes_is_priced_for_an_hour(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job = Path(tmp) / "run" / "job-01"
+            write_trial(job, "a__1", "bruh", "a", 1.0, metadata=bruh_meta())
+            write_trial(job, "a__2", "bruh-1h", "a", 1.0, metadata=bruh_meta())
+            path = job / "a__2" / "result.json"
+            result = json.loads(path.read_text())
+            result["config"]["agent"]["kwargs"] = {"config": {
+                "providers": {"claude-subscription": {"default": {"cache_ttl": "1h"}}}}}
+            path.write_text(json.dumps(result))
+            five, hour = sorted(tbench.load_trials(Path(tmp) / "run"), key=lambda t: t.arm)
+        self.assertNotIn("cache_write_1h", five.tokens)
+        self.assertEqual(hour.tokens["cache_write_1h"], hour.tokens["cache_write"])
+        self.assertAlmostEqual(hour.cost_units - five.cost_units, 100 * (2.0 - 1.25))
+
     def test_summary_scores_only_trials_that_ran(self):
         report = tbench.build_report([self.run])
         self.assertEqual(list(report["arms"]), ["claude-code", "bruh"])  # declared order

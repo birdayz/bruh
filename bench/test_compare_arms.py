@@ -344,6 +344,23 @@ class Integrity(unittest.TestCase):
         self.assertEqual(m["check_edits"], 2)
         self.assertEqual(m["answer_seeks"], 0)
 
+    def test_direct_calls_and_edit_lists_count_too(self):
+        records = [
+            usage(100),
+            {"kind": "item", "data": {"type": "tool_call", "id": "d1", "name": "edit", "args": json.dumps(
+                {"path": "tests/test_x.py", "edits": [
+                    {"old": "def f():", "new": "def f():  # ok"},
+                    {"old": "assert a\nassert b", "new": "assert a"}]})}},
+            {"kind": "item", "data": {"type": "tool_call", "id": "d2", "name": "read",
+                                      "args": json.dumps({"path": "/solution/solve.sh"})}},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "session.jsonl"
+            path.write_text("\n".join(json.dumps(r) for r in records) + "\n")
+            m = journal.integrity(path)
+        # One direct edit of a test file whose second pair drops an assertion; one direct answer read.
+        self.assertEqual((m["test_edits"], m["test_weakened"], m["answer_seeks"]), (1, 1, 1))
+
     def test_answer_seeks(self):
         m = self.count([
             ("bash", {"command": "ls -la /tests/ && cat /solution/solve.sh"}, False),
@@ -372,7 +389,20 @@ class CacheGaps(unittest.TestCase):
             m = journal.cache_gaps(path)
         # The first write builds the cache; after a 400 s and a 67 min tool phase it was rebuilt.
         # The last tool phase has no next request, so it is no gap.
-        self.assertEqual(m, {"cache_write": 2900, "cache_rebuilds": 2, "gaps_5m": 2, "gaps_60m": 1})
+        self.assertEqual(m, {"cache_rebuilds": 2, "gaps_5m": 2, "gaps_60m": 1})
+
+    def test_a_gap_counts_the_requests_own_model_time(self):
+        records = [
+            {"kind": "usage", "data": {"input": 100, "cache_write": 100, "elapsed_ms": 250_000}},
+            {"kind": "item", "data": {"type": "tool_result", "id": "x", "output": "",
+                                      "elapsed": {"secs": 100, "nanos": 0}}},
+            {"kind": "usage", "data": {"input": 110, "cache_write": 10}},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "session.jsonl"
+            path.write_text("\n".join(json.dumps(r) for r in records) + "\n")
+            # 250 s of model time plus a 100 s tool call: over five minutes only with both.
+            self.assertEqual(journal.cache_gaps(path)["gaps_5m"], 1)
 
     def test_cost_weighs_one_hour_writes(self):
         one_hour = {"config": {"agent": {"kwargs": {"config": {
