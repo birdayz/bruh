@@ -591,6 +591,11 @@ async fn a_send_refused_after_its_durable_write_removes_the_copy() {
     release.send(()).unwrap();
     let refused = sending.join().unwrap();
     assert!(refused.is_err(), "{refused:?}");
-    assert!(store.list().unwrap().is_empty(), "the refused copy was removed");
+    assert!(
+        bruh_core::session::DurableInbox::list(&*store)
+            .unwrap()
+            .is_empty(),
+        "the refused copy was removed"
+    );
     assert!(s.agents.entry("worker").unwrap().waiting.is_empty());
 }
