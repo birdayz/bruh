@@ -1,0 +1,7 @@
+name = "bruh-proofs"
+version = "0.1.0"
+defaultTargets = ["BruhProofs"]
+
+[[lean_lib]]
+name = "BruhProofs"
+globs = ["Bruh.+"]
