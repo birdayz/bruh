@@ -1820,7 +1820,12 @@ async fn a_failed_commit_leaves_the_rest_of_the_slice_queued() {
     admit(&agent, "after", Kind::Note, &observed);
     inbox.push_user("third");
     assert!(agent.run_pending(&crate::event::channel().0).await.is_err());
-    assert_eq!(inbox.pending_users().len(), 2, "{:?}", inbox.pending_users());
+    assert_eq!(
+        inbox.pending_users().len(),
+        2,
+        "{:?}",
+        inbox.pending_users()
+    );
     assert_eq!(inbox.pending_users()[1], "third");
     assert!(
         observed.outcomes.lock().unwrap().is_empty(),

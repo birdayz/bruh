@@ -2949,7 +2949,10 @@ impl Agent {
                 match self.append_task_notifications(&mut notifications, tx) {
                     Ok(count) => appended += count,
                     Err(error) => {
-                        self.requeue_slice(&mut acceptance, std::iter::once(envelope).chain(entries));
+                        self.requeue_slice(
+                            &mut acceptance,
+                            std::iter::once(envelope).chain(entries),
+                        );
                         return Err(error);
                     }
                 }
@@ -2975,11 +2978,9 @@ impl Agent {
         rest: impl Iterator<Item = crate::inbox::Envelope>,
     ) {
         let rest: Vec<_> = rest.collect();
-        acceptance.ids.retain(|id| {
-            !rest
-                .iter()
-                .any(|envelope| envelope.input_id == Some(*id))
-        });
+        acceptance
+            .ids
+            .retain(|id| !rest.iter().any(|envelope| envelope.input_id == Some(*id)));
         self.inbox.requeue_front(rest);
     }
 
