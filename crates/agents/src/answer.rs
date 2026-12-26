@@ -6,8 +6,9 @@
 //! comments are the contract for (`docs/specs/agents.md`, "Awaiting an
 //! answer"):
 //!
-//! - **One delivery.** A request is answered once, in one place: its
-//!   unresolved [`Answer`] while one is held, otherwise the requester's inbox.
+//! - **One final delivery.** A request resolves its held [`Answer`] or goes to
+//!   the requester's inbox. A script's take is provisional until it returns;
+//!   failure, timeout or cancellation routes the answer to the same live inbox.
 //! - **Failure rejects.** A stopped or failed turn, a deletion, a pause or the
 //!   end of the session resolves the [`Answer`] to [`Unanswered`].
 //! - **Ownership.** An [`Owned`] agent's current turn is stopped when the

@@ -783,10 +783,12 @@ impl Invocation {
                     .expect("coordinator capability")
                     .execute(parsed.clone(), host.clone())
                     .await;
-                let result = match ending.limit_error() {
+                // The coordinator may already have returned its rich error
+                // envelope (including script logs) for this limit.
+                let result = result.and_then(|value| match ending.limit_error() {
                     Some(error) => Err(error.to_owned()),
-                    None => result,
-                };
+                    None => Ok(value),
+                });
                 ending.finish(result.is_ok());
                 if result.is_err() {
                     host.invocation.inbox.cancel_switch_by_call(

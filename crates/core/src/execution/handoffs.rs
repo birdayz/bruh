@@ -137,7 +137,8 @@ impl Handoffs {
     }
 
     /// Poll the value behind `ticket`; a ready value is taken. `Ready(None)`
-    /// when there is no such value or the execution has ended. The poll runs
+    /// when there is no such value, the execution has ended, or a take exceeded
+    /// the provisional budget (see [`Self::limit_error`]). The poll runs
     /// under the table's lock, so it is ordered against [`Self::finish`] and
     /// [`Self::cancel`].
     pub fn poll(&self, ticket: u64, cx: &mut Context<'_>) -> Poll<Option<Result<Value, String>>> {
@@ -200,7 +201,8 @@ impl Handoffs {
     }
 
     /// The execution returned: drop every value not taken, release every
-    /// hold, and keep every settled value it took.
+    /// hold, and keep every settled value it took unless the provisional
+    /// budget was exceeded. In that case the taken values use their fallback.
     pub fn finish(&self) {
         let ended = self.end();
         drop(ended.values);

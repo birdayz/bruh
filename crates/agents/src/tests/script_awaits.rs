@@ -1295,3 +1295,49 @@ async fn a_taken_answer_cannot_reach_a_replacement_requester() {
     handoffs.cancel();
     assert!(replacement.pending_users().is_empty());
 }
+
+#[tokio::test]
+async fn provisional_reply_overflow_preserves_script_logs_and_exact_replies() {
+    let answer = "x".repeat(600 * 1024);
+    let (provider, _) = Gated::new(
+        serde_json::json!([
+            run_script("taking", "console.log('before overflow');\
+                await agents.ask('helper', 'First?');\
+                try { await agents.ask('helper', 'Second?'); } catch {}\
+                return 'should not return';", true),
+            {"text": "Waiting."},
+            {"agent": "helper", "text": answer},
+            {"agent": "helper", "text": answer},
+        ]),
+        &["helper"],
+    );
+    let mut s = scripted(provider.clone(), bruh_script::Limits::default());
+    s.agents
+        .create(ROOT, create_request("helper"))
+        .await
+        .unwrap();
+    s.root
+        .run("Find out.", &bruh_core::event::channel().0)
+        .await
+        .unwrap();
+    let task = task_of(&s, "taking");
+    provider.open("helper");
+    provider.open("helper");
+    finished(&s, task).await;
+    let result = s.root.tasks().take(task).expect("script result");
+    assert!(result.is_error);
+    assert!(result.text.contains("before overflow"), "{}", result.text);
+    assert!(
+        result.text.contains("provisional answer limit exceeded"),
+        "{}",
+        result.text
+    );
+    let mut replies = replies_anywhere(&s);
+    replies.sort_unstable();
+    assert_eq!(replies.len(), 2);
+    for (i, reply) in replies.iter().enumerate() {
+        let (header, text) = reply.split_once('\n').unwrap();
+        assert_eq!(header, format!("[reply from helper to #{}]", i + 1));
+        assert!(text == answer, "reply lost or truncated");
+    }
+}
