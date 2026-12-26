@@ -40,7 +40,7 @@ structure Conv where
   leases : Nat := 0
   /-- Queued input, owned operations still running or holding an uncollected
       result, or agents with work (`Activity::has_work`, task.rs:408-417;
-      `Agents::has_work`, crates/agents/src/lib.rs:2249-2253; the inbox). -/
+      `Agents::has_work`, crates/agents/src/lib.rs:2289-2293; the inbox). -/
   work : Bool := false
   /-- A turn is running. -/
   running : Bool := false

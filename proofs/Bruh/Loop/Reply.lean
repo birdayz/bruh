@@ -7,9 +7,9 @@ that consumes it is the answer"), `docs/specs/session-messaging.md` "Notes and e
 requests".
 
 What is modelled
-* In one session, the fold the turn's watcher keeps (`TurnReply`, crates/agents/src/lib.rs:2885-2947,
-  fed at lib.rs:3210-3213): a consumed request or descendant reply clears the candidate
-  (lib.rs:2913-2920); `Event::FinalResponse { text }` replaces it (lib.rs:3212).
+* In one session, the fold the turn's watcher keeps (`TurnReply`, crates/agents/src/lib.rs:2925-2987,
+  fed at lib.rs:3250-3253): a consumed request or descendant reply clears the candidate
+  (lib.rs:2953-2960); `Event::FinalResponse { text }` replaces it (lib.rs:3252).
 * Across sessions, `messaging::Ledger::final_text` (crates/core/src/messaging.rs:172): cleared
   when a request is accepted (messaging.rs:222-226), set by a response without tool calls
   (`commit_message_response`, crates/core/src/inbox.rs:510-524; crates/core/src/agent.rs:2145-2151),
@@ -26,7 +26,7 @@ What the model hides
 namespace Bruh.Loop.Reply
 
 /-- What happens in a turn, as far as its answer text is concerned: the items and final-response
-events the watcher folds (crates/agents/src/lib.rs:2896-2931, 3210-3213) and the silent step
+events the watcher folds (crates/agents/src/lib.rs:2936-2971, 3250-3253) and the silent step
 (crates/core/src/agent.rs:2045-2051). -/
 inductive Ev where
   /-- A request is accepted into the turn. -/
@@ -45,8 +45,8 @@ inductive Ev where
   | silent
   deriving DecidableEq, Repr
 
-/-- The code's fold: `TurnReply::record` / the `FinalResponse` arm (crates/agents/src/lib.rs:2896-2931,
-3212) and `Ledger::accept` / `response` / `silent` (crates/core/src/messaging.rs:204-250). -/
+/-- The code's fold: `TurnReply::record` / the `FinalResponse` arm (crates/agents/src/lib.rs:2936-2971,
+3252) and `Ledger::accept` / `response` / `silent` (crates/core/src/messaging.rs:204-250). -/
 def step (final : Option Nat) : Ev → Option Nat
   | .request => none
   | .reply => none
@@ -57,11 +57,11 @@ def step (final : Option Nat) : Ev → Option Nat
   | .silent => none
 
 /-- What the requester receives when the turn ends normally: `TurnReply::reply`
-(crates/agents/src/lib.rs:2938-2946), `Ledger::settle` (crates/core/src/messaging.rs:293-298).
+(crates/agents/src/lib.rs:2978-2986), `Ledger::settle` (crates/core/src/messaging.rs:293-298).
 `none` is the text `(no reply)`. -/
 def answer (evs : List Ev) : Option Nat := evs.foldl step none
 
-/-- The specs' reading (docs/specs/agents.md:107, docs/specs/session-messaging.md:12): the answer
+/-- The specs' reading (docs/specs/agents.md:110, docs/specs/session-messaging.md:12): the answer
 is the final assistant message of the turn that consumed the request. Reading a request starts over; a later final (blank or not) replaces an earlier one;
 accepting a note or a reply, running tools, and saying nothing do not unsay what was said. -/
 def intendedStep (final : Option Nat) : Ev → Option Nat

@@ -3,12 +3,14 @@ import Bruh.Config.Basic
 /-!
 # The MCP reconciler: generations, fencing, connection ownership
 
-Model of the drive loop of `crates/mcp/src/lib.rs:690-936` for one configured
-server id (`reconcile` lib.rs:939-1070, `start_setup` lib.rs:1072-1101, `schedule_retry`
-lib.rs:1103-1115, `retry_generation` lib.rs:1117-1144, `finish` lib.rs:1232-1414, `publish_catalog`
-lib.rs:1417-1453, `unhealthy_generation` lib.rs:1484-1534). Server ids are independent in the
-code except through tool-name collisions, which appear here as a rejected
-publication.
+Model of the drive loop of `crates/mcp/src/lib.rs:692-938` for one configured
+server id (`reconcile` lib.rs:941-1072, `start_setup` lib.rs:1074-1103, `schedule_retry`
+lib.rs:1105-1117, `retry_generation` lib.rs:1119-1146, `finish` lib.rs:1234-1416, `publish_catalog`
+lib.rs:1419-1455, `unhealthy_generation` lib.rs:1486-1536). Server ids are independent in the
+code: a name that two servers share is refused by a registry, not by the
+reconciler, and stays that mount's diagnostic (`Mounts` below). A rejected
+publication is a catalog with one name twice, or a closed source
+(`Source::set`, mcp/src/shared.rs:282-300).
 
 Abstraction:
 
@@ -20,14 +22,14 @@ Abstraction:
   itself: process exit, call failure, failed refresh) and has a *cleanup* once a
   `connection.close()` job was spawned into `cleanups`.
 * `published` is the connection whose catalog the server's source currently
-  holds in the registry; `none` is the empty set or a closed source. This is
-  exact for a host with one registry per reconciler (plain, one-shot, an
-  embedded terminal host). For the daemon's shared hub see `Mounts` below.
+  holds in the host's hub (`Published.tools`, mcp/src/shared.rs:35-39); `none` is the
+  empty set or a closed source. A registry mounted on the hub holds that
+  catalog or, while it refuses one of its names, nothing: see `Mounts` below.
 * Assumption `A-abort`: an `Unhealthy` report is only ever delivered by the
   entry's live health task. The one place that aborts a health task whose
-  generation goes on (mcp/src/lib.rs:1498-1500) runs either after that task returned
+  generation goes on (mcp/src/lib.rs:1500-1502) runs either after that task returned
   (it is the reporter) or while it awaits the publication acknowledgement
-  (mcp/src/lib.rs:1336), where `AbortHandle::abort` cancels it without an output.
+  (mcp/src/lib.rs:1338), where `AbortHandle::abort` cancels it without an output.
 * Stale retry timers are *not* assumed away: an aborted timer that had already
   fired may still be joined, and is filtered by generation.
 -/
@@ -36,7 +38,7 @@ namespace Bruh.Config.Mcp
 
 open Bruh.Config (upd upd_same upd_other)
 
-/-- `Running` (mcp/src/lib.rs:411-427), as far as ownership goes. -/
+/-- `Running` (mcp/src/lib.rs:413-429), as far as ownership goes. -/
 structure Entry where
   /-- `generation`. -/
   gen : Nat
@@ -49,28 +51,28 @@ structure Entry where
   /-- `retry.is_some()`: a retry timer for this entry is pending. -/
   retry : Bool
 
-/-- One configured server id inside `drive` (`mcp/src/lib.rs:703-715`). -/
+/-- One configured server id inside `drive` (`mcp/src/lib.rs:705-717`). -/
 structure State where
-  /-- `generations[id]` (mcp/src/lib.rs:705). -/
+  /-- `generations[id]` (mcp/src/lib.rs:707). -/
   gen : Nat
-  /-- `running[id]` (mcp/src/lib.rs:704). -/
+  /-- `running[id]` (mcp/src/lib.rs:706). -/
   running : Option Entry
-  /-- `drive` has left its loop (mcp/src/lib.rs:742, 899). -/
+  /-- `drive` has left its loop (mcp/src/lib.rs:744, 901). -/
   closing : Bool
-  /-- Setup tasks in flight, per generation tag (`setups`, mcp/src/lib.rs:706). -/
+  /-- Setup tasks in flight, per generation tag (`setups`, mcp/src/lib.rs:708). -/
   setups : Nat → Nat
-  /-- Retry timers that can still be joined, per generation (`retries`, mcp/src/lib.rs:708). -/
+  /-- Retry timers that can still be joined, per generation (`retries`, mcp/src/lib.rs:710). -/
   retries : Nat → Nat
   /-- Next unused connection number (model-only). -/
   nextConn : Nat
-  /-- `Connection::revoke` has run for the connection (mcp/src/lib.rs:77, 137-140). -/
+  /-- `Connection::revoke` has run for the connection (mcp/src/lib.rs:79, 139-142). -/
   fenced : Nat → Bool
-  /-- A `connection.close()` job was spawned (`cleanups`, mcp/src/lib.rs:709). -/
+  /-- A `connection.close()` job was spawned (`cleanups`, mcp/src/lib.rs:711). -/
   cleanup : Nat → Bool
   /-- The connection whose catalog the source publishes. -/
   published : Option Nat
 
-/-- `schedule_retry` on the timers (mcp/src/lib.rs:1103-1115): nothing when one is pending. -/
+/-- `schedule_retry` on the timers (mcp/src/lib.rs:1105-1117): nothing when one is pending. -/
 def bump (retries : Nat → Nat) (e : Entry) : Nat → Nat :=
   if e.retry = true then retries else upd retries e.gen (retries e.gen + 1)
 
@@ -78,20 +80,20 @@ theorem bump_false {retries : Nat → Nat} {e : Entry} (h : e.retry = false) :
     bump retries e = upd retries e.gen (retries e.gen + 1) := by
   simp [bump, h]
 
-/-- One iteration of the drive loop (`mcp/src/lib.rs:740-897`), or a step of a
+/-- One iteration of the drive loop (`mcp/src/lib.rs:742-899`), or a step of a
 connection. -/
 inductive Step : State → State → Prop where
   /-- `reconcile` adds the server, or the second half of a management action:
-  a fresh generation, an empty source, one setup attempt (mcp/src/lib.rs:1014-1069,
-  802-836). -/
+  a fresh generation, an empty source, one setup attempt (mcp/src/lib.rs:1016-1071,
+  804-838). -/
   | add {s : State} (hr : s.running = none) (hc : s.closing = false) :
       Step s { s with
         gen := s.gen + 1
         running := some ⟨s.gen + 1, true, none, false, false⟩
         setups := upd s.setups (s.gen + 1) (s.setups (s.gen + 1) + 1)
         published := none }
-  /-- `reconcile` removes an entry that has no connection (mcp/src/lib.rs:962-994;
-  also lib.rs:800-801 and lib.rs:901-916): close the source, cancel the setup, abort the
+  /-- `reconcile` removes an entry that has no connection (mcp/src/lib.rs:964-996;
+  also lib.rs:802-803 and lib.rs:903-918): close the source, cancel the setup, abort the
   timer. The cancelled task still finishes; the timer may already have fired. -/
   | removeIdle {s : State} {e : Entry} (hr : s.running = some e) (hn : e.conn = none) :
       Step s { s with running := none, published := none }
@@ -100,17 +102,17 @@ inductive Step : State → State → Prop where
       Step s { s with
         running := none, published := none
         fenced := upd s.fenced c true, cleanup := upd s.cleanup c true }
-  /-- `drive` leaves its loop (mcp/src/lib.rs:742); no server is added afterwards. -/
+  /-- `drive` leaves its loop (mcp/src/lib.rs:744); no server is added afterwards. -/
   | shutdown {s : State} : Step s { s with closing := true }
   /-- A setup of an obsolete generation returns a connection: revoke and close
-  it (mcp/src/lib.rs:1242-1251; at shutdown mcp/src/lib.rs:919-928). -/
+  it (mcp/src/lib.rs:1244-1253; at shutdown mcp/src/lib.rs:921-930). -/
   | finishOkStale {s : State} {g : Nat} (hp : 0 < s.setups g)
       (hst : ∀ e, s.running = some e → e.gen ≠ g) :
       Step s { s with
         setups := upd s.setups g (s.setups g - 1), nextConn := s.nextConn + 1
         fenced := upd s.fenced s.nextConn true, cleanup := upd s.cleanup s.nextConn true }
   /-- The current generation's setup returns a connection and its catalog is
-  published (mcp/src/lib.rs:1252-1362). The code overwrites `entry.connection` and
+  published (mcp/src/lib.rs:1254-1364). The code overwrites `entry.connection` and
   `entry.health` without looking at their old values. -/
   | finishOkPublish {s : State} {e : Entry} (monitored : Bool) (hr : s.running = some e)
       (hp : 0 < s.setups e.gen) :
@@ -119,26 +121,27 @@ inductive Step : State → State → Prop where
         running := some { e with setup := false, conn := some s.nextConn, health := monitored }
         published := some s.nextConn }
   /-- The current generation's setup returns a connection that is not
-  published: its fence was already closed (mcp/src/lib.rs:1266-1284) or the registry
-  refused the set (mcp/src/lib.rs:1363-1380). Revoke, close, retry. -/
+  published: its fence was already closed (mcp/src/lib.rs:1268-1286) or `Source::set`
+  refused the catalog (mcp/src/lib.rs:1365-1382), which it does for a name the catalog
+  has twice and for a closed source (mcp/src/shared.rs:283-296). Revoke, close, retry. -/
   | finishOkDiscard {s : State} {e : Entry} (hr : s.running = some e) (hp : 0 < s.setups e.gen) :
       Step s { s with
         setups := upd s.setups e.gen (s.setups e.gen - 1), nextConn := s.nextConn + 1
         fenced := upd s.fenced s.nextConn true, cleanup := upd s.cleanup s.nextConn true
         running := some { e with setup := false, retry := true }
         retries := bump s.retries e }
-  /-- A setup of an obsolete generation fails: nothing to do (mcp/src/lib.rs:1245-1251). -/
+  /-- A setup of an obsolete generation fails: nothing to do (mcp/src/lib.rs:1247-1253). -/
   | finishErrStale {s : State} {g : Nat} (hp : 0 < s.setups g)
       (hst : ∀ e, s.running = some e → e.gen ≠ g) :
       Step s { s with setups := upd s.setups g (s.setups g - 1) }
-  /-- The current setup fails; `schedule_retry` (mcp/src/lib.rs:1402-1403). -/
+  /-- The current setup fails; `schedule_retry` (mcp/src/lib.rs:1404-1405). -/
   | finishErrRetry {s : State} {e : Entry} (hr : s.running = some e) (hp : 0 < s.setups e.gen) :
       Step s { s with
         setups := upd s.setups e.gen (s.setups e.gen - 1)
         running := some { e with setup := false, retry := true }
         retries := bump s.retries e }
   /-- The current setup needs authorization and a credential-change signal
-  exists: a waiter is stored in `entry.retry` unconditionally (mcp/src/lib.rs:1404-1410). -/
+  exists: a waiter is stored in `entry.retry` unconditionally (mcp/src/lib.rs:1406-1412). -/
   | finishErrAuthWait {s : State} {e : Entry} (hr : s.running = some e) (hp : 0 < s.setups e.gen) :
       Step s { s with
         setups := upd s.setups e.gen (s.setups e.gen - 1)
@@ -149,8 +152,8 @@ inductive Step : State → State → Prop where
       Step s { s with
         setups := upd s.setups e.gen (s.setups e.gen - 1)
         running := some { e with setup := false } }
-  /-- `unhealthy_generation` (mcp/src/lib.rs:1484-1534), reported by the entry's health
-  task or after a refused replacement catalog (mcp/src/lib.rs:768-778): revoke and
+  /-- `unhealthy_generation` (mcp/src/lib.rs:1486-1536), reported by the entry's health
+  task or after a refused replacement catalog (mcp/src/lib.rs:770-780): revoke and
   close the connection, empty the source, retry. -/
   | unhealthyConn {s : State} {e : Entry} {c : Nat} (hr : s.running = some e)
       (hh : e.health = true) (hc : e.conn = some c) :
@@ -166,19 +169,19 @@ inductive Step : State → State → Prop where
         running := some { e with health := false, retry := true }
         retries := bump s.retries e
         published := none }
-  /-- `retry_generation` for the current generation (mcp/src/lib.rs:1117-1144). The
+  /-- `retry_generation` for the current generation (mcp/src/lib.rs:1119-1146). The
   code starts a setup without looking at `entry.setup` or `entry.connection`. -/
   | retryFire {s : State} {e : Entry} (hr : s.running = some e) (hp : 0 < s.retries e.gen) :
       Step s { s with
         retries := upd s.retries e.gen (s.retries e.gen - 1)
         running := some { e with retry := false, setup := true }
         setups := upd s.setups e.gen (s.setups e.gen + 1) }
-  /-- A timer of an obsolete generation fires: ignored (mcp/src/lib.rs:1126-1131). -/
+  /-- A timer of an obsolete generation fires: ignored (mcp/src/lib.rs:1128-1133). -/
   | retryStale {s : State} {g : Nat} (hp : 0 < s.retries g)
       (hst : ∀ e, s.running = some e → e.gen ≠ g) :
       Step s { s with retries := upd s.retries g (s.retries g - 1) }
   /-- A replacement catalog of the current connection is published under its
-  fence (mcp/src/lib.rs:767-770, 1417-1453; `while_live`, mcp/src/lib.rs:142-145). -/
+  fence (mcp/src/lib.rs:769-772, 1419-1455; `while_live`, mcp/src/lib.rs:144-147). -/
   | catalog {s : State} {e : Entry} {c : Nat} (hr : s.running = some e) (hc : e.conn = some c)
       (hf : s.fenced c = false) :
       Step s { s with published := some c }
@@ -187,7 +190,7 @@ inductive Step : State → State → Prop where
   | selfFence {s : State} (c : Nat) (h : c < s.nextConn) :
       Step s { s with fenced := upd s.fenced c true }
 
-/-- `drive` before its first `reconcile` (mcp/src/lib.rs:703-716). -/
+/-- `drive` before its first `reconcile` (mcp/src/lib.rs:705-718). -/
 def init : State where
   gen := 0
   running := none
@@ -728,7 +731,7 @@ theorem at_most_one_live_connection {s : State} (h : Reachable s) {c c' : Nat}
 /-- **What is published belongs to the current connection of the current
 generation**, and that connection has not been handed to cleanup. An obsolete
 generation, or an earlier connection of the same generation, never has tools in
-the registry. -/
+the hub, nor in a registry mounted on it (`Mounts.held_catalog_is_current`). -/
 theorem published_is_current {s : State} (h : Reachable s) {c : Nat} (hp : s.published = some c) :
     ∃ e, s.running = some e ∧ e.gen = s.gen ∧ e.conn = some c ∧ s.cleanup c = false := by
   have hi := inv_of_reachable h
@@ -744,8 +747,8 @@ theorem revoked_connection_never_published {s : State} (h : Reachable s) {c : Na
 
 /-- **Only an unfenced connection is published.** A step that makes a
 connection's catalog current does so while its fence is open; a connection that
-fenced itself earlier publishes nothing (`while_live`, mcp/src/lib.rs:142-145, 1449-1452;
-the initial check, mcp/src/lib.rs:1263-1284). -/
+fenced itself earlier publishes nothing (`while_live`, mcp/src/lib.rs:144-147, 1451-1454;
+the initial check, mcp/src/lib.rs:1265-1286). -/
 theorem publish_requires_unfenced {s s' : State} (h : Reachable s) (hs : Step s s') {c : Nat}
     (hp : s'.published = some c) : s.published = some c ∨ s.fenced c = false := by
   have hi := inv_of_reachable h
@@ -778,7 +781,7 @@ theorem publish_requires_unfenced {s s' : State} (h : Reachable s) (hs : Step s 
 
 /-- **Removal is a synchronous fence.** The step that removes a server leaves
 nothing published, and its connection revoked with a close under way, before
-anything else can run (mcp/src/lib.rs:962-994). -/
+anything else can run (mcp/src/lib.rs:964-996). -/
 theorem removal_fences {s s' : State} (hs : Step s s') {e : Entry} {c : Nat}
     (hr : s.running = some e) (hn : e.conn = some c) (hgone : s'.running = none) :
     s'.published = none ∧ s'.fenced c = true ∧ s'.cleanup c = true := by
@@ -807,7 +810,7 @@ theorem removal_fences {s s' : State} (hs : Step s s') {e : Entry} {c : Nat}
 /-- **One setup attempt per generation.** At most one in-flight setup carries
 the current generation, and exactly when the entry says so. Hence the
 unconditional overwrites of `entry.connection` / `entry.health` in `finish`
-(mcp/src/lib.rs:1298, 1347) and of `entry.retry` (mcp/src/lib.rs:1407) never discard a live
+(mcp/src/lib.rs:1300, 1349) and of `entry.retry` (mcp/src/lib.rs:1409) never discard a live
 connection, health task or timer. -/
 theorem one_setup_per_generation {s : State} (h : Reachable s) {e : Entry}
     (hr : s.running = some e) : s.setups e.gen = (if e.setup = true then 1 else 0) :=
@@ -822,7 +825,7 @@ theorem setup_excludes_connection {s : State} (h : Reachable s) {e : Entry}
 
 /-- **Shutdown closes everything.** Once no entry is running, every connection
 ever established has a close job; `drive` then awaits all of them
-(mcp/src/lib.rs:935). -/
+(mcp/src/lib.rs:937). -/
 theorem stopped_all_connections_closing {s : State} (h : Reachable s) (hr : s.running = none)
     {c : Nat} (hc : c < s.nextConn) : s.cleanup c = true := by
   rcases (inv_of_reachable h).owned c hc with ⟨e, he, _⟩ | hcl
@@ -853,107 +856,561 @@ theorem stays_stopped {s s' : State} (hs : Step s s') (hc : s.closing = true)
   | catalog hr' _ _ => rw [hr] at hr'; cases hr'
   | selfFence _ _ => exact ⟨hc, hr⟩
 
-/-! ## Refutation: publication across mounts is not all-or-nothing
+/-! ## The shared hub: a name collision stays in its mount
 
-The daemon mounts one reconciler's sources into every conversation's registry
-(`crates/mcp/src/shared.rs`). `Source::set` (mcp/src/shared.rs:242-260) stores the new
-set, publishes it into each mount (`publish_all`, mcp/src/shared.rs:292-313) and returns
-the *first* rejection while the other mounts keep what they were given. The
-reconciler takes that `Err` as the failure of the generation and revokes the
-connection (mcp/src/lib.rs:1285, 1363-1380; mcp/src/lib.rs:768-778 with lib.rs:1484-1534).
+Every host publishes through a hub (`crates/mcp/src/shared.rs`) and mounts the
+registries that follow it: its own, on the daemon every conversation's, and
+each child agent's (`Inheritance::mount_for_agent`, mcp/src/shared.rs:384-396, from
+`child_tools`, crates/agents/src/lib.rs:1861-1864).
+`Source::set` (mcp/src/shared.rs:282-300) stores the new catalog in the hub and has
+every mount follow it (`publish_all`, mcp/src/shared.rs:332-353). A registry in which
+another source owns one of the names the mount brings refuses them all;
+`Mounted::follow` (mcp/src/shared.rs:76-114) then empties the server's source in that
+registry, records the mount's diagnostic and answers `Ok`. `set` itself fails
+only before it has stored anything: for a catalog with one name twice
+(mcp/src/shared.rs:283-288) and for a closed source (mcp/src/shared.rs:296).
 
-Reproduced against the code: `audit/config/repro/tests/mcp_mounts.rs`.
+A child agent's mount differs from a conversation's in the tools a publication
+carries into it: the child's selection only, with the executors wrapped for the
+child (`publish`, mcp/src/shared.rs:142-149). What `follow` does with them is the
+same, so the model does not tell the two apart. A child's registry has MCP
+tools through its mount only: deriving its catalog skips every binding of an
+MCP origin (`Inheritance::publishes`, mcp/src/shared.rs:380-382, asked at
+crates/agents/src/lib.rs:1802-1807). That skip is not modelled. With it,
+`held_catalog_is_current` says of a child what was false until #124 (#104): the
+MCP tools it has are bound to the entry's connection, not to an earlier one.
+
+Until #118 `set` answered with the first mount's refusal after the hub and the
+other mounts had taken the catalog, and the reconciler revoked the connection
+those tools were bound to (#99). This section held that trace. It now proves
+the opposite of each part of it: no registry holds anything but the hub's
+current catalog (`held_catalog_is_current`), no mount decides whether a
+publication succeeds or a connection is revoked
+(`mounts_do_not_steer_the_server`), and the registry that lacks the catalog is
+the one that refused it and has its diagnostic (`publication_is_per_registry`,
+`mount_follows_or_is_told`).
+
+`hub` below is `published` above and `conn` the entry's connection: the
+reconciler's steps are those of the first model without generations, retries
+and cleanups.
+
+Assumption `A-own`: only the hub closes a mount's sources. The `Definitions` in
+`Mounted.sources` are never cloned out of it (mcp/src/shared.rs:150-159, 163-167,
+323-328) and core removes a source only through its handle
+(core/src/tool.rs:2451-2460), so `Gone::Source` (mcp/src/shared.rs:112, 343-345) does not
+arise. `Gone::Registry` is `Step.unmount`.
+
+The code's own tests of this: mcp/src/lib.rs:1836-1896, 1902-1959, 1965-2051, and
+for a child agent's mount mcp/src/shared.rs:461-554 and
+mcp/src/child_agent_tests.rs:201-384, 388-472.
 -/
 
 namespace Mounts
 
-/-- Two registries mounted on one hub (`mcp/src/shared.rs:23-48`). -/
+/-- Proof-side: one publication of a catalog, named by the connection its tools
+are bound to and by the number of the `Source::set` that stored it. Two
+catalogs of one connection differ in `ver`. A mount that keeps a selection of
+its tools or wraps them for a child agent leaves them bound to that
+connection: the wrappers fork, the server's executor is shared
+(mcp/src/output.rs:32-39, secrets/src/wrapper.rs:41-52). -/
+structure Cat where
+  conn : Nat
+  ver : Nat
+
+/-- `Rejection` (`mcp/src/shared.rs:64-69`): why one mount keeps the server out
+of its registry. -/
+structure Rejection where
+  /-- The name `DuplicateName` carries. `message` is made of it and of the
+  server's name (mcp/src/shared.rs:93-96), so two rejections of one server say the same
+  exactly when they have one name. -/
+  name : Nat
+  /-- `reported`: the mount's conversation has been told. -/
+  reported : Bool
+
+/-- `Mounted` (`mcp/src/shared.rs:41-53`) as far as one server goes, with the
+part of its registry that decides a publication. Whose registry it is, a
+conversation's or a child agent's (`agent`, `keep`, mcp/src/shared.rs:44-48), is not
+in the model. -/
+structure Mount where
+  /-- The publication the registry holds for the server, through `sources`
+  (mcp/src/shared.rs:49): its tools as this mount publishes them, which for a child
+  agent is the child's selection of them, wrapped for the child
+  (mcp/src/shared.rs:136-149). `none` is no source or the empty set. -/
+  held : Option Cat
+  /-- `rejections` for the server's source (mcp/src/shared.rs:50-52). -/
+  rejection : Option Rejection
+  /-- Another source of the registry owns a name this mount would bring with
+  the server's next catalog: the name `register_set` / `set` answer
+  `DuplicateName` with (core/src/tool.rs:2800-2815). The registry's state, not the
+  hub's. -/
+  taken : Option Nat
+
+/-- One server's source in the hub (`Inner`, `mcp/src/shared.rs:23-32`), the
+registries mounted on it, and the reconciler's entry for the server. -/
 structure State where
-  /-- `entry.connection` (mcp/src/lib.rs:420). -/
+  /-- `entry.connection` (mcp/src/lib.rs:422). -/
   conn : Option Nat
   /-- `Connection::revoke` ran. -/
   fenced : Nat → Bool
+  /-- Next unused connection number (model-only). -/
   nextConn : Nat
-  /-- `Published.tools` in the hub (mcp/src/shared.rs:35-39): what a later mount gets. -/
-  hub : Option Nat
-  /-- What registry `A` holds for the server. -/
-  a : Option Nat
-  /-- What registry `B` holds for the server. -/
-  b : Option Nat
-  /-- Registry `B` owns a name of the server's catalog, so `register_set` /
-  `set` on it answers `DuplicateName` (core/src/tool.rs:2750-2765). -/
-  collides : Bool
+  /-- Number of the next publication (model-only). -/
+  nextVer : Nat
+  /-- `Published.tools` in the hub (mcp/src/shared.rs:35-39): what a registry mounted
+  later is given. `none` is the empty set, or no source. -/
+  hub : Option Cat
+  /-- `mounts` (mcp/src/shared.rs:31) by registry; `none` is a registry that is not
+  mounted. -/
+  mounts : Nat → Option Mount
 
-/-- `Source::set` (`mcp/src/shared.rs:242-260`) as the reconciler uses it in
-`finish` and `unhealthy_generation` (`mcp/src/lib.rs:1285`, `mcp/src/lib.rs:1505`). -/
+/-- The entry `follow` leaves in `rejections` for a refusal on `name`
+(`mcp/src/shared.rs:93-108`): the one already there when it says the same, so
+that what was told is not told again, and otherwise a new, untold one. -/
+def record (old : Option Rejection) (name : Nat) : Rejection :=
+  match old with
+  | some r => if r.name = name then r else ⟨name, false⟩
+  | none => ⟨name, false⟩
+
+/-- `Mounted::follow` (`mcp/src/shared.rs:76-114`) over `publish`
+(`mcp/src/shared.rs:130-161`), for what the hub holds.
+
+* The empty set has no name to refuse: the registry holds nothing of the
+  server and the diagnostic goes.
+* A catalog the registry accepts: it holds that catalog and the diagnostic
+  goes (mcp/src/shared.rs:83-86).
+* A catalog the registry refuses: its source for the server is emptied, so it
+  does not keep the previous catalog either (mcp/src/shared.rs:88-92), and the
+  diagnostic is recorded. The answer is `Ok` (mcp/src/shared.rs:109). -/
+def follow (hub : Option Cat) (mt : Mount) : Mount :=
+  match hub, mt.taken with
+  | none, _ => { mt with held := none, rejection := none }
+  | some k, none => { mt with held := some k, rejection := none }
+  | some _, some n => { mt with held := none, rejection := some (record mt.rejection n) }
+
+/-- `publish_all` (`mcp/src/shared.rs:332-353`): every mount follows. -/
+def followAll (hub : Option Cat) (mounts : Nat → Option Mount) : Nat → Option Mount :=
+  fun m => (mounts m).map (follow hub)
+
+/-- The hub's entry points (`Hub::mount`, `Hub::mount_with`, `Source::set`,
+`Source::set_exposure`, `Source::close`: `mcp/src/shared.rs:215-329`) as the
+conversations, the agents and the reconciler call them, and what the other
+sources of a registry do. -/
 inductive Step : State → State → Prop where
-  /-- A conversation whose registry owns a colliding name is opened. Mounting
-  ignores the rejection (mcp/src/shared.rs:208-212). -/
-  | openColliding {s : State} : Step s { s with collides := true }
-  /-- A setup returns a connection and every mount accepts its catalog. -/
-  | publish {s : State} (hn : s.conn = none) (hc : s.collides = false) :
+  /-- `Hub::mount` (mcp/src/shared.rs:215-225) for a conversation's registry and
+  `Inheritance::mount_for_agent` (mcp/src/shared.rs:384-396) for a child agent's, both
+  through `mount_with` (mcp/src/shared.rs:230-268): the registry is mounted and follows
+  what the hub holds. The outcome is not looked at (mcp/src/shared.rs:247-251). A
+  child's registry is mounted after its own tools are in it
+  (crates/agents/src/lib.rs:1857-1864), so `taken` may be one of their names. -/
+  | mount {s : State} (m : Nat) (taken : Option Nat) (h : s.mounts m = none) :
+      Step s { s with mounts := upd s.mounts m (some (follow s.hub ⟨none, none, taken⟩)) }
+  /-- `Mount::drop` (mcp/src/shared.rs:399-406), when the conversation closes or the
+  child agent's slot goes (`_mounts`, crates/agents/src/lib.rs:664-665), or
+  `publish_all` finding the registry dropped (mcp/src/shared.rs:342, 348-352). -/
+  | unmount {s : State} (m : Nat) : Step s { s with mounts := upd s.mounts m none }
+  /-- Another source of registry `m` takes a name of the server's next catalog,
+  or gives it up. The model lets this happen at any time. A registry in fact
+  gives no source a name another of its sources holds (core/src/tool.rs:2800-2815),
+  so it cannot come to refuse the very catalog it holds; the theorems are
+  about the larger set of runs. -/
+  | retake {s : State} {mt : Mount} (m : Nat) (taken : Option Nat) (h : s.mounts m = some mt) :
+      Step s { s with mounts := upd s.mounts m (some { mt with taken := taken }) }
+  /-- The agent whose registry mount `m` serves reaches a model step: the
+  mount's refresher (mcp/src/shared.rs:418-429) hands over the diagnostic it has not
+  been told and marks it (`unreported`, mcp/src/shared.rs:117-126). -/
+  | notice {s : State} {mt : Mount} {r : Rejection} (m : Nat) (h : s.mounts m = some mt)
+      (hr : mt.rejection = some r) (hu : r.reported = false) :
       Step s { s with
-        conn := some s.nextConn, nextConn := s.nextConn + 1
-        hub := some s.nextConn, a := some s.nextConn, b := some s.nextConn }
-  /-- A setup returns a connection; `B` refuses its catalog. The hub has
-  stored the set (mcp/src/shared.rs:257) and `A` has it (mcp/src/shared.rs:299-301); `set`
-  returns the rejection (mcp/src/shared.rs:292-313); `finish` revokes the connection
-  and leaves `entry.connection` empty (mcp/src/lib.rs:1363-1380). -/
-  | publishRejected {s : State} (hn : s.conn = none) (hc : s.collides = true) :
+        mounts := upd s.mounts m (some { mt with rejection := some { r with reported := true } }) }
+  /-- A setup returns a connection and `Source::set` stores its catalog
+  (mcp/src/lib.rs:1287-1364, mcp/src/shared.rs:296-299). No mount is asked. The entry has
+  no connection while its setup is in flight (`setup_in_flight` above). -/
+  | publish {s : State} (hn : s.conn = none) :
       Step s { s with
-        nextConn := s.nextConn + 1
-        hub := some s.nextConn, a := some s.nextConn
-        fenced := upd s.fenced s.nextConn true }
-  /-- `unhealthy_generation`: revoke, publish the empty set (never refused). -/
-  | unhealthy {s : State} {c : Nat} (h : s.conn = some c) :
+        conn := some s.nextConn, nextConn := s.nextConn + 1, nextVer := s.nextVer + 1
+        hub := some ⟨s.nextConn, s.nextVer⟩
+        mounts := followAll (some ⟨s.nextConn, s.nextVer⟩) s.mounts }
+  /-- A setup returns a connection that is not published and is revoked: it
+  belongs to an obsolete generation (mcp/src/lib.rs:1244-1253), its fence was already
+  closed (mcp/src/lib.rs:1268-1286), or `Source::set` refuses its catalog before storing
+  it (mcp/src/lib.rs:1365-1382), for a name it has twice (mcp/src/shared.rs:283-288) or
+  because the source is closed (mcp/src/shared.rs:296). -/
+  | discard {s : State} :
+      Step s { s with nextConn := s.nextConn + 1, fenced := upd s.fenced s.nextConn true }
+  /-- A replacement catalog of the entry's connection is stored under its fence
+  (`publish_catalog`, mcp/src/lib.rs:1419-1455). -/
+  | catalog {s : State} {c : Nat} (h : s.conn = some c) (hf : s.fenced c = false) :
       Step s { s with
-        conn := none, fenced := upd s.fenced c true, hub := none, a := none, b := none }
+        nextVer := s.nextVer + 1
+        hub := some ⟨c, s.nextVer⟩
+        mounts := followAll (some ⟨c, s.nextVer⟩) s.mounts }
+  /-- `Source::set_exposure` (mcp/src/shared.rs:302-317, mcp/src/lib.rs:1229): every mount
+  follows the catalog the hub already holds. -/
+  | exposure {s : State} : Step s { s with mounts := followAll s.hub s.mounts }
+  /-- `unhealthy_generation` (mcp/src/lib.rs:1486-1536), also after a refused
+  replacement catalog (mcp/src/lib.rs:772-779), or the entry's removal by `reconcile`
+  (mcp/src/lib.rs:964-996) and at shutdown (mcp/src/lib.rs:903-918): the connection is
+  revoked, and the empty set is published (mcp/src/lib.rs:1507) or the source closed
+  (`Source::close`, mcp/src/shared.rs:320-329). Either way no registry holds anything
+  of the server and no diagnostic about it is left. -/
+  | withdraw {s : State} {c : Nat} (h : s.conn = some c) :
+      Step s { s with
+        conn := none, fenced := upd s.fenced c true
+        hub := none, mounts := followAll none s.mounts }
+  /-- The same for an entry without a connection. -/
+  | withdrawIdle {s : State} (h : s.conn = none) :
+      Step s { s with hub := none, mounts := followAll none s.mounts }
+  /-- A connection fences itself (mcp/src/stdio.rs:231-256, 505, 277). -/
+  | selfFence {s : State} (c : Nat) (h : c < s.nextConn) :
+      Step s { s with fenced := upd s.fenced c true }
 
-/-- `Hub::new` (`mcp/src/shared.rs:158-169`): nothing published, no registry that
-collides. -/
+/-- `Hub::new` (`mcp/src/shared.rs:171-182`): no source, no mount. -/
 def init : State where
   conn := none
   fenced := fun _ => false
   nextConn := 0
+  nextVer := 0
   hub := none
-  a := none
-  b := none
-  collides := false
+  mounts := fun _ => none
 
 /-- Proof-side: states reachable from `init`. -/
 inductive Reachable : State → Prop where
   | init : Reachable init
   | step {s s' : State} : Reachable s → Step s s' → Reachable s'
 
-/-- **Refuted: `published_is_current` does not hold per mount.** A reachable
-state in which registry `A` holds the catalog of a connection that is revoked
-and is not the entry's connection; the hub holds it too, so a registry mounted
-later receives it as well. Trace: `openColliding`, `publishRejected`. -/
-theorem collision_leaves_revoked_tools_published :
-    ∃ s c, Reachable s ∧ s.a = some c ∧ s.hub = some c ∧ s.fenced c = true ∧ s.conn = none := by
-  have r0 : Reachable init := Reachable.init
-  have r1 := Reachable.step r0 (Step.openColliding (s := init))
-  have r2 := Reachable.step r1 (Step.publishRejected rfl rfl)
-  exact ⟨_, 0, r2, rfl, rfl, by simp [init, upd], rfl⟩
+/-- Proof-side: a mount agrees with the hub. It holds the hub's catalog and has
+no diagnostic, or the hub has a catalog of which it holds nothing and it has
+one. -/
+def Agrees (hub : Option Cat) (mt : Mount) : Prop :=
+  (mt.held = hub ∧ mt.rejection = none) ∨
+    (mt.held = none ∧ (∃ k, hub = some k) ∧ ∃ r, mt.rejection = some r)
 
-/-- **Without a colliding mount the mounts agree** and hold only the current
-connection's catalog: the single-registry theorems above then apply to every
-mount. -/
-theorem without_collision_mounts_agree {s : State} (h : Reachable s) (hc : s.collides = false) :
-    s.a = s.hub ∧ s.b = s.hub ∧ ∀ c, s.hub = some c → s.conn = some c := by
+/-- Proof-side: the inductive invariant. -/
+structure Inv (s : State) : Prop where
+  /-- The hub's catalog is bound to the entry's connection, and its number is
+  spent. -/
+  hub_cur : ∀ k, s.hub = some k → s.conn = some k.conn ∧ k.ver < s.nextVer
+  agrees : ∀ m mt, s.mounts m = some mt → Agrees s.hub mt
+
+theorem record_name (old : Option Rejection) (n : Nat) : (record old n).name = n := by
+  cases old with
+  | none => rfl
+  | some r =>
+    by_cases h : r.name = n
+    · simp [record, h]
+    · simp [record, h]
+
+theorem record_same {r : Rejection} {n : Nat} (h : r.name = n) : record (some r) n = r := by
+  simp [record, h]
+
+theorem record_other {r : Rejection} {n : Nat} (h : r.name ≠ n) :
+    record (some r) n = ⟨n, false⟩ := by
+  simp [record, h]
+
+theorem follow_agrees (hub : Option Cat) (mt : Mount) : Agrees hub (follow hub mt) := by
+  cases mt with
+  | mk held rejection taken =>
+    cases taken with
+    | none =>
+      cases hub with
+      | none => exact Or.inl ⟨rfl, rfl⟩
+      | some k => exact Or.inl ⟨rfl, rfl⟩
+    | some n =>
+      cases hub with
+      | none => exact Or.inl ⟨rfl, rfl⟩
+      | some k => exact Or.inr ⟨rfl, ⟨k, rfl⟩, ⟨_, rfl⟩⟩
+
+theorem follow_free (k : Cat) {mt : Mount} (h : mt.taken = none) :
+    (follow (some k) mt).held = some k ∧ (follow (some k) mt).rejection = none := by
+  cases mt with
+  | mk held rejection taken =>
+    have h' : taken = none := h
+    subst h'
+    exact ⟨rfl, rfl⟩
+
+theorem follow_taken (k : Cat) {mt : Mount} {n : Nat} (h : mt.taken = some n) :
+    (follow (some k) mt).held = none ∧
+      (follow (some k) mt).rejection = some (record mt.rejection n) := by
+  cases mt with
+  | mk held rejection taken =>
+    have h' : taken = some n := h
+    subst h'
+    exact ⟨rfl, rfl⟩
+
+/-- `follow` re-arms a diagnostic only for another name. -/
+theorem follow_keeps_told (hub : Option Cat) {mt : Mount} {r r' : Rejection}
+    (hr : mt.rejection = some r) (hr' : (follow hub mt).rejection = some r')
+    (hn : r'.name = r.name) (ht : r.reported = true) : r'.reported = true := by
+  cases mt with
+  | mk held rejection taken =>
+    have hr0 : rejection = some r := hr
+    subst hr0
+    cases taken with
+    | none =>
+      cases hub with
+      | none => have h2 : (none : Option Rejection) = some r' := hr'; cases h2
+      | some k => have h2 : (none : Option Rejection) = some r' := hr'; cases h2
+    | some n =>
+      cases hub with
+      | none => have h2 : (none : Option Rejection) = some r' := hr'; cases h2
+      | some k =>
+        have h2 : some (record (some r) n) = some r' := hr'
+        cases h2
+        by_cases hrn : r.name = n
+        · rw [record_same hrn]; exact ht
+        · rw [record_other hrn] at hn
+          exact absurd hn.symm hrn
+
+theorem followAll_some {hub : Option Cat} {mounts : Nat → Option Mount} {m : Nat} {mt : Mount}
+    (hm : mounts m = some mt) : followAll hub mounts m = some (follow hub mt) := by
+  simp [followAll, hm]
+
+theorem followAll_inv {hub : Option Cat} {mounts : Nat → Option Mount} {m : Nat} {mt' : Mount}
+    (hm' : followAll hub mounts m = some mt') : ∃ mt, mounts m = some mt ∧ mt' = follow hub mt := by
+  cases hm : mounts m with
+  | none => simp [followAll, hm] at hm'
+  | some mt =>
+    rw [followAll_some hm] at hm'
+    cases hm'
+    exact ⟨mt, rfl, rfl⟩
+
+theorem followAll_at {hub : Option Cat} {mounts : Nat → Option Mount} {m : Nat} {mt mt' : Mount}
+    (hm : mounts m = some mt) (hm' : followAll hub mounts m = some mt') : mt' = follow hub mt := by
+  rw [followAll_some hm] at hm'
+  cases hm'
+  rfl
+
+theorem upd_at {mounts : Nat → Option Mount} {m0 m : Nat} {v : Option Mount} {mt' : Mount}
+    (hm' : upd mounts m0 v m = some mt') :
+    (m = m0 ∧ v = some mt') ∨ (m ≠ m0 ∧ mounts m = some mt') := by
+  by_cases hmm : m = m0
+  · subst hmm
+    rw [upd_same] at hm'
+    exact Or.inl ⟨rfl, hm'⟩
+  · rw [upd_other _ _ _ _ hmm] at hm'
+    exact Or.inr ⟨hmm, hm'⟩
+
+theorem agrees_upd {hub : Option Cat} {mounts : Nat → Option Mount} (m : Nat) {v : Option Mount}
+    (h : ∀ m' mt, mounts m' = some mt → Agrees hub mt) (hv : ∀ mt, v = some mt → Agrees hub mt) :
+    ∀ m' mt, upd mounts m v m' = some mt → Agrees hub mt := by
+  intro m' mt hm
+  rcases upd_at hm with ⟨_, h1⟩ | ⟨_, h1⟩
+  · exact hv mt h1
+  · exact h m' mt h1
+
+theorem agrees_followAll (hub : Option Cat) (mounts : Nat → Option Mount) :
+    ∀ m mt, followAll hub mounts m = some mt → Agrees hub mt := by
+  intro m mt hm
+  obtain ⟨mt0, _, rfl⟩ := followAll_inv hm
+  exact follow_agrees hub mt0
+
+theorem inv_init : Inv init :=
+  ⟨fun k hk => (by cases hk), fun m mt hm => (by cases hm)⟩
+
+theorem inv_step {s s' : State} (hi : Inv s) (hs : Step s s') : Inv s' := by
+  cases hs with
+  | mount m taken h =>
+    refine ⟨hi.hub_cur, agrees_upd m hi.agrees ?_⟩
+    intro mt hv
+    cases hv
+    exact follow_agrees _ _
+  | unmount m => exact ⟨hi.hub_cur, agrees_upd m hi.agrees (fun mt hv => by cases hv)⟩
+  | @retake mt m taken h =>
+    refine ⟨hi.hub_cur, agrees_upd m hi.agrees ?_⟩
+    intro mt' hv
+    cases hv
+    exact hi.agrees m mt h
+  | @notice mt r m h hr hu =>
+    refine ⟨hi.hub_cur, agrees_upd m hi.agrees ?_⟩
+    intro mt' hv
+    cases hv
+    rcases hi.agrees m mt h with ⟨_, hnone⟩ | ⟨hheld, hk, _⟩
+    · rw [hr] at hnone; cases hnone
+    · exact Or.inr ⟨hheld, hk, ⟨_, rfl⟩⟩
+  | publish hn =>
+    refine ⟨?_, agrees_followAll _ _⟩
+    intro k hk
+    have hk' : some (⟨s.nextConn, s.nextVer⟩ : Cat) = some k := hk
+    cases hk'
+    exact ⟨rfl, Nat.lt_succ_self _⟩
+  | discard => exact ⟨hi.hub_cur, hi.agrees⟩
+  | @catalog c h hf =>
+    refine ⟨?_, agrees_followAll _ _⟩
+    intro k hk
+    have hk' : some (⟨c, s.nextVer⟩ : Cat) = some k := hk
+    cases hk'
+    exact ⟨h, Nat.lt_succ_self _⟩
+  | exposure => exact ⟨hi.hub_cur, agrees_followAll _ _⟩
+  | withdraw h => exact ⟨fun k hk => (by cases hk), agrees_followAll _ _⟩
+  | withdrawIdle h => exact ⟨fun k hk => (by cases hk), agrees_followAll _ _⟩
+  | selfFence c h => exact ⟨hi.hub_cur, hi.agrees⟩
+
+theorem inv_of_reachable {s : State} (h : Reachable s) : Inv s := by
   induction h with
-  | init => exact ⟨rfl, rfl, fun c hc' => by cases hc'⟩
-  | step _ hs ih =>
-    cases hs with
-    | openColliding => cases hc
-    | publish hn hc' =>
-      refine ⟨rfl, rfl, ?_⟩
-      intro c hc''
-      exact hc''
-    | publishRejected hn hc' =>
-      have : true = false := hc'.symm.trans hc
-      cases this
-    | unhealthy h' => exact ⟨rfl, rfl, fun c hc' => by cases hc'⟩
+  | init => exact inv_init
+  | step _ hs ih => exact inv_step ih hs
+
+/-- **The hub's catalog is bound to the entry's connection**, and its number is
+spent: what a later `Source::set` stores is another catalog. -/
+theorem hub_catalog_is_current {s : State} (h : Reachable s) {k : Cat} (hk : s.hub = some k) :
+    s.conn = some k.conn ∧ k.ver < s.nextVer :=
+  (inv_of_reachable h).hub_cur k hk
+
+/-- **A registry holds the hub's current catalog or nothing.** Whatever a
+mounted registry holds for the server, a conversation's or a child agent's, is
+the catalog the hub holds now, not an earlier one, and its tools are bound to
+the entry's connection: so `published_is_current` holds in every mount. The
+state of #99, a registry or the hub holding the catalog of a connection the
+entry no longer has, is unreachable. -/
+theorem held_catalog_is_current {s : State} (h : Reachable s) {m : Nat} {mt : Mount} {k : Cat}
+    (hm : s.mounts m = some mt) (hk : mt.held = some k) :
+    s.hub = some k ∧ s.conn = some k.conn := by
+  have hi := inv_of_reachable h
+  rcases hi.agrees m mt hm with ⟨hh, _⟩ | ⟨hn, _, _⟩
+  · have hhub : s.hub = some k := by rw [← hh]; exact hk
+    exact ⟨hhub, (hi.hub_cur k hhub).1⟩
+  · rw [hn] at hk; cases hk
+
+/-- **A registry that lacks the hub's catalog has its diagnostic, and only
+then.** A mounted registry holds exactly what the hub holds and has no
+diagnostic, or it holds nothing of a catalog the hub has and has one. -/
+theorem mount_follows_or_is_told {s : State} (h : Reachable s) {m : Nat} {mt : Mount}
+    (hm : s.mounts m = some mt) :
+    (mt.held = s.hub ∧ mt.rejection = none) ∨
+      (mt.held = none ∧ (∃ k, s.hub = some k) ∧ ∃ r, mt.rejection = some r) :=
+  (inv_of_reachable h).agrees m mt hm
+
+/-- **A publication is decided registry by registry.** When a step puts a new
+catalog in the hub, every mounted registry in which no other source owns one
+of its names holds that catalog afterwards and has no diagnostic, whatever the
+other registries do; every mounted registry in which one does holds nothing,
+not the previous catalog either, and has the diagnostic that names the
+collision. So a registry is retried at every publication. -/
+theorem publication_is_per_registry {s s' : State} (hs : Step s s') {k : Cat}
+    (hk : s'.hub = some k) (hne : s.hub ≠ some k) {m : Nat} {mt : Mount}
+    (hm : s.mounts m = some mt) :
+    ∃ mt', s'.mounts m = some mt' ∧
+      (mt.taken = none → mt'.held = some k ∧ mt'.rejection = none) ∧
+      (∀ n, mt.taken = some n → mt'.held = none ∧ ∃ r, mt'.rejection = some r ∧ r.name = n) := by
+  have fresh : ∀ k' : Cat, k' = k →
+      ∃ mt', followAll (some k') s.mounts m = some mt' ∧
+        (mt.taken = none → mt'.held = some k ∧ mt'.rejection = none) ∧
+        (∀ n, mt.taken = some n →
+          mt'.held = none ∧ ∃ r, mt'.rejection = some r ∧ r.name = n) := by
+    intro k' hk'
+    subst hk'
+    refine ⟨_, followAll_some hm, follow_free _, ?_⟩
+    intro n hn
+    exact ⟨(follow_taken _ hn).1, _, (follow_taken _ hn).2, record_name _ _⟩
+  cases hs with
+  | mount m' taken h => exact absurd hk hne
+  | unmount m' => exact absurd hk hne
+  | retake m' taken h => exact absurd hk hne
+  | notice m' h hr hu => exact absurd hk hne
+  | publish hn =>
+    have hk' : some (⟨s.nextConn, s.nextVer⟩ : Cat) = some k := hk
+    exact fresh _ (Option.some.inj hk')
+  | discard => exact absurd hk hne
+  | @catalog c h hf =>
+    have hk' : some (⟨c, s.nextVer⟩ : Cat) = some k := hk
+    exact fresh _ (Option.some.inj hk')
+  | exposure => exact absurd hk hne
+  | withdraw h => have hk' : (none : Option Cat) = some k := hk; cases hk'
+  | withdrawIdle h => have hk' : (none : Option Cat) = some k := hk; cases hk'
+  | selfFence c h => exact absurd hk hne
+
+/-- **A diagnostic is told once.** `notice` hands over only a diagnostic that
+has not been told, and marks it. No step makes a told diagnostic untold while
+it names the same collision: the next refusal on that name keeps the mark
+(mcp/src/shared.rs:97-98). To be told again the registry must have taken a catalog
+in between, the server must have gone, or the name must be another. -/
+theorem told_diagnostic_is_not_repeated {s s' : State} (hs : Step s s') {m : Nat}
+    {mt mt' : Mount} {r r' : Rejection} (hm : s.mounts m = some mt)
+    (hm' : s'.mounts m = some mt') (hr : mt.rejection = some r)
+    (hr' : mt'.rejection = some r') (hn : r'.name = r.name) (ht : r.reported = true) :
+    r'.reported = true := by
+  have same : s.mounts m = some mt' → r'.reported = true := by
+    intro h
+    rw [hm] at h
+    cases h
+    rw [hr] at hr'
+    cases hr'
+    exact ht
+  have followed : ∀ hub, followAll hub s.mounts m = some mt' → r'.reported = true := by
+    intro hub h
+    have := followAll_at hm h
+    subst this
+    exact follow_keeps_told hub hr hr' hn ht
+  cases hs with
+  | mount m0 taken h =>
+    rcases upd_at hm' with ⟨rfl, _⟩ | ⟨_, h1⟩
+    · rw [hm] at h; cases h
+    · exact same h1
+  | unmount m0 =>
+    rcases upd_at hm' with ⟨_, h1⟩ | ⟨_, h1⟩
+    · cases h1
+    · exact same h1
+  | @retake mt0 m0 taken h =>
+    rcases upd_at hm' with ⟨rfl, h1⟩ | ⟨_, h1⟩
+    · have e1 : mt0 = mt := Option.some.inj (h.symm.trans hm)
+      have e2 : mt'.rejection = mt.rejection := by rw [← Option.some.inj h1, e1]
+      rw [e2, hr] at hr'
+      cases hr'
+      exact ht
+    · exact same h1
+  | @notice mt0 r0 m0 h hr0 hu =>
+    rcases upd_at hm' with ⟨rfl, h1⟩ | ⟨_, h1⟩
+    · cases h1
+      have hr'' : some ({ r0 with reported := true } : Rejection) = some r' := hr'
+      cases hr''
+      rfl
+    · exact same h1
+  | publish hn' => exact followed _ hm'
+  | discard => exact same hm'
+  | catalog h hf => exact followed _ hm'
+  | exposure => exact followed _ hm'
+  | withdraw h => exact followed _ hm'
+  | withdrawIdle h => exact followed _ hm'
+  | selfFence c h => exact same hm'
+
+/-- **The mounts do not steer the server.** Put any mounts in place of a
+state's: it still takes every step the state takes, to the same connection,
+fences and hub (a step that only touches a mount it need not take). So no
+registry, whatever names it owns and whenever it was mounted, makes a
+publication fail, revokes a connection or changes what the hub gives the
+others. Until #118 the first refusal did all three. -/
+theorem mounts_do_not_steer_the_server {s s' : State} (hs : Step s s')
+    (other : Nat → Option Mount) :
+    ∃ other', { s with mounts := other } = { s' with mounts := other' } ∨
+      Step { s with mounts := other } { s' with mounts := other' } := by
+  cases hs with
+  | mount m taken h => exact ⟨other, Or.inl rfl⟩
+  | unmount m => exact ⟨other, Or.inl rfl⟩
+  | retake m taken h => exact ⟨other, Or.inl rfl⟩
+  | notice m h hr hu => exact ⟨other, Or.inl rfl⟩
+  | publish hn => exact ⟨_, Or.inr (Step.publish (s := { s with mounts := other }) hn)⟩
+  | discard => exact ⟨other, Or.inr (Step.discard (s := { s with mounts := other }))⟩
+  | catalog h hf => exact ⟨_, Or.inr (Step.catalog (s := { s with mounts := other }) h hf)⟩
+  | exposure => exact ⟨_, Or.inr (Step.exposure (s := { s with mounts := other }))⟩
+  | withdraw h => exact ⟨_, Or.inr (Step.withdraw (s := { s with mounts := other }) h)⟩
+  | withdrawIdle h => exact ⟨_, Or.inr (Step.withdrawIdle (s := { s with mounts := other }) h)⟩
+  | selfFence c h => exact ⟨other, Or.inr (Step.selfFence (s := { s with mounts := other }) c h)⟩
+
+/-- **The trace of #99 now ends well.** Registry 0 and registry 1 are mounted,
+another source of registry 1 owns name 7 of the server's catalog, and a setup
+publishes that catalog: the entry keeps the connection, unrevoked, the hub and
+registry 0 hold the catalog, and registry 1 holds nothing and has its
+diagnostic, not yet told. Until #118 this trace ended with the connection
+revoked and its catalog still in the hub and in registry 0. -/
+theorem collision_stays_local :
+    ∃ s k, Reachable s ∧ s.hub = some k ∧ s.conn = some k.conn ∧ s.fenced k.conn = false ∧
+      s.mounts 0 = some ⟨some k, none, none⟩ ∧
+      s.mounts 1 = some ⟨none, some ⟨7, false⟩, some 7⟩ := by
+  have r0 : Reachable init := Reachable.init
+  have r1 := Reachable.step r0 (Step.mount (s := init) 0 none rfl)
+  have r2 := Reachable.step r1 (Step.mount 1 (some 7) rfl)
+  have r3 := Reachable.step r2 (Step.publish rfl)
+  exact ⟨_, ⟨0, 0⟩, r3, rfl, rfl, rfl, rfl, rfl⟩
 
 end Mounts
 
