@@ -315,7 +315,7 @@ impl bruh_core::execution::Coordinator for TypeScriptEngine {
             == Some(true)
             || args.get("timeout_ms").is_none()
         {
-            limits.wall_time = limits.wall_time.max(limits.background_wall_time);
+            limits.wall_time = limits.background_wall_time;
         }
         if let Some(timeout_ms) = args.get("timeout_ms").and_then(Value::as_u64) {
             if timeout_ms == 0 {
