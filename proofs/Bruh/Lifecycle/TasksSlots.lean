@@ -101,6 +101,7 @@ theorem slots_step (s : State) (a : Act) (own : OwnAll s) (h : SlotsOk s) :
   | drain i =>
     exact mono i _ (by intro u _; unfold holdsIn Task.drain Task.eligible Task.settle; grind)
   | drainObserved i => exact mono i _ (by intro u _; unfold holdsIn Task.drainObserved; grind)
+  | pushOwed i => exact mono i _ (by intro u _; unfold holdsIn Task.pushOwed; grind)
   | close =>
     show (s.tasks.map Task.closeOne).countP (holdsIn p) ≤ maxRunning
     exact Nat.le_trans
@@ -587,6 +588,9 @@ theorem starved_step (s : State) (a : Act) (ha : freesNested a = false) (h : Sta
   | drainObserved i =>
     exact via i _ (by intro _ t; unfold Task.drainObserved; grind)
       (by intro _; unfold Task.drainObserved; grind)
+  | pushOwed i =>
+    exact via i _ (by intro _ t; unfold Task.pushOwed; grind)
+      (by intro _; unfold Task.pushOwed; grind)
   | close =>
     constructor
     · intro i hi

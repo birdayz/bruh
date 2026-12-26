@@ -27,8 +27,8 @@ Code modelled:
 
 * `crates/core/src/durable.rs:189-205`   the fold of the task facts
 * `crates/core/src/agent.rs:875-955`     `Agent::reattach_tasks`
-* `crates/core/src/task.rs:822-899`      `Tasks::reattach`, `Tasks::restore_lost`
-* `crates/core/src/task.rs:1547-1569`    `Tasks::take_notification`
+* `crates/core/src/task.rs:822-900`      `Tasks::reattach`, `Tasks::restore_lost`
+* `crates/core/src/task.rs:1547-1574`    `Tasks::take_notification`
 * `crates/core/src/task.rs:1277-1357`    collecting a result settles the task
 * `crates/core/src/task.rs:278-293`      `Inner::settle`
 * `crates/core/src/agent.rs:3312-3321`   spools go once `TaskSettled` is journaled
@@ -82,7 +82,7 @@ inductive Step : St → St → Prop
   | finish (s : St) (t : Id) (ha : s.alive = true) (hr : s.table t = some .running) :
       Step s { s with table := upd s.table t (some .finished) }
   /-- Its completion notice is accepted: the notice and `TaskNotified` in one
-  batch (H-report; `take_notification`, `crates/core/src/task.rs:1547-1569`;
+  batch (H-report; `take_notification`, `crates/core/src/task.rs:1547-1574`;
   `append_task_notifications`, `crates/core/src/agent.rs:3061-3108`). -/
   | notify (s : St) (t : Id) (ha : s.alive = true) (hr : s.table t = some .finished)
       (ho : s.opened t = true) (hn : s.notified t = false) :
@@ -115,7 +115,7 @@ inductive Step : St → St → Prop
   /-- Replay (`reattach_tasks`, `crates/core/src/agent.rs:875-955`): every open task of this
   journal is registered again under its handle; one whose spool is here runs
   its call again, which reattaches (`Tasks::reattach`, `crates/core/src/task.rs:822-842`); any
-  other is lost (`Tasks::restore_lost`, `crates/core/src/task.rs:848-899`). -/
+  other is lost (`Tasks::restore_lost`, `crates/core/src/task.rs:848-900`). -/
   | recover (s : St) (ha : s.alive = false) :
       Step s { s with alive := true,
                       table := fun t => if s.opened t then

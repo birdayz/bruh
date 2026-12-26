@@ -327,7 +327,7 @@ inductive Party where
   /-- A leaf operation waiting for a permit of its pool (task.rs:1118-1135). -/
   | queuedLeaf
   /-- A nested call's admission step, or a script's process or filesystem
-      runner: tracked, but without a permit (crates/core/src/execution.rs:915-1010,
+      runner: tracked, but without a permit (crates/core/src/execution.rs:918-1013,
       1045-1060, 1253-1267). -/
   | trackedCall
   /-- An interpreter running guest code (holds an admission). -/

@@ -712,7 +712,7 @@ theorem inv_of_reachable {s : State} (h : Reachable s) : Inv s := by
 ever handed back is the entry's current connection, or a `connection.close()`
 job has been spawned for it. This is the reconciler's half of "no orphaned
 subprocess"; the other half is what `close()` itself does
-(`crates/mcp/src/stdio.rs:550-560, 674-717`), which is *not* modelled here. -/
+(`crates/mcp/src/stdio.rs:550-560, 674-705`), which is *not* modelled here. -/
 theorem connection_owned_or_closing {s : State} (h : Reachable s) {c : Nat} (hc : c < s.nextConn) :
     (∃ e, s.running = some e ∧ e.conn = some c) ∨ s.cleanup c = true :=
   (inv_of_reachable h).owned c hc

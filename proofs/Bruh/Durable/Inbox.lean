@@ -72,9 +72,10 @@ inductive Step : St → St → Prop
   /-- Queued input is dropped on purpose, and its entry with it
   (`Inbox::withdraw`; `replace_session_identity` for a replacement, followed by
   `Agent::accept_inbox` for stale plugin input; or `Inbox::clear_users`).
-  At the pinned revision: `crates/core/src/inbox.rs:989-1002`,
+  Read at e905bffb and carried to the commit in `cited-at` without being read
+  again: `crates/core/src/inbox.rs:989-1002`,
   `inbox.rs:1186-1195`, `crates/core/src/agent.rs:2987-2995`,
-  `inbox.rs:1732-1741`. A same-journal reload now preserves queued durable input. -/
+  `inbox.rs:1732-1741`. Since #143 a same-journal reload preserves queued durable input. -/
   | discard (s : St) (i : Id) (ha : s.alive = true) (hq : s.queued i = true) :
       Step s { s with stored := upd s.stored i false, discarded := upd s.discarded i true,
                       queued := upd s.queued i false }

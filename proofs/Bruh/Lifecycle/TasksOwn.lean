@@ -151,6 +151,11 @@ theorem own_drainObserved {c h : Bool} {t : Task} (o : Own c h t) :
   unfold Task.drainObserved
   constructor <;> grind [St.isOpen]
 
+theorem own_pushOwed {c h : Bool} {t : Task} (o : Own c h t) : Own c h t.pushOwed := by
+  obtain ⟨o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11⟩ := o
+  unfold Task.pushOwed
+  constructor <;> grind [St.isOpen]
+
 /-- `close_inner`: the table becomes closed and hard-closed. -/
 theorem own_closeOne {c h : Bool} {t : Task} (o : Own c h t) : Own true true t.closeOne := by
   obtain ⟨o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11⟩ := o
@@ -219,6 +224,7 @@ theorem ownAll_step (s : State) (a : Act) (inv : OwnAll s) : OwnAll (apply s a) 
   | unobserve i => exact ⟨hc, forall_modAt (fun _ o => own_unobserve o) ht⟩
   | drain i => exact ⟨hc, forall_modAt (fun _ o => own_drain o) ht⟩
   | drainObserved i => exact ⟨hc, forall_modAt (fun _ o => own_drainObserved o) ht⟩
+  | pushOwed i => exact ⟨hc, forall_modAt (fun _ o => own_pushOwed o) ht⟩
   | close =>
     refine ⟨fun _ => rfl, ?_⟩
     intro t h

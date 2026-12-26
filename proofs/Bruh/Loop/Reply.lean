@@ -15,10 +15,12 @@ What is modelled
   (`commit_message_response`, crates/core/src/inbox.rs:510-524; crates/core/src/agent.rs:2158-2164).
 * The step in which the model says nothing and nothing was owed (crates/core/src/agent.rs:2055-2061).
 
-Since #108 the code is the specs' reading. Until then a joined descendant reply cleared the
-in-session candidate (lib.rs:2975-2978), and the silent step emitted `Event::FinalResponse { text:
-None }` and called `Ledger::silent` (messaging.rs:248-250), so silence after a final answered
-`(no reply)`. The citations are of the commit in `cited-at`, before that fix.
+Since #108 the code is the specs' reading. Until then (at e905bffb) a joined descendant reply
+cleared the in-session candidate whatever the turn had read (`TurnReply::record`), and the silent
+step emitted `Event::FinalResponse { text: None }` and called `Ledger::silent`, which is gone, so
+silence after a final answered `(no reply)`. The citations of this file were written against that
+commit; `citations.py move` carried them to the commit in `cited-at`, which has the fix, and the
+ones whose lines changed are not read again yet (proofs/README.md, "Citations not read").
 
 What the model hides
 * Passing a final uphill: a descendant's reply that joins a turn with no request and no earlier

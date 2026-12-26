@@ -78,6 +78,8 @@ theorem pending_never_grows (s : State) (a : Act) (hc : s.closed = true) :
       intro u; unfold pendingT Task.drain Task.eligible Task.settle; grind [Worker.alive])
   | drainObserved i =>
     exact mod i _ (by intro u; unfold pendingT Task.drainObserved; grind [Worker.alive])
+  | pushOwed i =>
+    exact mod i _ (by intro u; unfold pendingT Task.pushOwed; grind [Worker.alive])
   | close =>
     show sumOf pendingT (s.tasks.map Task.closeOne) ≤ _
     exact sumOf_map_le _ _ _ (by intro u; unfold pendingT Task.closeOne; grind [Worker.alive])

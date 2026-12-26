@@ -7,7 +7,7 @@
   (crates/core/src/execution.rs:1467-1563).
 
   One list element is one task id (`Inner::next`, task.rs:248, never reused).
-  It carries the table entry (`Task`, task.rs:69-110) *and* the spawned worker
+  It carries the table entry (`Task`, task.rs:69-113) *and* the spawned worker
   future (`spawn_owned`, task.rs:1112-1220), which the code keeps apart: an
   entry can be removed while its worker is still being dropped, and a worker
   can end while its entry stays.
@@ -71,7 +71,7 @@ def Worker.alive : Worker → Bool
   | .waiting | .body | .epilogue => true
   | _ => false
 
-/-- One task id: its table entry (`Task`, task.rs:69-110) and its worker
+/-- One task id: its table entry (`Task`, task.rs:69-113) and its worker
     (`spawn_owned`, task.rs:1112-1220). -/
 structure Task where
   /-- The entry is in `Inner::tasks` (hidden entries are removed once consumed
@@ -121,8 +121,12 @@ structure Task where
   settles : Nat := 0
   /-- `TaskFinished(id)` markers in the inbox (crates/core/src/inbox.rs:1748-1750). -/
   markers : Nat := 0
-  /-- Ghost: one of its markers was discarded while something observed it. -/
-  hazard : Bool := false
+  /-- `Task::marker_owed` (task.rs:91): one of its markers was drained while
+      something observed it, and its notice is still owed. -/
+  markerOwed : Bool := false
+  /-- Ghost: observations that ended owing the marker (task.rs:532-544) and
+      have not pushed it yet (task.rs:545-547). -/
+  requeues : Nat := 0
   /-- A call that a script awaits (crates/core/src/execution.rs:1526-1541):
       foreground work that no invocation hands off (`Task.promote`). -/
   nested : Bool := false
@@ -169,7 +173,7 @@ def Task.spawnedNested (closed : Bool) : Task :=
 def Task.reattached (closed : Bool) (notified : Bool) : Task :=
   { Task.spawned closed .bg true with restored := true, openJ := true, starts := 1, notified := notified }
 
-/-- `restore_lost` (task.rs:848-899): failed, lost unless its notice was
+/-- `restore_lost` (task.rs:848-900): failed, lost unless its notice was
     delivered before the restart; a marker is queued for an unnotified one. -/
 def Task.restoredLost (notified : Bool) : Task :=
   { st := .failed, pool := .bg, visible := true, restored := true, result := true,
@@ -287,17 +291,32 @@ def Task.collect (t : Task) : Task :=
 def Task.observe (t : Task) : Task :=
   if t.present then { t with observers := t.observers + 1 } else t
 
-/-- `Observation::drop` (task.rs:530-540). -/
-def Task.unobserve (t : Task) : Task :=
-  if t.present && t.observers > 0 then { t with observers := t.observers - 1 } else t
-
 /-- `Tasks::eligible` (task.rs:1528-1530), for an entry that exists. -/
 def Task.eligible (t : Task) : Bool :=
   t.present && t.visible && t.result && !t.notified && t.observers == 0
 
+/-- `Observation::drop` (task.rs:530-550), its critical section
+    (task.rs:532-544). The last observer to go clears `marker_owed`, and
+    decides to queue the marker again when a marker was drained during the
+    observation and the notice is still owed. The push itself comes after the
+    lock (`Task.pushOwed`). -/
+def Task.unobserve (t : Task) : Task :=
+  if t.present && t.observers > 0 then
+    let t1 := { t with observers := t.observers - 1 }
+    if t1.observers == 0 then
+      { t1 with markerOwed := false,
+                requeues := if t.markerOwed && t1.eligible then t1.requeues + 1 else t1.requeues }
+    else t1
+  else t
+
+/-- An observation that ended owing the marker pushes it, after its critical
+    section (`push_task_finished`, task.rs:545-547). -/
+def Task.pushOwed (t : Task) : Task :=
+  if t.requeues > 0 then { t with requeues := t.requeues - 1, markers := t.markers + 1 } else t
+
 /-- The agent drains a `TaskFinished` marker at a model-step boundary
     (`accept_inbox`, agent.rs:3039-3053) and claims the notification
-    (`take_notification`, task.rs:1547-1569). At a boundary no direct call of
+    (`take_notification`, task.rs:1547-1574). At a boundary no direct call of
     this agent is in flight, so nothing observes a visible task. -/
 def Task.drain (t : Task) : Task :=
   if t.markers > 0 && t.observers == 0 then
@@ -309,9 +328,14 @@ def Task.drain (t : Task) : Task :=
   else t
 
 /-- The same drain while the task *is* observed: the marker is not eligible
-    and is discarded (agent.rs:3047-3052). No code path does this today. -/
+    and is discarded (agent.rs:3047-3052), and `take_notification` records
+    that the notice is still owed (task.rs:1550-1557). No code path drains
+    during an observation today; the table does not depend on that. -/
 def Task.drainObserved (t : Task) : Task :=
-  if t.markers > 0 && t.observers > 0 then { t with markers := t.markers - 1, hazard := true } else t
+  if t.markers > 0 && t.observers > 0 then
+    { t with markers := t.markers - 1,
+             markerOwed := t.markerOwed || (t.present && t.visible && t.result && !t.notified) }
+  else t
 
 /-- `close_inner` on one entry (task.rs:429-440): abort, cancel what is open.
     It does not settle: the journal keeps the task for the next executor. -/
@@ -354,6 +378,8 @@ inductive Act where
   | unobserve (i : Nat)
   | drain (i : Nat)
   | drainObserved (i : Nat)
+  /-- An observation that ended owing the marker pushes it (`Task.pushOwed`). -/
+  | pushOwed (i : Nat)
   /-- `close_inner`: `cancel_all`, `Activity::close`, `Agent::drop`. -/
   | close
   /-- `interrupt_and_shutdown` (task.rs:1699-1703): `closed = true` alone. -/
@@ -395,6 +421,7 @@ def apply (s : State) : Act → State
   | .unobserve i => { s with tasks := modAt s.tasks i Task.unobserve }
   | .drain i => { s with tasks := modAt s.tasks i Task.drain }
   | .drainObserved i => { s with tasks := modAt s.tasks i Task.drainObserved }
+  | .pushOwed i => { s with tasks := modAt s.tasks i Task.pushOwed }
   | .close => { s with closed := true, hard := true, tasks := s.tasks.map Task.closeOne }
   | .interruptClose => { s with closed := true }
 
