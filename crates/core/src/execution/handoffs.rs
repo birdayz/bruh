@@ -219,9 +219,7 @@ impl Handoffs {
             hold.release();
         }
         if ended.limit_hit {
-            for (settle, value) in ended.taken {
-                settle.lost(value);
-            }
+            recover_taken(ended.taken);
         }
     }
 
@@ -233,9 +231,7 @@ impl Handoffs {
         for hold in ended.holds {
             hold.release();
         }
-        for (settle, value) in ended.taken {
-            settle.lost(value);
-        }
+        recover_taken(ended.taken);
     }
 
     /// The execution was cancelled: drop every value not taken and every
@@ -244,9 +240,7 @@ impl Handoffs {
         let ended = self.end(false);
         drop(ended.values);
         drop(ended.holds);
-        for (settle, value) in ended.taken {
-            settle.lost(value);
-        }
+        recover_taken(ended.taken);
     }
 
     /// Whether the execution has ended.
@@ -274,6 +268,24 @@ impl Handoffs {
     }
 }
 
+// A callback belongs to one reply; it must not prevent the rest of the
+// replies from falling back. The worker catches the panic after recovery.
+fn recover_taken(taken: Vec<(Box<dyn Settle>, Result<Value, String>)>) {
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+
+    let mut first_panic = None;
+    for (settle, value) in taken {
+        if let Err(panic) = catch_unwind(AssertUnwindSafe(|| settle.lost(value)))
+            && first_panic.is_none()
+        {
+            first_panic = Some(panic);
+        }
+    }
+    if let Some(panic) = first_panic {
+        resume_unwind(panic);
+    }
+}
+
 /// What an ended execution held.
 struct Ended {
     _untaken: BTreeMap<u64, Box<dyn Settle>>,
@@ -291,8 +303,8 @@ impl Ending {
         Self(Some(handoffs))
     }
 
-    /// The result was accepted without being cancelled; `returned` when it
-    /// succeeded rather than failing or hitting a limit.
+    /// On failure, recover replies before publication. Keep successful takes
+    /// only after the operation manager accepts the result.
     pub(crate) fn finish(mut self, returned: bool) {
         if let Some(handoffs) = self.0.take() {
             if returned {

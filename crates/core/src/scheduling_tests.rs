@@ -924,6 +924,12 @@ async fn panicking_reply_fallback_fails_the_task_instead_of_stranding_waiters() 
             panic!("handoff fallback panicked");
         }
     }
+    struct Record(oneshot::Sender<Result<Value, String>>);
+    impl Settle for Record {
+        fn lost(self: Box<Self>, value: Result<Value, String>) {
+            self.0.send(value).unwrap();
+        }
+    }
 
     let (_, tasks, _) = setup(1);
     let handoffs = Handoffs::new();
@@ -934,16 +940,22 @@ async fn panicking_reply_fallback_fails_the_task_instead_of_stranding_waiters() 
         )
         .ok()
         .unwrap();
+    let (record, recovered) = oneshot::channel();
+    let second = handoffs
+        .put_settled(
+            Box::pin(std::future::ready(Ok(Value::from("second reply")))),
+            Box::new(Record(record)),
+        )
+        .ok()
+        .unwrap();
     let ending = Ending::new(handoffs.clone());
     let id = tasks.spawn_coordinator(
         "script",
         "{}",
         async move {
-            assert!(
-                handoffs
-                    .poll(ticket, &mut Context::from_waker(Waker::noop()))
-                    .is_ready()
-            );
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(handoffs.poll(ticket, &mut cx).is_ready());
+            assert!(handoffs.poll(second, &mut cx).is_ready());
             handoffs.close_for_result();
             Done::err("failed after taking reply")
         },
@@ -959,6 +971,7 @@ async fn panicking_reply_fallback_fails_the_task_instead_of_stranding_waiters() 
         "{}",
         result.text
     );
+    assert_eq!(recovered.await.unwrap(), Ok(Value::from("second reply")));
 }
 
 #[tokio::test]
