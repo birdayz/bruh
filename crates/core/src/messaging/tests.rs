@@ -1944,7 +1944,18 @@ async fn interrupting_a_failed_turn_reports_its_requests_failed() {
 
 #[test]
 fn closing_an_idle_conversation_commits_its_repair_before_settlement() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     struct Pause;
+    impl crate::plugin::SessionPlugin for Pause {
+        fn on_record(
+            &mut self,
+            _: &SessionRecord,
+            _: &mut crate::plugin::SessionCx<'_>,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
     #[async_trait::async_trait]
     impl crate::stop::StopPolicy for Pause {
         fn enabled(&self, _: &[SessionRecord]) -> anyhow::Result<bool> {
@@ -1976,7 +1987,7 @@ fn closing_an_idle_conversation_commits_its_repair_before_settlement() {
                 .iter()
                 .any(|record| matches!(record, SessionRecord::Plugin(_)))
             {
-                assert!(
+                anyhow::ensure!(
                     self.1.lock().unwrap().as_ref().unwrap().validate().is_ok(),
                     "admission closed before repair"
                 );
@@ -1987,24 +1998,25 @@ fn closing_an_idle_conversation_commits_its_repair_before_settlement() {
             self.0.sync()
         }
     }
-    struct CheckOutcome(Arc<Memory>, Arc<Observed>);
+    struct CheckOutcome(Arc<Memory>, Arc<Observed>, Arc<AtomicBool>);
     impl Observer for CheckOutcome {
-        fn accepted(&self, _: Acceptance) {
-            panic!("the request was unread");
+        fn accepted(&self, accepted: Acceptance) {
+            self.1.accepted(accepted);
         }
         fn finished(&self, outcome: Outcome) {
-            assert!(
-                self.0.records.lock().unwrap().iter().any(|record| {
-                    matches!(record, SessionRecord::Plugin(record) if record.payload == "paused")
-                }),
-                "outcome published before the repair append"
-            );
+            let committed = self.0.records.lock().unwrap().iter().any(|record| {
+                matches!(record, SessionRecord::Plugin(record) if record.payload == "paused")
+            });
+            self.2.store(committed, Ordering::SeqCst);
             self.1.finished(outcome);
         }
     }
 
     let agent = agent(vec![])
-        .with_plugin("repair-test", |host| host.stop_policy(Pause))
+        .with_plugin("repair-test", |host| {
+            host.on_record(|| Pause)?;
+            host.stop_policy(Pause)
+        })
         .unwrap();
     let watched_recipient = Arc::new(Mutex::new(None));
     let memory = Arc::new(Memory::default());
@@ -2015,14 +2027,24 @@ fn closing_an_idle_conversation_commits_its_repair_before_settlement() {
     let recipient = agent.inbox().recipient();
     *watched_recipient.lock().unwrap() = Some(recipient.clone());
     let observed = Arc::new(Observed::default());
+    let committed_before_outcome = Arc::new(AtomicBool::new(false));
     recipient
         .admit(
             envelope("unread", Kind::Request),
-            Arc::new(CheckOutcome(memory, observed.clone())),
+            Arc::new(CheckOutcome(
+                memory,
+                observed.clone(),
+                committed_before_outcome.clone(),
+            )),
         )
         .unwrap();
     agent.close_conversation("closed").unwrap();
     assert!(recipient.validate().is_err());
+    assert!(observed.accepted.lock().unwrap().is_empty());
+    assert!(
+        committed_before_outcome.load(Ordering::SeqCst),
+        "repair must commit before outcome publication"
+    );
     let outcomes = observed.outcomes.lock().unwrap();
     assert_eq!(outcomes.len(), 1);
     assert_eq!(outcomes[0].status, OutcomeStatus::Interrupted);
