@@ -243,6 +243,7 @@ pub struct Fold {
     next_call: usize,
     /// The candidate's `finishReason`, once a chunk carried one.
     pub finish_reason: Option<String>,
+    pub(crate) awaits_usage: bool,
     /// `promptFeedback.blockReason`: the prompt was refused outright.
     pub blocked: Option<String>,
     pub usage: Usage,
@@ -260,6 +261,7 @@ impl Fold {
             call_nonce: call_nonce(req.model),
             next_call: 0,
             finish_reason: None,
+            awaits_usage: false,
             blocked: None,
             usage: Usage::default(),
             ttft: None,
@@ -276,6 +278,20 @@ impl Fold {
     }
 
     pub fn event(&mut self, chunk: &Value, tx: &EventTx) -> Result<()> {
+        if self.ended() {
+            // Some gateways send the final counts in the next event. A late
+            // candidate (even one with usage) cannot modify the response.
+            let candidates = &chunk["candidates"];
+            if self.awaits_usage
+                && (candidates.is_null() || candidates.as_array().is_some_and(Vec::is_empty))
+                && !chunk["error"].is_object()
+                && chunk["usageMetadata"].is_object()
+            {
+                self.usage = map_usage(&chunk["usageMetadata"]);
+            }
+            self.awaits_usage = false;
+            return Ok(());
+        }
         if chunk["error"].is_object() {
             return Err(stream_error(&chunk["error"]));
         }
@@ -293,8 +309,9 @@ impl Fold {
         {
             self.part(part, tx);
         }
-        if let Some(reason) = candidate["finishReason"].as_str() {
+        if let Some(reason) = candidate["finishReason"].as_str().filter(|s| !s.is_empty()) {
             self.finish_reason = Some(reason.into());
+            self.awaits_usage = self.blocked.is_none() && !chunk["usageMetadata"].is_object();
         }
         Ok(())
     }

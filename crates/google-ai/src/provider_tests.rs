@@ -479,6 +479,7 @@ async fn completed_finishes_before_late_events_or_transport_idle() {
             .unwrap();
         assert_eq!(usage.input, 50);
         assert_eq!(usage.output, 552);
+        assert!(matches!(items.last(), Some(Item::Message { text, .. }) if text == "17"));
         assert!(
             items
                 .iter()

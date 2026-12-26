@@ -1032,8 +1032,11 @@ impl GoogleAi {
 /// What [`read_stream`] needs from either wire's fold.
 trait StreamFold {
     fn event(&mut self, event: &serde_json::Value, tx: &EventTx) -> Result<()>;
-    /// The terminal event arrived; no further bytes belong to this response.
+    /// The terminal event arrived; no further output belongs to this response.
     fn ended(&self) -> bool;
+    fn awaits_usage(&self) -> bool {
+        false
+    }
 }
 
 impl StreamFold for wire::Fold {
@@ -1053,6 +1056,10 @@ impl StreamFold for generate::Fold {
 
     fn ended(&self) -> bool {
         generate::Fold::ended(self)
+    }
+
+    fn awaits_usage(&self) -> bool {
+        self.awaits_usage
     }
 }
 
@@ -1116,9 +1123,16 @@ async fn read_stream(
     let interrupted = |cause: anyhow::Error| -> anyhow::Error {
         Interrupted::new(format!("{provider}: stream interrupted"), cause, true).into()
     };
+    let mut usage_deadline = None;
     loop {
-        let chunk = match tokio::time::timeout(idle_timeout, stream.next()).await {
+        let now = tokio::time::Instant::now();
+        let deadline = usage_deadline.unwrap_or(now + idle_timeout);
+        if usage_deadline.is_some() && now >= deadline {
+            return Ok(());
+        }
+        let chunk = match tokio::time::timeout_at(deadline, stream.next()).await {
             Ok(Some(Ok(chunk))) => chunk,
+            Ok(Some(Err(_))) | Err(_) if fold.ended() => return Ok(()),
             Ok(Some(Err(error))) => return Err(interrupted(error)),
             Ok(None) => break,
             Err(_) => {
@@ -1128,13 +1142,23 @@ async fn read_stream(
                 )));
             }
         };
-        if parser.push_until(&chunk, |payload| {
+        match parser.push_until(&chunk, |payload| {
             let value: serde_json::Value = serde_json::from_str(&payload)
                 .with_context(|| format!("{provider}: invalid stream event"))?;
             fold.event(&value, tx)?;
-            Ok(fold.ended())
-        })? {
-            return Ok(());
+            Ok(fold.ended() && !fold.awaits_usage())
+        }) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {
+                if fold.awaits_usage() {
+                    usage_deadline.get_or_insert_with(|| {
+                        tokio::time::Instant::now() + idle_timeout.min(Duration::from_secs(1))
+                    });
+                }
+            }
+            // A malformed optional trailer doesn't invalidate completed output.
+            Err(_) if fold.ended() => return Ok(()),
+            Err(error) => return Err(error),
         }
     }
     if !parser.is_done() {
