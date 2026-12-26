@@ -15,7 +15,8 @@
 # For CI's cache only; release.yml sets neither, so a release builds from nothing:
 # BRUH_BUILD_TARGET_DIR keeps cargo's target directory there instead of in a
 # temporary one, and BRUH_BUILD_CARGO_REGISTRY is mounted as the image's cargo
-# registry (downloaded crates).
+# registry (downloaded crates). CI's static job builds only this cached way; the
+# uncached path is what a release takes.
 set -eu
 
 src=$(cd "$1" && pwd)

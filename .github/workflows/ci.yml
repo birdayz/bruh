@@ -4,7 +4,8 @@
 #           main, manual runs and pull requests labelled "macos"
 #   members clippy -D warnings on each workspace member alone Linux; main and manual runs
 #   static  the static musl release binary builds and runs Linux
-#   scripts shellcheck on the installer and release scripts; actionlint
+#   scripts shellcheck on the installer, release and CI scripts; the macOS retry's
+#           decisions; actionlint
 #   proofs  the Lean proofs build and cite existing code   Linux
 #
 # retry-macos.yml re-runs check (macos-15) when GitHub cancels it because no macOS
@@ -123,19 +124,21 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      # The image's toolchain, so the cache key follows the compiler that builds.
       # rust-cache needs cargo on the host to prune the cache; the build itself
-      # runs in the image.
+      # runs in the image build-linux.sh names.
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.99.1
       # Dependencies only, as in check: the image's target directory and the
       # downloaded crates. release.yml has no cache and always builds from nothing.
+      # Keyed on build-linux.sh too, so a new image (compiler) starts a new cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ env.SAVE_CACHE }}
           workspaces: ". -> target/musl"
-      - name: Build the static musl binary as release.yml does
+          key: ${{ hashFiles('scripts/release/build-linux.sh') }}
+      # release.yml's script; here with the cache, which release.yml never sets.
+      - name: Build the static musl binary with release.yml's script
         run: |
           BRUH_BUILD_TARGET_DIR=target/musl BRUH_BUILD_CARGO_REGISTRY="${CARGO_HOME:-$HOME/.cargo}/registry" \
             scripts/release/build-linux.sh "$PWD" dist
@@ -150,6 +153,8 @@ jobs:
         with:
           persist-credentials: false
       - run: shellcheck packaging/install.sh scripts/release/*.sh proofs/check.sh scripts/ci/*.sh
+      - name: The macOS retry re-runs runner-capacity cancellations and nothing else
+        run: scripts/ci/test-retry-macos-capacity.sh
       - name: No personal paths or markers in tracked files
         run: |
           python3 scripts/test_check_personal_data.py

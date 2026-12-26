@@ -5,6 +5,8 @@
 # manual runs and pull requests labelled "macos", so those are what this covers.
 #
 # A workflow_run workflow runs from the default branch's copy of this file.
+# The re-run is requested with GITHUB_TOKEN; if its completion turns out not to
+# trigger this workflow again, there is one retry rather than three.
 name: Retry macOS
 
 on:

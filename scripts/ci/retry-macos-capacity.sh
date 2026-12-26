@@ -9,7 +9,9 @@
 #   scripts/ci/retry-macos-capacity.sh <owner/repo> <run id>
 #
 # Called by .github/workflows/retry-macos.yml when a CI run completes. DRY_RUN=1
-# prints the decision and re-runs nothing. Needs gh (GH_TOKEN) and jq.
+# prints the decision and neither waits nor re-runs anything. Needs gh (GH_TOKEN)
+# and jq. scripts/ci/test-retry-macos-capacity.sh tests the decisions against a
+# fake gh.
 set -eu
 
 repo=$1
@@ -42,10 +44,14 @@ if ! gh api "repos/$repo/check-runs/$job/annotations" --jq '.[].message' | grep 
 fi
 [ "$attempt" -lt "$max" ] || skip "job $job hit runner capacity again, $max attempts used"
 
-# A newer run of the same branch and event checks macOS itself.
-latest=$(gh api --method GET "repos/$repo/actions/workflows/$workflow/runs" \
-	-f branch="$branch" -f event="$event" -F per_page=1 --jq '.workflow_runs[0].id')
-[ "$latest" = "$run" ] || skip "superseded by run $latest"
+# A newer run of the same branch and event checks macOS itself, and re-running
+# this one would join its concurrency group (and on a pull request cancel it).
+superseded() {
+	latest=$(gh api --method GET "repos/$repo/actions/workflows/$workflow/runs" \
+		-f branch="$branch" -f event="$event" -F per_page=1 --jq '.workflow_runs[0].id')
+	[ "$latest" != "$run" ]
+}
+! superseded || skip "superseded by run $latest"
 
 delay=$((attempt * 60))
 echo "run $run attempt $attempt: job $job never got a macOS runner; re-running it in ${delay}s"
@@ -54,5 +60,7 @@ if [ "${DRY_RUN:-}" = 1 ]; then
 	exit 0
 fi
 sleep "$delay"
+# Again, after the wait: a push during it starts a newer run.
+! superseded || skip "superseded by run $latest during the wait"
 gh api --method POST "repos/$repo/actions/jobs/$job/rerun" >/dev/null
 echo "re-run requested"
