@@ -554,3 +554,100 @@ async fn stopping_a_turn_leaves_its_background_process_running() {
     tree.agents.shutdown(GRACE).await;
     assert!(!group_exists(pgid));
 }
+
+/// Once `agents delete` has returned, the deleted agent takes no further step
+/// (#117): its turn is stopped before its processes are signalled, so a killed
+/// call cannot hand its result back to a turn that asks the model again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_agent_takes_no_further_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let pgid_file = dir.path().join("worker.pgid");
+    let after = dir.path().join("written-after-delete.txt");
+    let command = format!(
+        "echo $$ > \"{p}.tmp\"; mv \"{p}.tmp\" \"{p}\"; sleep 300",
+        p = pgid_file.display()
+    );
+    // The command that holds the grace open: it ignores SIGTERM, and says so
+    // only once it does (a SIGTERM before the trap would end it at once and
+    // the grace with it).
+    let stubborn_file = dir.path().join("stubborn.pgid");
+    let stubborn = format!(
+        "trap '' TERM; echo $$ > \"{p}.tmp\"; mv \"{p}.tmp\" \"{p}\"; while :; do sleep 1; done",
+        p = stubborn_file.display()
+    );
+    let provider: Arc<dyn bruh_core::Provider> = script(serde_json::json!([
+        {"agent": "worker", "calls": [
+            {
+                "id": "stubborn", "name": "bash",
+                "args": serde_json::json!({"command": stubborn, "background": true}).to_string(),
+            },
+            {
+                "id": "long", "name": "bash",
+                "args": serde_json::json!({"command": command}).to_string(),
+            },
+        ]},
+        {"agent": "worker", "calls": [{
+            "id": "late", "name": "write",
+            "args": serde_json::json!({
+                "path": after.display().to_string(),
+                "content": "written by an agent that had been deleted",
+            }).to_string(),
+        }]},
+        {"agent": "worker", "text": "done"},
+    ]));
+    let base = Registry::new();
+    let bash = bruh_core::tools::Bash::default();
+    base.register(Arc::new(bash.clone()), bash.definition()).unwrap();
+    let write = bruh_core::tools::Write::default();
+    let definition = write.definition();
+    base.register(Arc::new(write), definition).unwrap();
+    let factory = Arc::new(Recording {
+        inner: Fixture { provider: provider.clone() },
+        built: Mutex::new(Vec::new()),
+    });
+    let agents = Agents::new(factory.clone(), base.clone(), vec!["tasks".into()], Limits::default());
+    let root = Agent::new(provider, base, ToolCtx { cwd: dir.path().into() });
+    agents.attach_root(root.inbox(), Some(&dir.path().join("sessions").join("root.jsonl")));
+
+    let mut request = create_request("worker");
+    request.cwd = dir.path().into();
+    agents.create(ROOT, request).await.unwrap();
+    agents.send(ROOT, "worker", "start it").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !pgid_file.exists() || !stubborn_file.exists() {
+        assert!(Instant::now() < deadline, "the commands never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let pgid: i32 = std::fs::read_to_string(&pgid_file).unwrap().trim().parse().unwrap();
+    let stubborn_pgid: i32 =
+        std::fs::read_to_string(&stubborn_file).unwrap().trim().parse().unwrap();
+    assert!(group_exists(pgid));
+    assert!(group_exists(stubborn_pgid));
+    assert!(!after.exists());
+
+    let deleted_at = Instant::now();
+    let names = agents.delete(Some(ROOT), "worker").unwrap();
+    assert_eq!(names, vec!["worker".to_string()]);
+    assert!(agents.entry("worker").is_none());
+    // Give the background retirement its whole bound, and note when things
+    // happen in it.
+    let (mut long_gone, mut stubborn_gone, mut written) = (None, None, None);
+    while deleted_at.elapsed() < GRACE * 2 + Duration::from_millis(500) {
+        if long_gone.is_none() && !group_exists(pgid) {
+            long_gone = Some(deleted_at.elapsed());
+        }
+        if stubborn_gone.is_none() && !group_exists(stubborn_pgid) {
+            stubborn_gone = Some(deleted_at.elapsed());
+        }
+        if written.is_none() && after.exists() {
+            written = Some(deleted_at.elapsed());
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        written, None,
+        "the deleted agent wrote a file {written:?} after delete (commands gone at {long_gone:?} and {stubborn_gone:?})"
+    );
+    assert!(long_gone.is_some() && stubborn_gone.is_some());
+    drop(root);
+}

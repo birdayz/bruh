@@ -69,7 +69,7 @@ its processes running forever.
 | Phase | What happens | Where |
 |---|---|---|
 | **Hard** (`Drop`) | Abort tasks, drop futures; a dropped `process::Group` sends `SIGKILL` to its whole process group. Runs on cancellation, timeouts, a dropped owner, and during a panic's unwinding. | `process::Group`, `Tasks` (last handle), `Agent`, slot `Driver`, `Agents` owner |
-| **Graceful** (`async`, bounded) | Close the scope (a process adopted into a closed scope is killed at once), signal every group it owns (normally `SIGTERM`) while the operations that started them still run to reap them, wait until each group is empty or `process::GRACE` (2 s) has passed, `SIGKILL` the rest, then abort/drop as above. | `Scope::terminate`, `Tasks::shutdown`, `Agents::shutdown`/`delete`, `process::shutdown`, frontends |
+| **Graceful** (`async`, bounded) | Stop the turns of what is being ended (an agent being deleted or shut down takes no further step), close the scope (a process adopted into a closed scope is killed at once), signal every group it owns (normally `SIGTERM`) while the operations that started them still run to reap them, wait until each group is empty or `process::GRACE` (2 s) has passed, `SIGKILL` the rest, then abort/drop as above. | `Scope::terminate`, `Tasks::shutdown`, `Agents::shutdown`/`delete`, `process::shutdown`, frontends |
 
 Graceful stops overlap (at exit the root scope, a session's tasks and its
 agents are stopped at once, and every group is in the root too). A group is
@@ -275,12 +275,12 @@ a pgid of 0 or 1 is never signalled.
 
 A `Group` is adopted into the task-local `Scope::current()`: the operation table
 of the agent whose operation is running (`Tasks` runs every operation inside its
-scope), else the process-wide root scope. MCP stdio servers are shared by a
-session's agents and adopted into the root scope
-([MCP](mcp.md#process-ownership)). Every group is also in the root scope.
+scope, and every tool call's `Tool::run` too), else the process-wide root scope.
+MCP stdio servers are shared by a session's agents and adopted into the root
+scope ([MCP](mcp.md#process-ownership)). Every group is also in the root scope.
 Task-locals are not inherited by `tokio::spawn`/`JoinSet`, so code that spawns
 processes from such tasks captures the scope first (`Scope::current()`,
-`Group::adopt_in`, `Scope::enter`). Known gap: #117.
+`Group::adopt_in`, `Scope::enter`).
 
 Escaping the group — `setsid`, a daemon double-fork, a container started through
 a daemon, `sudo` processes bruh may not signal — is outside this guarantee.
