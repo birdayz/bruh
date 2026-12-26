@@ -1,7 +1,7 @@
 r"""A/B live eval: how well models discover and use the script SDK.
 
     uv run --no-project python evals/script-discovery/run.py \
-        --binaries base=/home/birdy/bin/bruh,proto=/path/to/proto/bruh \
+        --binaries base=$HOME/bin/bruh,proto=/path/to/proto/bruh \
         --models claude-subscription/default:claude-sonnet-5-5,codex/default:gpt-6.1-sol \
         --reps 3 --workers 4 --out /abs/path/results/ab1
     uv run --no-project python evals/script-discovery/report.py /abs/path/results/ab1
@@ -38,8 +38,8 @@ from webapp import serve as serve_site  # noqa: E402
 
 SERVERS = list(TOOLS)
 PROVIDER_SETTINGS = {
-    "claude-subscription": {"auth_path": "/home/birdy/.claude/.credentials.json"},
-    "codex": {"auth_path": "/home/birdy/.codex/auth.json"},
+    "claude-subscription": {"auth_path": str(Path.home() / ".claude/.credentials.json")},
+    "codex": {"auth_path": str(Path.home() / ".codex/auth.json")},
 }
 ESSENTIAL_ENV = ("LANG", "TMPDIR")
 HARNESS_FILES = ("run.py", "world.py", "fake_mcp.py", "fake_adb.py", "webapp.py", "report.py")

@@ -11,10 +11,10 @@ identical across them.
 ## Run
 
 ```sh
-cd ~/projects/bruh/.worktrees/script-discovery
+cd <your bruh checkout>
 uv run --no-project python -m unittest discover -s evals/script-discovery -p 'test_*.py' -v
 
-uv run --no-project python evals/script-discovery/run.py   --binaries base=/home/birdy/bin/bruh,proto=/path/to/proto/bruh   --models claude-subscription/default:claude-sonnet-5-5,codex/default:gpt-6.1-sol:high   --reps 3 --workers 4 --out /abs/path/ab1
+uv run --no-project python evals/script-discovery/run.py   --binaries base=$HOME/bin/bruh,proto=/path/to/proto/bruh   --models claude-subscription/default:claude-sonnet-5-5,codex/default:gpt-6.1-sol:high   --reps 3 --workers 4 --out /abs/path/ab1
 uv run --no-project python evals/script-discovery/report.py /abs/path/ab1
 ```
 
@@ -48,7 +48,7 @@ directory first), `HOME`, `LANG`, `TMPDIR`, `BRUH_BROWSER_HEADLESS=1` and
 killed afterwards, so background jobs, MCP servers and Firefox never leak.
 
 What exists inside script in this mode was checked empirically with
-`/home/birdy/bin/bruh`: `agents bash browser compute context edit mcp models panel phone read review self sessions skills speech tasks tools write`,
+an installed `~/bin/bruh`: `agents bash browser compute context edit mcp models panel phone read review self sessions skills speech tasks tools write`,
 plus one global per MCP server whose name is an identifier (e.g. `chat`, `zigbee`).
 
 ## Fake world (world.py, fake_mcp.py)

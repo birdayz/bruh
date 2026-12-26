@@ -220,7 +220,7 @@ async fn spawn(tools: &Registry, args: Value, cwd: &Path) {
 #[tokio::test]
 async fn remote_spawn_scope_survives_delegation_filters_and_persistence_without_local_cwd() {
     let s = Session::new(json!([])).await;
-    let remote_cwd = s.dir.path().join("no-sshfs/workspace/cloudv2");
+    let remote_cwd = s.dir.path().join("no-sshfs/workspace/project");
     assert!(!remote_cwd.exists());
     spawn(
         &s.base,
@@ -362,7 +362,7 @@ async fn explicit_spawn_target_switches_resolve_against_that_targets_directory()
     assert_eq!(local.computer.as_deref(), Some("local"));
     let missing = run(
         s.base.get("agents.spawn").unwrap(),
-        json!({"name":"missing","computer":"absent","cwd":"/workspace/cloudv2"}),
+        json!({"name":"missing","computer":"absent","cwd":"/workspace/project"}),
         s.dir.path(),
     )
     .await;
