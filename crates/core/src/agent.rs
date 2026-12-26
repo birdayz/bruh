@@ -1622,6 +1622,9 @@ impl Agent {
         self.flush_main_usage(tx)?;
         self.flush_auxiliary(tx)?;
         let grounding = self.compaction_grounding();
+        // One catalog for the summary request's system prompt and its tools,
+        // as for a model step: a reload meanwhile belongs to the next request.
+        let tools = self.tools.snapshot().specs();
         let mut cx = NativeInterceptorCx {
             grounding,
             conversation_id: self.conversation_id(),
@@ -1630,9 +1633,9 @@ impl Agent {
             conversation: Some(Arc::new(AuxiliaryRequest {
                 model: Some(self.state.model().to_string()),
                 effort: self.state.effort().map(String::from),
-                system: self.system_for(&self.tools.snapshot().specs()),
+                system: self.system_for(&tools),
                 items: self.plugins.materialize()?,
-                tools: self.tools.snapshot().specs(),
+                tools,
                 ..Default::default()
             })),
             retry: *self.retry.pin()?,
