@@ -459,6 +459,8 @@ struct Attached {
     root: Root,
     recoveries: mpsc::UnboundedReceiver<bruh_tui::link::Recovery>,
     connection: watch::Receiver<ConnectionState>,
+    /// Every state the link is set to, for `until`.
+    states: ConnectionWatch,
     pump: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
     socket: PathBuf,
@@ -504,6 +506,7 @@ impl Attached {
             }),
         );
         let connection = bruh_tui::link::Connection::subscribe(&*link);
+        let states = ConnectionWatch::new(&link);
         let (tasks, _) = mpsc::unbounded_channel();
         let pump = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
         let mut attached = Attached {
@@ -511,6 +514,7 @@ impl Attached {
             root,
             recoveries: recovery_rx,
             connection,
+            states,
             pump,
             _dir: dir,
             socket,
@@ -526,11 +530,10 @@ impl Attached {
         recovery
     }
 
+    /// The next state the link was set to that is `wanted`, even one it
+    /// had already left when this thread looked.
     async fn until(&mut self, wanted: impl FnMut(&ConnectionState) -> bool) -> ConnectionState {
-        bounded(self.connection.wait_for(wanted))
-            .await
-            .unwrap()
-            .clone()
+        bounded(self.states.next(wanted)).await
     }
 
     async fn offline(&mut self) -> ConnectionState {
@@ -1075,6 +1078,10 @@ async fn a_loss_before_the_terminal_has_shown_the_reconnect_reconnects_again() {
     let second = attached.shown().await;
     assert_eq!(second.items.len(), 3);
     assert_eq!(second.reconnected.unwrap().error, "lost again");
+    // Past the first reconnect and the second loss: connected after that.
+    attached.until(ConnectionState::is_connected).await;
+    let lost_again = attached.offline().await;
+    assert!(reason(&lost_again).contains("lost again"), "{lost_again:?}");
     attached.until(ConnectionState::is_connected).await;
     assert_eq!(fake.watched.lock().unwrap().len(), 3);
     attached.detach().await;
@@ -1100,6 +1107,32 @@ async fn a_lag_snapshot_whose_history_cannot_be_read_reconnects_instead_of_dying
     );
     let recovery = attached.shown().await;
     assert_eq!(recovery.items.len(), 2);
+    attached.detach().await;
+}
+
+/// The harness's own guarantee: an outage the link got through before the
+/// test looked is still seen. A watch keeps only the latest state, and a
+/// loaded machine (macOS CI) can run the whole reconnect first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_outage_over_before_the_test_looks_is_still_seen() {
+    let fake = Arc::new(Fake::default());
+    let old = fake.serving(snapshot(7, &["a"], None, None));
+    let _new = fake.serving(snapshot(7, &["a"], None, None));
+    let (mut attached, _daemon) = Attached::to(fake.clone(), quick()).await;
+    old.send(Err(ConnectError::unavailable("gone"))).unwrap();
+    // Back before this thread asks: reconnected, the replacement waiting.
+    bounded(async {
+        while !(attached.connection.borrow().is_connected()
+            && attached.link.connection_log.lock().unwrap().len() > 1)
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    let lost = attached.offline().await;
+    assert!(reason(&lost).contains("gone"), "{lost:?}");
+    attached.shown().await;
+    attached.until(ConnectionState::is_connected).await;
     attached.detach().await;
 }
 

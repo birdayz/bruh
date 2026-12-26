@@ -785,7 +785,6 @@ async fn pump_waits_for_replacement_ack_before_delivering_immediately_following_
 }
 
 async fn watch_loss(error: bool) {
-    use bruh_tui::link::Connection as _;
     let service = Arc::new(Controlled::default());
     let tx = service.watch_channel();
     tx.send(Ok(snapshot_message(running_snapshot()))).unwrap();
@@ -797,7 +796,7 @@ async fn watch_loss(error: bool) {
     let stream = open(&fixture.client, "conversation").await;
     let (link, mut root, elsewhere, mut recoveries) =
         make_link(fixture.client.clone(), "conversation");
-    let mut connection = link.subscribe();
+    let mut connection = ConnectionWatch::new(&link);
     let (tasks, _task_rx) = mpsc::unbounded_channel();
     let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
     acknowledge(bounded(recoveries.recv()).await.unwrap());
@@ -808,10 +807,7 @@ async fn watch_loss(error: bool) {
     drop(tx);
     // The loss is the connection's state, not a turn's end: the daemon may
     // still be running that turn.
-    let lost = bounded(connection.wait_for(|state| !state.is_connected()))
-        .await
-        .unwrap()
-        .clone();
+    let lost = bounded(connection.next(|state| !state.is_connected())).await;
     let ConnectionState::Reconnecting { error: reason, .. } = lost else {
         panic!("an ordinary loss reconnects by itself: {lost:?}")
     };
@@ -832,9 +828,7 @@ async fn watch_loss(error: bool) {
         .running_turn
         .expect("the daemon's turn is still running");
     acknowledge(recovery);
-    bounded(connection.wait_for(|state| state.is_connected()))
-        .await
-        .unwrap();
+    bounded(connection.next(|state| state.is_connected())).await;
     assert!(
         root.news.try_recv().is_err(),
         "a lost Watch must not invent news about the turn"
@@ -1228,16 +1222,15 @@ async fn real_producer_usage_precedes_dispatch_and_connection_loss_does_not_canc
     assert!(!completed.load(Ordering::SeqCst));
     assert!(!cancelled.load(Ordering::SeqCst));
 
-    let mut connection = bruh_tui::link::Connection::subscribe(&*link);
+    let mut connection = ConnectionWatch::new(&link);
     cut.send(()).unwrap();
     bounded(proxy).await.unwrap();
     // Nothing listens on the proxy any more: the terminal keeps trying, and
     // keeps showing the turn it last saw as running rather than ending it.
-    bounded(connection.wait_for(
+    bounded(connection.next(
         |state| matches!(state, ConnectionState::Reconnecting { attempts, .. } if *attempts >= 1),
     ))
-    .await
-    .unwrap();
+    .await;
     while let Ok(news) = root.news.try_recv() {
         assert!(
             !matches!(news, News::Root(Change::TurnEnded(_))),

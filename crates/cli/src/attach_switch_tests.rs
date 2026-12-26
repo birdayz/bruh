@@ -482,12 +482,10 @@ async fn a_preflight_cannot_commit_after_its_old_generation_changes_or_its_watch
         let switching = switch(link.clone(), "/b.jsonl").await;
         bounded(entered_rx.recv()).await.unwrap();
         if lost {
-            let mut connection = bruh_tui::link::Connection::subscribe(&*link);
+            let mut connection = ConnectionWatch::new(&link);
             a.send(Err(ConnectError::unavailable("old Watch failed")))
                 .unwrap();
-            bounded(connection.wait_for(|state| !state.is_connected()))
-                .await
-                .unwrap();
+            bounded(connection.next(|state| !state.is_connected())).await;
         } else {
             a.send(Ok(pb::WatchResponse {
                 update: Some(Update::Inbox(Box::new(pb::InboxSnapshot {
