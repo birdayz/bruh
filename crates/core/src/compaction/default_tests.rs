@@ -360,6 +360,15 @@ fn strategy_settings_default_to_the_unchanged_behaviour() {
     assert!(!shape.file_ledger && !shape.transcript && !shape.mask);
     assert_eq!(shape.reattach_bytes, 0);
     assert!(!Config::default().strategies().grounded());
+    // The default instruction, byte for byte as before the settings existed:
+    // it is the last item of a cached request.
+    assert_eq!(
+        shape.prompt(),
+        "Summarize the earlier conversation for another model continuing the work. Preserve \
+         decisions, constraints, relevant paths, commands and their results, unresolved \
+         problems, and the current plan. Be concise (under 12000 characters). Return only the \
+         summary."
+    );
 }
 
 #[test]
@@ -402,6 +411,7 @@ fn strategy_settings_are_validated_in_every_scope() {
         r#"{"reattach_file_bytes": 0}"#,
         r#"{"mask_min_freed_percent": 0}"#,
         r#"{"mask_min_freed_percent": 101}"#,
+        r#"{"reattach_bytes": 70000}"#,
         r#"{"overrides": [{"provider": {"type": "a"}, "tail_items": 0}]}"#,
         r#"{"overrides": [{"provider": {"type": "a"}}]}"#,
         r#"{"unknown_setting": 1}"#,
@@ -532,24 +542,38 @@ fn the_ledger_reads_direct_and_nested_file_calls_from_the_journal() {
         elapsed_ms: None,
         images: 0,
     };
-    let records = vec![
-        SessionRecord::Item(Item::ToolCall {
-            id: "1".into(),
-            name: "edit".into(),
-            args: r#"{"path":"src/a.rs"}"#.into(),
+    let direct = |id: &str, name: &str, path: &str, computer: Option<&str>| {
+        let [_, mut result] = result(id, "ok");
+        let call = Item::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            args: format!(r#"{{"path":"{path}"}}"#),
             opaque: None,
-        }),
-        SessionRecord::Execution(ExecutionTrace {
-            call_id: "2".into(),
-            calls: vec![
-                nested("read", r#"{"path":"../b.rs"}"#, "local"),
-                nested("write", r#"{"path":"/srv/c.rs"}"#, "devbox"),
-                nested("bash", r#"{"command":"cat d"}"#, "local"),
-            ],
-            omitted: Default::default(),
-            presentation: None,
-        }),
-    ];
+        };
+        if let Item::ToolResult { metadata, .. } = &mut result {
+            metadata.computer = computer.map(Into::into);
+        }
+        [SessionRecord::Item(call), SessionRecord::Item(result)]
+    };
+    // As a script's trace keeps a large write: a cut, marked excerpt.
+    let excerpt = format!(
+        r#"{{"path":"big.rs","content":"{}… [truncated]"#,
+        "x\\\"path\\\": ".repeat(300)
+    );
+    let mut records = Vec::new();
+    records.extend(direct("1", "edit", "src/a.rs", None));
+    records.extend(direct("9", "write", "/srv/attached.rs", Some("devbox")));
+    records.extend([SessionRecord::Execution(ExecutionTrace {
+        call_id: "2".into(),
+        calls: vec![
+            nested("read", r#"{"path":"../b.rs"}"#, "local"),
+            nested("write", r#"{"path":"/srv/c.rs"}"#, "devbox"),
+            nested("bash", r#"{"command":"cat d"}"#, "local"),
+            nested("write", &excerpt, "local"),
+        ],
+        omitted: Default::default(),
+        presentation: None,
+    })]);
     let mut ledger = Grounding::default();
     ledger.scan(&records, std::path::Path::new("/work/app"));
     let files: Vec<_> = ledger
@@ -561,8 +585,10 @@ fn the_ledger_reads_direct_and_nested_file_calls_from_the_journal() {
         files,
         [
             ("/work/app/src/a.rs", true, true),
+            ("/srv/attached.rs", true, false),
             ("/work/b.rs", false, true),
             ("/srv/c.rs", true, false),
+            ("/work/app/big.rs", true, true),
         ]
     );
 }

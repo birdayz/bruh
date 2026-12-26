@@ -203,7 +203,7 @@ can supply other implementations of the same trait.
 Application compactor instances are managed by the shared
 [configuration runtime](configuration.md), not by a compactor-specific watcher.
 Automatic and manual compaction pin the same managed handle for the entire
-operation. Engine/output-mode/trigger changes build a replacement for subsequent work;
+operation. Engine/output-mode/trigger/strategy changes build a replacement for subsequent work;
 in-flight fragments continue unchanged. Unrelated settings retain the existing
 instance and its resumable checkpoints. Each session owns its own generations.
 
@@ -240,12 +240,16 @@ time (the file ledger) lives with each agent, not in the generation.
   checkpoint (32 items, 32 KiB); the newest exchange is kept whatever its size.
 - `file_ledger: true` appends the files read and modified through the file
   tools (`read`, `write`, `edit`, directly or nested in a script), oldest first,
-  built from the journal's tool calls rather than recalled by the summarizer.
+  built from the journal's tool calls rather than recalled by the summarizer
+  (the last 60 of each kind). A nested call's arguments are journaled as an
+  excerpt, so its path is read from the excerpt's leading `path` key; a call a
+  script made after its trace was full is not in the ledger.
   Files touched only through shell commands are not in it. The list is
   cumulative over the session, so it survives every later compaction.
 - `reattach_bytes: N` appends the current content of the most recently
   modified files, read from disk when the checkpoint is made, up to N bytes in
-  all and `reattach_file_bytes` (12 KiB) of any one; 0 (the default) is off.
+  all (at most 64 KiB) and `reattach_file_bytes` (12 KiB) of any one; 0 (the
+  default) is off.
   Only files on this machine are read; a file modified on an attached computer
   is listed, not attached.
 - `transcript: true` writes the replaced history as plain text (messages, tool
@@ -260,6 +264,10 @@ time (the file ledger) lives with each agent, not in the generation.
   engine summarizes as usual, so repeated masking ends in a summary once nothing
   large is left. A masked history has no checkpoint, so the ledger, reattached
   files and transcript come with the next summary.
+
+The ledger, reattached files and transcript pointer are appended after the
+summary's own 32 KiB check, so they are bounded by these limits instead, not by
+it: a grounded checkpoint can be up to about 100 KiB.
 
 None of these changes the default engine's summary request before its final
 instruction: the prompt settings change only that last user item, and the

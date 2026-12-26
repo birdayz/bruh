@@ -83,7 +83,8 @@ pub struct Config {
     /// Measured input tokens.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger_tokens: Option<u64>,
-    /// Triggers for a provider type, instance and/or model.
+    /// Triggers and strategy settings for a provider type, instance and/or
+    /// model.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<Override>,
     /// The summary instruction; [`Prompt::Default`] when unset.
@@ -181,6 +182,9 @@ impl Shape {
 /// `SUMMARY_BYTES / 2` is refused, and characters may take several bytes.
 const MAX_SUMMARY_CHARS: usize = 24_000;
 const DEFAULT_REATTACH_FILE_BYTES: usize = 12 * 1024;
+/// Reattached files are appended after the summary's own size check, so they
+/// have a bound of their own.
+const MAX_REATTACH_BYTES: usize = SUMMARY_BYTES;
 const DEFAULT_MASK_MIN_FREED_PERCENT: u64 = 30;
 
 /// The strategy settings of one scope (the global section or an override);
@@ -216,6 +220,12 @@ impl Strategy {
             anyhow::ensure!(
                 (1..=MAX_SUMMARY_CHARS).contains(&chars),
                 "{at}.summary_chars must be 1..={MAX_SUMMARY_CHARS}, not {chars}"
+            );
+        }
+        if let Some(bytes) = self.reattach_bytes {
+            anyhow::ensure!(
+                bytes <= MAX_REATTACH_BYTES,
+                "{at}.reattach_bytes must be at most {MAX_REATTACH_BYTES}, not {bytes}"
             );
         }
         if let Some(percent) = self.mask_min_freed_percent {
@@ -358,7 +368,8 @@ impl TriggerSettings {
     }
 }
 
-/// A trigger for the provider type `provider.type`, narrowed to one instance
+/// A trigger and/or strategy settings for the provider type `provider.type`,
+/// narrowed to one instance
 /// by `provider.name` and/or to one model by `model`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -598,10 +609,6 @@ impl Instance {
     /// keeps the file ledger only when it is used.
     pub fn wants_grounding(&self) -> bool {
         self.strategies.grounded()
-    }
-
-    pub fn strategies(&self) -> &Strategies {
-        &self.strategies
     }
 
     #[cfg(test)]
@@ -1052,6 +1059,9 @@ pub struct Grounding {
     pub scratchpad: Option<std::path::PathBuf>,
     /// Files touched through the file tools, ordered by their last touch.
     pub files: Vec<FileTouch>,
+    /// Direct file tool calls whose result (which says where they ran) has
+    /// not been scanned yet: id, tool name, path.
+    pending: Vec<(String, String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1066,7 +1076,10 @@ pub struct FileTouch {
 
 impl Grounding {
     /// Record the file tool calls of journal records, direct and nested in
-    /// a script; relative local paths are taken against `cwd`.
+    /// a script; relative local paths are taken against `cwd`. Where a call
+    /// ran is read from its record: a nested call's `computer`, a direct
+    /// call's result metadata (so calls routed to an attached computer count
+    /// as remote whether or not they named it).
     pub fn scan(&mut self, records: &[crate::session::SessionRecord], cwd: &std::path::Path) {
         use crate::session::SessionRecord;
         let resolve = |path: &str| {
@@ -1074,21 +1087,26 @@ impl Grounding {
                 .display()
                 .to_string()
         };
-        let path_of = |args: &str| -> Option<String> {
-            let value: serde_json::Value = serde_json::from_str(args).ok()?;
-            value.get("path")?.as_str().map(String::from)
-        };
+        let is_local = |computer: Option<&str>| computer.is_none_or(|c| c == "local");
         for record in records {
             match record {
-                SessionRecord::Item(Item::ToolCall { name, args, .. }) => {
-                    if let Some(path) = path_of(args) {
-                        self.touch(name, resolve(&path), true);
+                SessionRecord::Item(Item::ToolCall { id, name, args, .. }) => {
+                    if let Some(path) = argument_path(args) {
+                        self.pending.push((id.clone(), name.clone(), path));
+                    }
+                }
+                SessionRecord::Item(Item::ToolResult { id, metadata, .. }) => {
+                    if let Some(at) = self.pending.iter().position(|(call, ..)| call == id) {
+                        let (_, name, path) = self.pending.remove(at);
+                        let local = is_local(metadata.computer.as_deref());
+                        let path = if local { resolve(&path) } else { path };
+                        self.touch(&name, path, local);
                     }
                 }
                 SessionRecord::Execution(trace) => {
                     for call in &trace.calls {
-                        let local = call.computer.as_deref().is_none_or(|c| c == "local");
-                        if let Some(path) = path_of(&call.arguments) {
+                        let local = is_local(call.computer.as_deref());
+                        if let Some(path) = argument_path(&call.arguments) {
                             let path = if local { resolve(&path) } else { path };
                             self.touch(&call.name, path, local);
                         }
@@ -1118,6 +1136,34 @@ impl Grounding {
         }
         self.files.push(touch);
     }
+}
+
+/// The `path` argument of a file tool call. A script's trace keeps only an
+/// excerpt of a nested call's arguments, cut and marked, which is not JSON;
+/// then the path is read from a top-level `"path"` key in the excerpt (a key
+/// inside a JSON string would have its quotes escaped, so it cannot match).
+fn argument_path(args: &str) -> Option<String> {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(args) {
+        return value.get("path")?.as_str().map(String::from);
+    }
+    let mut from = 0;
+    while let Some(found) = args[from..].find("\"path\"") {
+        let at = from + found;
+        from = at + 6;
+        let before = args[..at].trim_end();
+        if !(before.ends_with('{') || before.ends_with(',')) {
+            continue;
+        }
+        let Some(rest) = args[from..].trim_start().strip_prefix(':') else {
+            continue;
+        };
+        let mut values =
+            serde_json::Deserializer::from_str(rest.trim_start()).into_iter::<String>();
+        if let Some(Ok(path)) = values.next() {
+            return Some(path);
+        }
+    }
+    None
 }
 
 const GROUND_PATHS: usize = 60;

@@ -632,6 +632,8 @@ agent = "bench.harbor.bruh_agent:Bruh"
 kwargs = { tool_mode = "script", binary = "bench/dist/bruh-c0e11cd3-x", config = { compaction = { trigger_tokens = 100000 } } }
 
 [arms.cmp3-reground]
+# `reground` exists only in c0e11cd3; on a later build it is
+# file_ledger = true, reattach_bytes = 32768, transcript = true.
 agent = "bench.harbor.bruh_agent:Bruh"
 kwargs = { tool_mode = "script", binary = "bench/dist/bruh-c0e11cd3-x", config = { compaction = { trigger_tokens = 100000, reground = true } } }
 
