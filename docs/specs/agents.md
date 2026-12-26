@@ -527,7 +527,7 @@ failed, hit its wall time or was cancelled). A host exit before that leaves the
 request owed, and the restore delivers it to the inbox. A restore answers from
 the agent's last turn, so an answer still unacknowledged when the agent's next
 turn starts is recorded then: redelivery covers an exit before that turn. A stop
-or pause records what it rejected at once, as before.
+or pause, and a failed turn, record what they rejected at once, as before.
 Native code taking the answer or a script returning is not a commit of the
 requester's call result. If it has not committed when the host exits and the
 reply was already recorded (including the next-turn and stop/pause cases),

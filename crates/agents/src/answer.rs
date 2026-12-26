@@ -126,7 +126,7 @@ impl Drop for Waiter {
 /// Holding an `Answer` keeps no turn alive and no agent running: the agent
 /// works on whatever it is; this only decides where its answer goes.
 ///
-/// **Deferred acknowledgement.** Resolving an answer at turn end leaves the
+/// **Deferred acknowledgement.** Resolving a successful answer at turn end leaves the
 /// request owed until native code takes it, a script returns after taking it,
 /// the answer is sent to the inbox, or the answering agent starts another
 /// turn. Taking the answer is not a journal commit; see #110.

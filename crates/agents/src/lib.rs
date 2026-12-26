@@ -1379,7 +1379,7 @@ impl Agents {
             Some(Outcome::Failed { reason }) if reason.is_empty() => format!("{name} failed"),
             Some(Outcome::Failed { reason }) => format!("{name} failed: {reason}"),
             Some(Outcome::Done) | None => agent
-                .last_final_response()
+                .last_turn_final_response()
                 .filter(|text| !text.trim().is_empty())
                 .unwrap_or("(no reply)")
                 .to_owned(),
@@ -3666,8 +3666,11 @@ async fn drive(
                 // only uphill; notes/human turns do not acquire reply ownership.
                 reply_to_one(&table, &name, &parent, &[], text);
             } else {
-                awaited = reply_to(&table, &name, answer, outcome);
-                answered.retain(|id| !awaited.contains(id));
+                let resolved = reply_to(&table, &name, answer, outcome);
+                if reply.is_ok() {
+                    answered.retain(|id| !resolved.contains(id));
+                    awaited = resolved;
+                }
             }
             // A turn that failed before reading anything would fail the same
             // way on the input still queued: wait for the human instead.

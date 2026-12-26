@@ -415,3 +415,74 @@ async fn a_script_that_took_an_answer_and_failed_leaves_it_in_the_inbox() {
         assert_eq!(s.root.pending_users(), expected, "{end}");
     }
 }
+
+/// The recoverable reply must not acquire another turn's text. The next turn
+/// retires the previous in-memory reply, and its own blank final stays blank.
+#[tokio::test]
+async fn restart_after_a_new_turn_does_not_substitute_another_turns_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("sessions").join("root.jsonl");
+    let root = root_agent();
+    let first = life(
+        script(serde_json::json!([
+            {"agent": "worker", "text": "first answer only"},
+            {"agent": "worker", "text": " "},
+        ])),
+        root.inbox(),
+        &journal,
+    );
+    first
+        .agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
+    let earlier = first.agents.ask(ROOT, "worker", "first question").unwrap();
+    idle(&first.agents).await;
+    let latest = first.agents.ask(ROOT, "worker", "second question").unwrap();
+    idle(&first.agents).await;
+    first.agents.suspend(Duration::from_secs(5)).await;
+    let owed = fold(&first.agents.entry("worker").unwrap()).owed;
+    assert!(
+        !owed.contains_key("1"),
+        "an older turn cannot supply the latest answer"
+    );
+    assert!(owed.contains_key("2"), "the blank answer is still owed");
+
+    let second = life(script(serde_json::json!([])), Inbox::new(), &journal);
+    let (restored, failed) = second.agents.restore().await;
+    assert_eq!(restored, ["worker"], "{failed:?}");
+    assert_eq!(
+        second.root.pending_users(),
+        ["[reply from worker to #2]\n(no reply)"]
+    );
+    drop(first);
+    drop((earlier, latest));
+}
+
+#[tokio::test]
+async fn a_running_stop_records_rejection_without_waiting_for_the_holder() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("sessions").join("root.jsonl");
+    let root = root_agent();
+    let (provider, mut rounds) = awaits::Gated::new(
+        serde_json::json!([{"agent": "worker", "text": "never runs"}]),
+        &["worker"],
+    );
+    let s = life(provider, root.inbox(), &journal);
+    s.agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
+    let answer = s.agents.ask(ROOT, "worker", "question").unwrap();
+    awaits::entered(&mut rounds, "worker").await;
+    let worker = s.agents.entry("worker").unwrap();
+    assert!(fold(&worker).owed.contains_key("1"));
+    s.agents.stop(None, "worker").unwrap();
+    idle(&s.agents).await;
+    s.agents.suspend(Duration::from_secs(5)).await;
+    assert!(
+        fold(&worker).owed.is_empty(),
+        "the stopped turn did not defer Replied"
+    );
+    assert!(answer.await.unwrap_err().0.contains("was stopped"));
+}

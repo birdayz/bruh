@@ -1160,3 +1160,52 @@ async fn a_real_scripts_presentation_lists_and_counts_and_survives_a_timeout() {
         .collect();
     assert_eq!(seen, [("note", "", false, None)]);
 }
+
+/// Exercise the real interpreter and agent handoff, not just the handoff
+/// table: a timeout or exception after taking an answer must not lose it.
+#[tokio::test]
+async fn a_script_that_throws_or_times_out_after_taking_a_reply_delivers_it() {
+    for (ending, expected) in [
+        (
+            "throw new Error('after taking the answer');",
+            "after taking the answer",
+        ),
+        (
+            "await new Promise(resolve => setTimeout(resolve, 60000));",
+            "wall time limit exceeded",
+        ),
+    ] {
+        let source = format!(
+            "const reply = await agents.ask('helper', 'What is it?'); \
+             if (reply !== 'The answer.') throw new Error('unexpected answer'); {ending}"
+        );
+        let call = serde_json::json!({"calls": [{
+            "id": "taking", "name": "script",
+            "args": serde_json::json!({"source": source, "timeout_ms": 6000}).to_string(),
+        }]});
+        let (provider, _rounds) = Gated::new(
+            serde_json::json!([
+                call,
+                {"agent": "helper", "text": "The answer."},
+                {"text": "Received."},
+            ]),
+            &[],
+        );
+        let mut s = scripted(provider, bruh_script::Limits::default());
+        s.agents
+            .create(ROOT, create_request("helper"))
+            .await
+            .unwrap();
+        let (tx, _rx) = bruh_core::event::channel();
+        s.root.run("Find out.", &tx).await.unwrap();
+        let result = result_of(&s.root, "taking");
+        assert!(
+            result.as_str().is_some_and(|text| text.contains(expected)),
+            "{result}"
+        );
+        assert_eq!(
+            replies_anywhere(&s),
+            ["[reply from helper to #1]\nThe answer."]
+        );
+    }
+}

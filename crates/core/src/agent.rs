@@ -532,10 +532,34 @@ impl Agent {
     /// Latest nonblank final from a committed tool-free main response, not a
     /// reconstruction of whole-turn completion or compacted conversation text.
     pub fn last_final_response(&self) -> Option<&str> {
-        self.records()
+        self.committed_finals(self.records())
+            .find(|text| !text.trim().is_empty())
+    }
+
+    /// Recovery of an owed reply must not borrow a final from an earlier
+    /// turn. A blank final in the last turn is still its final.
+    pub fn last_turn_final_response(&self) -> Option<&str> {
+        let records = self.records();
+        let start = records
+            .iter()
+            .rposition(|record| {
+                matches!(
+                    record,
+                    SessionRecord::Durable(crate::durable::Fact::TurnStarted)
+                )
+            })
+            .unwrap_or(0);
+        self.committed_finals(&records[start..]).next()
+    }
+
+    fn committed_finals<'a>(
+        &'a self,
+        records: &'a [SessionRecord],
+    ) -> impl Iterator<Item = &'a str> {
+        records
             .split_inclusive(|record| matches!(record, SessionRecord::Usage(_)))
             .rev()
-            .find_map(|response| {
+            .filter_map(|response| {
                 if !matches!(response.last(), Some(SessionRecord::Usage(_)))
                     || response
                         .iter()
@@ -544,7 +568,6 @@ impl Agent {
                     return None;
                 }
                 self.final_response_text(response)
-                    .filter(|text| !text.trim().is_empty())
             })
     }
 
