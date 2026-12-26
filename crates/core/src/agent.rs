@@ -27,8 +27,8 @@ use crate::interceptor::{
 use crate::item::{Cost, Item, Role, Usage};
 use crate::plugin::{Commands, PluginHost, PluginRuntime};
 use crate::provider::{
-    EffortOptions, EffortRefusal, Provider, ProviderId, Providers, Request, Response,
-    ResponseFailure,
+    EffortOptions, EffortRefusal, Provider, ProviderId, Providers, Request, ResampleReason,
+    Response, ResponseFailure,
 };
 use crate::session::{
     AuxiliaryCall, AuxiliaryOutcome, ItemShape, PostCommitError, SessionRecord, SessionWriter,
@@ -1814,6 +1814,7 @@ impl Agent {
         let mut requested = false;
         let mut candidate: Option<CandidateStop> = None;
         let mut step_retry: Option<(crate::retry::RetryPolicy, u32, u64)> = None;
+        let mut retry_after_truncation = false;
         if let Some(error) = self.durable_error.take() {
             let _ = tx.send(Event::Error(error));
         }
@@ -1987,6 +1988,7 @@ impl Agent {
                     host: &host,
                     inbox: &self.inbox,
                     waiting: &provider_wait,
+                    retry_after_truncation,
                     cx,
                 };
                 poll_controls(chain.run(call), &self.inbox, || {
@@ -2019,10 +2021,11 @@ impl Agent {
             let leaf_resample = self
                 .invoked
                 .last()
-                .is_some_and(|invocation| invocation.resample);
+                .and_then(|invocation| invocation.resample);
             let resp = match result {
                 Ok(resp) => {
                     step_retry = None;
+                    retry_after_truncation = false;
                     resp
                 }
                 Err(err) => {
@@ -2036,14 +2039,16 @@ impl Agent {
                     // others are still due), silence ends the step quietly. When
                     // an answer is owed (human input, requests, tool results, or
                     // waking controls), discard the empty turn, retry boundedly,
-                    // and fail explicitly if every attempt stays empty. A tool
-                    // call the service rejected is resampled within the same
-                    // bound, owed or not: the model was trying to act.
+                    // and fail explicitly if every attempt stays empty. A
+                    // rejected call or truncated response is resampled within
+                    // the same bound, owed or not.
                     let silent = leaf_silent && silent_failure(&err);
-                    let resample = !silent && leaf_resample && resample_failure(&err);
-                    let err = if silent || resample {
+                    let resample =
+                        leaf_resample.filter(|reason| resample_failure(&err) == Some(*reason));
+                    let err = if silent || resample.is_some() {
                         if silent && !self.state.answer_owed() {
                             step_retry = None;
+                            retry_after_truncation = false;
                             self.state.provider_silent()?;
                             // Silence answers nothing new: a final already
                             // given in this turn stays its answer.
@@ -2060,6 +2065,7 @@ impl Agent {
                                 crate::retry::jittered_delay(base_ms, policy.max_backoff_ms);
                             let next_base = base_ms.saturating_mul(2).min(policy.max_backoff_ms);
                             step_retry = Some((policy, attempt, next_base));
+                            retry_after_truncation = resample == Some(ResampleReason::Truncated);
                             let _ = tx.send(Event::Retry {
                                 attempt,
                                 max_retries: step_budget,
@@ -2073,10 +2079,11 @@ impl Agent {
                         if retried > 0 {
                             err.context(format!(
                                 "model returned {} after {retried} {}",
-                                if silent {
-                                    "an empty response"
-                                } else {
-                                    "a rejected tool call"
+                                match resample {
+                                    Some(ResampleReason::Truncated) => "a truncated response",
+                                    Some(ResampleReason::WithoutNotice) =>
+                                        "a rejected tool call",
+                                    None => "an empty response",
                                 },
                                 if retried == 1 { "retry" } else { "retries" }
                             ))
@@ -3351,15 +3358,17 @@ fn silent_failure(error: &anyhow::Error) -> bool {
         })
 }
 
-/// Whether a provider error is a tool call the service rejected, however wrapped.
-fn resample_failure(error: &anyhow::Error) -> bool {
+/// Why a provider could resample a measured error, however wrapped.
+fn resample_failure(error: &anyhow::Error) -> Option<ResampleReason> {
     error
         .downcast_ref::<ResponseFailure>()
-        .is_some_and(ResponseFailure::is_resample)
-        || error.chain().any(|cause| {
-            cause
-                .downcast_ref::<ResponseFailure>()
-                .is_some_and(ResponseFailure::is_resample)
+        .and_then(ResponseFailure::resample_reason)
+        .or_else(|| {
+            error.chain().find_map(|cause| {
+                cause
+                    .downcast_ref::<ResponseFailure>()
+                    .and_then(ResponseFailure::resample_reason)
+            })
         })
 }
 
@@ -3594,7 +3603,7 @@ struct ModelInvocation {
     /// The provider answered with a silent [`ResponseFailure`].
     silent: bool,
     /// The provider answered with a resample [`ResponseFailure`].
-    resample: bool,
+    resample: Option<ResampleReason>,
 }
 
 #[derive(Clone)]
@@ -3783,6 +3792,7 @@ struct ModelChain<'a, 'host> {
     host: &'a Mutex<ModelHost<'host>>,
     inbox: &'a Inbox,
     waiting: &'a crate::delivery::Waiting,
+    retry_after_truncation: bool,
     cx: NativeInterceptorCx,
 }
 
@@ -3815,6 +3825,7 @@ impl ModelNext for ModelChain<'_, '_> {
                 host: self.host,
                 inbox: self.inbox,
                 waiting: self.waiting,
+                retry_after_truncation: self.retry_after_truncation,
                 cx: self.cx.clone(),
             };
             let mut cx = self.cx.clone();
@@ -3870,7 +3881,7 @@ impl ModelNext for ModelChain<'_, '_> {
                 elapsed: std::time::Duration::ZERO,
                 usage: None,
                 silent: false,
-                resample: false,
+                resample: None,
                 conversation: capture_stop.then(|| AuxiliaryRequest {
                     model: Some(call.model.clone()),
                     system: call.system.clone(),
@@ -3883,6 +3894,14 @@ impl ModelNext for ModelChain<'_, '_> {
         };
         let mut sendable = encode(&context);
         crate::result::project(&mut sendable.items);
+        if self.retry_after_truncation {
+            // Append to the request, not the projection committed above.
+            sendable.items.push(Item::user_from(
+                "[runtime] Your previous response hit the output limit and was discarded. \
+                 No tool calls from it ran. Continue the task with less reasoning or shorter tool calls.",
+                Some(crate::item::MessageOrigin::Runtime),
+            ));
+        }
         // Fitted to this provider, from the originals history keeps.
         sendable.items = crate::images::view(sendable.items, call.model_info.request_limits).await;
         let started = std::time::Instant::now();
@@ -3916,7 +3935,7 @@ impl ModelNext for ModelChain<'_, '_> {
         let mut host = self.host.lock().unwrap();
         host.invoked[invocation].elapsed = elapsed;
         host.invoked[invocation].silent = response.as_ref().is_err_and(silent_failure);
-        host.invoked[invocation].resample = response.as_ref().is_err_and(resample_failure);
+        host.invoked[invocation].resample = response.as_ref().err().and_then(resample_failure);
         host.invoked[invocation].usage = match &response {
             Ok(response) => Some(UsageRecord {
                 usage: response.usage,
