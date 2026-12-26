@@ -590,7 +590,7 @@ async fn a_send_refused_after_its_durable_write_removes_the_copy() {
     }
     release.send(()).unwrap();
     let refused = sending.join().unwrap();
-    assert!(refused.is_err(), "{refused:?}");
+    assert!(refused.is_err(), "the send was refused");
     assert!(
         bruh_core::session::DurableInbox::list(&*store)
             .unwrap()
