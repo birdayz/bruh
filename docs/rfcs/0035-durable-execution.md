@@ -323,15 +323,13 @@ results in the order they returned, which is the order replay reads back, and a
 result the user was shown survives an exit while a slower call of its group
 still runs.
 
-Replay reaches the live state except in one place: a turn that came to rest
-with no call open and no assistant message last (after a response of reasoning
-only, or a silent response to input that asked for no answer) is, recovered,
-waiting on the provider, and asks it once more
+If the turn is recovered after a silent or reasoning-only response and
+before its end was recorded, history has no final assistant message. Recovery
+can ask the provider again instead of resting as the original turn would
 ([`Bruh.Durable.Phase.reasoning_only_differs`](../../proofs/Bruh/Durable/Phase.lean),
 [`Bruh.Durable.Phase.silent_step_differs`](../../proofs/Bruh/Durable/Phase.lean)).
 The journal does not say which input asked for no answer, so history alone
-cannot tell that rest from a step still owed; the extra request costs a step and
-changes nothing the model was owed.
+cannot tell that rest from a step still owed.
 
 - **Recovery** is `Agent::recover`, used by every executor that continues a
   journal: the daemon and web on open, the agents table for children, the TUI

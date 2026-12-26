@@ -316,8 +316,8 @@ mutable state: plugin handlers and model interceptors remain `Send`, not `Sync`.
 Tool invocation synchronously captures the pinned executor, gate handles, latest
 accepted user request, working directory, arguments and task-table handle before
 returning its future. No shared reference to the whole agent survives into that
-future. Parallel batches await these independently owned invocations, then the
-single turn owner commits their results in request order. Cancellation, panic
+future. Parallel batches await these independently owned invocations, and the
+single turn owner commits each result as it returns. Cancellation, panic
 handling, tool failure data, and deferred-task ownership are unchanged.
 
 `Concurrency` is a direct-response ordering policy: consecutive `Parallel` calls
@@ -357,8 +357,8 @@ background tool: blocking `tasks collect` waits for that task's final result,
 without creating another task or returning an input-driven receipt. `now:true`
 inspects immediately. A tool that requires inline completion does not gain
 background capability merely because its future is pending. Providers still see
-exactly one result per invocation, committed in call order before input is
-accepted; only the runtime owns scheduling. Explicit interruption and
+exactly one result per invocation, committed before input is accepted; only
+the runtime owns scheduling. Explicit interruption and
 cancellation retain their existing call-repair and ownership semantics.
 
 ## Ownership
