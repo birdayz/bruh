@@ -230,7 +230,10 @@ close an otherwise healthy session. The monitor task is owned and joined by its
 connection.
 
 Application shutdown first closes the reconciler, which revokes all sources,
-aborts setup and health tasks, and waits for all connection cleanup. It then
+aborts setup and health tasks, and waits for all connection cleanup. This
+comes before the root process scope's shutdown, so each server ends through
+its own close rather than a signal from the root while it could still be
+reconnected. It then
 closes the config hub and file loader. No frontend result returns before this
 teardown completes.
 

@@ -2105,6 +2105,11 @@ async fn app(extensions: Extensions) -> Result<()> {
         // A root suspended for the next executor leaves its agents' turns
         // and owed replies in their journals too (RFC 0035).
         let suspended = agent.is_suspended();
+        // MCP closes first, as the daemon's does: its servers' groups are in
+        // the root scope, and its own close (the reconciler first, so nothing
+        // reconnects, then each group's terminate while its leader is reaped)
+        // must not find them already signalled by the root's shutdown.
+        mcp.close().await;
         tokio::join!(
             bruh_core::process::shutdown(grace),
             async {
@@ -2125,7 +2130,6 @@ async fn app(extensions: Extensions) -> Result<()> {
             let _ = writeln!(std::io::stderr(), "compute mount cleanup: {error}");
         }
         computer_runtime.close().await;
-        mcp.close().await;
         let _ = runtime_projection.await;
         components.runtime.close().await;
         let _ = config_diagnostics.await;

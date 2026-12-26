@@ -343,12 +343,8 @@ terminal on an embedded host through the same service, and renders its messages
   `docs/specs/core-tools.md`, marked *intended*.
   The CRLF gap is a live bug — an LF `old` cannot match a CRLF file across a
   newline.
-- **Process lifecycle — remaining** ([lifecycle](specs/lifecycle.md)). MCP stdio
-  servers manage their own group and are not reported to the crash reaper; they
-  rely on stdin end-of-file when bruh is `SIGKILL`ed. Adopting them needs their
-  zombie leader reaped promptly during a root `process::shutdown`, or quit waits
-  out the grace. The Firefox children also have their own
-  kill paths outside `process::Group`.
+- **Process lifecycle — remaining** ([lifecycle](specs/lifecycle.md)). The
+  Firefox children have their own kill paths outside `process::Group`.
 - **No approval gate.** The model runs whatever `bash` it likes, immediately.
 - **TUI** (ratatui, inline viewport so scrollback survives).
 - **Request limits — remaining.** The 413 class is handled: tool images are
