@@ -532,7 +532,13 @@ later compaction replaced:
   `extra.nested_calls`: each with `name`, `arguments`, the recorded
   `result` excerpt, `is_error` and `elapsed_ms`, and `extra.omitted_calls`
   when calls past the itemized prefix were only counted. They are what the
-  harness did, not separate model calls.
+  harness did, not separate model calls. Execution records pair with results
+  in journal order, never by call id alone (a provider may reuse an id in a
+  later round trip): a record belongs to the latest result of its id. A
+  script running across agent boundaries (in the background, or yielded)
+  writes one cumulative snapshot per boundary after its receipt; each
+  replaces what the one before attached, so the result carries the last. A
+  record written before any result of its id waits for that result.
 - A compaction is a `system` step whose `message` is the summary that
   replaced the conversation (`context compacted` when the replacement holds
   none), with `extra.compaction` true and `extra.items_kept`.
