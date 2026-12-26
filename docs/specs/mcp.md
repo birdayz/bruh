@@ -49,7 +49,6 @@ still applying publishes when it becomes ready, and an unreachable one costs
 nothing but its own degraded status. Closing a conversation removes its mount,
 so its registry stops offering those tools, and never touches a connection.
 A child agent's registry follows the host's sources as its conversation's does.
-Known gap: #104.
 
 A publication is all-or-nothing per registry, and a name collision is a
 property of one mount, not of the server. When another source of a
@@ -71,6 +70,29 @@ broker, with the tools wrapped for the child's name, narrowed to the child's
 root's executors, which the next reconnect, call timeout or config edit would
 leave bound to a closed connection; and a tool a server adds later reaches
 every child. Deleting the agent drops its mount.
+
+Proved for a model of the host's sources with any number of mounts, of
+conversations and of child agents
+([`proofs/Bruh/Config/Mcp.lean`](../../proofs/Bruh/Config/Mcp.lean)): a mounted
+registry holds the host's current catalog of a server, or it holds nothing of
+the server and its mount has the collision on record for the notice
+([`Bruh.Config.Mcp.Mounts.mount_follows_or_is_told`](../../proofs/Bruh/Config/Mcp.lean));
+a new catalog reaches every mounted registry in which no other source owns one
+of its names, and leaves each of the others with nothing of the server, the
+previous catalog included, and with the collision on record
+([`Bruh.Config.Mcp.Mounts.publication_is_per_registry`](../../proofs/Bruh/Config/Mcp.lean));
+a collision that was reported is not reported again while it is on the same
+name
+([`Bruh.Config.Mcp.Mounts.told_diagnostic_is_not_repeated`](../../proofs/Bruh/Config/Mcp.lean));
+and the server takes the same steps whatever the mounts hold or refuse, so no
+registry makes a publication fail, revokes a connection or changes what the
+others are given
+([`Bruh.Config.Mcp.Mounts.mounts_do_not_steer_the_server`](../../proofs/Bruh/Config/Mcp.lean)).
+The model assumes that only the host closes a mount's sources, and lets the
+other sources of a registry take or give up a name at any time. It does not
+tell a child agent's mount from a conversation's: the catalog a registry holds
+stands for the part its mount publishes, which for a child is its selection.
+That a child copies no MCP tool from its creator is not in the model.
 
 What depends on the caller stays per conversation. Each mount wraps the tools
 it publishes with that conversation's secret broker, inside the output cap, so
@@ -196,13 +218,12 @@ stdio connection no call is admitted after revocation, and at most the calls
 already admitted at that instant can still be handed to the server
 ([`Bruh.Config.Mcp.Call.no_admission_after_revoke`](../../proofs/Bruh/Config/Mcp.lean),
 [`Bruh.Config.Mcp.Call.sends_after_revoke_bounded`](../../proofs/Bruh/Config/Mcp.lean)).
-The model has one registry per reconciler, lets a setup attempt end only in a
-connection or an error, and takes health reports only from the entry's live
-health task. Where a host mounts several registries, the same holds in each of
-them while none refuses a catalog the others accept
-([`Bruh.Config.Mcp.Mounts.without_collision_mounts_agree`](../../proofs/Bruh/Config/Mcp.lean)).
-The model is of the code before a colliding mount stopped failing the
-generation, so it proves nothing about a mount that keeps a server out.
+The model lets a setup attempt end only in a connection or an error, and takes
+health reports only from the entry's live health task. What it calls published
+is what the host holds for the server; whatever a mounted registry holds of
+the server, a conversation's or a child agent's, is that catalog, never an
+earlier one or that of a connection the entry no longer has
+([`Bruh.Config.Mcp.Mounts.held_catalog_is_current`](../../proofs/Bruh/Config/Mcp.lean)).
 
 ## Process ownership
 

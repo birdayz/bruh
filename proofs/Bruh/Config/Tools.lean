@@ -3,7 +3,7 @@ import Bruh.Config.Basic
 /-!
 # The tool registry: sources, catalog snapshots, exposure
 
-Model of `crates/core/src/tool.rs:2414-2891` (`Inner`, `Definitions`,
+Model of `crates/core/src/tool.rs:2414-2913` (`Inner`, `Definitions`,
 `Registry`, `rebuild`, `advertisement`) and of the request boundary in
 `crates/core/src/agent.rs:1932-1948, 2187` and
 `crates/core/src/execution.rs:241, 656-664`.
@@ -17,7 +17,10 @@ Three parts:
 
 Not modelled: executors themselves (`Arc<dyn Tool>`), schemas, the lazily
 computed advertisement text (`advertised: OnceLock`, core/src/tool.rs:2235), built-in
-reconfiguration (`Tool::configure`, core/src/tool.rs:2778-2798; assumed to keep names).
+reconfiguration (`Tool::configure`, core/src/tool.rs:2778-2798; assumed to keep names),
+and the producers a child agent's registry mounts instead of copying their
+tools (`inherited`, core/src/tool.rs:2419-2420, 2615-2633): for the one there is, see
+`Bruh.Config.Mcp.Mounts`.
 -/
 
 namespace Bruh.Config.Tools
@@ -115,7 +118,7 @@ theorem no_stranded_tool (c : Catalog) (p : Nat × Entry) (_hp : p ∈ c) :
 
 /-! ## Sources -/
 
-/-- The registry's sources. Models `Inner` (core/src/tool.rs:2415-2428) without
+/-- The registry's sources. Models `Inner` (core/src/tool.rs:2415-2430) without
 exposure, which the previous section covers. A source's set is a set of names:
 a `ToolSet` that repeats a name is refused before anything else
 (`entries`, core/src/tool.rs:2733-2742), so it never reaches this state. -/
