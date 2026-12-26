@@ -1086,13 +1086,15 @@ async fn a_deleted_descendant_failure_resumes_its_creator_and_reaches_root() {
     s.agents.send(ROOT, "lead", "fix it").unwrap();
     // Deletion must follow the first reply's settlement, not merely the
     // delegate tool call, so its reply resumes lead in a separate turn.
-    while root.pending_users().is_empty() {
-        replies.changed().await.unwrap();
-    }
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while root.pending_users().is_empty() {
+            replies.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("lead never delivered its delegation reply");
     s.agents.delete(Some(ROOT), "digger").unwrap();
-    while root.pending_users().len() < 2 {
-        replies.changed().await.unwrap();
-    }
+    idle(&s.agents).await;
     assert_eq!(s.agents.entry("lead").unwrap().turns, 2);
     assert_eq!(
         root.pending_users(),
