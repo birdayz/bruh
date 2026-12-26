@@ -2025,6 +2025,8 @@ pub struct BuiltinSettings {
     pub write: crate::tools::WriteExisting,
     /// `tools.script.text`: `script` takes named raw text blocks (default on).
     pub script_text: bool,
+    /// `tools.read_max_bytes`: the text cap of one `read`.
+    pub read_max_bytes: usize,
 }
 
 impl Default for BuiltinSettings {
@@ -2033,6 +2035,7 @@ impl Default for BuiltinSettings {
             edit: crate::tools::EditStrategy::default(),
             write: crate::tools::WriteExisting::default(),
             script_text: true,
+            read_max_bytes: crate::tools::DEFAULT_READ_MAX_BYTES,
         }
     }
 }
@@ -2047,17 +2050,12 @@ impl ToolPolicy for ExposurePolicy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolSettings {
     pub exposure: ExposurePolicy,
-    /// The text cap of one `read`; see [`crate::tools::set_read_max_bytes`].
-    pub read_max_bytes: usize,
     pub builtins: BuiltinSettings,
 }
 
 impl ToolPolicy for ToolSettings {
     fn exposure(&self) -> &ExposurePolicy {
         &self.exposure
-    }
-    fn apply(&self) {
-        crate::tools::set_read_max_bytes(self.read_max_bytes);
     }
     fn builtins(&self) -> Option<BuiltinSettings> {
         Some(self.builtins)
@@ -3717,6 +3715,66 @@ mod tests {
         assert_eq!(minimal.specs().len(), 1);
     }
 
+    /// `tools.read_max_bytes` is part of the snapshot, not a process global:
+    /// two conversations with their own managed `tools` values (as the daemon
+    /// gives each) never change the cap of each other's pinned steps (#106).
+    #[tokio::test]
+    async fn the_read_cap_is_part_of_each_registrys_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("big.txt");
+        std::fs::write(&file, "0123456789abcdef\n".repeat(3_000)).unwrap(); // 51,000 bytes
+        let settings = |read_max_bytes| ToolSettings {
+            exposure: ExposurePolicy::Source,
+            builtins: BuiltinSettings {
+                read_max_bytes,
+                ..BuiltinSettings::default()
+            },
+        };
+        let read_len = async |tool: &Arc<dyn Tool>| {
+            let ToolOut::Done(done) = tool
+                .run(
+                    json!({ "path": file.to_string_lossy() }),
+                    &ToolCtx { cwd: "/tmp".into() },
+                )
+                .await
+            else {
+                panic!("read deferred")
+            };
+            assert!(!done.is_error, "{}", done.text);
+            done.text.len()
+        };
+
+        let (a, b) = (Registry::new(), Registry::new());
+        for registry in [&a, &b] {
+            let read = crate::tools::Read::default();
+            registry.register(Arc::new(read), read.definition()).unwrap();
+        }
+        let (policy_a, publisher_a) = crate::managed::channel(settings(1_000));
+        let (policy_b, publisher_b) = crate::managed::channel(settings(1_000));
+        a.set_exposure_policy(policy_a);
+        b.set_exposure_policy(policy_b);
+
+        // A's step pins its snapshot.
+        let read_a = a.snapshot().get("read").unwrap();
+        assert_eq!(read_len(&read_a).await, 1_000);
+
+        // B takes up a larger cap and starts a step: A's step keeps its cap.
+        publisher_b.replace(settings(100_000));
+        let read_b = b.snapshot().get("read").unwrap();
+        assert_eq!(read_len(&read_b).await, 51_000);
+        assert_eq!(read_len(&read_a).await, 1_000, "A's pinned step keeps its cap");
+
+        // A's next snapshot, still at the old generation, leaves B's step alone.
+        let _ = a.snapshot();
+        assert_eq!(read_len(&read_b).await, 51_000, "B's pinned step keeps its cap");
+
+        // A takes up the new cap at its next snapshot, not before.
+        publisher_a.replace(settings(100_000));
+        assert_eq!(read_len(&read_a).await, 1_000);
+        let next_a = a.snapshot().get("read").unwrap();
+        assert_eq!(read_len(&next_a).await, 51_000);
+    }
+
     /// `tools.edit.strategy` and `tools.write.existing` are part of the
     /// snapshot: a reload swaps executor and definition at the next one,
     /// and a snapshot already taken keeps what it advertised.
@@ -3726,7 +3784,6 @@ mod tests {
         let registry = crate::tools::builtin();
         let settings = |edit, write| ToolSettings {
             exposure: ExposurePolicy::Source,
-            read_max_bytes: crate::tools::DEFAULT_READ_MAX_BYTES,
             builtins: BuiltinSettings {
                 edit,
                 write,

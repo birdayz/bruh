@@ -1,5 +1,3 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use async_trait::async_trait;
 use base64::Engine;
 use serde::Deserialize;
@@ -15,20 +13,6 @@ use crate::tool::{
 /// The text cap when configuration says nothing (`tools.read_max_bytes`).
 pub const DEFAULT_MAX_BYTES: usize = 150_000;
 
-/// The live cap. Process-wide like the configuration that sets it; each read
-/// loads it once, so a reload never changes a read already under way.
-static LIMIT: AtomicUsize = AtomicUsize::new(DEFAULT_MAX_BYTES);
-
-/// Apply an accepted `tools.read_max_bytes`. Zero is not a cap; it is ignored.
-pub fn set_max_bytes(bytes: usize) {
-    if bytes > 0 {
-        LIMIT.store(bytes, Ordering::Relaxed);
-    }
-}
-
-pub fn max_bytes() -> usize {
-    LIMIT.load(Ordering::Relaxed)
-}
 /// The largest image file attached. What reaches the model is fitted by the
 /// agent whatever this is (`crate::images`); the bound is on decoding work.
 const MAX_IMAGE_BYTES: usize = 20_000_000;
@@ -43,9 +27,38 @@ struct Args {
     limit: Option<usize>,
 }
 
-pub struct Read;
+/// `read` with its text cap. The cap is part of the catalog snapshot: the
+/// registry configures a new executor when `tools.read_max_bytes` changes
+/// ([`BuiltinSettings::read_max_bytes`](crate::tool::BuiltinSettings)), so a
+/// call uses the cap of the snapshot it was routed through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Read {
+    max_bytes: usize,
+}
+
+impl Default for Read {
+    fn default() -> Self {
+        Self::new(DEFAULT_MAX_BYTES)
+    }
+}
 
 impl Read {
+    /// A reader capped at `max_bytes` of text; zero is not a cap and means
+    /// the default.
+    pub fn new(max_bytes: usize) -> Self {
+        Read {
+            max_bytes: if max_bytes == 0 {
+                DEFAULT_MAX_BYTES
+            } else {
+                max_bytes
+            },
+        }
+    }
+
+    pub fn max_bytes(&self) -> usize {
+        self.max_bytes
+    }
+
     pub fn definition(&self) -> ToolDef {
         ToolDef {
             name: "read".into(),
@@ -82,6 +95,16 @@ impl Tool for Read {
 
     fn files(&self) -> Option<&dyn crate::fs_op::FileSystem> {
         Some(&crate::fs_op::Local)
+    }
+
+    fn configure(
+        &self,
+        settings: &crate::tool::BuiltinSettings,
+        def: &ToolDef,
+    ) -> Option<(std::sync::Arc<dyn Tool>, ToolDef)> {
+        let configured = Read::new(settings.read_max_bytes);
+        (configured != *self)
+            .then(|| (std::sync::Arc::new(configured) as std::sync::Arc<dyn Tool>, def.clone()))
     }
 
     async fn run_on_computer(
@@ -143,7 +166,7 @@ impl Read {
             Err(e) => return ToolOut::err(format!("bad arguments: {e}")),
         };
         let path = resolve(ctx, &args.path);
-        let limit = max_bytes();
+        let limit = self.max_bytes;
         let outcome = match computer
             .read_window(&path, args.offset, args.limit, limit, MAX_IMAGE_BYTES)
             .await

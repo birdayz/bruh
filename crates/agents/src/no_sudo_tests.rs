@@ -96,7 +96,7 @@ impl Session {
         tools.register(bash, definition).unwrap();
         let script = Arc::new(bruh_script::TypeScriptTool::default());
         tools.register(script.clone(), script.definition()).unwrap();
-        let read = Arc::new(bruh_core::tools::Read);
+        let read = Arc::new(bruh_core::tools::Read::default());
         tools.register(read.clone(), read.definition()).unwrap();
         let edit = Arc::new(bruh_core::tools::Edit::default());
         tools.register(edit.clone(), edit.definition()).unwrap();

@@ -883,10 +883,12 @@ Zero limit, empty files and offsets past EOF return empty content distinguished
 by explicit read metadata, not substitute prose.
 
 Returned text is capped at `tools.read_max_bytes` (default 150,000) bytes on a
-UTF-8 boundary, without splitting a CRLF pair. The cap is process-wide managed
-configuration, taken up at the next model-step snapshot; a read already running
-keeps the cap it loaded, and a zero value is rejected with the last accepted cap
-kept. Read metadata records the resolved path, total file bytes/lines,
+UTF-8 boundary, without splitting a CRLF pair. The cap is managed
+configuration carried in the catalog snapshot, not a process global: a read uses
+the cap of the snapshot its call was routed through, so a reload, or another
+conversation's, changes it only from the next model-step snapshot of this
+conversation. A zero value is rejected with the last accepted cap kept. Read
+metadata records the resolved path, total file bytes/lines,
 starting line, half-open returned byte range, the selected range's end before the
 cap, and whether the result was truncated. This metadata survives settlement,
 nested calls, task collection and journal replay. An incomplete read must never

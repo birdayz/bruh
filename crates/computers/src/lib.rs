@@ -2184,7 +2184,7 @@ mod tests {
             local_only: false,
         };
         assert_eq!(
-            routed(Arc::new(bruh_core::tools::Read)).effect(),
+            routed(Arc::new(bruh_core::tools::Read::default())).effect(),
             bruh_core::tool::Effect::ReadOnly
         );
         assert_eq!(
@@ -2533,10 +2533,10 @@ mod tests {
     #[tokio::test]
     async fn local_only_tools_refuse_while_a_remote_computer_is_attached() {
         let local = bruh_core::mock::tools();
-        let mut def = bruh_core::tools::Read.definition();
+        let mut def = bruh_core::tools::Read::default().definition();
         def.name = "browser".into();
         local
-            .register(Arc::new(bruh_core::tools::Read), def)
+            .register(Arc::new(bruh_core::tools::Read::default()), def)
             .unwrap();
         let registry = Registry::new();
         let catalog = Catalog::new(&local, &registry, "/local".into(), true).unwrap();

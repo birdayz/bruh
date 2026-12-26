@@ -179,7 +179,9 @@ run waits, once the model is idle, for its own background tasks to report back
 
 `tools.read_max_bytes` (default 150,000, positive) caps the text one `read`
 returns, direct or nested; see [core tools](core-tools.md). It is published with
-the exposure policy and taken up at the same next model-step snapshot.
+the exposure policy and taken up at the same next model-step snapshot. It is
+part of the catalog snapshot: a read uses the cap of the snapshot its call was
+routed through.
 
 `tools.edit.strategy` (`exact-feedback` by default, or `exact`) chooses `edit`'s
 design and `tools.write.existing` (`warn` by default, or `allow`) what `write`

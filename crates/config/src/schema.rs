@@ -271,11 +271,11 @@ impl ToolsSettings {
     pub fn tool_settings(&self) -> bruh_core::tool::ToolSettings {
         bruh_core::tool::ToolSettings {
             exposure: self.exposure_policy(),
-            read_max_bytes: usize::try_from(self.read_max_bytes).unwrap_or(usize::MAX),
             builtins: bruh_core::tool::BuiltinSettings {
                 edit: self.edit.strategy,
                 write: self.write.existing,
                 script_text: self.script.text,
+                read_max_bytes: usize::try_from(self.read_max_bytes).unwrap_or(usize::MAX),
             },
         }
     }

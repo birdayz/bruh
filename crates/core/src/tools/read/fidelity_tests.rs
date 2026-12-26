@@ -1,4 +1,4 @@
-use super::{Read, max_bytes};
+use super::{DEFAULT_MAX_BYTES, Read};
 use crate::execution::validation;
 use crate::tool::{Done, OutputKind, ReadMetadata, Tool, ToolRenderer};
 use crate::tools::test_support::{fixture, run, write};
@@ -23,7 +23,7 @@ fn raw_metadata<'a>(done: &'a Done, original: &str) -> &'a ReadMetadata {
     assert_eq!(bridge["text"], done.text);
     assert!(bridge.get("is_error").is_none());
     assert_eq!(bridge["read"], serde_json::to_value(read).unwrap());
-    validation::validate(&Read.output_schema().unwrap(), &bridge)
+    validation::validate(&Read::default().output_schema().unwrap(), &bridge)
         .expect("raw read result satisfies its declared schema");
     read
 }
@@ -43,7 +43,7 @@ async fn whole_reads_preserve_bom_terminators_and_final_newline_state() {
         ("bare\rterminator\r", 1),
     ] {
         write(&ctx, "a.txt", body);
-        let done = run(&Read, &ctx, json!({"path":"a.txt"})).await;
+        let done = run(&Read::default(), &ctx, json!({"path":"a.txt"})).await;
         assert_eq!(done.text.as_bytes(), body.as_bytes());
         let read = raw_metadata(&done, body);
         assert_eq!(read.path, ctx.cwd.join("a.txt").to_string_lossy());
@@ -74,7 +74,7 @@ async fn line_windows_report_original_byte_positions_and_preserve_selected_termi
         (99, 1, 15, 15, ""),
     ] {
         let done = run(
-            &Read,
+            &Read::default(),
             &ctx,
             json!({"path":"a.txt","offset":offset,"limit":limit}),
         )
@@ -95,14 +95,14 @@ async fn zero_offset_clamps_to_one_but_zero_limit_returns_no_content() {
     let (_dir, ctx) = fixture();
     let body = "one\r\ntwo\nlast";
     write(&ctx, "a.txt", body);
-    let first = run(&Read, &ctx, json!({"path":"a.txt","offset":0,"limit":1})).await;
+    let first = run(&Read::default(), &ctx, json!({"path":"a.txt","offset":0,"limit":1})).await;
     assert_eq!(first.text, "one\r\n");
     let read = raw_metadata(&first, body);
     assert_eq!((read.start_line, read.start_byte, read.end_byte), (1, 0, 5));
 
     for (offset, start_line, start_byte) in [(0, 1, 0), (2, 2, 5), (99, 99, body.len())] {
         let done = run(
-            &Read,
+            &Read::default(),
             &ctx,
             json!({"path":"a.txt","offset":offset,"limit":0}),
         )
@@ -127,7 +127,7 @@ async fn empty_files_and_past_eof_are_empty_raw_data_not_diagnostics() {
         json!({"path":"empty.txt","offset":99}),
         json!({"path":"empty.txt","limit":0}),
     ] {
-        let done = run(&Read, &ctx, args).await;
+        let done = run(&Read::default(), &ctx, args).await;
         let read = raw_metadata(&done, "");
         assert_eq!(done.text, "");
         assert_eq!(read.total_lines, 0);
@@ -150,14 +150,14 @@ async fn maximum_offsets_and_limits_do_not_overflow_selection_or_renderer() {
         (usize::MAX, "", body.len()),
     ] {
         let args = json!({"path":"a.txt","offset":offset,"limit":usize::MAX});
-        let done = run(&Read, &ctx, args.clone()).await;
+        let done = run(&Read::default(), &ctx, args.clone()).await;
         assert_eq!(done.text, expected);
         let read = raw_metadata(&done, body);
         assert_eq!(read.start_line, offset);
         assert_eq!(read.start_byte, start);
         assert_eq!(read.selected_end_byte, body.len());
         assert!(!read.truncated);
-        let presentation = Read.render(&args, &done).expect("read presentation");
+        let presentation = Read::default().render(&args, &done).expect("read presentation");
         let crate::tool::ToolPresentation::Command(command) = presentation else {
             panic!("read must present as a command");
         };
@@ -178,23 +178,23 @@ async fn maximum_offsets_and_limits_do_not_overflow_selection_or_renderer() {
 #[tokio::test]
 async fn a_large_single_line_is_capped_at_a_utf8_boundary_without_a_text_marker() {
     let (_dir, ctx) = fixture();
-    let body = format!("{}🦀tail", "x".repeat(max_bytes() - 1));
+    let body = format!("{}🦀tail", "x".repeat(DEFAULT_MAX_BYTES - 1));
     write(&ctx, "large.txt", &body);
-    let done = run(&Read, &ctx, json!({"path":"large.txt","limit":1})).await;
-    assert_eq!(done.text, "x".repeat(max_bytes() - 1));
+    let done = run(&Read::default(), &ctx, json!({"path":"large.txt","limit":1})).await;
+    assert_eq!(done.text, "x".repeat(DEFAULT_MAX_BYTES - 1));
     assert!(!done.text.contains("[truncated:"));
     let read = raw_metadata(&done, &body);
     assert_eq!(read.total_lines, 1);
-    assert_eq!(read.end_byte, max_bytes() - 1);
+    assert_eq!(read.end_byte, DEFAULT_MAX_BYTES - 1);
     assert_eq!(read.selected_end_byte, body.len());
     assert!(read.truncated);
 
-    let body = "🦀".repeat(max_bytes() / 4 + 1);
+    let body = "🦀".repeat(DEFAULT_MAX_BYTES / 4 + 1);
     write(&ctx, "large.txt", &body);
-    let done = run(&Read, &ctx, json!({"path":"large.txt"})).await;
+    let done = run(&Read::default(), &ctx, json!({"path":"large.txt"})).await;
     let read = raw_metadata(&done, &body);
-    assert_eq!(read.end_byte, max_bytes());
-    assert_eq!(done.text.chars().count(), max_bytes() / 4);
+    assert_eq!(read.end_byte, DEFAULT_MAX_BYTES);
+    assert_eq!(done.text.chars().count(), DEFAULT_MAX_BYTES / 4);
     assert!(read.truncated);
 }
 
@@ -202,12 +202,12 @@ async fn a_large_single_line_is_capped_at_a_utf8_boundary_without_a_text_marker(
 async fn caps_never_split_crlf_and_complete_selected_lines_do_not_claim_truncation() {
     let (_dir, ctx) = fixture();
     for (prefix, expected_end) in [
-        (max_bytes() - 1, max_bytes() - 1),
-        (max_bytes() - 2, max_bytes()),
+        (DEFAULT_MAX_BYTES - 1, DEFAULT_MAX_BYTES - 1),
+        (DEFAULT_MAX_BYTES - 2, DEFAULT_MAX_BYTES),
     ] {
         let body = format!("{}\r\nrest", "x".repeat(prefix));
         write(&ctx, "large.txt", &body);
-        let done = run(&Read, &ctx, json!({"path":"large.txt"})).await;
+        let done = run(&Read::default(), &ctx, json!({"path":"large.txt"})).await;
         let read = raw_metadata(&done, &body);
         assert_eq!(read.total_lines, 2);
         assert_eq!(read.end_byte, expected_end);
@@ -216,12 +216,12 @@ async fn caps_never_split_crlf_and_complete_selected_lines_do_not_claim_truncati
         assert!(read.truncated);
     }
 
-    let body = format!("{}\r\nrest", "x".repeat(max_bytes() - 2));
+    let body = format!("{}\r\nrest", "x".repeat(DEFAULT_MAX_BYTES - 2));
     write(&ctx, "large.txt", &body);
-    let done = run(&Read, &ctx, json!({"path":"large.txt","limit":1})).await;
+    let done = run(&Read::default(), &ctx, json!({"path":"large.txt","limit":1})).await;
     let read = raw_metadata(&done, &body);
-    assert_eq!(read.end_byte, max_bytes());
-    assert_eq!(read.selected_end_byte, max_bytes());
+    assert_eq!(read.end_byte, DEFAULT_MAX_BYTES);
+    assert_eq!(read.selected_end_byte, DEFAULT_MAX_BYTES);
     assert!(done.text.ends_with("\r\n"));
     assert!(
         !read.truncated,
@@ -236,12 +236,12 @@ async fn literal_legacy_prefixes_and_truncation_markers_are_file_content() {
         "[computer: elsewhere]\n     1\t{\"value\":1}\r\n\n\n[truncated: 2 of 9 bytes shown]\nlast";
     write(&ctx, "a.txt", body);
     let args = json!({"path":"a.txt"});
-    let done = run(&Read, &ctx, args.clone()).await;
+    let done = run(&Read::default(), &ctx, args.clone()).await;
     assert_eq!(done.text, body);
     let read = raw_metadata(&done, body);
     assert!(!read.truncated);
     assert!(done.metadata.computer.is_none());
-    let crate::tool::ToolPresentation::Command(command) = Read.render(&args, &done).unwrap() else {
+    let crate::tool::ToolPresentation::Command(command) = Read::default().render(&args, &done).unwrap() else {
         panic!("read command presentation");
     };
     assert_eq!(command.output_lines, 6);
@@ -252,7 +252,7 @@ async fn raw_read_selected_text_matches_edit_old_without_rewriting_other_bytes()
     let (_dir, ctx) = fixture();
     let body = "\u{feff}untouched\r\nα target\r\nblank\nlast";
     write(&ctx, "a.txt", body);
-    let done = run(&Read, &ctx, json!({"path":"a.txt","offset":2,"limit":1})).await;
+    let done = run(&Read::default(), &ctx, json!({"path":"a.txt","offset":2,"limit":1})).await;
     let read = raw_metadata(&done, body);
     assert_eq!(read.start_byte, "\u{feff}untouched\r\n".len());
     assert_eq!(done.text, "α target\r\n");
@@ -276,14 +276,14 @@ async fn read_output_schema_accepts_raw_and_image_values_and_failures_throw() {
     write(&ctx, "valid.txt", "{\"x\":1}\r\n");
     std::fs::write(ctx.cwd.join("invalid.bin"), [0xff, 0xfe, 0x00]).unwrap();
     std::fs::write(ctx.cwd.join("image.bin"), b"\x89PNG\r\n\x1a\nfixture").unwrap();
-    let schema = Read.output_schema().unwrap();
+    let schema = Read::default().output_schema().unwrap();
     for (path, is_error, kind, has_read) in [
         ("valid.txt", false, OutputKind::RawText, true),
         ("image.bin", false, OutputKind::Text, false),
         ("missing.txt", true, OutputKind::Text, false),
         ("invalid.bin", true, OutputKind::Text, false),
     ] {
-        let done = run(&Read, &ctx, json!({"path":path})).await;
+        let done = run(&Read::default(), &ctx, json!({"path":path})).await;
         assert_eq!(done.is_error, is_error, "{path}: {}", done.text);
         assert_eq!(done.output_kind, kind);
         if is_error {
@@ -300,7 +300,7 @@ async fn read_output_schema_accepts_raw_and_image_values_and_failures_throw() {
             assert!(done.images.is_empty());
         }
     }
-    let malformed = run(&Read, &ctx, json!({})).await;
+    let malformed = run(&Read::default(), &ctx, json!({})).await;
     assert!(malformed.is_error);
     assert!(malformed.code_value(true).is_err());
 }
@@ -310,7 +310,7 @@ async fn raw_bridge_rejects_missing_or_inconsistent_completeness_metadata() {
     let (_dir, ctx) = fixture();
     let body = "abc\n";
     write(&ctx, "a.txt", body);
-    let done = run(&Read, &ctx, json!({"path":"a.txt"})).await;
+    let done = run(&Read::default(), &ctx, json!({"path":"a.txt"})).await;
     raw_metadata(&done, body);
     let mut missing = done.clone();
     missing.metadata.read = None;
