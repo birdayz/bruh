@@ -92,11 +92,11 @@ A step is one poll of the turn: a poll already running when the turn is told
 to end runs to its next await. The agent's operations are not its turn: they
 keep running through the grace, a script among them, until their table is
 closed. A suspension tells every agent it retires to suspend first.
-Known gap: #152.
-For a suspension the two theorems cover the agents it found in the table when
-it started; one installed between that and the close of the table is retired
-with its turn still polled
+The Lean model still describes the pre-fix ordering: for a suspension the
+two theorems cover the agents it found in the table when it started; one
+installed between that and the close is retired with its turn still polled
 ([`Bruh.Lifecycle.Retire.suspend_retires_an_agent_it_did_not_ask`](../../proofs/Bruh/Lifecycle/Retire.lean)).
+The model update is tracked in [#158](https://github.com/birdayz/bruh/issues/158).
 
 Graceful paths: quit, end of input, a handled signal, `agents delete`, a session
 switch (`attach_root`), a web conversation's close. Each wait has a deadline;
@@ -500,7 +500,6 @@ session), a final `process::shutdown` runs, and the process exits 0. A second
 signal exits at once. A suspending stop first halts every session's root turn
 (suspended where it is) and only then starts any session's grace, so no turn
 takes another step while processes anywhere are signalled.
-Known gap: #152.
 A session's resources (MCP servers, computer connections, configuration) get 4 s to close
 (`RESOURCES_DEADLINE`, twice the grace); what has not closed by then is dropped.
 Proved for the awaits of the close: any number of sessions take what one does,

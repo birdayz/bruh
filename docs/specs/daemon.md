@@ -327,7 +327,7 @@ running, recording only `Suspended` (so resuming it is not counted as a crash
 attempt), so the journal still says the turn is running; its processes get
 their grace as usual. Its agents are suspended the same way (`Agents::suspend`):
 their turns and owed replies stay in their journals, and no requester is told
-"was stopped". Known gap: #152. Deliberate ends keep stopping the turn:
+"was stopped". Deliberate ends keep stopping the turn:
 deleting a conversation, switching sessions, idle reclamation (which only ever
 reaps idle conversations) and an explicit stop.
 
