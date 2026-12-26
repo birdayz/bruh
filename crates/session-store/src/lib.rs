@@ -39,6 +39,12 @@ pub use journal::load;
 /// writer fails as [`InUse`](bruh_core::session::InUse). This is not the accepted
 /// publication snapshot of a live agent; hosts must capture that through core.
 pub fn load_inactive(path: &Path) -> Result<Loaded> {
+    with_inactive(path, Ok)
+}
+
+/// Inspect a saved journal and act on that snapshot before releasing the
+/// shared lease that excludes its writers.
+fn with_inactive<T>(path: &Path, inspect: impl FnOnce(Loaded) -> Result<T>) -> Result<T> {
     fingerprint(path)?; // Reject symlinks before following a path.
     let file = File::open(path)?;
     match file.try_lock_shared() {
@@ -59,7 +65,7 @@ pub fn load_inactive(path: &Path) -> Result<Loaded> {
         fingerprint(path)? == before,
         "saved session journal changed during replay"
     );
-    Ok(loaded)
+    inspect(loaded)
 }
 
 /// Whether another writer holds the journal at `path` now. A probe, not a

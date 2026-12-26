@@ -99,7 +99,7 @@ the counterexample refuted is proved in its place.
 | `Bruh.Lifecycle.TaskFacts.code_start_never_journaled` | #102, fixed by #145; `applyCode` is historical |
 | `Bruh.Lifecycle.TaskFacts.code_settled_before_started` | #103, fixed by #145; `applyCode` is historical |
 | `Bruh.Lifecycle.Deadline.end_all_is_sequential`, `Bruh.Lifecycle.Deadline.sequential_close_exceeds_watchdog` | #109, fixed by #134; the model has not followed yet |
-| `Bruh.Loop.Inbox.commit_failure_discards_slice_tail` | #112 |
+| `Bruh.Loop.Inbox.commit_failure_discards_slice_tail` | #112, slice-tail case fixed by #144; the model has not followed yet |
 | `Bruh.Config.Providers.superseded_build_is_published` | #113 |
 | `Bruh.Lifecycle.TaskFacts.code_spool_removed_before_result` | #114, fixed by #145; `applyCode` is historical |
 | `Bruh.Lifecycle.Retire.code_deleted_agent_acts` | #117, fixed by #133; the model has not followed yet |

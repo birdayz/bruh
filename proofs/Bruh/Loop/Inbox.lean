@@ -15,9 +15,9 @@ What the model hides (abstractions)
 * Text, origins and plugin payloads: an entry is an id, a kind and its byte count.
 * The delivery ledger (diagnostics only) and wake-ups (`Notify`/`watch`): the model is the
   authoritative queue state; `Bruh.Loop.Inbox.feedback_accepted_within` assumes boundaries occur.
-* Journal commits: `Step.drain` accepts the whole drained slice. The code commits the slice entry
-  by entry and returns early on the first failed commit (agent.rs:2941-3045); that is modelled
-  separately by `FStep.drainFail` (see `commit_failure_discards_slice_tail`).
+* Journal commits: `Step.drain` accepts the whole drained slice. Historical `FStep.drainFail`
+  models the early return (agent.rs:2941-3045) before #144 restored the unattempted tail.
+  The current restoration path is not modelled.
 * Concurrency: every transition is one critical section of `Inner.queue` (inbox.rs:355), so
   interleaving is exactly the nondeterministic choice of the next `Step`.
 -/
@@ -875,7 +875,7 @@ theorem feedback_accepted_within {M B : Nat} (hM : 0 < M) {k : Nat} {s t : Sys}
 
 /-! ## What a failed journal commit does (refutation of unconditional "no loss") -/
 
-/-- The queue with the failure the code has: `Agent::accept_inbox` commits a drained slice entry
+/-- The queue with the historical failure (before #144): `Agent::accept_inbox` commits a drained slice entry
 by entry and returns on the first failed commit (the `?` at agent.rs:2945, 2955, 2973, 3015,
 3043). The slice was already removed from the queue (inbox.rs:1744); its uncommitted tail is
 dropped with the local `entries` vector and `Acceptance::drop` marks it discarded

@@ -12,6 +12,7 @@ struct Kept {
     batches: Arc<Mutex<Vec<Vec<SessionRecord>>>>,
     listed: Arc<std::sync::atomic::AtomicBool>,
     parallel: Arc<Parallel>,
+    fail_mark: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SessionWriter for Kept {
@@ -27,6 +28,10 @@ impl SessionWriter for Kept {
         Ok(())
     }
     fn set_working(&mut self, working: bool) -> Result<()> {
+        anyhow::ensure!(
+            !working || !self.fail_mark.load(Ordering::SeqCst),
+            "index unavailable"
+        );
         self.listed.store(working, Ordering::SeqCst);
         Ok(())
     }
@@ -78,6 +83,71 @@ impl Tool for Code {
     }
 }
 
+#[test]
+fn replay_without_a_runtime_indexes_an_owed_task_notice() {
+    let session = Session::new();
+    let (mut agent, _) = session.agent(vec![]);
+    let records = vec![
+        SessionRecord::Durable(Fact::TaskStarted(StartedTask {
+            id: "task-1".into(),
+            tool: "hang".into(),
+            args: "{}".into(),
+            call: None,
+            journal: session.path.to_string_lossy().into_owned(),
+        })),
+        SessionRecord::Durable(Fact::RequestAccepted {
+            from: "root".into(),
+            id: "7".into(),
+        }),
+    ];
+    assert!(agent.recover(records).unwrap().finished);
+    assert!(
+        !agent.tasks.notice_owed(),
+        "no live tasks without a runtime"
+    );
+    assert!(session.listed.load(Ordering::SeqCst));
+    agent.record_fact(Fact::Replied { id: "7".into() }).unwrap();
+    assert!(session.listed.load(Ordering::SeqCst));
+    agent
+        .record_fact(Fact::TaskNotified {
+            ids: vec!["task-1".into()],
+        })
+        .unwrap();
+    assert!(!session.listed.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn a_failed_marker_does_not_consume_a_task_notice() {
+    for with_user in [false, true] {
+        let session = Session::new();
+        session.fail_mark.store(true, Ordering::SeqCst);
+        let (mut agent, _) = session.agent(vec![vec![Item::assistant("done")]]);
+        let records = vec![SessionRecord::Durable(Fact::TaskStarted(StartedTask {
+            id: "task-1".into(),
+            tool: "hang".into(),
+            args: "{}".into(),
+            call: None,
+            journal: session.path.to_string_lossy().into_owned(),
+        }))];
+        assert!(agent.recover(records).unwrap().finished);
+        if with_user {
+            agent.inbox().push_user("later");
+        }
+        let (tx, mut rx) = crate::event::channel();
+        assert!(agent.run_pending(&tx).await.is_err());
+        assert!(session.records().is_empty());
+        assert!(
+            std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(event,
+            Event::Error(message) if message.contains("index unavailable")))
+        );
+        session.fail_mark.store(false, Ordering::SeqCst);
+        assert!(agent.run_pending(&tx).await.unwrap());
+        let notes = session.records().iter().filter(|record| matches!(record,
+            SessionRecord::Item(Item::Message { text, .. }) if text.contains(crate::durable::TASK_LOST))).count();
+        assert_eq!(notes, 1, "the restored notification was accepted once");
+    }
+}
+
 fn definition(name: &str, asyncness: Async) -> ToolDef {
     ToolDef {
         name: name.into(),
@@ -96,6 +166,7 @@ struct Session {
     batches: Arc<Mutex<Vec<Vec<SessionRecord>>>>,
     listed: Arc<std::sync::atomic::AtomicBool>,
     parallel: Arc<Parallel>,
+    fail_mark: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Session {
@@ -108,6 +179,7 @@ impl Session {
             batches: Arc::default(),
             listed: Arc::default(),
             parallel: Arc::default(),
+            fail_mark: Arc::default(),
             _dir: dir,
         }
     }
@@ -138,6 +210,7 @@ impl Session {
             batches: self.batches.clone(),
             listed: self.listed.clone(),
             parallel: self.parallel.clone(),
+            fail_mark: self.fail_mark.clone(),
         }));
         (agent, provider)
     }

@@ -516,10 +516,11 @@ holds no conversation data, for every such path whose ID passes that same
 validation; other paths under `/c/` are not found. Opening a link, after signing
 in if need be, opens that conversation. A link to a
 conversation the server does not have fails in place like any missing
-conversation and creates none, unless this tab created it: a conversation lives
-only in the server's memory until its first record, so after a restart the tab
-starts a new one in its place, in the picked project (replacing the history
-entry), instead, or goes home if it cannot. The address follows the open
+conversation and creates none, unless this tab created it. If the server
+never materialized its journal, after a restart the tab starts a new one in
+its place, in the picked project (replacing the history entry), or goes home
+if it cannot. Preparing the working marker or naming a conversation can
+materialize its journal before any records have been appended. The address follows the open
 conversation, and is `/` at home: choosing, creating or forking one, or going
 home, adds a history entry, so Back and Forward move between conversations and
 the home page.

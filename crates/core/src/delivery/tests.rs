@@ -15,10 +15,10 @@ fn delivery_command_barriers_and_generation_dispositions_have_stable_identities(
     assert_eq!(snapshot.inputs[0].blocked_by_action, None);
     assert_eq!(snapshot.inputs[1].blocked_by_action, Some(command));
     assert_eq!(snapshot.inputs[2].blocked_by_action, None);
-    let (drained, acceptance) = inbox.drain_tracked();
-    assert_eq!(drained.len(), 2);
+    let mut drained = inbox.drain_tracked();
+    assert_eq!(drained.by_ref().count(), 2);
     inbox.accepted_delivery(&[snapshot.inputs[0].id], 0);
-    drop(acceptance);
+    drop(drained);
     assert_eq!(inbox.delivery().inputs[2].state, State::Discarded);
     inbox.new_session();
     inbox.push_user("replacement");
@@ -29,6 +29,39 @@ fn delivery_command_barriers_and_generation_dispositions_have_stable_identities(
     assert_eq!(new.inputs[0].state, State::Discarded);
     assert_eq!(new.inputs[1].state, State::Discarded);
     assert_ne!(new.owner, Inbox::new().delivery().owner);
+}
+
+#[test]
+fn a_partial_drain_restores_the_tail_around_barriers_and_new_arrivals() {
+    let inbox = Inbox::new();
+    inbox.push_user("attempted");
+    inbox.push_action(Action::Compact);
+    inbox.push_user("blocked");
+    inbox.push_plugin(PluginInput::runtime("feedback", Vec::new()));
+    let mut drained = inbox.drain_tracked();
+    assert!(drained.next().is_some());
+    inbox.push_user("arrived during acceptance");
+    let revision = inbox.input_revision();
+    drop(drained);
+    assert_eq!(inbox.input_revision(), revision);
+    assert_eq!(
+        inbox.pending_users(),
+        ["blocked", "feedback", "arrived during acceptance"]
+    );
+    assert_eq!(
+        inbox
+            .delivery()
+            .inputs
+            .iter()
+            .map(|input| input.state)
+            .collect::<Vec<_>>(),
+        [
+            State::Discarded,
+            State::Queued,
+            State::Queued,
+            State::Queued
+        ]
+    );
 }
 
 #[tokio::test]

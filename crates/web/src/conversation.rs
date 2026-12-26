@@ -3511,36 +3511,6 @@ impl Conversation {
             && self.inbox.is_empty()
     }
 
-    /// Nothing runs, is queued or is owed anywhere in the conversation, so no
-    /// journal of it needs an executor: the root's and its agents', when so.
-    /// Whether a journal still says its turn is running is the caller's to
-    /// fold.
-    pub(crate) fn at_rest(&self) -> Option<Vec<PathBuf>> {
-        if self.is_closing() || self.is_switching() || !self.inbox.is_empty() {
-            return None;
-        }
-        let running = self
-            .view
-            .lock()
-            .unwrap()
-            .agents
-            .iter()
-            .any(|a| a.status.state.as_known() == Some(pb::AgentState::AGENT_STATE_RUNNING));
-        if running || self.operations.has_work() {
-            return None;
-        }
-        let mut journals = vec![self.path.clone()];
-        if let Some(agents) = &self.agents {
-            // A saved agent that could not be reopened is not at rest: nothing
-            // here has looked at its journal.
-            if agents.has_work() || !agents.unopened().is_empty() {
-                return None;
-            }
-            journals.extend(agents.entries().into_iter().filter_map(|e| e.journal));
-        }
-        Some(journals)
-    }
-
     pub(crate) fn messaging_recipient(&self) -> bruh_core::messaging::Recipient {
         self.inbox.recipient()
     }
@@ -3861,7 +3831,8 @@ impl Hub {
     }
 
     /// A new conversation working in `cwd`, the server's when `None`; live
-    /// at once, its journal is written with its first record.
+    /// at once, its journal is materialized when preparing its first turn
+    /// or when explicitly asked to keep it (for instance by naming it).
     pub(crate) async fn create(
         &self,
         server: &Arc<Server>,
