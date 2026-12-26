@@ -362,11 +362,7 @@ fn terminal_stop_policy_cannot_execute_truncated_or_unauthorized_calls() {
         "",
     ] {
         for blocks in [text(0), tool(0, "t1")] {
-            let error = replay(complete(blocks, json!(reason)))
-                .err()
-                .expect("expected response failure");
-            assert!(error.downcast_ref::<ResponseFailure>().is_some(), "{error}");
-            assert!(error.to_string().contains(reason), "{error}");
+            measured_failure(complete(blocks, json!(reason)), reason);
         }
     }
     measured_failure(complete(text(0), Value::Null), "missing stop reason");

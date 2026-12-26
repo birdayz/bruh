@@ -247,7 +247,7 @@ enum FailureKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResampleReason {
-    RejectedToolCall,
+    WithoutNotice,
     Truncated,
 }
 
@@ -285,16 +285,17 @@ impl ResponseFailure {
         self.kind == FailureKind::Silent
     }
 
-    /// Resample a measured rejected tool call or output-limit stop, boundedly.
-    /// A rejected call carries no request notice. For a truncation with a
-    /// notice, use [`Self::truncated`].
+    /// Resample a measured failure boundedly without adding a notice to the
+    /// request. Use this for a rejected tool call or to preserve an existing
+    /// unchanged-request retry. For a truncation with a notice, use
+    /// [`Self::truncated`].
     pub fn resample(
         message: impl Into<String>,
         usage: Usage,
         ttft: Option<std::time::Duration>,
     ) -> Self {
         ResponseFailure {
-            kind: FailureKind::Resample(ResampleReason::RejectedToolCall),
+            kind: FailureKind::Resample(ResampleReason::WithoutNotice),
             ..Self::new(message, usage, ttft)
         }
     }

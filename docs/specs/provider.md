@@ -412,17 +412,20 @@ whether an answer is owed ([input](input.md#answers)):
   error.
 
 A measured response that ended because the service discarded a tool call the
-model made (malformed or unexpected), or that was cut off at the output limit
-the provider requested, is a *resample* failure
-(`ResponseFailure::resample`). Nothing of it is committed or executed. In a
-conversation step core records its usage and samples the step again, owed or
-not, within the same per-step bound and backoff as silent retries, then
-surfaces the failure. An output-limit resample (`ResponseFailure::truncated`)
-also appends a runtime notice to the next model request: the preceding response
-hit the output limit, no calls from it ran, and the model should continue with
-less reasoning or shorter tool calls. The notice goes only to that request; it
-is not committed to history. Each provider's `README.md` names the wire reasons
-it maps here.
+model made (malformed or unexpected), or that was cut off at the requested
+output limit, can be a *resample* failure. Nothing of it is committed or
+executed. In a conversation step core records its usage and samples the step
+again, owed or not, within the same per-step bound and backoff as silent
+retries, then surfaces the failure.
+
+- `ResponseFailure::resample` retries without model feedback. Use it for a
+  rejected tool call or when preserving an existing unchanged-request retry.
+- `ResponseFailure::truncated` retries a confirmed output-limit stop and
+  appends a runtime notice to the retry request: the preceding response hit the
+  output limit, no calls from it ran, and the model should continue with less
+  reasoning or shorter tool calls. The notice is not committed to history.
+
+Each provider's `README.md` names the wire reasons it maps here.
 
 Request output controls are provider-neutral: `ToolChoice::None` suppresses new
 tool calls without removing advertised definitions where the provider supports

@@ -71,8 +71,9 @@ The interface separates pure state inspection from asynchronous evaluation:
   check. It performs no external work.
 
 A snapshot owns the committed journal, the candidate response's zero-based logical
-journal position, and its main request prefix plus accepted response. No handler
-lock is held across an auxiliary await. Core validates ownership and bounds,
+journal position, and its materialized main request prefix plus accepted
+response, excluding request-only retry instructions. No handler lock is held
+across an auxiliary await. Core validates ownership and bounds,
 preflights records, and commits proposals; a policy cannot directly write history.
 Status/feedback/pause messages are limited to 16 KiB, with nonempty feedback and
 pause reasons required.

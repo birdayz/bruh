@@ -34,14 +34,20 @@ impl Provider for OutputLimitFixture {
             requests.push(req.items.to_vec());
             requests.len()
         };
-        let wire = if attempt <= self.cutoffs {
-            OUTPUT_LIMIT
+        let wire = if attempt == 1 && self.cutoffs > 1 {
+            // Also exercise a complete SSE message whose final tool block never closed.
+            Bytes::from(OUTPUT_LIMIT.replace(
+                concat!(r#"data: {"type":"content_block_stop","index":2}"#, "\n\n"),
+                "",
+            ))
+        } else if attempt <= self.cutoffs {
+            Bytes::from_static(OUTPUT_LIMIT.as_bytes())
         } else {
-            ANSWER
+            Bytes::from_static(ANSWER.as_bytes())
         };
         read_stream(
             wire::Accumulator::new(req.model),
-            stream::iter([Ok(Bytes::from_static(wire.as_bytes()))]),
+            stream::iter([Ok(wire)]),
             tx,
         )
         .await
@@ -116,7 +122,10 @@ async fn repeated_output_limits_stop_after_two_retries() {
     assert!(format!("{error:#}").contains("a truncated response after 2 retries"));
     assert_eq!(agent.items(), [Item::user("Do the task")]);
     assert_eq!(agent.cost().steps, 3);
-    assert_eq!(provider.requests.lock().unwrap().len(), 3);
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[1].len(), 2);
+    assert_eq!(requests[1], requests[2], "each retry carries one notice");
 }
 
 #[tokio::test]

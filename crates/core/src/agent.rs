@@ -2081,7 +2081,7 @@ impl Agent {
                                 "model returned {} after {retried} {}",
                                 match resample {
                                     Some(ResampleReason::Truncated) => "a truncated response",
-                                    Some(ResampleReason::RejectedToolCall) =>
+                                    Some(ResampleReason::WithoutNotice) =>
                                         "a rejected tool call",
                                     None => "an empty response",
                                 },
