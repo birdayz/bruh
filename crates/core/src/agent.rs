@@ -1555,6 +1555,14 @@ impl Agent {
         self.interrupt_with(why, crate::durable::Outcome::Stopped)
     }
 
+    /// End this conversation's session messaging: every message it has not
+    /// answered is settled interrupted and no new one is admitted. For a
+    /// conversation closing while idle, before an interruption that would
+    /// report its unread requests stopped.
+    pub fn close_messages(&self) {
+        self.inbox.close_messages();
+    }
+
     /// [`interrupt`](Self::interrupt), ending the journal's turn with `outcome`.
     pub fn interrupt_with(
         &mut self,

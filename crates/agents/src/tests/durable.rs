@@ -493,6 +493,19 @@ struct SlowStore {
     kept: std::sync::Mutex<Vec<bruh_core::session::StoredInput>>,
 }
 
+impl SlowStore {
+    fn new() -> (Arc<Self>, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (entered, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let store = Arc::new(SlowStore {
+            entered,
+            release: std::sync::Mutex::new(release_rx),
+            kept: Default::default(),
+        });
+        (store, entered_rx, release)
+    }
+}
+
 impl bruh_core::session::DurableInbox for SlowStore {
     fn put(&self, input: &bruh_core::session::StoredInput) -> Result<()> {
         let _ = self.entered.send(());
@@ -500,7 +513,8 @@ impl bruh_core::session::DurableInbox for SlowStore {
         self.kept.lock().unwrap().push(input.clone());
         Ok(())
     }
-    fn remove(&self, _: &[String]) -> Result<()> {
+    fn remove(&self, ids: &[String]) -> Result<()> {
+        self.kept.lock().unwrap().retain(|input| !ids.contains(&input.id));
         Ok(())
     }
     fn list(&self) -> Result<Vec<bruh_core::session::StoredInput>> {
@@ -514,13 +528,7 @@ impl bruh_core::session::DurableInbox for SlowStore {
 async fn a_slow_durable_inbox_does_not_hold_the_agents_table() {
     let s = session(script(serde_json::json!([{ "agent": "worker", "text": "done" }])));
     s.agents.create(ROOT, create_request("worker")).await.unwrap();
-    let (entered, entered_rx) = std::sync::mpsc::sync_channel(1);
-    let (release, release_rx) = std::sync::mpsc::channel();
-    let store = Arc::new(SlowStore {
-        entered,
-        release: std::sync::Mutex::new(release_rx),
-        kept: Default::default(),
-    });
+    let (store, entered_rx, release) = SlowStore::new();
     {
         let table = s.agents.shared.table.lock().unwrap();
         let slot = table
@@ -553,4 +561,36 @@ async fn a_slow_durable_inbox_does_not_hold_the_agents_table() {
         s.root.inbox().pending_users(),
         ["[reply from worker to #1]\ndone"]
     );
+}
+
+/// A send refused after its durable copy was written (here: its target paused
+/// meanwhile) removes that copy, so a restore cannot deliver it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_refused_after_its_durable_write_removes_the_copy() {
+    let s = session(script(serde_json::json!([])));
+    s.agents.create(ROOT, create_request("worker")).await.unwrap();
+    let (store, entered, release) = SlowStore::new();
+    {
+        let table = s.agents.shared.table.lock().unwrap();
+        let slot = table
+            .slots
+            .iter()
+            .find(|slot| slot.spec.name == "worker")
+            .unwrap();
+        slot.inbox.set_durable_inbox(Some(store.clone()));
+    }
+    let agents = s.agents.clone();
+    let sending = std::thread::spawn(move || agents.send(ROOT, "worker", "question"));
+    entered
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the send writes its durable copy");
+    {
+        let mut table = s.agents.shared.table.lock().unwrap();
+        slot_mut(&mut table, "worker").unwrap().state = State::Paused("a test".into());
+    }
+    release.send(()).unwrap();
+    let refused = sending.join().unwrap();
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(store.list().unwrap().is_empty(), "the refused copy was removed");
+    assert!(s.agents.entry("worker").unwrap().waiting.is_empty());
 }
