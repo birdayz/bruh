@@ -1448,6 +1448,11 @@ fn run(
                         let std::task::Poll::Ready(outcome) = outcome else {
                             continue;
                         };
+                        if outcome.is_none()
+                            && let Some(error) = handoffs.as_ref().and_then(|handoffs| handoffs.limit_error())
+                        {
+                            return Err(ScriptError(error.into()));
+                        }
                         awaiting.borrow_mut().remove(&id);
                         let (ok, text) = match outcome {
                             Some(Ok(value)) => (true, value.to_string()),

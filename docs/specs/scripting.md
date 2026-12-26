@@ -1180,6 +1180,10 @@ answer only while the module is unsettled and the table is open, under the table
 lock, so taking an answer and ending or cancelling the script are strictly
 ordered: an answer not
 taken is dropped with the table, and dropping an `Answer` sends it to the inbox.
+To bound host memory, provisional takes are limited to 128 replies and 1 MiB
+of payload per execution. On overflow the execution fails; the overflowing
+reply and previously taken replies use the same inbox fallback, without
+truncation.
 An answer the script took is settled by how the script ends: kept when it
 returns, sent to the inbox when it fails, hits its wall time or is cancelled
 (`Handoffs::put_settled`, `Settle`).

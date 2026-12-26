@@ -43,6 +43,10 @@ pub trait Settle: Send {
     fn lost(self: Box<Self>, value: Result<Value, String>);
 }
 
+const MAX_TAKEN: usize = 128;
+const MAX_TAKEN_BYTES: usize = 1024 * 1024;
+const LIMIT_ERROR: &str = "provisional answer limit exceeded (128 replies or 1 MiB)";
+
 tokio::task_local! {
     static CURRENT: Option<Handoffs>;
 }
@@ -61,6 +65,8 @@ struct State {
     settles: BTreeMap<u64, Box<dyn Settle>>,
     /// Taken values whose execution's end decides them, with what was taken.
     taken: Vec<(Box<dyn Settle>, Result<Value, String>)>,
+    taken_bytes: usize,
+    limit_hit: bool,
     /// Tickets whose value is remembered when taken, for the execution to
     /// present (an awaited message's answer): what it came to, bounded, once
     /// taken.
@@ -136,7 +142,7 @@ impl Handoffs {
     /// [`Self::cancel`].
     pub fn poll(&self, ticket: u64, cx: &mut Context<'_>) -> Poll<Option<Result<Value, String>>> {
         let mut state = self.0.lock().unwrap();
-        if state.ended {
+        if state.ended || state.limit_hit {
             return Poll::Ready(None);
         }
         let Some(value) = state.values.get_mut(&ticket) else {
@@ -146,6 +152,19 @@ impl Handoffs {
             Poll::Ready(result) => {
                 state.values.remove(&ticket);
                 if let Some(settle) = state.settles.remove(&ticket) {
+                    let bytes = match &result {
+                        Ok(Value::String(text)) | Err(text) => text.len(),
+                        Ok(value) => value.to_string().len(),
+                    };
+                    if state.taken.len() >= MAX_TAKEN
+                        || state.taken_bytes.saturating_add(bytes) > MAX_TAKEN_BYTES
+                    {
+                        state.limit_hit = true;
+                        drop(state);
+                        settle.lost(result);
+                        return Poll::Ready(None);
+                    }
+                    state.taken_bytes += bytes;
                     state.taken.push((settle, result.clone()));
                 }
                 if let Some(seen) = state.watched.get_mut(&ticket) {
@@ -155,6 +174,12 @@ impl Handoffs {
             }
             Poll::Pending => Poll::Pending,
         }
+    }
+
+    /// A provisional answer exceeded this execution's retained reply budget.
+    /// The coordinator must fail, even if guest code could catch an await error.
+    pub fn limit_error(&self) -> Option<&'static str> {
+        self.0.lock().unwrap().limit_hit.then_some(LIMIT_ERROR)
     }
 
     /// Remember what `ticket`'s value comes to when it is taken.
@@ -181,6 +206,11 @@ impl Handoffs {
         drop(ended.values);
         for hold in ended.holds {
             hold.release();
+        }
+        if ended.limit_hit {
+            for (settle, value) in ended.taken {
+                settle.lost(value);
+            }
         }
     }
 
@@ -224,6 +254,7 @@ impl Handoffs {
             values: std::mem::take(&mut state.values),
             holds: std::mem::take(&mut state.holds),
             taken: std::mem::take(&mut state.taken),
+            limit_hit: state.limit_hit,
         }
     }
 }
@@ -234,6 +265,7 @@ struct Ended {
     values: BTreeMap<u64, Handoff>,
     holds: Vec<Box<dyn Release>>,
     taken: Vec<(Box<dyn Settle>, Result<Value, String>)>,
+    limit_hit: bool,
 }
 
 /// Cancels the table when dropped unless the execution finished first.
@@ -242,6 +274,10 @@ pub(crate) struct Ending(Option<Handoffs>);
 impl Ending {
     pub(crate) fn new(handoffs: Handoffs) -> Self {
         Self(Some(handoffs))
+    }
+
+    pub(crate) fn limit_error(&self) -> Option<&'static str> {
+        self.0.as_ref().and_then(Handoffs::limit_error)
     }
 
     /// The execution ended without being cancelled; `returned` when it
@@ -361,6 +397,38 @@ mod tests {
         fn lost(self: Box<Self>, value: Result<Value, String>) {
             self.0.lock().unwrap().push(value);
         }
+    }
+
+    #[test]
+    fn sequential_takes_over_budget_fall_back_without_truncating() {
+        let handoffs = Handoffs::new();
+        let lost = Arc::new(Mutex::new(Vec::new()));
+        let first = "a".repeat(MAX_TAKEN_BYTES);
+        let ticket = handoffs
+            .put_settled(
+                Box::pin(std::future::ready(Ok(Value::from(first.clone())))),
+                Box::new(Settled(lost.clone())),
+            )
+            .ok()
+            .unwrap();
+        assert_eq!(
+            handoffs.poll(ticket, &mut noop()),
+            Poll::Ready(Some(Ok(Value::from(first.clone()))))
+        );
+        let next = handoffs
+            .put_settled(
+                Box::pin(std::future::ready(Ok(Value::from("b")))),
+                Box::new(Settled(lost.clone())),
+            )
+            .ok()
+            .unwrap();
+        assert_eq!(handoffs.poll(next, &mut noop()), Poll::Ready(None));
+        assert_eq!(handoffs.limit_error(), Some(LIMIT_ERROR));
+        handoffs.fail();
+        assert_eq!(
+            *lost.lock().unwrap(),
+            [Ok(Value::from("b")), Ok(Value::from(first))]
+        );
     }
 
     #[test]

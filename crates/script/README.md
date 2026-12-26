@@ -383,7 +383,9 @@ settle with a ticket; the SDK awaits the ticket with `__await` only when observe
 for `spawn`, immediately for `ask`. The interpreter polls the handed-over value,
 with a waker that posts to its response channel, only while the module is
 unsettled. A value left untaken when the script ends is dropped with the handoff
-table, which sends an agent's answer to the inbox.
+table, which sends an agent's answer to the inbox. An observed answer is
+provisional until the script returns. If the script fails, reaches a limit or
+is cancelled, that answer goes to the same live requester's inbox instead.
 
 ## Node conformance
 

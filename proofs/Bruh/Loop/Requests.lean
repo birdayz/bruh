@@ -899,9 +899,8 @@ theorem reach_inv {s : Slot} (h : Reach s) : Inv s := by
 
 /-! ## Property 2: every request gets exactly one reply, or an explicit failure -/
 
-/-- **At most once.** No request is ever answered twice: the inbox replies delivered for it and
-the times its `Answer` was taken add up to at most one. In particular an answer never reaches
-both its `Answer` and the requester's inbox. -/
+/-- **At most once.** For final takes only (not provisional script observations), the inbox
+replies delivered for a request and the times its `Answer` was taken add up to at most one. -/
 theorem at_most_once {s : Slot} (h : Reach s) (i : Nat) : s.inboxed i + s.taken i ≤ 1 := by
   have inv := reach_inv h
   by_cases hp : i ∈ ids s.pending

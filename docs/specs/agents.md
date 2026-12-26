@@ -339,8 +339,9 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   it its first request in one step. A note has no answer, so `ask` refuses a
   recipient that is not a descendant; a paused recipient is refused as `send`
   refuses it.
-- **One delivery.** Every request is answered exactly once, in exactly one
-  place. While its `Answer` is held and unresolved, the answer resolves it and is
+- **One final delivery.** A native take or a successful script keeps its answer
+  instead of queuing an inbox reply. A script's observation before return is
+  provisional. While its `Answer` is held and unresolved, the answer resolves it and is
   not queued to the requester's inbox. Dropping an unresolved `Answer` releases
   it: an answer that arrives afterwards — or arrived but was never taken — enters
   the requester's inbox as an ordinary `[reply from NAME to #N]`, as if nothing had
