@@ -705,6 +705,30 @@ fn extra_headers_reject_unknown_variables_and_reserved_names_for_both_types() {
 }
 
 #[test]
+fn generate_content_deduplicates_an_identical_call_id_replay() {
+    let (tx, _rx) = bruh_core::event::channel();
+    let req = request(PRO, &[], &[], None);
+    for conflict in [false, true] {
+        let mut fold = generate::Fold::new(API_KEY_PROVIDER, &req, std::time::Instant::now());
+        let first = json!({"functionCall":{"id":"stable","name":"read_file","args":{"path":"example"}}});
+        let mut second = first.clone();
+        if conflict {
+            second["functionCall"]["args"]["path"] = json!("different");
+        }
+        let result = fold.event(
+            &json!({"candidates":[{"content":{"parts":[first,second]},"finishReason":"STOP"}]}),
+            &tx,
+        );
+        if conflict {
+            assert!(result.unwrap_err().to_string().contains("conflicting"));
+        } else {
+            result.unwrap();
+            assert!(matches!(&fold.finish()[..], [Item::ToolCall { id, .. }] if id == "stable"));
+        }
+    }
+}
+
+#[test]
 fn two_responses_to_the_same_request_mint_distinct_call_ids() {
     let items = [user("Read both")];
     let tools = read_file();

@@ -1305,6 +1305,31 @@ async fn a_refused_api_key_catalog_reports_why_until_a_load_succeeds() {
 }
 
 #[test]
+fn interactions_deduplicates_a_replayed_call_after_all_its_argument_deltas() {
+    let (tx, _rx) = bruh_core::event::channel();
+    let req = request(HYDROGEN, &[], &[], None);
+    for conflict in [false, true] {
+        let mut fold = wire::Fold::new(PLAN_PROVIDER, &req, std::time::Instant::now());
+        let start = json!({"event_type":"step.start","index":0,"step":{"type":"function_call","id":"stable","name":"read_file","arguments":{"key":"value"}}});
+        let stop = json!({"event_type":"step.stop","index":0});
+        let mut replay = start.clone();
+        replay["step"]["arguments"] = json!({});
+        let arg = if conflict { r#"{"key":"different"}"# } else { r#"{ "key": "value" }"# };
+        let delta = json!({"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":arg}});
+        for event in [start, stop.clone(), replay, delta, stop] {
+            fold.event(&event, &tx).unwrap();
+        }
+        let result = fold.event(&json!({"event_type":"interaction.completed","interaction":{"status":"requires_action"}}), &tx);
+        if conflict {
+            assert!(result.unwrap_err().to_string().contains("conflicting"));
+        } else {
+            result.unwrap();
+            assert!(matches!(&fold.finish()[..], [Item::ToolCall { id, .. }] if id == "stable"));
+        }
+    }
+}
+
+#[test]
 fn two_interactions_for_the_same_request_mint_distinct_call_ids() {
     let items = [user("Read it")];
     let tools = read_file();
