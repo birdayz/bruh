@@ -1,8 +1,8 @@
 //! A daemon stopped by a signal closes its conversations at once, so the
 //! bound is one grace however many there are (lifecycle.md, "Signals"; #109).
 //! Each conversation here holds a command that ignores `SIGTERM` and so costs
-//! a whole grace: closed one after another, six of them would take five
-//! graces more than one does, and pass the 15 s exit watchdog.
+//! a whole grace: closed one after another, six of them take five graces
+//! more than one does (about 12 s instead of about 2 s).
 #![cfg(unix)]
 
 use std::{
@@ -53,7 +53,7 @@ fn spawn(home: &Path) -> Child {
 /// `count` conversations; in each, the model's one `script` call (script mode,
 /// the product default) runs in the background and waits on a command that
 /// ignores SIGTERM. Returns how long the daemon took to exit after SIGTERM,
-/// its exit status, and what it printed.
+/// its exit status, what it printed, and how many of the commands outlived it.
 async fn stop_with(count: usize) -> (Duration, Option<i32>, String, usize) {
     let home = tempfile::Builder::new().prefix("shutdown-").tempdir().unwrap();
     let home = home.path();

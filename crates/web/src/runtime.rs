@@ -61,3 +61,44 @@ pub struct ModelInfo {
     pub display_name: Option<String>,
     pub unavailable_models: Vec<bruh_core::provider::UnavailableModel>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Resources whose close never returns.
+    struct Stuck;
+    #[async_trait::async_trait]
+    impl Resources for Stuck {
+        async fn close(self: Box<Self>) {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// A close is bounded however its resources behave (#109): what has not
+    /// closed by `RESOURCES_DEADLINE` is dropped.
+    #[tokio::test(start_paused = true)]
+    async fn resources_that_never_close_are_dropped_at_the_deadline() {
+        let agent = Agent::new(
+            Arc::new(bruh_core::mock::Mock::new(
+                serde_json::from_str(r#"{"steps":[]}"#).unwrap(),
+            )),
+            bruh_core::Registry::new(),
+            bruh_core::ToolCtx { cwd: "/".into() },
+        );
+        let session = SessionAgent {
+            agent,
+            resources: Some(Box::new(Stuck)),
+            agents: None,
+            browsers: None,
+            secrets: None,
+            mcp: None,
+            computers: None,
+        };
+        let started = tokio::time::Instant::now();
+        tokio::time::timeout(RESOURCES_DEADLINE * 2, session.close())
+            .await
+            .expect("the close waited past its resources' deadline");
+        assert!(started.elapsed() >= RESOURCES_DEADLINE);
+    }
+}
