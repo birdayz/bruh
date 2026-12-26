@@ -177,7 +177,8 @@ theorem watcher_answer_is_answer (evs : List Ev) (h : Ev.request ∈ evs) :
 requests started with the same watcher state as a turn that owed none. After a final,
 a joined reply cleared the watcher candidate and a silent step left it gone. This
 models the candidate, not the later settlement, which can use a saved eligible final.
-The Rust regression for #163 covers both held and carried requests. -/
+The Rust regression for #163 covers both held and carried requests. The proof
+of the inherited initializer follows in #188 when the citation pin moves. -/
 theorem held_request_loses_its_answer_to_a_joined_reply :
     ([Ev.final 42, .reply, .silent].foldl watch ⟨none, false⟩).final = none ∧
       answer [.final 42, .reply, .silent] = some 42 := by
