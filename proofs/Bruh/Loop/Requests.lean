@@ -221,7 +221,9 @@ def answerAll (gone : Nat → Bool) (s : Slot) : Slot :=
   replyAll gone
     { s with pending := [], inbox := s.inbox.filter (fun i => decide (i ∉ ids s.pending)) } s.pending
 
-/-- Models the answer block of a turn that ended normally (crates/agents/src/lib.rs:3490-3518,
+/-- Models the answer block of a turn that ended normally. Since #112 the code answers a request
+no longer queued (dropped unread) at once even when it holds the rest; the model holds it with
+them, which changes no theorem here (crates/agents/src/lib.rs:3490-3518,
 3566). `waited` is `slot.operations.waited_on().is_some()` (task.rs:397-404). -/
 def endOk (gone : Nat → Bool) (s : Slot) (waited : Bool) : Slot :=
   if s.pending.filter (served s) ≠ [] ∧ waited = true then

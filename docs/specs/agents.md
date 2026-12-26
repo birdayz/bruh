@@ -187,8 +187,9 @@ queued, or being served by the running turn
 ([`Bruh.Loop.Requests.owed_request_reachable`](../../proofs/Bruh/Loop/Requests.lean)).
 The model is the agent's slot in the table, each step one critical section of
 the table's lock. It hides message text and what a turn does. A request core
-drops without accepting it (no path does so today) is answered when the turn
-ends, `NAME never read request #N: it was not delivered`
+drops without accepting it (an entry of an older generation, or input a
+plugin's preflight refuses; neither happens to a child's request today) is
+answered when the turn ends, never held, `NAME never read request #N: it was not delivered`
 ([`Bruh.Loop.Requests.discarded_request_is_answered`](../../proofs/Bruh/Loop/Requests.lean)).
 Across a restart, see
 [Durable agents](#durable-agents).
@@ -226,8 +227,11 @@ held turn said last, not `(no reply)`.
 
 The hold covers a result passed uphill too. A turn that would pass a
 descendant's reply on to its creator (it answers no request) and ends waiting
-on a task it waits on sends nothing; the first later turn that ends without
-such a wait sends its final to the creator instead. That forward is held in
+on a task it waits on sends nothing and holds the forward with what it said;
+the first later turn that ends without such a wait sends its own final to the
+creator, or the held text if it says nothing (the task was cancelled, or a
+script collected it). A turn that answers a request of the creator's in between
+ends the forward, since the creator gets that final. The forward is held in
 memory only: a restart forgets it.
 
 Held requests are pending like any other and are answered at once by a stop
