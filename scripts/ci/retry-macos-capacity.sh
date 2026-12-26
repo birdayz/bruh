@@ -48,7 +48,8 @@ fi
 # this one would join its concurrency group (and on a pull request cancel it).
 superseded() {
 	latest=$(gh api --method GET "repos/$repo/actions/workflows/$workflow/runs" \
-		-f branch="$branch" -f event="$event" -F per_page=1 --jq '.workflow_runs[0].id')
+		-f branch="$branch" -f event="$event" -F per_page=1 --jq '.workflow_runs[0].id') || exit 1
+	[ -n "$latest" ] || exit 1
 	[ "$latest" != "$run" ]
 }
 ! superseded || skip "superseded by run $latest"

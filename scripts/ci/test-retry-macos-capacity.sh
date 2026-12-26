@@ -15,7 +15,7 @@ mkdir -p "$tmp/bin"
 
 # The fake gh: `gh api [--method M] <path> [-f k=v | -F k=v]... [--jq filter]`.
 # It answers from $FIXTURES/<name>.json, chosen by the path, applies --jq with
-# the real jq, and logs every POST to $tmp/posts.
+# the real jq, and logs every POST to $FIXTURES/posts.
 cat > "$tmp/bin/gh" <<'EOF'
 #!/bin/sh
 set -eu
@@ -58,7 +58,7 @@ case_() {
 	FIXTURES="$tmp/$name"
 	mkdir -p "$FIXTURES"
 	printf '{"run_attempt":%s,"status":"completed","workflow_id":7,"head_branch":"main","event":"push"}' "$attempt" > "$FIXTURES/run.json"
-	printf '{"jobs":[{"id":11,"name":"check (ubuntu-24.04)","conclusion":"success","steps":[{}]},{"id":12,"name":"check (macos-15)","conclusion":"cancelled","steps":%s}]}' "$steps" > "$FIXTURES/jobs.json"
+	printf '{"jobs":[{"id":10,"name":"static","conclusion":"cancelled","steps":[]},{"id":11,"name":"check (ubuntu-24.04)","conclusion":"success","steps":[{}]},{"id":12,"name":"check (macos-15)","conclusion":"cancelled","steps":%s}]}' "$steps" > "$FIXTURES/jobs.json"
 	printf '[{"message":"%s"}]' "$annotation" > "$FIXTURES/annotations.json"
 	printf '{"workflow_runs":[{"id":%s}]}' "$latest" > "$FIXTURES/latest.json"
 	got=$(env PATH="$tmp/bin:$PATH" FIXTURES="$FIXTURES" "$@" "$here/retry-macos-capacity.sh" o/r 100 2>&1 || echo "exit $?")
@@ -78,6 +78,8 @@ case_ attempts-used 4 '[]' "$capacity" 100 '4 attempts used; not retrying' DRY_R
 case_ real-failure 1 '[{}]' "$capacity" 100 'no macOS job cancelled before it started' DRY_RUN=1
 case_ cancelled-otherwise 1 '[]' 'The operation was canceled.' 100 'not for runner capacity' DRY_RUN=1
 case_ superseded 1 '[]' "$capacity" 101 'superseded by run 101; not retrying' DRY_RUN=1
+# No answer about newer runs (here unreadable JSON) fails the job, not "superseded".
+case_ no-answer 1 '[]' "$capacity" '' 'exit 1' DRY_RUN=1
 
 # Not a dry run: the job is re-run, and only that job.
 case_ reruns 1 '[]' "$capacity" 100 're-run requested'
