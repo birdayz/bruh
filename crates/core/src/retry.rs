@@ -325,7 +325,8 @@ async fn attempt(
             event,
             Event::Item(_) | Event::ToolStart { .. } | Event::ToolEnd { .. }
         );
-        committed |= output.send(event).is_ok() && effect;
+        committed |= effect;
+        let _ = output.send(event);
     };
     let result = {
         let run = if fallback {
