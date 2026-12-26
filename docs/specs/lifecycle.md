@@ -138,6 +138,7 @@ The Lean model still takes the watchers' join and the messaging's close as
 instant too; with their deadlines a conversation's close takes one `GRACE`
 more than the table says (16.04 s to suspend, 14.04 s to close). The model
 update is tracked in [#170](https://github.com/birdayz/bruh/issues/170).
+Known gap: #170.
 
 **Proved: after the close, nothing is left waiting.** Once an operation table
 is closed no operation is open and none can become open
@@ -513,7 +514,8 @@ Proved for the awaits of the close: any number of sessions take what one does,
 at most 14.04 s when suspending and 12.04 s when closing
 ([`Bruh.Lifecycle.Deadline.hub_suspend_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean),
 [`Bruh.Lifecycle.Deadline.hub_close_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean));
-with the watchers' and the messaging's deadlines one `GRACE` more (#170).
+with the watchers' and the messaging's deadlines one `GRACE` more.
+Known gap: #170.
 That is the sessions' close alone. The rest of the daemon's stop (the server's
 own waits before it, the host's MCP servers and the final `process::shutdown`
 after it) shares the watchdog's 15 s with it, and the terminal's embedded host
