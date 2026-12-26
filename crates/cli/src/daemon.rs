@@ -4,7 +4,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;
-use bruh_core::{Agent, SYSTEM_PROMPT, provider::Provider, tool::ToolCtx, tools};
+use bruh_core::{Agent, provider::Provider, tool::ToolCtx, tools};
 
 use crate::configuration::plugins::session::SessionPlugins;
 use crate::{Opts, classifier, configured_mcp_name, default_sessions_dir};
@@ -696,12 +696,12 @@ impl CliFactory {
         // Built before the root, whose own `agents` tool they provide. The
         // skills catalog is handed over once discovered below.
         let skills_catalog = Arc::new(std::sync::OnceLock::new());
-        let machines = "Machine tools run on this agent's attached computer: local until you call await compute.attach({computer}) inside script, then everything runs there, never locally, until compute.detach({}). compute.list({}) shows computers, capabilities and working directories. Local startup instructions and skills describe the controller, not necessarily the selected remote project. Read remote project instructions explicitly. Never reinterpret a path from one computer as a path on another.";
+        let base = crate::agent_system_prompt(&components.prompt);
         let system = if terminal {
-            format!("{SYSTEM_PROMPT}\n\n{machines}")
+            base
         } else {
             format!(
-                "{SYSTEM_PROMPT}\n\n{machines}\n\n{}\n\n{}\n\n{}",
+                "{base}\n\n{}\n\n{}\n\n{}",
                 bruh_web::CHART_INSTRUCTIONS,
                 bruh_web::WIDGET_INSTRUCTIONS,
                 bruh_web::PANEL_INSTRUCTIONS

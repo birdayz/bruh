@@ -246,6 +246,8 @@ pub async fn run(
         crate::agents::Factory {
             providers: registry.clone(),
             session_plugins: session_plugins.clone(),
+            // Not `system_prompt(prompt.integrity)`: reviewers judge a change
+            // rather than make one (docs/specs/context.md, prompt shape).
             system: bruh_core::SYSTEM_PROMPT.to_string(),
             retry: components.retry.clone(),
             compactor: components.compactor.clone(),

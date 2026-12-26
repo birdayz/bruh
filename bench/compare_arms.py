@@ -18,6 +18,12 @@ variant against the base: the pass difference in points with a 95% bootstrap
 interval over tasks and an exact sign test on the tasks that moved, and token
 ratios (variant/base, ratio of sums) with 95% task-bootstrap intervals.
 
+Cost is in cost units (input-token equivalents at Anthropic's relative prices), with a cache write
+weighted 2 for an arm whose inline config sets a provider's cache_ttl: 1h and 1.25 otherwise
+(--write-weight overrides per arm). The detail table adds the prompt-cache counters
+(journal.cache_gaps: rebuilt caches, tool phases over five minutes and over an hour) and the
+integrity counters (journal.integrity: test and check files changed, answer seeks).
+
 Scored trials are those the verifier judged, plus safety refusals (the model's
 own failure). Everything else (RuntimeError, CancelledError, rate limits, a
 daemon restart's NonZeroAgentExitCodeError, ...) is listed as excluded, never
@@ -40,19 +46,24 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from bench.harbor.journal import EDIT_FAILURES, SCRIPT_ERRORS, mechanisms, session_stats  # noqa: E402
+from bench.cost import COST_WEIGHTS, cache_ttl, cost_units  # noqa: E402
+from bench.harbor.journal import (  # noqa: E402
+    EDIT_FAILURES, SCRIPT_ERRORS, cache_gaps, integrity, mechanisms, session_stats)
 
 # Exceptions that are the agent's own failure even without a verdict.
 SCORED_EXCEPTIONS = {"AgentSafetyRefusalError"}
-TOKENS = ("steps", "input", "uncached", "output", "reasoning")
+TOKENS = ("steps", "input", "uncached", "output", "reasoning", "cache_write", "cost")
+# Cost units (bench/cost.py): a cache write weighs 1.25 for a five-minute entry, 2 for one hour.
+WRITE_WEIGHT = {"5m": COST_WEIGHTS["cache_write"], "1h": COST_WEIGHTS["cache_write_1h"]}
 MECHANISMS = ("edits", "edit_failures", "rereads", "writes", "script_errors", "cut_results",
               "spill_reads", "large_results")
-RATIOS = ("steps", "input", "uncached", "output", "reasoning", "result_bytes")
+RATIOS = ("steps", "input", "uncached", "output", "reasoning", "cache_write", "cost", "result_bytes")
 # Printed as a second table, one row per counter: background polling, stubbed
 # results, and edit failures and script errors by class.
 DETAIL = ("script_calls", "poll_steps", "not_ready", "stubs", *(f"edit_fail_{k}" for k in EDIT_FAILURES),
           *(f"script_err_{k}" for k in SCRIPT_ERRORS), "string_syntax", "text_calls", "text_blocks", "text_missing",
-          "doubled_bs", "doubled_bs_failed", "doubled_bs_empty")
+          "doubled_bs", "doubled_bs_failed", "doubled_bs_empty", "cache_rebuilds", "gaps_5m", "gaps_60m", "test_edits",
+          "test_weakened", "test_writes", "check_edits", "answer_seeks")
 
 
 def run_dirs(patterns: list[str]) -> list[Path]:
@@ -65,21 +76,27 @@ def run_dirs(patterns: list[str]) -> list[Path]:
     return dirs
 
 
-def trial(trial_dir: Path) -> dict[str, float]:
+def trial(trial_dir: Path, write_weight: float = WRITE_WEIGHT["5m"]) -> dict[str, float]:
     """One trial's numbers: tokens from session_stats, mechanisms from the journal."""
     journal = trial_dir / "agent" / "bruh" / "session.jsonl"
     out: dict[str, float] = dict.fromkeys(TOKENS, 0)
     if journal.is_file():
         stats = session_stats(journal)
         out.update(steps=stats["steps"], input=stats["input"], output=stats["output"],
-                   reasoning=stats["reasoning"], uncached=stats["input"] - stats["cached_input"])
+                   reasoning=stats["reasoning"], uncached=stats["input"] - stats["cached_input"],
+                   cache_write=stats["cache_write"],
+                   cost=cost_units(stats["input"], stats["cached_input"], stats["cache_write"], stats["output"],
+                                   write_weight=write_weight))
         out.update(mechanisms(journal))
+        out.update(integrity(journal))
+        out.update(cache_gaps(journal))
     for key in (*MECHANISMS, *DETAIL, "result_bytes"):
         out.setdefault(key, 0)
     return out
 
 
-def load(dirs: list[Path], arms: tuple[str, ...], score: set[str]) -> tuple[dict, Counter]:
+def load(dirs: list[Path], arms: tuple[str, ...], score: set[str],
+         weights: dict[str, float] | None = None) -> tuple[dict, Counter]:
     """task -> arm -> [trial], and the trials left out by arm and exception."""
     per: dict[str, dict[str, list[dict[str, float]]]] = defaultdict(lambda: defaultdict(list))
     excluded: Counter[tuple[str, str]] = Counter()
@@ -99,7 +116,8 @@ def load(dirs: list[Path], arms: tuple[str, ...], score: set[str]) -> tuple[dict
                 excluded[(arm, exception or "no verdict")] += 1
                 continue
             rewards = (r.get("verifier_result") or {}).get("rewards") or {}
-            t = trial(result.parent)
+            weight = (weights or {}).get(arm, WRITE_WEIGHT[cache_ttl(r)])
+            t = trial(result.parent, weight)
             t["ok"] = float(float(rewards.get("reward") or 0) >= 0.999)
             per[r["task_name"].split("/")[-1]][arm].append(t)
     return per, excluded
@@ -161,13 +179,14 @@ def compare(per: dict, base: str, variant: str, *, seed: int = 2, samples: int =
 def render(c: dict[str, Any], excluded: Counter) -> str:
     n = c["tasks"]
     lines = [f"{n} tasks both arms ran; tokens per trial, mechanisms summed over tasks (mean of attempts)", ""]
-    head = ["arm", "trials", "pass", "steps", "input", "uncached", "output", "reasoning", "result KB",
-            *MECHANISMS]
+    head = ["arm", "trials", "pass", "steps", "input", "uncached", "output", "reasoning", "written", "cost",
+            "result KB", *MECHANISMS]
     rows = [head]
     for arm, s in c["arms"].items():
         rows.append([arm, str(s["attempts"]), f"{s['pass']:.1f}/{n} ({100 * s['pass'] / max(n, 1):.1f}%)",
                      f"{s['steps']:.1f}", f"{s['input'] / 1e3:.0f}k", f"{s['uncached'] / 1e3:.1f}k",
-                     f"{s['output'] / 1e3:.1f}k", f"{s['reasoning'] / 1e3:.1f}k", f"{s['result_bytes'] / 1e3:.1f}",
+                     f"{s['output'] / 1e3:.1f}k", f"{s['reasoning'] / 1e3:.1f}k", f"{s['cache_write'] / 1e3:.1f}k",
+                     f"{s['cost'] / 1e3:.0f}k", f"{s['result_bytes'] / 1e3:.1f}",
                      *(f"{s[k]:.1f}" for k in MECHANISMS)])
     widths = [max(len(r[i]) for r in rows) for i in range(len(head))]
     lines += ["  ".join(v.rjust(w) if i else v.ljust(w) for i, (v, w) in enumerate(zip(r, widths))) for r in rows]
@@ -196,10 +215,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("runs", nargs="+", help="run directories or globs, pooled")
     p.add_argument("--score", default="", help="comma-separated exception types to count as failures")
     p.add_argument("--seed", type=int, default=2)
+    p.add_argument("--write-weight", action="append", default=[], metavar="ARM=W",
+                   help="cost weight of a cache-written token for an arm (default: 2 when its config sets "
+                        "cache_ttl: 1h, else 1.25)")
     p.add_argument("--json", action="store_true", help="print the comparison as JSON")
     args = p.parse_args(argv)
+    weights = {a: float(w) for a, _, w in (s.partition("=") for s in args.write_weight)}
     per, excluded = load(run_dirs(args.runs), (args.base, args.variant),
-                         {s for s in args.score.split(",") if s})
+                         {s for s in args.score.split(",") if s}, weights)
     c = compare(per, args.base, args.variant, seed=args.seed)
     if not c["tasks"]:
         sys.exit(f"compare_arms: no task has trials of both {args.base} and {args.variant}")

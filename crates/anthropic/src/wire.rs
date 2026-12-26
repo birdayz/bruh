@@ -156,6 +156,22 @@ pub fn request_body(req: &Request<'_>, thinking: Thinking<'_>, max_tokens: u64) 
     body
 }
 
+/// Give every cache breakpoint in `body` this lifetime.
+pub fn set_cache_ttl(body: &mut Value, ttl: &str) {
+    let messages = body["messages"].as_array_mut().into_iter().flatten();
+    let content = messages.flat_map(|m| m["content"].as_array_mut().into_iter().flatten());
+    for block in content {
+        if let Some(mark) = block.get_mut("cache_control") {
+            mark["ttl"] = json!(ttl);
+        }
+    }
+    for block in body["system"].as_array_mut().into_iter().flatten() {
+        if let Some(mark) = block.get_mut("cache_control") {
+            mark["ttl"] = json!(ttl);
+        }
+    }
+}
+
 /// Build a request with Anthropic's native effort control. Effort is independent
 /// of thinking mode on models that advertise it; in particular, adaptive
 /// thinking stays adaptive rather than being replaced by an invented token

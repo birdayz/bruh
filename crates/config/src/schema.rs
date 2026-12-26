@@ -46,6 +46,8 @@ pub struct Config {
     pub secrets: SecretsSettings,
     #[serde(default, skip_serializing_if = "SpeechSettings::is_default")]
     pub speech: SpeechSettings,
+    #[serde(default, skip_serializing_if = "PromptSettings::is_default")]
+    pub prompt: PromptSettings,
 }
 
 impl Default for Config {
@@ -67,13 +69,14 @@ impl Default for Config {
             retired_computers: Retired,
             secrets: SecretsSettings::default(),
             speech: SpeechSettings::default(),
+            prompt: PromptSettings::default(),
         }
     }
 }
 
 impl Config {
     /// Keep this exhaustive: adding a field requires assigning an application owner.
-    pub fn sections(&self) -> [&'static str; 15] {
+    pub fn sections(&self) -> [&'static str; 16] {
         let Self {
             version: _,
             selection: _,
@@ -91,6 +94,7 @@ impl Config {
             retired_computers: _,
             secrets: _,
             speech: _,
+            prompt: _,
         } = self;
         [
             "version",
@@ -108,6 +112,7 @@ impl Config {
             "computer_providers",
             "secrets",
             "speech",
+            "prompt",
         ]
     }
 }
@@ -205,6 +210,23 @@ impl Default for ScriptToolSettings {
 }
 
 impl ScriptToolSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// `prompt`: optional parts of the system prompt (`docs/specs/context.md`).
+/// Read when a session's prompt is composed, at startup.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PromptSettings {
+    /// Solve tasks from their requirements, not their checks
+    /// (`bruh_core::INTEGRITY_PROMPT`). Off by default.
+    #[serde(with = "on_off")]
+    pub integrity: bool,
+}
+
+impl PromptSettings {
     fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -2461,6 +2483,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn prompt_integrity_is_a_switch_off_by_default_and_saved_only_when_set() {
+        assert!(!Config::default().prompt.integrity);
+        assert!(Config::default().sections().contains(&"prompt"));
+        for (yaml, on) in [
+            ("prompt: {integrity: on}\n", true),
+            ("prompt: {integrity: true}\n", true),
+            ("prompt: {integrity: off}\n", false),
+            ("version: 1\n", false),
+        ] {
+            let config: Config = serde_yaml::from_str(yaml).unwrap();
+            assert_eq!(config.prompt.integrity, on, "{yaml}");
+        }
+        assert!(serde_yaml::from_str::<Config>("prompt: {integrity: maybe}\n").is_err());
+        assert!(serde_yaml::from_str::<Config>("prompt: {unknown: on}\n").is_err());
+        let saved = serde_yaml::to_string(&Config::default()).unwrap();
+        assert!(!saved.contains("prompt"), "{saved}");
+    }
+
+    #[test]
     fn compaction_engine_defaults_and_explicit_selection_survive_saves() {
         use bruh_core::compaction::{Config as Compaction, Engine};
         assert_eq!(Config::default().compaction.engine, Engine::Default);
@@ -3559,6 +3600,7 @@ mod tests {
                 "computer_providers",
                 "secrets",
                 "speech",
+                "prompt",
             ]
         );
         let unique: std::collections::BTreeSet<_> = sections.iter().copied().collect();

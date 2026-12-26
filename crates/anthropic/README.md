@@ -45,6 +45,16 @@ MCP tool's `server.tool`, is advertised as a bounded stem plus a hash of the
 original and decoded back to it. The system prompt carries a prompt-cache
 breakpoint, so the tools and system prompt are cached across a session.
 
+`cache_ttl` (`5m` or `1h`) sets `ttl` on every `cache_control` breakpoint; with
+`1h`, requests also carry the `extended-cache-ttl-2025-04-11` beta. Unset,
+breakpoints carry no `ttl` and Anthropic keeps them five minutes. A one-hour
+write bills at twice base input against 1.25 times for five minutes; reads cost
+the same. One hour pays when calls are more than five minutes apart (a long
+build or test, a user reading before the next message), since each such gap
+otherwise rewrites the whole prefix. Unset stays the default: on coding tasks
+run back to back (`bench/hillclimb/script-mode.md`, round 7) one hour cut
+uncached input to 0.77× but cost 1.06× more, since such gaps are rare there.
+
 ## Refusals
 
 A response that ends with `stop_reason: refusal` is the answer to that

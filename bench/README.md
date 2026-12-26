@@ -129,7 +129,7 @@ Per arm:
 | agent time | wall clock of the agent phase: median, mean, and median over solved trials |
 | agent install | wall clock of putting the agent into the container. Not part of agent time: Claude Code's (Node from apt, then its installer) takes minutes, bruh's upload seconds |
 | tokens | prompt (cache read and cache write broken out) and output, mean per trial |
-| cost units | input-token equivalents at Anthropic's relative prices: cache read 0.1, five-minute cache write 1.25, one-hour cache write 2, output 5. Comparable across arms on one model, without depending on a price list. Claude Code writes one-hour entries, bruh five-minute ones |
+| cost units | input-token equivalents at Anthropic's relative prices: cache read 0.1, five-minute cache write 1.25, one-hour cache write 2, output 5. Comparable across arms on one model, without depending on a price list. Claude Code writes one-hour entries, bruh five-minute ones unless its provider sets `cache_ttl: 1h`. `bench/cost.py` holds the weights for `tbench report` and `compare_arms.py` alike |
 | model time, tool time | wall time waiting on the model (Claude Code's own `duration_api_ms`; for bruh the sum of each request's journaled `elapsed_ms`) and inside tool calls (summed per call). The rest of agent time is the harness |
 | model steps, tool calls, tool error rate | round trips; calls (bruh's nested `script` calls too, as `script>bash` and so on) and the share that failed |
 | failures | why calls failed, bucketed the same for both harnesses: `timeout` (the harness stopped a running command), `exit` (it ran and exited non-zero, which includes a grep that matched nothing), `rejected` (the harness refused the call), `edit` (an edit it could not apply), `other`; and the same for calls made inside `script` |
@@ -190,7 +190,14 @@ of those commands failed or printed nothing. Those two undercount: a chained
 command goes on after the miss. A JSON payload in `curl --data '…'`, where
 `\\n` is right, is a known false positive.
 Indentation-only misses are recognised from the edit tool's diagnosis, which
-older binaries did not write. Trials under a run's `infra-excluded/` are skipped;
+older binaries did not write. Cost is in cost units (above), with cache writes
+weighted 2 for an arm whose inline config sets a provider's `cache_ttl: 1h`.
+The prompt-cache counters are rebuilt caches (a step whose cache write is half
+its prompt or more) and tool phases over five minutes and over an hour; the
+integrity counters are edits of test files (and those that remove assertions
+or add a skip), whole-file writes of test files, changes to CI, lint and
+type-check configuration, and reads or fetches of a task's hidden verifier,
+reference solution or a benchmark's own repository (`journal.integrity`). Trials under a run's `infra-excluded/` are skipped;
 other unscored trials are listed. The hill-climb procedure is
 `.bruh/skills/hillclimb/SKILL.md`; its ledgers live in `bench/hillclimb/`.
 

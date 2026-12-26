@@ -22,6 +22,8 @@ pub struct Components {
     pub secrets: bruh_config::runtime::Section<bruh_config::SecretsSettings>,
     /// `speech`, read by each dictation as it starts.
     pub speech: tokio::sync::watch::Receiver<bruh_speech::Settings>,
+    /// `prompt` as it was at startup: the system prompt is composed once.
+    pub prompt: bruh_config::PromptSettings,
     /// Live `computer_providers`. Sandbox templates are read at lifecycle
     /// operation boundaries; a frontend with computers revokes a changed or
     /// removed SSH provider's computer through it.
@@ -32,6 +34,7 @@ pub struct Components {
 impl Components {
     pub async fn new(config: Config) -> Result<Self> {
         let sections = config.sections();
+        let prompt = config.prompt.clone();
         let mut runtime = Runtime::new(config, sections);
         let compactor = runtime
             .register(
@@ -112,6 +115,11 @@ impl Components {
             |c| c.computer_providers.clone(),
             bruh_config::runtime::Retirement::Revoke,
         )?;
+        runtime.restart_required(
+            "prompt",
+            |c| c.prompt.clone(),
+            "the system prompt is composed at startup; restart to change it",
+        )?;
         // The process's `LiveProviders` reconciles `providers` once for every
         // session; a session's components only acknowledge the owner.
         runtime.project("providers", |_| (), |()| ())?;
@@ -134,6 +142,7 @@ impl Components {
             secrets,
             computer_providers,
             speech,
+            prompt,
         })
     }
 }

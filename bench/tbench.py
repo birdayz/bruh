@@ -52,6 +52,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # real Harbor package; the repository root is what imports resolve against.
 sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != Path(__file__).resolve().parent]
 sys.path.insert(0, str(ROOT))
+from bench.cost import cache_ttl, cost_units  # noqa: E402  (stdlib only)
 from bench.harbor import claude_auth  # noqa: E402  (stdlib only)
 from bench.harbor.journal import session_stats  # noqa: E402  (stdlib only)
 from bench.harbor.provider import API_KEY_ENV, credentials, selected_provider  # noqa: E402
@@ -73,13 +74,7 @@ SUBSETS = ROOT / "bench" / "hlb_subsets.json"
 # "claude-code" toolchain on top (ripgrep python3 coreutils).
 READY_PACKAGES = ("curl", "bash", "nodejs", "npm", "procps", "ripgrep", "python3", "coreutils")
 
-# Relative token prices, as input-token equivalents: what Anthropic charges for
-# a cache read, a cache write (five-minute or one-hour lifetime) and an output
-# token against one uncached input token. Model-independent across the current
-# line-up, so "cost units" compare two arms on the same model without anyone
-# pretending to know a price. Claude Code writes one-hour entries, bruh
-# five-minute ones; the split is priced, not averaged.
-COST_WEIGHTS = {"uncached": 1.0, "cache_read": 0.1, "cache_write": 1.25, "cache_write_1h": 2.0, "output": 5.0}
+# Relative token prices (cost units) are in bench/cost.py, shared with compare_arms.py.
 
 # Why tool calls failed; bruh_agent.error_kind and claude_failure agree on these.
 FAILURE_KINDS = ("timeout", "exit", "rejected", "edit", "syntax", "unsupported", "other")
@@ -1168,12 +1163,8 @@ class Trial:
         t = self.tokens
         if not t:
             return None
-        cache_read, cache_write = t.get("cache_read", 0), t.get("cache_write", 0)
-        long_write = min(t.get("cache_write_1h", 0), cache_write)
-        uncached = max(t.get("input", 0) - cache_read - cache_write, 0)
-        return (uncached * COST_WEIGHTS["uncached"] + cache_read * COST_WEIGHTS["cache_read"]
-                + (cache_write - long_write) * COST_WEIGHTS["cache_write"]
-                + long_write * COST_WEIGHTS["cache_write_1h"] + t.get("output", 0) * COST_WEIGHTS["output"])
+        return cost_units(t.get("input", 0), t.get("cache_read", 0), t.get("cache_write", 0), t.get("output", 0),
+                          cache_write_1h=t.get("cache_write_1h", 0))
 
 
 def seconds(timing: dict[str, Any] | None) -> float | None:
@@ -1371,6 +1362,8 @@ def load_trials(run_dir: Path) -> list[Trial]:
                         "output": result.get("n_output_tokens") or 0}
         if "steps" in meta:  # bruh's adapter
             t.tokens["cache_write"] = meta.get("cache_write", 0) + (meta.get("auxiliary") or {}).get("cache_write", 0)
+            if cache_ttl(r) == "1h":  # the arm's provider set cache_ttl: 1h
+                t.tokens["cache_write_1h"] = t.tokens["cache_write"]
             t.tokens["reasoning"] = meta.get("reasoning", 0)
             t.steps = meta.get("steps")
             nested = meta.get("nested_calls") or {}
