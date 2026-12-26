@@ -14,14 +14,13 @@
   agent, which can race a suspension.
 
   * `turn_stopped_before_signal`, `retired_agent_is_silent`: an agent ended
-    by a delete, a change of root or a shutdown, or by a suspension that
-    found it in the table, was told to end its turn before its processes
-    were signalled and before `delete` returned, and its turn takes no step
-    after either.
-  * `suspend_retires_an_agent_it_did_not_ask` (refuted property, #152): a
-    suspension asks the agents in the table when it starts and retires the
-    ones in the table when it closes it. An agent installed in between is
-    signalled with its turn still polled.
+    by a delete, a change of root, a shutdown or a suspension was told to end
+    its turn before its processes were signalled and before `delete`
+    returned, and its turn takes no step after either.
+  * `late_install_is_refused`: a suspension reads the table and fences it in
+    one critical section, so no agent is installed between that and the
+    close of the table. Before #155 one could be, and was signalled with its
+    turn still polled (#152).
 
   Before the fix for #117 a delete and a shutdown told the turn nothing: it
   was polled until `retire` aborted its driver after the grace, so a call
@@ -55,13 +54,14 @@ inductive Ending where
 /-- One agent and the endings of its table (`retire`,
     crates/agents/src/lib.rs:482-506; `drive`, lib.rs:3128-3694). -/
 structure S where
-  /-- Its slot is, or was, in the table (`install`, lib.rs:1625-1718). -/
+  /-- Its slot is, or was, in the table (`install`, lib.rs:1625-1719). -/
   installed : Bool := false
   /-- `Shared::closed` (lib.rs:451-463): nothing more is installed. -/
   closed : Bool := false
   /-- The ending that took its slot out of the table, once one has. -/
   removed : Option Ending := none
-  /-- A suspension read the table (lib.rs:857-865). -/
+  /-- A suspension read the table and, in the same critical section, fenced
+      it: `Table::suspending` (lib.rs:857-865). -/
   snapshot : Bool := false
   /-- This agent's suspension was in what it read. -/
   asked : Bool := false
@@ -84,7 +84,7 @@ structure S where
     creation and of its driver (lib.rs:3514-3545). -/
 inductive Act where
   /-- `install` puts the slot in the table, under the table's lock, unless
-      the table is closed (lib.rs:1635-1642, 1688-1715). -/
+      the table is closed or a suspension has read it (lib.rs:1635-1643, 1688-1715). -/
   | install
   /-- `delete_as` (lib.rs:2150-2153) or `attach_root` (lib.rs:999) takes the
       slot out of the table. -/
@@ -106,8 +106,9 @@ inductive Act where
   /-- `retire` (lib.rs:846), or `terminate_scopes_observed` (lib.rs:903-915),
       after the stop. -/
   | shutdownSignal
-  /-- `suspend` reads the suspensions of the slots in the table and releases
-      the table's lock (lib.rs:857-865). -/
+  /-- `suspend` reads the suspensions of the slots in the table and sets
+      `Table::suspending` under one lock, which it then releases
+      (lib.rs:857-865). -/
   | suspendSnapshot
   /-- `suspend` requests the suspensions it read (lib.rs:866-868). -/
   | suspendRequest
@@ -134,7 +135,8 @@ inductive Act where
     crates/agents/src/lib.rs:521-532; `shutdown`, lib.rs:842-847; `suspend`,
     lib.rs:856-878). -/
 def apply (s : S) : Act → S
-  | .install => if !s.closed && !s.installed then { s with installed := true } else s
+  | .install =>
+    if !s.closed && !s.snapshot && !s.installed then { s with installed := true } else s
   | .deleteRemove =>
     if s.installed = true ∧ s.removed = none then { s with removed := some .delete } else s
   | .deleteStop => if s.removed = some .delete then { s with halted := true } else s
@@ -165,22 +167,23 @@ def apply (s : S) : Act → S
     else { s with duringGrace := s.duringGrace + (if s.signalled then 1 else 0),
                   afterReturn := s.afterReturn + (if s.returned then 1 else 0) }
 
-/-- Proof-side: the agent was not installed behind a suspension's back: the
-    suspension that took its slot had found it in the table. -/
-def Asked (s : S) : Prop := s.removed = some .suspend → s.asked = true
-
 /-- Proof-side: what every reachable state satisfies. -/
 structure Inv (s : S) : Prop where
   signalled_removed : s.signalled = true → s.removed ≠ none
   returned_delete : s.returned = true → s.removed = some .delete ∧ s.halted = true
   delete_halted : s.removed = some .delete → s.signalled = true → s.halted = true
   shutdown_halted : s.removed = some .shutdown → s.signalled = true → s.halted = true
-  suspend_halted : s.removed = some .suspend → s.asked = true → s.halted = true
-  grace : 0 < s.duringGrace → s.removed = some .suspend ∧ s.asked = false
+  /-- The fence: what is in the table once a suspension has read it was there
+      when it did, and was asked. -/
+  fenced : s.snapshot = true → s.installed = true → s.removed = none → s.asked = true
+  suspend_snapshot : s.removed = some .suspend → s.snapshot = true
+  suspend_asked : s.removed = some .suspend → s.asked = true
+  suspend_halted : s.removed = some .suspend → s.halted = true
+  grace : s.duringGrace = 0
   after : s.afterReturn = 0
 
 theorem inv_step (s : S) (a : Act) (h : Inv s) : Inv (apply s a) := by
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := h
   cases hr : s.removed with
   | none => cases a <;> simp only [apply] <;> constructor <;> grind
   | some e => cases e <;> cases a <;> simp only [apply] <;> constructor <;> grind
@@ -190,17 +193,15 @@ theorem inv_run (acts : List Act) : Inv (run apply {} acts) :=
 
 /-- **`turn_stopped_before_signal`.** In every interleaving of the endings
     with the agent's creation and its driver: once the agent's processes are
-    signalled, or `delete` has returned, its turn has been told to end,
-    unless a suspension took an agent it had not found in the table. The
+    signalled, or `delete` has returned, its turn has been told to end. The
     order is not assumed: each ending's steps are the model's, in the order
     of its code. -/
-theorem turn_stopped_before_signal (acts : List Act) (ha : Asked (run apply {} acts)) :
+theorem turn_stopped_before_signal (acts : List Act) :
     ((run apply {} acts).signalled = true → (run apply {} acts).halted = true) ∧
     ((run apply {} acts).returned = true → (run apply {} acts).halted = true) := by
   have inv := inv_run acts
-  generalize run apply {} acts = s at ha inv
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := inv
-  unfold Asked at ha
+  generalize run apply {} acts = s at inv
+  obtain ⟨h1, h2, h3, h4, _, _, _, h8, _, _⟩ := inv
   refine ⟨fun hs => ?_, fun hr => (h2 hr).2⟩
   have := h1 hs
   cases hrem : s.removed with
@@ -209,30 +210,19 @@ theorem turn_stopped_before_signal (acts : List Act) (ha : Asked (run apply {} a
     cases e with
     | delete => exact h3 hrem hs
     | shutdown => exact h4 hrem hs
-    | suspend => exact h5 hrem (ha hrem)
+    | suspend => exact h8 hrem
 
-/-- **`retired_agent_is_silent`.** Under the same condition the turn takes no
-    step once the agent's processes are signalled, and none once `delete` has
-    returned: a call whose process was killed cannot hand its result to a
-    turn that asks the model again. The second half needs no condition. -/
+/-- **`retired_agent_is_silent`.** The turn takes no step once the agent's
+    processes are signalled, and none once `delete` has returned: a call
+    whose process was killed cannot hand its result to a turn that asks the
+    model again. -/
 theorem retired_agent_is_silent (acts : List Act) :
-    (Asked (run apply {} acts) → (run apply {} acts).duringGrace = 0) ∧
-    (run apply {} acts).afterReturn = 0 := by
-  have inv := inv_run acts
-  generalize run apply {} acts = s at inv
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := inv
-  refine ⟨fun ha => ?_, h7⟩
-  unfold Asked at ha
-  cases hd : s.duringGrace with
-  | zero => rfl
-  | succ n =>
-    have := h6 (by omega)
-    have := ha this.1
-    simp_all
+    (run apply {} acts).duringGrace = 0 ∧ (run apply {} acts).afterReturn = 0 :=
+  ⟨(inv_run acts).grace, (inv_run acts).after⟩
 
 /-- Proof-side: what the checked executions below read off the agent. -/
-abbrev view (s : S) : Bool × Bool × Bool × Nat × Nat :=
-  (s.halted, s.signalled, s.returned, s.duringGrace, s.afterReturn)
+abbrev view (s : S) : Bool × Bool × Bool × Bool × Nat × Nat :=
+  (s.installed, s.halted, s.signalled, s.returned, s.duringGrace, s.afterReturn)
 
 /-- **`endings_reach_their_signal`.** The guards can be met: a delete, a
     shutdown and a suspension each run to their signal (the delete to its
@@ -240,21 +230,21 @@ abbrev view (s : S) : Bool × Bool × Bool × Nat × Nat :=
     driver tries. -/
 theorem endings_reach_their_signal :
     view (run apply {} [.install, .step, .deleteRemove, .step, .deleteStop, .step,
-      .deleteSignal, .step, .deleteReturn, .step]) = (true, true, true, 0, 0) ∧
+      .deleteSignal, .step, .deleteReturn, .step]) = (true, true, true, true, 0, 0) ∧
     view (run apply {} [.install, .step, .shutdownClose, .step, .shutdownStop, .step,
-      .shutdownSignal, .step]) = (true, true, false, 0, 0) ∧
+      .shutdownSignal, .step]) = (true, true, true, false, 0, 0) ∧
     view (run apply {} [.install, .step, .suspendSnapshot, .step, .suspendRequest, .step,
-      .suspendClose, .step, .suspendSignal, .step]) = (true, true, false, 0, 0) :=
+      .suspendClose, .step, .suspendSignal, .step]) = (true, true, true, false, 0, 0) :=
   ⟨by decide, by decide, by decide⟩
 
-/-- **`suspend_retires_an_agent_it_did_not_ask`** (#152). A suspension reads
-    the table; an agent is installed, which only needs the table not to be
-    closed yet; the suspension closes the table and retires what is in it.
-    The new agent's processes are signalled and nothing told its turn to end:
-    the driver polls it, once here, until `retire` aborts it after the grace. -/
-theorem suspend_retires_an_agent_it_did_not_ask :
+/-- **`late_install_is_refused`.** The execution that was #152: a suspension
+    reads the table, an agent's creation completes, the suspension closes the
+    table and retires what is in it. The install is refused, so there is no
+    agent to signal and none whose turn is polled. Before #155 this execution
+    ended with the agent signalled, not told to end, and a step counted. -/
+theorem late_install_is_refused :
     view (run apply {} [.suspendSnapshot, .install, .suspendRequest, .suspendClose,
-      .suspendSignal, .step]) = (false, true, false, 1, 0) := by
+      .suspendSignal, .step]) = (false, false, false, false, 0, 0) := by
   decide
 
 end Bruh.Lifecycle.Retire

@@ -93,8 +93,8 @@ def effOf (T : Tools) (remote : Bool) (c : Id) : Effect :=
   are not.
 * `launched`: the tool of this call was invoked by this executor; `sup`: as a
   supervised local command.
-* `ret`: the result the tool returned, in memory until the whole group has
-  returned and its results are committed in order. -/
+* `ret`: the result the tool returned, in memory until it is committed, which
+  is at once: a group's results are committed in the order its calls return. -/
 structure Vol where
   alive : Bool
   att : Bool
@@ -308,13 +308,12 @@ inductive Step (T : Tools) : St → St → Prop
   | ret (s : St) (c : Id) (ha : s.v.alive = true) (hl : s.v.launched c = true)
       (hr : s.v.ret c = none) (hd : s.v.sup c = true → s.w.spool c = .exited) :
       Step T s { s with v := { s.v with ret := upd s.v.ret c (some .real) } }
-  /-- At the pinned revision, once every call of the group has returned,
-  each result is committed in its own batch (`run_calls`,
-  `crates/core/src/agent.rs:2310-2386`). The current executor does not wait
-  for the group; this model still does. -/
+  /-- A result is committed in its own batch the moment its call returns,
+  while the other calls of its group still run (`run_calls`,
+  `crates/core/src/agent.rs:2310-2312`; `commit_result`,
+  `agent.rs:2319-2419`). -/
   | commitResult (s : St) (c : Id) (k : Res) (ha : s.v.alive = true)
-      (hf : s.v.flying c = true) (hall : ∀ x, s.v.flying x = true → s.v.ret x ≠ none)
-      (hr : s.v.ret c = some k) :
+      (hf : s.v.flying c = true) (hr : s.v.ret c = some k) :
       Step T s { s.commitT [.results [c] k] with
         v := { s.v with flying := upd s.v.flying c false, launched := upd s.v.launched c false,
                         sup := upd s.v.sup c false, ret := upd s.v.ret c none } }
@@ -350,7 +349,7 @@ inductive Step (T : Tools) : St → St → Prop
         v := Vol.dead, w := { s.w with spool := exitSpools handoff s.w.spool } }
   /-- Recovery of a journal with no running turn. The attachment the journal
   records is restored, not connected (also on a plain `resume`;
-  `crates/core/src/agent.rs:775-782`, `agent.rs:846-865`). -/
+  `crates/core/src/agent.rs:775-782`, `agent.rs:846-864`). -/
   | recoverIdle (s : St) (ha : s.v.alive = false) (hw : s.d.working = false) :
       Step T s { s with v := Vol.restored s.d.computer }
   /-- Recovery gives up: too many resumes without progress

@@ -46,7 +46,7 @@ structure Own (closed hard : Bool) (t : Task) : Prop where
   hard_handle : hard = true → t.handle = false
   /-- Only a worker that is running its tool's future holds a permit. -/
   holds_worker : t.holds = true → t.worker = .body
-  /-- A coordinator never holds an execution permit (task.rs:1054-1070). -/
+  /-- A coordinator never holds an execution permit (task.rs:1054-1074). -/
   coord_free : t.pool = .coord → t.holds = false
   /-- A handle is only kept for an open entry. -/
   handle_open : t.handle = true → t.present = true ∧ t.st.isOpen = true

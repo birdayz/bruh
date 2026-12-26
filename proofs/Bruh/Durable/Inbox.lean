@@ -9,16 +9,16 @@ Code modelled:
 
 * `crates/core/src/inbox.rs:777-811`    `push_user`, `persist` at the pin; now `push_user` and `push_input`
 * `crates/core/src/inbox.rs:986-1038`    `push_plugin` (agent-origin input is kept)
-* `crates/core/src/agent.rs:2976-3085`  `accept_inbox` (commit, then forget)
+* `crates/core/src/agent.rs:2976-3113`  `accept_inbox` (commit, then forget)
 * `crates/core/src/agent.rs:3464-3479`  `acceptance_facts`
 * `crates/core/src/inbox.rs:95-114`     `Stored::forget`
-* `crates/core/src/inbox.rs:870-932`    `Inbox::restore_durable`
+* `crates/core/src/inbox.rs:870-982`    `Inbox::restore_durable`
 * `crates/core/src/agent.rs:978-994`    `Agent::restore_inbox`
 * `crates/core/src/inbox.rs:1188-1193`  `Inbox::reload_session`, through
   `replace_session_identity` (`crates/core/src/inbox.rs:1206-1289`)
-* `crates/core/src/agent.rs:846-865`    `Agent::install_replayed` (reload, then restore)
+* `crates/core/src/agent.rs:846-864`    `Agent::install_replayed` (reload, then restore)
 * `crates/core/src/agent.rs:1150-1161`  `Agent::install_session`, reloading the current session
-* `crates/session-store/src/inbox.rs:207-265` `FileInbox::{put, remove, list}`
+* `crates/session-store/src/inbox.rs:207-268` `FileInbox::{put, remove, list}`
 
 Not modelled: order. `restore_durable` re-queues in ascending `(seq, id)`
 (`crates/session-store/src/inbox.rs:266`), where `seq` is wall-clock nanoseconds made
@@ -48,7 +48,7 @@ namespace Bruh.Durable.Inbox
   plugin, or its conversation was replaced (`Inbox::withdraw`,
   `replace_session_identity` for a replacement, `clear_users`; see
   `crates/core/src/inbox.rs:1043-1056`, `inbox.rs:1263-1268, 1281`,
-  `inbox.rs:1786-1795`, and `crates/core/src/agent.rs:3043-3054`).
+  `inbox.rs:1786-1795`, and `crates/core/src/agent.rs:3053-3064`).
 * `queued`: it is in the executor's in-memory queue.
 * `alive`: an executor has the journal open. -/
 structure St where
@@ -68,7 +68,7 @@ def St.init : St :=
 keeps the queued entries of this store that the journal has not accepted and
 takes the accepted ones out of the queue (`crates/core/src/inbox.rs:1248-1262`);
 `restore_durable` then queues the stored entries that are not queued
-(`inbox.rs:889-900`) and removes the accepted ones from the store
+(`inbox.rs:889-910`) and removes the accepted ones from the store
 (`inbox.rs:904-907, 978-980`). No entry of the store is dropped. -/
 def reloaded (s : St) : St :=
   { s with stored := fun i => s.stored i && !s.accepted i,
@@ -78,27 +78,27 @@ def reloaded (s : St) : St :=
 inductive Step : St → St → Prop
   /-- A producer queues input: the entry is written durably, then queued
   (`persist` then `push_stored`, `crates/core/src/inbox.rs:788-821`;
-  `FileInbox::put`, `crates/session-store/src/inbox.rs:208-221`). Ids are fresh
+  `FileInbox::put`, `crates/session-store/src/inbox.rs:208-224`). Ids are fresh
   (a UUID, `crates/core/src/inbox.rs:802`). -/
   | put (s : St) (i : Id) (ha : s.alive = true) (hf : s.put i = false) :
       Step s { s with stored := upd s.stored i true, put := upd s.put i true,
                       queued := upd s.queued i true }
   /-- The entry is accepted: one batch commits the input and
-  `InputAccepted {ids: [i]}` (`crates/core/src/agent.rs:2994-2995`, `agent.rs:3042-3056`, `agent.rs:3464-3479`). -/
+  `InputAccepted {ids: [i]}` (`crates/core/src/agent.rs:3006-3007`, `agent.rs:3052-3066`, `agent.rs:3464-3479`). -/
   | accept (s : St) (i : Id) (ha : s.alive = true) (hq : s.queued i = true) :
       Step s { s with accepted := upd s.accepted i true, count := upd s.count i (s.count i + 1),
                       queued := upd s.queued i false }
   /-- After the commit the entry is removed from the store, best effort
-  (`Stored::forget`, `crates/core/src/inbox.rs:95-114`, called at `crates/core/src/agent.rs:2996`,
-  `agent.rs:3078`; also what `restore_durable` does with accepted entries,
+  (`Stored::forget`, `crates/core/src/inbox.rs:95-114`, called at `crates/core/src/agent.rs:3008`,
+  `agent.rs:3067`; also what `restore_durable` does with accepted entries,
   `crates/core/src/inbox.rs:904-907`, `inbox.rs:978-980`). -/
   | forget (s : St) (i : Id) (hacc : s.accepted i = true) :
       Step s { s with stored := upd s.stored i false }
   /-- Queued input is dropped on purpose, and its entry with it:
   `Inbox::withdraw` (`crates/core/src/inbox.rs:1043-1056`); `replace_session_identity`
   for a replacement (`inbox.rs:1263-1268, 1281`), followed by `Agent::accept_inbox`
-  for plugin input left stale (`crates/core/src/agent.rs:2994-3002`); plugin input
-  its plugin refuses (`agent.rs:3043-3054`); or `Inbox::clear_users`
+  for plugin input left stale (`crates/core/src/agent.rs:3025-3034`); plugin input
+  its plugin refuses (`agent.rs:3053-3064`); or `Inbox::clear_users`
   (`inbox.rs:1786-1795`). A reload of the same journal drops none of the
   journal's entries: that is `reload`. -/
   | discard (s : St) (i : Id) (ha : s.alive = true) (hq : s.queued i = true) :
@@ -110,13 +110,13 @@ inductive Step : St → St → Prop
       Step s { s with queued := fun _ => false, alive := false }
   /-- The next executor restores the queue from the store: entries the journal
   already accepted are removed, the others are queued (`restore_durable`,
-  `crates/core/src/inbox.rs:870-932`, from `Agent::restore_inbox`, `crates/core/src/agent.rs:979-994`),
+  `crates/core/src/inbox.rs:870-982`, from `Agent::restore_inbox`, `crates/core/src/agent.rs:979-994`),
   into an empty queue. -/
   | restore (s : St) (ha : s.alive = false) :
       Step s { s with stored := fun i => s.stored i && !s.accepted i,
                       queued := fun i => s.stored i && !s.accepted i, alive := true }
   /-- A live executor reloads its own journal: `Agent::resume` and
-  `Agent::recover` through `install_replayed` (`crates/core/src/agent.rs:846-865`),
+  `Agent::recover` through `install_replayed` (`crates/core/src/agent.rs:846-864`),
   and a queued resume of the current session through `install_session`
   (`crates/core/src/agent.rs:1150-1161`). Both reload, then restore: `reloaded`. -/
   | reload (s : St) (ha : s.alive = true) : Step s (reloaded s)
@@ -225,16 +225,16 @@ inductive Step : St → St → Prop
       Step s { s with put := true, stored := true, pending := true }
   /-- The producer queues it (`push_stored`, `crates/core/src/inbox.rs:813-821`).
   `enqueue_stored` does not look for a copy that is already queued
-  (`inbox.rs:155-176`). -/
+  (`inbox.rs:155-178`). -/
   | enqueue (s : St) (h : s.pending = true) :
       Step s { s with pending := false, copies := s.copies + 1 }
   /-- The executor reloads the journal: `restore_durable` queues a stored entry
   that the journal has not accepted and the queue does not hold
-  (`crates/core/src/inbox.rs:889-900, 930`). -/
+  (`crates/core/src/inbox.rs:889-910, 930`). -/
   | reload (s : St) (hs : s.stored = true) (hq : s.copies = 0) (ha : s.count = 0) :
       Step s { s with copies := 1 }
   /-- `accept_inbox` commits one envelope with its `InputAccepted` fact and
-  forgets the entry (`crates/core/src/agent.rs:2984-2996`). -/
+  forgets the entry (`crates/core/src/agent.rs:2997-3008`). -/
   | accept (s : St) (h : 0 < s.copies) :
       Step s { s with copies := s.copies - 1, count := s.count + 1, stored := false }
 

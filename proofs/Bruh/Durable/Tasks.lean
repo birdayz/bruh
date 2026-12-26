@@ -19,9 +19,9 @@ restart"):
 The transitions below commit them that way. H-receipt models a direct
 background call whose result contains the receipt. A script's result need
 not contain receipts for its nested calls, which are released by the owning
-invocation's result gate. The release rules are specified separately in
-`Bruh.Lifecycle.TaskFacts.applyFixed` (findings G1–G3). The line citations
-below describe the pinned revision before that fix.
+invocation's result gate. The queue that decides the batches is transcribed in
+`Bruh.Lifecycle.TaskFacts.applyFixed`. The line citations below are at the pin
+and not yet read against it (proofs/README.md, "Citations not read").
 
 Code modelled:
 
