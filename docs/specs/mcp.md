@@ -20,8 +20,15 @@ and reports the generation as degraded.
 
 The CLI starts the config hub and MCP reconciler for every frontend: one-shot,
 plain REPL, and TUI. A command-line one-shot waits for the initially configured
-generations' bounded first setup attempt before its model step.
-Known gap: #184 (authorization preflight runs before the connection timeout).
+generations' bounded first setup attempt before its model step. Before either
+initialization or interactive authorization, the reconciler allows up to five
+seconds for the connector to snapshot local authorization state. A timeout
+reports the generation as degraded and schedules a retry without starting the
+connection or sign-in. Cancelling an attempt also stops waiting for that
+snapshot. A blocking credential read may outlive its wait; a shared limit on
+concurrent snapshots prevents retries from piling up reads indefinitely. The
+transport's own initialization or sign-in deadline applies after preflight.
+
 If a connector panics, its attempt reports the generation as degraded and
 schedules a retry, so the panic does not leave the one-shot waiting on that
 attempt. Interactive frontends start immediately and show generations as applying while setup runs;

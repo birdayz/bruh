@@ -19,8 +19,13 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
-    sync::oneshot,
+    sync::{Semaphore, oneshot},
 };
+
+// A timed-out caller drops its wait, but a blocking filesystem operation can
+// still be running. Hold a slot in the worker itself so retries cannot fill
+// Tokio's blocking pool with abandoned credential snapshots.
+static REVISION_READS: Semaphore = Semaphore::const_new(16);
 
 pub(crate) fn diagnostic(error: AuthError) -> ConnectError {
     diagnostic_ref(&error)
@@ -110,8 +115,10 @@ impl Store {
     /// A private content fingerprint, never runtime status or diagnostics. Read
     /// the opened file with a bound so atomic replacement is a coherent version.
     async fn revision(&self) -> Result<[u8; 32], AuthError> {
+        let slot = REVISION_READS.acquire().await.map_err(|_| store_error())?;
         let path = self.path.clone();
         tokio::task::spawn_blocking(move || {
+            let _slot = slot;
             let file = match std::fs::File::open(path) {
                 Ok(file) => file,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
