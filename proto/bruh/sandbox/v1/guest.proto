@@ -164,10 +164,15 @@ message ReadFileRequest {
   uint64 offset = 2;
   // 0: to the end of the file.
   uint64 length = 3;
+  // Probe the directory entry without following a final symlink or opening
+  // the file. The response is a single entry_exists result; an older guest
+  // ignores this flag and returns the ordinary data or read errors.
+  bool probe_entry = 4;
 }
 
 message ReadFileResponse {
   bytes data = 1;
+  optional bool entry_exists = 2;
 }
 
 message WriteFileRequest {

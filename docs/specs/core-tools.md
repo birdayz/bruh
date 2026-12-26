@@ -694,9 +694,10 @@ resolution happen before any writes; a failure during planning changes nothing
 and names the file and, where applicable, the hunk (`m.py: hunk 2: …`,
 `SEARCH/REPLACE block 3: …`). An error while applying a plan reports which paths
 were already changed. Local and SSH patch creation is exclusive. The sandbox
-uses `stat` in the guest to check the destination without following symlinks. It
-only rechecks absence before writing, so it cannot protect against a concurrent
-creator between the check and the write. No patch locks the filesystem.
+uses a no-follow entry probe (on old guest daemons, this falls back to `stat`
+on the guest daemon’s PATH). It only rechecks absence before writing, so it
+cannot protect against a concurrent creator between the check and the write.
+No patch locks the filesystem.
 
 With `path`, every file the patch names must be that file (or a path it ends
 with), and blocks that

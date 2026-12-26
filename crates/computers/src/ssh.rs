@@ -490,7 +490,7 @@ mod tests {
             protocol::{Attrs, FileAttributes, Handle},
             server::{self, Handler},
         };
-        struct Peer;
+        struct Peer(Arc<std::sync::Mutex<Option<u32>>>);
         impl Handler for Peer {
             type Error = StatusCode;
             fn unimplemented(&self) -> Self::Error {
@@ -510,10 +510,7 @@ mod tests {
                     }
                     "/denied" => StatusCode::PermissionDenied,
                     "/dangling" => {
-                        assert_eq!(
-                            flags.bits(),
-                            (OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE).bits()
-                        );
+                        *self.0.lock().unwrap() = Some(flags.bits());
                         StatusCode::Failure
                     }
                     _ => panic!("unexpected path: {name}"),
@@ -533,7 +530,8 @@ mod tests {
             }
         }
         let (client, peer) = tokio::io::duplex(16_384);
-        let server = tokio::spawn(server::run(peer, Peer));
+        let dangling_flags = Arc::new(std::sync::Mutex::new(None));
+        server::run(peer, Peer(dangling_flags.clone())).await;
         let sftp = SftpSession::new(client).await.unwrap();
         let missing = Path::new("/missing");
         let denied = Path::new("/denied");
@@ -548,9 +546,16 @@ mod tests {
         assert!(!sftp_entry_exists(&sftp, missing).await.unwrap());
         assert!(sftp_entry_exists(&sftp, denied).await.is_err());
         assert!(sftp_entry_exists(&sftp, dangling).await.unwrap());
-        assert!(sftp_write_new(&sftp, dangling, b"new").await.is_err());
+        let error = sftp_write_new(&sftp, dangling, b"new").await.unwrap_err();
+        assert!(
+            matches!(error.downcast_ref::<SftpError>(), Some(SftpError::Status(status)) if status.status_code == StatusCode::Failure),
+            "{error:#}"
+        );
+        assert_eq!(
+            *dangling_flags.lock().unwrap(),
+            Some((OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE).bits())
+        );
         sftp.close().await.unwrap();
-        server.await.unwrap();
     }
 
     #[tokio::test]

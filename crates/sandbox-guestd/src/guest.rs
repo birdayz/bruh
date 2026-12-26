@@ -246,6 +246,22 @@ impl bruh_sandbox_api::service::GuestService for Guest {
     ) -> ServiceResult<ServiceStream<pb::ReadFileResponse>> {
         let active = self.gate.admit()?;
         let path = absolute(request.path)?;
+        if request.probe_entry {
+            let exists = files::blocking(&active, move || match std::fs::symlink_metadata(&path) {
+                Ok(_) => Ok(true),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(e) => Err(error(e, &format!("stat {}", path.display()))),
+            })
+            .await?;
+            let response = pb::ReadFileResponse {
+                entry_exists: Some(exists),
+                ..Default::default()
+            };
+            return Ok(Response::stream(futures_util::stream::once(async move {
+                let _active = active;
+                Ok(response)
+            })));
+        }
         let chunks = files::read(path, request.offset, request.length, active).await?;
         Ok(Response::stream(futures_util::stream::unfold(
             chunks,
