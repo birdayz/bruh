@@ -95,8 +95,14 @@ foreground calls, and that includes work handed off after its foreground wait:
 the handoff gives its foreground permit back at once. Already running, it keeps
 running uncounted by either pool; not yet started (every foreground slot was
 busy), it leaves the foreground queue to wait for a background permit, and its
-receipt says it had not started rather than that it was still running. Handed-off
-servers and watchers therefore never keep later foreground calls from starting.
+receipt says it had not started rather than that it was still running. The same
+holds for the calls a script awaits (nested calls): a script holds no permit
+itself, but when it is handed off, or runs in the background from the start,
+the calls it awaits are background work too. Those running give their
+foreground permits back at the handoff and keep running uncounted; those not
+yet started, and every call it starts afterwards, wait for a background permit.
+Handed-off servers and watchers, run directly or awaited by a script,
+therefore never keep later foreground calls from starting.
 There is no agent-wide tool-execution lock: owned background work cannot exclude later tool
 calls merely because it is still running. Direct response batches retain their
 declared ordering; nested and cross-agent I/O remain optimistic rather than

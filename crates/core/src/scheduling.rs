@@ -65,9 +65,14 @@ impl Batch {
             yield_after,
         } = work;
         let (tasks, id, owned, maps, collection) = match mode {
-            WaitMode::Coordinate { background } => {
+            WaitMode::Coordinate {
+                background,
+                handoff,
+            } => {
                 let work = async move { apply_maps(future.await, maps).await };
-                let id = self.tasks.spawn_coordinator(name, args, work, started);
+                let id = self
+                    .tasks
+                    .spawn_coordinator(name, args, work, started, handoff);
                 if background {
                     self.arrived();
                     return self.tasks.promote(id);

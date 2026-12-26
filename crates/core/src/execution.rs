@@ -452,6 +452,9 @@ struct InvocationHost {
     invocation: Invocation,
     /// Automatic handoff time shared with the coordinator observation.
     foreground_handoff: Option<tokio::time::Instant>,
+    /// `true` once the execution is in the background (handed off, or started
+    /// there): the calls it awaits then hold no foreground permit.
+    handoff: Option<tokio::sync::watch::Receiver<bool>>,
     collected: Arc<Mutex<Collected>>,
     /// The owning agent's process scope, captured where the execution runs:
     /// host calls arrive on tasks that do not inherit it.
@@ -741,8 +744,10 @@ impl Invocation {
                 .then_some(crate::tool::FOREGROUND_WAIT);
             let started = tokio::time::Instant::now();
             let handoffs = Handoffs::new();
+            let (handoff, handed_off) = tokio::sync::watch::channel(false);
             let host = Arc::new(InvocationHost {
                 foreground_handoff: yield_after.map(|after| started + after),
+                handoff: Some(handed_off),
                 invocation: Invocation {
                     handoffs: Some(handoffs.clone()),
                     background,
@@ -765,7 +770,7 @@ impl Invocation {
                 scope: std::sync::OnceLock::new(),
             });
             // The whole execution, not each host await, owns the detachable task.
-            return ToolOut::coordinate(started, background, yield_after, async move {
+            return ToolOut::coordinate(started, background, yield_after, handoff, async move {
                 // Cancelled unless it finishes: dropping this future is how a
                 // coordinator execution is cancelled.
                 let ending = handoffs::Ending::new(handoffs);
@@ -1525,7 +1530,14 @@ impl Host for InvocationHost {
                             crate::scheduling::apply_maps(future.await, maps).await
                         });
                         let tasks = &self.invocation.tasks;
-                        let id = tasks.spawn_foreground(name, &args, work, started);
+                        // Awaited by an execution that may be handed off: then
+                        // it must not keep a foreground permit (#129).
+                        let id = match &self.handoff {
+                            Some(handoff) => {
+                                tasks.spawn_awaited(name, &args, work, started, handoff.clone())
+                            }
+                            None => tasks.spawn_foreground(name, &args, work, started),
+                        };
                         let mut attached = NestedWork {
                             tasks: tasks.clone(),
                             id,

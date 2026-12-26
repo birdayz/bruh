@@ -751,6 +751,7 @@ async fn a_coordinator_outliving_its_wait_moves_to_the_background_too() {
                 tokio::time::Instant::now(),
                 false,
                 Some(Duration::from_millis(50)),
+                tokio::sync::watch::channel(false).0,
                 async move {
                     finish_rx.await.unwrap();
                     Done::ok("ran")
@@ -783,10 +784,16 @@ async fn a_coordinator_with_its_own_deadline_is_waited_for() {
         .resolve(
             "script",
             "{}",
-            ToolOut::coordinate(tokio::time::Instant::now(), false, None, async {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                Done::ok("waited")
-            }),
+            ToolOut::coordinate(
+                tokio::time::Instant::now(),
+                false,
+                None,
+                tokio::sync::watch::channel(false).0,
+                async {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    Done::ok("waited")
+                },
+            ),
         )
         .await;
     assert_eq!(out.text, "waited");
