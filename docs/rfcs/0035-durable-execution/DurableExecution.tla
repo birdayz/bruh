@@ -303,8 +303,10 @@ GiveUp(e, a, c) ==
     /\ UNCHANGED <<phase, outcome, issued, queued, accepted, outbox, acked, volatile, world, history>>
 
 \* Detached calls run under a supervisor that outlives the executor and
-\* records its exit in a spool. No spool means the process never started,
-\* so spawning it (again) is safe.
+\* records its exit in a spool. No spool means the process never started
+\* here, so spawning it (again) is safe in this one-machine model. The code
+\* is stricter (a started call without a spool is lost, since it may have
+\* run on a computer); see "How the implementation maps to the model".
 Spawn(e, a, c) ==
     /\ Owned(e, a) /\ c \in CallsOf(a) /\ Kind[c] = "Detached"
     /\ call[c] = "started" /\ proc[c] = "none"

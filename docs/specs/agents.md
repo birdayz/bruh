@@ -514,7 +514,7 @@ Known gap: #110.
 
 - **Restore** uses `Agent::recover`, not `resume`: a child that was mid-turn
   continues on its own (its driver starts on the runtime note recovery queues),
-  rerunning safe calls and answering effectful ones as lost. Known gap: #96.
+  rerunning safe calls and answering effectful ones as lost.
   The requests it
   had accepted are answered when that continued turn ends, whatever the
   outcome, even though this process never read them. Requests still queued in its
@@ -526,8 +526,8 @@ Known gap: #110.
   that could not be reopened keeps the reply owed for the next executor.
 - **Suspension.** `Agents::suspend(grace)` is the shutdown for a host whose
   agents another executor continues. It ends every child's driver with
-  `Agent::suspend`: a running turn is dropped, nothing is recorded, its journal
-  still says "running", pending requests are not answered and nobody hears
+  `Agent::suspend`: a running turn is dropped, only `Suspended` is recorded (a
+  hand-off, not a crash attempt), its journal still says "running", pending requests are not answered and nobody hears
   "was stopped". Processes then end as in `shutdown`. `stop`, `delete`,
   `shutdown` and closing keep their behaviour: requesters are answered, and a
   stop or pause records `Replied` for what it answered.

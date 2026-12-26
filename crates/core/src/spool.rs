@@ -12,7 +12,9 @@
 //!   `mv`) when it ends.
 //!
 //! bruh creates the directory before it starts the supervisor, so a call with
-//! no spool provably never started. A call whose spool has no `exit` and no
+//! no spool provably never started *here*; it may have run on a computer, so
+//! recovery answers a started detached call without one as lost
+//! ([`ran_here`], `durable::Recover::of`). A call whose spool has no `exit` and no
 //! live supervisor was cut off: it may have partly run, and is reported so
 //! rather than run again. A tool reads the output by tailing the files
 //! ([`Tail`]) instead of pipes, which is why a restart does not lose it.
@@ -108,6 +110,17 @@ pub fn dir_name(call_id: &str) -> String {
         let _ = write!(name, "~{hash:016x}");
     }
     name
+}
+
+/// Whether call `call_id` provably ran on this machine under a supervisor:
+/// its own spool or its task's is in the `.calls` of the journal at
+/// `journal`. No spool proves only that it never ran *here*: it may have run
+/// on a computer the agent was attached to.
+pub fn ran_here(journal: &Path, call_id: &str) -> bool {
+    let calls = calls_dir(journal);
+    task_spools(call_id)
+        .iter()
+        .any(|dir| calls.join(dir).exists())
 }
 
 /// The directory name of the spool of the background task call `call_id`

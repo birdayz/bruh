@@ -66,6 +66,25 @@ impl Tool for SecretToolWrapper {
         self.inner.effect()
     }
 
+    fn attached_computer(&self) -> Option<String> {
+        self.inner.attached_computer()
+    }
+
+    fn restore_attachment(&self, computer: &str) -> bool {
+        self.inner.restore_attachment(computer)
+    }
+
+    fn local_executor(&self) -> Option<Arc<dyn Tool>> {
+        self.inner.local_executor().map(|inner| {
+            Arc::new(Self {
+                name: self.name.clone(),
+                inner,
+                broker: Arc::clone(&self.broker),
+                agent: self.agent.clone(),
+            }) as Arc<dyn Tool>
+        })
+    }
+
     fn coordinator(&self) -> Option<&dyn Coordinator> {
         self.inner.coordinator()
     }
@@ -270,6 +289,14 @@ mod tests {
             echo_secret: false,
         });
         assert_eq!(wrap(echo).effect(), bruh_core::tool::Effect::Effectful);
+    }
+
+    #[test]
+    fn the_wrapper_forwards_the_attachment() {
+        let broker = Arc::new(SecretBroker::new(Arc::new(VaultHub::new())));
+        let wrapped =
+            SecretToolWrapper::new("bash", Arc::new(bruh_core::mock::Attached), broker, "root");
+        bruh_core::mock::assert_forwards_the_attachment(&wrapped);
     }
 
     async fn setup_broker() -> (Arc<SecretBroker>, String, String) {

@@ -42,7 +42,7 @@ Every agent, the root and each subagent, has exactly one execution target: `loca
 until it calls `await compute.attach({computer})` inside `script`. From then on
 every shell, file, Node filesystem and child-process call that agent makes runs on
 that computer, whether or not the call names it. There is no choice among targets
-and no fallback to the controller. Known gap: #96.
+and no fallback to the controller.
 Local-only tools (browser, desktop, image
 generation) are refused while a remote computer is attached. `compute.detach({})`
 returns the agent to `local`; attaching another computer replaces the previous
@@ -57,9 +57,25 @@ was and is reported to it. It takes effect at once: the agent's next call, inclu
 a later call in the same `script` or from a request snapshot taken before, runs on
 the new target. Mounts and port forwards neither need nor change attachment.
 
-Attachment lives in the session's process. Nothing about it is persisted: nothing
-connects at startup or on resume, and session history never authorizes a
-connection.
+Attachment lives in the session's process; its connection is never persisted:
+nothing connects at startup or on resume, and session history never authorizes a
+connection. Where the agent's calls run *is* journaled (an `Attached` fact,
+[RFC 0035](../rfcs/0035-durable-execution.md)), committed with the first batch
+after it changes: in practice with the result of the call that attached or
+detached, so no call the model issued afterwards is journaled without it.
+Replaying a journal (`Agent::recover`, `Agent::resume`, or switching a live
+agent to another journal) puts the agent where the journal last recorded: on
+`local` (detached) when it records `local`, and on a computer *attached, not
+connected*,
+exactly like an agent whose computer was revoked: its calls are refused, never
+run on the controller in their place, until it attaches again or detaches. A
+call it had issued and not started is answered by that refusal, which says it
+did not run; a machine call it had started may have run there and is answered
+as lost. A journal that records nothing (a new session, or one older than the
+fact) leaves the agent where it is, and its next batch records that, except
+that a cut-off turn being continued runs where it was issued: `local`. A local
+background task whose spool proves it ran on the controller is still
+reattached there, whatever the agent is attached to.
 
 A computer is revoked when its sandbox is deleted, or when its SSH provider changes
 or is removed. Revocation refuses

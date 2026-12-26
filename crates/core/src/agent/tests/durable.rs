@@ -191,6 +191,51 @@ async fn a_suspended_turn_stays_running_and_records_nothing_more() {
         "nothing repaired the cut-off call"
     );
     assert!(agent.is_suspended());
+    assert_eq!(
+        facts(&records).last(),
+        Some(&Fact::Suspended),
+        "a hand-off, not a crash"
+    );
+}
+
+/// `Attached` rides at the end of the batch it joins, so the input a turn
+/// starts with stays right after `TurnStarted`, where delivery points.
+#[tokio::test]
+async fn the_attachment_fact_leaves_the_inputs_record_in_place() {
+    let tools = crate::mock::tools();
+    tools
+        .register(
+            Arc::new(crate::mock::Attached),
+            ToolDef {
+                name: "routed".into(),
+                description: "routed".into(),
+                parameters: serde_json::json!({ "type": "object", "properties": {} }),
+                asyncness: Async::Never,
+                concurrency: Concurrency::Exclusive,
+            },
+        )
+        .unwrap();
+    let session = RecordingSession::default();
+    let mut agent = Agent::new(
+        Script::new(vec![vec![Item::assistant("done")]]),
+        tools,
+        ToolCtx {
+            cwd: std::env::temp_dir(),
+        },
+    )
+    .with_session(Box::new(session.clone()));
+    let inbox = agent.inbox();
+    let (tx, _rx) = crate::event::channel();
+    agent.run("go", &tx).await.unwrap();
+    let records = journal(&session);
+    assert!(records.iter().any(|r| matches!(r,
+        SessionRecord::Durable(Fact::Attached { computer }) if computer == "remote")));
+    let at = inbox.delivery().inputs[0].record.expect("accepted") as usize;
+    assert!(
+        matches!(&records[at], SessionRecord::Item(Item::Message { role: Role::User, text, .. }) if text == "go"),
+        "{:?}",
+        records[at]
+    );
 }
 
 #[tokio::test]
@@ -578,4 +623,231 @@ async fn a_recovered_turn_waiting_for_its_driver_is_ready() {
     agent.settle_automatic_names(&tx).unwrap();
     assert!(agent.run_pending(&tx).await.unwrap());
     assert!(!agent.is_working());
+}
+
+/// Issue #97: a host that dies every time it reruns a call that is safe to
+/// repeat runs out of attempts like any other crash loop. Rerunning the call
+/// commits `CallsStarted` again, which is not progress.
+#[tokio::test]
+async fn a_crash_loop_in_a_rerun_call_is_bounded() {
+    let mut records = vec![
+        SessionRecord::Durable(Fact::TurnStarted),
+        SessionRecord::Item(Item::user("go")),
+        SessionRecord::Item(call("look1", "look", "{}")),
+        SessionRecord::Durable(Fact::CallsStarted {
+            ids: vec!["look1".into()],
+        }),
+    ];
+    let mut attempts = Vec::new();
+    let mut total_runs = 0;
+    for round in 1..=10 {
+        let tools = crate::mock::tools();
+        // The tool never returns: the host "dies" while it runs.
+        let runs = Counted::register(&tools, "look", Effect::ReadOnly, true);
+        let session = RecordingSession::default();
+        let mut agent = Agent::new(
+            Script::new(vec![]),
+            tools,
+            ToolCtx {
+                cwd: std::env::temp_dir(),
+            },
+        )
+        .with_session(Box::new(session.clone()));
+        let recovery = agent.recover(records.clone()).unwrap();
+        records.extend(journal(&session));
+        if !recovery.resumed() {
+            assert!(recovery.gave_up.is_some(), "round {round}");
+            break;
+        }
+        attempts.push(recovery.attempt);
+        crash_in_the_call(&mut agent, runs.clone()).await;
+        total_runs += runs.load(Ordering::SeqCst);
+        records.extend(journal(&session));
+    }
+    assert_eq!(attempts, (1..=MAX_ATTEMPTS).collect::<Vec<_>>());
+    assert_eq!(total_runs, MAX_ATTEMPTS as usize, "once per resume");
+    let fold = Durable::fold(&records);
+    assert!(!fold.working, "{:?}", facts(&records));
+    assert!(matches!(fold.last, Some(Outcome::Failed { .. })));
+}
+
+/// The control for the crash loop above: a host that dies in the provider
+/// request every time was always bounded, and still is.
+/// Drive `agent` until its hanging tool runs, then crash: the loop is
+/// dropped mid-call and nothing more is recorded, not even `Suspended`.
+async fn crash_in_the_call(agent: &mut Agent, runs: Arc<AtomicUsize>) {
+    let (_root, driver) = crate::driver::start(agent);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::select! {
+            _ = driver => panic!("the call never returns"),
+            _ = async {
+                while runs.load(Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            } => {}
+        }
+    })
+    .await
+    .expect("the call ran");
+}
+
+/// A graceful hand-off is not a crash: a long detached command survives
+/// more daemon restarts than the crash bound allows, each one resuming as
+/// attempt 1, because each suspend records `Suspended`.
+#[tokio::test]
+async fn graceful_restarts_during_one_long_call_never_exhaust_the_attempts() {
+    let mut records = vec![
+        SessionRecord::Durable(Fact::TurnStarted),
+        SessionRecord::Item(Item::user("go")),
+        SessionRecord::Item(call("build", "build", "{}")),
+        SessionRecord::Durable(Fact::CallsStarted {
+            ids: vec!["build".into()],
+        }),
+    ];
+    for round in 1..=(MAX_ATTEMPTS + 3) {
+        let tools = crate::mock::tools();
+        let runs = Counted::register(&tools, "build", Effect::ReadOnly, true);
+        let session = RecordingSession::default();
+        let mut agent = Agent::new(
+            Script::new(vec![]),
+            tools,
+            ToolCtx {
+                cwd: std::env::temp_dir(),
+            },
+        )
+        .with_session(Box::new(session.clone()));
+        let recovery = agent.recover(records.clone()).unwrap();
+        assert!(recovery.resumed(), "round {round}: {:?}", recovery.gave_up);
+        assert_eq!(recovery.attempt, 1, "round {round}");
+        let (root, driver) = crate::driver::start(&mut agent);
+        let frontend = async move {
+            while runs.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            root.suspend();
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(frontend, driver)
+        })
+        .await
+        .expect("the loop ended");
+        let written = journal(&session);
+        assert_eq!(facts(&written).last(), Some(&Fact::Suspended));
+        records.extend(written);
+    }
+    assert!(Durable::fold(&records).may_resume());
+}
+
+#[test]
+fn a_crash_loop_in_the_provider_request_is_bounded() {
+    let mut records = vec![
+        SessionRecord::Durable(Fact::TurnStarted),
+        SessionRecord::Item(Item::user("go")),
+    ];
+    let mut attempts = Vec::new();
+    for round in 1..=10 {
+        let session = RecordingSession::default();
+        let mut agent = agent(Script::new(vec![])).with_session(Box::new(session.clone()));
+        let recovery = agent.recover(records.clone()).unwrap();
+        records.extend(journal(&session));
+        if !recovery.resumed() {
+            assert!(recovery.gave_up.is_some(), "round {round}");
+            break;
+        }
+        attempts.push(recovery.attempt);
+        // The host dies before anything else is written.
+    }
+    assert_eq!(attempts, (1..=MAX_ATTEMPTS).collect::<Vec<_>>());
+    assert!(!Durable::fold(&records).working);
+}
+
+/// Issue #96: a started detached call whose spool is not in this journal's
+/// `.calls` did not provably run here, under a supervisor to reattach to: it
+/// may have run on a computer. It is answered as lost, not run again.
+#[test]
+fn a_started_detached_call_without_a_local_spool_is_lost() {
+    let records = vec![
+        SessionRecord::Durable(Fact::TurnStarted),
+        SessionRecord::Item(Item::user("go")),
+        SessionRecord::Item(call("sh1", "sh", "{}")),
+        SessionRecord::Item(call("sh2", "sh", "{}")),
+        SessionRecord::Durable(Fact::CallsStarted {
+            ids: vec!["sh1".into()],
+        }),
+    ];
+    let tools = crate::mock::tools();
+    Counted::register(&tools, "sh", Effect::Detached, false);
+    let session = RecordingSession::default();
+    let mut agent = Agent::new(
+        Script::new(vec![]),
+        tools,
+        ToolCtx {
+            cwd: std::env::temp_dir(),
+        },
+    )
+    .with_session(Box::new(session.clone()));
+    let recovery = agent.recover(records).unwrap();
+    let ids = |calls: &[crate::state::PendingCall]| {
+        calls.iter().map(|c| c.id.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&recovery.lost), ["sh1"]);
+    assert_eq!(ids(&recovery.rerun), ["sh2"], "one that never started runs");
+}
+
+/// A session writer at a real path, so a test can lay out spools beside it.
+struct AtPath(RecordingSession, std::path::PathBuf);
+
+impl SessionWriter for AtPath {
+    fn path(&self) -> &Path {
+        &self.1
+    }
+    fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+        self.0.append_records(records)
+    }
+    fn sync(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// A started `background: true` command keeps its spool at
+/// `<call dir>.task`, and its receipt may not be journaled yet (it waits for
+/// the rest of its group): that spool proves it ran here, so the call runs
+/// again and reattaches; it is not answered as lost and left unowned.
+#[test]
+fn a_started_detached_call_with_only_its_task_spool_runs_again() {
+    a_started_detached_call_with_a_spool_runs_again(crate::spool::task_dir_name("sh1"));
+}
+
+/// A foreground command cut off here keeps its own spool, `<call dir>`: it
+/// runs again and reattaches.
+#[test]
+fn a_started_detached_call_with_its_own_spool_runs_again() {
+    a_started_detached_call_with_a_spool_runs_again(crate::spool::dir_name("sh1"));
+}
+
+fn a_started_detached_call_with_a_spool_runs_again(spool: String) {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("session.jsonl");
+    std::fs::create_dir_all(crate::spool::calls_dir(&journal).join(spool)).unwrap();
+    let records = vec![
+        SessionRecord::Durable(Fact::TurnStarted),
+        SessionRecord::Item(Item::user("go")),
+        SessionRecord::Item(call("sh1", "sh", "{}")),
+        SessionRecord::Durable(Fact::CallsStarted {
+            ids: vec!["sh1".into()],
+        }),
+    ];
+    let tools = crate::mock::tools();
+    Counted::register(&tools, "sh", Effect::Detached, false);
+    let mut agent = Agent::new(
+        Script::new(vec![]),
+        tools,
+        ToolCtx {
+            cwd: std::env::temp_dir(),
+        },
+    )
+    .with_session(Box::new(AtPath(RecordingSession::default(), journal)));
+    let recovery = agent.recover(records).unwrap();
+    assert!(recovery.lost.is_empty());
+    assert_eq!(recovery.rerun.len(), 1);
 }

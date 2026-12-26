@@ -472,3 +472,8 @@ fn no_sudo_preserves_output_contract_and_nested_restrictions_without_granting_co
     assert!(wrapped.process().is_none());
     assert!(wrapped.coordinator().is_none());
 }
+
+#[test]
+fn no_sudo_forwards_the_attachment() {
+    bruh_core::mock::assert_forwards_the_attachment(&NoSudo(Arc::new(bruh_core::mock::Attached)));
+}

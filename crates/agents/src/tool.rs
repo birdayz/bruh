@@ -388,6 +388,15 @@ impl Tool for NoSudo {
     fn scoped_to_computer(&self, computer: &str, cwd: &Path) -> Option<Arc<dyn Tool>> {
         Some(Arc::new(Self(self.0.scoped_to_computer(computer, cwd)?)))
     }
+    fn attached_computer(&self) -> Option<String> {
+        self.0.attached_computer()
+    }
+    fn restore_attachment(&self, computer: &str) -> bool {
+        self.0.restore_attachment(computer)
+    }
+    fn local_executor(&self) -> Option<Arc<dyn Tool>> {
+        Some(Arc::new(Self(self.0.local_executor()?)))
+    }
     fn supports_nested(&self) -> bool {
         self.0.supports_nested()
     }

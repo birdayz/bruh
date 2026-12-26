@@ -322,8 +322,9 @@ stream is (below).
 
 **implemented** ([RFC 0035](../rfcs/0035-durable-execution.md)). The daemon is the
 durable executor. A shutdown (SIGTERM, SIGINT, a service restart) *suspends*
-each conversation: the root's loop ends without stopping or recording the turn
-it is running, so the journal still says the turn is running; its processes get
+each conversation: the root's loop ends without stopping the turn it is
+running, recording only `Suspended` (so resuming it is not counted as a crash
+attempt), so the journal still says the turn is running; its processes get
 their grace as usual. Its agents are suspended the same way (`Agents::suspend`):
 their turns and owed replies stay in their journals, and no requester is told
 "was stopped". Deliberate ends keep stopping the turn:

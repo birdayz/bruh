@@ -1118,6 +1118,8 @@ pub enum Effect {
     Effectful,
     /// Runs under a supervisor that outlives bruh and reattaches by call id;
     /// running it again reattaches, or starts it if it provably never started.
+    /// Recovery reruns a started one only when its spool proves it ran here
+    /// (`spool::ran_here`); without one it is lost.
     Detached,
 }
 
@@ -1877,6 +1879,30 @@ pub trait Tool: Send + Sync {
         None
     }
 
+    /// The computer a computer-routed executor's calls go to now: `local` or
+    /// the ID its agent attached (RFC 0035 journals it as `Attached`). `None`
+    /// for a tool that does not route by computer. Wrappers forward it.
+    fn attached_computer(&self) -> Option<String> {
+        None
+    }
+
+    /// Put a computer-routed executor's agent back on `computer`, as its
+    /// journal recorded, without connecting: its calls are refused until it
+    /// attaches again or detaches, never run anywhere else. Returns whether
+    /// the agent is now on `computer` with no connection. A replay calls it
+    /// before it classifies cut-off calls. Wrappers forward it.
+    fn restore_attachment(&self, _computer: &str) -> bool {
+        false
+    }
+
+    /// The executor that runs this tool on the controller, for reattaching a
+    /// call whose spool proves it ran here (`spool::ran_here`), wherever the
+    /// agent is attached now. Never a fallback for anything else: routing has
+    /// none. `None`: this executor itself. Wrappers forward it.
+    fn local_executor(&self) -> Option<Arc<dyn Tool>> {
+        None
+    }
+
     /// A coordinator is admitted by core with an invocation-scoped host. Calling
     /// `run` directly never grants this capability.
     fn coordinator(&self) -> Option<&dyn crate::execution::Coordinator> {
@@ -2223,6 +2249,22 @@ impl CatalogSnapshot {
 
     pub fn asyncness(&self, name: &str) -> Option<Async> {
         self.tools.get(name).map(|e| e.asyncness)
+    }
+
+    /// Where this agent's computer-routed tools run now; `None` without any.
+    /// Every routed tool of one agent shares its attachment, so any one answers.
+    pub fn attached_computer(&self) -> Option<String> {
+        self.tools.values().find_map(|e| e.tool.attached_computer())
+    }
+
+    /// Restore this agent's journaled attachment through its routed tools
+    /// ([`Tool::restore_attachment`]): whether it is now on `computer`, not
+    /// connected.
+    pub fn restore_attachment(&self, computer: &str) -> bool {
+        self.tools
+            .values()
+            .find(|e| e.tool.attached_computer().is_some())
+            .is_some_and(|e| e.tool.restore_attachment(computer))
     }
 
     /// A tool this catalog does not know is effectful.

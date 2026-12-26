@@ -16,11 +16,14 @@ held), registered only beside a mock script (`BRUH_MOCK_SCRIPT`), through
 Each tool declares an `Effect` ([RFC 0035](../rfcs/0035-durable-execution.md)):
 what running a call again after an exit would do. Recovery reruns a call that
 may have started only for `ReadOnly` and `Idempotent` tools (and `Detached`
-ones, which reattach); an `Effectful` call cut off while running is reported
-lost, never repeated. Known gap: #96. The default is `Effectful`; a tool is
-relaxed only on purpose. The class is per tool, not per call, so a tool with any
-repeating action stays `Effectful`. What recovery guarantees with these classes
-is proved in Lean: [lifecycle](lifecycle.md#what-recovery-guarantees).
+ones whose spool exists, which reattach; without one they are lost); an
+`Effectful` call cut off while running is reported lost, never repeated. The
+class is the tool's on the agent's current target: a machine tool of an agent
+attached to a computer, connected or not, is `Effectful`. The default is
+`Effectful`; a tool is relaxed only on purpose. The class is per tool, not per
+call, so a tool with any repeating action stays `Effectful`. What recovery
+guarantees with these classes is proved in Lean:
+[lifecycle](lifecycle.md#what-recovery-guarantees).
 
 | Tool | Class | Why |
 | --- | --- | --- |
@@ -38,7 +41,7 @@ A wrapper (plugin binding, secret substitution, MCP output cap, no-sudo
 projection) forwards the class of the tool it wraps, so wrapping never changes
 what recovery does. Computer routing forwards it only while its agent is on
 `local`: a tool routed to another computer is `Effectful`, since nothing there
-can be reattached, and its call is recovered as such. Known gap: #96.
+can be reattached, and its call is recovered as such.
 
 For first-class local/SSH execution targets and target selection, see
 [Computers](computers.md). File-tool matching and formatting remain shared.

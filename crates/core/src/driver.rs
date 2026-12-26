@@ -360,7 +360,7 @@ async fn drive(
                 (Some(error), None)
             }
             // A host shutdown suspends the turn for the next executor: no
-            // repair, no end, nothing recorded (RFC 0035).
+            // repair, no end; only `Suspended` is recorded (RFC 0035).
             None if suspend.load(std::sync::atomic::Ordering::SeqCst) => {
                 agent.suspend();
                 return;
