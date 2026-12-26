@@ -50,7 +50,7 @@ the spec first when changing behaviour on purpose.
 
 Where the code is known not to do what a sentence of a spec says, the sentence
 stays and a line `Known gap: #NNN.` follows it, naming the open issue. The change
-that closes the issue removes the line.
+that fixes the gap removes the line, also when the issue stays open for others.
 
 - [`docs/specs/plugins.md`](docs/specs/plugins.md) — native process and session plugins, provider kinds, and journal replay.
 - [`docs/specs/provider.md`](docs/specs/provider.md) — the provider seam.

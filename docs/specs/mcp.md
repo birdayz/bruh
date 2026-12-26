@@ -194,6 +194,8 @@ connection or an error, and takes health reports only from the entry's live
 health task. Where a host mounts several registries, the same holds in each of
 them while none refuses a catalog the others accept
 ([`Bruh.Config.Mcp.Mounts.without_collision_mounts_agree`](../../proofs/Bruh/Config/Mcp.lean)).
+The model is of the code before a colliding mount stopped failing the
+generation, so it proves nothing about a mount that keeps a server out.
 
 ## Process ownership
 

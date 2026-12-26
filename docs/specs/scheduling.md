@@ -153,8 +153,7 @@ explicit coordinator execution deadline. The coordinator can still hand off
 if it continues running after the cutoff.
 
 A background receipt identifies the same operation throughout its life and
-clearly says that it acknowledges ownership, not completed work.
-Known gap: #117. For the existing
+clearly says that it acknowledges ownership, not completed work. For the existing
 tool vocabulary this means a `future_id` and a queued/running state. No
 `input_pending` receipt is produced. The `future_id` is an opaque string qualified
 by a fresh task-table UUID scope (`<uuid>:<local-id>`). Receipts, model completion

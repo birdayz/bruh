@@ -240,17 +240,17 @@ describe the behaviour:
 file and the inbox, [lifecycle](../specs/lifecycle.md#what-recovery-guarantees)
 for recovery. TLC's properties and the Lean theorems:
 
-| TLC | Lean (`Bruh.Durable.`) |
+| TLC | Lean |
 |---|---|
-| `AtMostOnce` | `at_most_once_effectful`, `at_most_once_detached`, for a call that keeps its effect class; `ran_there_then_here` is the execution in which it does not. Nothing for idempotent calls (item 8 below) |
-| `WriteAhead` | `write_ahead` |
-| `HonestOk` | `honest_result` |
-| `LostOnlyEffectful` | `lost_only_started_effectful`, `cut_off_only_detached` |
-| `AcceptedOnce` | `Inbox.accepted_once` |
-| `AttemptsBounded` | `attempts_bounded` for the counter, `provider_crash_loop_ends` for restarts in the provider request; `rerun_crash_loop_unbounded` is the loop that does not end |
-| `ParentNotStranded` | `fold_owed`, the journal's half |
-| `TerminalStable` | `terminal_stable` |
-| `CallsAnswered` | `calls_answered` |
+| `AtMostOnce` | `Bruh.Durable.at_most_once_effectful`, `Bruh.Durable.at_most_once_detached`, for a call that keeps its effect class; `Bruh.Durable.ran_there_then_here` is the execution in which it does not. Nothing for idempotent calls (item 8 below) |
+| `WriteAhead` | `Bruh.Durable.write_ahead` |
+| `HonestOk` | `Bruh.Durable.honest_result` |
+| `LostOnlyEffectful` | `Bruh.Durable.lost_only_started_effectful`, `Bruh.Durable.cut_off_only_detached` |
+| `AcceptedOnce` | `Bruh.Durable.Inbox.accepted_once` |
+| `AttemptsBounded` | `Bruh.Durable.attempts_bounded` for the counter, `Bruh.Durable.provider_crash_loop_ends` for restarts in the provider request; `Bruh.Durable.rerun_crash_loop_unbounded` is the loop that does not end |
+| `ParentNotStranded` | `Bruh.Durable.fold_owed`, the journal's half |
+| `TerminalStable` | `Bruh.Durable.terminal_stable` |
+| `CallsAnswered` | `Bruh.Durable.calls_answered` |
 | `LeaseLive`, `SentOnce`, `Settles`, `InputsAccepted`, `RequestAnswered` | none |
 
 ### Where the TLA+ model and the code differ
