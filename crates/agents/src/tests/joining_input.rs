@@ -141,6 +141,12 @@ impl CandidateSession {
             .await
             .unwrap();
         let first = agents.ask(ROOT, "helper", "first").unwrap();
+        self.start_candidate().await;
+        self.running();
+        first
+    }
+
+    async fn start_candidate(&mut self) {
         awaits::entered(&mut self.entered, "helper").await;
         self.provider.open("helper");
         self.observe(
@@ -150,11 +156,14 @@ impl CandidateSession {
         tokio::time::timeout(Duration::from_secs(10), self.checking.notified())
             .await
             .expect("helper never checked its committed candidate");
-        self.running();
-        first
     }
 
     async fn continuing(&mut self, input: &str) {
+        self.observe_joining(input).await;
+        self.running();
+    }
+
+    async fn observe_joining(&mut self, input: &str) {
         awaits::entered(&mut self.entered, "helper").await;
         self.observe(|event| {
             matches!(event, Event::Item(Item::Message {
@@ -165,7 +174,18 @@ impl CandidateSession {
             }) if text == input)
         })
         .await;
-        self.running();
+    }
+
+    async fn send_descendant_reply(&mut self) -> (u64, String) {
+        self.session
+            .agents
+            .create("helper", create_request("digger"))
+            .await
+            .unwrap();
+        let Sent::Request { id } = self.session.agents.send("helper", "digger", "find the detail").unwrap() else {
+            panic!("the descendant receives a request");
+        };
+        (id, format!("[reply from digger to #{id}]\nFound the missing detail."))
     }
 
     fn running(&self) {
@@ -304,6 +324,40 @@ async fn silence_to_a_joined_descendant_reply_keeps_the_answer_already_given() {
     descendant_reply_joins(None).await;
 }
 
+#[tokio::test]
+async fn silence_to_a_joined_reply_keeps_the_answer_to_a_carried_request() {
+    let mut before = CandidateSession::new(serde_json::json!([]));
+    before.session.agents.create(ROOT, create_request("helper")).await.unwrap();
+    let Sent::Request { id } = before.session.agents.send(ROOT, "helper", "first").unwrap() else {
+        panic!("the original message is a request");
+    };
+    // The request is accepted before the provider starts. Suspend in that
+    // round trip, so the new executor inherits an accepted, unanswered request.
+    awaits::entered(&mut before.entered, "helper").await;
+    before.session.agents.suspend(Duration::from_secs(5)).await;
+    assert!(before.session.root.inbox().is_empty());
+
+    let mut after = CandidateSession::new(serde_json::json!([
+        { "agent": "helper", "text": CANDIDATE },
+        { "agent": "digger", "text": "Found the missing detail." },
+        { "agent": "helper", "usage": {"input": 100, "output": 2} },
+    ]));
+    after.session.agents.attach_root(after.session.root.inbox(), Some(&before.session.journal));
+    let (restored, failed) = after.session.agents.restore().await;
+    assert_eq!(restored, ["helper"], "{failed:?}");
+    after.start_candidate().await;
+    let (_, reply) = after.send_descendant_reply().await;
+    after.observe_joining(&reply).await;
+    after.provider.open("helper");
+    idle(&after.session.agents).await;
+
+    let expected = format!("[reply from helper to #{id}]\n{CANDIDATE}");
+    assert_eq!(after.session.root.inbox().pending_users(), [expected]);
+    let entry = after.session.agents.entry("helper").unwrap();
+    assert!(entry.waiting.is_empty());
+    assert_eq!(entry.last_reply.as_deref(), Some(CANDIDATE));
+}
+
 async fn descendant_reply_joins(continued: Option<&str>) {
     let step = match continued {
         Some(text) => serde_json::json!({"agent": "helper", "text": text}),
@@ -316,20 +370,7 @@ async fn descendant_reply_joins(continued: Option<&str>) {
     ]));
     let first = s.start().await;
     let first_id = first.request();
-    s.session
-        .agents
-        .create("helper", create_request("digger"))
-        .await
-        .unwrap();
-    let Sent::Request { id: digger_id } = s
-        .session
-        .agents
-        .send("helper", "digger", "find the detail")
-        .unwrap()
-    else {
-        panic!("the descendant receives a request");
-    };
-    let reply = format!("[reply from digger to #{digger_id}]\nFound the missing detail.");
+    let (digger_id, reply) = s.send_descendant_reply().await;
     s.continuing(&reply).await;
     s.provider.open("helper");
     assert_eq!(
