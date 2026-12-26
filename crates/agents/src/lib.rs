@@ -448,6 +448,8 @@ struct Shared {
     settlement_gate: Mutex<Option<SettlementGate>>,
     #[cfg(test)]
     running_gate: Mutex<Option<SettlementGate>>,
+    #[cfg(test)]
+    before_running_gate: Mutex<Option<SettlementGate>>,
 }
 
 #[cfg(test)]
@@ -455,6 +457,22 @@ struct SettlementGate {
     name: String,
     entered: Arc<Notify>,
     release: Arc<Notify>,
+}
+
+#[cfg(test)]
+async fn wait_at_gate(gate: &Mutex<Option<SettlementGate>>, name: &str) {
+    let waiting = {
+        let mut gate = gate.lock().unwrap();
+        if gate.as_ref().is_some_and(|gate| gate.name == name) {
+            gate.take()
+        } else {
+            None
+        }
+    };
+    if let Some(gate) = waiting {
+        gate.entered.notify_one();
+        gate.release.notified().await;
+    }
 }
 
 impl Shared {
@@ -821,6 +839,8 @@ impl Agents {
             settlement_gate: Mutex::new(None),
             #[cfg(test)]
             running_gate: Mutex::new(None),
+            #[cfg(test)]
+            before_running_gate: Mutex::new(None),
         });
         Agents {
             _owner: Some(Arc::new(Owner(shared.clone()))),
@@ -3319,6 +3339,8 @@ async fn drive(
             }
             continue;
         }
+        #[cfg(test)]
+        wait_at_gate(&shared.before_running_gate, &name).await;
         // Register before publishing Running: stop uses notify_waiters, which
         // must not lose a cancellation between that publication and select.
         // Dropping this waiter on idle/paused paths cannot stop a future turn.
@@ -3626,20 +3648,7 @@ async fn drive(
             }))
         };
         #[cfg(test)]
-        {
-            let gate = {
-                let mut gate = shared.running_gate.lock().unwrap();
-                if gate.as_ref().is_some_and(|gate| gate.name == name) {
-                    gate.take()
-                } else {
-                    None
-                }
-            };
-            if let Some(gate) = gate {
-                gate.entered.notify_one();
-                gate.release.notified().await;
-            }
-        }
+        wait_at_gate(&shared.running_gate, &name).await;
         // A host shutdown is not a stop: the turn is dropped where it is and
         // the journal keeps saying it is running (RFC 0035).
         let mut suspending = false;
@@ -3752,14 +3761,22 @@ async fn drive(
             };
             let slot = slot_mut(&mut table, &name).expect("validated under the same lock");
             // A finished turn answers what it consumed; anything that arrived
-            // after its last step waits for the next turn. A stopped or failed
-            // turn answers everything it was asked, and what it had not read
-            // yet leaves its queue: an answered request never runs later.
+            // after its last step waits for the next turn. Failure answers all
+            // pending work; Stop answers the cutoff plus accepted inputs. In
+            // both cases only answered unread entries leave the queue.
             //
             // A normal end waiting on a background task holds served requests.
             let mut held: Option<(String, Vec<u64>)> = None;
             let held_before = slot.held_said.take();
             let held_last = slot.held_last.take();
+            let quiet_stop = reply.is_err() && failure.is_none() && turn_reply.last().is_none();
+            let stopped_hold = if quiet_stop {
+                held_last
+                    .as_deref()
+                    .map(|last| with_last(format!("{name} was stopped"), Some(last)))
+            } else {
+                None
+            };
             let answer = match &reply {
                 Ok(_) => {
                     let (answer, keep): (Vec<_>, Vec<_>) = slot.pending.drain(..).partition(|request| {
@@ -3798,7 +3815,7 @@ async fn drive(
                     .or_else(|| held_before.clone())
             });
             slot.held_last = held.as_ref().and_then(|_| {
-                turn_reply.last().map(str::to_owned).or(held_last)
+                turn_reply.last().map(str::to_owned).or_else(|| held_last.clone())
             });
             // A successful turn can have no new final to display or forward.
             let said_nothing = reply.is_ok() && turn_reply.final_reply().is_none();
@@ -3852,7 +3869,12 @@ async fn drive(
             // An unrelated wake while still waiting cannot replace the
             // descendant result we are holding. A new descendant result,
             // or a new final when the hold releases, can replace it.
-            let forward_text = if new_forward || (!still_waiting && !said_nothing) {
+            let forward_text = if quiet_stop && let Some(said) = prior.as_deref() {
+                Some(with_last(
+                    format!("{name} was stopped"),
+                    held_last.as_deref().or(Some(said)),
+                ))
+            } else if new_forward || (!still_waiting && !said_nothing) {
                 Some(text.clone())
             } else {
                 prior
@@ -3872,6 +3894,15 @@ async fn drive(
                     .into_iter()
                     .partition(|request| ids.contains(&request.id));
                 reply_to(&table, &name, prior, Ok(said));
+                fresh
+            } else {
+                answer
+            };
+            let answer = if let Some(reason) = stopped_hold.as_deref() {
+                let (held, fresh): (Vec<_>, Vec<_>) = answer
+                    .into_iter()
+                    .partition(|request| request.held.is_some());
+                reply_to(&table, &name, held, Err(reason));
                 fresh
             } else {
                 answer

@@ -302,6 +302,41 @@ async fn joining_requests_deliver_the_continuing_final_once_to_each_requester() 
 }
 
 #[tokio::test]
+async fn stop_answers_a_joined_request_but_preserves_the_next_unread_request() {
+    let mut s = CandidateSession::new(serde_json::json!([
+        { "agent": "helper", "text": CANDIDATE },
+        { "agent": "helper", "text": "Served the unread request." },
+    ]));
+    let first = s.start().await;
+    let second = s.session.agents.ask("lead", "helper", "second").unwrap();
+    let second_input = format!("[request #{} from lead]\nsecond", second.request());
+    s.continuing(&second_input).await;
+    let Sent::Request { id: third } = s.session.agents.send(ROOT, "helper", "third").unwrap()
+    else {
+        panic!("expected a numbered request");
+    };
+    s.session.agents.stop(Some(ROOT), "helper").unwrap();
+    let (first, second) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(first, second)
+    })
+    .await
+    .expect("joined requests never received their stop outcomes");
+    let expected = format!("helper was stopped\n\nIts last message before that:\n{CANDIDATE}");
+    assert_eq!(first.unwrap_err().0, expected);
+    assert_eq!(second.unwrap_err().0, expected);
+    // Let the new turn through; the cancelled continuation never reached the mock.
+    s.provider.open("helper");
+    idle(&s.session.agents).await;
+    assert_eq!(
+        s.session.root.inbox().pending_users(),
+        [format!(
+            "[reply from helper to #{third}]\nServed the unread request."
+        )]
+    );
+    assert_eq!(s.session.agents.entry("helper").unwrap().turns, 2);
+}
+
+#[tokio::test]
 async fn a_request_joining_a_failing_turn_keeps_committed_partial_work() {
     let mut s = CandidateSession::new(serde_json::json!([
         { "agent": "helper", "text": CANDIDATE },

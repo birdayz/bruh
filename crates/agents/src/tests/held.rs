@@ -843,7 +843,7 @@ async fn stopping_a_running_cancellation_wake_preserves_a_later_request() {
 }
 
 #[tokio::test]
-async fn stopping_a_cancellation_wake_before_and_after_publication_preserves_a_later_request() {
+async fn idle_stop_preserves_a_request_queued_before_publication() {
     settle_held_forward(ForwardEnd::StopCancellationWake { stop_idle: true }).await;
 }
 
@@ -966,22 +966,32 @@ lead was deleted"
                 end,
                 ForwardEnd::StopWhileSettling | ForwardEnd::StopDuringRelease
             );
-            let release = if let ForwardEnd::StopCancellationWake { stop_idle } = end {
+            let stop_idle = matches!(end, ForwardEnd::StopCancellationWake { stop_idle: true });
+            let release = if matches!(end, ForwardEnd::StopCancellationWake { .. }) {
                 let entered = Arc::new(Notify::new());
                 let release = Arc::new(Notify::new());
-                *s.agents.shared.running_gate.lock().unwrap() = Some(SettlementGate {
+                let gate = if stop_idle {
+                    &s.agents.shared.before_running_gate
+                } else {
+                    &s.agents.shared.running_gate
+                };
+                *gate.lock().unwrap() = Some(SettlementGate {
                     name: "lead".into(),
                     entered: entered.clone(),
                     release: release.clone(),
                 });
                 assert!(tasks.cancel(id));
-                if stop_idle {
-                    s.agents.stop(Some(ROOT), "lead").unwrap();
-                }
                 tokio::time::timeout(Duration::from_secs(30), entered.notified())
                     .await
-                    .expect("the cancellation wake never published Running");
-                assert_eq!(s.agents.entry("lead").unwrap().state, State::Running);
+                    .expect("the cancellation wake never reached the gate");
+                assert_eq!(
+                    s.agents.entry("lead").unwrap().state,
+                    if stop_idle {
+                        State::Idle
+                    } else {
+                        State::Running
+                    },
+                );
                 Some(release)
             } else if stop_late {
                 let entered = Arc::new(Notify::new());
@@ -1039,12 +1049,9 @@ lead was deleted"
                 s.agents.entry("lead").unwrap().turns,
                 if release_was_gated { 4 } else { 3 }
             );
-            let stopped = if matches!(end, ForwardEnd::StopCancellationWake { .. }) {
-                "lead was stopped".to_owned()
-            } else {
-                format!("lead was stopped\n\nIts last message before that:\n{saved}")
-            };
-            replies.push(format!("[reply from lead]\n{stopped}"));
+            replies.push(format!(
+                "[reply from lead]\nlead was stopped\n\nIts last message before that:\n{saved}"
+            ));
             replies.push(format!(
                 "[reply from lead to #{next}]\nReady after the old stop."
             ));

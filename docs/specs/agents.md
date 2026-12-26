@@ -390,7 +390,8 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   never to another incarnation with that name. The request proof models taking
   as final, not provisional script takes or this fallback. This does not change
   the durable reply acknowledgement ([Durable agents](#durable-agents)).
-- **Failure rejects.** A turn that fails or is stopped, a deletion of the agent
+- **Failure rejects.** A failed turn, a Stop covering the request as described
+  above, a deletion of the agent
   or one above it, a pause, or the end of the session resolves the `Answer` to an
   error whose reason is what the inbox reply would have said, partial work
   included (`lead was stopped`, `lead failed: …`, `lead was deleted`).
