@@ -180,10 +180,8 @@ the ones to read; their new numbers are a guess to correct by hand. Then
 
 `proofs/test_citations.py` tests the checker itself.
 
-The move to the #163 runtime commit re-reads the reply watcher, the compactor
-ownership example, and the bounded watcher and messaging close in the deadline
-model. The remaining changed anchors move by line offset only: #179 tracks
-their review, and #188 tracks the remaining Loop model changes after #139.
+The citations are reviewed at the pin. #188 tracks the remaining Loop model
+changes after #139.
 
 ## The audit
 
