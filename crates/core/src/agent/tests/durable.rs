@@ -1014,7 +1014,11 @@ async fn replaying_a_journal_reconciles_its_working_marker() {
             id: "7".into(),
         }),
     );
-    for (records, expected) in [(ended, false), (owing, true)] {
+    let running = vec![
+        SessionRecord::Durable(Fact::TurnStarted),
+        SessionRecord::Item(Item::user("go")),
+    ];
+    for (records, expected) in [(ended, false), (owing, true), (running, true)] {
         let index = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut agent = agent(Script::new(vec![])).with_session(Box::new(Indexed(
             RecordingSession::default(),
@@ -1023,6 +1027,43 @@ async fn replaying_a_journal_reconciles_its_working_marker() {
         agent.recover(records).unwrap();
         assert_eq!(index.lock().unwrap().last(), Some(&expected));
     }
+}
+
+#[tokio::test]
+async fn a_one_shot_repair_clears_an_inherited_marker_without_marking_its_turn() {
+    let index = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut agent = agent(Script::new(vec![vec![Item::assistant("done")]])).with_session(Box::new(
+        Indexed(RecordingSession::default(), index.clone()),
+    ));
+    agent.set_working_index(false);
+    agent
+        .resume(vec![
+            SessionRecord::Durable(Fact::TurnStarted),
+            SessionRecord::Item(Item::user("interrupted")),
+        ])
+        .unwrap();
+    // The writer had a marker before the one-shot took over, so replay
+    // must actually request removal (not merely skip writing a new mark).
+    assert_eq!(*index.lock().unwrap(), [false]);
+    agent.run("go", &crate::event::channel().0).await.unwrap();
+    assert_eq!(*index.lock().unwrap(), [false]);
+}
+
+#[test]
+fn standalone_request_is_marked_before_acceptance() {
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut agent = agent(Script::new(vec![]))
+        .with_session(Box::new(Ordered(RecordingSession::default(), log.clone())));
+    agent
+        .record_fact(Fact::RequestAccepted {
+            from: "root".into(),
+            id: "7".into(),
+        })
+        .unwrap();
+    let log = log.lock().unwrap();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0], "mark");
+    assert!(log[1].starts_with("RequestAccepted"));
 }
 
 #[test]

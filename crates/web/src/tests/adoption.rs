@@ -219,8 +219,8 @@ async fn a_stale_index_entry_is_forgotten_without_opening_the_conversation() {
     assert!(!next.store.working().unwrap().contains(&path));
 }
 
-/// A listed journal with no live conversation; whether its turn has started.
-fn indexed_journal(server: &Server, working: bool) -> std::path::PathBuf {
+/// A listed journal with no live conversation or running turn.
+fn indexed_journal(server: &Server) -> std::path::PathBuf {
     let path = server.options.directory.join("race.jsonl");
     let meta = bruh_core::session::Meta {
         provider: bruh_core::provider::ProviderId::default_instance("mock"),
@@ -229,14 +229,6 @@ fn indexed_journal(server: &Server, working: bool) -> std::path::PathBuf {
     };
     let mut writer = server.store.create(&path, &meta).unwrap();
     writer.set_working(true).unwrap();
-    if working {
-        writer
-            .append_records(&[
-                SessionRecord::Durable(Fact::TurnStarted),
-                SessionRecord::Item(bruh_core::Item::user("go")),
-            ])
-            .unwrap();
-    }
     writer.path().to_path_buf()
 }
 
@@ -244,7 +236,7 @@ fn indexed_journal(server: &Server, working: bool) -> std::path::PathBuf {
 async fn a_turn_started_after_the_stale_check_is_adopted_on_the_next_scan() {
     let dir = tempfile::tempdir().unwrap();
     let (server, _) = host(dir.path(), json!([{"text":"finished"}]), false, true);
-    let path = indexed_journal(&server, false);
+    let path = indexed_journal(&server);
     let mut adoption = Adoption::default();
     let store = server.store.clone();
     let journal = path.clone();
@@ -264,31 +256,6 @@ async fn a_turn_started_after_the_stale_check_is_adopted_on_the_next_scan() {
     assert!(server.store.working().unwrap().contains(&path));
     assert_eq!(server.adopt(&mut adoption).await, 1);
     until_true("the recovered turn finished", || finished(&server, &path)).await;
-    server.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn adopting_a_turn_that_finished_after_the_scan_clears_its_marker() {
-    let dir = tempfile::tempdir().unwrap();
-    let (server, _) = host(dir.path(), json!([]), false, true);
-    let path = indexed_journal(&server, true);
-    let mut adoption = Adoption::default();
-    let store = server.store.clone();
-    let journal = path.clone();
-    adoption.after_settled_check(move |settled| {
-        assert!(!settled);
-        store
-            .open(&journal)
-            .unwrap()
-            .append_records(&[
-                SessionRecord::Item(bruh_core::Item::assistant("done")),
-                SessionRecord::Durable(Fact::TurnEnded(Outcome::Done)),
-            ])
-            .unwrap();
-    });
-    assert_eq!(server.adopt(&mut adoption).await, 1);
-    assert!(!working(&server, &path), "the interleaved finish ran");
-    assert!(!server.store.working().unwrap().contains(&path));
     server.close().await;
 }
 

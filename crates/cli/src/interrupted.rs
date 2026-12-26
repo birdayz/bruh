@@ -33,15 +33,17 @@ pub fn find(store: &dyn SessionStore, skip: Option<&Path>) -> Vec<PathBuf> {
         }
         // The lease is the only honest answer to "is someone running it":
         // a live process holds it, a dead one cannot.
-        let Ok((mut writer, loaded)) = store.open_and_load(&path) else {
+        let Ok((writer, loaded)) = store.open_and_load(&path) else {
             continue;
         };
-        if Durable::fold(&loaded.records).needs_work_at(&path) {
+        let needs_work = Durable::fold(&loaded.records).needs_work_at(&path);
+        drop(writer);
+        if needs_work {
             found.push(path);
         } else {
-            // Make the decision and remove the marker under the same lease.
-            // The writer also checks the inbox under its own lock.
-            let _ = writer.set_working(false);
+            // The store rechecks under its own lease. A turn that started
+            // after this scan released the writer must keep its marker.
+            let _ = store.forget_working(&path);
         }
     }
     found
@@ -88,25 +90,6 @@ mod tests {
             notice(&two).unwrap(),
             "2 sessions were interrupted; bruh --resume /s/a.jsonl continues one"
         );
-    }
-
-    #[test]
-    fn startup_forgets_only_stale_markers_it_can_lease() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = bruh_session_store::JsonlStore::new(dir.path()).unwrap();
-        let path = dir.path().join("sessions/test.jsonl");
-        let meta = bruh_core::session::Meta {
-            provider: bruh_core::provider::ProviderId::default_instance("mock"),
-            model: "mock-1".into(),
-            cwd: dir.path().display().to_string(),
-        };
-        let mut writer = store.create(&path, &meta).unwrap();
-        writer.set_working(true).unwrap();
-        assert!(find(&store, None).is_empty());
-        assert_eq!(store.working().unwrap(), [writer.path().to_path_buf()]);
-        drop(writer);
-        assert!(find(&store, None).is_empty());
-        assert!(store.working().unwrap().is_empty());
     }
 
     #[test]

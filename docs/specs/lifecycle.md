@@ -238,10 +238,10 @@ already owns is left alone.
 A journal with a task open in it whose completion notice is still owed stays in
 the store's working index after its turn ends (`Durable::needs_work_at` counts
 the tasks it recorded itself), so a daemon restart adopts it like a running
-turn. It leaves the index once no turn runs and every open
-task has been settled or notified: a delivered notice leaves only the model's
-collect, which needs no executor, and opening the session later still takes
-the task back.
+turn. A delivered notice no longer needs an executor: only the model's
+collect is left, and opening the session later still takes the task back.
+For all conditions on removing the marker, see the
+[working index](session.md#durable-inbox-and-working-index).
 
 Proved for the fold: a journal state that holds an open task of its own with
 no notice recorded needs an executor, whether or not a turn runs
@@ -554,9 +554,9 @@ one-shot runs are executors only while the human is there (RFC 0035):
 - **Working index.** A running turn, or a journal that still owes a reply, is
   listed in the store's working index, where executors look for work. The
   marker is written before the batch that starts the turn or accepts the
-  request; failure to write it rejects the batch. The marker is removed only
-  when the turn has ended and every reply it owed is
-  recorded (`Replied`), so an exit at any point leaves the journal listed. An
+  request; failure to write it rejects the batch. Removal checks all work
+  listed in the [session spec](session.md#durable-inbox-and-working-index):
+  turns, replies, task notices and queued input. An
   agent replaying a journal reconciles the marker with the fold under its
   lease, which removes one a crash left stale. One-shot runs (`-p`,
   `--prompt-stdin`) are never listed (`Agent::set_working_index(false)`): they

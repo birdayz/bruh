@@ -217,6 +217,9 @@ pub struct Agent {
     /// without `Replied`). Kept in step with every commit; while any is owed
     /// the journal stays in the working index (RFC 0035).
     owed: std::collections::BTreeSet<String>,
+    /// Replayed task notices not yet committed as notified or settled. They
+    /// keep the marker even when replay could not rebuild the live task table.
+    replayed_notices: std::collections::BTreeSet<String>,
     /// Calls a recovered turn runs before its next model step.
     recovering: Option<Vec<crate::state::PendingCall>>,
     /// Where the journal last said this agent's calls run (its last
@@ -367,6 +370,7 @@ impl Agent {
             working: false,
             listed: Some(false),
             owed: Default::default(),
+            replayed_notices: Default::default(),
             suspended: false,
             index_working: true,
             recovering: None,
@@ -828,6 +832,20 @@ impl Agent {
         let fold = crate::durable::Durable::fold(self.records());
         self.working = fold.working;
         self.owed = fold.owed.keys().cloned().collect();
+        self.replayed_notices = self.session_path().map_or_else(Default::default, |path| {
+            let canonical = path.canonicalize().ok();
+            fold.tasks
+                .iter()
+                .filter(|open| {
+                    !open.notified
+                        && (open.task.journal == path.to_string_lossy()
+                            || canonical
+                                .as_ref()
+                                .is_some_and(|p| open.task.journal == p.to_string_lossy()))
+                })
+                .map(|open| open.task.id.clone())
+                .collect()
+        });
         self.listed = None;
         fold
     }
@@ -1124,11 +1142,11 @@ impl Agent {
             std::mem::replace(&mut self.state, state),
         );
         self.startup_effort = None;
-        let fold = self.adopt_fold();
         if writer.is_some() {
             self.session = writer;
             self.session_detached = false;
         }
+        let fold = self.adopt_fold();
         // The live attachment is this process's; the journal says where its
         // history ran. The agent goes where the journal says.
         self.restore_attachment(&fold, false);
@@ -3215,6 +3233,11 @@ impl Agent {
                 SessionRecord::Durable(Fact::Replied { id }) => {
                     self.owed.remove(id);
                 }
+                SessionRecord::Durable(Fact::TaskNotified { ids } | Fact::TaskSettled { ids }) => {
+                    for id in ids {
+                        self.replayed_notices.remove(id);
+                    }
+                }
                 _ => {}
             }
         }
@@ -3226,7 +3249,10 @@ impl Agent {
     /// open in it whose notice a later executor must still deliver
     /// (docs/specs/daemon.md): what `Durable::needs_work_at` counts.
     fn sync_working_index(&mut self, tx: &EventTx) {
-        let want = self.working || !self.owed.is_empty() || self.tasks.notice_owed();
+        let want = self.working
+            || !self.owed.is_empty()
+            || !self.replayed_notices.is_empty()
+            || self.tasks.notice_owed();
         self.reconcile_listing(want, tx);
     }
 
@@ -3249,7 +3275,9 @@ impl Agent {
     /// Tell the working index whether the journal needs work.
     fn set_listed(&mut self, want: bool) -> Result<()> {
         if Some(want) != self.listed
-            && self.index_working
+            // A one-shot must not add markers, but it can remove one it
+            // inherited from an earlier interactive turn on this journal.
+            && (!want || self.index_working)
             && let Some(session) = &mut self.session
         {
             session
