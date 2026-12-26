@@ -93,7 +93,32 @@ Terminal outcomes distinguish completed, stopped, failed, discarded and interrup
 
 **Proved** for core's side ([`proofs/Bruh/Loop/Fencing.lean`](../../proofs/Bruh/Loop/Fencing.lean)): a recipient or owner handle of another generation, or of an incarnation that is no longer live, can neither admit nor revoke ([`Bruh.Loop.Fencing.stale_admit_is_refused`](../../proofs/Bruh/Loop/Fencing.lean), [`Bruh.Loop.Fencing.stale_revoke_is_refused`](../../proofs/Bruh/Loop/Fencing.lean)); a queued message of another generation is discarded, never committed, and a message is accepted only in the generation that admitted it ([`Bruh.Loop.Fencing.stale_entry_is_never_committed`](../../proofs/Bruh/Loop/Fencing.lean), [`Bruh.Loop.Fencing.accepted_in_own_generation`](../../proofs/Bruh/Loop/Fencing.lean)); each message gets at most one terminal outcome, and a request is pending with its owner live or has exactly one ([`Bruh.Loop.Fencing.one_terminal_outcome`](../../proofs/Bruh/Loop/Fencing.lean), [`Bruh.Loop.Fencing.request_pending_or_settled`](../../proofs/Bruh/Loop/Fencing.lean)); and nothing stays pending past the end or the replacement of its incarnation ([`Bruh.Loop.Fencing.nothing_pending_after_close`](../../proofs/Bruh/Loop/Fencing.lean), [`Bruh.Loop.Fencing.nothing_pending_after_replace`](../../proofs/Bruh/Loop/Fencing.lean)). The model is one inbox owner with its generation, each step one critical section of the queue's lock. It hides the transport and its durable ledger, and takes from the adapter that a request id is admitted once.
 
-Sessions have no order, so two sessions can await each other, and nothing refuses that. Such a wait ends only at a deadline: the foreground handoff after 120 s, a script's `timeout_ms`, or its wall time ([`Bruh.Loop.Deadlock.cross_session_ask_cycle_deadlocks`](../../proofs/Bruh/Loop/Deadlock.lean), [`Bruh.Loop.Deadlock.no_deadlock_with_deadlines`](../../proofs/Bruh/Loop/Deadlock.lean)). Whether admission should refuse the cycle is undecided: #111.
+Sessions have no order, so two sessions can await each other. Admission does not
+reject a cycle and keeps no wait-for graph. If the cycle blocks progress, the
+ordinary execution limits bound the wait
+([`Bruh.Loop.Deadlock.cross_session_ask_cycle_deadlocks`](../../proofs/Bruh/Loop/Deadlock.lean),
+[`Bruh.Loop.Deadlock.no_deadlock_with_deadlines`](../../proofs/Bruh/Loop/Deadlock.lean)):
+
+- Without an explicit script `timeout_ms`, a still-running foreground script
+  is [handed off](scheduling.md#foreground-background-and-wait-deadlines)
+  after 120 s unless its wall-time limit expires first. Handoff releases that
+  call's foreground wait, not the script's own wait. Once other foreground
+  calls in the step settle or hand off, the turn can consume the peer's request
+  at the next safe boundary and settle it normally when the turn ends.
+- With `timeout_ms` on the script call, the shorter of that timeout and the
+  script's wall-time limit bounds the script's execution.
+- A background script does not hold a turn unless the agent separately blocks
+  on collecting it. The script's wall-time limit (24 h by default) bounds the
+  script's wait even if a blocking collection has no timeout of its own. A
+  bounded collection can release the turn earlier without stopping the script.
+
+The same limits apply to longer cycles. Finish the turn that consumed the
+peer's request before blocking on a reciprocal request; sending a note does
+not settle the inbound request. To queue a reciprocal request without waiting,
+use `sessions.send` with `request: true` and save its request ID for
+`sessions.wait`. Do not block on that wait while your turn still owes the
+peer an answer. You can also wait in a background script without blocking on
+its collection.
 
 ## Initial supported ownership
 
