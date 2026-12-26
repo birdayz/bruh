@@ -72,8 +72,11 @@ pub(super) struct ConfiguredLogins {
 
 impl ConfiguredLogins {
     /// A login already running keeps the binding it started with.
-    pub(super) fn replace(&self, bindings: Bindings) {
-        *self.entries.write().unwrap_or_else(|e| e.into_inner()) = bindings;
+    pub(super) fn replace(&self, bindings: Bindings) -> Bindings {
+        std::mem::replace(
+            &mut *self.entries.write().unwrap_or_else(|e| e.into_inner()),
+            bindings,
+        )
     }
 
     pub(super) fn is_empty(&self) -> bool {

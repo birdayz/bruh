@@ -665,3 +665,187 @@ async fn live_reload_reaches_new_conversations_pickers_and_sign_in() {
     );
     hub.close().await;
 }
+
+/// `LiveProviders::follow` does not publish a build the hub has overtaken
+/// (#113): an instance the latest accepted configuration no longer has never
+/// becomes available, and the registry converges on the newer section.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_superseded_provider_build_is_not_published() {
+    use crate::configuration::providers::LiveProviders;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    static ENTERED: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
+    static RELEASE: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
+
+    struct Reply;
+
+    #[async_trait]
+    impl Provider for Reply {
+        fn name(&self) -> &str {
+            "superseded-fixture"
+        }
+        fn default_model(&self) -> &str {
+            "test-model"
+        }
+        async fn stream(&self, _: Request<'_>, _: &bruh_core::event::EventTx) -> Result<Response> {
+            Ok(Response {
+                items: vec![bruh_core::Item::assistant("ok")],
+                usage: Default::default(),
+                ttft: None,
+            })
+        }
+    }
+
+    struct Fixture;
+
+    impl crate::NativePlugin for Fixture {
+        fn namespace(&self) -> &str {
+            "superseded-fixture"
+        }
+        fn register(&self, host: &mut crate::ProcessPluginHost<'_>) -> Result<()> {
+            host.register_provider(crate::ProviderKind::new(
+                "superseded-fixture",
+                |_, settings: serde_json::Value| {
+                    // A slow factory: it runs on the blocking pool.
+                    if let Some(gate) = settings["gate"].as_u64() {
+                        let gate = gate as usize;
+                        ENTERED[gate].store(true, Ordering::SeqCst);
+                        while !RELEASE[gate].load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                    }
+                    Ok(Reply)
+                },
+            ))
+        }
+    }
+
+    let config = |instances: serde_json::Value| Config {
+        providers: serde_json::from_value(serde_json::json!({ "superseded-fixture": instances }))
+            .unwrap(),
+        ..Default::default()
+    };
+    async fn until(what: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !what() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("did not happen");
+    }
+
+    /// Releases every factory when the test ends, also by a failed
+    /// assertion: a factory still blocked would hold the runtime's shutdown.
+    struct ReleaseAll;
+    impl Drop for ReleaseAll {
+        fn drop(&mut self) {
+            RELEASE
+                .iter()
+                .for_each(|gate| gate.store(true, Ordering::SeqCst));
+        }
+    }
+    let _release = ReleaseAll;
+
+    let mut extensions = crate::Extensions::default();
+    extensions.register_plugin(Fixture).unwrap();
+    let process = Arc::new(extensions.initialize().unwrap());
+    let startup = config(serde_json::json!({"work": {}}));
+    let (release_swap, swap_release) = std::sync::mpsc::channel();
+    let swap_release = std::sync::Mutex::new(Some(swap_release));
+    let swapping = Arc::new(tokio::sync::Notify::new());
+    let live = LiveProviders::start(process, &startup, Vec::new())
+        .unwrap()
+        .with_publication_probe({
+            let swapping = swapping.clone();
+            move || {
+                if let Some(release) = swap_release.lock().unwrap().take() {
+                    swapping.notify_one();
+                    let _ = release.recv_timeout(Duration::from_secs(10));
+                }
+            }
+        });
+    let loader = MemoryLoader::new(startup.clone());
+    let validating = Arc::new(tokio::sync::Notify::new());
+    let hub = ConfigHub::start_validated(loader.clone(), {
+        let validating = validating.clone();
+        move |config: Config, _| {
+            if config.providers["superseded-fixture"].contains_key("new") {
+                validating.notify_one();
+            }
+            Ok(config)
+        }
+    })
+    .await
+    .unwrap();
+    let _following = live.clone().follow(hub.handle(), |_| {});
+    let registry = live.registry();
+    let temp = ProviderId::new("superseded-fixture", "temp");
+    let other = ProviderId::new("superseded-fixture", "other");
+
+    // Revision 2 adds `temp`; its construction is slow.
+    loader.publish(config(serde_json::json!({"work": {}, "temp": {"gate": 0}})));
+    until(|| ENTERED[0].load(Ordering::SeqCst)).await;
+
+    // While it builds, revision 3 is accepted: `temp` is gone, `other` is new
+    // (and slow too, which keeps the window open).
+    loader.publish(config(
+        serde_json::json!({"work": {}, "other": {"gate": 1}}),
+    ));
+    hub.handle().settle().await.unwrap();
+    assert!(!hub.handle().current().value.providers["superseded-fixture"].contains_key("temp"));
+
+    // The first build finishes after revision 3 was accepted: not published,
+    // and the reconciler goes on to build revision 3.
+    RELEASE[0].store(true, Ordering::SeqCst);
+    until(|| ENTERED[1].load(Ordering::SeqCst)).await;
+    assert!(
+        registry.get(&temp).is_none(),
+        "a build the hub has overtaken is not published"
+    );
+
+    assert_eq!(live.applied().current().providers, startup.providers);
+
+    // Let revision 3 reach the real swap, but pause after the freshness check.
+    // Revision 4 can finish validation, but cannot be accepted during the swap.
+    let handle = hub.handle();
+    let mut updates = handle.subscribe();
+    assert_eq!(updates.borrow_and_update().revision, 3);
+    RELEASE[1].store(true, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(5), swapping.notified())
+        .await
+        .unwrap();
+    assert!(registry.get(&other).is_none(), "swap is still paused");
+    assert!(handle.acceptance_is_locked(), "the actual swap holds the acceptance lock");
+    loader.publish(config(serde_json::json!({"work": {}, "new": {"gate": 2}})));
+    tokio::time::timeout(Duration::from_secs(5), validating.notified())
+        .await
+        .unwrap();
+    assert!(!updates.has_changed().unwrap(), "validated revision 4 is still not accepted");
+    release_swap.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), updates.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    until(|| ENTERED[2].load(Ordering::SeqCst)).await;
+    assert!(
+        registry.get(&other).is_some(),
+        "revision 3 swapped before revision 4"
+    );
+    RELEASE[2].store(true, Ordering::SeqCst);
+    until(|| {
+        registry
+            .get(&ProviderId::new("superseded-fixture", "new"))
+            .is_some()
+    })
+    .await;
+    assert!(registry.get(&other).is_none());
+    assert!(registry.get(&temp).is_none());
+    assert!(
+        registry
+            .get(&ProviderId::new("superseded-fixture", "work"))
+            .is_some()
+    );
+    hub.close().await;
+}

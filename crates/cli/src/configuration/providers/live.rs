@@ -51,6 +51,8 @@ pub(crate) struct LiveProviders {
     logins: ConfiguredLogins,
     login: Option<Arc<dyn ProviderLogin>>,
     applied: AppliedConfig,
+    #[cfg(test)]
+    before_publish: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl LiveProviders {
@@ -74,6 +76,8 @@ impl LiveProviders {
             logins,
             login,
             applied: AppliedConfig::from(Arc::new(config.clone())),
+            #[cfg(test)]
+            before_publish: None,
             process,
         })
     }
@@ -100,26 +104,37 @@ impl LiveProviders {
         let mut instances = kinds.rebuild(&previous, &next, &self.registry)?;
         instances.extend(self.extras.iter().cloned());
         let staged = Providers::new();
-        staged.replace(instances.iter().cloned());
+        staged.replace(instances);
         let bindings = kinds.login_bindings(&next, &staged)?;
         Ok(Staged {
             config: next,
-            instances,
+            registry: staged,
             bindings,
         })
     }
 
-    /// Settings and sign-in bindings first, the registry last: an instance
-    /// anyone can find already has both.
-    fn publish(&self, staged: Staged) {
-        self.applied.set(staged.config);
-        self.logins.replace(staged.bindings);
-        self.registry.replace(staged.instances);
+    #[cfg(test)]
+    pub(crate) fn with_publication_probe(mut self, probe: impl Fn() + Send + Sync + 'static) -> Self {
+        self.before_publish = Some(Arc::new(probe));
+        self
     }
 
-    /// Apply every accepted configuration revision until the hub closes. A
-    /// failed build keeps the active instances, is reported once through
-    /// `notice`, and is not retried until the section changes again.
+    /// Settings and sign-in bindings precede the registry swap. The caller
+    /// drops the old bindings and instances outside the acceptance lock.
+    fn publish(&self, staged: Staged) -> impl Send + use<> {
+        #[cfg(test)]
+        if let Some(probe) = &self.before_publish {
+            probe();
+        }
+        self.applied.set(staged.config);
+        let logins = self.logins.replace(staged.bindings);
+        let providers = self.registry.replace_from(&staged.registry);
+        (logins, providers)
+    }
+
+    /// Reconcile the latest provider settings until the hub closes. A failed
+    /// build keeps the active instances, is reported once through `notice`,
+    /// and is not retried until the section changes again.
     pub(crate) fn follow(
         self,
         config: ConfigHandle<Config>,
@@ -146,9 +161,17 @@ impl LiveProviders {
                     .and_then(|built| built);
                     match result {
                         // Published here, never by the blocking build, so an
-                        // abandoned build cannot overwrite a later one.
+                        // abandoned build cannot overwrite a later one. A
+                        // build the hub has overtaken is not published
+                        // either: the next pass reconciles the newer section.
                         Ok(staged) => {
-                            self.publish(staged);
+                            let retired = config.with_current(|latest| {
+                                if latest.value.providers != staged.config.providers {
+                                    return Err(staged);
+                                }
+                                Ok(self.publish(staged))
+                            });
+                            drop(retired);
                             failed = None;
                         }
                         Err(error) => {
@@ -171,7 +194,7 @@ impl LiveProviders {
 /// One revision's instances, built and not yet visible.
 struct Staged {
     config: Arc<Config>,
-    instances: Vec<Arc<dyn Provider>>,
+    registry: Providers,
     bindings: Bindings,
 }
 
