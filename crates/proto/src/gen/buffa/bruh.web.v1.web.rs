@@ -35013,8 +35013,8 @@ pub struct StopRequest {
     )]
     pub agent: ::buffa::alloc::string::String,
     /// Root only: stop this specific turn number if still running. Numbered stops
-    /// for named children are rejected. Absent stops the current turn or cancels
-    /// idle maintenance.
+    /// for named children are rejected. Absent stops the current turn, cancels
+    /// root idle maintenance or settles a named idle agent's held replies.
     ///
     /// Field 3: `turn`
     #[serde(

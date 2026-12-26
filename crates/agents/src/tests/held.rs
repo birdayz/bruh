@@ -199,15 +199,35 @@ async fn a_task_never_collected_does_not_hold_the_request() {
 }
 
 #[tokio::test]
-async fn stopping_an_agent_holding_a_request_answers_it_once_at_once() {
+async fn stopping_an_agent_holding_a_request_preserves_its_last_commentary() {
+    struct Commentary(Arc<Mock>);
+    #[async_trait]
+    impl bruh_core::Provider for Commentary {
+        fn name(&self) -> &str {
+            "mock"
+        }
+        fn default_model(&self) -> &str {
+            "mock-1"
+        }
+        fn is_final_message(&self, _: &str, item: &Item) -> bool {
+            matches!(item, Item::Message { role: Role::Assistant, text, .. } if text != FILLER)
+        }
+        async fn stream(
+            &self,
+            req: bruh_core::provider::Request<'_>,
+            tx: &bruh_core::EventTx,
+        ) -> Result<bruh_core::Response> {
+            self.0.stream(req, tx).await
+        }
+    }
     let (registry, finish) = builds();
     let s = session_with_registry(
-        script(serde_json::json!([
+        Arc::new(Commentary(script(serde_json::json!([
             start_build(),
             collect("wait", true),
             { "agent": "worker", "text": FILLER },
             { "agent": "worker", "text": "too late" },
-        ])),
+        ])))),
         registry,
     );
     s.agents
@@ -669,6 +689,17 @@ async fn a_request_dropped_before_it_was_read_is_answered() {
         .unwrap();
     s.agents.create(ROOT, create_request("peer")).await.unwrap();
     s.agents.send(ROOT, "worker", "do it").unwrap();
+    let journal = s.agents.entry("worker").unwrap().journal.unwrap();
+    let store = bruh_core::session_store::SessionStore::durable_inbox(
+        &bruh_session_store::JsonlStore::new(s._dir.path()).unwrap(),
+        &journal,
+    )
+    .unwrap();
+    let leftover = store
+        .list()
+        .unwrap()
+        .pop()
+        .expect("the queued request on disk");
     {
         let mut table = s.agents.shared.table.lock().unwrap();
         let slot = slot_mut(&mut table, "worker").unwrap();
@@ -694,6 +725,8 @@ async fn a_request_dropped_before_it_was_read_is_answered() {
     })
     .await;
     s.agents.suspend(Duration::from_secs(5)).await;
+    // Leave the exact queued input behind as an uncertain unlink could do.
+    store.put(&leftover).unwrap();
     let restored = Agents::new(
         Arc::new(Fixture {
             provider: script(serde_json::json!([
@@ -709,6 +742,10 @@ async fn a_request_dropped_before_it_was_read_is_answered() {
     assert!(
         reopened.iter().any(|name| name == "worker") && failed.is_empty(),
         "{failed:?}"
+    );
+    assert!(
+        store.list().unwrap().is_empty(),
+        "the answered request was not restored"
     );
     let Sent::Request { id } = restored.send(ROOT, "worker", "try again").unwrap() else {
         panic!("expected a request");
@@ -800,7 +837,9 @@ async fn settle_held_forward(end: ForwardEnd) {
     };
     let followup = match end {
         ForwardEnd::Creator(text) => text,
-        ForwardEnd::StopWhileSettling => "Ready after the old stop.",
+        ForwardEnd::Stop | ForwardEnd::OwnerDrop | ForwardEnd::StopWhileSettling => {
+            "Ready after the old stop."
+        }
         _ => "",
     };
     let provider = Arc::new(Followup(
@@ -873,37 +912,32 @@ async fn settle_held_forward(end: ForwardEnd) {
             } else {
                 s.agents.stop(Some(ROOT), "lead").unwrap();
             }
+            // Queue before the driver can observe Stop (and, for the late
+            // case, before it settles the stopped turn at all).
+            let Sent::Request { id: next } = s.agents.send(ROOT, "lead", "Is it ready?").unwrap()
+            else {
+                panic!("expected a fresh request");
+            };
             if let Some(release) = release {
                 release.notify_one();
             }
-            until("the forward no longer holds the drain open", || {
-                !s.agents.has_pending_turns()
-            })
+            until(
+                "the stopped forward and the fresh answer both arrive",
+                || s.root.inbox().pending_users().len() == 3 && !s.agents.has_pending_turns(),
+            )
             .await;
             assert_eq!(tasks.state(id), Some(bruh_core::task::State::Running));
             assert_eq!(
                 s.agents.entry("lead").unwrap().turns,
-                if stop_late { 3 } else { 2 }
+                if stop_late { 4 } else { 3 }
             );
             replies.push(format!(
                 "[reply from lead]\nlead was stopped\n\nIts last message before that:\n{saved}"
             ));
+            replies.push(format!(
+                "[reply from lead to #{next}]\nReady after the old stop."
+            ));
             assert_eq!(s.root.inbox().pending_users(), replies);
-            if stop_late {
-                let Sent::Request { id } = s.agents.send(ROOT, "lead", "Is it ready?").unwrap()
-                else {
-                    panic!("expected a fresh request");
-                };
-                until("fresh request after late stop is answered", || {
-                    s.root.inbox().pending_users().len() == 3
-                })
-                .await;
-                replies.push(format!(
-                    "[reply from lead to #{id}]
-Ready after the old stop."
-                ));
-                assert_eq!(s.root.inbox().pending_users(), replies);
-            }
             return;
         }
         ForwardEnd::Creator(text) => {

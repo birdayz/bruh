@@ -12,8 +12,8 @@
 //!   to the same live inbox.
 //! - **Failure rejects.** A discarded unread request, a stopped or failed turn,
 //!   a deletion, a pause or session end resolves the [`Answer`] to [`Unanswered`].
-//! - **Ownership.** An [`Owned`] agent's current turn is stopped when the
-//!   [`Owned`] is dropped, unless it was released.
+//! - **Ownership.** Dropping an armed [`Owned`] stops that agent's current
+//!   turn or settles its idle held replies as stopped.
 //!
 //! Awaiting holds no turn: whoever awaits is a script running as background
 //! tool work, or native tool code, never a model turn.

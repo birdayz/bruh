@@ -257,8 +257,8 @@ Held requests are pending like any other and are answered at once by a stop
 above), a deletion (`NAME was deleted`) or a pause (`NAME paused after …`).
 A request, reply or note arriving while requests are held starts a turn as it
 would for an idle agent; that turn serves the held requests too, and holds
-them all again if the task is still outstanding when it ends, so each
-requester still gets one reply.
+them all again if the task is still outstanding when it ends. Replies group by
+requester and outcome as above.
 
 `list` says `waiting on task <future_id> for request #N`, and the terminal's
 agents panel and the web's agents pane show the same, so a parent sees what
@@ -324,7 +324,8 @@ as source material remains allowed.
 
 The `agents` namespace has no `background`, `timeout_ms`, `future_id`, `collect`,
 or reply-observer cancellation. The `tasks` tool manages background tool work,
-not agents. `stop` cancels a child's turn; `delete` removes it. The one
+not agents. `stop` cancels a child's turn or settles its idle held replies;
+`delete` removes it. The one
 exception to inbox delivery is an answer something holds an `Answer` for
 ([below](#awaiting-an-answer)); everything else in this section is unchanged by it.
 
@@ -389,7 +390,7 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   included (`lead was stopped`, `lead failed: …`, `lead was deleted`).
 - **Ownership.** `Owned` (from `create_with_task`, or `own` for an agent created
   otherwise) holds one incarnation of an agent for its creator: dropping it stops
-  that agent's current turn, whose requests are then answered as stopped;
+  that agent's current turn or settles its idle held replies as stopped;
   `release` lets the agent go. It never deletes. The agents limits apply
   unchanged.
 - **Acting as an agent.** `Agents::caller(name)` is that agent's authority as calls —
@@ -572,6 +573,8 @@ Known gap: #110.
   "was stopped". Processes then end as in `shutdown`. `stop`, `delete`,
   `shutdown` and closing keep their behaviour: requesters are answered, and a
   stop or pause records `Replied` for what it answered.
+- A queued request whose journal already records `Replied` is not replayed,
+  even if removing its durable input failed. Its number stays used.
 - Awaiting an `Answer` is in-process only. After a restart an owed reply goes to
   the requester's inbox, as if its `Answer` had been released. Known gap: #110.
 - **Held requests** ([above](#a-request-waits-for-the-task-its-turn-waits-on))
