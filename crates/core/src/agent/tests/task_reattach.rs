@@ -938,7 +938,10 @@ fn receipt_id(receipt: &serde_json::Value) -> String {
 /// `after` is in the journal, and says whether it saw it:
 /// - `start_cancel`: start `hang` in the background and cancel it;
 /// - `collect`: collect the task with that handle.
-struct Scripted(Arc<Mutex<Vec<Vec<SessionRecord>>>>, Arc<tokio::sync::Notify>);
+struct Scripted(
+    Arc<Mutex<Vec<Vec<SessionRecord>>>>,
+    Arc<tokio::sync::Notify>,
+);
 
 #[async_trait]
 impl crate::execution::Coordinator for Scripted {
@@ -956,7 +959,10 @@ impl crate::execution::Coordinator for Scripted {
         }
         if let Some(handle) = args["collect"].as_str() {
             collected = host
-                .call("tasks", serde_json::json!({"action": "collect", "id": handle}))
+                .call(
+                    "tasks",
+                    serde_json::json!({"action": "collect", "id": handle}),
+                )
                 .await?;
         }
         self.1.notify_one();
@@ -1134,7 +1140,10 @@ async fn a_task_is_never_settled_in_the_journal_before_it_is_started() {
     assert_eq!(order, ["n1", "s2", "TaskStarted", "TaskSettled"]);
     let started = session.started();
     assert_eq!(started.len(), 1);
-    assert!(!session.open(&started[0].id), "the cancelled task folds open");
+    assert!(
+        !session.open(&started[0].id),
+        "the cancelled task folds open"
+    );
     assert!(!Durable::fold(&records).needs_work_at(&session.path));
 }
 
@@ -1219,17 +1228,34 @@ async fn a_collected_task_is_settled_with_the_result_that_collected_it() {
             .iter()
             .any(|record| matches!(record, SessionRecord::Durable(Fact::TaskSettled { .. })))
     };
-    let n1 = batches.iter().position(|b| has(b, "n1")).expect("n1's batch");
-    let s2 = batches.iter().position(|b| has(b, "s2")).expect("s2's batch");
+    let n1 = batches
+        .iter()
+        .position(|b| has(b, "n1"))
+        .expect("n1's batch");
+    let s2 = batches
+        .iter()
+        .position(|b| has(b, "s2"))
+        .expect("s2's batch");
     assert!(n1 < s2, "the script waits for n1");
     assert!(result_of(&batches[s2], "s2").contains("precious-output"));
-    assert!(!settled(&batches[n1]), "TaskSettled rode another call's batch");
+    assert!(
+        !settled(&batches[n1]),
+        "TaskSettled rode another call's batch"
+    );
     assert!(settled(&batches[s2]), "TaskSettled is not with the collect");
-    assert!(seen[s2 - before], "the spool went before the collect's result");
+    assert!(
+        seen[s2 - before],
+        "the spool went before the collect's result"
+    );
     assert!(!spool.exists(), "the settled task's spool is removed");
 
     // A crash right after n1's batch: the task is still open, its spool
     // still there, and a successor takes it back with its output.
     let crashed: Vec<SessionRecord> = batches[..=n1].concat();
-    assert!(Durable::fold(&crashed).tasks.iter().any(|open| open.task.id == handle));
+    assert!(
+        Durable::fold(&crashed)
+            .tasks
+            .iter()
+            .any(|open| open.task.id == handle)
+    );
 }

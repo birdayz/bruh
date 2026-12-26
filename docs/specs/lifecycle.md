@@ -194,10 +194,13 @@ Each fact rides a batch the agent commits anyway, chosen by what justifies it:
   the task (for a call a script makes, the script's call), or with a later
   batch, never before: until that result is durable, a restart must still find
   the task open. One settled by no call (a reported loss, a teardown) waits
-  only for its `TaskStarted`.
+  only for its `TaskStarted`. A collect inside a script that was handed off
+  has no journaled result of its own: it uses the script's gate, and its
+  output can be lost if the script's output was not collected before restart.
 
-The spool of a settled task is removed only after `TaskSettled` is journaled,
-so only once the collected output is in the journal too, and a call's own
+The spool of a settled task is removed only after `TaskSettled` is journaled.
+For a direct collecting call this keeps the spool until its output is in the
+journal. A call's own
 spool is not collected with its result while a task of that call (a command
 moved to the background after its foreground wait) is open, so a spool that is
 gone always means a task that is settled or never started.

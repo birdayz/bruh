@@ -96,9 +96,6 @@ pub struct Task {
     open_in_journal: bool,
     /// Taken back after a restart that it could not survive.
     lost: bool,
-    /// The agent's call whose result holds this task's receipt: its own, or
-    /// the coordinator call (a script) whose host call started it.
-    receipt_call: Option<String>,
     /// Waited on: a collect of it came back not ready, and nothing has
     /// collected it since. A request the turn serves waits for it
     /// (`docs/specs/agents.md`, "A request waits for the task its turn waits on").
@@ -257,10 +254,10 @@ struct Inner {
     spools: Vec<String>,
     /// `TaskStarted` facts waiting for the batch that commits the result of
     /// the agent's call holding their receipt (none: any batch).
-    started: Vec<(Option<String>, crate::durable::Fact)>,
-    /// The agent's calls whose results its journal has committed: a fact
-    /// waiting for one of them waits no longer.
-    committed: std::collections::HashSet<String>,
+    started: Vec<(Option<crate::process::ResultGate>, crate::durable::StartedTask)>,
+    /// Result gates of calls still being answered. After the batch holding a
+    /// result, only the operation and its queued facts can still own its gate.
+    pending_results: std::collections::HashMap<String, crate::process::ResultGate>,
     /// Handles issued before a restart, of tasks taken back: handle → id.
     aliases: std::collections::HashMap<String, u64>,
     /// Every handle this session's journal recorded, kept or not.
@@ -295,9 +292,9 @@ impl Inner {
         // Only a call of the journal that records this task is committed by
         // it: another's would never be seen here.
         let gate = by
-            .origin()
+            .result_gate()
             .filter(|_| by.path().is_some() && by.path() == task.journal.path())
-            .map(str::to_owned);
+            .cloned();
         let spools = task
             .journal
             .call()
@@ -317,18 +314,10 @@ struct Held {
     /// The task's handle.
     task: String,
     /// The agent's call whose result must be committed first (none: any).
-    gate: Option<String>,
+    gate: Option<crate::process::ResultGate>,
     fact: crate::durable::Fact,
     /// Spools that may go once the fact is journaled.
     spools: Vec<String>,
-}
-
-impl Inner {
-    /// The results of calls `ids` are committed: what waited for them
-    /// waits no longer.
-    fn mark_committed(&mut self, ids: &[&str]) {
-        self.committed.extend(ids.iter().map(|id| (*id).to_owned()));
-    }
 }
 
 impl Drop for Inner {
@@ -586,9 +575,6 @@ struct Origin {
     handle: Option<String>,
     /// Its completion notice was delivered before a restart.
     notified: bool,
-    /// The agent's call whose result will hold its receipt, when its journal
-    /// carries no call (work a script's host call started).
-    receipt_call: Option<String>,
 }
 
 /// `request #7`, or `requests #7, #8`.
@@ -711,7 +697,7 @@ impl Tasks {
                 scope: scope.clone(),
                 held: Vec::new(),
                 spools: Vec::new(),
-                committed: Default::default(),
+                pending_results: Default::default(),
                 started: Vec::new(),
                 aliases: Default::default(),
                 issued: Default::default(),
@@ -826,7 +812,6 @@ impl Tasks {
     pub(crate) fn spawn_in(
         &self,
         journal: crate::process::Journal,
-        receipt_call: &str,
         tool: impl Into<String>,
         args: impl Into<String>,
         fut: impl std::future::Future<Output = Done> + Send + 'static,
@@ -841,7 +826,6 @@ impl Tasks {
             Pool::Background,
             Origin {
                 journal: Some(journal),
-                receipt_call: Some(receipt_call.to_owned()),
                 ..Origin::default()
             },
         )
@@ -866,7 +850,6 @@ impl Tasks {
                 journal: Some(journal),
                 handle: Some(open.task.id.clone()),
                 notified: open.notified,
-                receipt_call: None,
             },
         )
     }
@@ -911,7 +894,6 @@ impl Tasks {
                     journal,
                     open_in_journal: true,
                     lost: !open.notified,
-                    receipt_call: None,
                     awaited: false,
                     handoff: None,
                 },
@@ -944,12 +926,27 @@ impl Tasks {
     /// spool: a command moved to the background after its foreground wait
     /// runs in it, and only settling the task may remove it.
     pub(crate) fn holds_spool(&self, call: &str) -> bool {
+        let g = self.inner.lock().unwrap();
+        if g.tasks
+            .values()
+            .any(|task| task.open_in_journal && task.journal.call() == Some(call))
+        {
+            return true;
+        }
+        let dir = crate::spool::dir_name(call);
+        g.held.iter().any(|held| held.spools.contains(&dir))
+    }
+
+    /// Open a result gate for an invocation. Its background work keeps this
+    /// specific gate even if a later invocation reuses the call ID.
+    pub(crate) fn begin_result(&self, id: &str) -> crate::process::ResultGate {
+        let gate = crate::process::ResultGate::default();
         self.inner
             .lock()
             .unwrap()
-            .tasks
-            .values()
-            .any(|task| task.open_in_journal && task.journal.call() == Some(call))
+            .pending_results
+            .insert(id.into(), gate.clone());
+        gate
     }
 
     /// Spools of settled tasks that could not be removed yet (their command
@@ -975,32 +972,36 @@ impl Tasks {
     /// - a task's other facts go in order, never before its `TaskStarted`;
     /// - a `TaskSettled` goes with or after the result of the call that
     ///   collected or cancelled the task, and so does the removal of its
-    ///   spool: a collected output is in the journal before its spool goes.
+    ///   spool.
     pub(crate) fn take_facts(&self, results: &[&str]) -> Facts {
         let mut g = self.inner.lock().unwrap();
-        g.mark_committed(results);
-        let g = &mut *g;
-        let committed = &g.committed;
-        let ready = |call: Option<&str>| call.is_none_or(|call| committed.contains(call));
+        for id in results {
+            if let Some(gate) = g.pending_results.remove(*id) {
+                gate.release();
+            }
+        }
+        let ready = |gate: Option<&crate::process::ResultGate>| {
+            gate.is_none_or(crate::process::ResultGate::ready)
+        };
         let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut g.started)
             .into_iter()
-            .partition(|(call, _)| ready(call.as_deref()));
+            .partition(|(gate, _)| ready(gate.as_ref()));
         // A task whose `TaskStarted` still waits, or one of whose facts does,
         // releases nothing after it.
         let mut blocked: std::collections::HashSet<String> = later
             .iter()
-            .filter_map(|(_, fact)| match fact {
-                crate::durable::Fact::TaskStarted(task) => Some(task.id.clone()),
-                _ => None,
-            })
+            .map(|(_, task)| task.id.clone())
             .collect();
         g.started = later;
         let mut facts = Facts {
-            facts: now.into_iter().map(|(_, fact)| fact).collect(),
+            facts: now
+                .into_iter()
+                .map(|(_, task)| crate::durable::Fact::TaskStarted(task))
+                .collect(),
             spools: std::mem::take(&mut g.spools),
         };
         for held in std::mem::take(&mut g.held) {
-            if !blocked.contains(&held.task) && ready(held.gate.as_deref()) {
+            if !blocked.contains(&held.task) && ready(held.gate.as_ref()) {
                 facts.facts.push(held.fact);
                 facts.spools.extend(held.spools);
             } else {
@@ -1122,10 +1123,6 @@ impl Tasks {
                     journal: journal.clone(),
                     open_in_journal,
                     lost: false,
-                    receipt_call: origin
-                        .receipt_call
-                        .clone()
-                        .or_else(|| journal.call().map(str::to_owned)),
                     awaited: false,
                     handoff,
                 },
@@ -1540,25 +1537,24 @@ impl Tasks {
             if !task.open_in_journal
                 && let Some(path) = task.journal.path()
             {
-                fact = Some(crate::durable::Fact::TaskStarted(
-                    crate::durable::StartedTask {
-                        id: task.public_id.clone(),
-                        tool: task.tool.clone(),
-                        args: task.args.clone(),
-                        call: task.journal.call().map(str::to_owned),
-                        journal: path.to_string_lossy().into_owned(),
-                    },
-                ));
+                fact = Some(crate::durable::StartedTask {
+                    id: task.public_id.clone(),
+                    tool: task.tool.clone(),
+                    args: task.args.clone(),
+                    call: task.journal.call().map(str::to_owned),
+                    journal: path.to_string_lossy().into_owned(),
+                });
                 task.open_in_journal = true;
             }
             // A receipt held by a call already committed (a background
             // script's, after its own receipt) waits for no call: the next
             // batch takes it.
-            let receipt_call = task
-                .receipt_call
-                .clone()
-                .filter(|call| !g.committed.contains(call));
-            g.started.extend(fact.map(|fact| (receipt_call, fact)));
+            let receipt_gate = task
+                .journal
+                .result_gate()
+                .filter(|gate| !gate.ready())
+                .cloned();
+            g.started.extend(fact.map(|fact| (receipt_gate, fact)));
             forget_old_outputs(&mut g);
             (receipt, notify)
         };
@@ -2558,10 +2554,10 @@ mod tests {
     #[tokio::test]
     async fn a_task_settled_by_no_call_waits_for_its_task_started() {
         let tasks = Tasks::new();
-        let journal = crate::process::Journal::new(Some(std::path::Path::new("/j.jsonl")));
+        let journal = crate::process::Journal::new(Some(std::path::Path::new("/j.jsonl")))
+            .with_result_gate(Some(tasks.begin_result("s2")));
         let id = tasks.spawn_in(
             journal,
-            "s2",
             "hang",
             "{}",
             std::future::pending(),
