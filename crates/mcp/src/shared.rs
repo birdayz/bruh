@@ -528,5 +528,13 @@ mod tests {
 
         drop(child_mount);
         assert!(child.names().is_empty());
+
+        // A binding from a creator's snapshot whose generation has since been
+        // revoked is still never copied: the next generation would collide
+        // with it in the child.
+        let stale = root.get("srv.owned").unwrap();
+        source.close();
+        assert!(root.names().is_empty());
+        assert!(producers[0].publishes(stale.as_ref()));
     }
 }

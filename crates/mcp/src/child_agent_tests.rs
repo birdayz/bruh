@@ -3,11 +3,11 @@
 //! that existed when it was created. See `docs/specs/mcp.md`.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use async_trait::async_trait;
 use bruh_agents::{Agents, Build, Create, Factory, Limits, ROOT};
 use bruh_config::{Config, ConfigHub, McpServer, MemoryLoader, StdioMcpServer};
@@ -45,6 +45,7 @@ done
 struct Recording {
     provider: Arc<dyn bruh_core::Provider>,
     built: Mutex<BTreeMap<String, Registry>>,
+    journals: Journals,
 }
 
 #[async_trait]
@@ -62,11 +63,51 @@ impl Factory for Recording {
             },
         ))
     }
-    fn create_journal(&self, _: &Path, _: &Meta) -> Result<Box<dyn SessionWriter>> {
-        bail!("no journals in this test")
+    fn create_journal(&self, path: &Path, _: &Meta) -> Result<Box<dyn SessionWriter>> {
+        self.journals
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), Vec::new());
+        Ok(Box::new(Journal {
+            path: path.to_owned(),
+            journals: self.journals.clone(),
+        }))
     }
-    fn open_journal(&self, _: &Path) -> Result<(Box<dyn SessionWriter>, Vec<SessionRecord>)> {
-        bail!("no journals in this test")
+    fn open_journal(&self, path: &Path) -> Result<(Box<dyn SessionWriter>, Vec<SessionRecord>)> {
+        let records = self.journals.lock().unwrap()[path].clone();
+        Ok((
+            Box::new(Journal {
+                path: path.to_owned(),
+                journals: self.journals.clone(),
+            }),
+            records,
+        ))
+    }
+}
+
+type Journals = Arc<Mutex<BTreeMap<PathBuf, Vec<SessionRecord>>>>;
+
+/// An agent's journal, kept in memory across the test's two "processes".
+struct Journal {
+    path: PathBuf,
+    journals: Journals,
+}
+
+impl SessionWriter for Journal {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+    fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+        self.journals
+            .lock()
+            .unwrap()
+            .entry(self.path.clone())
+            .or_default()
+            .extend_from_slice(records);
+        Ok(())
+    }
+    fn sync(&mut self) -> Result<()> {
+        Ok(())
     }
 }
 
@@ -173,6 +214,7 @@ async fn a_child_agents_mcp_tools_follow_reconnects_and_later_tools() {
     let factory = Arc::new(Recording {
         provider: provider.clone(),
         built: Mutex::new(BTreeMap::new()),
+        journals: Journals::default(),
     });
     let agents = Agents::new(
         factory.clone(),
@@ -214,6 +256,17 @@ async fn a_child_agents_mcp_tools_follow_reconnects_and_later_tools() {
     assert_eq!(call(&worker, "demo.added").await, Ok(second.clone()));
     assert_eq!(call(&grandchild, "demo.added").await, Ok(second.clone()));
     assert!(!narrow.names().contains(&"demo.added".to_string()));
+    // A child created after the reconnect, from a creator whose catalog no
+    // longer holds the old generation, gets the new one and nothing else.
+    agents.create(ROOT, create("late", None)).await.unwrap();
+    let late = factory.registry("late");
+    let mcp: Vec<String> = late
+        .names()
+        .into_iter()
+        .filter(|name| name.starts_with("demo."))
+        .collect();
+    assert_eq!(mcp, vec!["demo.added", "demo.pid"]);
+    assert_eq!(call(&late, "demo.pid").await, Ok(second.clone()));
 
     // Deleting an agent drops its mount: its registry stops offering them.
     agents.delete(None, "narrow").unwrap();
@@ -227,6 +280,94 @@ async fn a_child_agents_mcp_tools_follow_reconnects_and_later_tools() {
     assert_eq!(call(&worker, "demo.pid").await, Ok(second));
 
     agents.shutdown(Duration::from_secs(1)).await;
+    reconciler.close().await;
+    hub.close().await;
+}
+
+/// A child restored from its journal (a reopened session) mounts the hub as a
+/// created one does: it reaches the server and follows a reconnect.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_child_agent_mounts_the_hub_and_follows_reconnects() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = Config {
+        version: 1,
+        ..Config::default()
+    };
+    config.mcp.servers.insert(
+        "demo".into(),
+        McpServer {
+            enabled: true,
+            catalog_ttl_seconds: None,
+            http: None,
+            stdio: Some(StdioMcpServer {
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), SERVER.into()],
+                cwd: None,
+                env: BTreeMap::from([(
+                    "FIXTURE".into(),
+                    temp.path().to_string_lossy().into_owned(),
+                )]),
+            }),
+        },
+    );
+    let hub = ConfigHub::start(MemoryLoader::new(config)).await.unwrap();
+    let root_registry = Registry::new();
+    let reconciler = Reconciler::start(
+        hub.handle(),
+        root_registry.clone(),
+        Arc::new(StdioConnector),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), reconciler.settle())
+        .await
+        .expect("the server did not start");
+
+    let script: Script = serde_json::from_value(serde_json::json!({ "steps": [] })).unwrap();
+    let provider: Arc<dyn bruh_core::Provider> = Arc::new(Mock::new(script));
+    let factory = Arc::new(Recording {
+        provider: provider.clone(),
+        built: Mutex::new(BTreeMap::new()),
+        journals: Journals::default(),
+    });
+    let journal = temp.path().join("sessions").join("root.jsonl");
+    let first = Agents::new(
+        factory.clone(),
+        root_registry.clone(),
+        vec![],
+        Limits::default(),
+    );
+    let root = Agent::new(
+        provider.clone(),
+        root_registry.clone(),
+        ToolCtx { cwd: ".".into() },
+    );
+    first.attach_root(root.inbox(), Some(&journal));
+    first.create(ROOT, create("worker", None)).await.unwrap();
+    let created = factory.registry("worker");
+    let pid = call(&created, "demo.pid").await.unwrap();
+
+    // A second process: a fresh table for the same root journal.
+    let again = Agents::new(
+        factory.clone(),
+        root_registry.clone(),
+        vec![],
+        Limits::default(),
+    );
+    first.attach_root(bruh_core::inbox::Inbox::new(), None);
+    first.shutdown(Duration::from_secs(1)).await;
+    let root = Agent::new(provider, root_registry.clone(), ToolCtx { cwd: ".".into() });
+    again.attach_root(root.inbox(), Some(&journal));
+    let (restored, failed) = again.restore().await;
+    assert_eq!(restored, ["worker"], "{failed:?}");
+    let restored = factory.registry("worker");
+    assert_eq!(call(&restored, "demo.pid").await, Ok(pid.clone()));
+
+    crash(&reconciler, &pid).await;
+    let second = call(&root_registry, "demo.pid").await.unwrap();
+    assert_ne!(second, pid);
+    assert_eq!(call(&restored, "demo.pid").await, Ok(second));
+
+    again.shutdown(Duration::from_secs(1)).await;
     reconciler.close().await;
     hub.close().await;
 }
