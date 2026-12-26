@@ -3949,14 +3949,12 @@ impl InterceptorCx for NativeInterceptorCx {
                 Ok(response)
             }
             Err(error) => {
-                let usage = error
-                    .downcast_ref::<ResponseFailure>()
-                    .map(|failure| UsageRecord {
-                        usage: failure.usage(),
-                        elapsed,
-                        ttft: failure.ttft(),
-                        thinking: Vec::new(),
-                    });
+                let usage = ResponseFailure::from_error(&error).map(|failure| UsageRecord {
+                    usage: failure.usage(),
+                    elapsed,
+                    ttft: failure.ttft(),
+                    thinking: Vec::new(),
+                });
                 attempt.finish(
                     AuxiliaryOutcome::Failed {
                         error: diagnostic_error(&error),
@@ -4135,14 +4133,12 @@ impl ModelNext for ModelChain<'_, '_> {
                 elapsed,
                 thinking,
             }),
-            Err(error) => error
-                .downcast_ref::<ResponseFailure>()
-                .map(|failure| UsageRecord {
-                    usage: failure.usage(),
-                    ttft: failure.ttft(),
-                    elapsed,
-                    thinking: Vec::new(),
-                }),
+            Err(error) => ResponseFailure::from_error(error).map(|failure| UsageRecord {
+                usage: failure.usage(),
+                ttft: failure.ttft(),
+                elapsed,
+                thinking: Vec::new(),
+            }),
         };
         response
     }
@@ -4332,7 +4328,24 @@ mod tests {
         }
     }
 
-    struct MeasuredFailureProvider;
+    #[derive(Debug)]
+    struct WrappedFailure(ResponseFailure);
+
+    impl std::fmt::Display for WrappedFailure {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "provider error: {}", self.0)
+        }
+    }
+
+    impl std::error::Error for WrappedFailure {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    struct MeasuredFailureProvider {
+        wrapped: bool,
+    }
 
     #[async_trait]
     impl Provider for MeasuredFailureProvider {
@@ -4349,7 +4362,7 @@ mod tests {
         }
 
         async fn stream(&self, _req: Request<'_>, _tx: &EventTx) -> Result<Response> {
-            Err(ResponseFailure::new(
+            let failure = ResponseFailure::new(
                 "measured-failure: response completed without usable output",
                 Usage {
                     input: 393_702,
@@ -4358,8 +4371,12 @@ mod tests {
                     ..Default::default()
                 },
                 None,
-            )
-            .into())
+            );
+            if self.wrapped {
+                Err(WrappedFailure(failure).into())
+            } else {
+                Err(failure.into())
+            }
         }
     }
 
@@ -5807,7 +5824,7 @@ mod tests {
     async fn cancellation_after_a_measured_main_attempt_keeps_its_usage() {
         for (failed, auxiliary) in [(false, false), (true, false), (false, true)] {
             let p: Arc<dyn Provider> = if failed {
-                Arc::new(MeasuredFailureProvider)
+                Arc::new(MeasuredFailureProvider { wrapped: false })
             } else {
                 Script::new(vec![
                     vec![Item::assistant("main")],
@@ -6193,9 +6210,18 @@ mod tests {
 
     #[tokio::test]
     async fn a_measured_main_failure_is_accounted_without_becoming_history() {
+        assert_measured_main_failure_accounted(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_wrapped_main_failure_is_accounted_without_becoming_history() {
+        assert_measured_main_failure_accounted(true).await;
+    }
+
+    async fn assert_measured_main_failure_accounted(wrapped: bool) {
         let recorded = RecordingSession::default();
         let mut a = Agent::new(
-            Arc::new(MeasuredFailureProvider),
+            Arc::new(MeasuredFailureProvider { wrapped }),
             Registry::new(),
             ToolCtx {
                 cwd: std::env::temp_dir(),
@@ -6224,9 +6250,18 @@ mod tests {
 
     #[tokio::test]
     async fn an_automatic_compaction_failure_is_logged_and_accounted_once() {
+        assert_compaction_failure_accounted(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_wrapped_automatic_compaction_failure_is_logged_and_accounted_once() {
+        assert_compaction_failure_accounted(true).await;
+    }
+
+    async fn assert_compaction_failure_accounted(wrapped: bool) {
         let recorded = RecordingSession::default();
         let mut a = Agent::new(
-            Arc::new(MeasuredFailureProvider),
+            Arc::new(MeasuredFailureProvider { wrapped }),
             Registry::new(),
             ToolCtx {
                 cwd: std::env::temp_dir(),
