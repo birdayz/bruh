@@ -4406,7 +4406,7 @@ mod tests {
             // As routed: the renderer sees the tool's own text, the
             // transcript the tagged result.
             let mut done = done;
-            done.presentation = bruh_core::tools::Read.render(&args, &done);
+            done.presentation = bruh_core::tools::Read::default().render(&args, &done);
             done.text = format!("[computer: local]\n{}", done.text);
             text_of(&tool_exchange_lines(
                 "read",

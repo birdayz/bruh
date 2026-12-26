@@ -1236,7 +1236,6 @@ async fn edit_takes_patch_bodies_only_under_a_strategy_that_accepts_them() {
         .unwrap();
     let settings = |edit| ToolSettings {
         exposure: ExposurePolicy::DirectOnly(["script"].into_iter().map(String::from).collect()),
-        read_max_bytes: tools::DEFAULT_READ_MAX_BYTES,
         builtins: BuiltinSettings {
             edit,
             write: WriteExisting::Warn,

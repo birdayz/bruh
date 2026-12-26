@@ -1796,7 +1796,7 @@ async fn image_and_file_uploads_are_persistent_bounded_and_model_readable() {
             .iter()
             .all(|channel| *channel > 245)
     );
-    let ToolOut::Done(result) = tools::Read
+    let ToolOut::Done(result) = tools::Read::default()
         .run(
             json!({"path":path}),
             &ToolCtx {

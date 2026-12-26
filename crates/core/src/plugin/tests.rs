@@ -90,7 +90,7 @@ async fn owned_tool_forks_keep_fact_ownership_and_immediate_policy() {
     }
     let shared = OwnedTool {
         owner: "fixture".into(),
-        inner: Arc::new(crate::tools::Read),
+        inner: Arc::new(crate::tools::Read::default()),
         immediate: false,
         reject_machine_arg: false,
     };
