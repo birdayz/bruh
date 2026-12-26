@@ -10,7 +10,7 @@ use crate::action::{Action, Desired, PendingAction, Settings, Snapshot};
 use crate::item::MessageOrigin;
 use crate::plugin::{PluginControl, PluginInput};
 use crate::provider::{EffortOptions, ProviderId};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::{Notify, watch};
@@ -53,7 +53,7 @@ pub(crate) struct Envelope {
     order: u64,
     pub input_id: Option<u64>,
     pub entry: Entry,
-    /// Where this entry is kept durably until it is accepted (RFC 0035).
+    /// The entry's durable inbox identity, even if its put failed (RFC 0035).
     pub stored: Option<Stored>,
 }
 
@@ -63,13 +63,12 @@ type SessionIdentity = (
     Option<Arc<dyn crate::session::DurableInbox>>,
 );
 
-/// A queued entry's place in a journal's durable inbox.
+/// The id and inbox assigned to a queued entry, not proof it reached disk.
 #[derive(Clone)]
 pub(crate) struct Stored {
     pub id: String,
     pub request: Option<crate::session::StoredRequest>,
-    /// The inbox it was put into: a session switch must not leave it behind
-    /// in the old journal, nor look for it in the new one.
+    /// The inbox the put targeted, for cleanup even after a session switch.
     pub store: Arc<dyn crate::session::DurableInbox>,
 }
 
@@ -120,12 +119,21 @@ impl std::ops::Deref for Envelope {
     }
 }
 
+/// A producer has reserved this stored id but has not finished enqueueing it.
+struct Putting {
+    store: Arc<dyn crate::session::DurableInbox>,
+    generation: u64,
+    /// A replay into the original journal claimed a put invalidated by a switch.
+    restored_input: Option<u64>,
+}
+
 #[derive(Default)]
 struct Queue {
     entries: VecDeque<Envelope>,
     next_entry: u64,
     /// The current journal's durable inbox, when it has one.
     durable: Option<Arc<dyn crate::session::DurableInbox>>,
+    putting: HashMap<String, Putting>,
     delivery: crate::delivery::Ledger,
     messages: crate::messaging::Ledger,
     controls: VecDeque<PluginControl>,
@@ -782,44 +790,61 @@ impl Inbox {
     /// Queue one human-authored message, preserving its boundary.
     pub fn push_user(&self, text: impl Into<String>) {
         let text = text.into();
-        let stored = self.persist(
-            crate::session::StoredInputKind::User { text: text.clone() },
-            None,
-        );
-        self.push_stored(Entry::User(text), stored);
+        let persisted = crate::session::StoredInputKind::User { text: text.clone() };
+        self.push_input(None, |_| Entry::User(text), Some(persisted));
     }
 
-    /// Keep queued input in the journal's durable inbox until it is accepted
-    /// (RFC 0035). Best effort: input that cannot be kept is still queued.
-    fn persist(
+    /// Keep input in the durable inbox until it is accepted (RFC 0035).
+    /// Best effort: input that cannot be kept is still queued.
+    fn push_input(
         &self,
-        input: crate::session::StoredInputKind,
-        request: Option<crate::session::StoredRequest>,
-    ) -> Option<Stored> {
-        let store = self.inner.queue.lock().unwrap().durable.clone()?;
-        Self::persist_into(store, input, request)
-    }
-
-    fn persist_into(
-        store: Arc<dyn crate::session::DurableInbox>,
-        input: crate::session::StoredInputKind,
-        request: Option<crate::session::StoredRequest>,
-    ) -> Option<Stored> {
-        let id = uuid::Uuid::new_v4().to_string();
-        let seq = durable_seq();
-        let stored = crate::session::StoredInput {
-            id: id.clone(),
-            seq,
-            input,
-        };
-        store.put(&stored).ok()?;
-        Some(Stored { id, request, store })
-    }
-
-    fn push_stored(&self, entry: Entry, stored: Option<Stored>) -> Option<u64> {
+        mut target: Option<u64>,
+        entry: impl FnOnce(u64) -> Entry,
+        persist: Option<crate::session::StoredInputKind>,
+    ) -> Option<u64> {
         let mut queue = self.inner.queue.lock().unwrap();
+        let stored = if let Some(input) = persist
+            && target.is_none_or(|generation| generation == queue.generation)
+            && let Some(store) = queue.durable.clone()
+        {
+            let id = uuid::Uuid::new_v4().to_string();
+            let generation = queue.generation;
+            queue.putting.insert(
+                id.clone(),
+                Putting {
+                    store: store.clone(),
+                    generation,
+                    restored_input: None,
+                },
+            );
+            let input = crate::session::StoredInput {
+                id: id.clone(),
+                seq: durable_seq(),
+                input,
+            };
+            // File I/O doesn't hold the queue lock. The reservation prevents
+            // replay from claiming the put even if it is already on disk.
+            drop(queue);
+            let _ = store.put(&input);
+            queue = self.inner.queue.lock().unwrap();
+            let putting = queue.putting.remove(&id).expect("put was reserved");
+            if putting.restored_input.is_some() {
+                return putting.restored_input;
+            }
+            target = target.map(|_| putting.generation);
+            let request = match input.input {
+                crate::session::StoredInputKind::Message { request, .. } => request,
+                _ => None,
+            };
+            // A put can fail after publishing its file. Keep the assigned
+            // id even on error so the accepted input cannot replay later.
+            Some(Stored { id, request, store })
+        } else {
+            None
+        };
+        let generation = target.unwrap_or(queue.generation);
         queue.revision += 1;
-        let id = queue.enqueue_stored(entry, stored);
+        let id = queue.enqueue_stored(entry(generation), stored);
         drop(queue);
         self.notify_changed();
         self.inner.wake.notify_one();
@@ -839,25 +864,26 @@ impl Inbox {
         input: PluginInput,
         request: crate::session::StoredRequest,
     ) -> Option<u64> {
-        let stored = input.text.clone().and_then(|text| {
-            self.persist(
-                crate::session::StoredInputKind::Message {
-                    text,
-                    origin: input.origin,
-                    answer_optional: input.answer_optional,
-                    request: Some(request.clone()),
-                },
-                Some(request),
-            )
-        });
-        let generation = input.generation.unwrap_or_else(|| self.generation());
-        self.push_stored(Entry::Plugin { input, generation }, stored)
+        let persist = input
+            .text
+            .clone()
+            .map(|text| crate::session::StoredInputKind::Message {
+                text,
+                origin: input.origin,
+                answer_optional: input.answer_optional,
+                request: Some(request),
+            });
+        self.push_input(
+            input.generation,
+            |generation| Entry::Plugin { input, generation },
+            persist,
+        )
     }
 
-    /// Queued requests kept in the durable inbox: the delivery id of each (when
-    /// it has one) and who is owed its reply. A host that restores agents uses
-    /// it to tell which restored input is a request, since acceptance is what
-    /// records the obligation (RFC 0035).
+    /// Queued requests with a durable inbox identity, including those whose
+    /// put failed: their delivery id (if any) and who is owed their reply.
+    /// A host that restores agents uses this to identify queued requests,
+    /// since acceptance is what records the obligation (RFC 0035).
     pub fn stored_requests(&self) -> Vec<(Option<u64>, crate::session::StoredRequest)> {
         let queue = self.inner.queue.lock().unwrap();
         queue
@@ -911,7 +937,12 @@ impl Inbox {
                 done.push(entry.id);
                 continue;
             }
-            if !queued.insert(entry.id.clone()) {
+            if queue
+                .putting
+                .get(&entry.id)
+                .is_some_and(|putting| putting.generation == generation)
+                || !queued.insert(entry.id.clone())
+            {
                 continue;
             }
             let (item, request) = match entry.input {
@@ -929,11 +960,14 @@ impl Inbox {
                 }
             };
             let stored = Stored {
-                id: entry.id,
+                id: entry.id.clone(),
                 request,
                 store: store.clone(),
             };
-            queue.enqueue_stored(item, Some(stored));
+            let input_id = queue.enqueue_stored(item, Some(stored));
+            if let Some(putting) = queue.putting.get_mut(&entry.id) {
+                putting.restored_input = input_id;
+            }
             if order.is_some() {
                 missing.push((rank, queue.entries.pop_back().expect("just enqueued")));
             }
@@ -1006,41 +1040,25 @@ impl Inbox {
         let target = producer.or(input.generation);
         // Another agent's message is kept until accepted; runtime notes are
         // regenerated by whoever resumes, and record-carrying input belongs
-        // to its plugin's own lifecycle. Input for an earlier conversation is
-        // never delivered, so it is not kept in the current one's inbox: the
-        // generation and its store are read together.
-        let store = {
-            let queue = self.inner.queue.lock().unwrap();
-            match target {
-                Some(generation) if generation != queue.generation => None,
-                _ => queue.durable.clone(),
-            }
-        };
-        let stored = match (&input.text, input.origin, store) {
-            (Some(text), Some(MessageOrigin::Agent), Some(store))
+        // to its plugin's own lifecycle.
+        let persist = match (&input.text, input.origin) {
+            (Some(text), Some(MessageOrigin::Agent))
                 if input.records.is_empty() && !input.is_handoff =>
             {
-                Self::persist_into(
-                    store,
-                    crate::session::StoredInputKind::Message {
-                        text: text.clone(),
-                        origin: input.origin,
-                        answer_optional: input.answer_optional,
-                        request: None,
-                    },
-                    None,
-                )
+                Some(crate::session::StoredInputKind::Message {
+                    text: text.clone(),
+                    origin: input.origin,
+                    answer_optional: input.answer_optional,
+                    request: None,
+                })
             }
             _ => None,
         };
-        let mut queue = self.inner.queue.lock().unwrap();
-        let generation = target.unwrap_or(queue.generation);
-        queue.revision += 1;
-        let id = queue.enqueue_stored(Entry::Plugin { input, generation }, stored);
-        drop(queue);
-        self.notify_changed();
-        self.inner.wake.notify_one();
-        id
+        self.push_input(
+            target,
+            |generation| Entry::Plugin { input, generation },
+            persist,
+        )
     }
 
     /// Remove still-queued input by delivery ID, so a producer can cancel work
@@ -1248,6 +1266,17 @@ impl Inbox {
         let mut accepted_on_reload = std::collections::HashSet::new();
         let generation = queue.generation;
         let store = queue.durable.clone();
+        if reload.is_some()
+            && let Some(store) = &store
+        {
+            // Keep the scope of inputs whose producers overlap a reload, just
+            // as for the entries already enqueued below. A switch never retags.
+            for putting in queue.putting.values_mut() {
+                if putting.generation == previous_generation && Arc::ptr_eq(store, &putting.store) {
+                    putting.generation = generation;
+                }
+            }
+        }
         queue.entries.retain_mut(|entry| {
             // A put can complete just as the inbox switches to another store.
             // Do not retag an entry that still belongs to the old one.

@@ -373,9 +373,6 @@ empty provider requests.
   ([`Bruh.Loop.Inbox.exactly_once`](../../proofs/Bruh/Loop/Inbox.lean),
   [`Bruh.Loop.Inbox.taken_once`](../../proofs/Bruh/Loop/Inbox.lean),
   [`Bruh.Loop.Inbox.no_loss`](../../proofs/Bruh/Loop/Inbox.lean)).
-  Known gap: #162 (a durable put that overlaps a reload of its journal enters
-  the queue as two entries, and each is accepted:
-  [session](session.md#durable-inbox-and-working-index)).
 - *In order.* Within each class, entries are accepted in the order they were
   queued, and none is overtaken by a later entry of its class during ordinary
   draining, which does not include same-journal replay
@@ -412,9 +409,11 @@ its place in the live queue with the rest of the tail.
 
 Replay restores unaccepted entries from the [durable inbox](session.md). A
 missing durable entry goes before the first live entry with a later durable
-store rank, or at the end if none exists. Envelopes that remain deliverable on
-reload keep their relative order and delivery IDs. Other envelopes, such as
-non-durable runtime notes of the previous generation, may be discarded.
+store rank, or at the end if none exists. Replay skips entries that a current
+producer is putting; they follow ordinary enqueue order when the put returns.
+Envelopes that remain deliverable on reload keep their relative order and
+delivery IDs. Other envelopes, such as non-durable runtime notes of the
+previous generation, may be discarded.
 A retained task marker can precede a restored note with no later durable anchor.
 The [failed-commit model](../../proofs/Bruh/Loop/Inbox.lean) preserves the
 unattempted tail in its original queue order, excluding reload and batching.

@@ -7,7 +7,7 @@ input and the `InputAccepted` fact naming it.
 
 Code modelled:
 
-* `crates/core/src/inbox.rs:773-807`    `push_user`, `persist` (put, then queue)
+* `crates/core/src/inbox.rs:773-807`    `push_user`, `persist` at the pin; now `push_user` and `push_input`
 * `crates/core/src/inbox.rs:932-984`    `push_plugin` (agent-origin input is kept)
 * `crates/core/src/agent.rs:2949-3058`  `accept_inbox` (commit, then forget)
 * `crates/core/src/agent.rs:3338-3353`  `acceptance_facts`
@@ -24,18 +24,15 @@ Not modelled: order. `restore_durable` re-queues in ascending `(seq, id)`
 (`crates/session-store/src/inbox.rs:245`), where `seq` is wall-clock nanoseconds made
 strictly increasing within one process (`crates/core/src/inbox.rs:1828-1842`).
 
-Not modelled: input queued without a copy in the store. `persist` is best
-effort (`crates/core/src/inbox.rs:782-807`): with no durable inbox, or when the
-write fails, the input is queued all the same. Every entry here has its copy.
-A reload drops a queued human message that has none, as a replacement does
-(`crates/core/src/inbox.rs:1209-1214`).
+Not modelled: input queued without a copy in the store, whether because there
+is no durable inbox or because a put failed before publication. Every entry
+here has its copy. The code keeps the same id when its put reports an error,
+whether the file became visible or not.
 
-A put is one step here. In the code it is two, the write to the store and then
-the enqueue (`push_user`, `crates/core/src/inbox.rs:773-780`), with no lock held
-between them, and `restore_durable` reads the store before it takes the queue's
-lock (`crates/core/src/inbox.rs:875-876`). The model does not put a restore or a
-reload between the two halves of a put. The code can, and then accepts the
-entry twice: `Overlap` below (#162).
+A put is one step here. The code reserves its id before writing and keeps
+that reservation until queueing. A live reload does not restore an id while
+its producer still owns that enqueue. `Overlap` below transcribes the
+counterexample at the pinned revision, before the #162 fix.
 -/
 import Bruh.Durable.Fold
 
@@ -197,9 +194,9 @@ theorem reload_keeps_queued {s : St} (h : Reach s) (i : Id) (hq : s.queued i = t
 
 /-! ## Counterexample: a put that overlaps a reload (#162)
 
-`accepted_once` is about a put that is one step. This is one entry with the put
-as the code has it. Reproduced against the code with a test of `bruh-core`,
-whose text is in issue #162.
+`accepted_once` is about a put that is one step. This counterexample models
+one entry with the put as it was before the reservation fix, at the pinned
+revision. The regression test for #162 exercises the same overlap.
 -/
 
 namespace Overlap
@@ -246,7 +243,7 @@ inductive Reach : St → Prop
   | init : Reach ⟨false, false, false, 0, 0⟩
   | step {s s' : St} : Reach s → Step s s' → Reach s'
 
-/-- **Refuted for the code: accepted once.** The producer writes the entry, the
+/-- **Refuted for the historical code: accepted once.** The producer writes the entry, the
 executor reloads its journal and queues it from the store, the producer queues
 its own copy, and both are accepted: the entry is in history twice. -/
 theorem put_overlapping_a_reload_is_accepted_twice : ∃ s, Reach s ∧ s.count = 2 := by
