@@ -48,6 +48,20 @@ still applying publishes when it becomes ready, and an unreachable one costs
 nothing but its own degraded status. Closing a conversation removes its mount,
 so its registry stops offering those tools, and never touches a connection.
 
+A publication is all-or-nothing per registry, and a name collision is a
+property of one mount, not of the server. When another source of a
+conversation's registry already owns one of a server's names, that mount keeps
+the server out of its registry: it withdraws the server's tools there, reports
+the collision once as a notice before the conversation's next model step, and
+retries at the server's next publication. Every other mount publishes the
+catalog as usual; the generation stays READY, its connection is not revoked
+and conversations without the collision are unaffected. A collision present in
+every mount, such as two servers whose names meet (`github` publishing
+`issues.list` and `github.issues` publishing `list`), is reported the same
+way, as each conversation's notice; the server stays READY rather than
+reconnecting in a loop it cannot win. Only a catalog that is invalid on its own
+(two tools with one name) fails the generation.
+
 What depends on the caller stays per conversation. Each mount wraps the tools
 it publishes with that conversation's secret broker, inside the output cap, so
 handles resolve against the caller's grants and output is inspected before
