@@ -316,19 +316,19 @@ theorem ranked_acyclic {α : Type} (r : α → α → Prop) (rank : α → Nat)
     `Admission.waiting_script_holds_no_admission`), and neither does work that
     was handed off while it runs, once its worker has given its permit back
     (`Tasks.handed_off_work_gives_its_foreground_permit_back`), so nothing can
-    wait for them through a resource. The permits are task.rs:1196-1213, the
+    wait for them through a resource. The permits are task.rs:1271-1288, the
     admissions crates/script/src/lib.rs:642-648. -/
 inductive Party where
   /-- The outside world: a process exits, a provider, an MCP server or a
       computer answers, the kernel, a timer. Waits for nothing in bruh. -/
   | external
-  /-- A leaf operation running with a permit (task.rs:1233-1252). -/
+  /-- A leaf operation running with a permit (task.rs:1310-1329). -/
   | permitHolder
-  /-- A leaf operation waiting for a permit of its pool (task.rs:1196-1213). -/
+  /-- A leaf operation waiting for a permit of its pool (task.rs:1271-1288). -/
   | queuedLeaf
   /-- A nested call's admission step, or a script's process or filesystem
-      runner: tracked, but without a permit (crates/core/src/execution.rs:923-1018,
-      1050-1065, 1258-1272). -/
+      runner: tracked, but without a permit (crates/core/src/execution.rs:929-1024,
+      1056-1071, 1264-1278). -/
   | trackedCall
   /-- An interpreter running guest code (holds an admission). -/
   | interpreterRunning
@@ -339,22 +339,22 @@ inductive Party where
   deriving DecidableEq, Repr
 
 /-- Who may wait for whom, and where the code says so (each edge cites its
-    lines; the first is the tool's future, task.rs:1233-1252). -/
+    lines; the first is the tool's future, task.rs:1310-1329). -/
 inductive WaitsFor : Party → Party → Prop where
   /-- A running tool waits for its own work: `bash` for its process, an MCP
-      tool for its server (the tool's future, task.rs:1233-1252). -/
+      tool for its server (the tool's future, task.rs:1310-1329). -/
   | leaf_external : WaitsFor .permitHolder .external
   /-- A queued operation waits for a permit a running one holds
-      (`acquire_owned`, task.rs:1196-1213). -/
+      (`acquire_owned`, task.rs:1271-1288). -/
   | queued_holder : WaitsFor .queuedLeaf .permitHolder
-  /-- Gates and the tool's own I/O (crates/core/src/execution.rs:711-723, 927, 1259-1262). -/
+  /-- Gates and the tool's own I/O (crates/core/src/execution.rs:714-726, 933, 1265-1268). -/
   | tracked_external : WaitsFor .trackedCall .external
   /-- Guest code runs until it yields, is interrupted, or meets its wall
       deadline (interrupt handler, crates/script/src/lib.rs:1135-1137). -/
   | running_external : WaitsFor .interpreterRunning .external
   /-- `wait_sync` waits for the answer to its `Process`/`Fs` request
       (crates/script/src/lib.rs:1904-1943 →
-      crates/core/src/execution.rs:1654-1673, 1029-1066). -/
+      crates/core/src/execution.rs:1663-1682, 1035-1072). -/
   | sync_tracked : WaitsFor .interpreterSync .trackedCall
   /-- `reacquire` and the first `acquire_owned` wait for an admission held by
       an interpreter that runs or is in `execSync` (lib.rs:643-648, 1055-1069). -/
@@ -376,7 +376,7 @@ def rank : Party → Nat
     a party of strictly lower rank, and the lowest is the outside world. So
     nested admission cannot deadlock on its own resources; it can only wait
     for outside work to end, which may be for ever when that work is a server
-    (`Tasks.nested_work_of_background_scripts_starves_foreground_calls`). -/
+    in the same pool (`Tasks.nested_work_leaves_foreground_free`). -/
 theorem no_resource_deadlock (p : Party) : ¬ Reach WaitsFor p p := by
   intro h
   have := ranked_acyclic WaitsFor rank (by

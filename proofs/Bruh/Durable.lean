@@ -15,7 +15,7 @@ mechanism; each models the code at the cited commit.
 | `CrashLoop` | the resume bound | `no_progress_step`, `crash_loop_bounded`, `exhausted_recovery_fails`, `graceful_handoff_resets_attempts` |
 | `Target` | where calls run, across an attachment and a restart | `resumed_target`, `controller_start_is_local`, `resumed_attached_starts_nothing_here`, `remote_start_is_first`, `remote_at_most_once`, `never_both_unless_moved`, `never_both_when_unsafe`, `fresh_stays` |
 | `Phase` | a resumed turn waits for what the live one did | `recovered_eq_live` |
-| `Inbox` | the durable inbox: accepted once, never lost | `accepted_once`, `never_lost`, `queue_is_unaccepted_store`, `reload_keeps_queued`; refuted: `Overlap.put_overlapping_a_reload_is_accepted_twice` |
+| `Inbox` | the durable inbox: accepted once, never lost | `accepted_once`, `never_lost`, `queue_is_unaccepted_store`, `reload_keeps_queued`, `Overlap.accepted_at_most_once` |
 | `Tasks` | background tasks across a restart | `open_task_is_held`, `task_never_dropped`, `told_once`, `spool_kept_while_open` |
 | `Liveness` | progress under explicit fairness assumptions | `internal_decreases`, `quiescent_complete`, `calls_answered`, `recovery_enabled`, `turn_can_end` |
 

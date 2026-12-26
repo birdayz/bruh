@@ -3,11 +3,11 @@
 
   A background task is recorded in its agent's journal by three facts
   (crates/core/src/durable.rs:78-83): `TaskStarted`, `TaskNotified`,
-  `TaskSettled`. The operation table queues them (`promote`, task.rs:1562-1614;
-  `take_notification`, task.rs:1655-1687; `Inner::settle`, task.rs:286-312)
-  and the agent takes them for its next batch (`Tasks::take_facts`,
-  task.rs:993-1030; `Agent::commit_state`, agent.rs:3375-3459). The model
-  describes one task: `take_facts` decides fact by fact and blocks a task's
+  `TaskSettled`. The operation table queues them (`promote`, task.rs:1640-1692;
+  `take_notification`, task.rs:1733-1765; `Inner::settle`, task.rs:293-319)
+  and the agent takes them for its next batch (`Tasks::prepare_facts`,
+  task.rs:1004-1043; `Agent::commit_state`, agent.rs:3401-3482). The model
+  describes one task: `prepare_facts` decides fact by fact and blocks a task's
   later facts behind its earlier ones, so one task's facts are a projection.
 
   A fact waits for a *result gate* (`ResultGate`,
@@ -16,21 +16,27 @@
   invocation's, not a call id's: a provider may use an id again. Here a gate
   is a number.
 
-  Proved of the queue as it is (`applyFixed`), for executions in which no
-  commit fails:
+  Proved of the queue (`applyFixed`), including failed appends:
   * `fixed_started_first` — a task's facts in the journal begin with its
     `TaskStarted`, once (#103);
   * `fixed_start_is_released` — a `TaskStarted` never waits for a result
-    that is already committed, and the first batch at or after its receipt
-    journals it (#102);
+    that is already committed, and the first successful batch prepared
+    at or after its receipt journals it (#102);
   * `fixed_spool_after_result` — a task's spool goes only with or after the
     result of the call that collected or cancelled it (#114).
 
-  Refuted (`failed_commit_drops_task_facts`): `commit_state` takes the facts
-  and releases the gates before it writes the batch (agent.rs:3406, 3433).
-  When the write fails the facts are gone: a `TaskStarted` is never
-  journaled, a `TaskSettled` neither. #171 fixed it (#167) after the commit
-  these citations are of; the model follows with the next move of the pin.
+  `failed_append_keeps_task_facts` and `retry_commits_task_facts` (#167):
+  only an accepted append consumes the snapshot. `PostCommitError` counts
+  as accepted, even when projection subsequently fails (agent.rs:3656-3686).
+
+  One agent confirms batches serially. Selection through confirmation is
+  one step here: concurrent producers append after the snapshot (the queues
+  are append-only until confirmation removes the selected indices, task.rs:191-204,
+  1045-1075). We order those producers after this step. A concurrent promote
+  may actually store a gate the write then releases (task.rs:1675-1683);
+  like a promote just after confirmation it now waits for nothing, represented
+  by `none`. We model the first offer of a spool for cleanup, not whether
+  removal succeeds or needs a retry (agent.rs:3471-3480; task.rs:980-984).
 -/
 import Bruh.Lifecycle.Basic
 
@@ -43,73 +49,73 @@ inductive Kind where
   | started | notified | settled
   deriving DecidableEq, Repr
 
-/-- Where the task's `TaskStarted` is (`Inner::started`, task.rs:258-260). -/
+/-- Where the task's `TaskStarted` is (`Inner::started`, task.rs:265-267). -/
 inductive Start where
   /-- Not promoted yet: no receipt was given. -/
   | none
-  /-- In `Inner::started` (task.rs:258-260), waiting for the batch that
+  /-- In `Inner::started` (task.rs:265-267), waiting for the batch that
       releases this gate (`none`: any batch). -/
   | waiting (key : Option Nat)
   | journaled
-  /-- Taken by a batch that was not written (agent.rs:3406, 3433). -/
-  | dropped
   deriving DecidableEq, Repr
 
 /-- One task's share of the fact queue (`Inner::held` and `Inner::started`,
-    task.rs:252-260) and of the journal. -/
+    task.rs:259-267) and of the journal. -/
 structure Q where
   start : Start := .none
-  /-- `Task::open_in_journal` (task.rs:99): it has, or its next batch
+  /-- `Task::open_in_journal` (task.rs:100): it has, or its next batch
       carries, a `TaskStarted`, and no `TaskSettled` yet. -/
   openJ : Bool := false
-  /-- Its facts in `Inner::held` (task.rs:252-254), oldest first, each with
-      the gate it waits for (`Held::gate`, task.rs:316-324). -/
+  /-- Its facts in `Inner::held` (task.rs:259-261), oldest first, each with
+      the gate it waits for (`Held::gate`, task.rs:323-331). -/
   held : List (Option Nat × Kind) := []
   /-- Gates that are released (`ResultGate::release`, process.rs:71-73):
-      `take_facts` releases those of the results its batch holds
-      (task.rs:995-999). -/
+      `confirm_facts` releases those of the results its batch holds
+      (task.rs:1069-1074). -/
   released : List Nat := []
   /-- Ghost: invocations whose results are in the journal. -/
   results : List Nat := []
   /-- This task's facts in the journal, in journal order. -/
   journal : List Kind := []
-  /-- Its spool was removed (`spool::collect_dirs`, agent.rs:3439-3446). -/
-  spoolGone : Bool := false
+  /-- Its spool was offered for removal (`spool::collect_dirs`,
+      agent.rs:3471-3480). -/
+  spoolOffered : Bool := false
   /-- Ghost: `Inner::settle` queued its `TaskSettled` (it does so once:
-      task.rs:290-293). -/
+      task.rs:297-300). -/
   settled : Bool := false
   /-- Ghost: the gate of the work that settled it, if a call did. -/
   gate : Option Nat := none
   deriving DecidableEq, Repr
 
-/-- What produces a task's facts (task.rs:1562-1614, 1655-1687, 286-312) and
-    what commits them (`Agent::commit_state`, agent.rs:3375-3459). -/
+/-- What produces a task's facts (task.rs:1640-1692, 1733-1765, 293-319) and
+    what commits them (`Agent::commit_state`, agent.rs:3401-3482). -/
 inductive Act where
   /-- `promote` queues `TaskStarted` behind the gate of the invocation that
-      holds the receipt (task.rs:1584-1605). -/
+      holds the receipt (task.rs:1662-1683). -/
   | promote (key : Option Nat)
   /-- A task taken back from the journal after a restart is open in it from
-      the start (`Tasks::reattach`, task.rs:851-871): its `TaskStarted` is
+      the start (`Tasks::reattach`, task.rs:862-882): its `TaskStarted` is
       there already. -/
   | reattach
-  /-- `take_notification` queues `TaskNotified` (task.rs:1676-1684). -/
+  /-- `take_notification` queues `TaskNotified` (task.rs:1754-1762). -/
   | notify
-  /-- `Inner::settle` queues `TaskSettled` (task.rs:286-312); `by_` is the
+  /-- `Inner::settle` queues `TaskSettled` (task.rs:293-319); `by_` is the
       gate of the invocation that collected or cancelled it, when one did
-      and it writes to the task's journal (task.rs:297-300). -/
+      and it writes to the task's journal (task.rs:304-307). -/
   | settle (by_ : Option Nat)
   /-- `commit_state` commits a batch holding the results of these
-      invocations (agent.rs:3399-3433). A group's results are committed one
-      by one as its calls return (agent.rs:2310-2312), so `results` is one
+      invocations (agent.rs:3425-3482). A group's results are committed one
+      by one as its calls return (agent.rs:2336-2338), so `results` is one
       result or none. The model allows any list. -/
   | commit (results : List Nat)
-  /-- The same, and the write fails (`commit_records`, agent.rs:3608-3635):
-      `take_facts` has already run. -/
+  /-- An append fails before confirmation (`commit_records_with`,
+      agent.rs:3656-3681). The model permits later retries even when the
+      actual executor would be poisoned. -/
   | commitFail (results : List Nat)
   deriving DecidableEq, Repr
 
-/-- The gate `key` is released (no gate: always): `ready` in `take_facts`
-    (task.rs:1000-1002). -/
+/-- The gate `key` is released or in this batch (no gate: always): `ready` in `prepare_facts`
+    (task.rs:1015-1019). -/
 def keyOk (calls : List Nat) : Option Nat → Bool
   | none => true
   | some c => calls.contains c
@@ -124,24 +130,24 @@ def foldOpen : Bool → List Kind → Bool
 
 /-! ## The queue -/
 
-/-- The facts `take_facts` releases (task.rs:1020-1028): the longest prefix
+/-- The facts `prepare_facts` selects (task.rs:1033-1041): the longest prefix
     of a task's held facts whose gates are released. -/
 def releasable (calls : List Nat) : List (Option Nat × Kind) → List (Option Nat × Kind)
   | [] => []
   | p :: rest => if keyOk calls p.1 then p :: releasable calls rest else []
 
-/-- The facts `take_facts` pushes back (task.rs:1020-1028): from the first
+/-- The facts `prepare_facts` leaves for later (task.rs:1033-1041): from the first
     one whose gate is not released. -/
 def remaining (calls : List Nat) : List (Option Nat × Kind) → List (Option Nat × Kind)
   | [] => []
   | p :: rest => if keyOk calls p.1 then remaining calls rest else p :: rest
 
-/-- What `take_facts` does to one task's share for a batch that releases
-    `rs` (task.rs:993-1030): the released gates, where its `TaskStarted` is
-    now, whether it goes with this batch, the facts that go and the ones that
-    stay. A task whose `TaskStarted` still waits releases nothing
-    (task.rs:1006-1011), and a fact that waits holds back the task's later
-    ones (task.rs:1020-1028). -/
+/-- The snapshot (`prepare_facts`) of one task for a batch that would release
+    `rs` (task.rs:1004-1043): the gates that would be released, whether
+    its `TaskStarted` goes with this batch, the facts that go and those
+    that stay. A task whose `TaskStarted` still waits releases nothing
+    (task.rs:1020-1032), and a fact that waits holds back the task's later
+    ones (task.rs:1033-1041). -/
 def take (q : Q) (rs : List Nat) :
     List Nat × Bool × List (Option Nat × Kind) × List (Option Nat × Kind) :=
   let calls := q.released ++ rs
@@ -155,12 +161,13 @@ def take (q : Q) (rs : List Nat) :
     if blocked then q.held else remaining calls q.held)
 
 /-- The queue and the agent's commits, one case per step of `Act`:
-    `promote` (task.rs:1562-1614), `take_notification` (task.rs:1655-1687),
-    `Inner::settle` (task.rs:286-312), `take_facts` (task.rs:993-1030) inside
-    `commit_state` (agent.rs:3375-3459). The batch is the results, then the
-    `TaskStarted` facts, then the others in queue order (agent.rs:3416-3432);
-    the spools of the settled tasks it journals are removed right after
-    (agent.rs:3439-3446). -/
+    `promote` (task.rs:1640-1692), `take_notification` (task.rs:1733-1765),
+    `Inner::settle` (task.rs:293-319), `prepare_facts` (task.rs:1004-1043) inside
+    `commit_state` (agent.rs:3401-3482). The batch is the results, then the
+    `TaskStarted` facts, then the others in queue order (agent.rs:3442-3458);
+    `confirm_facts` consumes just that selection (task.rs:1045-1075),
+    then the settled tasks’ spools are offered for removal, only after
+    append succeeds (agent.rs:3464-3482, 3656-3686). -/
 def applyFixed (q : Q) : Act → Q
   | .promote key =>
     if q.start = .none then
@@ -179,13 +186,11 @@ def applyFixed (q : Q) : Act → Q
     { q with
       start := if now then .journaled else q.start,
       journal := q.journal ++ (if now then [.started] else []) ++ out.map (·.2),
-      spoolGone := q.spoolGone || out.any (·.2 == .settled),
+      spoolOffered := q.spoolOffered || out.any (·.2 == .settled),
       held := keep,
       released := calls,
       results := q.results ++ rs }
-  | .commitFail rs =>
-    let (calls, now, _, keep) := take q rs
-    { q with start := if now then .dropped else q.start, held := keep, released := calls }
+  | .commitFail _ => q
 
 theorem keyOk_append (xs ys : List Nat) (k : Option Nat) (h : keyOk xs k = true) :
     keyOk (xs ++ ys) k = true := by
@@ -220,9 +225,6 @@ theorem mem_remaining (calls : List Nat) (l : List (Option Nat × Kind)) :
     · exact List.mem_cons_of_mem _ (ih p hp)
     · exact hp
 
-/-- Proof-side: no commit of the execution fails. -/
-def NoFailedCommit (acts : List Act) : Prop := ∀ a ∈ acts, ∀ rs, a ≠ .commitFail rs
-
 /-- Proof-side: what `open_in_journal` implies. -/
 structure Open (q : Q) : Prop where
   fresh : q.start = .none → q.settled = false ∧ q.openJ = false ∧ q.held = []
@@ -238,11 +240,9 @@ theorem open_step (q : Q) (a : Act) (h : Open q) : Open (applyFixed q a) := by
   | commit rs =>
     cases hst : q.start <;> constructor <;>
       simp_all [applyFixed, take, remaining, releasable] <;> grind
-  | commitFail rs =>
-    cases hst : q.start <;> constructor <;>
-      simp_all [applyFixed, take, remaining, releasable] <;> grind
+  | commitFail _ => exact ⟨h1, h2⟩
 
-/-- Proof-side: the invariant of the queue while no commit fails. -/
+/-- Proof-side: the invariant of the queue. -/
 structure FInv (q : Q) : Prop where
   /-- The journal has nothing of the task before its `TaskStarted`, and that
       fact once. -/
@@ -254,18 +254,17 @@ structure FInv (q : Q) : Prop where
   /-- Every queued `TaskSettled` names the gate of what settled the task. -/
   gates : ∀ p ∈ q.held, p.2 = .settled → p.1 = q.gate
   /-- The spool goes only with or after the release of that gate. -/
-  spool : q.spoolGone = true → keyOk q.released q.gate = true
+  spool : q.spoolOffered = true → keyOk q.released q.gate = true
   /-- A settle is recorded before its fact is queued. -/
-  unsettled : q.settled = false → (q.spoolGone = false ∧ ∀ p ∈ q.held, p.2 ≠ .settled)
+  unsettled : q.settled = false → (q.spoolOffered = false ∧ ∀ p ∈ q.held, p.2 ≠ .settled)
 
 theorem finv_init : FInv {} := by
   constructor <;> simp
 
-theorem finv_step (q : Q) (a : Act) (hne : ∀ rs, a ≠ .commitFail rs) (hop : Open q)
-    (hnd : q.start ≠ .dropped) (h : FInv q) : FInv (applyFixed q a) := by
+theorem finv_step (q : Q) (a : Act) (hop : Open q) (h : FInv q) : FInv (applyFixed q a) := by
   obtain ⟨ho, hh, hw, hg, hs, hu⟩ := h
   cases a with
-  | commitFail rs => exact absurd rfl (hne rs)
+  | commitFail _ => exact ⟨ho, hh, hw, hg, hs, hu⟩
   | promote key =>
     simp only [applyFixed]
     split
@@ -344,7 +343,7 @@ theorem finv_step (q : Q) (a : Act) (hne : ∀ rs, a ≠ .commitFail rs) (hop : 
         (∀ c, st = .waiting (some c) → (q.released ++ rs).contains c = false) →
         FInv { q with start := st,
                       journal := q.journal ++ (if now then [.started] else []) ++ out.map (·.2),
-                      spoolGone := q.spoolGone || out.any (·.2 == .settled),
+                      spoolOffered := q.spoolOffered || out.any (·.2 == .settled),
                       held := keep, released := q.released ++ rs, results := q.results ++ rs } := by
       intro now st out keep hnow hnot hout hmem hkeep hwait
       have outNoStart : Kind.started ∉ out.map (·.2) := by
@@ -397,7 +396,6 @@ theorem finv_step (q : Q) (a : Act) (hne : ∀ rs, a ≠ .commitFail rs) (hop : 
       have := key false .none [] [] (by simp) (by simp [hst]) (by simp) (by simp)
         (by simp) (by simp)
       simpa [applyFixed, take, hst, hheld, remaining, releasable] using this
-    | dropped => exact absurd hst hnd
     | journaled =>
       have := key false .journaled (releasable (q.released ++ rs) q.held)
         (remaining (q.released ++ rs) q.held) (by simp) (by simp [hst]) (by simp)
@@ -418,29 +416,22 @@ theorem finv_step (q : Q) (a : Act) (hne : ∀ rs, a ≠ .commitFail rs) (hop : 
             simpa [keyOk] using hk')
         simpa [applyFixed, take, hst, hk'] using this
 
-/-- Proof-side: what holds of every execution without a failed commit. -/
-def Good (q : Q) : Prop := FInv q ∧ Open q ∧ q.released = q.results ∧ q.start ≠ .dropped
+/-- Proof-side: what holds of every execution. -/
+def Good (q : Q) : Prop := FInv q ∧ Open q ∧ q.released = q.results
 
-theorem good_run (acts : List Act) (h : NoFailedCommit acts) : Good (run applyFixed {} acts) :=
-  invariant_run_of applyFixed Good (fun a => ∀ rs, a ≠ .commitFail rs)
+theorem good_run (acts : List Act) : Good (run applyFixed {} acts) :=
+  invariant_run applyFixed Good
     (by
-      intro q a hne ⟨hf, hop, hr, hd⟩
-      refine ⟨finv_step q a hne hop hd hf, open_step q a hop, ?_, ?_⟩
-      · cases a with
-        | commitFail rs => exact absurd rfl (hne rs)
-        | promote key => simp only [applyFixed]; split <;> exact hr
-        | reattach => simp only [applyFixed]; split <;> exact hr
-        | notify => simp only [applyFixed]; split <;> exact hr
-        | settle c => simp only [applyFixed]; split <;> exact hr
-        | commit rs => simp [applyFixed, take, hr]
-      · cases a with
-        | commitFail rs => exact absurd rfl (hne rs)
-        | promote key => simp only [applyFixed]; split <;> simp_all
-        | reattach => simp only [applyFixed]; split <;> simp_all
-        | notify => simp only [applyFixed]; split <;> exact hd
-        | settle c => simp only [applyFixed]; split <;> exact hd
-        | commit rs => cases hst : q.start <;> simp_all [applyFixed, take] <;> grind)
-    acts {} h ⟨finv_init, ⟨by simp, by simp⟩, rfl, by simp⟩
+      intro q a ⟨hf, hop, hr⟩
+      refine ⟨finv_step q a hop hf, open_step q a hop, ?_⟩
+      cases a with
+      | commitFail _ => exact hr
+      | promote key => simp only [applyFixed]; split <;> exact hr
+      | reattach => simp only [applyFixed]; split <;> exact hr
+      | notify => simp only [applyFixed]; split <;> exact hr
+      | settle c => simp only [applyFixed]; split <;> exact hr
+      | commit rs => simp [applyFixed, take, hr])
+    acts {} ⟨finv_init, ⟨by simp, by simp⟩, rfl⟩
 
 /-- The queue on the three executions that the queue before #145 got wrong
     (#103, #102, #114). -/
@@ -454,37 +445,36 @@ theorem fixed_on_g1 :
   decide
 
 theorem fixed_on_g3 :
-    (run applyFixed {} [.promote none, .commit [0], .settle (some 5), .commit [4]]).spoolGone = false ∧
+    (run applyFixed {} [.promote none, .commit [0], .settle (some 5), .commit [4]]).spoolOffered = false ∧
     (run applyFixed {} [.promote none, .commit [0], .settle (some 5), .commit [4],
-      .commit [5]]).spoolGone = true := by
+      .commit [5]]).spoolOffered = true := by
   decide
 
-/-- **`fixed_started_first`.** While no commit fails, a task's journal facts
+/-- **`fixed_started_first`.** A task's journal facts
     begin with its `TaskStarted`, which appears once: no `TaskNotified` or
     `TaskSettled` is ever journaled before it. The journal's fold therefore
-    closes every task that was settled. -/
-theorem fixed_started_first (acts : List Act) (h : NoFailedCommit acts) :
+    closes every task whose settlement is journaled. -/
+theorem fixed_started_first (acts : List Act) :
     (run applyFixed {} acts).journal = [] ∨
     ∃ rest, (run applyFixed {} acts).journal = .started :: rest ∧ Kind.started ∉ rest := by
-  rcases (good_run acts h).1.order with ⟨_, h⟩ | ⟨_, h⟩
+  rcases (good_run acts).1.order with ⟨_, h⟩ | ⟨_, h⟩
   · exact Or.inr h
   · exact Or.inl h
 
-/-- **`fixed_start_is_released`.** While no commit fails, a `TaskStarted`
+/-- **`fixed_start_is_released`.** A `TaskStarted`
     never waits for a gate that is already released, and a batch never leaves
-    one behind that waits for no gate: the first batch committed at or after
-    its receipt journals it. -/
-theorem fixed_start_is_released (acts : List Act) (h : NoFailedCommit acts) :
+    one behind that waits for no gate: the first successful batch prepared
+    at or after its receipt journals it. -/
+theorem fixed_start_is_released (acts : List Act) :
     (∀ c, (run applyFixed {} acts).start = .waiting (some c) →
       (run applyFixed {} acts).released.contains c = false) ∧
     (∀ rs, (applyFixed (run applyFixed {} acts) (.commit rs)).start ≠ .waiting none) := by
-  refine ⟨(good_run acts h).1.waits, ?_⟩
+  refine ⟨(good_run acts).1.waits, ?_⟩
   intro rs
   generalize run applyFixed {} acts = q
   cases hst : q.start with
   | none => simp [applyFixed, take, hst]
   | journaled => simp [applyFixed, take, hst]
-  | dropped => simp [applyFixed, take, hst]
   | waiting k =>
     cases k with
     | none => simp [applyFixed, take, hst, keyOk]
@@ -494,38 +484,32 @@ theorem fixed_start_is_released (acts : List Act) (h : NoFailedCommit acts) :
       · have hk' : keyOk (q.released ++ rs) (some c) = false := by simpa using hk
         simp [applyFixed, take, hst, hk']
 
-/-- **`fixed_spool_after_result`.** While no commit fails, a task's spool is
-    removed only once the result of the invocation that collected or
+/-- **`fixed_spool_after_result`.** A task's spool is
+    offered for removal only once the result of the invocation that collected or
     cancelled it is in the journal (or when none did: a cancellation by
     teardown, a reported loss). -/
-theorem fixed_spool_after_result (acts : List Act) (h : NoFailedCommit acts)
-    (hs : (run applyFixed {} acts).spoolGone = true) :
+theorem fixed_spool_after_result (acts : List Act)
+    (hs : (run applyFixed {} acts).spoolOffered = true) :
     keyOk (run applyFixed {} acts).results (run applyFixed {} acts).gate = true := by
-  have g := good_run acts h
-  rw [← g.2.2.1]
+  have g := good_run acts
+  rw [← g.2.2]
   exact g.1.spool hs
 
-/-- **`failed_commit_drops_task_facts`.** `commit_state` takes the facts out
-    of the queue, and releases the gates of the batch's results, before it
-    writes the batch (agent.rs:3406, 3433). When the write fails nothing puts
-    them back.
+/-- A failed append leaves the entire queue unchanged, including the gates
+    and eligibility for spool cleanup. It can be omitted from any trace. -/
+theorem failed_append_keeps_task_facts (q : Q) (rs : List Nat) (more : List Act) :
+    run applyFixed q (.commitFail rs :: more) = run applyFixed q more := rfl
 
-    First execution: a task is promoted and the batch that takes its
-    `TaskStarted` fails. Later the task is cancelled; its `TaskSettled` is
-    journaled with no `TaskStarted` before it, and had the host exited
-    before that, the journal would not know the task at all.
-
-    Second: the batch that should journal a collected task's `TaskSettled`
-    fails, and the retry of the same result finds nothing queued. The
-    journal's fold keeps the task open: a restart reports a task as lost
-    whose result the model already has. -/
-theorem failed_commit_drops_task_facts :
+/-- The two retries from #167. A start is not lost, and a settlement does
+    not go with an unrelated batch after a failed append: it goes with the
+    retried result and closes the task. -/
+theorem retry_commits_task_facts :
     (run applyFixed {} [.promote none, .commitFail [], .commit [], .settle none,
-      .commit []]).journal = [.settled] ∧
+      .commit []]).journal = [.started, .settled] ∧
     (run applyFixed {} [.promote none, .commit [], .settle (some 5), .commitFail [5],
-      .commit [5]]).journal = [.started] ∧
+      .commit []]).journal = [.started] ∧
     foldOpen false (run applyFixed {} [.promote none, .commit [], .settle (some 5),
-      .commitFail [5], .commit [5]]).journal = true := by
+      .commitFail [5], .commit [5]]).journal = false := by
   decide
 
 end Bruh.Lifecycle.TaskFacts

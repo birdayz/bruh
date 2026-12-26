@@ -239,12 +239,12 @@ that call (a command moved to the background after its foreground wait) is
 open, so a spool that is gone always means a task that is settled or never
 started.
 
-**Proved** of `Tasks::take_facts` as the agent's commits drive it, for one
-task in any sequence of promotions, notices, settles and commits none of which
-fails: its journal facts begin with its one `TaskStarted`
+**Proved** of `Tasks::prepare_facts` and `confirm_facts` for one task in any
+sequence of promotions, notices, settlements and batches, including failed
+appends: its journal facts begin with its one `TaskStarted`
 ([`Bruh.Lifecycle.TaskFacts.fixed_started_first`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)),
-a `TaskStarted` never waits for a result already committed and the next batch
-takes one that waits for none
+a `TaskStarted` never waits for a result already committed and the next
+successfully appended batch takes one that waits for none
 ([`Bruh.Lifecycle.TaskFacts.fixed_start_is_released`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)),
 and the spool goes only once the collecting call's result is committed
 ([`Bruh.Lifecycle.TaskFacts.fixed_spool_after_result`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)).
@@ -253,13 +253,14 @@ releasing its result gates. Only a successful journal append removes the
 selected facts and releases those gates. A failed append leaves the facts,
 gates, and pending spool cleanup intact. If the journal accepted the batch
 but a later catalog or projection step fails, the facts are still committed
-and the spools can still be cleaned up. The model is the queue as implemented
-at its pin, one task of it; how the agent attributes a settlement to a call is
-not in it. The pin is before #171: there the agent took the facts and released
-the gates before it wrote the batch, and a failed write lost them
-([`Bruh.Lifecycle.TaskFacts.failed_commit_drops_task_facts`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)),
-which is why the three rules are proved for executions without a failed
-commit.
+and the spools can still be cleaned up. The model checks both retry cases
+from #167: a start survives a failed append and a retried settlement closes
+the task
+([`Bruh.Lifecycle.TaskFacts.retry_commits_task_facts`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)).
+The model treats selection through confirmation as one step. Producers that
+append facts during the write come after this step: confirmation removes only
+the selected positions. It models eligibility for spool cleanup, not filesystem
+success or retries, and assumes the gate each settlement is attributed to.
 
 **Proved** for the live table, in every interleaving of collectors,
 completion, cancellation and close: a background task never leaves the table
