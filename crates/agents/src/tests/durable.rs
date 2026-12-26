@@ -423,11 +423,37 @@ async fn restart_after_a_new_turn_does_not_substitute_another_turns_answer() {
     let dir = tempfile::tempdir().unwrap();
     let journal = dir.path().join("sessions").join("root.jsonl");
     let root = root_agent();
+    // Mock treats a blank string as a provider error; this provider commits
+    // a blank final, which is a successful turn with no reply text.
+    struct BlankSecond(std::sync::atomic::AtomicBool);
+    #[async_trait]
+    impl bruh_core::Provider for BlankSecond {
+        fn name(&self) -> &str {
+            "mock"
+        }
+        fn default_model(&self) -> &str {
+            "mock-1"
+        }
+        async fn stream(
+            &self,
+            _: bruh_core::provider::Request<'_>,
+            _: &bruh_core::EventTx,
+        ) -> Result<bruh_core::Response> {
+            let already_answered = self.0.swap(true, std::sync::atomic::Ordering::SeqCst);
+            let text = if already_answered {
+                ""
+            } else {
+                "first answer only"
+            };
+            Ok(bruh_core::Response {
+                items: vec![Item::assistant(text)],
+                usage: Default::default(),
+                ttft: None,
+            })
+        }
+    }
     let first = life(
-        script(serde_json::json!([
-            {"agent": "worker", "text": "first answer only"},
-            {"agent": "worker", "text": " "},
-        ])),
+        Arc::new(BlankSecond(Default::default())),
         root.inbox(),
         &journal,
     );
