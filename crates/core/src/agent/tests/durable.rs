@@ -631,6 +631,10 @@ fn replay_splices_missing_inputs_without_reordering_task_feedback() {
             .then_some(input.id)
     });
     assert_eq!(notes.collect::<Vec<_>>(), [first, last]);
+    // Leave the spliced middle and suffix unattempted when the prefix fails.
+    let mut slice = inbox.drain_tracked();
+    assert_eq!(slice.next().unwrap().entry, Entry::User("prefix".into()));
+    drop(slice);
     let order = inbox
         .drain()
         .into_iter()
@@ -645,7 +649,6 @@ fn replay_splices_missing_inputs_without_reordering_task_feedback() {
     assert_eq!(
         order,
         [
-            "prefix",
             "first note",
             "task marker",
             "~middle",
