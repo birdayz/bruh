@@ -76,13 +76,15 @@ conversations and of child agents
 ([`proofs/Bruh/Config/Mcp.lean`](../../proofs/Bruh/Config/Mcp.lean)): a mounted
 registry holds the host's current catalog of a server, or it holds nothing of
 the server and its mount has the collision on record for the notice
-([`Bruh.Config.Mcp.Mounts.mount_follows_or_is_told`](../../proofs/Bruh/Config/Mcp.lean));
+([`Bruh.Config.Mcp.Mounts.mount_follows_or_has_diagnostic`](../../proofs/Bruh/Config/Mcp.lean));
 a new catalog reaches every mounted registry in which no other source owns one
 of its names, and leaves each of the others with nothing of the server, the
 previous catalog included, and with the collision on record
 ([`Bruh.Config.Mcp.Mounts.publication_is_per_registry`](../../proofs/Bruh/Config/Mcp.lean));
-a collision that was reported is not reported again while it is on the same
-name
+a collision that was reported is not reported again while the mount keeps it
+on record on the same name; a withdrawal of the server, a reconnect included,
+or a catalog the registry accepts in between clears the record, and the next
+collision is reported anew
 ([`Bruh.Config.Mcp.Mounts.told_diagnostic_is_not_repeated`](../../proofs/Bruh/Config/Mcp.lean));
 and the server takes the same steps whatever the mounts hold or refuse, so no
 registry makes a publication fail, revokes a connection or changes what the

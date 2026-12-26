@@ -877,22 +877,26 @@ same, so the model does not tell the two apart. A child's registry has MCP
 tools through its mount only: deriving its catalog skips every binding of an
 MCP origin (`Inheritance::publishes`, mcp/src/shared.rs:380-382, asked at
 crates/agents/src/lib.rs:1802-1807). That skip is not modelled. With it,
-`held_catalog_is_current` says of a child what was false until #124 (#104): the
-MCP tools it has are bound to the entry's connection, not to an earlier one.
+`held_catalog_is_current` says of a child's registry too that the MCP tools it
+has are bound to the entry's connection, not to an earlier one (#104).
 
-Until #118 `set` answered with the first mount's refusal after the hub and the
-other mounts had taken the catalog, and the reconciler revoked the connection
-those tools were bound to (#99). This section held that trace. It now proves
-the opposite of each part of it: no registry holds anything but the hub's
-current catalog (`held_catalog_is_current`), no mount decides whether a
-publication succeeds or a connection is revoked
+#99 was `set` answering with the first mount's refusal after the hub and the
+other mounts had taken the catalog, on which the reconciler revoked the
+connection those tools were bound to. Proved here: no registry holds anything
+but the hub's current catalog (`held_catalog_is_current`), no mount decides
+whether a publication succeeds or a connection is revoked
 (`mounts_do_not_steer_the_server`), and the registry that lacks the catalog is
 the one that refused it and has its diagnostic (`publication_is_per_registry`,
-`mount_follows_or_is_told`).
+`mount_follows_or_has_diagnostic`).
 
 `hub` below is `published` above and `conn` the entry's connection: the
 reconciler's steps are those of the first model without generations, retries
-and cleanups.
+and cleanups. A step is one iteration of the reconciler, as there. Inside one,
+a registry read from another thread can hold a catalog whose connection is not
+yet the entry's (between `Source::set` and the assignment in `finish`,
+mcp/src/lib.rs:1287-1349) or no longer is (between the revocation and the empty
+set in `unhealthy_generation`, mcp/src/lib.rs:1503-1507): the theorems are about the
+states between iterations.
 
 Assumption `A-own`: only the hub closes a mount's sources. The `Definitions` in
 `Mounted.sources` are never cloned out of it (mcp/src/shared.rs:150-159, 163-167,
@@ -1274,7 +1278,7 @@ theorem held_catalog_is_current {s : State} (h : Reachable s) {m : Nat} {mt : Mo
 /-- **A registry that lacks the hub's catalog has its diagnostic, and only
 then.** A mounted registry holds exactly what the hub holds and has no
 diagnostic, or it holds nothing of a catalog the hub has and has one. -/
-theorem mount_follows_or_is_told {s : State} (h : Reachable s) {m : Nat} {mt : Mount}
+theorem mount_follows_or_has_diagnostic {s : State} (h : Reachable s) {m : Nat} {mt : Mount}
     (hm : s.mounts m = some mt) :
     (mt.held = s.hub ∧ mt.rejection = none) ∨
       (mt.held = none ∧ (∃ k, s.hub = some k) ∧ ∃ r, mt.rejection = some r) :=
@@ -1378,7 +1382,7 @@ state's: it still takes every step the state takes, to the same connection,
 fences and hub (a step that only touches a mount it need not take). So no
 registry, whatever names it owns and whenever it was mounted, makes a
 publication fail, revokes a connection or changes what the hub gives the
-others. Until #118 the first refusal did all three. -/
+others (#99). -/
 theorem mounts_do_not_steer_the_server {s s' : State} (hs : Step s s')
     (other : Nat → Option Mount) :
     ∃ other', { s with mounts := other } = { s' with mounts := other' } ∨
@@ -1396,12 +1400,11 @@ theorem mounts_do_not_steer_the_server {s s' : State} (hs : Step s s')
   | withdrawIdle h => exact ⟨_, Or.inr (Step.withdrawIdle (s := { s with mounts := other }) h)⟩
   | selfFence c h => exact ⟨other, Or.inr (Step.selfFence (s := { s with mounts := other }) c h)⟩
 
-/-- **The trace of #99 now ends well.** Registry 0 and registry 1 are mounted,
-another source of registry 1 owns name 7 of the server's catalog, and a setup
-publishes that catalog: the entry keeps the connection, unrevoked, the hub and
-registry 0 hold the catalog, and registry 1 holds nothing and has its
-diagnostic, not yet told. Until #118 this trace ended with the connection
-revoked and its catalog still in the hub and in registry 0. -/
+/-- **A collision stays local** (the trace of #99). Registry 0 and registry 1
+are mounted, another source of registry 1 owns name 7 of the server's catalog,
+and a setup publishes that catalog: the entry keeps the connection, unrevoked,
+the hub and registry 0 hold the catalog, and registry 1 holds nothing and has
+its diagnostic, not yet told. -/
 theorem collision_stays_local :
     ∃ s k, Reachable s ∧ s.hub = some k ∧ s.conn = some k.conn ∧ s.fenced k.conn = false ∧
       s.mounts 0 = some ⟨some k, none, none⟩ ∧
