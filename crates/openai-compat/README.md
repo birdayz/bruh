@@ -114,7 +114,8 @@ advertised tools and `ToolCall` history.
   without a reported total remains in the fold in case its total arrives later.
 - **Retries (`is_retryable`):** connect, timeout, and request send errors; HTTP
   `408`, `429`, and `5xx` responses; interrupted streams (read errors, idle
-  timeouts, EOF before `[DONE]`, or truncated trailing UTF-8/JSON); and
+  timeouts, EOF before `[DONE]`, or truncated trailing UTF-8/JSON) before
+  usage is measured; and
   transient SSE `"error"` frames received before usage is measured (`type` of
   `"server_error"` or `"rate_limit_error"`, `code` of
   `"internal_server_error"` or `"rate_limit_exceeded"`, or numeric `code`

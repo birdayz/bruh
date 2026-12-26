@@ -93,6 +93,32 @@ async fn truncated_or_filtered_responses_fail_with_measured_usage_and_are_not_si
 }
 
 #[tokio::test]
+async fn incomplete_streams_preserve_measured_usage() {
+    let (tx, _rx) = bruh_core::event::channel();
+    for payload in [
+        concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"usage\":{\"prompt_tokens\":13,\"completion_tokens\":5}}\n\n",
+        ),
+        "data: {\"error\":{\"code\":503},\"usage\":{\"prompt_tokens\":13,\"completion_tokens\":5}}\n\n",
+    ] {
+        let error = read_stream(
+            wire::Accumulator::new("openai-compat", Instant::now()),
+            stream::iter([Ok(Bytes::from_static(payload.as_bytes()))]),
+            &tx,
+
+        )
+        .await
+        .err()
+        .expect("a missing terminal marker or SSE error cannot succeed");
+        let failure = error.downcast_ref::<bruh_core::provider::ResponseFailure>().unwrap();
+        assert_eq!((failure.usage().input, failure.usage().output), (13, 5));
+        assert!(!failure.is_silent());
+        assert!(!is_retryable_interrupted(&error));
+    }
+}
+
+#[tokio::test]
 async fn missing_finish_reason_or_missing_done_is_never_promoted_to_success() {
     let (tx, _rx) = bruh_core::event::channel();
     // Clean EOF without [DONE]

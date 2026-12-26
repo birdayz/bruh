@@ -566,6 +566,28 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[tokio::test]
+    async fn incomplete_streams_preserve_measured_usage() {
+        let (tx, _rx) = bruh_core::event::channel();
+        let payload = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"usage\":{\"prompt_tokens\":13,\"completion_tokens\":5}}\n\n",
+        );
+        let error = read_stream(
+            wire::Accumulator::new("kimi-code", Instant::now()),
+            futures_util::stream::iter([Ok(bytes::Bytes::from_static(payload.as_bytes()))]),
+            &tx,
+            Duration::from_secs(1),
+        )
+        .await
+        .err()
+        .expect("a missing terminal marker cannot succeed");
+        let failure = error.downcast_ref::<bruh_core::provider::ResponseFailure>().unwrap();
+        assert_eq!((failure.usage().input, failure.usage().output), (13, 5));
+        assert!(!failure.is_silent());
+        assert!(!is_retryable_interrupted(&error));
+    }
+
     #[test]
     fn catalog_carries_live_windows_and_efforts() {
         let models = parse_catalog(&json!({
