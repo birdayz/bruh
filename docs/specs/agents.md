@@ -117,7 +117,8 @@ other narrow workers rarely load skills.
   silence does not erase it
   ([`Bruh.Loop.Reply.answer_is_final`](../../proofs/Bruh/Loop/Reply.lean)).
   A request held for a task or carried across a restart is already served from
-  the start of the turn. A reply joining after its final does not erase it.
+  the start of the turn. A reply joining after its final does not erase it
+  ([`Bruh.Loop.Reply.watcher_inherited_answer_is_answer`](../../proofs/Bruh/Loop/Reply.lean)).
   Request numbers are unique within a
   session and continue past every restored journal's highest.
 - To **anyone else** — the creator, a sibling, the root: a **note**,

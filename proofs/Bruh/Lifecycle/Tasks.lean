@@ -330,7 +330,7 @@ def Task.pushOwed (t : Task) : Task :=
   if t.requeues > 0 then { t with requeues := t.requeues - 1, markers := t.markers + 1 } else t
 
 /-- The agent drains a `TaskFinished` marker at a model-step boundary
-    (`accept_inbox`, agent.rs:3103-3126) and claims the notification
+    (`accept_inbox`, agent.rs:3106-3129) and claims the notification
     (`take_notification`, task.rs:1733-1765). At a boundary no direct call of
     this agent is in flight, so nothing observes a visible task. -/
 def Task.drain (t : Task) : Task :=
@@ -343,7 +343,7 @@ def Task.drain (t : Task) : Task :=
   else t
 
 /-- The same drain while the task *is* observed: the marker is not eligible
-    and is discarded (agent.rs:3117-3125), and `take_notification` records
+    and is discarded (agent.rs:3120-3128), and `take_notification` records
     that the notice is still owed (task.rs:1736-1743). No code path drains
     during an observation today; the table does not depend on that. -/
 def Task.drainObserved (t : Task) : Task :=

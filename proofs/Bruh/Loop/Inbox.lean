@@ -8,7 +8,7 @@ What is modelled
 * `Entry` and its two predicates `is_feedback` / `is_stale` (inbox.rs:24-49).
 * `Inbox::drain_tracked` (inbox.rs:1856-1908): one bounded slice per boundary.
 * The queue as a system: producers enqueue at the back (inbox.rs:159-186, 829-848, 1841-1849),
-  the agent drains at a boundary (agent.rs:1954 -> agent.rs:3002-3139), an idle agent claims the
+  the agent drains at a boundary (agent.rs:1957 -> agent.rs:3005-3142), an idle agent claims the
   next command (inbox.rs:221-245, 1620-1630) and finishes it (inbox.rs:1651-1663).
 
 What the model hides (abstractions)
@@ -35,7 +35,7 @@ inductive Kind where
   /-- `Entry::TaskFinished` (feedback, inbox.rs:35). -/
   | marker
   /-- `Entry::Plugin` whose generation is not the queue's (inbox.rs:46-48): drained for
-  disposition only, never delivered (agent.rs:3051-3060). -/
+  disposition only, never delivered (agent.rs:3054-3063). -/
   | stale
   /-- `Entry::Action`: an idle-only command, a FIFO barrier for later user intents. -/
   | action
@@ -64,10 +64,10 @@ structure Entry where
   deriving DecidableEq, Repr
 
 /-- The user-intent ordering class: human input and idle-only commands
-(docs/specs/scheduling.md:248; the complement of crates/core/src/inbox.rs:1874-1875). -/
+(docs/specs/scheduling.md:262; the complement of crates/core/src/inbox.rs:1874-1875). -/
 def Entry.intent (e : Entry) : Bool := !e.kind.passes
 
-/-- The current-work-feedback class plus stale entries (docs/specs/scheduling.md:252;
+/-- The current-work-feedback class plus stale entries (docs/specs/scheduling.md:266;
 crates/core/src/inbox.rs:1874-1875). -/
 def Entry.passes (e : Entry) : Bool := e.kind.passes
 
@@ -152,7 +152,7 @@ theorem drainAux_rest_sublist (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Ent
           · simp
           · exact (ih b (n + 1) (by_ + e.bytes)).cons e
 
-/-- A command is never drained as input (`unreachable!` at agent.rs:3102). -/
+/-- A command is never drained as input (`unreachable!` at agent.rs:3105). -/
 theorem drainAux_no_action (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Entry) :
     ∀ e ∈ (drainAux M B b n by_ q).1, e.kind.isAction = false := by
   induction q generalizing b n by_ with
@@ -442,7 +442,7 @@ structure Sys where
   /-- `Queue::entries`. -/
   queue : List Entry := []
   /-- Ghost: what the agent took, in the order it took it: drained input slices
-  (agent.rs:3003) and claimed commands (inbox.rs:230-245). -/
+  (agent.rs:3006) and claimed commands (inbox.rs:230-245). -/
   log : List Entry := []
   /-- Ghost: everything producers enqueued, in enqueue order. -/
   sent : List Entry := []
@@ -468,7 +468,7 @@ inductive Step (M B : Nat) : Sys → Label → Sys → Prop
   | enqueue (s : Sys) (k : Kind) (by_ : Nat) :
       Step M B s .enqueue { s with
         queue := s.queue ++ [⟨s.next, k, by_⟩], sent := s.sent ++ [⟨s.next, k, by_⟩], next := s.next + 1 }
-  /-- The agent accepts one bounded slice at a boundary (`Agent::accept_inbox`, agent.rs:3002). -/
+  /-- The agent accepts one bounded slice at a boundary (`Agent::accept_inbox`, agent.rs:3005). -/
   | drain (s : Sys) :
       Step M B s .drain { s with
         queue := (drain M B s.running s.queue).2, log := s.log ++ (drain M B s.running s.queue).1 }
@@ -876,7 +876,7 @@ theorem feedback_accepted_within {M B : Nat} (hM : 0 < M) {k : Nat} {s t : Sys}
 /-! ## What a failed journal commit does (refutation of unconditional "no loss") -/
 
 /-- A failed append removes only the attempted prefix of the eligible slice. The
-per-entry appends return on failure (agent.rs:3033, agent.rs:3092);
+per-entry appends return on failure (agent.rs:3036, agent.rs:3095);
 #144 now restores the unattempted entries instead of dropping them. The `k + 1`
 entry cap models stopping just after attempting entry `k` while retaining the
 unattempted entries in their original positions. -/

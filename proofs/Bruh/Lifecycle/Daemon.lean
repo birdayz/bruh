@@ -2,10 +2,10 @@
   Bruh.Lifecycle.Daemon — what a terminal that closes leaves running.
 
   Models one conversation hosted by a daemon (`Conversation`,
-  crates/web/src/conversation.rs): its watchers (`WatcherGuard`, conversation.rs:3224-3228,
-  3590-3597), the leases RPCs hold on it (`ConversationLease`, conversation.rs:3293-3296,
-  3599-3629), the hub's idle reaper (`Hub::reap`, conversation.rs:4227-4246; `idle_for`,
-  conversation.rs:3498-3512), and the root loop's numbered turns with their `Stopper`
+  crates/web/src/conversation.rs): its watchers (`WatcherGuard`, conversation.rs:3225-3229,
+  3655-3662), the leases RPCs hold on it (`ConversationLease`, conversation.rs:3294-3297,
+  3664-3694), the hub's idle reaper (`Hub::reap`, conversation.rs:4292-4311; `idle_for`,
+  conversation.rs:3499-3513), and the root loop's numbered turns with their `Stopper`
   (crates/core/src/driver.rs:50-74, 294-315).
 
   Proved:
@@ -28,9 +28,9 @@ open Bruh.Lifecycle
 /-- One conversation hosted by a daemon (`Conversation`,
     crates/web/src/conversation.rs:47). -/
 structure Conv where
-  /-- In `Hub::live` (conversation.rs:3945-3953). -/
+  /-- In `Hub::live` (conversation.rs:4010-4018). -/
   live : Bool := true
-  /-- `closing_started` (conversation.rs:3285-3287). -/
+  /-- `closing_started` (conversation.rs:3286-3288). -/
   closing : Bool := false
   /-- Ghost: closed by the idle reaper rather than by a host shutdown. -/
   reaped : Bool := false
@@ -40,7 +40,7 @@ structure Conv where
   leases : Nat := 0
   /-- Queued input, owned operations still running or holding an uncollected
       result, or agents with work (`Activity::has_work`, task.rs:448-457;
-      `Agents::has_work`, crates/agents/src/lib.rs:2325-2329; the inbox). -/
+      `Agents::has_work`, crates/agents/src/lib.rs:2347-2351; the inbox). -/
   work : Bool := false
   /-- A turn is running. -/
   running : Bool := false
@@ -53,17 +53,17 @@ structure Conv where
   deriving DecidableEq, Repr
 
 /-- What clients, the root loop and the hub do to one conversation
-    (conversation.rs:3976-3985 leases, conversation.rs:4227-4246 the reaper,
+    (conversation.rs:4041-4050 leases, conversation.rs:4292-4311 the reaper,
     driver.rs:60-66 stops). -/
 inductive Act where
-  /-- An RPC takes a lease (`acquire_or_with`, conversation.rs:3976-3985). -/
+  /-- An RPC takes a lease (`acquire_or_with`, conversation.rs:4041-4050). -/
   | lease
   | unlease
   /-- `Watch` under a lease (`ConversationLease::watcher`). -/
   | watch
   /-- The attachment ends: `WatcherGuard::drop`. -/
   | detach
-  /-- `Send` under a lease (conversation.rs:3299-3314): refused once closing. -/
+  /-- `Send` under a lease (conversation.rs:3300-3315): refused once closing. -/
   | send
   /-- The root loop starts a turn for queued input (driver.rs:294-297). -/
   | turnStart
@@ -74,22 +74,22 @@ inductive Act where
   | stop (n : Nat)
   /-- Ten minutes pass with nobody watching. -/
   | tick
-  /-- `Hub::reap` (conversation.rs:4227-4246). -/
+  /-- `Hub::reap` (conversation.rs:4292-4311). -/
   | reap
   /-- The host shuts down or the conversation is deleted or switched away
       from: it closes whatever it is doing, by design. -/
   | hostClose
   deriving DecidableEq, Repr
 
-/-- `idle_for` (conversation.rs:3498-3512). -/
+/-- `idle_for` (conversation.rs:3499-3513). -/
 def Conv.idle (c : Conv) : Bool :=
   c.watchers == 0 && c.leases == 0 && !c.running && !c.work && c.quiet
 
 /-- The conversation's step function. Leases and watchers:
-    crates/web/src/conversation.rs:3976-3985, 3599-3629, 3590-3597; `Send`:
-    conversation.rs:3299-3314; the root loop's turns and `Stopper`:
+    crates/web/src/conversation.rs:4041-4050, 3664-3694, 3655-3662; `Send`:
+    conversation.rs:3300-3315; the root loop's turns and `Stopper`:
     crates/core/src/driver.rs:50-74, 294-315; `Hub::reap`:
-    conversation.rs:4227-4246. -/
+    conversation.rs:4292-4311. -/
 def apply (c : Conv) : Act → Conv
   | .lease => if c.live && !c.closing then { c with leases := c.leases + 1 } else c
   | .unlease => if c.leases > 0 then { c with leases := c.leases - 1, quiet := false } else c

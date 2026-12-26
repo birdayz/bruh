@@ -14,9 +14,9 @@ What is modelled
   critical section of the queue lock; the entry carries the generation (inbox.rs:510-512).
 * Acceptance in two steps, as in the code: the agent drains the entry (`drain_tracked`,
   inbox.rs:1856-1908) and later commits it and publishes acceptance (`Agent::accept_inbox`,
-  crates/core/src/agent.rs:3050-3101; `Inbox::accepted_delivery`, inbox.rs:677-693;
+  crates/core/src/agent.rs:3053-3104; `Inbox::accepted_delivery`, inbox.rs:677-693;
   `Ledger::accept`, messaging.rs:204-229). An entry of another generation is discarded instead
-  (agent.rs:3051-3060; `Ledger::discard`, messaging.rs:248-268). A drained entry whose commit
+  (agent.rs:3054-3063; `Ledger::discard`, messaging.rs:248-268). A drained entry whose commit
   was not attempted goes back to the queue (`Drained::retry`, `Drained::drop`,
   inbox.rs:1935-1966).
 * The turn's end (`Inbox::finish_message_turn`, inbox.rs:538-544; `Ledger::settle`,
@@ -145,10 +145,10 @@ def replace (s : Sys) : Sys :=
     msg := fun i => (s.msg i).map (fun m =>
       if m.pend = .no then m else { m with pend := .no, finN := m.finN + 1 }) }
 
-/-- The commit of a drained entry (agent.rs:3050-3101). -/
+/-- The commit of a drained entry (agent.rs:3053-3104). -/
 def commitOne (gen : Nat) (m : Msg) : Msg :=
   if m.gen ≠ gen then
-    -- stale: discarded, never delivered (agent.rs:3051-3060; `Ledger::discard`)
+    -- stale: discarded, never delivered (agent.rs:3054-3063; `Ledger::discard`)
     if m.pend = .unaccepted then { m with entry := .gone, pend := .no, finN := m.finN + 1 }
     else { m with entry := .gone }
   else if m.pend = .unaccepted then
@@ -170,12 +170,12 @@ inductive Step : Sys → Sys → Prop
       Step s { s with msg := set s.msg id (commitOne s.gen m) }
   /-- A drained entry goes back to the queue as it was: an earlier entry of its slice failed, or
   its own commit was refused before it wrote (`Drained::retry`, inbox.rs:1935-1944, from
-  agent.rs:3007-3018, 3130-3134; `Drained::drop`, inbox.rs:1946-1966). -/
+  agent.rs:3010-3021, 3133-3137; `Drained::drop`, inbox.rs:1946-1966). -/
   | retry (s : Sys) (id : Nat) (m : Msg) : s.msg id = some m → m.entry = .inflight →
       Step s { s with msg := set s.msg id { m with entry := .queued } }
-  /-- `finish_message_turn(Completed)` (agent.rs:1853-1855). -/
+  /-- `finish_message_turn(Completed)` (agent.rs:1856-1858). -/
   | turnCompleted (s : Sys) : Step s { s with msg := fun i => (s.msg i).map settleCompleted }
-  /-- `finish_message_turn(Failed | Stopped)` (agent.rs:1856-1859, 1592-1608). -/
+  /-- `finish_message_turn(Failed | Stopped)` (agent.rs:1859-1862, 1592-1608). -/
   | turnFailed (s : Sys) : Step s { s with msg := fun i => (s.msg i).map settleFailed }
   | revoke (s : Sys) (g : Nat) : Step s (revoke s g)
   | close (s : Sys) : Step s (close s)
