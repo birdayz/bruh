@@ -215,6 +215,9 @@ task. The task's completion notice wakes the agent, and the turn it starts
 serves the same held requests, with the same requesters and reply header. The
 answer is the final message of the first turn that ends with no waited-on task
 outstanding; such a turn may wait on further tasks the same way.
+Known gap: #163 (a descendant's reply that joins such a turn after its final
+takes the final from the held request, which is then answered `(no reply)`:
+[`Bruh.Loop.Reply.held_request_loses_its_answer_to_a_joined_reply`](../../proofs/Bruh/Loop/Reply.lean)).
 
 Only an attempted collect counts, not a task merely started in the turn: a
 service (`bash.bg` dev server, a watcher) started while serving a request must
