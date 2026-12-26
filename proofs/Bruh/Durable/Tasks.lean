@@ -26,7 +26,7 @@ Code modelled:
 
 * `crates/core/src/durable.rs:189-205`   the fold of the task facts
 * `crates/core/src/agent.rs:873-953`     `Agent::reattach_tasks`
-* `crates/core/src/task.rs:809-885`      `Tasks::reattach`, `Tasks::restore_lost`
+* `crates/core/src/task.rs:809-886`      `Tasks::reattach`, `Tasks::restore_lost`
 * `crates/core/src/task.rs:1532-1554`    `Tasks::take_notification`
 * `crates/core/src/task.rs:1262-1342`    collecting a result settles the task
 * `crates/core/src/task.rs:275-290`      `Inner::settle`
@@ -114,7 +114,7 @@ inductive Step : St → St → Prop
   /-- Replay (`reattach_tasks`, `crates/core/src/agent.rs:873-953`): every open task of this
   journal is registered again under its handle; one whose spool is here runs
   its call again, which reattaches (`Tasks::reattach`, `crates/core/src/task.rs:809-829`); any
-  other is lost (`Tasks::restore_lost`, `crates/core/src/task.rs:835-885`). -/
+  other is lost (`Tasks::restore_lost`, `crates/core/src/task.rs:835-886`). -/
   | recover (s : St) (ha : s.alive = false) :
       Step s { s with alive := true,
                       table := fun t => if s.opened t then

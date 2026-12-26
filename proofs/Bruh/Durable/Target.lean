@@ -2,18 +2,15 @@
 # Where calls run
 
 An agent's machine tools (`bash`, `read`, `write`, `edit`) run on the computer
-it is attached to. The attachment lives in the executor's memory; since the
-fix for #96 the journal records it (`Fact::Attached`), and whoever opens the
-journal restores it as *attached, not connected*.
+it is attached to. The attachment lives in the executor's memory; the journal
+records it (`Fact::Attached`), and whoever opens the journal restores it as
+*attached, not connected*.
 
 This module states what that buys: a resumed agent is where the journal says;
 while it is attached to a computer it has not reconnected, nothing of its
 machine tools starts anywhere; a start on a computer is always a first start;
 and a call started on a computer is started on the controller only if the
 agent's target was changed while that call was in flight.
-
-Before the fix this module held `ran_there_then_here`, the execution in which
-a call ran on the computer and then again on the controller (issue #96).
 
 Code modelled: `Routed::target` (`crates/computers/src/lib.rs:1371`),
 `Routed::{effect, attached_computer, restore_attachment}`

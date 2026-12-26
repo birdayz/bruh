@@ -6,7 +6,7 @@
   `TaskSettled`. The operation table produces them (task.rs:1467-1482, 1549,
   275-290) and the agent commits them with its next batch
   (`Tasks::take_facts`, task.rs:928-939; `Agent::commit_state`,
-  agent.rs:3250-3303). This file models that queue for one task: the queue
+  agent.rs:3250-3320). This file models that queue for one task: the queue
   treats tasks independently (`take_facts` partitions `started` element by
   element and takes `facts` whole), so one task's facts are a projection.
 
@@ -63,7 +63,7 @@ structure Q where
   deriving DecidableEq, Repr
 
 /-- What produces a task's facts (task.rs:1467-1482, 1548-1552, 275-290) and
-    what commits them (`Agent::commit_state`, agent.rs:3250-3303). -/
+    what commits them (`Agent::commit_state`, agent.rs:3250-3320). -/
 inductive Act where
   /-- `promote` queues `TaskStarted` for the receipt held by call `key`
       (task.rs:1481-1482). -/
@@ -87,7 +87,7 @@ def keyOk (calls : List Nat) : Option Nat → Bool
 
 /-- `take_facts` + `commit_state`: the batch is the results, then the
     `TaskStarted` facts whose call is among them, then *every* other fact
-    queued so far (task.rs:930-938; agent.rs:3278-3284). The spools of settled
+    queued so far (task.rs:930-938; agent.rs:3278-3290). The spools of settled
     tasks are removed right after (agent.rs:3301-3308). -/
 def applyCode (q : Q) : Act → Q
   | .promote key => if q.start = .none then { q with start := .waiting key } else q
@@ -231,7 +231,7 @@ def remaining (calls : List Nat) : List (Option Nat × Kind) → List (Option Na
   | [] => []
   | p :: rest => if keyOk calls p.1 then remaining calls rest else p :: rest
 
-/-- The repair, three small changes to `promote` (task.rs:1444-1488) and
+/-- The repair, three small changes to `promote` (task.rs:1444-1491) and
     `take_facts` (task.rs:928-939):
     1. a `TaskStarted` whose receipt's call is already committed waits for no
        call (`promote`);

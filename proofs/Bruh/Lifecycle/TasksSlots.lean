@@ -6,8 +6,8 @@
   * `handed_off_work_keeps_its_foreground_permit` and `foreground_starvation`:
     the refutation of "background work cannot starve foreground calls"
     (task.rs:28-31). Foreground work that a direct call hands to the
-    background after its foreground wait (crates/core/src/scheduling.rs:107-117) keeps its
-    *foreground* permit: `promote` only changes visibility (task.rs:1444-1488).
+    background after its foreground wait (crates/core/src/scheduling.rs:107-118) keeps its
+    *foreground* permit: `promote` only changes visibility (task.rs:1444-1491).
     Eight such never-ending commands exhaust the pool, and then no foreground
     operation of that agent starts again until one of them ends.
 -/
@@ -95,12 +95,12 @@ theorem slots_bounded (acts : List Act) (p : Pool) : used p (run apply init acts
 
 /-- A direct foreground call that is still running after its foreground wait:
     admitted hidden in the foreground pool (`spawn_foreground`), started, then
-    handed to the background (`promote`, crates/core/src/scheduling.rs:111-117). -/
+    handed to the background (`promote`, crates/core/src/scheduling.rs:111-118). -/
 def handOff (i : Nat) : List Act := [.spawn .fg false, .install i, .start i, .promote i]
 
 /-- Eight such calls (eight servers, watchers or long builds the model
     started with a plain `bash` call), then a ninth foreground call. A trace
-    of `handOff` (crates/core/src/scheduling.rs:107-117); the reproduction
+    of `handOff` (crates/core/src/scheduling.rs:107-118); the reproduction
     `audit/lifecycle/repro/scheduling_tests_f1.rs` runs it against the code. -/
 def starvationTrace : List Act :=
   handOff 0 ++ handOff 1 ++ handOff 2 ++ handOff 3 ++ handOff 4 ++ handOff 5 ++ handOff 6 ++
@@ -117,7 +117,7 @@ theorem handed_off_work_keeps_its_foreground_permit :
 
 /-- The only ways a permit comes back: the command ends (`finish`, then
     `push`), or its aborted worker is dropped (`cancel` then `dropWorker`).
-    The permit lives in the worker's frame (`_slot`, task.rs:1099-1102). -/
+    The permit lives in the worker's frame (`slot`, task.rs:1103-1120). -/
 def releasesFirst8 : Act → Bool
   | .finish i _ => decide (i < 8)
   | .dropWorker i => decide (i < 8)

@@ -7,10 +7,7 @@ any point. This is the Lean port of the parts of
 turns, with the transitions the code takes.
 
 Where an agent's calls run is journaled (`Fact::Attached`), every replay
-restores it, and a rerun's `CallsStarted` is not progress: the fixes for #96
-and #97. Before them this module had a call's effect class depend on an
-attachment the journal did not record, and the two counterexamples
-`ran_there_then_here` and `rerun_crash_loop_unbounded` were theorems of it.
+restores it, and a rerun's `CallsStarted` is not progress.
 
 Code modelled:
 

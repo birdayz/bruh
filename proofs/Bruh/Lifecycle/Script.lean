@@ -314,15 +314,15 @@ theorem ranked_acyclic {α : Type} (r : α → α → Prop) (rank : α → Nat)
     admission. A coordinator awaiting its nested calls and a turn awaiting its
     batch hold neither (`Tasks.coordinator_holds_no_permit`,
     `Admission.waiting_script_holds_no_admission`), so nothing can wait for
-    them through a resource. The permits are task.rs:1099-1102, the admissions
+    them through a resource. The permits are task.rs:1103-1120, the admissions
     crates/script/src/lib.rs:642-648. -/
 inductive Party where
   /-- The outside world: a process exits, a provider, an MCP server or a
       computer answers, the kernel, a timer. Waits for nothing in bruh. -/
   | external
-  /-- A leaf operation running with a permit (task.rs:1140). -/
+  /-- A leaf operation running with a permit (task.rs:1140-1159). -/
   | permitHolder
-  /-- A leaf operation waiting for a permit of its pool (task.rs:1099-1102). -/
+  /-- A leaf operation waiting for a permit of its pool (task.rs:1103-1120). -/
   | queuedLeaf
   /-- A nested call's admission step, or a script's process or filesystem
       runner: tracked, but without a permit (crates/core/src/execution.rs:915-1010,
@@ -337,13 +337,13 @@ inductive Party where
   deriving DecidableEq, Repr
 
 /-- Who may wait for whom, and where the code says so (each edge cites its
-    lines; the first is the tool's future, task.rs:1140). -/
+    lines; the first is the tool's future, task.rs:1140-1159). -/
 inductive WaitsFor : Party → Party → Prop where
   /-- A running tool waits for its own work: `bash` for its process, an MCP
-      tool for its server (the tool's future, task.rs:1140). -/
+      tool for its server (the tool's future, task.rs:1140-1159). -/
   | leaf_external : WaitsFor .permitHolder .external
   /-- A queued operation waits for a permit a running one holds
-      (`acquire_owned`, task.rs:1099-1102). -/
+      (`acquire_owned`, task.rs:1103-1120). -/
   | queued_holder : WaitsFor .queuedLeaf .permitHolder
   /-- Gates and the tool's own I/O (crates/core/src/execution.rs:710-722, 919, 1251-1254). -/
   | tracked_external : WaitsFor .trackedCall .external

@@ -5,16 +5,11 @@ RFC 0035, Bounds: "A turn resumed `MaxAttempts` (3) times without a progress
 fact ends `Failed: kept crashing` ... With unbounded crashes this still
 terminates, because progress facts are finite."
 
-This module proves it for the code with the fix for #97: the attempt count is
+This module proves it: the attempt count is
 reset only by progress that shows in the fold (a model step, a tool result, a
 turn boundary, or the start of a call that had not started) and by a graceful
 hand-off (`Fact::Suspended`), every recovery without either counts one, and
 the count is bounded.
-
-Before the fix `Durable::apply` reset the count on every `CallsStarted`, and a
-rerun commits `CallsStarted` again: this module then held the theorem
-`rerun_crash_loop_unbounded`, the execution in which a turn is recovered for
-ever (issue #97).
 
 Code modelled: `Durable::apply` (`crates/core/src/durable.rs:155-163`, the
 `CallsStarted` arm), `Durable::may_resume` (`crates/core/src/durable.rs:225`),
@@ -155,5 +150,25 @@ theorem exhausted_recovery_fails {s s' : St} (st : Step T s s') (hd : s.v.alive 
     s'.d.working = false := by
   cases st <;> simp_all [St.commit, D.run, D.apply, Vol.restored]
   all_goals omega
+
+/-- **A graceful hand-off is not an attempt.** A step that writes `Suspended`
+is the hand-off of a running turn: it leaves the turn running, the executor
+gone, and the attempt count at zero, whatever it was. So the executor that
+takes the journal next resumes it as attempt one, and a turn survives any
+number of graceful hand-offs. -/
+theorem graceful_handoff_resets_attempts {s s' : St} (st : Step T s s')
+    (hs : s'.d.suspends = s.d.suspends + 1) :
+    s'.d.attempts = 0 ∧ s'.d.working = true ∧ s'.v.alive = false := by
+  cases st
+  case suspend handoff ha hw => exact ⟨rfl, hw, rfl⟩
+  case accept ha hp =>
+    exfalso
+    cases hw : s.d.working <;> simp [St.commitT_d, D.run, D.apply, hw] at hs
+  all_goals
+    exfalso
+    first
+      | (simp [St.commitT_d, St.commit, D.run, D.apply] at hs; done)
+      | (simp [St.commitT_d, St.commit, D.run, D.apply] at hs; omega)
+      | omega
 
 end Bruh.Durable

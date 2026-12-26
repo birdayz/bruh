@@ -633,8 +633,9 @@ the spools and nothing else:
   recovery makes it work
   ([`Bruh.Durable.terminal_stable`](../../proofs/Bruh/Durable/Guarantees.lean)).
 - **Recovering twice.** A second recovery, of the journal that already holds
-  the first one's batch, answers nothing more, changes no answer and runs the
-  same calls again
+  the first one's batch and with no spool created or removed in between
+  (nothing was started, nothing collected), answers nothing more, changes no
+  answer and runs the same calls again
   ([`Bruh.Durable.recover_twice`](../../proofs/Bruh/Durable/Replay.lean)); a
   replay that ends the turn leaves the journal at rest with every call
   answered, so the next one writes nothing
@@ -658,8 +659,11 @@ the spools and nothing else:
   ([`Bruh.Durable.crash_loop_bounded`](../../proofs/Bruh/Durable/CrashLoop.lean)),
   and the executor that takes it after that ends it as failed
   ([`Bruh.Durable.exhausted_recovery_fails`](../../proofs/Bruh/Durable/CrashLoop.lean)).
-  A graceful hand-off (`Suspended`) starts the count again: only the other
-  exits count ([Bounds](../rfcs/0035-durable-execution.md#bounds)).
+  A graceful hand-off (`Suspended`) starts the count again, so a turn
+  survives any number of them
+  ([`Bruh.Durable.graceful_handoff_resets_attempts`](../../proofs/Bruh/Durable/CrashLoop.lean)):
+  only the other exits count
+  ([Bounds](../rfcs/0035-durable-execution.md#bounds)).
 - **Progress.** While the executor stays up, takes a step whenever one is
   enabled, and every tool it invoked returns and every supervised command it
   waits for ends, every unanswered call has its result in the journal within

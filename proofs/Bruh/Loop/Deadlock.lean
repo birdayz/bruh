@@ -22,7 +22,7 @@ What is modelled
   the turn consumed (crates/agents/src/lib.rs:3490-3518).
 * `timeout`: a wait stops blocking its requester because its script reached a deadline or was
   handed to the background (`FOREGROUND_WAIT` = 120 s, crates/core/src/tool.rs:1135,
-  crates/core/src/scheduling.rs:107-118; script wall time, crates/script/src/lib.rs:71-72,
+  crates/core/src/scheduling.rs:107-119; script wall time, crates/script/src/lib.rs:71-72,
   312-325). The request stays owed; its reply goes to the requester's inbox.
 
 What the model hides, and the assumptions the theorems rest on
@@ -67,7 +67,7 @@ def consume (b : Nat) (sel : Wait → Bool) (w : Wait) : Wait :=
 /-- The transitions. `guard a b`: `a` may await `b`. `deadlines`: waits can time out.
 `ask`: crates/agents/src/lib.rs:1877-1949; `start`, `accept`: lib.rs:3143-3177 and
 crates/core/src/agent.rs:2936-3045; `finish`: lib.rs:3490-3518; `timeout`:
-crates/core/src/scheduling.rs:107-118. -/
+crates/core/src/scheduling.rs:107-119. -/
 inductive Step (guard : Nat → Nat → Prop) (deadlines : Bool) : Sys → Sys → Prop
   | ask (s : Sys) (a b : Nat) (blocking : Bool) (f : Nat) :
       a ∈ s.active → guard a b → s.fuel = f + 1 →

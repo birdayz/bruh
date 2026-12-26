@@ -23,7 +23,7 @@ What is modelled
 * Revocation by an owner handle (`Recipient::revoke`, messaging.rs:111-113; `revoke_messages`,
   inbox.rs:538-545, with the identity check at inbox.rs:600-602), the end of the agent
   (`close_messages`, inbox.rs:547-554), and replacement of the conversation
-  (`replace_session_identity`, inbox.rs:1125-1178).
+  (`replace_session_identity`, inbox.rs:1125-1179).
 
 What the model hides
 * The transport, its durable receipt/outcome ledger and waiters (`crates/web/src/session_messaging.rs`):
@@ -130,7 +130,7 @@ def revoke (s : Sys) (g : Nat) : Sys :=
 /-- Models `Inbox::close_messages` (inbox.rs:547-554), from `Agent::drop` (agent.rs:302-306). -/
 def close (s : Sys) : Sys := { s with live := false, msg := fun i => (s.msg i).map settleAll }
 
-/-- Models `Inbox::replace_session_identity` (inbox.rs:1125-1178): everything pending is settled
+/-- Models `Inbox::replace_session_identity` (inbox.rs:1125-1179): everything pending is settled
 `Discarded`, the generation advances, the new incarnation is live. Queued plugin entries stay,
 now stale (inbox.rs:1160-1169). -/
 def replace (s : Sys) : Sys :=

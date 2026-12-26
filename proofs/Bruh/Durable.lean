@@ -12,7 +12,7 @@ mechanism; each models the code at the cited commit.
 | `Safety` | its invariant | `Step.inv` |
 | `Guarantees` | what the invariant gives | `Reach.inv`, `write_ahead`, `at_most_once_effectful`, `at_most_once_detached`, `started_if_ran`, `honest_result`, `lost_only_when_unsafe`, `cut_off_only_detached`, `refused_only_routed`, `attempts_bounded`, `complete_at_rest`, `nothing_survives_exit`, `terminal_stable` |
 | `Replay` | recovery is idempotent | `recover_twice`, `replay_ending_settles` |
-| `CrashLoop` | the resume bound | `no_progress_step`, `crash_loop_bounded`, `exhausted_recovery_fails` |
+| `CrashLoop` | the resume bound | `no_progress_step`, `crash_loop_bounded`, `exhausted_recovery_fails`, `graceful_handoff_resets_attempts` |
 | `Target` | where calls run, across an attachment and a restart | `resumed_target`, `controller_start_is_local`, `resumed_attached_starts_nothing_here`, `remote_start_is_first`, `remote_at_most_once`, `never_both_unless_moved` |
 | `Phase` | a resumed turn waits for what the live one did | `recovered_eq_live` |
 | `Inbox` | the durable inbox: accepted once, never lost | `accepted_once`, `never_lost`, `queue_is_unaccepted_store` |
