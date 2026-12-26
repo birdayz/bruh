@@ -244,6 +244,7 @@ pub(super) fn conversation(directory: &std::path::Path) -> Arc<Conversation> {
         in_flight: AtomicUsize::new(0),
         last_watched: Mutex::new(Instant::now()),
         closing_started: CancellationToken::new(),
+        halted: tokio_util::sync::CancellationToken::new(),
         closed: CancellationToken::new(),
         tasks: Mutex::new(Vec::new()),
         server: std::sync::Weak::new(),

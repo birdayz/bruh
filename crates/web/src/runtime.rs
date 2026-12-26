@@ -39,10 +39,17 @@ impl SessionAgent {
             secrets.revoke_by_ref(None);
         }
         if let Some(resources) = self.resources.take() {
-            resources.close().await;
+            // Bounded like every other step of a close: resources that do not
+            // finish in time are dropped, which is their hard teardown.
+            let _ = tokio::time::timeout(RESOURCES_DEADLINE, resources.close()).await;
         }
     }
 }
+
+/// How long [`SessionAgent::close`] waits for its resources (MCP servers,
+/// computer connections, configuration) to close before dropping them.
+pub(crate) const RESOURCES_DEADLINE: std::time::Duration =
+    std::time::Duration::from_secs(2 * bruh_core::process::GRACE.as_secs());
 
 #[derive(Default)]
 pub struct ModelInfo {
@@ -53,4 +60,45 @@ pub struct ModelInfo {
     pub default_effort: Option<String>,
     pub display_name: Option<String>,
     pub unavailable_models: Vec<bruh_core::provider::UnavailableModel>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Resources whose close never returns.
+    struct Stuck;
+    #[async_trait::async_trait]
+    impl Resources for Stuck {
+        async fn close(self: Box<Self>) {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// A close is bounded however its resources behave (#109): what has not
+    /// closed by `RESOURCES_DEADLINE` is dropped.
+    #[tokio::test(start_paused = true)]
+    async fn resources_that_never_close_are_dropped_at_the_deadline() {
+        let agent = Agent::new(
+            Arc::new(bruh_core::mock::Mock::new(
+                serde_json::from_str(r#"{"steps":[]}"#).unwrap(),
+            )),
+            bruh_core::Registry::new(),
+            bruh_core::ToolCtx { cwd: "/".into() },
+        );
+        let session = SessionAgent {
+            agent,
+            resources: Some(Box::new(Stuck)),
+            agents: None,
+            browsers: None,
+            secrets: None,
+            mcp: None,
+            computers: None,
+        };
+        let started = tokio::time::Instant::now();
+        tokio::time::timeout(RESOURCES_DEADLINE * 2, session.close())
+            .await
+            .expect("the close waited past its resources' deadline");
+        assert!(started.elapsed() >= RESOURCES_DEADLINE);
+    }
 }

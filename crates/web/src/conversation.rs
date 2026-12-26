@@ -81,6 +81,9 @@ pub(crate) struct Conversation {
     in_flight: AtomicUsize,
     last_watched: Mutex<Instant>,
     closing_started: CancellationToken,
+    /// Ends the root's loop. A close cancels it with `closed`; a host
+    /// shutdown first, before any grace starts (see [`Hub::end_all`]).
+    halted: CancellationToken,
     closed: CancellationToken,
     /// The tasks that run it; awaited when it closes.
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -2119,6 +2122,7 @@ impl Conversation {
             in_flight: AtomicUsize::new(0),
             last_watched: Mutex::new(Instant::now()),
             closing_started: CancellationToken::new(),
+            halted: CancellationToken::new(),
             closed: CancellationToken::new(),
             tasks: Mutex::new(Vec::new()),
             server: Arc::downgrade(server),
@@ -2169,6 +2173,7 @@ impl Conversation {
             tokio::spawn(async move {
                 let mut driver = driver;
                 let closed = conversation.closed.clone();
+                let halted = conversation.halted.clone();
                 let fold = async {
                     loop {
                         tokio::select! {
@@ -2176,7 +2181,7 @@ impl Conversation {
                                 Some(news) => conversation.root_news(news).await,
                                 None => break,
                             },
-                            _ = closed.cancelled() => break,
+                            _ = halted.cancelled() => break,
                         }
                     }
                     // Dropping the handle ends the loop, stopping a turn.
@@ -2188,6 +2193,11 @@ impl Conversation {
                 // journal still must not be written through this agent again.
                 if suspend.load(Ordering::SeqCst) && !session.agent.is_suspended() {
                     session.agent.suspend();
+                }
+                // Halted ahead of a host shutdown: its agents are suspended
+                // first, so attaching an empty root cannot stop them.
+                if halted.is_cancelled() {
+                    closed.cancelled().await;
                 }
                 if let Some(agents) = &session.agents {
                     agents.attach_root(Inbox::new(), None);
@@ -3549,16 +3559,21 @@ impl Conversation {
         self.close_as(false).await;
     }
 
-    /// Close for a host shutdown (RFC 0035): the turn the root is running is
-    /// suspended, not stopped. Only `Suspended` is recorded (the next resume
-    /// is a hand-off, not a crash attempt), so its journal still says it is
-    /// running and the next executor continues it. What the
-    /// turn started still dies with the host, at the same grace; recovery
-    /// answers such calls as lost or runs them again.
-    pub(crate) async fn suspend(&self) {
-        self.close_as(true).await;
+    /// The first step of a host shutdown, taken for every conversation
+    /// before any of them starts a grace: the root's loop ends and a running
+    /// turn is suspended where it is, so no turn takes another step while
+    /// processes anywhere are being signalled.
+    pub(crate) fn halt_for_suspend(&self) {
+        self.mark_closing();
+        self.suspend.store(true, Ordering::SeqCst);
+        self.halted.cancel();
     }
 
+    /// Close, or with `suspend` close for a host shutdown (RFC 0035): the
+    /// turn the root is running is suspended, not stopped. Only `Suspended` is
+    /// recorded (the next resume is a hand-off, not a crash attempt), so its
+    /// journal still says it is running and the next executor continues it. What the turn started still dies with the host, at the
+    /// same grace; recovery answers such calls as lost or runs them again.
     async fn close_as(&self, suspend: bool) {
         self.mark_closing();
         self.closing
@@ -3573,7 +3588,7 @@ impl Conversation {
                     // The root's loop ends first, so no process dying under
                     // the turn lets it record a result or move on. Its
                     // processes get their grace when the session closes.
-                    self.suspend.store(true, Ordering::SeqCst);
+                    self.halt_for_suspend();
                     if let Some(agents) = &self.agents {
                         suspend_agents(agents, grace).await;
                     }
@@ -3585,6 +3600,7 @@ impl Conversation {
                         None => self.processes.terminate(grace).await,
                     }
                 }
+                self.halted.cancel();
                 self.closed.cancel();
                 let tasks: Vec<_> = self.tasks.lock().unwrap().drain(..).collect();
                 for task in tasks {
@@ -4269,6 +4285,9 @@ impl Hub {
         self.end_all(false).await;
     }
 
+    /// Every conversation closes at once, so the bound is one grace, not
+    /// one per conversation (lifecycle.md). A suspension halts every root's
+    /// turn before any grace starts.
     async fn end_all(&self, suspend: bool) {
         let all: Vec<_> = {
             let mut live = self.live.lock().unwrap();
@@ -4276,17 +4295,18 @@ impl Hub {
                 .filter_map(|(_, cell)| {
                     let conversation = cell.get().cloned()?;
                     conversation.mark_closing();
+                    if suspend {
+                        conversation.halt_for_suspend();
+                    }
                     Some(conversation)
                 })
                 .collect()
         };
-        for conversation in all {
-            if suspend {
-                conversation.suspend().await;
-            } else {
-                conversation.close().await;
-            }
-        }
+        futures_util::future::join_all(
+            all.iter()
+                .map(|conversation| conversation.close_as(suspend)),
+        )
+        .await;
     }
 }
 

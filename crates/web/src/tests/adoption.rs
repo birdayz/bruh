@@ -314,3 +314,28 @@ async fn an_idle_session_with_an_open_background_task_is_adopted() {
     );
     next.close().await;
 }
+
+/// A host shutdown suspends every conversation's running turn, however many
+/// close at once (#109): both journals still say their turn is running, and
+/// neither recorded an outcome.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shutdown_suspends_every_running_turn_of_concurrent_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, probe) = host(
+        dir.path(),
+        json!([{"calls":[{"id":"c1","name":"probe","args":"{}"}]}]),
+        true,
+        false,
+    );
+    let (first, second) = (create(&server).await, create(&server).await);
+    send(&server, &first, "go").await;
+    send(&server, &second, "go").await;
+    until_true("both tools started", || probe.runs.load(Ordering::SeqCst) >= 2).await;
+    let paths = [server.path(&first).unwrap(), server.path(&second).unwrap()];
+    server.close().await;
+    for path in &paths {
+        let fold = Durable::fold(&server.store.load(path).unwrap().records);
+        assert!(fold.working, "the shutdown ended a turn: {path:?}");
+        assert_eq!(fold.last, None);
+    }
+}
