@@ -2,14 +2,14 @@
   Bruh.Lifecycle.Tree — the agents table as an ownership tree.
 
   Models `bruh_agents::Agents` (crates/agents/src/lib.rs): the table of live
-  agents of one session (`Table::slots`, lib.rs:535-565), creation in two critical
-  sections around an await (`build_agent` lib.rs:1481-1619: `reserve` lib.rs:2784-2792, then
-  `install` lib.rs:1623-1716), `delete_as` (lib.rs:2091-2160), `Shared::close` (lib.rs:451-463) and
-  `attach_root` (lib.rs:985-1024).
+  agents of one session (`Table::slots`, lib.rs:535-567), creation in two critical
+  sections around an await (`build_agent` lib.rs:1483-1621: `reserve` lib.rs:2806-2814, then
+  `install` lib.rs:1625-1719), `delete_as` (lib.rs:2113-2182), `Shared::close` (lib.rs:451-463) and
+  `attach_root` (lib.rs:987-1026).
 
   The root is agent `0`; it has no slot and is always live. A slot records its
   chain of ancestors, parent first, ending in the root: the abstraction of the
-  parent-name walk of `is_descendant` (lib.rs:2730-2743), justified by
+  parent-name walk of `is_descendant` (lib.rs:2752-2765), justified by
   `tree_is_closed`, which says the walk only ever meets live slots.
 
   Proved, for every interleaving of creations, deletions, closes and session
@@ -25,7 +25,10 @@
     cannot install after it;
   * `dead_creator_cannot_install` — a creation in flight whose creator was
     deleted (or retired any other way) never installs, even if a new agent
-    takes the creator's name.
+    takes the creator's name;
+  * `suspending_table_admits_nothing`, `suspension_gains_no_agent` — once a
+    suspension has read the table, no creation installs, so the agents it
+    asks are the agents it retires.
 -/
 import Bruh.Lifecycle.Basic
 
@@ -33,7 +36,7 @@ namespace Bruh.Lifecycle.Tree
 
 open Bruh.Lifecycle
 
-/-- A live agent (`Slot`, crates/agents/src/lib.rs:646-679). -/
+/-- A live agent (`Slot`, crates/agents/src/lib.rs:648-681). -/
 structure Slot where
   name : Nat
   /-- `SlotSpec::parent`: its creator. -/
@@ -44,66 +47,69 @@ structure Slot where
   ancestors : List Nat
   deriving DecidableEq, Repr
 
-/-- A creation in flight: between `reserve` (crates/agents/src/lib.rs:2784-2792)
-    and `install` (crates/agents/src/lib.rs:1623-1716). -/
+/-- A creation in flight: between `reserve` (crates/agents/src/lib.rs:2806-2814)
+    and `install` (crates/agents/src/lib.rs:1625-1719). -/
 structure Build where
   name : Nat
   creator : Nat
-  /-- The creator's incarnation, for `check_life` (lib.rs:590-605); none for the root. -/
+  /-- The creator's incarnation, for `check_life` (lib.rs:592-607); none for the root. -/
   creatorLife : Option Nat
-  /-- `Life::generation` of the build (lib.rs:2786-2789). -/
+  /-- `Life::generation` of the build (lib.rs:2808-2811). -/
   gen : Nat
   deriving DecidableEq, Repr
 
-/-- The agents table (`Table`, crates/agents/src/lib.rs:535-565) with
+/-- The agents table (`Table`, crates/agents/src/lib.rs:535-567) with
     `Shared::closed`. -/
 structure Table where
   /-- `Table::generation`, bumped by `attach_root`. -/
   gen : Nat := 0
   /-- `Shared::closed`. -/
   closed : Bool := false
+  /-- `Table::suspending` (lib.rs:544): a suspension has read the table. -/
+  suspending : Bool := false
   slots : List Slot := []
   /-- Creations in flight, of this generation or an older one. -/
   builds : List Build := []
   nextLife : Nat := 0
   deriving DecidableEq, Repr
 
-/-- The table's operations: `reserve` (crates/agents/src/lib.rs:2784-2792),
-    `install` (lib.rs:1623-1716), `delete_as` (lib.rs:2091-2160),
-    `Shared::close` (lib.rs:451-463), `attach_root` (lib.rs:985-1024). -/
+/-- The table's operations: `reserve` (crates/agents/src/lib.rs:2806-2814),
+    `install` (lib.rs:1625-1719), `delete_as` (lib.rs:2113-2182),
+    `Shared::close` (lib.rs:451-463), `attach_root` (lib.rs:987-1026). -/
 inductive Act where
   /-- `build_agent`'s first critical section: `creator` reserves `name`. -/
   | reserve (name creator : Nat)
   /-- `install`: the creation of `name` completes. -/
   | install (name : Nat)
-  /-- The creation fails or is dropped (`Reservation::drop`, lib.rs:2802-2817). -/
+  /-- The creation fails or is dropped (`Reservation::drop`, lib.rs:2824-2839). -/
   | abandon (name : Nat)
   | delete (name : Nat)
   /-- `Shared::close`: `Agents::shutdown`, `suspend`, the last owner's drop. -/
   | close
   /-- `attach_root`: the root changed session. -/
   | attachRoot
+  /-- `Agents::suspend` reads the table and fences it, in one critical
+      section (lib.rs:857-865). -/
+  | suspendSnapshot
   deriving DecidableEq, Repr
 
-/-- The slot of `name` in `Table::slots` (crates/agents/src/lib.rs:535-565). -/
+/-- The slot of `name` in `Table::slots` (crates/agents/src/lib.rs:535-567). -/
 def slotOf (t : Table) (name : Nat) : Option Slot := t.slots.find? (fun s => s.name == name)
 
 /-- `name` is live: the root, or it has a slot (`Table::slots`,
-    crates/agents/src/lib.rs:535-565). -/
+    crates/agents/src/lib.rs:535-567). -/
 def live (t : Table) (name : Nat) : Bool := name == 0 || (slotOf t name).isSome
 
-/-- `name_taken` (crates/agents/src/lib.rs:2748-2761): a slot, or a creation
+/-- `name_taken` (crates/agents/src/lib.rs:2770-2783): a slot, or a creation
     of this generation. -/
 def taken (t : Table) (name : Nat) : Bool :=
   (slotOf t name).isSome || t.builds.any (fun b => b.name == name && b.gen == t.gen)
 
-/-- `install`'s admission (crates/agents/src/lib.rs:1633-1656) for build `b`.
-    Since #155, Rust also refuses installation from the suspension snapshot
-    onward. Until the model follows ([#158](https://github.com/birdayz/bruh/issues/158)),
-    allowing those extra installs makes the model an over-approximation for
-    its ownership safety theorems. -/
+/-- `install`'s admission (crates/agents/src/lib.rs:1635-1659) for build `b`:
+    refused once the table is closed or a suspension has read it
+    (lib.rs:1636-1643). -/
 def admits (t : Table) (b : Build) : Bool :=
-  !t.closed && b.gen == t.gen &&
+  !t.closed && !t.suspending && b.gen == t.gen &&
   (match b.creatorLife with
    | none => b.creator == 0
    | some l => (slotOf t b.creator).any (fun s => s.life == l)) &&
@@ -111,22 +117,22 @@ def admits (t : Table) (b : Build) : Bool :=
 
 /-- The chain a new slot records: its creator, then the creator's own chain.
     The abstraction of the parent-name walk of `is_descendant`
-    (crates/agents/src/lib.rs:2730-2743). -/
+    (crates/agents/src/lib.rs:2752-2765). -/
 def ancestorsOf (t : Table) (creator : Nat) : List Nat :=
   match slotOf t creator with
   | some s => creator :: s.ancestors
   | none => [creator]
 
-/-- `is_descendant` (crates/agents/src/lib.rs:2730-2743): `name` is below `a`. -/
+/-- `is_descendant` (crates/agents/src/lib.rs:2752-2765): `name` is below `a`. -/
 def below (a : Nat) (s : Slot) : Bool := s.ancestors.contains a
 
 /-- The slots `delete_as` retires: `a` and everything below it
-    (crates/agents/src/lib.rs:2119-2131). -/
+    (crates/agents/src/lib.rs:2141-2153). -/
 def doomed (a : Nat) (s : Slot) : Bool := s.name == a || below a s
 
 /-- The table's step function: one case per critical section of
-    crates/agents/src/lib.rs:1481-1716 (creation), lib.rs:2091-2160 (deletion),
-    lib.rs:451-463 (close) and lib.rs:985-1024 (session switch), as listed at `Act`. -/
+    crates/agents/src/lib.rs:1483-1719 (creation), lib.rs:2113-2182 (deletion),
+    lib.rs:451-463 (close) and lib.rs:987-1026 (session switch), as listed at `Act`. -/
 def apply (t : Table) : Act → Table
   | .reserve name creator =>
     if name != 0 && !taken t name && live t creator then
@@ -151,6 +157,7 @@ def apply (t : Table) : Act → Table
     else t
   | .close => { t with closed := true, slots := [] }
   | .attachRoot => { t with slots := [], gen := t.gen + 1 }
+  | .suspendSnapshot => { t with suspending := true }
 
 /-! ## The invariant -/
 
@@ -215,7 +222,7 @@ theorem wf_step (t : Table) (a : Act) (w : Wf t) : Wf (apply t a) := by
       · rename_i hadm
         simp only [admits, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, bne_iff_ne,
           ne_eq] at hadm
-        obtain ⟨⟨⟨⟨hopen, hgen⟩, hcre⟩, hfree⟩, hname⟩ := hadm
+        obtain ⟨⟨⟨⟨⟨hopen, _⟩, hgen⟩, hcre⟩, hfree⟩, hname⟩ := hadm
         refine ⟨?_, ?_, ?_, ?_, ?_⟩
         · intro s hs
           simp only [List.mem_append, List.mem_singleton] at hs
@@ -289,6 +296,7 @@ theorem wf_step (t : Table) (a : Act) (w : Wf t) : Wf (apply t a) := by
     · intro s hs; simp [apply] at hs
     · intro s hs; simp [apply] at hs
     · intro b hbm; exact Nat.le_succ_of_le (hb b hbm)
+  | suspendSnapshot => exact ⟨hn, hp, hc, hb, hr⟩
 
 theorem wf_run (acts : List Act) : Wf (run apply {} acts) :=
   invariant_run apply Wf wf_step acts {} wf_init
@@ -317,7 +325,7 @@ theorem delete_removes_subtree (t : Table) (a : Nat) (hopen : t.closed = false)
 
 /-- **`closed_table_is_empty`.** Once `Shared::close` ran, the table holds no
     agent, in that state and every later one: a creation still in flight
-    cannot install (lib.rs:1634-1640). -/
+    cannot install (lib.rs:1636-1643). -/
 theorem closed_table_is_empty (acts more : List Act)
     (hc : (run apply {} acts).closed = true) :
     (run apply (run apply {} acts) more).slots = [] := by
@@ -334,6 +342,7 @@ theorem closed_table_is_empty (acts more : List Act)
     | delete a => simp only [apply]; split <;> simp [h]
     | close => simp [apply]
     | attachRoot => simp [apply, h]
+    | suspendSnapshot => simp [apply, h]
   have hc' := invariant_run apply (fun t => t.closed = true) stable more _ hc
   rw [← run_append] at hc' ⊢
   exact (wf_run (acts ++ more)).closed_empty hc'
@@ -375,6 +384,7 @@ theorem dead_life_stays_dead (l : Nat) (t : Table) (a : Act)
     · exact ⟨hle, hno⟩
   | close => exact ⟨hle, by intro s hs; simp [apply] at hs⟩
   | attachRoot => exact ⟨hle, by intro s hs; simp [apply] at hs⟩
+  | suspendSnapshot => exact ⟨hle, hno⟩
 
 /-- **`dead_creator_cannot_install`.** If the incarnation `l` of a creator is
     no longer in the table (it was deleted, or the table was closed or
@@ -395,5 +405,42 @@ theorem dead_creator_cannot_install (t : Table) (l : Nat) (more : List Act)
       have := hno s (slotOf_mem hs).1
       simp [this]
   simp [admits, hb, hcre]
+
+/-- **`suspending_table_admits_nothing`.** Once a suspension has read the
+    table, no creation installs: one that was in flight is refused. -/
+theorem suspending_table_admits_nothing (t : Table) (b : Build) (h : t.suspending = true) :
+    admits t b = false := by
+  simp [admits, h]
+
+/-- **`suspension_gains_no_agent`.** From the moment a suspension reads the
+    table, in every continuation, every agent in the table was in it then:
+    the agents a suspension asks are the agents it retires (#152). -/
+theorem suspension_gains_no_agent (t : Table) (more : List Act) (h : t.suspending = true) :
+    ∀ s ∈ (run apply t more).slots, s ∈ t.slots := by
+  have step : ∀ (u : Table) (a : Act),
+      (u.suspending = true ∧ ∀ s ∈ u.slots, s ∈ t.slots) →
+      ((apply u a).suspending = true ∧ ∀ s ∈ (apply u a).slots, s ∈ t.slots) := by
+    intro u a ⟨hs, hsub⟩
+    cases a with
+    | reserve name creator => simp only [apply]; split <;> exact ⟨hs, hsub⟩
+    | install name =>
+      simp only [apply]
+      split
+      · exact ⟨hs, hsub⟩
+      · rename_i b _
+        have hno : admits u b = false := suspending_table_admits_nothing u b hs
+        simp only [hno]
+        exact ⟨hs, hsub⟩
+    | abandon name => exact ⟨hs, hsub⟩
+    | delete a =>
+      simp only [apply]
+      split
+      · exact ⟨hs, fun s h => hsub s (List.mem_filter.mp h).1⟩
+      · exact ⟨hs, hsub⟩
+    | close => exact ⟨hs, by intro s h; simp [apply] at h⟩
+    | attachRoot => exact ⟨hs, by intro s h; simp [apply] at h⟩
+    | suspendSnapshot => exact ⟨rfl, hsub⟩
+  exact (invariant_run apply (fun u => u.suspending = true ∧ ∀ s ∈ u.slots, s ∈ t.slots)
+    step more t ⟨h, fun s hs => hs⟩).2
 
 end Bruh.Lifecycle.Tree

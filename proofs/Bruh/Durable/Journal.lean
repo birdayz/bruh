@@ -13,18 +13,18 @@ whole or not at all.
 
 Code modelled (paths relative to the repository root):
 
-* `crates/session-store/src/journal.rs:251-265`  `Journal::append` (one line, one write)
+* `crates/session-store/src/journal.rs:284-298`  `Journal::append` (one line, one write)
 * `crates/session-store/src/file_writer.rs:134-145` `FileWriter::record` (append, then sync)
-* `crates/session-store/src/journal.rs:389-497`  `scan` / `scan_with`
-* `crates/session-store/src/journal.rs:231-249`  `Journal::reopen` (truncate, terminate)
-* `crates/session-store/src/journal.rs:160-191`  `Record::flatten` (batches to logical records)
+* `crates/session-store/src/journal.rs:422-530`  `scan` / `scan_with`
+* `crates/session-store/src/journal.rs:264-282`  `Journal::reopen` (truncate, terminate)
+* `crates/session-store/src/journal.rs:190-221`  `Record::flatten` (batches to logical records)
 -/
 
 namespace Bruh.Durable.Journal
 
 /-- What decoding one line says.
 Models `decode::record` (`crates/session-store/src/journal/decode.rs:27-32`) as
-classified by the scan (`crates/session-store/src/journal.rs:419-427`):
+classified by the scan (`crates/session-store/src/journal.rs:452-460`):
 a record, a syntactically incomplete value (`serde_json::Error::is_eof`), or
 anything else. -/
 inductive Decoded (ρ : Type) where
@@ -36,7 +36,7 @@ inductive Decoded (ρ : Type) where
 
 * `enc_no_nl`: an encoded record contains no newline. serde_json's compact
   writer escapes control characters inside strings and emits no whitespace
-  (`serde_json::to_vec`, used at `crates/session-store/src/journal.rs:258`).
+  (`serde_json::to_vec`, used at `crates/session-store/src/journal.rs:291`).
 * `dec_enc`: a record decodes to itself (round trip of `Record`).
 * `dec_torn`: a proper, non-empty prefix of an encoded record is reported as
   *incomplete* (`is_eof`), never as a record and never as malformed. The encoding
@@ -55,7 +55,7 @@ structure Codec (α ρ : Type) where
   dec_torn : ∀ r p t, p ++ t = enc r → p ≠ [] → t ≠ [] → dec p = .eof
 
 /-- The running result of a scan.
-Models `Scan` (`crates/session-store/src/journal.rs:318-322`) together with the records visited:
+Models `Scan` (`crates/session-store/src/journal.rs:351-355`) together with the records visited:
 `valid` is the file up to `valid_end`, `terminated` whether the last valid
 record ended in a newline. -/
 structure Scan (α ρ : Type) where
@@ -67,18 +67,18 @@ variable {α ρ : Type}
 
 /-- Scan the remaining bytes; `cur` is the line read so far.
 
-Models the loop of `scan_with`/`decode_share` (`crates/session-store/src/journal.rs:415-433`, `journal.rs:535-556`):
+Models the loop of `scan_with`/`decode_share` (`crates/session-store/src/journal.rs:448-466`, `journal.rs:568-589`):
 
 * a line that ends in a newline must decode, or the scan fails
-  (`crates/session-store/src/journal.rs:423-427`: "invalid journal record");
+  (`crates/session-store/src/journal.rs:456-460`: "invalid journal record");
 * a final line with no newline that decodes is a record, and is remembered as
-  unterminated (`crates/session-store/src/journal.rs:420`, `journal.rs:429-430`);
+  unterminated (`crates/session-store/src/journal.rs:453`, `journal.rs:462-463`);
 * a final line with no newline that is incomplete ends the scan: it is the torn
-  tail (`crates/session-store/src/journal.rs:422`);
+  tail (`crates/session-store/src/journal.rs:455`);
 * a final line with no newline that is malformed fails the scan.
 
 The parallel decoding of shares is not modelled: it visits lines in file order
-and stops at the first failure (`crates/session-store/src/journal.rs:388`, `journal.rs:393-395`). -/
+and stops at the first failure (`crates/session-store/src/journal.rs:421`, `journal.rs:426-428`). -/
 def scanAux [DecidableEq α] (c : Codec α ρ) : List α → List α → Scan α ρ → Option (Scan α ρ)
   | [], [], s => some s
   | [], cur@(_ :: _), s =>
@@ -94,25 +94,25 @@ def scanAux [DecidableEq α] (c : Codec α ρ) : List α → List α → Scan α
     else scanAux c bs (cur ++ [b]) s
 
 /-- Scan a journal body. The header line is taken as read and terminated
-(`header_line`, `crates/session-store/src/journal.rs:292-312`; an unterminated but complete header is
+(`header_line`, `crates/session-store/src/journal.rs:325-345`; an unterminated but complete header is
 terminated by `reopen` exactly as an unterminated record is). -/
 def scan [DecidableEq α] (c : Codec α ρ) (file : List α) : Option (Scan α ρ) :=
   scanAux c file [] ⟨[], [], true⟩
 
 /-- What a finished scan leaves on disk and replays.
-Models the tail of `Journal::reopen` (`crates/session-store/src/journal.rs:235-241`): the file is cut at
+Models the tail of `Journal::reopen` (`crates/session-store/src/journal.rs:268-274`): the file is cut at
 `valid_end` and a missing final newline is written. -/
 def finish (c : Codec α ρ) (s : Scan α ρ) : List α × List ρ :=
   (if s.terminated then s.valid else s.valid ++ [c.nl], s.recs)
 
 /-- What reopening leaves on disk, and the records it replays.
-Models `Journal::reopen` (`crates/session-store/src/journal.rs:231-249`). `none` is the refusal to open
+Models `Journal::reopen` (`crates/session-store/src/journal.rs:264-282`). `none` is the refusal to open
 (a malformed complete record: "an error before any file modification"). -/
 def reopen [DecidableEq α] (c : Codec α ρ) (file : List α) : Option (List α × List ρ) :=
   (scan c file).map (finish c)
 
 /-- The bytes of a sequence of committed lines.
-Models repeated `Journal::append` (`crates/session-store/src/journal.rs:258-262`): each record's JSON
+Models repeated `Journal::append` (`crates/session-store/src/journal.rs:291-295`): each record's JSON
 followed by one newline. -/
 def lines (c : Codec α ρ) : List ρ → List α
   | [] => []
@@ -380,9 +380,9 @@ theorem reopen_idempotent (c : Codec α ρ) (rs : List ρ) (q t : List α)
 /-! ## Batches
 
 A line is one `append_records` group. The logical journal is the concatenation
-of the groups (`Record::flatten`, `crates/session-store/src/journal.rs:160-191`; `Loaded.records`). -/
+of the groups (`Record::flatten`, `crates/session-store/src/journal.rs:190-221`; `Loaded.records`). -/
 
-/-- The logical records of a list of committed batches. (`crates/session-store/src/journal.rs:160`). -/
+/-- The logical records of a list of committed batches. (`crates/session-store/src/journal.rs:190`). -/
 def logical {φ : Type} (batches : List (List φ)) : List φ := batches.flatten
 
 /-- **Batches are atomic.** After any crash the replayed logical journal is the

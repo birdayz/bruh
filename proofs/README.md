@@ -49,19 +49,17 @@ invariant and `Guarantees` what follows from it; `Target` is where calls run;
 `Replay`, `CrashLoop`, `Phase`, `Inbox`, `Tasks` and `Liveness` are the rest. The model is one journal with one executor
 at a time (the lease is assumed), unique call ids, and a call as an id with an
 effect class; the provider and the working index are outside. The machine
-still models the old group-wide return barrier: it does not cover a fast
-result committed while a parallel sibling still runs. The safety
+commits a result when its call returns, also while a sibling of its group
+still runs: the step is enabled then
+(`Bruh.Durable.result_commits_beside_a_running_sibling`). The safety
 theorems assume `Tools.WF`: a call that changes what the agent is attached to
 is a `script`, effectful and not a machine tool. A script sent to the
 background changes it too, under the guard argued at `Step.attachBg`. Where the calls run is in the
 journal (`Fact::Attached`), so the theorems hold across an attachment, up to
 the case `Bruh.Durable.never_both_unless_moved` names. `Tasks` assumes that a task's facts ride in the batches
-the spec names. The audit's proposed repair specification,
-`Lifecycle.TaskFacts.applyFixed`, proves the release rules used to design the
-fixes for #102, #103 and #114. The pinned implementation model is still the
-historical queue; the Rust fixes have separate regression tests. The queue
-and per-call commit transcriptions and the shared citation-pin migration are
-tracked in [#150](https://github.com/birdayz/bruh/issues/150).
+the spec names; `Lifecycle.TaskFacts.applyFixed` is the queue that decides it,
+as implemented since #145, and proves the three release rules (#102, #103,
+#114) for commits that do not fail.
 
 **`Bruh.Config`.** `Managed` and `Drained` are generations, leases and the wait
 for the last lease; `Runtime` one managed section's task against the hub; `Hub`
@@ -97,17 +95,11 @@ the counterexample refuted is proved in its place.
 
 | Theorem | Issue |
 |---|---|
-| `Bruh.Lifecycle.TaskFacts.code_start_never_journaled` | #102, fixed by #145; `applyCode` is historical |
-| `Bruh.Lifecycle.TaskFacts.code_settled_before_started` | #103, fixed by #145; `applyCode` is historical |
 | `Bruh.Config.Providers.superseded_build_is_published` | #113 |
-| `Bruh.Lifecycle.TaskFacts.code_spool_removed_before_result` | #114, fixed by #145; `applyCode` is historical |
 | `Bruh.Lifecycle.Tasks.nested_work_of_background_scripts_starves_foreground_calls` | #129, fixed by #154; the model has not followed yet |
-| `Bruh.Lifecycle.Retire.suspend_retires_an_agent_it_did_not_ask` | #152, fixed by #155; the model has not followed yet ([#158](https://github.com/birdayz/bruh/issues/158)) |
 | `Bruh.Durable.Inbox.Overlap.put_overlapping_a_reload_is_accepted_twice` | #162, fixed by #165; `Overlap` is historical |
 | `Bruh.Loop.Reply.held_request_loses_its_answer_to_a_joined_reply` | #163, read from the code and not reproduced yet |
-
-`Bruh.Lifecycle.TaskFacts` also holds the repaired model (`fixed_*`), as a
-statement of what the fix has to achieve.
+| `Bruh.Lifecycle.TaskFacts.failed_commit_drops_task_facts` | #167, fixed by #171; the model has not followed yet |
 
 Other traces mark where a guarantee ends rather than a defect, and the specs say
 so in words: `Bruh.Config.Writers.external_edit_can_be_lost`,
@@ -198,6 +190,24 @@ the ones to read; their new numbers are a guess to correct by hand. Then
 `proofs/check.sh`.
 
 `proofs/test_citations.py` tests the checker itself.
+
+### Citations not read
+
+The move of the pin to 46f39847 crossed #136, #137, #144 and #145. The
+citations of `Bruh.Lifecycle` were read again, except those of `Handoffs`.
+These others changed text between the pins, keep the number the move guessed,
+and have not been read against the new code. `drift` no longer reports them,
+so they are listed here, by Lean file, until a change reads them and takes
+them off (#173; `Handoffs`: #168):
+
+- `Lifecycle/Handoffs.lean`: every citation of `handoffs.rs`, rewritten by
+  #136.
+- `Durable/Machine.lean` (but `Step.commitResult` and `install_replayed` at
+  `Step.recoverIdle`, which are read), `Durable/Tasks.lean`,
+  `Durable/Fold.lean`, `Durable/Journal.lean`, `Durable/CrashLoop.lean`,
+  `Durable/Replay.lean`, `Durable/Target.lean`.
+- `Loop/Inbox.lean`, `Loop/Requests.lean`, `Loop/Fencing.lean`,
+  `Loop/Deadlock.lean`.
 
 ## The audit
 

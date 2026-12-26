@@ -3,8 +3,8 @@
 
   Models one conversation hosted by a daemon (`Conversation`,
   crates/web/src/conversation.rs): its watchers (`WatcherGuard`, conversation.rs:3224-3228,
-  3621-3628), the leases RPCs hold on it (`ConversationLease`, conversation.rs:3293-3296,
-  3630-3660), the hub's idle reaper (`Hub::reap`, conversation.rs:4257-4276; `idle_for`,
+  3590-3597), the leases RPCs hold on it (`ConversationLease`, conversation.rs:3293-3296,
+  3599-3629), the hub's idle reaper (`Hub::reap`, conversation.rs:4227-4246; `idle_for`,
   conversation.rs:3498-3512), and the root loop's numbered turns with their `Stopper`
   (crates/core/src/driver.rs:50-74, 294-315).
 
@@ -28,7 +28,7 @@ open Bruh.Lifecycle
 /-- One conversation hosted by a daemon (`Conversation`,
     crates/web/src/conversation.rs:47). -/
 structure Conv where
-  /-- In `Hub::live` (conversation.rs:3975-3983). -/
+  /-- In `Hub::live` (conversation.rs:3945-3953). -/
   live : Bool := true
   /-- `closing_started` (conversation.rs:3285-3287). -/
   closing : Bool := false
@@ -39,8 +39,8 @@ structure Conv where
   /-- `Conversation::in_flight`: RPCs holding a lease. -/
   leases : Nat := 0
   /-- Queued input, owned operations still running or holding an uncollected
-      result, or agents with work (`Activity::has_work`, task.rs:411-420;
-      `Agents::has_work`, crates/agents/src/lib.rs:2303-2307; the inbox). -/
+      result, or agents with work (`Activity::has_work`, task.rs:441-450;
+      `Agents::has_work`, crates/agents/src/lib.rs:2325-2329; the inbox). -/
   work : Bool := false
   /-- A turn is running. -/
   running : Bool := false
@@ -53,10 +53,10 @@ structure Conv where
   deriving DecidableEq, Repr
 
 /-- What clients, the root loop and the hub do to one conversation
-    (conversation.rs:4006-4015 leases, conversation.rs:4257-4276 the reaper,
+    (conversation.rs:3976-3985 leases, conversation.rs:4227-4246 the reaper,
     driver.rs:60-66 stops). -/
 inductive Act where
-  /-- An RPC takes a lease (`acquire_or_with`, conversation.rs:4006-4015). -/
+  /-- An RPC takes a lease (`acquire_or_with`, conversation.rs:3976-3985). -/
   | lease
   | unlease
   /-- `Watch` under a lease (`ConversationLease::watcher`). -/
@@ -74,7 +74,7 @@ inductive Act where
   | stop (n : Nat)
   /-- Ten minutes pass with nobody watching. -/
   | tick
-  /-- `Hub::reap` (conversation.rs:4257-4276). -/
+  /-- `Hub::reap` (conversation.rs:4227-4246). -/
   | reap
   /-- The host shuts down or the conversation is deleted or switched away
       from: it closes whatever it is doing, by design. -/
@@ -86,10 +86,10 @@ def Conv.idle (c : Conv) : Bool :=
   c.watchers == 0 && c.leases == 0 && !c.running && !c.work && c.quiet
 
 /-- The conversation's step function. Leases and watchers:
-    crates/web/src/conversation.rs:4006-4015, 3630-3660, 3621-3628; `Send`:
+    crates/web/src/conversation.rs:3976-3985, 3599-3629, 3590-3597; `Send`:
     conversation.rs:3299-3314; the root loop's turns and `Stopper`:
     crates/core/src/driver.rs:50-74, 294-315; `Hub::reap`:
-    conversation.rs:4257-4276. -/
+    conversation.rs:4227-4246. -/
 def apply (c : Conv) : Act → Conv
   | .lease => if c.live && !c.closing then { c with leases := c.leases + 1 } else c
   | .unlease => if c.leases > 0 then { c with leases := c.leases - 1, quiet := false } else c

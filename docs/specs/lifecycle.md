@@ -91,12 +91,11 @@ and it takes no step after either
 A step is one poll of the turn: a poll already running when the turn is told
 to end runs to its next await. The agent's operations are not its turn: they
 keep running through the grace, a script among them, until their table is
-closed. A suspension tells every agent it retires to suspend first.
-The Lean model still describes the pre-fix ordering: for a suspension the
-two theorems cover the agents it found in the table when it started; one
-installed between that and the close is retired with its turn still polled
-([`Bruh.Lifecycle.Retire.suspend_retires_an_agent_it_did_not_ask`](../../proofs/Bruh/Lifecycle/Retire.lean)).
-The model update is tracked in [#158](https://github.com/birdayz/bruh/issues/158).
+closed. A suspension tells every agent it retires to suspend first: it reads
+the table and closes it to new agents in one step, so the agents it asks are
+the agents it retires
+([`Bruh.Lifecycle.Tree.suspension_gains_no_agent`](../../proofs/Bruh/Lifecycle/Tree.lean),
+[`Bruh.Lifecycle.Retire.late_install_is_refused`](../../proofs/Bruh/Lifecycle/Retire.lean)).
 
 Graceful paths: quit, end of input, a handled signal, `agents delete`, a session
 switch (`attach_root`), a web conversation's close. Each wait has a deadline;
@@ -233,8 +232,9 @@ that call (a command moved to the background after its foreground wait) is
 open, so a spool that is gone always means a task that is settled or never
 started.
 
-**Proved** of the audit's repair specification, for one task in any sequence
-of promotions, notices, settles and commits: its journal facts begin with its one `TaskStarted`
+**Proved** of `Tasks::take_facts` as the agent's commits drive it, for one
+task in any sequence of promotions, notices, settles and commits none of which
+fails: its journal facts begin with its one `TaskStarted`
 ([`Bruh.Lifecycle.TaskFacts.fixed_started_first`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)),
 a `TaskStarted` never waits for a result already committed and the next batch
 takes one that waits for none
@@ -246,9 +246,13 @@ releasing its result gates. Only a successful journal append removes the
 selected facts and releases those gates. A failed append leaves the facts,
 gates, and pending spool cleanup intact. If the journal accepted the batch
 but a later catalog or projection step fails, the facts are still committed
-and the spools can still be cleaned up. The proof is of the queue
-specification, not a transcription of the Rust implementation or of how the
-agent attributes a settlement to a call.
+and the spools can still be cleaned up. The model is the queue as implemented
+at its pin, one task of it; how the agent attributes a settlement to a call is
+not in it. The pin is before #171: there the agent took the facts and released
+the gates before it wrote the batch, and a failed write lost them
+([`Bruh.Lifecycle.TaskFacts.failed_commit_drops_task_facts`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)),
+which is why the three rules are proved for executions without a failed
+commit.
 
 **Proved** for the live table, in every interleaving of collectors,
 completion, cancellation and close: a background task never leaves the table
@@ -664,11 +668,11 @@ guarantee.
 **Proved** for one journal and the executors that take it one after another,
 where any step may be the last before an exit (a crash, or a hand-off that
 leaves supervised commands running) and the next executor has the journal and
-the spools and nothing else. The Lean executor model still waits for every
-call in a parallel group to return before committing results. Its recovery
-proofs do not cover a prefix where one result has committed while another
-call in the same group is still running. The proof transcription and shared
-citation pin will follow the implementation in [#150](https://github.com/birdayz/bruh/issues/150):
+the spools and nothing else. A result is committed when its call returns, also
+while other calls of its group still run (the model's step for it is enabled
+then:
+[`Bruh.Durable.result_commits_beside_a_running_sibling`](../../proofs/Bruh/Durable/Liveness.lean)),
+so an exit may come between two of them:
 
 - **The journal is the state.** The state every transition reads is the fold
   of the journal
