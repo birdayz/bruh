@@ -377,6 +377,64 @@ async fn queued_input_is_kept_until_accepted() {
 }
 
 #[test]
+fn producer_feedback_is_kept_only_for_its_own_conversation() {
+    let store = Arc::new(MemoryInbox::default());
+    let agent = agent(Script::new(vec![])).with_session(Box::new(WithInbox(
+        RecordingSession::default(),
+        store.clone(),
+    )));
+    let inbox = agent.inbox();
+    let note = |text: &str| {
+        let mut input = crate::plugin::PluginInput::new(text, Vec::new());
+        input.origin = Some(crate::item::MessageOrigin::Agent);
+        input
+    };
+    let current = inbox.generation();
+    inbox.push_plugin_for(current, note("[reply from worker to #1]\ndone"));
+    inbox.push_plugin_for(current + 1, note("for another conversation"));
+    let kept: Vec<_> = store
+        .list()
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.input)
+        .collect();
+    assert_eq!(
+        kept,
+        [StoredInputKind::Message {
+            text: "[reply from worker to #1]\ndone".into(),
+            origin: Some(crate::item::MessageOrigin::Agent),
+            answer_optional: false,
+            request: None,
+        }],
+        "a reply to the current conversation waits in its durable inbox; one for \
+         another conversation is never delivered here, so it is not kept"
+    );
+
+    // A switch changes the generation and the store together: a reply from
+    // the replaced conversation lands in neither inbox.
+    let replacement = Arc::new(MemoryInbox::default());
+    inbox.new_session_at(None, Some(replacement.clone()));
+    inbox.push_plugin_for(current, note("from the replaced conversation"));
+    inbox.push_plugin_for(inbox.generation(), note("for the replacement"));
+    assert_eq!(store.list().unwrap().len(), 1, "the old inbox is unchanged");
+    let kept: Vec<_> = replacement
+        .list()
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.input)
+        .collect();
+    assert_eq!(
+        kept,
+        [StoredInputKind::Message {
+            text: "for the replacement".into(),
+            origin: Some(crate::item::MessageOrigin::Agent),
+            answer_optional: false,
+            request: None,
+        }]
+    );
+}
+
+#[test]
 fn input_left_behind_is_restored_once() {
     let store = Arc::new(MemoryInbox::default());
     for (id, seq, text) in [("accepted", 1, "old"), ("waiting", 2, "new")] {

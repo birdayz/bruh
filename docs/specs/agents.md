@@ -448,7 +448,10 @@ request records `RequestAccepted{from, id}` in the same batch as the input
 child's durable inbox until accepted); delivering its reply records
 `Replied{id}`, after the delivery. The request `id` is the number in
 `[request #N from X]`. Notes and replies are ordinary agent-origin input, kept
-in the recipient's durable inbox. Delivery is at least once: an exit between the
+in the recipient's durable inbox, the root's included (`Inbox::push_plugin_for`
+keeps one for the root's current conversation, not one for a conversation the
+root has since replaced, which is never delivered), so a restart while the
+recipient is mid-turn does not lose them. Delivery is at least once: an exit between the
 reply and `Replied` delivers it again on restore.
 
 - **Restore** uses `Agent::recover`, not `resume`: a child that was mid-turn

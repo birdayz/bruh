@@ -51,6 +51,72 @@ async fn until(what: &str, mut condition: impl FnMut() -> bool) {
     .unwrap_or_else(|_| panic!("never happened: {what}"));
 }
 
+/// A reply and a note queued for a root that is mid-turn wait in its durable
+/// inbox: the host exits before the root reads them, and the root reopened
+/// from its journal (fresh memory, not the same `Inbox`) still has them,
+/// while the child's journal says its reply was delivered.
+#[tokio::test]
+async fn replies_and_notes_to_a_busy_root_survive_reopening_it_from_its_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("sessions").join("root.jsonl");
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    let provider = script(serde_json::json!([{ "agent": "worker", "text": "the answer" }]));
+    let meta = Meta {
+        provider: bruh_core::Provider::id(&*provider),
+        model: "mock-1".into(),
+        cwd: dir.path().display().to_string(),
+    };
+    let tool_ctx = || ToolCtx {
+        cwd: dir.path().into(),
+    };
+
+    // First life. Nobody drives the root: it stands for one in a long turn.
+    let root = Agent::new(provider.clone(), Registry::new(), tool_ctx())
+        .with_session(bruh_session_store::create_unlisted(&journal, &meta).unwrap());
+    let first = life(provider.clone(), root.inbox(), &journal);
+    first
+        .agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
+    root.inbox().push_user("typed while the root is busy");
+    first.agents.send(ROOT, "worker", "question").unwrap();
+    idle(&first.agents).await;
+    assert!(matches!(
+        first.agents.send("worker", ROOT, "fyi: halfway").unwrap(),
+        Sent::Note
+    ));
+    let child_journal = first.agents.entry("worker").unwrap().journal.unwrap();
+    until("the child records Replied", || {
+        fold_at(&child_journal).owed.is_empty()
+    })
+    .await;
+    let queued = root.inbox().pending_users();
+    assert_eq!(queued.len(), 3, "{queued:?}");
+    first.agents.suspend(Duration::from_secs(5)).await;
+    drop(first);
+    drop(root);
+
+    // Second life: fresh memory, the same journals.
+    let provider = script(serde_json::json!([]));
+    let (writer, loaded) = bruh_session_store::open_unlisted(&journal).unwrap();
+    let mut root = Agent::new(provider.clone(), Registry::new(), tool_ctx()).with_session(writer);
+    root.recover(loaded.records).unwrap();
+    let second = life(provider, root.inbox(), &journal);
+    let (restored, failed) = second.agents.restore().await;
+    assert_eq!(restored, ["worker"], "{failed:?}");
+    idle(&second.agents).await;
+    assert!(
+        fold_at(&child_journal).owed.is_empty(),
+        "the child's journal says its reply was delivered"
+    );
+    assert_eq!(
+        root.inbox().pending_users(),
+        queued,
+        "everything queued for the root survives, in order, exactly once"
+    );
+}
+
 #[tokio::test]
 async fn a_suspended_child_continues_after_restart_and_replies_once() {
     let dir = tempfile::tempdir().unwrap();
