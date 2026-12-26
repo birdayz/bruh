@@ -1103,6 +1103,8 @@ impl Inbox {
     pub(crate) fn generation(&self) -> u64 {
         self.inner.queue.lock().unwrap().generation
     }
+    /// Reset the generation before replaying the current journal. Keep its
+    /// unaccepted durable entries on disk for replay to read again.
     pub(crate) fn new_session(&self) {
         self.replace_session_identity(None);
     }
@@ -1124,6 +1126,7 @@ impl Inbox {
         #[cfg(not(test))]
         let _settlement = self.inner.message_settlement.lock().unwrap();
         let mut queue = self.inner.queue.lock().unwrap();
+        let replay_current = session.is_none();
         if let Some((path, durable)) = session {
             queue.session_path = path;
             queue.durable = durable;
@@ -1156,10 +1159,20 @@ impl Inbox {
         // Retain invalidated native input until the agent can publish its
         // disposition. It is never eligible in the replacement conversation.
         let mut forgotten = Vec::new();
-        queue.entries.retain(|entry| {
+        let replayed_store = replay_current.then(|| queue.durable.clone()).flatten();
+        queue.entries.retain_mut(|entry| {
             let keep = matches!(entry.entry, Entry::TaskFinished(_) | Entry::Plugin { .. });
-            if !keep {
-                forgotten.extend(entry.stored.clone());
+            let replayed = entry.stored.as_ref().is_some_and(|stored| {
+                replayed_store
+                    .as_ref()
+                    .is_some_and(|store| Arc::ptr_eq(store, &stored.store))
+            });
+            if replayed {
+                // Replay owns deletion now. The stale projection can still
+                // report its disposition, but must not delete the live copy.
+                entry.stored = None;
+            } else if !keep {
+                forgotten.extend(entry.stored.take());
             }
             keep
         });
@@ -1754,6 +1767,37 @@ impl Inbox {
             ids: out.iter().filter_map(|entry| entry.input_id).collect(),
         };
         (out, acceptance)
+    }
+
+    /// Put entries drained but never accepted back at the front of the queue,
+    /// in their order. Within each ordering class a drained slice precedes
+    /// everything still queued, so this restores the order it was taken in.
+    /// Notify observers without waking the runner: whoever drained the slice
+    /// is stopping. A concurrent revocation can have discarded an input while
+    /// its envelope was out of the queue, so restore only inputs still queued.
+    pub(crate) fn requeue_front(&self, entries: Vec<Envelope>) {
+        if entries.is_empty() {
+            return;
+        }
+        let mut queue = self.inner.queue.lock().unwrap();
+        let mut changed = false;
+        for envelope in entries.into_iter().rev() {
+            if envelope.input_id.is_none_or(|id| {
+                queue
+                    .delivery
+                    .inputs
+                    .iter()
+                    .any(|input| input.id == id && input.state == crate::delivery::State::Queued)
+            }) {
+                queue.entries.push_front(envelope);
+                changed = true;
+            }
+        }
+        if changed {
+            queue.revision += 1;
+            drop(queue);
+            self.notify_changed();
+        }
     }
 
     #[cfg(test)]

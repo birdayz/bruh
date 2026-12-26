@@ -1854,3 +1854,144 @@ async fn silence_to_a_joined_note_keeps_a_session_requests_answer() {
     assert_eq!(outcomes[0].status, OutcomeStatus::Completed);
     assert_eq!(outcomes[0].text, "the final answer");
 }
+
+/// Refuses to append the user message with this text.
+struct RefuseText(&'static str);
+impl SessionWriter for RefuseText {
+    fn path(&self) -> &Path {
+        Path::new("/test/session.jsonl")
+    }
+
+    fn append_records(&mut self, records: &[SessionRecord]) -> anyhow::Result<()> {
+        let refused = records.iter().any(|record| {
+            matches!(record, SessionRecord::Item(Item::Message { text, .. }) if text.starts_with(self.0))
+        });
+        anyhow::ensure!(!refused, "append refused");
+        Ok(())
+    }
+
+    fn sync(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+/// #112: a failed commit ends acceptance at the entry it failed on; the rest of
+/// the drained slice stays queued unless it is withdrawn by turn settlement.
+#[tokio::test]
+async fn a_failed_commit_leaves_the_rest_of_the_slice_queued() {
+    let mut agent = agent(vec![]).with_session(Box::new(RefuseText("second")));
+    let inbox = agent.inbox();
+    inbox.push_user("first");
+    inbox.push_user("second");
+    let observed = Arc::new(Observed::default());
+    admit(&agent, "after", Kind::Note, &observed);
+    inbox.push_user("third");
+    let unread = Arc::new(Observed::default());
+    admit(&agent, "unread", Kind::Request, &unread);
+    assert!(agent.run_pending(&crate::event::channel().0).await.is_err());
+    assert_eq!(
+        inbox.pending_users().len(),
+        2,
+        "{:?}",
+        inbox.pending_users()
+    );
+    assert_eq!(inbox.pending_users()[1], "third");
+    let outcomes = observed.outcomes.lock().unwrap();
+    assert!(outcomes.is_empty(), "the note stays queued: {outcomes:?}");
+    let unread = unread.outcomes.lock().unwrap();
+    assert_eq!(unread.len(), 1);
+    assert_eq!(unread[0].status, OutcomeStatus::Failed);
+    assert!(observed.accepted.lock().unwrap().is_empty());
+    let states: Vec<_> = inbox
+        .delivery()
+        .inputs
+        .iter()
+        .map(|input| input.state)
+        .collect();
+    assert_eq!(
+        states,
+        [
+            crate::delivery::State::Accepted,
+            crate::delivery::State::Discarded,
+            crate::delivery::State::Queued,
+            crate::delivery::State::Queued,
+            crate::delivery::State::Discarded,
+        ]
+    );
+}
+
+/// Revocation wins after drain but before a failed input commit returns.
+#[tokio::test]
+async fn a_failed_commit_does_not_restore_a_revoked_note() {
+    struct Revoke(Inbox);
+    impl SessionWriter for Revoke {
+        fn path(&self) -> &Path {
+            Path::new("/test/session.jsonl")
+        }
+        fn append_records(&mut self, records: &[SessionRecord]) -> anyhow::Result<()> {
+            if records.iter().any(|record| {
+                matches!(record, SessionRecord::Item(Item::Message { text, .. }) if text == "fails")
+            }) {
+                self.0.recipient().revoke();
+                anyhow::bail!("append refused");
+            }
+            Ok(())
+        }
+        fn sync(&mut self) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    let agent = agent(vec![]);
+    let inbox = agent.inbox();
+    let mut agent = agent.with_session(Box::new(Revoke(inbox.clone())));
+    inbox.push_user("fails");
+    let observed = Arc::new(Observed::default());
+    admit(&agent, "revoked", Kind::Note, &observed);
+    inbox.push_user("still queued");
+    assert!(agent.run_pending(&crate::event::channel().0).await.is_err());
+    assert_eq!(inbox.pending_users(), ["still queued"]);
+    let outcomes = observed.outcomes.lock().unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].status, OutcomeStatus::Interrupted);
+}
+
+#[tokio::test]
+async fn a_failed_task_notice_batch_requeues_the_following_input() {
+    let mut agent =
+        agent(vec![]).with_session(Box::new(RefuseText("Background task notification.")));
+    let mut changes = agent.tasks().subscribe_changes();
+    agent
+        .tasks()
+        .spawn("one", "{}", async { crate::tool::Done::ok("one") });
+    agent
+        .tasks()
+        .spawn("two", "{}", async { crate::tool::Done::ok("two") });
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while agent.tasks().running() != 0 {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let inbox = agent.inbox();
+    inbox.push_user("first after batch");
+    inbox.push_user("second after batch");
+    assert!(agent.run_pending(&crate::event::channel().0).await.is_err());
+    assert_eq!(
+        inbox.pending_users(),
+        ["first after batch", "second after batch"]
+    );
+    let inputs = inbox.delivery().inputs;
+    assert_eq!(inputs.len(), 4);
+    assert!(
+        inputs[..2]
+            .iter()
+            .all(|i| i.operation_id.is_some() && i.state == crate::delivery::State::Discarded)
+    );
+    assert!(
+        inputs[2..]
+            .iter()
+            .all(|i| i.state == crate::delivery::State::Queued)
+    );
+}

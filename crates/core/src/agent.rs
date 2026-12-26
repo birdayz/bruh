@@ -2941,114 +2941,164 @@ impl Agent {
 
     /// Turn one bounded FIFO slice into durable user conversation items.
     fn accept_inbox(&mut self, tx: &EventTx) -> Result<usize> {
-        let (entries, _acceptance) = self.inbox.drain_tracked();
+        let (entries, mut acceptance) = self.inbox.drain_tracked();
         let mut notifications = Vec::new();
         let mut appended = 0;
-
-        for envelope in entries {
-            let ids: Vec<_> = envelope.input_id.into_iter().collect();
-            match envelope.entry {
-                InboxEntry::User(text) => {
-                    appended += self.append_task_notifications(&mut notifications, tx)?;
-                    let mut next = self.state.clone();
-                    let at = next.accept_input(text)?;
-                    let record = self.records().len();
-                    let mut records: Vec<_> = next.items()[at..]
-                        .iter()
-                        .cloned()
-                        .map(SessionRecord::Item)
-                        .collect();
-                    records.extend(acceptance_facts(envelope.stored.as_ref()));
-                    self.commit_state(next, &records, tx)?;
-                    crate::inbox::Stored::forget(envelope.stored);
-                    let record = self.input_record(record);
-                    self.inbox.accepted_delivery(&ids, record);
-                    self.inbox.set_turn_handoff(false);
-                    if let Some(req) = self.inbox.cancel_pending_switch() {
-                        let _ = tx.send(Event::Notice {
-                            source: "session".into(),
-                            message: format!(
-                                "cancelled switch to {} due to new user input",
-                                req.target.label()
-                            ),
-                        });
-                    }
-                    self.announce(tx);
-                    appended += 1;
-                }
-                InboxEntry::Plugin { input, generation } => {
-                    appended += self.append_task_notifications(&mut notifications, tx)?;
-                    if generation != self.inbox.generation() {
-                        crate::inbox::Stored::forget(envelope.stored);
-                        self.inbox
-                            .discard_unaccepted(&ids, "conversation replaced; not delivered");
-                        let _ = tx.send(Event::Notice {
-                            source: "input".into(),
-                            message: "Queued input discarded: its conversation was replaced; it was not delivered.".into(),
-                        });
-                        continue;
-                    }
-                    let mut next = self.state.clone();
-                    let at = next.len();
-                    let has_text = input.text.is_some();
-                    let is_handoff = input.is_handoff;
-                    if let Some(text) = input.text {
-                        if input.answer_optional {
-                            next.accept_unowed_input(text, input.origin)?;
-                        } else {
-                            next.accept_input_from(text, input.origin)?;
-                        }
-                    }
-                    let mut records: Vec<_> = next.items()[at..]
-                        .iter()
-                        .cloned()
-                        .map(SessionRecord::Item)
-                        .collect();
-                    records.extend(input.records.into_iter().map(SessionRecord::Plugin));
-                    records.extend(acceptance_facts(envelope.stored.as_ref()));
-                    if let Err(error) = self.plugins.preflight(&records) {
-                        crate::inbox::Stored::forget(envelope.stored);
-                        self.inbox.discard_unaccepted(
-                            &ids,
-                            &format!("plugin input rejected: {}", diagnostic_error(&error)),
+        let mut entries = entries.into_iter();
+        // A failed commit poisons the session and ends acceptance there. What
+        // of the slice it had not reached yet goes back to the front of the
+        // queue, still queued, as if it had never been drained (#112).
+        while let Some(envelope) = entries.next() {
+            if matches!(
+                envelope.entry,
+                InboxEntry::User(_) | InboxEntry::Plugin { .. }
+            ) {
+                match self.append_task_notifications(&mut notifications, tx) {
+                    Ok(count) => appended += count,
+                    Err(error) => {
+                        self.requeue_slice(
+                            &mut acceptance,
+                            std::iter::once(envelope).chain(entries),
                         );
-                        let _ = tx.send(Event::Error(format!(
-                            "plugin input rejected: {}",
-                            diagnostic_error(&error)
-                        )));
-                        continue;
+                        return Err(error);
                     }
-                    let record = self.records().len();
-                    self.commit_state(next, &records, tx)?;
-                    crate::inbox::Stored::forget(envelope.stored);
-                    let record = self.input_record(record);
-                    self.inbox.accepted_delivery(&ids, record);
-                    if is_handoff && appended == 0 {
-                        self.inbox.set_turn_handoff(true);
-                    }
-                    self.announce(tx);
-                    appended += usize::from(has_text);
                 }
-                InboxEntry::Action(_) => unreachable!("input drain stops at commands"),
-                InboxEntry::TaskFinished(id) => {
-                    if let Some(notification) = self.tasks.take_notification(id) {
-                        notifications.push((
-                            envelope
-                                .input_id
-                                .expect("task marker has an input identity"),
-                            notification,
-                        ));
-                    } else {
-                        self.inbox.discard_unaccepted(
-                            &ids,
-                            "task result already collected or notification obsolete",
-                        );
-                    }
+            }
+            match self.accept_entry(envelope, appended == 0, &mut notifications, tx) {
+                Ok(count) => appended += count,
+                Err(error) => {
+                    self.requeue_slice(&mut acceptance, entries);
+                    return Err(error);
                 }
             }
         }
         appended += self.append_task_notifications(&mut notifications, tx)?;
         Ok(appended)
+    }
+
+    /// Put the part of a drained slice that acceptance did not reach back at
+    /// the front of the queue, in order, and out of the acceptance that would
+    /// otherwise mark it discarded.
+    fn requeue_slice(
+        &self,
+        acceptance: &mut crate::delivery::Acceptance,
+        rest: impl Iterator<Item = crate::inbox::Envelope>,
+    ) {
+        let rest: Vec<_> = rest.collect();
+        acceptance
+            .ids
+            .retain(|id| !rest.iter().any(|envelope| envelope.input_id == Some(*id)));
+        self.inbox.requeue_front(rest);
+    }
+
+    /// Accept one drained entry; how many model-visible inputs it appended.
+    /// `first` when nothing of this slice was appended before it.
+    fn accept_entry(
+        &mut self,
+        envelope: crate::inbox::Envelope,
+        first: bool,
+        notifications: &mut Vec<(u64, task::Notification)>,
+        tx: &EventTx,
+    ) -> Result<usize> {
+        let ids: Vec<_> = envelope.input_id.into_iter().collect();
+        match envelope.entry {
+            InboxEntry::User(text) => {
+                let mut next = self.state.clone();
+                let at = next.accept_input(text)?;
+                let record = self.records().len();
+                let mut records: Vec<_> = next.items()[at..]
+                    .iter()
+                    .cloned()
+                    .map(SessionRecord::Item)
+                    .collect();
+                records.extend(acceptance_facts(envelope.stored.as_ref()));
+                self.commit_state(next, &records, tx)?;
+                crate::inbox::Stored::forget(envelope.stored);
+                let record = self.input_record(record);
+                self.inbox.accepted_delivery(&ids, record);
+                self.inbox.set_turn_handoff(false);
+                if let Some(req) = self.inbox.cancel_pending_switch() {
+                    let _ = tx.send(Event::Notice {
+                        source: "session".into(),
+                        message: format!(
+                            "cancelled switch to {} due to new user input",
+                            req.target.label()
+                        ),
+                    });
+                }
+                self.announce(tx);
+                Ok(1)
+            }
+            InboxEntry::Plugin { input, generation } => {
+                if generation != self.inbox.generation() {
+                    crate::inbox::Stored::forget(envelope.stored);
+                    self.inbox
+                        .discard_unaccepted(&ids, "conversation replaced; not delivered");
+                    let _ = tx.send(Event::Notice {
+                        source: "input".into(),
+                        message: "Queued input discarded: its conversation was replaced; it was not delivered.".into(),
+                    });
+                    return Ok(0);
+                }
+                let mut next = self.state.clone();
+                let at = next.len();
+                let has_text = input.text.is_some();
+                let is_handoff = input.is_handoff;
+                if let Some(text) = input.text {
+                    if input.answer_optional {
+                        next.accept_unowed_input(text, input.origin)?;
+                    } else {
+                        next.accept_input_from(text, input.origin)?;
+                    }
+                }
+                let mut records: Vec<_> = next.items()[at..]
+                    .iter()
+                    .cloned()
+                    .map(SessionRecord::Item)
+                    .collect();
+                records.extend(input.records.into_iter().map(SessionRecord::Plugin));
+                records.extend(acceptance_facts(envelope.stored.as_ref()));
+                if let Err(error) = self.plugins.preflight(&records) {
+                    crate::inbox::Stored::forget(envelope.stored);
+                    self.inbox.discard_unaccepted(
+                        &ids,
+                        &format!("plugin input rejected: {}", diagnostic_error(&error)),
+                    );
+                    let _ = tx.send(Event::Error(format!(
+                        "plugin input rejected: {}",
+                        diagnostic_error(&error)
+                    )));
+                    return Ok(0);
+                }
+                let record = self.records().len();
+                self.commit_state(next, &records, tx)?;
+                crate::inbox::Stored::forget(envelope.stored);
+                let record = self.input_record(record);
+                self.inbox.accepted_delivery(&ids, record);
+                if is_handoff && first {
+                    self.inbox.set_turn_handoff(true);
+                }
+                self.announce(tx);
+                Ok(usize::from(has_text))
+            }
+            InboxEntry::Action(_) => unreachable!("input drain stops at commands"),
+            InboxEntry::TaskFinished(id) => {
+                if let Some(notification) = self.tasks.take_notification(id) {
+                    notifications.push((
+                        envelope
+                            .input_id
+                            .expect("task marker has an input identity"),
+                        notification,
+                    ));
+                } else {
+                    self.inbox.discard_unaccepted(
+                        &ids,
+                        "task result already collected or notification obsolete",
+                    );
+                }
+                Ok(0)
+            }
+        }
     }
 
     /// Adjacent task markers become one trusted runtime-authored user message.
