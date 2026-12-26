@@ -251,6 +251,12 @@ wakes the agent. A quiet release uses the saved eligible final if it is still in
 memory; a restore keeps the wait but not this fallback text. Only requests covered by that eligible final use it. A request that joins a
 silent re-hold never inherits the saved answer to an older request.
 
+**Proved** for a single successful settlement: an eligible final for an inherited
+request takes precedence over saved text, and a quiet re-hold does not extend
+that text to another request
+([`Bruh.Loop.Settlement.inherited_release`](../../proofs/Bruh/Loop/Settlement.lean),
+[`Bruh.Loop.Settlement.joined_not_covered`](../../proofs/Bruh/Loop/Settlement.lean)).
+
 The hold covers a result passed uphill too. A turn that would pass a
 descendant's reply on to its creator (it answers no request) and ends waiting
 on a task it waits on sends nothing and holds the forward with what it said.
@@ -270,6 +276,20 @@ above), a deletion (`NAME was deleted`) or a pause (`NAME paused after …`).
 If Stop arrives after successful execution but before settlement of work held
 from this or an earlier turn, it stops those held replies but leaves unread
 requests queued for the next turn.
+
+**Proved** for the release decision, not transport: late Stop preserves the
+unread queue. When no task is outstanding it stops old holds but lets newly
+served requests succeed; otherwise it stops the new holds too. An idle Stop of
+just a forward leaves no permit for the next turn. A quiet release does not
+forward the same text twice to the creator. On a quiet interrupted turn, a bare
+numbered Stop answer does not suppress a different saved diagnostic
+([`Bruh.Loop.Settlement.late_stop_keeps_unread`](../../proofs/Bruh/Loop/Settlement.lean),
+[`Bruh.Loop.Settlement.late_stop_releasing`](../../proofs/Bruh/Loop/Settlement.lean),
+[`Bruh.Loop.Settlement.late_stop_waiting`](../../proofs/Bruh/Loop/Settlement.lean),
+[`Bruh.Loop.Settlement.idle_forward_only`](../../proofs/Bruh/Loop/Settlement.lean),
+[`Bruh.Loop.Settlement.quiet_forward_not_duplicated`](../../proofs/Bruh/Loop/Settlement.lean),
+[`Bruh.Loop.Settlement.bare_stop_keeps_forward`](../../proofs/Bruh/Loop/Settlement.lean)).
+
 A request, reply or note arriving while requests are held starts a turn as it
 would for an idle agent; that turn serves the held requests too, and holds
 them all again if the task is still outstanding when it ends. Replies group by
@@ -428,9 +448,13 @@ nobody, and the waits end within a bounded number of steps
 ([`Bruh.Loop.Deadlock.no_deadlock`](../../proofs/Bruh/Loop/Deadlock.lean),
 [`Bruh.Loop.Deadlock.waits_end`](../../proofs/Bruh/Loop/Deadlock.lean),
 [`Bruh.Loop.Deadlock.run_bounded`](../../proofs/Bruh/Loop/Deadlock.lean)).
-The model is the tree and who awaits whom. It assumes that a model sends
-finitely many requests and that a turn which awaits no agent ends. A request
-held for a task lasts as long as the task.
+The model is the tree and who awaits whom. A hold leaves that graph unchanged;
+release counts as finishing once no child blocks the agent
+([`Bruh.Loop.Deadlock.hold_or_finish`](../../proofs/Bruh/Loop/Deadlock.lean)).
+The bound counts graph transitions, not elapsed time or repeated holds. It
+assumes finitely many requests, that turns awaiting no agent can end, and that
+any task holding a reply eventually settles and the agent wakes to release it.
+It does not prove that wakeup or a bound on the task itself.
 
 Tests cover an answer resolving its `Answer` and never the inbox, a released
 `Answer` (before and after arrival) delivering to the inbox once, unawaited

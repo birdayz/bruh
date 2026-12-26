@@ -247,9 +247,9 @@ def stop (gone : Nat → Bool) (s : Slot) : Slot :=
 
 /-- Models the answer block of a turn that ended normally (crates/agents/src/lib.rs:3754,
 3780-3810, 3898-3916). `waited` is `slot.operations.waited_on().is_some()` (task.rs:437-444).
-This transition models uninterrupted settlement. A Stop arriving during successful settlement
-can answer only the held requests and leave unread requests queued; neither this transition nor
-the interrupted-turn Stop transition models that timing (lib.rs:3742-3761, 3937-3940; #188). -/
+This is also the numbered accounting projection of late Stop with `waited` set to false:
+all served requests settle, possibly with different outcomes. `Bruh.Loop.Settlement` separates
+those cases (lib.rs:3742-3761, 3937-3940). -/
 def endOk (gone : Nat → Bool) (s : Slot) (waited : Bool) : Slot :=
   if s.pending.filter (served s) ≠ [] ∧ waited = true then
     { s with
