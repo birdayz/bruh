@@ -8,12 +8,12 @@ waits on", "Awaiting an answer".
 
 What is modelled
 * `Slot::pending` and `Request` (lib.rs:629-660, 693-708), the request envelopes still queued in
-  the agent's inbox, and the ids the running turn consumed (`TurnReply::ids`, lib.rs:2881-2912).
+  the agent's inbox, and the ids the running turn consumed (`TurnReply::ids`, lib.rs:2885-2916).
 * Sending (`Agents::queue`, lib.rs:1877-1949; awaited through `ask_at`, lib.rs:1860-1873).
-* The driver's turn: start (lib.rs:3139-3173), acceptance of queued requests at a boundary, and the
-  answer block at the turn's end (lib.rs:3466-3573): answer what was consumed, or hold it for a
+* The driver's turn: start (lib.rs:3143-3177), acceptance of queued requests at a boundary, and the
+  answer block at the turn's end (lib.rs:3470-3577): answer what was consumed, or hold it for a
   waited-on task; a failed or stopped turn answers everything (`cancel_requests`, lib.rs:2539-2548).
-* Pause (lib.rs:2559-2585), a stop while idle holding requests (lib.rs:3093-3125), deletion
+* Pause (lib.rs:2559-2585), a stop while idle holding requests (lib.rs:3097-3129), deletion
   (`delete_as`, lib.rs:2037-2106), and the end of the table (`Shared::close`, lib.rs:451-463;
   `attach_root`, lib.rs:965-977) where `Waiter::drop` rejects awaited answers (answer.rs:101-108).
 * `reply_to` (lib.rs:2461-2479): an awaited request resolves its `Answer` (`Cell::offer`,
@@ -87,7 +87,7 @@ structure Slot where
   pending : List Req
   /-- The request envelopes still queued in the agent's inbox, in order. -/
   inbox : List Nat
-  /-- `TurnReply::ids` of the running turn (lib.rs:2882). -/
+  /-- `TurnReply::ids` of the running turn (lib.rs:2886). -/
   consumed : List Nat
   /-- `Table::next_request` (lib.rs:546). -/
   next : Nat
@@ -205,11 +205,11 @@ def ids (rs : List Req) : List Nat := rs.map Req.id
 theorem mem_ids {rs : List Req} {i : Nat} : i ∈ ids rs ↔ ∃ r ∈ rs, r.id = i := by
   simp [ids]
 
-/-- The ending turn serves this request (crates/agents/src/lib.rs:3489-3491): it was carried over
+/-- The ending turn serves this request (crates/agents/src/lib.rs:3493-3495): it was carried over
 a restart, is held for a task, or the turn consumed it. -/
 def served (s : Slot) (r : Req) : Bool := r.carried || r.held || decide (r.id ∈ s.consumed)
 
-/-- `request.held = Some(task)` (crates/agents/src/lib.rs:3500-3503). -/
+/-- `request.held = Some(task)` (crates/agents/src/lib.rs:3504-3507). -/
 def hold (r : Req) : Req := { r with held := true }
 
 /-- Models `cancel_requests` (crates/agents/src/lib.rs:2539-2548) followed by `reply_to`: every
@@ -218,8 +218,8 @@ def answerAll (gone : Nat → Bool) (s : Slot) : Slot :=
   replyAll gone
     { s with pending := [], inbox := s.inbox.filter (fun i => decide (i ∉ ids s.pending)) } s.pending
 
-/-- Models the answer block of a turn that ended normally (crates/agents/src/lib.rs:3486-3514,
-3562). `waited` is `slot.operations.waited_on().is_some()` (task.rs:388-395). -/
+/-- Models the answer block of a turn that ended normally (crates/agents/src/lib.rs:3490-3518,
+3566). `waited` is `slot.operations.waited_on().is_some()` (task.rs:397-404). -/
 def endOk (gone : Nat → Bool) (s : Slot) (waited : Bool) : Slot :=
   if s.pending.filter (served s) ≠ [] ∧ waited = true then
     { s with
@@ -262,25 +262,25 @@ inductive Step : Slot → Slot → Prop
   | restore (s : Slot) (sender : Nat) (carried held : Bool) : s.alive = true →
       s.running = false → carried = true ∨ held = true →
       Step s { s with pending := s.pending ++ [⟨s.next, sender, carried, held⟩], next := s.next + 1 }
-  /-- The driver starts a turn (lib.rs:3139-3173). -/
+  /-- The driver starts a turn (lib.rs:3143-3177). -/
   | start (s : Slot) : s.alive = true → s.running = false → s.paused = false →
       Step s { s with running := true, consumed := [] }
   /-- The running turn accepts the first `k` queued requests at a boundary; the watcher records
-  their ids (lib.rs:2902-2912, 3207). -/
+  their ids (lib.rs:2906-2916, 3211). -/
   | accept (s : Slot) (k : Nat) : s.alive = true → s.running = true →
       Step s { s with consumed := s.consumed ++ s.inbox.take k, inbox := s.inbox.drop k }
-  /-- The turn ended normally (lib.rs:3454-3455, 3486-3514). -/
+  /-- The turn ended normally (lib.rs:3458-3459, 3490-3518). -/
   | endOk (s : Slot) (gone : Nat → Bool) (waited : Bool) : s.alive = true → s.running = true →
       Step s (endOk gone s waited)
-  /-- The turn failed or was stopped (lib.rs:3456-3464, 3515); `pause`: it failed before reading
-  anything with input still queued (lib.rs:3566-3571). -/
+  /-- The turn failed or was stopped (lib.rs:3460-3468, 3519); `pause`: it failed before reading
+  anything with input still queued (lib.rs:3570-3575). -/
   | endErr (s : Slot) (gone : Nat → Bool) (pause : Bool) : s.alive = true → s.running = true →
       Step s { answerAll gone s with running := false, paused := pause }
-  /-- The agent cannot accept input: it pauses, answering what it holds (lib.rs:3150-3156,
+  /-- The agent cannot accept input: it pauses, answering what it holds (lib.rs:3154-3160,
   2559-2585). -/
   | pauseIdle (s : Slot) (gone : Nat → Bool) : s.alive = true → s.running = false →
       Step s { answerAll gone s with paused := true }
-  /-- Stopped while idle holding requests for a task (lib.rs:3093-3125). -/
+  /-- Stopped while idle holding requests for a task (lib.rs:3097-3129). -/
   | stopHeld (s : Slot) (gone : Nat → Bool) : s.alive = true → s.running = false →
       (∃ r ∈ s.pending, r.held = true) → Step s (answerAll gone s)
   /-- `Agents::delete_as` (lib.rs:2037-2106): the slot leaves the table and everything it holds is
@@ -1026,8 +1026,8 @@ theorem waiting_turn_holds_served (gone : Nat → Bool) (s : Slot)
 
 /-- The slot together with the one core behaviour the agents table is never told about: core
 drops a drained request without accepting it. `Agent::accept_inbox` does so for an entry of an
-older generation (crates/core/src/agent.rs:2863-2872) and for input a plugin's preflight rejects
-(agent.rs:2891-2902); neither path tells the request's owner (`Slot::pending` keeps the request,
+older generation (crates/core/src/agent.rs:2974-2983) and for input a plugin's preflight rejects
+(agent.rs:3002-3013); neither path tells the request's owner (`Slot::pending` keeps the request,
 and `Request::input` names an envelope that no longer exists). -/
 inductive XStep : Slot → Slot → Prop
   | ok {s t : Slot} : Step s t → XStep s t

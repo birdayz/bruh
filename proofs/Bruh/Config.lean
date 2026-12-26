@@ -20,9 +20,9 @@ One module per mechanism. Every definition that models code cites it as
 | `Drained` | `core/src/managed.rs:45-66` | `no_lost_wakeup`, `done_only_at_zero`, `rank_decreases` |
 | `Runtime` | `config/src/runtime.rs:153-252` | `publish_only_current`, `quiescent_current`, `settle_sound`, `task_run_bounded` |
 | `Hub` | `config/src/hub.rs:270-417` | `current_always_valid`, `rejected_candidate_is_noop`, `quiescent_matches_source`, `settle_is_causal` |
-| `Writers` | `config/src/schema.rs:1426-1774, 2429-2446` | `locked_edit_applies_to_latest`, `refused_edit_is_noop` |
+| `Writers` | `config/src/schema.rs:1448-1796, 2451-2468` | `locked_edit_applies_to_latest`, `refused_edit_is_noop` |
 | `Providers` | `cli/src/configuration/providers/live.rs:123-168` | `quiescent_converged`; refuted: `superseded_build_is_published` |
-| `Tools` | `core/src/tool.rs:2343-2820`, `core/src/agent.rs:1824-1840` | `name_has_one_owner`, `closed_source_stays_closed`, `no_stranded_tool`, `calls_resolve_against_advertised` |
+| `Tools` | `core/src/tool.rs:2386-2863`, `core/src/agent.rs:1932-1948` | `name_has_one_owner`, `closed_source_stays_closed`, `no_stranded_tool`, `calls_resolve_against_advertised` |
 | `Mcp` | `mcp/src/lib.rs:690-1534`, `mcp/src/shared.rs`, `mcp/src/stdio.rs:457-558` | `connection_owned_or_closing`, `published_is_current`, `removal_fences`; refuted: `Mounts.collision_leaves_revoked_tools_published`, `Call.send_after_revoke_reachable` |
 
 `Bruh.Check` fails the build when a declaration here rests on an axiom other

@@ -7,7 +7,7 @@
     the refutation of "background work cannot starve foreground calls"
     (task.rs:28-31). Foreground work that a direct call hands to the
     background after its foreground wait (crates/core/src/scheduling.rs:107-117) keeps its
-    *foreground* permit: `promote` only changes visibility (task.rs:1365-1409).
+    *foreground* permit: `promote` only changes visibility (task.rs:1444-1488).
     Eight such never-ending commands exhaust the pool, and then no foreground
     operation of that agent starts again until one of them ends.
 -/
@@ -18,7 +18,7 @@ namespace Bruh.Lifecycle.Tasks
 
 open Bruh.Lifecycle
 
-/-- Proof-side: both pools respect `MAX_RUNNING` (task.rs:39). -/
+/-- Proof-side: both pools respect `MAX_RUNNING` (task.rs:44). -/
 def SlotsOk (s : State) : Prop := ∀ p, used p s ≤ maxRunning
 
 /-- Starting is the only operation that takes a permit; without a free permit
@@ -117,7 +117,7 @@ theorem handed_off_work_keeps_its_foreground_permit :
 
 /-- The only ways a permit comes back: the command ends (`finish`, then
     `push`), or its aborted worker is dropped (`cancel` then `dropWorker`).
-    The permit lives in the worker's frame (`_slot`, task.rs:1061-1064). -/
+    The permit lives in the worker's frame (`_slot`, task.rs:1099-1102). -/
 def releasesFirst8 : Act → Bool
   | .finish i _ => decide (i < 8)
   | .dropWorker i => decide (i < 8)
@@ -271,11 +271,11 @@ theorem foreground_starvation (more : List Act) (hm : ∀ a ∈ more, releasesFi
 /-- The control: the same eight commands started as explicit background work
     (`spawn_with`, the background pool) leave the foreground pool free, and
     the ninth call runs. This is the guarantee the code does give
-    (`background_tasks_do_not_starve_foreground_calls`, task.rs:2825-2850). -/
+    (`background_tasks_do_not_starve_foreground_calls`, task.rs:2970-2995). -/
 def explicitBackground (i : Nat) : List Act := [.spawn .bg true, .install i, .start i, .promote i]
 
 /-- Proof-side trace: eight `explicitBackground` (`spawn_with`,
-    task.rs:744-760), then a foreground call. -/
+    task.rs:763-779), then a foreground call. -/
 def controlTrace : List Act :=
   explicitBackground 0 ++ explicitBackground 1 ++ explicitBackground 2 ++ explicitBackground 3 ++
     explicitBackground 4 ++ explicitBackground 5 ++ explicitBackground 6 ++ explicitBackground 7 ++

@@ -241,7 +241,7 @@ abstracted away (messaging follows the same outbox/inbox protocol).
 implementation, not the design: the journal file as bytes (`Journal`),
 `Durable::fold` transcribed case by case (`Fold`), one agent's executor with
 its exits, hand-offs and the four ways a journal is taken (`Machine`, with
-`Safety`, `Replay`, `CrashLoop` and `Liveness` about it), the phase a resumed
+`Safety`, `Guarantees`, `Target`, `Replay`, `CrashLoop` and `Liveness` about it), the phase a resumed
 turn is in (`Phase`), the durable inbox (`Inbox`) and background tasks
 (`Tasks`). Every definition cites the code it models. The guarantees are
 stated, with their theorems and with what each model hides, where the specs
@@ -252,12 +252,12 @@ for recovery. TLC's properties and the Lean theorems:
 
 | TLC | Lean |
 |---|---|
-| `AtMostOnce` | `Bruh.Durable.at_most_once_effectful`, `Bruh.Durable.at_most_once_detached`, for a call that keeps its effect class; `Bruh.Durable.ran_there_then_here` is the execution in which it does not. Nothing for idempotent calls (item 8 below) |
+| `AtMostOnce` | `Bruh.Durable.at_most_once_effectful`, `Bruh.Durable.at_most_once_detached`; across an attachment `Bruh.Durable.remote_at_most_once`, `Bruh.Durable.never_both_unless_moved`. Nothing for idempotent calls (item 8 below) |
 | `WriteAhead` | `Bruh.Durable.write_ahead` |
 | `HonestOk` | `Bruh.Durable.honest_result` |
-| `LostOnlyEffectful` | `Bruh.Durable.lost_only_started_effectful`, `Bruh.Durable.cut_off_only_detached` |
+| `LostOnlyEffectful` | `Bruh.Durable.lost_only_when_unsafe`, `Bruh.Durable.cut_off_only_detached`, `Bruh.Durable.refused_only_routed` |
 | `AcceptedOnce` | `Bruh.Durable.Inbox.accepted_once` |
-| `AttemptsBounded` | `Bruh.Durable.attempts_bounded` for the counter, `Bruh.Durable.provider_crash_loop_ends` for restarts in the provider request; `Bruh.Durable.rerun_crash_loop_unbounded` is the loop that does not end |
+| `AttemptsBounded` | `Bruh.Durable.attempts_bounded` for the counter, `Bruh.Durable.crash_loop_bounded` and `Bruh.Durable.exhausted_recovery_fails` for the restarts that are not graceful hand-offs |
 | `ParentNotStranded` | `Bruh.Durable.fold_owed`, the journal's half |
 | `TerminalStable` | `Bruh.Durable.terminal_stable` |
 | `CallsAnswered` | `Bruh.Durable.calls_answered` |

@@ -25,7 +25,7 @@ open Bruh.Lifecycle
 structure S where
   /-- The slot left the table: `delete` returned to its caller. -/
   deleted : Bool := false
-  /-- The driver still polls the agent's turn (`agent.run_pending`, lib.rs:3435). -/
+  /-- The driver still polls the agent's turn (`agent.run_pending`, lib.rs:3439). -/
   polled : Bool := true
   /-- `retire` signalled the agent's process groups (lib.rs:485-490). -/
   signalled : Bool := false
@@ -35,7 +35,7 @@ structure S where
 
 /-- The steps of a deletion and of the agent's driver: `delete_as`
     (crates/agents/src/lib.rs:2037-2106), `retire` (lib.rs:481-505), the
-    driver's select (lib.rs:3428-3436). -/
+    driver's select (lib.rs:3432-3440). -/
 inductive Act where
   /-- `delete_as`: the slot is removed under the table lock. -/
   | delete
@@ -64,7 +64,7 @@ theorem code_deleted_agent_acts :
   decide
 
 /-- The repair: `delete` also stops the turn (the driver's biased select takes
-    the stop before it polls the turn again, crates/agents/src/lib.rs:3428-3436;
+    the stop before it polls the turn again, crates/agents/src/lib.rs:3432-3440;
     `shutdown_observed` already does this, lib.rs:874-876). -/
 def applyFixed (s : S) : Act → S
   | .delete => { s with deleted := true, polled := false }

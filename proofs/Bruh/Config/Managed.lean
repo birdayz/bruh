@@ -12,7 +12,7 @@ What is abstracted away:
 * A generation's value. `Generation.value` (core/src/managed.rs:11) is only ever handed
   out as `&T` (core/src/managed.rs:41, core/src/managed.rs:67), so a generation is identified here
   by its allocation index. Interior mutability inside `T` (the compactor's
-  `engine: Mutex<..>`, core/src/compaction.rs:281) is *not* covered: "one generation"
+  `engine: Mutex<..>`, core/src/compaction.rs:587) is *not* covered: "one generation"
   means one `T`, not one frozen heap.
 * Atomics are modelled as sequentially consistent. The lease counter is only
   touched by `fetch_add`/`fetch_sub`/`load` (core/src/managed.rs:33, 47, 61); read-modify-

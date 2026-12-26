@@ -2,16 +2,16 @@
 # bruh's own writers of the configuration file
 
 Model of the read-modify-write every in-process writer performs
-(`crates/config/src/schema.rs`): `save_selection` (schema.rs:1426-1444),
-`save_mcp_enabled` (schema.rs:1446-1467), `update_mcp_server` (schema.rs:1474-1501),
-`save_mcp_settings` (schema.rs:1506-1550), `save_computer_provider` (schema.rs:1565-1584),
-`remove_computer_provider` (schema.rs:1587-1613).
+(`crates/config/src/schema.rs`): `save_selection` (schema.rs:1448-1466),
+`save_mcp_enabled` (schema.rs:1468-1489), `update_mcp_server` (schema.rs:1496-1523),
+`save_mcp_settings` (schema.rs:1528-1572), `save_computer_provider` (schema.rs:1587-1606),
+`remove_computer_provider` (schema.rs:1609-1635).
 
 Each one takes the advisory lock on `<path>.lock` (`config_write_lock`,
-config/src/schema.rs:1760-1774), reads the file at that point (`read_config_text`,
-config/src/schema.rs:1776-1782), computes the new content, validates it where it does
-(`validate_for_write`, config/src/schema.rs:1553-1561) and replaces the file by a
-temporary file and `rename` (`write_private`, config/src/schema.rs:2429-2446).
+config/src/schema.rs:1782-1796), reads the file at that point (`read_config_text`,
+config/src/schema.rs:1798-1804), computes the new content, validates it where it does
+(`validate_for_write`, config/src/schema.rs:1575-1583) and replaces the file by a
+temporary file and `rename` (`write_private`, config/src/schema.rs:2451-2468).
 
 `V` is the file's content, `f` an edit, `ok` what the writer checks before it
 writes. An editor or any other program writes without the lock (`external`).
@@ -20,35 +20,35 @@ writes. An editor or any other program writes without the lock (`external`).
 namespace Bruh.Config.Writers
 
 /-- The file and the advisory lock on `<path>.lock`
-(`config/src/schema.rs:1760-1774`). -/
+(`config/src/schema.rs:1782-1796`). -/
 structure State (V : Type) where
   /-- The configuration file. -/
   file : V
-  /-- Holder of the lock on `<path>.lock` (config/src/schema.rs:1771-1773). -/
+  /-- Holder of the lock on `<path>.lock` (config/src/schema.rs:1793-1795). -/
   lock : Option Nat
-  /-- What the holder read (config/src/schema.rs:1430, 1448, 1480, 1513). -/
+  /-- What the holder read (config/src/schema.rs:1452, 1470, 1502, 1535). -/
   snap : Option V
   /-- Ghost: a program without the lock wrote the file after the holder read it. -/
   overtaken : Bool
 
 variable {V : Type}
 
-/-- A writer's read-modify-write (`config/src/schema.rs:1474-1501` shows the
+/-- A writer's read-modify-write (`config/src/schema.rs:1496-1523` shows the
 pattern), and a write by a program that does not take the lock. -/
 inductive Step (ok : V → Prop) : State V → State V → Prop where
-  /-- `config_write_lock` returns (config/src/schema.rs:1760-1774). -/
+  /-- `config_write_lock` returns (config/src/schema.rs:1782-1796). -/
   | acquire {s : State V} (i : Nat) (h : s.lock = none) :
       Step ok s { s with lock := some i, snap := none, overtaken := false }
-  /-- The holder reads the file at the write point (config/src/schema.rs:1776-1782). -/
+  /-- The holder reads the file at the write point (config/src/schema.rs:1798-1804). -/
   | read {s : State V} {i : Nat} (h : s.lock = some i) (hs : s.snap = none) :
       Step ok s { s with snap := some s.file, overtaken := false }
   /-- The edited content passes the writer's checks and replaces the file
-  atomically (config/src/schema.rs:2429-2446); the lock is released on return. -/
+  atomically (config/src/schema.rs:2451-2468); the lock is released on return. -/
   | commit {s : State V} {i : Nat} {r : V} (f : V → V) (h : s.lock = some i)
       (hs : s.snap = some r) (hok : ok (f r)) :
       Step ok s { s with file := f r, lock := none, snap := none }
-  /-- The edited content is refused: nothing is written (config/src/schema.rs:1494, 1539,
-  1576, 1609: every check precedes `write_private`). -/
+  /-- The edited content is refused: nothing is written (config/src/schema.rs:1516, 1561,
+  1598, 1631: every check precedes `write_private`). -/
   | refuse {s : State V} {i : Nat} {r : V} (f : V → V) (h : s.lock = some i)
       (hs : s.snap = some r) (hbad : ¬ ok (f r)) :
       Step ok s { s with lock := none, snap := none }

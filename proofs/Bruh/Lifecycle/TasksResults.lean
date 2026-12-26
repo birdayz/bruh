@@ -207,7 +207,7 @@ theorem journal_facts_once (acts : List Act) (t : Task)
   cases h : t.openJ <;> simp_all <;> omega
 
 /-- The four conditions a background task can be in, read off `task::State`
-    (task.rs:41-49) and `Task::result`/`Task::collected` (task.rs:76-78). -/
+    (task.rs:46-54) and `Task::result`/`Task::collected` (task.rs:81-83). -/
 inductive Fate where
   /-- Queued or running: owned, cancellable. -/
   | running
@@ -218,7 +218,7 @@ inductive Fate where
   | cancelled
   deriving DecidableEq, Repr
 
-/-- The condition of `t` (task.rs:41-49, 76-78). -/
+/-- The condition of `t` (task.rs:46-54, 81-83). -/
 def Task.fate (t : Task) : Fate :=
   if t.st.isOpen then .running
   else if t.st = .cancelled then .cancelled
@@ -256,8 +256,8 @@ theorem background_task_accounted (acts : List Act) (t : Task)
 
 /-- A trace in which no marker is drained while its task is observed: the
     scheduling discipline of the code. `accept_inbox` runs only between model
-    steps (agent.rs:1789), after every call of the previous response has
-    settled (`run_calls`, agent.rs:2083-2164), and an `Observation` lives only
+    steps (agent.rs:1897), after every call of the previous response has
+    settled (`run_calls`, agent.rs:2193-2274), and an `Observation` lives only
     inside such a call (crates/core/src/scheduling.rs:95;
     crates/core/src/execution.rs:1534, on a hidden task). -/
 def Disciplined (acts : List Act) : Prop := ∀ a ∈ acts, ∀ i, a ≠ .drainObserved i
@@ -326,8 +326,8 @@ theorem notice_is_owed (acts : List Act) (hd : Disciplined acts) (t : Task)
 
 /-- The undisciplined trace: a background task is observed, finishes, its
     marker is drained while it is still observed (so it is discarded:
-    agent.rs:2923-2928), and the observer goes away without collecting
-    (`Observation::drop` only wakes, task.rs:518-528). -/
+    agent.rs:3034-3039), and the observer goes away without collecting
+    (`Observation::drop` only wakes, task.rs:527-537). -/
 def noticeLostTrace : List Act :=
   [.spawn .bg true, .install 0, .start 0, .observe 0, .finish 0 false, .push 0,
    .drainObserved 0, .unobserve 0]
