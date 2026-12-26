@@ -81,7 +81,8 @@ impl Root {
     /// End the loop for a host shutdown (RFC 0035). Unlike dropping the
     /// handle, a running turn is not stopped: it is suspended, its journal
     /// still says it is running, and whoever opens the journal next continues
-    /// it. Nothing about the turn is recorded on the way out.
+    /// it. Only `Suspended` is recorded on the way out, so the next resume is
+    /// a hand-off, not a crash attempt.
     pub fn suspend(self) {
         self.suspend
             .store(true, std::sync::atomic::Ordering::SeqCst);
