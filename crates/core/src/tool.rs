@@ -2352,8 +2352,9 @@ pub trait CatalogRefresher: Send + Sync {
 /// reconnect replaces. See `docs/specs/tools.md#exposure`.
 pub trait Inherited: Send + Sync {
     /// Whether `tool`, bound in the registry this producer is registered
-    /// on, is one of its publications (current or revoked), so not to be
-    /// copied.
+    /// on, must not be copied into a child because this producer mounts its
+    /// kind there: for MCP, any binding with an MCP origin, including one
+    /// whose generation was revoked since the snapshot was taken.
     fn publishes(&self, tool: &dyn Tool) -> bool;
 
     /// Publish into `child`, a registry derived for the agent `agent`,

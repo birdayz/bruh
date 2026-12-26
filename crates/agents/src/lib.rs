@@ -1854,11 +1854,14 @@ impl Agents {
             .tools
             .as_ref()
             .map(|tools| tools.iter().cloned().collect());
+        script::register(&registry, &self.handle(), &spec.name, Some(life))?;
+        // After the agent's own tools: they keep their names, and an MCP
+        // source colliding with one is refused for this mount only, as in
+        // the root's registry.
         let mounts = inherited
             .iter()
             .map(|producer| producer.mount_for_agent(&registry, &spec.name, keep.as_ref()))
             .collect();
-        script::register(&registry, &self.handle(), &spec.name, Some(life))?;
         Ok((registry, mounts))
     }
 

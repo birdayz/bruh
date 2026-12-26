@@ -169,8 +169,10 @@ and with no carrying coordinator every tool is advertised
 A source that follows a live producer is not copied. A producer whose
 publications outlive the bindings of the moment (an MCP hub mount: a reconnect
 replaces every executor) registers itself on the registry it publishes into as
-inherited (`Registry::add_inherited`). Deriving a child's catalog skips the
-names it publishes and asks it to mount itself into the child instead, for the
+inherited (`Registry::add_inherited`). Deriving a child's catalog skips every
+binding of its kind, current or revoked since the creator's snapshot (a revoked
+one would collide with the next generation), and asks it to mount itself into
+the child instead, after the child's own tools, for the
 child's name and narrowed to the child's selection; the child then follows
 later publications, revocations and exposure changes exactly as its parent
 does. The child's mount lives as long as the child.

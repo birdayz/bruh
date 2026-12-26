@@ -17,7 +17,8 @@ use bruh_core::{Agent, Registry, ToolCtx, ToolOut};
 
 use crate::{ApplyState, Reconciler, StdioConnector};
 
-/// Answers with its own pid; also offers `added` once `$FIXTURE/more` exists.
+/// Answers with its own pid, as tool `$NAME` (default `pid`); also offers
+/// `added` once `$FIXTURE/more` exists.
 const SERVER: &str = r#"
 reply() {
     printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"
@@ -30,9 +31,9 @@ while read -r request; do
             reply "$id" '{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"pid","version":"1"}}' ;;
         *'"method":"tools/list"'*)
             if [ -f "$FIXTURE/more" ]; then
-                reply "$id" '{"tools":[{"name":"pid","inputSchema":{"type":"object"}},{"name":"added","inputSchema":{"type":"object"}}]}'
+                reply "$id" "{\"tools\":[{\"name\":\"${NAME:-pid}\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"added\",\"inputSchema\":{\"type\":\"object\"}}]}"
             else
-                reply "$id" '{"tools":[{"name":"pid","inputSchema":{"type":"object"}}]}'
+                reply "$id" "{\"tools\":[{\"name\":\"${NAME:-pid}\",\"inputSchema\":{\"type\":\"object\"}}]}"
             fi ;;
         *'"method":"tools/call"'*)
             reply "$id" "{\"content\":[{\"type\":\"text\",\"text\":\"$$\"}]}" ;;
@@ -40,6 +41,31 @@ while read -r request; do
     esac
 done
 "#;
+
+/// Stands in for `script`: with a coordinator in the catalog, every agent
+/// registers its own nested tools (`agents.list`, ...).
+struct Coordinator;
+
+#[async_trait]
+impl bruh_core::execution::Coordinator for Coordinator {
+    async fn execute(
+        &self,
+        _: serde_json::Value,
+        _: Arc<dyn bruh_core::execution::Host>,
+    ) -> Result<serde_json::Value, String> {
+        Err("not used".into())
+    }
+}
+
+#[async_trait]
+impl bruh_core::Tool for Coordinator {
+    fn coordinator(&self) -> Option<&dyn bruh_core::execution::Coordinator> {
+        Some(self)
+    }
+    async fn run(&self, _: serde_json::Value, _: &ToolCtx) -> ToolOut {
+        ToolOut::err("not used")
+    }
+}
 
 /// Builds agents as a frontend does, and keeps each one's registry.
 struct Recording {
@@ -196,8 +222,32 @@ async fn a_child_agents_mcp_tools_follow_reconnects_and_later_tools() {
             }),
         },
     );
-    let hub = ConfigHub::start(MemoryLoader::new(config)).await.unwrap();
+    let demo = config.mcp.servers["demo"].clone();
+    // A second server whose tool takes the name of an agent's own tool
+    // (`agents.list`): refused in each child's mount, never failing a spawn.
+    let mut colliding = demo.clone();
+    colliding
+        .stdio
+        .as_mut()
+        .unwrap()
+        .env
+        .insert("NAME".into(), "list".into());
+    config.mcp.servers.insert("agents".into(), colliding);
+    let loader = MemoryLoader::new(config.clone());
+    let hub = ConfigHub::start(loader.clone()).await.unwrap();
     let root_registry = Registry::new();
+    root_registry
+        .register(
+            Arc::new(Coordinator),
+            bruh_core::ToolDef {
+                name: "script".into(),
+                description: "coordinator".into(),
+                parameters: serde_json::json!({"type": "object"}),
+                asyncness: Default::default(),
+                concurrency: Default::default(),
+            },
+        )
+        .unwrap();
     let reconciler = Reconciler::start(
         hub.handle(),
         root_registry.clone(),
@@ -207,7 +257,8 @@ async fn a_child_agents_mcp_tools_follow_reconnects_and_later_tools() {
     tokio::time::timeout(Duration::from_secs(10), reconciler.settle())
         .await
         .expect("the server did not start");
-    assert_eq!(root_registry.names(), vec!["demo.pid"]);
+    assert!(root_registry.get("agents.list").is_some());
+    assert!(root_registry.get("demo.pid").is_some());
 
     let script: Script = serde_json::from_value(serde_json::json!({ "steps": [] })).unwrap();
     let provider: Arc<dyn bruh_core::Provider> = Arc::new(Mock::new(script));
@@ -267,6 +318,40 @@ async fn a_child_agents_mcp_tools_follow_reconnects_and_later_tools() {
         .collect();
     assert_eq!(mcp, vec!["demo.added", "demo.pid"]);
     assert_eq!(call(&late, "demo.pid").await, Ok(second.clone()));
+
+    // The agent's own `agents.list` kept its name in every child.
+    for registry in [&worker, &grandchild, &late] {
+        assert!(registry.get("agents.list").unwrap().mcp_origin().is_none());
+    }
+
+    // Removing the server from the config revokes it in every child; adding
+    // it back reaches them again.
+    let has_demo = |registry: &Registry| {
+        registry
+            .names()
+            .iter()
+            .any(|name| name.starts_with("demo."))
+    };
+    config.mcp.servers.remove("demo");
+    loader.publish(config.clone());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while has_demo(&worker) || has_demo(&grandchild) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a removed server lingered in a child");
+    config.mcp.servers.insert("demo".into(), demo);
+    loader.publish(config.clone());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !worker.names().contains(&"demo.pid".to_string()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a server added back did not reach the child");
+    let second = call(&root_registry, "demo.pid").await.unwrap();
+    assert_eq!(call(&worker, "demo.pid").await, Ok(second.clone()));
 
     // Deleting an agent drops its mount: its registry stops offering them.
     agents.delete(None, "narrow").unwrap();

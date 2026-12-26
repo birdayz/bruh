@@ -520,7 +520,11 @@ mod tests {
                 changes.changed().await.unwrap();
             }
         };
-        let (out, ()) = tokio::join!(run, approve);
+        let (out, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(run, approve)
+        })
+        .await
+        .expect("no approval request: the child mount lost the secret broker");
         let ToolOut::Done(done) = out else {
             panic!("expected an immediate result")
         };
