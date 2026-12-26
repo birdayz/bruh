@@ -20,12 +20,10 @@ frontend session (TUI, plain, one-shot, a web conversation)
    ├─ operation table (Tasks) ─ background and foreground operations
    │    └─ process Scope ─ process groups (bash, local exec, script child processes)
    ├─ script executions ─ interpreter thread, host-call futures
-   ├─ MCP sessions (frontend resources; the daemon's own, mounted) ─ stdio server process groups
+   ├─ MCP sessions (frontend resources; the daemon's own, mounted) ─ stdio server process groups (in the root scope)
    └─ agents table (owned through the frontend's `Agents` handle)
       └─ child Agent (its driver task) ─ the same subtree, recursively
 ```
-
-Known gap: #100 (the MCP sessions' stdio server process groups).
 
 A host supporting [live forks](forks.md) owns multiple such session subtrees.
 Fork provenance is a historical link, not an ownership edge to the source. A
