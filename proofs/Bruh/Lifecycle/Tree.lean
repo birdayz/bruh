@@ -3,13 +3,13 @@
 
   Models `bruh_agents::Agents` (crates/agents/src/lib.rs): the table of live
   agents of one session (`Table::slots`, lib.rs:522-552), creation in two critical
-  sections around an await (`build_agent` lib.rs:1461-1599: `reserve` lib.rs:2730-2738, then
-  `install` lib.rs:1602-1693), `delete_as` (lib.rs:2037-2106), `Shared::close` (lib.rs:451-463) and
-  `attach_root` (lib.rs:965-1004).
+  sections around an await (`build_agent` lib.rs:1467-1605: `reserve` lib.rs:2770-2778, then
+  `install` lib.rs:1609-1700), `delete_as` (lib.rs:2077-2146), `Shared::close` (lib.rs:451-463) and
+  `attach_root` (lib.rs:971-1010).
 
   The root is agent `0`; it has no slot and is always live. A slot records its
   chain of ancestors, parent first, ending in the root: the abstraction of the
-  parent-name walk of `is_descendant` (lib.rs:2676-2689), justified by
+  parent-name walk of `is_descendant` (lib.rs:2716-2729), justified by
   `tree_is_closed`, which says the walk only ever meets live slots.
 
   Proved, for every interleaving of creations, deletions, closes and session
@@ -33,7 +33,7 @@ namespace Bruh.Lifecycle.Tree
 
 open Bruh.Lifecycle
 
-/-- A live agent (`Slot`, crates/agents/src/lib.rs:629-660). -/
+/-- A live agent (`Slot`, crates/agents/src/lib.rs:633-664). -/
 structure Slot where
   name : Nat
   /-- `SlotSpec::parent`: its creator. -/
@@ -44,14 +44,14 @@ structure Slot where
   ancestors : List Nat
   deriving DecidableEq, Repr
 
-/-- A creation in flight: between `reserve` (crates/agents/src/lib.rs:2730-2738)
-    and `install` (crates/agents/src/lib.rs:1602-1693). -/
+/-- A creation in flight: between `reserve` (crates/agents/src/lib.rs:2770-2778)
+    and `install` (crates/agents/src/lib.rs:1609-1700). -/
 structure Build where
   name : Nat
   creator : Nat
   /-- The creator's incarnation, for `check_life` (lib.rs:577-592); none for the root. -/
   creatorLife : Option Nat
-  /-- `Life::generation` of the build (lib.rs:2732-2735). -/
+  /-- `Life::generation` of the build (lib.rs:2772-2775). -/
   gen : Nat
   deriving DecidableEq, Repr
 
@@ -68,15 +68,15 @@ structure Table where
   nextLife : Nat := 0
   deriving DecidableEq, Repr
 
-/-- The table's operations: `reserve` (crates/agents/src/lib.rs:2730-2738),
-    `install` (lib.rs:1602-1693), `delete_as` (lib.rs:2037-2106),
-    `Shared::close` (lib.rs:451-463), `attach_root` (lib.rs:965-1004). -/
+/-- The table's operations: `reserve` (crates/agents/src/lib.rs:2770-2778),
+    `install` (lib.rs:1609-1700), `delete_as` (lib.rs:2077-2146),
+    `Shared::close` (lib.rs:451-463), `attach_root` (lib.rs:971-1010). -/
 inductive Act where
   /-- `build_agent`'s first critical section: `creator` reserves `name`. -/
   | reserve (name creator : Nat)
   /-- `install`: the creation of `name` completes. -/
   | install (name : Nat)
-  /-- The creation fails or is dropped (`Reservation::drop`, lib.rs:2748-2763). -/
+  /-- The creation fails or is dropped (`Reservation::drop`, lib.rs:2788-2803). -/
   | abandon (name : Nat)
   | delete (name : Nat)
   /-- `Shared::close`: `Agents::shutdown`, `suspend`, the last owner's drop. -/
@@ -92,12 +92,12 @@ def slotOf (t : Table) (name : Nat) : Option Slot := t.slots.find? (fun s => s.n
     crates/agents/src/lib.rs:522-552). -/
 def live (t : Table) (name : Nat) : Bool := name == 0 || (slotOf t name).isSome
 
-/-- `name_taken` (crates/agents/src/lib.rs:2694-2707): a slot, or a creation
+/-- `name_taken` (crates/agents/src/lib.rs:2734-2747): a slot, or a creation
     of this generation. -/
 def taken (t : Table) (name : Nat) : Bool :=
   (slotOf t name).isSome || t.builds.any (fun b => b.name == name && b.gen == t.gen)
 
-/-- `install`'s admission (crates/agents/src/lib.rs:1611-1634) for build `b`. -/
+/-- `install`'s admission (crates/agents/src/lib.rs:1619-1642) for build `b`. -/
 def admits (t : Table) (b : Build) : Bool :=
   !t.closed && b.gen == t.gen &&
   (match b.creatorLife with
@@ -107,22 +107,22 @@ def admits (t : Table) (b : Build) : Bool :=
 
 /-- The chain a new slot records: its creator, then the creator's own chain.
     The abstraction of the parent-name walk of `is_descendant`
-    (crates/agents/src/lib.rs:2676-2689). -/
+    (crates/agents/src/lib.rs:2716-2729). -/
 def ancestorsOf (t : Table) (creator : Nat) : List Nat :=
   match slotOf t creator with
   | some s => creator :: s.ancestors
   | none => [creator]
 
-/-- `is_descendant` (crates/agents/src/lib.rs:2676-2689): `name` is below `a`. -/
+/-- `is_descendant` (crates/agents/src/lib.rs:2716-2729): `name` is below `a`. -/
 def below (a : Nat) (s : Slot) : Bool := s.ancestors.contains a
 
 /-- The slots `delete_as` retires: `a` and everything below it
-    (crates/agents/src/lib.rs:2065-2077). -/
+    (crates/agents/src/lib.rs:2105-2117). -/
 def doomed (a : Nat) (s : Slot) : Bool := s.name == a || below a s
 
 /-- The table's step function: one case per critical section of
-    crates/agents/src/lib.rs:1461-1693 (creation), lib.rs:2037-2106 (deletion),
-    lib.rs:451-463 (close) and lib.rs:965-1004 (session switch), as listed at `Act`. -/
+    crates/agents/src/lib.rs:1467-1699 (creation), lib.rs:2077-2146 (deletion),
+    lib.rs:451-463 (close) and lib.rs:971-1010 (session switch), as listed at `Act`. -/
 def apply (t : Table) : Act → Table
   | .reserve name creator =>
     if name != 0 && !taken t name && live t creator then
@@ -313,7 +313,7 @@ theorem delete_removes_subtree (t : Table) (a : Nat) (hopen : t.closed = false)
 
 /-- **`closed_table_is_empty`.** Once `Shared::close` ran, the table holds no
     agent, in that state and every later one: a creation still in flight
-    cannot install (lib.rs:1612-1618). -/
+    cannot install (lib.rs:1620-1626). -/
 theorem closed_table_is_empty (acts more : List Act)
     (hc : (run apply {} acts).closed = true) :
     (run apply (run apply {} acts) more).slots = [] := by
