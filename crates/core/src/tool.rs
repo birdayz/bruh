@@ -1889,7 +1889,8 @@ pub trait Tool: Send + Sync {
     /// Put a computer-routed executor's agent back on `computer`, as its
     /// journal recorded, without connecting: its calls are refused until it
     /// attaches again or detaches, never run anywhere else. Returns whether
-    /// the agent is now on `computer` with no connection. A replay calls it
+    /// the agent is now on `computer` with no connection; `local` detaches the
+    /// agent (unless it is pinned) and returns false. A replay calls it
     /// before it classifies cut-off calls. Wrappers forward it.
     fn restore_attachment(&self, _computer: &str) -> bool {
         false

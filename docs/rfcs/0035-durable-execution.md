@@ -75,7 +75,8 @@ time would never run out of attempts. A graceful hand-off (`Suspended`) is
 not a crash either: it resets the count, so a long detached command survives
 any number of daemon restarts, while a host that keeps crashing still runs out.
 
-The table is the design's vocabulary and the TLA+ model's. The implementation
+The table is the design's vocabulary and the TLA+ model's, except `Suspended`
+and `Attached`, which the model does not have. The implementation
 writes fewer facts, listed under
 [How the implementation maps to the model](#how-the-implementation-maps-to-the-model):
 one `CallsStarted { ids }` for a group of calls where the table has a

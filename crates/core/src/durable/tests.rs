@@ -192,6 +192,7 @@ fn facts_round_trip_through_json() {
         Fact::Attached {
             computer: "devbox".into(),
         },
+        Fact::Suspended,
         Fact::InputAccepted {
             ids: vec!["i".into()],
         },

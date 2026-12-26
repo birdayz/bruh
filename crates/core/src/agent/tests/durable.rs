@@ -166,7 +166,7 @@ async fn a_stopped_turn_ends_stopped() {
 }
 
 #[tokio::test]
-async fn a_suspended_turn_stays_running_and_records_nothing_more() {
+async fn a_suspended_turn_stays_running_and_records_only_suspended() {
     let provider = Script::new(vec![vec![call("c1", "hang", "{}")]]);
     let session = RecordingSession::default();
     let tools = crate::mock::tools();
