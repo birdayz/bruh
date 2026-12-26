@@ -48,10 +48,8 @@ publications, exposure changes and revocations. Building a conversation
 still applying publishes when it becomes ready, and an unreachable one costs
 nothing but its own degraded status. Closing a conversation removes its mount,
 so its registry stops offering those tools, and never touches a connection.
-A catalog that one registry cannot take, because it already owns one of the
-names, stays out of that registry only: the server, its connection and the other
-conversations are unaffected. Known gap: #99. A child agent's registry follows
-the host's sources as its conversation's does. Known gap: #104.
+A child agent's registry follows the host's sources as its conversation's does.
+Known gap: #104.
 
 A publication is all-or-nothing per registry, and a name collision is a
 property of one mount, not of the server. When another source of a

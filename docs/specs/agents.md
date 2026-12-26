@@ -371,9 +371,8 @@ nobody, and the waits end within a bounded number of steps
 [`Bruh.Loop.Deadlock.waits_end`](../../proofs/Bruh/Loop/Deadlock.lean),
 [`Bruh.Loop.Deadlock.run_bounded`](../../proofs/Bruh/Loop/Deadlock.lean)).
 The model is the tree and who awaits whom. It assumes that a model sends
-finitely many requests and that a turn which awaits no agent ends; #101 is an
-execution in which one does not. A request held for a task lasts as long as the
-task.
+finitely many requests and that a turn which awaits no agent ends. A request
+held for a task lasts as long as the task.
 
 Tests cover an answer resolving its `Answer` and never the inbox, a released
 `Answer` (before and after arrival) delivering to the inbox once, unawaited
