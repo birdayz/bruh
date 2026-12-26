@@ -640,6 +640,8 @@ async fn assert_terminal_response_failure_in_a_source(retry: bool) {
         1 + usize::from(retry)
     );
     assert_eq!(notices.len(), usize::from(retry));
+    let wrapper = error.downcast_ref::<WrappedFailure>().unwrap();
+    assert_eq!(wrapper.to_string(), "503 incorrectly retryable outer error");
     assert!(error.downcast_ref::<ResponseFailure>().is_none());
     let failure = error
         .chain()

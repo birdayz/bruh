@@ -4343,6 +4343,8 @@ mod tests {
         }
     }
 
+    const MEASURED_FAILURE_TTFT: std::time::Duration = std::time::Duration::from_millis(11);
+
     struct MeasuredFailureProvider {
         wrapped: bool,
     }
@@ -4370,7 +4372,7 @@ mod tests {
                     output: 1,
                     ..Default::default()
                 },
-                None,
+                Some(MEASURED_FAILURE_TTFT),
             );
             if self.wrapped {
                 Err(WrappedFailure(failure).into())
@@ -6233,18 +6235,29 @@ mod tests {
         let error = a.run("hello", &tx).await.unwrap_err();
 
         assert!(error.to_string().contains("without usable output"));
+        if wrapped {
+            assert!(error.to_string().contains("provider error:"));
+        }
         assert_eq!(kinds(a.items()), ["user"]);
         assert_eq!(a.cost().steps, 1);
         let loaded = recorded.0.lock().unwrap().clone();
         assert_eq!(loaded.usage.len(), 1);
         assert_eq!(loaded.usage[0].input, 393_702);
         assert!(loaded.auxiliary.is_empty());
+        assert_eq!(loaded.usage[0].output, 1);
+        assert!(loaded.records.iter().any(|record| matches!(
+            record,
+            SessionRecord::Usage(sample) if sample.ttft == Some(MEASURED_FAILURE_TTFT)
+        )));
         assert_eq!(
             drain(rx)
                 .into_iter()
-                .filter(|event| matches!(event, Event::Usage { .. }))
-                .count(),
-            1
+                .filter_map(|event| match event {
+                    Event::Usage { ttft, .. } => Some(ttft),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [Some(MEASURED_FAILURE_TTFT)]
         );
     }
 
@@ -6288,16 +6301,27 @@ mod tests {
         assert_eq!(loaded.usage.len(), 1, "failed usage was lost or doubled");
         assert_eq!(loaded.usage[0].input, 393_702);
         assert_eq!(loaded.auxiliary.len(), 1);
-        assert!(matches!(
-            &loaded.auxiliary[0].outcome,
-            AuxiliaryOutcome::Failed { error } if error.contains("without usable output")
-        ));
+        let AuxiliaryOutcome::Failed { error } = &loaded.auxiliary[0].outcome else {
+            panic!("expected a failed auxiliary call");
+        };
+        assert!(error.contains("without usable output"));
+        if wrapped {
+            assert!(error.contains("provider error:"));
+        }
+        assert_eq!(loaded.usage[0].output, 1);
+        assert!(loaded.records.iter().any(|record| matches!(
+            record,
+            SessionRecord::AuxiliaryUsage(sample) if sample.ttft == Some(MEASURED_FAILURE_TTFT)
+        )));
         assert_eq!(
             drain(rx)
                 .into_iter()
-                .filter(|event| matches!(event, Event::AuxiliaryUsage { .. }))
-                .count(),
-            1
+                .filter_map(|event| match event {
+                    Event::AuxiliaryUsage { ttft, .. } => Some(ttft),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [Some(MEASURED_FAILURE_TTFT)]
         );
     }
 
