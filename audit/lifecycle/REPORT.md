@@ -15,6 +15,26 @@ Audited at `05f323f7` (origin/main). Advisory: no code or spec of bruh was chang
 - Reproductions of every refuted property the code can show:
   `audit/lifecycle/repro/` (`run.sh` applies them to a throwaway worktree).
 
+## Since the audit
+
+This report is of `05f323f7` and is not kept up to date: the issues are. One
+finding came later and belongs to F1.
+
+- **F1 is fixed for direct calls** by #122 (#101): the worker of handed-off
+  work gives its foreground permit back. The model on main follows with PR
+  #146.
+- **F1b, [#129](https://github.com/birdayz/bruh/issues/129) (medium-high,
+  reproduced on main at `e4522e4a`).** The fix does not reach the commands
+  that scripts await. Such a command is a nested foreground call
+  (`crates/core/src/execution.rs:1523-1538`: `spawn_foreground`, then
+  `wait_result`, never a handoff). Its script holds no permit; handed off, or
+  started in the background, it is a background task, and the command keeps a
+  foreground permit for as long as it runs. Eight such commands and every
+  later foreground call of that agent queues: a nested one for ever, a direct
+  one until its own handoff moves it to the background pool. In script mode
+  every `bash` is nested. Reproduction: `repro/task_reattach_f1b.rs`,
+  `repro/run-main.sh`; output in `repro/README.md`.
+
 ## 1. At a glance
 
 ### Findings

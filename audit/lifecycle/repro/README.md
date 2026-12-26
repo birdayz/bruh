@@ -73,3 +73,38 @@ not an unconditional one.)
 The F1 test uses a 30 ms foreground wait where the product uses 120 s
 (`FOREGROUND_WAIT`, `crates/core/src/tool.rs:1133`); the receipt's wording
 ("still running after Ns …") is the product's.
+
+## After the audit: #129, what the fix of #101 does not reach
+
+#122 gave handed-off foreground work its foreground permit back (F1, #101).
+It reaches direct calls only. A command that a script awaits is a foreground
+call of its own (`crates/core/src/execution.rs:1523-1538`), which nothing
+hands off; its script is a background task and holds no permit.
+
+```sh
+audit/lifecycle/repro/run-main.sh            # fresh temp dir, origin/main
+audit/lifecycle/repro/run-main.sh /some/dir  # reuse a directory (and its target/)
+```
+
+`task_reattach_f1b.rs` is appended to
+`crates/core/src/agent/tests/task_reattach.rs`. It starts N background
+scripts, each awaiting one nested foreground command that never ends, and then
+makes one more foreground call, direct or nested in a script, which gets two
+seconds. Lean counterpart on main (after PR #146):
+`Tasks.nested_work_of_background_scripts_starves_foreground_calls`.
+
+What it printed at `e4522e4a` (Linux x86_64):
+
+```
+AUDIT-F1B 7 background scripts each awaiting a command that does not end (listed as background tasks: 7); a foreground call, direct: finished within 2s: true
+AUDIT-F1B 8 background scripts each awaiting a command that does not end (listed as background tasks: 8); a foreground call, direct: finished within 2s: false
+AUDIT-F1B 7 background scripts each awaiting a command that does not end (listed as background tasks: 7); a foreground call, nested in a script: finished within 2s: true
+AUDIT-F1B 8 background scripts each awaiting a command that does not end (listed as background tasks: 8); a foreground call, nested in a script: finished within 2s: false
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1198 filtered out; finished in 5.27s
+```
+
+The scripts in the test are background scripts from the start. A foreground
+script handed off after its 120 s wait takes the same path for the command it
+awaits; that variant was not run. The direct call of the test does not yield
+(`ToolOut::foreground`): a direct `bash` without `timeout_ms` would leave for
+the background pool after its foreground wait, a nested one never does.
