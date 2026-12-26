@@ -1555,12 +1555,24 @@ impl Agent {
         self.interrupt_with(why, crate::durable::Outcome::Stopped)
     }
 
-    /// End this conversation's session messaging: every message it has not
-    /// answered is settled interrupted and no new one is admitted. For a
-    /// conversation closing while idle, before an interruption that would
-    /// report its unread requests stopped.
-    pub fn close_messages(&self) {
-        self.inbox.close_messages();
+    /// Repair the journal and close session message admission together with
+    /// settling unanswered messages. A close at rest stops no turn.
+    pub fn close_conversation(&mut self, why: &str) -> Result<Vec<Item>> {
+        use crate::messaging::OutcomeStatus;
+        let status = if !self.working && self.phase() == Phase::Idle {
+            OutcomeStatus::Interrupted
+        } else {
+            OutcomeStatus::Stopped
+        };
+        let result = self.repair_interrupt(why, crate::durable::Outcome::Stopped);
+        match &result {
+            Ok(_) => self.inbox.close_messages_with(status, why),
+            Err(error) => self.inbox.close_messages_with(
+                OutcomeStatus::Failed,
+                &format!("interruption repair failed: {}", model_error(error)),
+            ),
+        }
+        result
     }
 
     /// [`interrupt`](Self::interrupt), ending the journal's turn with `outcome`.

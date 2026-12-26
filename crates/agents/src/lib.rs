@@ -1959,70 +1959,43 @@ impl Agents {
         if from == to {
             bail!("an agent cannot send to itself");
         }
-        // Checked and numbered under the table lock; kept in the target's
-        // durable inbox outside it, so no file is written while every agent of
-        // the session waits for the lock (#112); then checked again and
-        // queued under it.
-        let (inbox, request, generation, root_generation, id) = {
-            let mut table = self.shared.table.lock().unwrap();
-            check_life(&table, from, life).context("message not queued")?;
-            let Some(inbox) = inbox_of(&table, to) else {
-                return Err(missing(&table, to));
-            };
-            let request = is_descendant(&table, to, from);
-            if awaited.is_some() && !request {
+        let mut table = self.shared.table.lock().unwrap();
+        check_life(&table, from, life).context("message not queued")?;
+        let Some(inbox) = inbox_of(&table, to) else {
+            return Err(missing(&table, to));
+        };
+        let request = is_descendant(&table, to, from);
+        if awaited.is_some() && !request {
+            bail!(
+                "only an agent below `{from}` answers; `{to}` is not, so a message to it is a \
+                 note, which nothing answers"
+            );
+        }
+        let mut acks = None;
+        let sent = if request {
+            if let Some(slot) = table.slots.iter().find(|slot| slot.spec.name == to)
+                && let State::Paused(reason) = &slot.state
+            {
                 bail!(
-                    "only an agent below `{from}` answers; `{to}` is not, so a message to it is a \
-                     note, which nothing answers"
+                    "request not queued: {to} paused after {reason}; it resumes when the user speaks"
                 );
             }
-            let id = if request {
-                check_not_paused(&table, to)?;
-                table.next_request += 1;
-                Some(table.next_request)
-            } else {
-                None
-            };
-            (inbox, request, table.generation, table.root_generation, id)
-        };
-        let prepared = match id {
+            table.next_request += 1;
+            let id = table.next_request;
+            // Under the table lock: a turn cannot settle between these two.
             // Kept in the target's durable inbox as a request: its acceptance
             // records that the reply is owed, whoever executes the agent then.
-            Some(id) => prepare(
+            let owed = bruh_core::session::StoredRequest {
+                from: from.to_string(),
+                id: id.to_string(),
+            };
+            let input = deliver(
                 &inbox,
                 format!("[request #{id} from {from}]\n{text}"),
                 None,
                 false,
-                Some(bruh_core::session::StoredRequest {
-                    from: from.to_string(),
-                    id: id.to_string(),
-                }),
-            ),
-            None => prepare(
-                &inbox,
-                format!("[note from {from}]\n{text}"),
-                (to == ROOT).then_some(root_generation),
-                true,
-                None,
-            ),
-        };
-        let mut table = self.shared.table.lock().unwrap();
-        // Whatever changed while the file was written refuses the message, and
-        // dropping `prepared` removes its durable copy.
-        if table.generation != generation {
-            bail!("message not queued: the session changed");
-        }
-        check_life(&table, from, life).context("message not queued")?;
-        if !inbox_of(&table, to).is_some_and(|current| current.same(&inbox))
-            || is_descendant(&table, to, from) != request
-        {
-            bail!("message not queued: {to} changed while it was being sent");
-        }
-        let mut acks = None;
-        let sent = if let Some(id) = id {
-            check_not_paused(&table, to)?;
-            // Under the table lock: a turn cannot settle between these two.
-            let input = inbox.push_prepared(prepared);
+                Some(owed),
+            );
             let slot = slot_mut(&mut table, to).expect("a descendant has a slot");
             slot.pending.push(Request {
                 id,
@@ -2036,9 +2009,16 @@ impl Agents {
             acks = Some(slot.acks.clone());
             Sent::Request { id }
         } else {
-            inbox.push_prepared(prepared);
+            deliver(
+                &inbox,
+                format!("[note from {from}]\n{text}"),
+                (to == ROOT).then_some(table.root_generation),
+                true,
+                None,
+            );
             Sent::Note
         };
+        let generation = table.generation;
         drop(table);
         self.touch();
         Ok((sent, generation, acks))
@@ -2637,34 +2617,6 @@ fn deliver(
         (None, Some(generation)) => inbox.push_plugin_for(generation, input),
         (None, None) => inbox.push_plugin(input),
     }
-}
-
-/// [`deliver`]'s file I/O alone, for a message queued later under the table
-/// lock with `Inbox::push_prepared`.
-fn prepare(
-    inbox: &Inbox,
-    text: String,
-    generation: Option<u64>,
-    answer_optional: bool,
-    request: Option<bruh_core::session::StoredRequest>,
-) -> bruh_core::inbox::Prepared {
-    let mut input = PluginInput::new(text, Vec::new());
-    input.origin = Some(MessageOrigin::Agent);
-    input.answer_optional = answer_optional;
-    match request {
-        Some(request) => inbox.prepare_request(input, request),
-        None => inbox.prepare_plugin(generation, input),
-    }
-}
-
-/// A paused agent takes no request: it resumes when the human speaks.
-fn check_not_paused(table: &Table, name: &str) -> Result<()> {
-    if let Some(slot) = table.slots.iter().find(|slot| slot.spec.name == name)
-        && let State::Paused(reason) = &slot.state
-    {
-        bail!("request not queued: {name} paused after {reason}; it resumes when the user speaks");
-    }
-    Ok(())
 }
 
 /// Answer every request this agent holds without running it. Requests it has

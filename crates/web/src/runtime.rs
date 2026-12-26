@@ -33,13 +33,7 @@ impl SessionAgent {
         // and the next executor continues it (RFC 0035). Interrupting would
         // end that turn for good.
         if !self.agent.is_suspended() {
-            // An idle conversation has no turn to stop: the session requests
-            // it never read are interrupted, not stopped. The interruption
-            // still commits what is pending in the journal.
-            if !self.agent.is_working() && self.agent.phase() == bruh_core::state::Phase::Idle {
-                self.agent.close_messages();
-            }
-            let _ = self.agent.interrupt("Conversation closed");
+            let _ = self.agent.close_conversation("Conversation closed");
         }
         if let Some(secrets) = self.secrets.take() {
             secrets.revoke_by_ref(None);

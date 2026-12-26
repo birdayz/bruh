@@ -511,10 +511,7 @@ A session with no journal (`--no-session`) runs agents in memory only.
 says whether it is working and which requests it still owes: accepting a
 request records `RequestAccepted{from, id}` in the same batch as the input
 (requests are queued with `Inbox::push_request`, so they also wait in the
-child's durable inbox until accepted). `send` and `ask` write that copy, and a
-note's, between two holds of the agents table lock, checking again before they
-queue it, so a slow disk under one send stalls no other agent; replies a turn's
-end delivers are still written under it. Delivering its reply records
+child's durable inbox until accepted); delivering its reply records
 `Replied{id}`, after the delivery. The request `id` is the number in
 `[request #N from X]`. Notes and replies are ordinary agent-origin input, kept
 in the recipient's durable inbox, the root's included (`Inbox::push_plugin_for`
