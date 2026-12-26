@@ -1289,23 +1289,28 @@ catalog in the hub, every mounted registry in which no other source owns one
 of its names holds that catalog afterwards and has no diagnostic, whatever the
 other registries do; every mounted registry in which one does holds nothing,
 not the previous catalog either, and has the diagnostic that names the
-collision. So a registry is retried at every publication. -/
+collision, untold if it had none before. So a registry is retried at every
+publication. -/
 theorem publication_is_per_registry {s s' : State} (hs : Step s s') {k : Cat}
     (hk : s'.hub = some k) (hne : s.hub ≠ some k) {m : Nat} {mt : Mount}
     (hm : s.mounts m = some mt) :
     ∃ mt', s'.mounts m = some mt' ∧
       (mt.taken = none → mt'.held = some k ∧ mt'.rejection = none) ∧
-      (∀ n, mt.taken = some n → mt'.held = none ∧ ∃ r, mt'.rejection = some r ∧ r.name = n) := by
+      (∀ n, mt.taken = some n → mt'.held = none ∧
+        ∃ r, mt'.rejection = some r ∧ r.name = n ∧ (mt.rejection = none → r.reported = false)) := by
   have fresh : ∀ k' : Cat, k' = k →
       ∃ mt', followAll (some k') s.mounts m = some mt' ∧
         (mt.taken = none → mt'.held = some k ∧ mt'.rejection = none) ∧
         (∀ n, mt.taken = some n →
-          mt'.held = none ∧ ∃ r, mt'.rejection = some r ∧ r.name = n) := by
+          mt'.held = none ∧
+            ∃ r, mt'.rejection = some r ∧ r.name = n ∧
+              (mt.rejection = none → r.reported = false)) := by
     intro k' hk'
     subst hk'
     refine ⟨_, followAll_some hm, follow_free _, ?_⟩
     intro n hn
-    exact ⟨(follow_taken _ hn).1, _, (follow_taken _ hn).2, record_name _ _⟩
+    exact ⟨(follow_taken _ hn).1, _, (follow_taken _ hn).2, record_name _ _,
+      fun h => (by simp [h, record])⟩
   cases hs with
   | mount m' taken h => exact absurd hk hne
   | unmount m' => exact absurd hk hne
@@ -1376,6 +1381,22 @@ theorem told_diagnostic_is_not_repeated {s s' : State} (hs : Step s s') {m : Nat
   | withdraw h => exact followed _ hm'
   | withdrawIdle h => exact followed _ hm'
   | selfFence c h => exact same hm'
+
+/-- **Where "told once" ends: a withdrawal clears the record.** Registry 0
+refuses the server's catalog on name 7 and has been told. The server is
+withdrawn and publishes again, which is what a reconnect does: the record went
+with the withdrawal (mcp/src/shared.rs:83-86), so the refusal on the same name is a
+new, untold diagnostic (mcp/src/shared.rs:97-106) and `notice` hands it over again. -/
+theorem diagnostic_is_told_again_after_reconnect :
+    ∃ s₁ s₂ s₃, Reachable s₁ ∧ Step s₁ s₂ ∧ Step s₂ s₃ ∧
+      s₁.mounts 0 = some ⟨none, some ⟨7, true⟩, some 7⟩ ∧
+      s₃.mounts 0 = some ⟨none, some ⟨7, false⟩, some 7⟩ := by
+  have r0 : Reachable init := Reachable.init
+  have r1 := Reachable.step r0 (Step.mount (s := init) 0 (some 7) rfl)
+  have r2 := Reachable.step r1 (Step.publish rfl)
+  have r3 := Reachable.step r2
+    (Step.notice (mt := ⟨none, some ⟨7, false⟩, some 7⟩) (r := ⟨7, false⟩) 0 rfl rfl rfl)
+  exact ⟨_, _, _, r3, Step.withdraw (c := 0) rfl, Step.publish rfl, rfl, rfl⟩
 
 /-- **The mounts do not steer the server.** Put any mounts in place of a
 state's: it still takes every step the state takes, to the same connection,

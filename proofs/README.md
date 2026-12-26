@@ -112,6 +112,7 @@ model (`fixed_*`), as a statement of what the fix has to achieve.
 Other traces mark where a guarantee ends rather than a defect, and the specs say
 so in words: `Bruh.Config.Writers.external_edit_can_be_lost`,
 `Bruh.Config.Mcp.Call.send_after_revoke_reachable`,
+`Bruh.Config.Mcp.Mounts.diagnostic_is_told_again_after_reconnect`,
 `Bruh.Loop.Fencing.revoked_yet_delivered`,
 `Bruh.Loop.Deadlock.cross_session_ask_cycle_deadlocks` (the bound is the
 deadlines, #111).

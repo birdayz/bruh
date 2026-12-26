@@ -82,10 +82,12 @@ of its names, and leaves each of the others with nothing of the server, the
 previous catalog included, and with the collision on record
 ([`Bruh.Config.Mcp.Mounts.publication_is_per_registry`](../../proofs/Bruh/Config/Mcp.lean));
 a collision that was reported is not reported again while the mount keeps it
-on record on the same name; a withdrawal of the server, a reconnect included,
-or a catalog the registry accepts in between clears the record, and the next
-collision is reported anew
-([`Bruh.Config.Mcp.Mounts.told_diagnostic_is_not_repeated`](../../proofs/Bruh/Config/Mcp.lean));
+on record on the same name
+([`Bruh.Config.Mcp.Mounts.told_diagnostic_is_not_repeated`](../../proofs/Bruh/Config/Mcp.lean)),
+while a withdrawal of the server, a reconnect included, leaves no record, a
+collision recorded where there was none is unreported, and so the same
+collision is reported again after a reconnect
+([`Bruh.Config.Mcp.Mounts.diagnostic_is_told_again_after_reconnect`](../../proofs/Bruh/Config/Mcp.lean));
 and the server takes the same steps whatever the mounts hold or refuse, so no
 registry makes a publication fail, revokes a connection or changes what the
 others are given
@@ -220,8 +222,10 @@ stdio connection no call is admitted after revocation, and at most the calls
 already admitted at that instant can still be handed to the server
 ([`Bruh.Config.Mcp.Call.no_admission_after_revoke`](../../proofs/Bruh/Config/Mcp.lean),
 [`Bruh.Config.Mcp.Call.sends_after_revoke_bounded`](../../proofs/Bruh/Config/Mcp.lean)).
-The model lets a setup attempt end only in a connection or an error, and takes
-health reports only from the entry's live health task. What it calls published
+The model lets a setup attempt end only in a connection or an error, takes
+health reports only from the entry's live health task, and takes one iteration
+of the reconciler as a step: its statements are about the states between
+iterations. What it calls published
 is what the host holds for the server; whatever a mounted registry holds of
 the server, a conversation's or a child agent's, is that catalog, never an
 earlier one or that of a connection the entry no longer has
