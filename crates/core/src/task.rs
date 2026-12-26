@@ -413,8 +413,7 @@ impl Activity {
         }
     }
 
-    /// Forget which tasks were waited on: a turn that starts with no request
-    /// held for a task does not inherit an earlier turn's waits.
+    /// Clear the flags that mark tasks as waited on.
     pub fn forget_waits(&self) {
         if let Some(inner) = self.inner.upgrade() {
             for task in inner.lock().unwrap().tasks.values_mut() {

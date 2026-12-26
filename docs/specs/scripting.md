@@ -1134,8 +1134,8 @@ foreground script past its wall time. Waiting is explicit: `wait: true` (with a
 task) makes the spawn await the answer, and `agents.ask` awaits a follow-up's;
 everything below about `spawn` means a waiting spawn.
 
-An answer is the final message of the turn that consumes the
-request, as an inbox reply would carry it ([agents](agents.md#awaiting-an-answer)).
+An answer has the same text as the inbox reply, including the fallback for a
+[held request](agents.md#a-request-waits-for-the-task-its-turn-waits-on).
 The promise rejects with the reason when that turn fails or is stopped, or the
 agent is deleted or paused.
 

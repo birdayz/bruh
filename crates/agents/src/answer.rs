@@ -111,9 +111,8 @@ impl Drop for Waiter {
 
 /// The answer to one request, still to come.
 ///
-/// Await it for the final message of the turn that consumes the request —
-/// `(no reply)` when that message is blank — exactly the text an inbox reply
-/// would carry. It resolves to [`Unanswered`] when that turn fails or is
+/// Await it for the text an inbox reply would carry, including any held-turn
+/// fallback (see the agents spec). It resolves to [`Unanswered`] when the answering turn fails or is
 /// stopped, the agent (or one above it) is deleted or paused, or the session
 /// ends, with what the inbox reply would have said.
 ///

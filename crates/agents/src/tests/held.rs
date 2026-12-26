@@ -690,6 +690,7 @@ async fn cancelled_held_forward(creator_requests_again: bool) {
             lead(start_build()),
             lead(collect("wait", true)),
             { "agent": "lead", "text": "The bug is found; building the fix." },
+            { "agent": "lead", "text": "Noted." },
         ])),
         release: Notify::new(),
     }));
@@ -707,6 +708,10 @@ async fn cancelled_held_forward(creator_requests_again: bool) {
     })
     .await;
     assert_eq!(s.root.inbox().pending_users().len(), 1);
+    assert!(
+        s.agents.has_pending_turns(),
+        "a held forward keeps the run open"
+    );
     let records = s.agents.records("lead").unwrap();
     let task = records
         .iter()
@@ -726,11 +731,23 @@ async fn cancelled_held_forward(creator_requests_again: bool) {
             panic!("a creator's message to its child is a request");
         };
         replies.push(format!("[reply from lead to #{id}]\n(no reply)"));
+    } else {
+        assert!(matches!(
+            s.agents.send("digger", "lead", "fyi").unwrap(),
+            Sent::Note
+        ));
+        until("lead answers the note while still waiting", || {
+            let entry = s.agents.entry("lead").unwrap();
+            entry.turns == 3 && entry.state == State::Idle
+        })
+        .await;
+        assert_eq!(s.root.inbox().pending_users().len(), 1);
+        assert!(s.agents.has_pending_turns());
     }
     replies.push("[reply from lead]\nThe bug is found; building the fix.".into());
     assert!(tasks.cancel(tasks.parse_public_id(&task).unwrap()));
     until("the held forward goes uphill", || {
-        s.agents.entry("lead").unwrap().turns >= 3
+        s.agents.entry("lead").unwrap().turns >= if creator_requests_again { 3 } else { 4 }
     })
     .await;
     idle(&s.agents).await;

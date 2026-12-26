@@ -109,8 +109,9 @@ other narrow workers rarely load skills.
 - To one of the sender's **descendants**: a **request**. The target's inbox gets
   `[request #N from SENDER]` and the body; the final assistant message of the
   turn that consumes it is the answer, unless that turn ends waiting on a
-  background task ([below](#a-request-waits-for-the-task-its-turn-waits-on)). A blank final message answers
-  `(no reply)`; earlier commentary in the turn is never promoted to the answer.
+  background task ([below](#a-request-waits-for-the-task-its-turn-waits-on)). Outside
+  a held-work release, a blank final answers `(no reply)`; earlier commentary in
+  the answering turn is never promoted to the answer.
   The answer is the last final message the turn gave after it read the request:
   a later step in which the model answers a note or a reply with silence does
   not erase it
@@ -144,9 +145,10 @@ turn's buffered events before routing the answer. It must not wait for detached
 work to finish or for that work to drop a clone of the turn's event sender.
 
 A message that arrives while its target is mid-turn joins that turn. The turn's
-final message is delivered as `[reply from NAME to #N]` **once per distinct
-requester** whose requests it consumed, regardless of how many follow-ups that
-requester sent; the header names that requester's requests it answers, in order
+final message is delivered as `[reply from NAME to #N]` once per requester
+and outcome. A [held-work release](#a-request-waits-for-the-task-its-turn-waits-on)
+can give held and fresh requests from one requester different outcomes. The
+header names that requester's requests it answers, in order
 (`[reply from NAME to #3, #4]`), so a reader can link it to what was asked. A
 reply that answers no request of the receiver's (a descendant's result passed
 uphill, below) is headed `[reply from NAME]`.
@@ -157,8 +159,9 @@ its final goes to its creator when there are no current requesters. Only a final
 written after the turn consumed its first descendant reply is eligible to go
 uphill; silence to another reply that joins later does not erase it. This lets
 nested agents delegate, go idle, and report the eventual result upward without
-a polling turn or an explicit forwarding send. The fallback only applies to descendant-reply
-turns, not ordinary notes or human messages; routing always moves up the tree.
+a polling turn or an explicit forwarding send. Ordinary notes or human messages
+cannot create a forward, but their turn can release one already held
+([below](#a-request-waits-for-the-task-its-turn-waits-on)). Routing moves up the tree.
 
 Every accepted request gets exactly one reply, and a request that has been
 answered never runs. A turn that is stopped or fails answers every request the
@@ -192,8 +195,9 @@ queued, or being served by the running turn
 The model is the agent's slot in the table, each step one critical section of
 the table's lock. It hides message text and what a turn does. A request core
 drops without accepting it (an entry of an older generation, or input a
-plugin's preflight refuses; neither happens to a child's request today) is
-answered when the turn ends, never held, `NAME never read request #N: it was not delivered`
+plugin's preflight refuses) is never held. At normal turn end it gets
+`NAME never read request #N: it was not delivered`; on failure or stop it gets
+that outcome instead. The model shows a no-wait example of answering a discard
 ([`Bruh.Loop.Requests.discarded_request_is_answered`](../../proofs/Bruh/Loop/Requests.lean)).
 Across a restart, see
 [Durable agents](#durable-agents).
@@ -212,8 +216,8 @@ collected it since, whoever collected: the turn itself, or a script of the
 agent's that runs in the background. It is
 **outstanding** while it runs, and after it ends until its completion notice is
 delivered. A turn that ends normally while a task it waits on is outstanding
-answers nothing: the requests it would have answered stay **held** for that
-task. The task's completion notice wakes the agent, and the turn it starts
+keeps the requests it served **held** for that task. It still answers any
+request that was dropped unread. The task's completion notice wakes the agent, and the turn it starts
 serves the same held requests, with the same requesters and reply header. The
 answer is the final message of the first turn that ends with no waited-on task
 outstanding; such a turn may wait on further tasks the same way.
@@ -226,14 +230,15 @@ Cancelling the task ends the wait (a cancelled task is not outstanding), and an
 agent whose task table is gone was deleted, which answers anyway. A cancel
 outside a turn (by the agent's own background script) wakes the agent, and the
 wake answers the held requests; so does the notice of a task such a script
-collected. A hold that ends without a turn that spoke answers with what the
-held turn said last, not `(no reply)`. This fallback applies only to
-previously held requests, even if the releasing turn also accepts new input.
+collected. A quiet release uses the held turn's last text if it is still in
+memory; a restore keeps the wait but not this fallback text. Only previously
+held requests use that fallback, even when the releasing turn accepts new input.
 
 The hold covers a result passed uphill too. A turn that would pass a
 descendant's reply on to its creator (it answers no request) and ends waiting
-on a task it waits on sends nothing and holds the forward with what it said;
-the first later turn that ends without such a wait sends its own final to the
+on a task it waits on sends nothing and holds the forward with what it said.
+While the task remains outstanding, unrelated turns do not replace that text.
+The first later turn that ends without such a wait sends its own final to the
 creator, or the held text if it says nothing (the task was cancelled, or a
 script collected it). If that turn answers a request from the creator with
 the same text, it does not send a duplicate forward. The forward is held in
@@ -330,9 +335,11 @@ remains an exit, not an instruction to await replies.
 
 Replies and notes ask for no answer ([input](input.md#answers)). A parent may
 say nothing in response to one, for instance while other replies are still due;
-that turn ends quietly and a one-shot run keeps draining. A turn that said
-nothing forwards nothing uphill and keeps the agent's last reply. A request
-still needs an answer: a child that answers one with nothing fails it.
+that turn ends quietly and a one-shot run keeps draining. Silence adds no new
+forward and keeps the agent's last reply, but can release a saved forward or
+answer a previously held request with saved text
+([held work](#a-request-waits-for-the-task-its-turn-waits-on)). A fresh request
+still needs an answer: a child that answers one with nothing sends `(no reply)`.
 
 Tests cover idle-root wakeup, clarification exchanges, multiple follow-ups
 producing one final reply per recipient, failure/stop/deletion, stale-generation
@@ -348,9 +355,8 @@ review are built on it. `agents.spawn({..., wait: true})` and `agents.ask(...)` 
 answer contract; an unobserved waiting spawn releases its answer to the inbox.
 
 - `ask(from, to, message)` sends a request to one of `from`'s descendants, as
-  `send` does, and returns an `Answer`: a future for the final message of the
-  turn that consumes the request (`(no reply)` when it is blank), exactly the
-  text an inbox reply would carry. `create_with_task` creates the agent and asks
+  `send` does, and returns an `Answer`: a future for the same text an inbox
+  reply would carry, including the [held-work fallback](#a-request-waits-for-the-task-its-turn-waits-on). `create_with_task` creates the agent and asks
   it its first request in one step. A note has no answer, so `ask` refuses a
   recipient that is not a descendant; a paused recipient is refused as `send`
   refuses it.
@@ -361,8 +367,8 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   it: an answer that arrives afterwards — or arrived but was never taken — enters
   the requester's inbox as an ordinary `[reply from NAME to #N]`, as if nothing had
   awaited it. Arrival and release are serialized on the answer, so there is no
-  window in which an answer reaches both places or neither. Requests of the same
-  turn from the same requester that nobody awaits still get one inbox reply.
+  window in which an answer reaches both places or neither. Unawaited requests
+  with the same requester and outcome are still grouped into one inbox reply.
 - **Provisional script take.** Failure, timeout or cancellation does not make
   a script's take final, even if its logs, error or presentation show the answer.
   The answer goes to the same live requester's inbox as if its `Answer` had been released,

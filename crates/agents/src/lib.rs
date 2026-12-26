@@ -2319,7 +2319,8 @@ impl Agents {
         self.shared.table.lock().unwrap().slots.iter().any(|slot| {
             slot.state == State::Running
                 || !slot.pending.is_empty()
-                || (!matches!(slot.state, State::Paused(_)) && !slot.inbox.is_empty())
+                || (!matches!(slot.state, State::Paused(_))
+                    && (slot.held_forward.is_some() || !slot.inbox.is_empty()))
         })
     }
 
@@ -3592,9 +3593,8 @@ async fn drive(
             // turn answers everything it was asked, and what it had not read
             // yet leaves its queue: an answered request never runs later.
             //
-            // A turn that ends waiting on a background task answers nothing:
-            // what it would have answered stays held for that task, and the
-            // turn its completion notice starts serves it again.
+            // A normal end waiting on a background task holds consumed
+            // requests for it; dropped unread requests get a disposition now.
             let mut held: Option<(String, Vec<u64>)> = None;
             // A request core dropped without accepting it (one of an older
             // generation, or input a plugin refused) was neither consumed nor
@@ -3655,7 +3655,7 @@ async fn drive(
                     .map(str::to_owned)
                     .or_else(|| held_before.clone())
             });
-            // A successful turn without an eligible final has nothing to display or forward.
+            // A successful turn can have no new final to display or forward.
             let said_nothing = reply.is_ok() && turn_reply.final_reply().is_none();
             if let Ok(text) = &reply
                 && !said_nothing
@@ -3696,14 +3696,17 @@ async fn drive(
             let still_waiting =
                 reply.is_ok() && (held.is_some() || slot.operations.waited_on().is_some());
             let prior = slot.held_forward.take();
-            let forwards = prior.is_some()
-                || (!said_nothing
-                    && answer.is_empty()
-                    && held.is_none()
-                    && sources
-                        .iter()
-                        .any(|source| was_descendant(&table, source, &name)));
-            let forward_text = if !said_nothing {
+            let new_forward = !said_nothing
+                && answer.is_empty()
+                && held.is_none()
+                && sources
+                    .iter()
+                    .any(|source| was_descendant(&table, source, &name));
+            let forwards = prior.is_some() || new_forward;
+            // An unrelated wake while still waiting cannot replace the
+            // descendant result we are holding. A new descendant result,
+            // or a new final when the hold releases, can replace it.
+            let forward_text = if new_forward || (!still_waiting && !said_nothing) {
                 Some(text.clone())
             } else {
                 prior
