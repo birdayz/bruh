@@ -73,8 +73,8 @@ async fn stateful_tools_fork_only_for_selected_children_and_keep_catalog_policy(
         .unwrap()
         .set_exposure(Exposure::Nested)
         .unwrap();
-    let shared: Arc<dyn Tool> = Arc::new(bruh_core::tools::Read);
-    base.register(shared.clone(), bruh_core::tools::Read.definition())
+    let shared: Arc<dyn Tool> = Arc::new(bruh_core::tools::Read::default());
+    base.register(shared.clone(), bruh_core::tools::Read::default().definition())
         .unwrap();
     let factory = Arc::new(RecordingFactory {
         inner: Fixture {

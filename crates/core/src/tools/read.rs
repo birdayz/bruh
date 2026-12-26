@@ -1,5 +1,3 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use async_trait::async_trait;
 use base64::Engine;
 use serde::Deserialize;
@@ -15,20 +13,6 @@ use crate::tool::{
 /// The text cap when configuration says nothing (`tools.read_max_bytes`).
 pub const DEFAULT_MAX_BYTES: usize = 150_000;
 
-/// The live cap. Process-wide like the configuration that sets it; each read
-/// loads it once, so a reload never changes a read already under way.
-static LIMIT: AtomicUsize = AtomicUsize::new(DEFAULT_MAX_BYTES);
-
-/// Apply an accepted `tools.read_max_bytes`. Zero is not a cap; it is ignored.
-pub fn set_max_bytes(bytes: usize) {
-    if bytes > 0 {
-        LIMIT.store(bytes, Ordering::Relaxed);
-    }
-}
-
-pub fn max_bytes() -> usize {
-    LIMIT.load(Ordering::Relaxed)
-}
 /// The largest image file attached. What reaches the model is fitted by the
 /// agent whatever this is (`crate::images`); the bound is on decoding work.
 const MAX_IMAGE_BYTES: usize = 20_000_000;
@@ -43,9 +27,34 @@ struct Args {
     limit: Option<usize>,
 }
 
-pub struct Read;
+/// `read` with its text cap. The cap is part of the catalog snapshot: the
+/// registry configures a new executor when `tools.read_max_bytes` changes
+/// ([`BuiltinSettings::read_max_bytes`](crate::tool::BuiltinSettings)), so a
+/// call uses the cap of the snapshot it was routed through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Read {
+    max_bytes: usize,
+}
+
+impl Default for Read {
+    fn default() -> Self {
+        Self::new(DEFAULT_MAX_BYTES)
+    }
+}
 
 impl Read {
+    /// A reader capped at `max_bytes` of text; zero is not a cap and means
+    /// the default.
+    pub fn new(max_bytes: usize) -> Self {
+        Read {
+            max_bytes: if max_bytes == 0 {
+                DEFAULT_MAX_BYTES
+            } else {
+                max_bytes
+            },
+        }
+    }
+
     pub fn definition(&self) -> ToolDef {
         ToolDef {
             name: "read".into(),
@@ -82,6 +91,16 @@ impl Tool for Read {
 
     fn files(&self) -> Option<&dyn crate::fs_op::FileSystem> {
         Some(&crate::fs_op::Local)
+    }
+
+    fn configure(
+        &self,
+        settings: &crate::tool::BuiltinSettings,
+        def: &ToolDef,
+    ) -> Option<(std::sync::Arc<dyn Tool>, ToolDef)> {
+        let configured = Read::new(settings.read_max_bytes);
+        (configured != *self)
+            .then(|| (std::sync::Arc::new(configured) as std::sync::Arc<dyn Tool>, def.clone()))
     }
 
     async fn run_on_computer(
@@ -143,7 +162,7 @@ impl Read {
             Err(e) => return ToolOut::err(format!("bad arguments: {e}")),
         };
         let path = resolve(ctx, &args.path);
-        let limit = max_bytes();
+        let limit = self.max_bytes;
         let outcome = match computer
             .read_window(&path, args.offset, args.limit, limit, MAX_IMAGE_BYTES)
             .await
@@ -284,7 +303,7 @@ mod tests {
         let (_d, ctx) = fixture();
         write(&ctx, "a.txt", "alpha\nbeta\n");
 
-        let out = run(&Read, &ctx, json!({ "path": "a.txt" })).await;
+        let out = run(&Read::default(), &ctx, json!({ "path": "a.txt" })).await;
 
         assert!(!out.is_error, "{}", out.text);
         assert_eq!(out.text, "alpha\nbeta\n");
@@ -297,7 +316,7 @@ mod tests {
         write(&ctx, "a.txt", "1\n2\n3\n4\n5\n");
 
         let out = run(
-            &Read,
+            &Read::default(),
             &ctx,
             json!({ "path": "a.txt", "offset": 2, "limit": 2 }),
         )
@@ -317,7 +336,7 @@ mod tests {
 
         // Models produce 0 for "the start" often enough that clamping beats
         // an error message.
-        let out = run(&Read, &ctx, json!({ "path": "a.txt", "offset": 0 })).await;
+        let out = run(&Read::default(), &ctx, json!({ "path": "a.txt", "offset": 0 })).await;
 
         assert!(!out.is_error, "{}", out.text);
         assert_eq!(out.text, "x\ny\n");
@@ -328,7 +347,7 @@ mod tests {
         let (_d, ctx) = fixture();
         write(&ctx, "a.txt", "one\ntwo\n");
 
-        let out = run(&Read, &ctx, json!({ "path": "a.txt", "offset": 99 })).await;
+        let out = run(&Read::default(), &ctx, json!({ "path": "a.txt", "offset": 99 })).await;
 
         assert!(!out.is_error, "{}", out.text);
         assert!(out.text.is_empty());
@@ -343,7 +362,7 @@ mod tests {
         let (_d, ctx) = fixture();
         write(&ctx, "a.txt", "");
 
-        let out = run(&Read, &ctx, json!({ "path": "a.txt" })).await;
+        let out = run(&Read::default(), &ctx, json!({ "path": "a.txt" })).await;
 
         assert!(!out.is_error, "{}", out.text);
         assert!(out.text.is_empty());
@@ -354,7 +373,7 @@ mod tests {
     async fn a_missing_file_is_an_error_carrying_the_path() {
         let (_d, ctx) = fixture();
 
-        let out = run(&Read, &ctx, json!({ "path": "gone.txt" })).await;
+        let out = run(&Read::default(), &ctx, json!({ "path": "gone.txt" })).await;
 
         assert!(out.is_error);
         assert!(out.text.contains("gone.txt"), "{}", out.text);
@@ -365,7 +384,7 @@ mod tests {
         let (_d, ctx) = fixture();
         std::fs::create_dir(ctx.cwd.join("sub")).unwrap();
 
-        let out = run(&Read, &ctx, json!({ "path": "sub" })).await;
+        let out = run(&Read::default(), &ctx, json!({ "path": "sub" })).await;
 
         assert!(out.is_error, "{}", out.text);
     }
@@ -374,7 +393,7 @@ mod tests {
     async fn rejects_malformed_arguments() {
         let (_d, ctx) = fixture();
 
-        let out = run(&Read, &ctx, json!({})).await;
+        let out = run(&Read::default(), &ctx, json!({})).await;
 
         assert!(out.is_error);
         assert!(out.text.contains("bad arguments"), "{}", out.text);
@@ -385,7 +404,7 @@ mod tests {
         let (_d, ctx) = fixture();
         write(&ctx, "a.txt", "last");
 
-        let out = run(&Read, &ctx, json!({ "path": "a.txt" })).await;
+        let out = run(&Read::default(), &ctx, json!({ "path": "a.txt" })).await;
 
         assert_eq!(out.text, "last");
     }
@@ -410,7 +429,7 @@ mod tests {
         std::fs::write(ctx.cwd.join("not-an-image.txt"), bytes).unwrap();
 
         let out = run(
-            &Read,
+            &Read::default(),
             &ctx,
             json!({ "path": "not-an-image.txt", "offset": 99, "limit": 0 }),
         )
@@ -433,7 +452,7 @@ mod tests {
         bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
         std::fs::write(ctx.cwd.join("large.png"), bytes).unwrap();
 
-        let out = run(&Read, &ctx, json!({ "path": "large.png" })).await;
+        let out = run(&Read::default(), &ctx, json!({ "path": "large.png" })).await;
 
         assert!(out.is_error, "{}", out.text);
         assert!(
@@ -452,7 +471,7 @@ mod tests {
         bytes[..3].copy_from_slice(b"\xff\xd8\xff");
         std::fs::write(ctx.cwd.join("photo.jpg"), &bytes).unwrap();
 
-        let out = run(&Read, &ctx, json!({ "path": "photo.jpg" })).await;
+        let out = run(&Read::default(), &ctx, json!({ "path": "photo.jpg" })).await;
 
         assert!(!out.is_error, "{}", out.text);
         assert_eq!(
@@ -471,7 +490,7 @@ mod tests {
 
         let out = tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            run(&Read, &ctx, json!({ "path": "pipe" })),
+            run(&Read::default(), &ctx, json!({ "path": "pipe" })),
         )
         .await
         .expect("reading a FIFO must refuse immediately without blocking");
@@ -481,7 +500,7 @@ mod tests {
         if std::path::Path::new("/dev/zero").exists() {
             let out = tokio::time::timeout(
                 std::time::Duration::from_secs(2),
-                run(&Read, &ctx, json!({ "path": "/dev/zero" })),
+                run(&Read::default(), &ctx, json!({ "path": "/dev/zero" })),
             )
             .await
             .expect("reading /dev/zero must refuse immediately");
@@ -499,7 +518,7 @@ mod tests {
         f.write_all(b"\x89PNG\r\n\x1a\n").unwrap();
         f.set_len((MAX_IMAGE_BYTES + 1) as u64).unwrap();
 
-        let out = run(&Read, &ctx, json!({ "path": "huge.png" })).await;
+        let out = run(&Read::default(), &ctx, json!({ "path": "huge.png" })).await;
         assert!(out.is_error);
         assert!(
             out.text.contains("maximum is 20000000 bytes"),
@@ -518,7 +537,7 @@ mod tests {
         write(&ctx, "chunks.txt", &full);
 
         let out = run(
-            &Read,
+            &Read::default(),
             &ctx,
             json!({ "path": "chunks.txt", "offset": 2, "limit": 2 }),
         )
@@ -559,7 +578,7 @@ mod tests {
 
         let (_d, ctx) = fixture();
         let text_computer = BytesOnlyComputer(b"one\r\ntwo\r\nthree\r\n".to_vec());
-        let out = match Read
+        let out = match Read::default()
             .run_on(
                 json!({ "path": "remote.txt", "offset": 2, "limit": 1 }),
                 &ctx,
@@ -579,7 +598,7 @@ mod tests {
         let mut big_png = vec![0u8; MAX_IMAGE_BYTES + 1];
         big_png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
         let img_computer = BytesOnlyComputer(big_png);
-        let err = match Read
+        let err = match Read::default()
             .run_on(json!({ "path": "remote.png" }), &ctx, &img_computer)
             .await
         {

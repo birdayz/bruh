@@ -92,7 +92,7 @@ async fn smoke(ssh: Arc<Ssh>, scratch: PathBuf) -> Result<()> {
     .await;
     ensure!(!edited.is_error, "{}", edited.text);
     let read = settle(
-        tools::Read
+        tools::Read::default()
             .run_on(json!({"path":name}), &ctx, ssh.as_ref())
             .await,
     )

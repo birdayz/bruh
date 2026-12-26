@@ -114,7 +114,7 @@ async fn remote_file_failures_keep_path_prefixes_and_only_the_model_summary() {
     ] {
         let computer = FailingComputer(point);
         let out = match name {
-            "read" => bruh_core::tools::Read.run_on(args, &ctx, &computer).await,
+            "read" => bruh_core::tools::Read::default().run_on(args, &ctx, &computer).await,
             "write" => {
                 bruh_core::tools::Write::default()
                     .run_on(args, &ctx, &computer)

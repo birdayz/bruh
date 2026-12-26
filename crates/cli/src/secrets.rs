@@ -132,7 +132,7 @@ pub(crate) fn builtin_registry(
     secrets: Option<&Arc<SecretBroker>>,
 ) -> bruh_core::Registry {
     let r = bruh_core::Registry::new();
-    let read = Arc::new(bruh_core::tools::Read);
+    let read = Arc::new(bruh_core::tools::Read::default());
     r.register(read.clone(), read.definition())
         .expect("built-in tool names collide");
     let write = Arc::new(bruh_core::tools::Write::default());
