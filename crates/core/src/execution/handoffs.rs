@@ -202,11 +202,7 @@ impl Handoffs {
     /// Close the coordinator's table where it returns. Only provisional
     /// replies outlive it, owned by the worker until result admission.
     pub(crate) fn close_for_result(&self) {
-        let ended = self.end(true);
-        drop(ended.values);
-        for hold in ended.holds {
-            hold.release();
-        }
+        self.end(true).cleanup(false, false);
     }
 
     /// The execution returned: drop every value not taken, release every
@@ -214,33 +210,20 @@ impl Handoffs {
     /// budget was exceeded. In that case the taken values use their fallback.
     pub fn finish(&self) {
         let ended = self.end(false);
-        drop(ended.values);
-        for hold in ended.holds {
-            hold.release();
-        }
-        if ended.limit_hit {
-            recover_taken(ended.taken);
-        }
+        let recover = ended.limit_hit;
+        ended.cleanup(false, recover);
     }
 
     /// The execution failed or hit a limit: as [`Self::finish`], except that
     /// the settled values it took are lost with it.
     pub fn fail(&self) {
-        let ended = self.end(false);
-        drop(ended.values);
-        for hold in ended.holds {
-            hold.release();
-        }
-        recover_taken(ended.taken);
+        self.end(false).cleanup(false, true);
     }
 
     /// The execution was cancelled: drop every value not taken and every
     /// hold; the settled values it took are lost with it.
     pub fn cancel(&self) {
-        let ended = self.end(false);
-        drop(ended.values);
-        drop(ended.holds);
-        recover_taken(ended.taken);
+        self.end(false).cleanup(true, true);
     }
 
     /// Whether the execution has ended.
@@ -255,7 +238,7 @@ impl Handoffs {
         state.ended = true;
         Ended {
             // A value never taken decides itself when it is dropped.
-            _untaken: std::mem::take(&mut state.settles),
+            untaken: std::mem::take(&mut state.settles),
             values: std::mem::take(&mut state.values),
             holds: std::mem::take(&mut state.holds),
             taken: if preserve_taken {
@@ -268,31 +251,59 @@ impl Handoffs {
     }
 }
 
-// A callback belongs to one reply; it must not prevent the rest of the
-// replies from falling back. The worker catches the panic after recovery.
-fn recover_taken(taken: Vec<(Box<dyn Settle>, Result<Value, String>)>) {
-    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-
-    let mut first_panic = None;
-    for (settle, value) in taken {
-        if let Err(panic) = catch_unwind(AssertUnwindSafe(|| settle.lost(value)))
-            && first_panic.is_none()
-        {
-            first_panic = Some(panic);
-        }
-    }
-    if let Some(panic) = first_panic {
-        resume_unwind(panic);
-    }
-}
-
 /// What an ended execution held.
 struct Ended {
-    _untaken: BTreeMap<u64, Box<dyn Settle>>,
+    untaken: BTreeMap<u64, Box<dyn Settle>>,
     values: BTreeMap<u64, Handoff>,
     holds: Vec<Box<dyn Release>>,
     taken: Vec<(Box<dyn Settle>, Result<Value, String>)>,
     limit_hit: bool,
+}
+
+impl Ended {
+    fn cleanup(self, cancelled: bool, recover: bool) {
+        use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+
+        // Native tools own these callbacks and destructors. One panic cannot
+        // skip the remaining replies, and none of this holds the table lock.
+        fn attempt(first_panic: &mut Option<Box<dyn std::any::Any + Send>>, action: impl FnOnce()) {
+            if let Err(panic) = catch_unwind(AssertUnwindSafe(action))
+                && first_panic.is_none()
+            {
+                *first_panic = Some(panic);
+            }
+        }
+        let mut first_panic = None;
+        for value in self.values.into_values() {
+            attempt(&mut first_panic, || drop(value));
+        }
+        for hold in self.holds {
+            attempt(&mut first_panic, || {
+                if cancelled {
+                    drop(hold);
+                } else {
+                    hold.release();
+                }
+            });
+        }
+        for (settle, value) in self.taken {
+            attempt(&mut first_panic, || {
+                if recover {
+                    settle.lost(value);
+                } else {
+                    drop((settle, value));
+                }
+            });
+        }
+        for settle in self.untaken.into_values() {
+            attempt(&mut first_panic, || drop(settle));
+        }
+        if let Some(panic) = first_panic
+            && !std::thread::panicking()
+        {
+            resume_unwind(panic);
+        }
+    }
 }
 
 /// Cancels the table when dropped unless the execution finished first.
@@ -483,6 +494,39 @@ mod tests {
             *lost.lock().unwrap(),
             [Ok(Value::from("b")), Ok(Value::from(first))]
         );
+    }
+
+    #[test]
+    fn cancellation_recovers_taken_replies_even_when_a_hold_panics_on_drop() {
+        struct PanickingHold;
+        impl Release for PanickingHold {
+            fn release(self: Box<Self>) {}
+        }
+        impl Drop for PanickingHold {
+            fn drop(&mut self) {
+                panic!("hold drop panicked");
+            }
+        }
+
+        let handoffs = Handoffs::new();
+        let lost = Arc::new(Mutex::new(Vec::new()));
+        assert!(handoffs.hold(Box::new(PanickingHold)).is_ok());
+        let reply = Ok(Value::from("exact reply"));
+        let ticket = handoffs
+            .put_settled(
+                Box::pin(std::future::ready(reply.clone())),
+                Box::new(Settled(lost.clone())),
+            )
+            .ok()
+            .unwrap();
+        assert_eq!(
+            handoffs.poll(ticket, &mut noop()),
+            Poll::Ready(Some(reply.clone()))
+        );
+        let cancellation =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handoffs.cancel()));
+        assert!(cancellation.is_err());
+        assert_eq!(*lost.lock().unwrap(), [reply]);
     }
 
     #[test]
