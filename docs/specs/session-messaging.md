@@ -111,9 +111,13 @@ ordinary execution limits bound the wait
   script's wait even if a blocking collection has no timeout of its own. A
   bounded collection can release the turn earlier without stopping the script.
 
-The same limits apply to longer cycles. To avoid a cycle, answer the inbound
-request before awaiting a request to its sender. Or send with `request: true`,
-let the turn finish, and use `sessions.wait` with that request's receipt later.
+The same limits apply to longer cycles. Finish the turn that consumed the
+peer's request before blocking on a reciprocal request; sending a note does
+not settle the inbound request. To queue a reciprocal request without waiting,
+use `sessions.send` with `request: true` and save its request ID for
+`sessions.wait`. Do not block on that wait while your turn still owes the
+peer an answer. You can also wait in a background script without blocking on
+its collection.
 
 ## Initial supported ownership
 
