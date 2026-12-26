@@ -378,7 +378,7 @@ impl DurableInbox for MemoryInbox {
     }
 }
 
-struct WithInbox(RecordingSession, Arc<MemoryInbox>);
+struct WithInbox(RecordingSession, Arc<dyn DurableInbox>);
 
 impl SessionWriter for WithInbox {
     fn path(&self) -> &Path {
@@ -850,4 +850,221 @@ fn a_started_detached_call_with_a_spool_runs_again(spool: String) {
     let recovery = agent.recover(records).unwrap();
     assert!(recovery.lost.is_empty());
     assert_eq!(recovery.rerun.len(), 1);
+}
+
+/// A durable inbox that records removals made before journaled acceptance.
+struct Checked {
+    inner: MemoryInbox,
+    session: RecordingSession,
+    early: Mutex<Vec<String>>,
+}
+
+impl DurableInbox for Checked {
+    fn put(&self, input: &StoredInput) -> Result<()> {
+        self.inner.put(input)
+    }
+    fn remove(&self, ids: &[String]) -> Result<()> {
+        let accepted = Durable::fold(&journal(&self.session)).accepted;
+        self.early
+            .lock()
+            .unwrap()
+            .extend(ids.iter().filter(|id| !accepted.contains(*id)).cloned());
+        self.inner.remove(ids)
+    }
+    fn list(&self) -> Result<Vec<StoredInput>> {
+        self.inner.list()
+    }
+}
+
+struct WithChecked(PathBuf, Arc<Checked>);
+
+impl SessionWriter for WithChecked {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+        self.1.session.clone().append_records(records)
+    }
+    fn sync(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn durable_inbox(&self) -> Option<Arc<dyn DurableInbox>> {
+        Some(self.1.clone())
+    }
+}
+
+#[tokio::test]
+async fn recovering_the_live_journal_keeps_queued_input_until_accepted() {
+    reload_keeps_queued_input(false).await;
+}
+
+#[tokio::test]
+async fn resuming_the_current_path_keeps_queued_input_until_accepted() {
+    reload_keeps_queued_input(true).await;
+}
+
+async fn reload_keeps_queued_input(use_picker: bool) {
+    let session = RecordingSession::default();
+    let store = Arc::new(Checked {
+        inner: MemoryInbox::default(),
+        session: session.clone(),
+        early: Mutex::default(),
+    });
+    let mut agent = agent(Script::new(vec![vec![Item::assistant("hi")]]))
+        .with_session(Box::new(WithChecked("recording".into(), store.clone())));
+    let inbox = agent.inbox();
+    let resume = use_picker.then(|| {
+        agent.set_session_store(Some(Arc::new(NameStore::default())));
+        inbox.push_action(Action::Resume("recording".into()))
+    });
+    let mut message = crate::plugin::PluginInput::new("[note from worker]\nhello", Vec::new());
+    message.origin = Some(crate::item::MessageOrigin::Agent);
+    inbox.push_plugin(message);
+    inbox.push_user("and you?");
+    assert_eq!(store.list().unwrap().len(), 2);
+
+    let original_ids: Vec<_> = inbox.delivery().inputs.iter().map(|input| input.id).collect();
+    let (tx, mut rx) = crate::event::channel();
+    if !use_picker {
+        agent.recover(journal(&session)).unwrap();
+    }
+    agent.run_pending(&tx).await.unwrap();
+    let mut discarded = false;
+    let mut resumed = false;
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            Event::ActionFinished { action, result: Ok(ActionOutcome::Resumed(_)), .. }
+                if Some(action.id) == resume => resumed = true,
+            Event::Notice { message, .. } => discarded |= message.contains("discarded"),
+            _ => {}
+        }
+    }
+    assert_eq!(resumed, use_picker, "the queued picker action must succeed");
+    let users: Vec<_> = journal(&session)
+        .into_iter()
+        .filter_map(|record| match record {
+            SessionRecord::Item(Item::Message {
+                role: crate::item::Role::User,
+                text,
+                ..
+            }) => Some(text),
+            _ => None,
+        })
+        .collect();
+    let removed_early = store.early.lock().unwrap().clone();
+    assert!(
+        removed_early.is_empty(),
+        "forgotten before acceptance: {removed_early:?}"
+    );
+    assert_eq!(users, ["[note from worker]\nhello", "and you?"]);
+    assert!(store.list().unwrap().is_empty());
+    assert!(!discarded, "delivered input was announced as discarded");
+    let delivery = inbox.delivery();
+    assert_eq!(delivery.inputs.len(), 2);
+    for (input, original) in delivery.inputs.iter().zip(original_ids) {
+        assert_eq!(input.id, original);
+        assert_eq!(input.generation, delivery.generation);
+        assert_eq!(input.state, crate::delivery::State::Submitted);
+    }
+}
+
+#[tokio::test]
+async fn reloading_after_a_switch_does_not_restore_stale_notes_in_the_old_journal() {
+    let source = Arc::new(Checked {
+        inner: MemoryInbox::default(),
+        session: RecordingSession::default(),
+        early: Mutex::default(),
+    });
+    let destination = Arc::new(Checked {
+        inner: MemoryInbox::default(),
+        session: RecordingSession::default(),
+        early: Mutex::default(),
+    });
+    let mut agent = agent(Script::new(vec![]))
+        .with_session(Box::new(WithChecked("source".into(), source.clone())));
+    let mut note = crate::plugin::PluginInput::new("for the source", Vec::new());
+    note.origin = Some(crate::item::MessageOrigin::Agent);
+    agent.inbox().push_plugin(note);
+    assert_eq!(source.list().unwrap().len(), 1);
+
+    agent
+        .switch_session(vec![], Box::new(WithChecked("destination".into(), destination)))
+        .unwrap();
+    agent.recover(vec![]).unwrap();
+    let (tx, _rx) = crate::event::channel();
+    assert!(!agent.run_pending(&tx).await.unwrap());
+    assert!(source.list().unwrap().is_empty());
+
+    agent
+        .switch_session(vec![], Box::new(WithChecked("source".into(), source)))
+        .unwrap();
+    assert!(!agent.run_pending(&tx).await.unwrap());
+}
+
+struct PausedPut {
+    inner: MemoryInbox,
+    entered: tokio::sync::Notify,
+    resume: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl DurableInbox for PausedPut {
+    fn put(&self, input: &StoredInput) -> Result<()> {
+        self.entered.notify_one();
+        self.resume.lock().unwrap().recv_timeout(std::time::Duration::from_secs(10))?;
+        self.inner.put(input)
+    }
+    fn remove(&self, ids: &[String]) -> Result<()> {
+        self.inner.remove(ids)
+    }
+    fn list(&self) -> Result<Vec<StoredInput>> {
+        self.inner.list()
+    }
+}
+
+#[tokio::test]
+async fn reloading_does_not_retarget_a_put_that_crossed_a_switch() {
+    let (release, resume) = std::sync::mpsc::channel();
+    let old = Arc::new(PausedPut {
+        inner: MemoryInbox::default(),
+        entered: tokio::sync::Notify::new(),
+        resume: Mutex::new(resume),
+    });
+    let mut agent = agent(Script::new(vec![vec![Item::assistant("unexpected")]]))
+        .with_session(Box::new(WithInbox(RecordingSession::default(), old.clone())));
+    let inbox = agent.inbox();
+    let put = tokio::task::spawn_blocking(move || inbox.push_user("for the old journal"));
+    tokio::time::timeout(std::time::Duration::from_secs(10), old.entered.notified()).await.unwrap();
+
+    let current = RecordingSession::default();
+    agent.switch_session(vec![], Box::new(WithInbox(current.clone(), Arc::new(MemoryInbox::default())))).unwrap();
+    release.send(()).unwrap();
+    put.await.unwrap();
+    assert_eq!(old.list().unwrap().len(), 1);
+
+    agent.recover(journal(&current)).unwrap();
+    let (tx, _rx) = crate::event::channel();
+    assert!(!agent.run_pending(&tx).await.unwrap());
+    assert!(old.list().unwrap().is_empty(), "the invalidated input is discarded");
+    assert!(!agent.items().iter().any(|item| matches!(item, Item::Message { text, .. } if text == "for the old journal")));
+}
+
+#[tokio::test]
+async fn reloading_leaves_an_already_accepted_input_out_of_the_live_queue() {
+    let store = Arc::new(MemoryInbox::default());
+    let mut agent = agent(Script::new(vec![])).with_session(Box::new(WithInbox(
+        RecordingSession::default(), store.clone(),
+    )));
+    agent.inbox().push_user("already accepted");
+    let id = store.list().unwrap().pop().unwrap().id;
+    agent.recover(vec![
+        SessionRecord::Durable(Fact::TurnStarted),
+        SessionRecord::Item(Item::user("already accepted")),
+        SessionRecord::Durable(Fact::InputAccepted { ids: vec![id] }),
+        SessionRecord::Item(Item::assistant("answered")),
+        SessionRecord::Durable(Fact::TurnEnded(Outcome::Done)),
+    ]).unwrap();
+    assert!(agent.inbox().delivery().inputs.is_empty());
+    assert!(store.list().unwrap().is_empty());
+    let (tx, _rx) = crate::event::channel();
+    assert!(!agent.run_pending(&tx).await.unwrap());
 }

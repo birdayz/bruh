@@ -31,7 +31,9 @@ namespace Bruh.Durable.Inbox
 * `count`: how many times it was accepted into history (a ghost).
 * `put`: it was ever put (a ghost).
 * `discarded`: it was explicitly dropped: withdrawn, cleared, or its
-  conversation was replaced (`crates/core/src/inbox.rs:970-983`, `inbox.rs:1162-1171`, `inbox.rs:1676-1685`).
+  conversation was replaced (`Inbox::withdraw`, `replace_session_identity`
+  for a replacement, `clear_users`; see `crates/core/src/inbox.rs:970-983`,
+  `inbox.rs:1162-1171`, `inbox.rs:1676-1685` at the cited revision).
 * `queued`: it is in the executor's in-memory queue.
 * `alive`: an executor has the journal open. -/
 structure St where
@@ -68,8 +70,11 @@ inductive Step : St → St → Prop
   | forget (s : St) (i : Id) (hacc : s.accepted i = true) :
       Step s { s with stored := upd s.stored i false }
   /-- Queued input is dropped on purpose, and its entry with it
-  (`Inbox::withdraw`, `crates/core/src/inbox.rs:970-983`; a replaced conversation,
-  `crates/core/src/inbox.rs:1162-1171`, `crates/core/src/agent.rs:2974-2982`; a cleared queue, `crates/core/src/inbox.rs:1676-1685`). -/
+  (`Inbox::withdraw`; `replace_session_identity` for a replacement, followed by
+  `Agent::accept_inbox` for stale plugin input; or `Inbox::clear_users`).
+  At the pinned revision: `crates/core/src/inbox.rs:970-983`,
+  `inbox.rs:1162-1171`, `crates/core/src/agent.rs:2974-2982`,
+  `inbox.rs:1676-1685`. A same-journal reload now preserves queued durable input. -/
   | discard (s : St) (i : Id) (ha : s.alive = true) (hq : s.queued i = true) :
       Step s { s with stored := upd s.stored i false, discarded := upd s.discarded i true,
                       queued := upd s.queued i false }
