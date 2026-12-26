@@ -188,7 +188,7 @@ state (`link::Connection`) so the terminal can show it, and a refused message
 ## Remaining work
 
 - Host controls: MCP state/actions and authorization, computers, browser
-  profiles, provider sign-in, configuration diagnostics and live forks in the
+  profiles, provider sign-in, configuration diagnostics and forking in the
   attached UI. `ForkConversation` already exists in the shared service.
 - Explicit `:detach`.
 - Optional service management, graceful drain/upgrade, SSH relay and

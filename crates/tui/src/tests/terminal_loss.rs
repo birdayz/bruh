@@ -1,6 +1,21 @@
 use super::*;
 
 #[tokio::test]
+async fn a_new_picker_choice_disarms_fork_open_before_the_generation_changes() {
+    let mut ui = ui(false);
+    let generation = ui.inbox.generation();
+    ui.pending_fork = Some((generation, tokio::spawn(async { Ok("fork".into()) })));
+    ui.select_session(generation, "/other.jsonl".into());
+    assert_eq!(
+        ui.inbox.generation(),
+        generation,
+        "the choice has only been queued"
+    );
+    assert_eq!(ui.inbox.snapshot().actions.len(), 1);
+    assert!(ui.pending_fork.is_none());
+}
+
+#[tokio::test]
 async fn attached_terminal_eof_and_error_detach_without_stopping_before_root_drop() {
     for error in [false, true] {
         for panel in [false, true] {
@@ -47,7 +62,7 @@ async fn attached_terminal_eof_and_error_detach_without_stopping_before_root_dro
             assert!(!remote.dropped.has_changed().unwrap());
             assert_eq!(*remote.stop.borrow(), 0);
             assert_eq!(*remote.maintenance.borrow(), 0);
-            ui.shutdown_live().await;
+            ui.root.take();
             assert!(remote.dropped.has_changed().is_err());
             assert_eq!(*remote.stop.borrow(), 0);
         }
@@ -89,7 +104,7 @@ async fn explicit_quit_stops_the_numbered_turn_and_waits_for_its_end_in_both_mod
         assert!(ui.running_turn.is_none());
         assert_eq!(*remote.stop.borrow(), 27);
         assert!(!remote.dropped.has_changed().unwrap());
-        ui.shutdown_live().await;
+        ui.root.take();
         assert!(remote.dropped.has_changed().is_err());
     }
 }

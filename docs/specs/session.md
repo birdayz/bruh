@@ -264,33 +264,32 @@ reads exactly as if it had been created at startup. The startup `session` line
 already names the path the journal will have.
 
 An explicit `--session` path and a startup fork are created at startup, so an
-existing path is refused before anything runs. Interactive live forks are also
+existing path is refused before anything runs. Interactive forks are also
 deliberate persistent sessions: construction stages a complete independent prefix
 and publishes it without overwriting an existing destination.
 
-Until it exists, the session is not in the picker, and metadata for it reads as
-unnamed. Naming it (`:name <text>`, or `:name -`) is a deliberate request to keep
+Until it exists, the session has no durable catalog entry and reads as unnamed.
+The terminal can still pick another hosted conversation with a deferred journal. Naming it (`:name <text>`, or `:name -`) is a deliberate request to keep
 it: the journal is created first, then renamed. On the JSONL-only backend the
 journal is still created before the rename is refused. Switching away from a
 session that was never created discards nothing.
 
-## Live forks
+## Forking
 
-[Live session forks](forks.md) capture one accepted publication and reconstruct a
-new independently owned root while the source keeps running. Fork is not an
-idle-only session switch: it never enqueues Resume, transfers the source writer,
-or cancels the source turn. The first slice opens a separate composer; subsequent
-human input belongs only to the fork. Snapshot/persistence/handle-isolation and
-frontend lifetime requirements are specified in the linked contract.
+[Interactive forks](forks.md) copy one accepted publication into a new
+conversation. The source keeps running, and the frontend opens the fork without
+submitting input.
 
 ## Switching
 
 **implemented.** In the terminal UI, Ctrl-S opens the session picker. The picker
-lists metadata newest first in bounded keyset pages, showing a manual name when
-present and the filename otherwise. On default `bruh`'s
-[embedded host](daemon.md#the-embedded-host), Enter asks the host to switch:
-it unloads the current session and resumes the selected one at the next idle
-boundary; Escape or Ctrl-S dismisses the picker. `/` fuzzy-searches manual names in the frontend;
+lists metadata newest first, showing a manual name when present and the filename
+otherwise. The socket catalog also lists path-bearing hosted conversations whose
+journals are outside the session directory or not yet written. On default `bruh`'s
+[embedded host](daemon.md#the-embedded-host), Enter joins an already hosted
+session without stopping either conversation. For an unopened journal it asks
+the host to unload the current session and resume the selected one at the next
+idle boundary. Escape or Ctrl-S dismisses the picker. `/` fuzzy-searches manual names in the frontend;
 the store gains no search query.
 The responsive table, current-session marker, metadata preview and shared panel
 styles are specified in [Terminal panels](panels.md).

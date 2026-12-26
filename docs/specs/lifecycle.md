@@ -25,12 +25,11 @@ frontend session (TUI, plain, one-shot, a web conversation)
       └─ child Agent (its driver task) ─ the same subtree, recursively
 ```
 
-A host supporting [live forks](forks.md) owns multiple such session subtrees.
-Fork provenance is a historical link, not an ownership edge to the source. A
-fork has its own driver, agents, task/process scopes, and frontend resource
-owners. Switching the selected live view does not drop a session's driver or
-reattach the source's agents table. Closing one session ends only its subtree;
-host quit closes all hosted sessions and construction jobs under bounded teardown.
+A host may own several conversation subtrees. A [fork](forks.md) has its own
+driver, agents, task/process scopes and frontend resources. Provenance is a
+historical link, not an ownership edge. Closing one conversation ends only its
+subtree; host shutdown closes all conversations and construction jobs under
+bounded teardown.
 
 Every edge is ownership: dropping or ending a node ends its subtree. Edges that
 are *not* ownership are explicit and non-owning: `task::Activity` (a weak view
@@ -584,7 +583,7 @@ remains.
 | plain, one-shot | graceful teardown, bounded | graceful teardown, bounded; exit `128+n`; a hangup or `SIGTERM` suspends the turn (plain) rather than stopping it | reaper; the turn stays running in its journal, and `--resume` continues it |
 | web, daemon | each conversation closes gracefully (also when idle-reaped, which happens only with no running work and no attachment) | graceful server close, exit 0; a running turn is suspended, not stopped, and the next daemon continues it | reaper; the journal says the turn is running and the next daemon continues it |
 | attached terminal ([daemon](daemon.md)) | a running turn is stopped by number, then it detaches; the daemon keeps the conversation | detaches; nothing is stopped | nothing to reap: it owns no work |
-| TUI on its embedded host ([daemon](daemon.md#the-embedded-host), RFC 0037) | graceful teardown, bounded. Quitting mid-turn stops a running turn by number and waits for its end; beside a running daemon it asks *(b)ackground / (s)top / (c)ancel*, and background suspends the turn for the daemon to adopt. The host then closes every conversation, live forks included, stopped (or suspended, after *background*) | the terminal suspends (hangup, `SIGTERM`) or stops (`SIGINT`) its turns, then the host closes its conversations the same way; exit `128+n` | reaper; it is one process: the turn stays running in its journal, and `--resume` continues it |
+| TUI on its embedded host ([daemon](daemon.md#the-embedded-host), RFC 0037) | graceful teardown, bounded. Quitting while the watched turn is running stops it by number and waits for its end; beside a running daemon it asks *(b)ackground / (s)top / (c)ancel*, and background suspends the turn for the daemon to adopt. The host then closes every conversation, watched or not, stopped (or suspended, after *background*) | the host suspends (hangup, `SIGTERM`) or stops (`SIGINT`) its conversations; exit `128+n` | reaper; it is one process: the turn stays running in its journal, and `--resume` continues it |
 
 The plain CLI’s turn-scoped renderer stops accepting events when the core
 returns from that turn, then flushes the events it already buffered. It does
@@ -636,10 +635,12 @@ one-shot runs are executors only while the human is there (RFC 0035):
   given a new prompt ends the cut-off turn (`Agent::resume`).
 - **Quitting mid-turn.** With a daemon answering on its socket (the `--socket`
   or default one), `:q`, Ctrl-D and Ctrl-C ask *(b)ackground / (s)top /
-  (c)ancel*. Background ends every root's driver with `Root::suspend`, leaves
-  the journal working, and exits; the daemon's rescan adopts it. Without a daemon
-  there is nothing to hand the turn to, so quitting stops it as before and asks
-  nothing. Child agents are suspended with the root (`Agents::suspend`).
+  (c)ancel* when the conversation shown is mid-turn. To background work that
+  is running only in an unwatched conversation, select it before quitting.
+  Background suspends all conversations and leaves their running journals for
+  the daemon's rescan to adopt. Without a daemon, or when quitting from an
+  idle conversation, there is no prompt and the host stops its conversations.
+  Child agents are suspended with their root (`Agents::suspend`).
   Suspension closes admission to the agent table before it requests suspension
   from the installed agents. Builds already in flight cannot install after that.
   The host waits up to one shared grace for the drivers to acknowledge before

@@ -81,6 +81,14 @@ pub trait Queue: Send + Sync {
             None => Selected::Changed,
         }
     }
+    /// Ask the host to fork the conversation shown in this generation.
+    fn fork(&self, _generation: u64) -> BoxFuture<'static, Result<String>> {
+        Box::pin(async { anyhow::bail!("Forking needs a conversation host") })
+    }
+    /// Open the returned conversation if the source is still selected.
+    fn open_fork(&self, _generation: u64, _id: String) -> Result<bool> {
+        anyhow::bail!("Forking needs a conversation host")
+    }
     /// The queue's session generation.
     fn generation(&self) -> u64 {
         self.snapshot().generation

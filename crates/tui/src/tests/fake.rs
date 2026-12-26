@@ -52,21 +52,6 @@ impl Queue {
             .collect()
     }
 
-    /// The host takes what is waiting, as its loop does: the messages, in order.
-    pub fn take(&self) -> Vec<String> {
-        let mut inbox = self.inbox.lock().unwrap();
-        let taken = std::mem::take(&mut inbox.pending);
-        inbox.actions.clear();
-        inbox.empty = true;
-        taken
-            .into_iter()
-            .filter_map(|item| match item.kind {
-                Some(PendingKind::Message(text)) => Some(text),
-                _ => None,
-            })
-            .collect()
-    }
-
     /// A message queued by something other than the human (another agent,
     /// a plugin): listed by its text, as the host lists it.
     pub fn push_message(&self, text: &str) {

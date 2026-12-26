@@ -8817,10 +8817,9 @@ export const BruhService: GenService<{
     output: typeof ForceSwitchResponseSchema;
   },
   /**
-   * Socket only: queue the server-owned session switch `sessions.switch`
-   * runs (docs/specs/daemon.md § Agent-initiated switching) for the human, at
-   * the conversation's next idle boundary: the terminal that owns its host
-   * picking another saved session. Watchers follow it to the target.
+   * Socket only: queue an idle host switch to an unopened journal. If the
+   * target is already open, return ALREADY_EXISTS without queuing a switch;
+   * the terminal may join the target by replacing its own Watch.
    *
    * @generated from rpc bruh.web.v1.BruhService.SwitchSession
    */

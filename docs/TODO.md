@@ -294,7 +294,7 @@ terminal on an embedded host through the same service, and renders its messages
 - [ ] **Host controls over the socket.** `:mcp` (state, enable/disable,
       authorization URLs opened on the client), provider sign-in (and providers
       taking new credentials without a daemon restart), configuration diagnostics
-      as a stream, `:detach`. (`:browser-profile` and live forks are RPCs since
+      as a stream, `:detach`. (`:browser-profile` and forks are RPCs since
       RFC 0037 stage 2; the terminal's computers panel was removed.)
 - [ ] **Service management and upgrades.** `bruh service install` (RFC 0030) installs
       the systemd unit and restarts it when the binary is replaced. Still open:

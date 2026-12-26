@@ -14,8 +14,8 @@ mod agent_messages;
 #[path = "render/automatic_names.rs"]
 mod automatic_names;
 mod harness;
-#[path = "render/live_forks.rs"]
-mod live_forks;
+#[path = "render/forks.rs"]
+mod forks;
 #[path = "render/script_activity.rs"]
 mod script_activity;
 

@@ -32,9 +32,7 @@ pub mod computers;
 mod input;
 mod keys;
 pub mod link;
-mod live;
 pub use link::SecretControl;
-pub use live::{ForkFactory, Opened};
 mod mcp;
 mod metadata;
 mod names;
@@ -1041,8 +1039,6 @@ pub struct Options {
     pub agents: Option<link::Agents>,
     /// Secret manager control for approval/unlock prompts and `:secrets`.
     pub secrets: Option<std::sync::Arc<dyn SecretControl>>,
-    /// Fork the conversation shown into a live view of its own (Ctrl-F).
-    pub forks: Option<Arc<dyn ForkFactory>>,
     /// Dictation into the prompt with Ctrl-Space: this process's engine, or
     /// the daemon an attached terminal records for.
     pub speech: Option<Arc<dyn bruh_speech::Dictate>>,
@@ -1263,8 +1259,7 @@ pub async fn run_embedded(
 #[derive(Clone, Copy)]
 enum RootLocation {
     /// In this process's embedded host, reached through `BruhService`
-    /// (RFC 0037). Owned by the terminal, live forks included: its end stops
-    /// or suspends their turns.
+    /// (RFC 0037). Owned by the terminal: its end stops or suspends turns.
     Embedded,
     /// In a daemon: the terminal only watches and drives it.
     Attached,
@@ -1298,26 +1293,20 @@ async fn terminal(
     // where the cursor is, and a reader would eat the reply.
     let mut screen = TermScreen::new(BASE_LIVE as u16)?;
     let mut ui = Ui::new(start, opts, screen.width().max(1)).await?;
-    // Forks are conversations of the same host, each shown through its own
-    // connection; whoever owns the host closes them.
-    ui.live = Some(Box::<live::Host>::default());
     ui.root = Some(root);
     let mut keys = Keys::new();
     let result = ui.interact(&mut screen, &mut keys, location).await;
     // A failing terminal is not the human asking to stop: leave the turns for
-    // whoever continues the journal, rather than dropping the roots below,
-    // which stops them.
+    // whoever continues the journal, rather than stopping them.
     if result.is_err() && location.owned() {
-        ui.suspend_all();
+        ui.suspend();
     }
+    ui.abandon_fork_open();
     // Explicit Quit has already stopped and folded a running turn. Terminal
-    // loss suspends owned roots, but only detaches from an attached
-    // conversation.
+    // loss suspends the embedded host, but only detaches from a daemon.
     let finished = ui.finish(&mut screen, &mut keys).await;
     let final_session = ui.final_session();
-    let closed = tokio::time::timeout(Duration::from_secs(10), ui.shutdown_live())
-        .await
-        .map_err(|_| anyhow::anyhow!("live session shutdown exceeded ten seconds"));
+    ui.root.take();
     drop(keys);
     let given_back = screen.leave();
     drop(screen);
@@ -1329,11 +1318,7 @@ async fn terminal(
     drop(bracketed);
     drop(enhanced);
     drop(raw);
-    result
-        .and(finished)
-        .and(closed)
-        .and(given_back)
-        .map(|()| final_session)
+    result.and(finished).and(given_back).map(|()| final_session)
 }
 
 impl Ui {
@@ -1454,8 +1439,7 @@ impl Ui {
             connection: start.connection,
             daemon: start.daemon.clone(),
             earlier: None,
-            live_id: 0,
-            live: None,
+            pending_fork: None,
             dictation: None,
             opts,
             #[cfg(test)]
@@ -1539,7 +1523,7 @@ impl Ui {
                 if !alive {
                     self.quit_requested = true;
                     if location.owned() {
-                        self.stop_all();
+                        self.stop_turn();
                     }
                     return Ok(());
                 }
@@ -1576,9 +1560,7 @@ impl Ui {
                 .map(|d| d.tick());
             let ev = tokio::select! {
                 _ = tokio::time::sleep(FRAME), if settling => continue,
-                // A turn's end must not wait for the frame budget. Poll roots
-                // and input fairly: a hot background stream must not starve
-                // either keys or an initializing fork.
+                // A turn's end must not wait for the frame budget.
                 Some(recovery) = next_recovery(&mut self.recoveries) => {
                     self.recover(recovery, screen.width().max(1))?;
                     // Do not append a replacement snapshot to native history;
@@ -1599,18 +1581,20 @@ impl Ui {
                     }
                     continue;
                 }
-                news = live::next(&mut self.live, screen.width().max(1)) => {
-                    let width = screen.width().max(1);
-                    match news {
-                        live::News::Background(result) => result?,
-                        live::News::Fork(result) => {
-                            self.fork_ready(*result, width).await?;
+                // Do not change composers beneath dictation or a quit prompt.
+                Some((generation, result)) = next_fork(&mut self.pending_fork),
+                    if !self.quit_requested && !self.quit_prompt && self.dictation.is_none() => {
+                    self.pending_fork = None;
+                    if let Err(error) = result.and_then(|id| {
+                        if self.switch_ui.is_some() || !self.inbox.open_fork(generation, id)? {
+                            self.message = Some("Fork saved in the session catalog".into());
                         }
+                        Ok(())
+                    }) {
+                        self.message = Some(format!("Fork: {error:#}"));
+                        self.diagnostic(Severity::Error, "fork", format!("{error:#}"));
                     }
-                    agents_watch = self.opts.agents.as_ref().map(|agents| agents.subscribe());
-                    secrets_watch = self.opts.secrets.as_ref().map(|secrets| secrets.subscribe());
-                    tasks_watch = self.tasks.subscribe_tally();
-                    self.draw_now(screen)?;
+                    self.dirty = true;
                     continue;
                 }
                 news = next_dictation(&mut self.dictation) => {
@@ -1642,7 +1626,7 @@ impl Ui {
                     _ => {
                         self.quit_requested = true;
                         if location.owned() {
-                            self.suspend_all();
+                            self.suspend();
                         }
                         return Ok(());
                     }
@@ -1652,10 +1636,10 @@ impl Ui {
                     self.quit_requested = true;
                     match request {
                         ExitRequest::Suspend => {
-                            self.suspend_all();
+                            self.suspend();
                             return Ok(());
                         }
-                        ExitRequest::Stop => self.stop_all(),
+                        ExitRequest::Stop => self.stop_turn(),
                     }
                     continue;
                 }
@@ -1740,7 +1724,7 @@ impl Ui {
                         if !alive {
                             self.quit_requested = true;
                             if location.owned() {
-                                self.stop_all();
+                                self.stop_turn();
                             }
                             return Ok(());
                         }
@@ -1829,7 +1813,6 @@ impl Ui {
                 continue;
             }
 
-            let selected_session = self.live_id;
             let action = self.key(key);
             if self.queue_action(&action) {
                 self.draw(screen)?;
@@ -1839,7 +1822,7 @@ impl Ui {
                 Action::Quit
                     if location.owned()
                         && !self.offline()
-                        && self.any_turn_running()
+                        && self.running_turn.is_some()
                         && self.background_possible().await =>
                 {
                     self.quit_prompt = true;
@@ -1850,19 +1833,18 @@ impl Ui {
                     // Offline, a stop could not be delivered, and is never
                     // kept for later: quitting only detaches.
                     if !self.offline() {
-                        self.stop_all();
+                        self.stop_turn();
                     }
                 }
                 Action::QuitBackground => {
                     self.quit_requested = true;
-                    self.suspend_all();
+                    self.suspend();
                     return Ok(());
                 }
                 Action::Fork if self.switch_ui.is_some() => {
                     self.message = Some("cannot fork while switching sessions".into());
                 }
                 Action::Fork => self.fork(),
-                Action::Live => self.pick_live(screen, keys).await?,
                 Action::Submit(line) if self.switch_ui.is_some() => {
                     self.keep_draft(&line);
                     self.message = Some("switching sessions…".into());
@@ -1927,15 +1909,6 @@ impl Ui {
                 Action::View(name) => self.view_agent(&name),
                 Action::Root => self.view_root(),
             }
-            if self.live_id != selected_session {
-                agents_watch = self.opts.agents.as_ref().map(|agents| agents.subscribe());
-                secrets_watch = self
-                    .opts
-                    .secrets
-                    .as_ref()
-                    .map(|secrets| secrets.subscribe());
-                tasks_watch = self.tasks.subscribe_tally();
-            }
             self.draw(screen)?;
         }
     }
@@ -1948,11 +1921,6 @@ impl Ui {
     /// editor without the block, and a command never takes it.
     fn submit_with(&mut self, line: String, block: &str, width: usize) -> Result<bool> {
         self.submit_line(line, block, width)
-    }
-
-    #[cfg(test)]
-    fn submit(&mut self, line: String, width: usize) -> Result<()> {
-        self.submit_line(line, "", width).map(|_| ())
     }
 
     fn submit_line(&mut self, line: String, block: &str, width: usize) -> Result<bool> {
@@ -1983,6 +1951,43 @@ impl Ui {
             }
         }
         Ok(false)
+    }
+
+    fn fork(&mut self) {
+        self.message = Some(if self.viewing.is_some() {
+            "Fork the root conversation, not a child agent".into()
+        } else if self.pending_fork.is_some() {
+            "A fork is already in progress".into()
+        } else {
+            let generation = self.inbox.generation();
+            self.pending_fork = Some((generation, tokio::spawn(self.inbox.fork(generation))));
+            "Forking…".into()
+        });
+        self.dirty = true;
+    }
+
+    /// Drop the terminal's waiter. A fork already started by the host is
+    /// still saved, but must not take over a newer navigation choice.
+    fn abandon_fork_open(&mut self) {
+        if let Some((_, fork)) = self.pending_fork.take() {
+            fork.abort();
+        }
+    }
+
+    async fn background_possible(&self) -> bool {
+        match &self.opts.daemon {
+            Some(probe) => probe().await,
+            None => false,
+        }
+    }
+
+    /// Leave the turn running in its journal for the next executor.
+    fn suspend(&mut self) {
+        self.suspend_requested = true;
+        self.suspended |= self.running_turn.is_some();
+        if let Some(root) = self.root.take() {
+            root.suspend();
+        }
     }
 
     /// Stop the selected root's turn, or cancel its idle maintenance.
@@ -2318,6 +2323,20 @@ impl Ui {
     }
 }
 
+async fn next_fork(
+    pending: &mut Option<(u64, tokio::task::JoinHandle<Result<String>>)>,
+) -> Option<(u64, Result<String>)> {
+    match pending {
+        Some((generation, task)) => Some((
+            *generation,
+            task.await
+                .map_err(anyhow::Error::from)
+                .and_then(|result| result),
+        )),
+        None => std::future::pending().await,
+    }
+}
+
 /// The root's next news, or never without a root loop.
 async fn next_news(root: &mut Option<link::Root>) -> Option<link::News> {
     match root {
@@ -2384,10 +2403,6 @@ impl Ui {
                 return Ok(PanelWake::Turn);
             }
             Some(news) = next_news(&mut self.root) => news,
-            result = live::background(&mut self.live, width) => {
-                result?;
-                return Ok(PanelWake::Turn);
-            }
             Some(loaded) = self.metadata.rx.recv() => {
                 self.fold_metadata(loaded);
                 return Ok(PanelWake::Turn);
@@ -2746,7 +2761,6 @@ const COLON_COMMANDS: &[&str] = &[
     "effort",
     "help",
     "fork",
-    "live",
     "mcp",
     "name",
     "pwd",
@@ -2784,7 +2798,6 @@ enum Action {
     /// Open the session resume picker.
     Sessions,
     Fork,
-    Live,
     Name(Option<String>),
     /// Let the current model name the session; queued like compaction.
     GenerateName,
@@ -3011,9 +3024,8 @@ struct Ui {
     connection_seen: link::ConnectionState,
     /// History before the restored projection, still being loaded.
     earlier: Option<tokio::sync::oneshot::Receiver<Vec<pb::Entry>>>,
-    live_id: u64,
-    /// Only the selected Ui carries the host; background views never nest it.
-    live: Option<Box<live::Host>>,
+    /// Fork construction, tied to the selection that requested it.
+    pending_fork: Option<(u64, tokio::task::JoinHandle<Result<String>>)>,
     /// Speech going into the prompt; the editor takes no other edits meanwhile.
     dictation: Option<dictation::Dictating>,
     opts: Options,
@@ -3854,10 +3866,15 @@ impl Ui {
         self.refit_with_keys(screen, keys).await
     }
 
-    /// Browsing is frontend-only. Opening a chosen conversation is requested
-    /// after the alternate-screen loop, at the root driver's next boundary.
+    /// Browsing is frontend-only. Select the conversation after leaving the
+    /// alternate screen, joining it if open or requesting the host to switch.
     async fn pick_session(&mut self, screen: &mut dyn Screen, keys: &mut Keys) -> Result<()> {
-        let Some(store) = self.opts.sessions.clone() else {
+        let Some(store) = self
+            .opts
+            .sessions
+            .clone()
+            .filter(|_| self.inbox.session_path().is_some())
+        else {
             self.message = Some("session storage is disabled".into());
             return Ok(());
         };
@@ -4002,12 +4019,25 @@ impl Ui {
             }
         };
         if let Some(session) = selected {
-            self.select_saved_session(
+            self.select_session(
                 snapshot.generation,
                 std::path::PathBuf::from(session.path.unwrap_or_default()),
             );
         }
         self.refit_with_keys(screen, keys).await
+    }
+
+    fn select_session(&mut self, generation: u64, path: std::path::PathBuf) {
+        self.abandon_fork_open();
+        match self.inbox.select_session(generation, path) {
+            link::Selected::Changed => {
+                self.message =
+                    Some("session changed while the panel was open; reopen it to select".into());
+            }
+            link::Selected::Done => {}
+            link::Selected::Said(message) => self.message = Some(message),
+        }
+        self.dirty = true;
     }
 
     /// Open the picker and run it to a choice or a dismissal.
@@ -4342,7 +4372,6 @@ impl Ui {
             ("secrets", None | Some("")) => Action::Secrets,
             ("sessions", None | Some("")) => Action::Sessions,
             ("fork", None | Some("")) => Action::Fork,
-            ("live", None | Some("")) => Action::Live,
             ("skills", None | Some("")) => Action::Skills,
             ("effort", None | Some("")) => Action::Effort(None),
             ("effort", Some(level)) => Action::Effort(Some(level.to_string())),
@@ -4494,7 +4523,6 @@ impl Ui {
             KeyCode::Char('k') if ctrl => return Action::Skills,
             KeyCode::Char('s') if ctrl => return Action::Sessions,
             KeyCode::Char('f') if ctrl => return Action::Fork,
-            KeyCode::Char('g') if ctrl => return Action::Live,
             KeyCode::Char('o') if ctrl => return Action::Scripts,
             KeyCode::Char('m') if ctrl => return Action::Mcps,
             KeyCode::Char('t') if ctrl => return Action::Agents,
@@ -5815,10 +5843,6 @@ impl Ui {
         let caret = (col, rows.len() as u16 + row);
         rows.extend(prompt.into_iter().map(OutputRow::from));
         rows.push(self.status_line(width).into());
-        let activity = self
-            .live
-            .as_ref()
-            .and_then(|host| host.activity(self.live_id));
         let switching = self.switch_banner(Instant::now());
         let dictating = self.dictation.as_ref().map(|d| d.status());
         let said = switching
@@ -5828,12 +5852,7 @@ impl Ui {
             .or(self.message.as_deref());
         rows.push(match self.connection_line().filter(|_| said.is_none()) {
             Some(line) => line.into(),
-            None => view::command_line(
-                None,
-                said.or_else(|| self.live.as_ref().and_then(|host| host.fork_status()))
-                    .or(activity.as_deref()),
-            )
-            .into(),
+            None => view::command_line(None, said).into(),
         });
         (rows, caret)
     }
@@ -6584,8 +6603,7 @@ mod tests {
             connection_seen: link::ConnectionState::Connected,
             daemon: None,
             earlier: None,
-            live_id: 0,
-            live: None,
+            pending_fork: None,
             opts: Options {
                 browser_profile: None,
                 browser: None,
@@ -6604,7 +6622,6 @@ mod tests {
                 mcp_control: None,
                 agents: None,
                 secrets: None,
-                forks: None,
                 speech: None,
                 daemon: None,
                 exit: None,

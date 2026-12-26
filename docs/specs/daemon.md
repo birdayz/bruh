@@ -223,7 +223,8 @@ still a local Unix-socket connection.
   the name it is live under; any other is live under its file name. A journal
   elsewhere on the host is live under `file-<name>-<hash>`, the same id for
   the same path for the life of the server (`id_for_any`); it is not listed
-  by `ListConversations`, which lists the session directory. The CLI makes
+  by `ListConversations`, which lists the session directory and, for socket
+  clients, other hosted conversations with journal paths. The CLI makes
   `--resume` absolute before sending it; this is a path on the daemon host,
   not an uploaded client file.
 - `journal`: a new conversation whose journal is written at this path (the
@@ -469,11 +470,14 @@ with an accepted `sessions.switch` request, a server-owned switch job runs:
    terminal that followed a switch keeps its draft and says `switched to …`.
 
 A terminal that owns its host ([the embedded host](#the-embedded-host)) asks
-for the same switch when the human picks another saved session:
-`SwitchSession` (socket only) names the conversation, the generation the
-choice was made in and the target journal, runs the switcher's preflight and
-queues the request in the conversation's inbox, refused as `sessions.switch`
-refuses one. The switch then waits for the running turn's tool loop to end,
+for the same switch when the human picks a saved session that is not already
+hosted. `SwitchSession` (socket only) names the conversation, the generation
+the choice was made in and the target journal. If the target is already open
+on this host, it returns `ALREADY_EXISTS` without queuing a switch. The
+terminal joins it by replacing its watch, keeping each conversation's draft
+and work with its owner. Otherwise, the host runs the switcher's preflight
+and queues the request in the conversation's inbox, refused as
+`sessions.switch` refuses one. The switch then waits for the running turn's tool loop to end,
 tears the source down as above and redirects its watchers; human input sent
 meanwhile cancels it, as it cancels a script's. A target whose writer lease
 another process holds fails the switch with `switch to <target> failed: it is
@@ -588,10 +592,11 @@ first frame. The daemon does not wait for them either: opening a conversation
 returns before its agents' context windows are looked up (a model catalog can
 be a CLI process or a network round trip), and they arrive as status changes.
 
-Live forks (Ctrl-F, `:fork`) are `ForkConversation`, the browser's fork: the
-host captures the shown conversation's committed history when asked, and the
-terminal watches the new conversation in a live view of its own (`:live`
-switches views; [panels](panels.md#live-sessions-and-forks)). `:browser-profile`
+Ctrl-F / `:fork` calls [`ForkConversation`](web.md#forking) and opens the
+returned conversation in place of the terminal's current watch, as when
+selecting another session on a daemon. The source is not torn down; a running
+turn continues as usual without that watcher. This also applies on the embedded
+host. See [forking](forks.md). `:browser-profile`
 lists and chooses the host's Firefox profiles for the shown conversation's
 browser (`ListBrowserProfiles`, `SetBrowserProfile`, socket only), its
 `--browser-profile` directory or the agents' default.
@@ -617,7 +622,7 @@ What differs on a daemon from the embedded host:
 - **Quit while disconnected** detaches at once and stops nothing; the exit hint
   says so before the reattach command.
 - **Switching sessions** (`:sessions`, Ctrl-S) changes only this terminal's
-  selection (an embedded host's terminal instead asks its host to switch:
+  selection (an embedded host switches at idle only for unopened journals:
   [above](#agent-initiated-switching)). The terminal opens and loads the target before leaving its current
   watch; a failed selection leaves the current session usable. An already hosted
   target is joined, not reopened or replaced, and switching away never stops its
@@ -628,7 +633,6 @@ What differs on a daemon from the embedded host:
   Selecting the session shown reloads it: a fresh `Watch` snapshot replaces
   the display, which says `session  <journal>` above its history, and the
   draft stays.
-- **Live forks** stay the daemon's when the terminal detaches.
 - **The browser view** (Ctrl-N, [browser](browser.md#in-the-terminal)) is
   the daemon's conversation's: statuses from `Watch`'s browser list, frames
   from `GetBrowserFrame` (the socket has no HTTP route), control and input
@@ -681,19 +685,20 @@ in it reads the host except through `BruhService`.
   without being continued.
 - **Ownership.** The host belongs to the terminal, which ends it as
   [lifecycle](lifecycle.md#what-each-frontend-guarantees) says: quitting
-  stops a running turn by number and waits for its end, or, beside a running
-  daemon, offers *(b)ackground*; terminal loss, `SIGHUP` and `SIGTERM`
-  suspend; `SIGINT` stops. The host then closes every conversation, its live
-  forks included, the same way: suspended, agents included, or stopped. On
+  stops the watched turn by number and waits for its end, or, beside a
+  running daemon, offers *(b)ackground* if the watched turn is running.
+  Terminal loss, `SIGHUP` and `SIGTERM`
+  suspend; `SIGINT` stops. The host then closes every conversation, watched or not, the same way:
+  suspended (agents included) or stopped. On
   the way out it prints the resume line, not a reattach command; the
   banner's `host` row reads `embedded (this process)`.
-- **Session switching** is the host's: a picked session is switched to at
-  the next idle boundary with the source torn down
-  ([`SwitchSession`](#agent-initiated-switching)); a daemon's attached
+- **Session switching** to an already hosted conversation replaces the
+  terminal's watch. For an unopened journal, the terminal requests a host
+  switch at the next idle boundary with the source torn down
+  ([`SwitchSession`](#agent-initiated-switching)). A daemon's attached
   terminal only changes its own selection.
 - **Differences** that remain are listed in RFC 0037: recovery notices
   other than a give-up are not shown, the palette and scrollback settings
-  are read once at start, and the picker lists the session directory only;
-  since stage 3, viewing an agent whose transcript the connection has not
+  are read once at start; since stage 3, viewing an agent whose transcript the connection has not
   cached yet shows its heading until `Watch` sends it, and `:delivery`
   before any delivery arrived shows an empty owner.

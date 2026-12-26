@@ -290,7 +290,7 @@ async fn run_on(
     let (_palette_tx, palette) = watch::channel(crate::palette(&config.palette));
     let (_scrollback_tx, scrollback) = watch::channel(scrollback_policy);
     let owned = matches!(host, Host::Embedded(_));
-    let views = Arc::new(Views {
+    let startup = Startup {
         client: client.clone(),
         cwd: PathBuf::from(&account.cwd),
         home: account
@@ -308,15 +308,12 @@ async fn run_on(
                 ..Timing::default()
             },
         },
-        whole,
         think: opts.think,
         palette,
         scrollback,
         // The microphone is this terminal's; recognition is the host's.
         speech_source: config.speech.source.clone(),
         owned,
-        // An unsaved embedded conversation has no catalog, as in process.
-        catalog: !(owned && opts.no_session),
         save_selection: match &host {
             Host::Daemon(_) => None,
             Host::Embedded(embedded) => Some(embedded.save_selection.clone()),
@@ -327,8 +324,8 @@ async fn run_on(
             Host::Daemon(socket) => Some(std::path::absolute(socket)?),
             Host::Embedded(_) => None,
         },
-    });
-    let view = views.open(
+    };
+    let view = startup.open(
         id,
         stream,
         snapshot,
@@ -336,7 +333,7 @@ async fn run_on(
             options: Some(conversation_options(opts)),
         },
     )?;
-    let mut options = views.options(&view);
+    let mut options = startup.options(&view);
     let View {
         start,
         root,
@@ -390,27 +387,21 @@ async fn run_on(
     result.map(|()| None)
 }
 
-/// What every view of one terminal shares: the connection, and what does not
-/// depend on the conversation a view shows. A live fork (Ctrl-F) is another
-/// conversation of the same host, opened as the first was.
-struct Views {
+/// Settings and handles needed to start the terminal's watch.
+struct Startup {
     client: BruhServiceClient<Transport>,
     /// The host's directory, for a status that names none.
     cwd: PathBuf,
     home: Option<PathBuf>,
     providers: pb::ListProvidersResponse,
     timing: Timing,
-    /// Every entry is written before the first frame (`scrollback-items: 0`).
-    whole: bool,
     think: bool,
     palette: watch::Receiver<bruh_tui::Palette>,
     scrollback: watch::Receiver<bruh_tui::Scrollback>,
     speech_source: String,
-    /// The terminal owns the host (RFC 0037): a session it picks is switched
-    /// to by the host, which tears the one it leaves down.
+    /// On an embedded host an unopened journal is selected by a host switch,
+    /// which tears down the conversation it leaves.
     owned: bool,
-    /// The session catalog is offered.
-    catalog: bool,
     save_selection: Option<Arc<bruh_tui::SaveSelection>>,
     /// The provider a status that names none falls back to.
     provider: ProviderId,
@@ -430,16 +421,7 @@ struct View {
     secrets: bool,
 }
 
-impl Views {
-    async fn watch(&self, id: &str) -> Result<(WatchStream, pb::Snapshot)> {
-        let (stream, snapshot) = watch_snapshot(&self.client, id).await?;
-        if self.whole {
-            hydrate_or_refresh(&self.client, id, stream, snapshot).await
-        } else {
-            Ok((stream, snapshot))
-        }
-    }
-
+impl Startup {
     /// Follow conversation `id` from its first snapshot on `stream`.
     fn open(
         &self,
@@ -570,13 +552,11 @@ impl Views {
     /// What the terminal is given to show `view`: everything over its
     /// connection. The owner's own parts (notices, exit, the daemon probe)
     /// are the caller's to add.
-    fn options(self: &Arc<Self>, view: &View) -> bruh_tui::Options {
+    fn options(&self, view: &View) -> bruh_tui::Options {
         let link = &view.link;
         bruh_tui::Options {
             providers: Some(link.clone()),
-            sessions: self
-                .catalog
-                .then(|| link.clone() as Arc<dyn bruh_tui::link::Sessions>),
+            sessions: Some(link.clone()),
             save_selection: self.save_selection.clone(),
             show_reasoning: self.think,
             scrollback: self.scrollback.clone(),
@@ -595,10 +575,6 @@ impl Views {
             secrets: view
                 .secrets
                 .then(|| link.clone() as Arc<dyn bruh_tui::SecretControl>),
-            forks: Some(Arc::new(Forks {
-                views: self.clone(),
-                link: link.clone(),
-            })),
             speech: Some(Arc::new(DaemonDictation {
                 link: link.clone(),
                 source: self.speech_source.clone(),
@@ -607,54 +583,6 @@ impl Views {
             exit: None,
             execution_calls: Some(link.clone()),
         }
-    }
-}
-
-/// Live forks of one view's conversation (Ctrl-F): `ForkConversation`, the
-/// browser's fork, then the fork opened for a view of its own.
-struct Forks {
-    views: Arc<Views>,
-    link: Arc<Link>,
-}
-
-impl bruh_tui::ForkFactory for Forks {
-    fn fork(&self) -> BoxFuture<'static, Result<bruh_tui::Opened>> {
-        let (views, link) = (self.views.clone(), self.link.clone());
-        Box::pin(async move {
-            link.online()?;
-            let source = link.id();
-            let opening = async {
-                let id = views
-                    .client
-                    .fork_conversation(pb::ForkConversationRequest {
-                        source_conversation_id: source,
-                        idempotency_key: uuid::Uuid::new_v4().to_string(),
-                        ..Default::default()
-                    })
-                    .await
-                    .map_err(rpc_err)?
-                    .into_owned()
-                    .id;
-                let (stream, snapshot) = views.watch(&id).await?;
-                anyhow::Ok((id, stream, snapshot))
-            };
-            let (id, stream, snapshot) = tokio::time::timeout(views.timing.attempt, opening)
-                .await
-                .map_err(|_| {
-                    anyhow::anyhow!(
-                        "the host did not open the fork within {}",
-                        bruh_core::fmt::duration(views.timing.attempt)
-                    )
-                })??;
-            let view = views.open(id, stream, snapshot, Reopen::default())?;
-            let options = views.options(&view);
-            // The pump follows the fork until its view lets go of the root.
-            Ok(bruh_tui::Opened {
-                start: view.start,
-                root: view.root,
-                options,
-            })
-        })
     }
 }
 
@@ -1263,6 +1191,11 @@ enum Hold {
     Through(u64),
 }
 
+enum WatchTarget {
+    Journal(PathBuf),
+    Conversation(String),
+}
+
 /// A fully prepared second subscription. The UI waits only for acceptance,
 /// never for Recovery.applied (which that same UI must acknowledge).
 struct SwitchRequest {
@@ -1573,6 +1506,19 @@ impl Link {
     }
 
     fn switch(&self, generation: u64, path: PathBuf) -> bool {
+        match self.watch_session(generation, WatchTarget::Journal(path)) {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                let _ = self.news.send(notice(
+                    "session",
+                    format!("could not open the session: {error}"),
+                ));
+                false
+            }
+        }
+    }
+
+    fn watch_session(&self, generation: u64, target: WatchTarget) -> Result<bool> {
         let opening = async {
             self.online()?;
             if self.recovering.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1581,20 +1527,26 @@ impl Link {
             let Some((id, _)) = self.route_for(generation) else {
                 return Ok(false);
             };
-            let path = std::path::absolute(path)?;
-            let shown = self.state.lock().unwrap().session_path.as_deref() == Some(path.as_path());
-            let target = if shown {
-                id.clone()
-            } else {
-                self.client
-                    .create_conversation(pb::CreateConversationRequest {
-                        path: Some(path.display().to_string()),
-                        ..Default::default()
-                    })
-                    .await
-                    .map_err(rpc_err)?
-                    .into_owned()
-                    .id
+            let target = match target {
+                WatchTarget::Conversation(target) => target,
+                WatchTarget::Journal(path) => {
+                    let path = std::path::absolute(path)?;
+                    let shown =
+                        self.state.lock().unwrap().session_path.as_deref() == Some(path.as_path());
+                    if shown {
+                        id.clone()
+                    } else {
+                        self.client
+                            .create_conversation(pb::CreateConversationRequest {
+                                path: Some(path.display().to_string()),
+                                ..Default::default()
+                            })
+                            .await
+                            .map_err(rpc_err)?
+                            .into_owned()
+                            .id
+                    }
+                }
             };
             let reload = target == id;
             let (stream, snapshot) = watch_snapshot(&self.client, &target).await?;
@@ -1620,26 +1572,16 @@ impl Link {
                 .context("the attached watch ended before accepting the session")
         };
         // Bounded as reconnecting is: the terminal waits for this.
-        let result = self.block_on(async {
+        self.block_on(async {
             tokio::time::timeout(self.timing.attempt, opening)
                 .await
                 .unwrap_or_else(|_| {
                     bail!(
-                        "the daemon did not open it within {}",
+                        "the host did not open it within {}",
                         bruh_core::fmt::duration(self.timing.attempt)
                     )
                 })
-        });
-        match result {
-            Ok(accepted) => accepted,
-            Err(error) => {
-                let _ = self.news.send(notice(
-                    "session",
-                    format!("could not open the session: {error}"),
-                ));
-                false
-            }
-        }
+        })
     }
 
     fn apply(
@@ -2895,6 +2837,30 @@ impl bruh_tui::link::Queue for Link {
     fn frame_boundary(&self) {
         self.release();
     }
+    fn fork(&self, generation: u64) -> BoxFuture<'static, Result<String>> {
+        let ready = self.online().and_then(|()| {
+            self.route_for(generation)
+                .map(|(id, _)| id)
+                .context("the source session changed")
+        });
+        let client = self.client.clone();
+        let timeout = self.timing.attempt;
+        Box::pin(async move {
+            let request = client.fork_conversation(pb::ForkConversationRequest {
+                source_conversation_id: ready?,
+                idempotency_key: uuid::Uuid::new_v4().to_string(),
+                ..Default::default()
+            });
+            let response = tokio::time::timeout(timeout, request)
+                .await
+                .context("the host did not finish the fork in time; it may still be saved")?
+                .map_err(rpc_err)?;
+            Ok(response.into_owned().id)
+        })
+    }
+    fn open_fork(&self, generation: u64, id: String) -> Result<bool> {
+        self.watch_session(generation, WatchTarget::Conversation(id))
+    }
     fn select_session(&self, generation: u64, path: PathBuf) -> bruh_tui::link::Selected {
         use bruh_tui::link::Selected;
         let Some((id, wire_generation)) = self.route_for(generation) else {
@@ -2913,22 +2879,28 @@ impl bruh_tui::link::Queue for Link {
                 Selected::Changed
             };
         }
-        // The terminal owns the host: the host switches, waiting for the
-        // running turn and tearing the session it leaves down, as a
-        // `sessions.switch` does.
+        // For an unopened journal, the embedded host queues the switch and
+        // tears the source down at idle. A hosted target can simply be joined.
         let request = self.client.switch_session(pb::SwitchSessionRequest {
             conversation_id: id,
             generation: Some(wire_generation),
             path: path.display().to_string(),
             ..Default::default()
         });
-        Selected::Said(match self.call(request) {
-            Ok(response) => format!(
+        match self.call(request) {
+            Ok(response) => Selected::Said(format!(
                 "opening {} at the next idle boundary",
                 response.into_owned().target_label
-            ),
-            Err(error) => format!("{error:#}"),
-        })
+            )),
+            Err(error) if rpc_code(&error) == Some(ErrorCode::AlreadyExists) => {
+                if self.switch(generation, path) {
+                    Selected::Done
+                } else {
+                    Selected::Changed
+                }
+            }
+            Err(error) => Selected::Said(format!("{error:#}")),
+        }
     }
 }
 
@@ -3557,11 +3529,17 @@ impl bruh_tui::link::ExecutionCalls for Link {
 impl bruh_tui::link::Sessions for Link {
     fn conversations(&self) -> BoxFuture<'static, Result<pb::ListConversationsResponse>> {
         let client = self.client.clone();
+        let shown = self.id();
         self.later(async move {
-            client
+            let mut list = client
                 .list_conversations(pb::ListConversationsRequest::default())
-                .await
-                .map(|response| response.into_owned())
+                .await?
+                .into_owned();
+            // A deferred journal's zero activity makes the parked conversation
+            // selectable without displacing the usual default when it is shown.
+            list.conversations
+                .retain(|entry| entry.activity != 0 || entry.id != shown);
+            Ok(list)
         })
     }
 

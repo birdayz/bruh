@@ -1,8 +1,6 @@
 //! What a host would list and answer for providers a test runs in this
 //! process, in the protocol's terms: the terminal's view of them.
 
-use std::sync::Arc;
-
 use anyhow::Result;
 use bruh_core::provider::{ProviderId, Providers};
 use bruh_proto::pb;
@@ -10,13 +8,6 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 
 pub(crate) struct LocalProviders(pub Providers);
-
-impl LocalProviders {
-    /// `providers` as `Options` carries the host's.
-    pub(crate) fn of(providers: &Providers) -> Option<Arc<dyn crate::link::Providers>> {
-        Some(Arc::new(Self(providers.clone())))
-    }
-}
 
 fn identity(id: &ProviderId) -> pb::ProviderIdentity {
     pb::ProviderIdentity {

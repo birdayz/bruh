@@ -827,7 +827,5 @@ mod tests {
         assert!(matches!(ui.key(open), Action::Scripts));
         assert_eq!(ui.input.text(), "keep this draft");
         assert!(matches!(Ui::command(":scripts"), Action::Scripts));
-        let live = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
-        assert!(matches!(ui.key(live), Action::Live));
     }
 }
