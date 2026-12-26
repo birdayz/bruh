@@ -104,7 +104,7 @@ theorem Step.inv {T : Tools} (hwf : T.WF) {s s' : St} (h : Inv T s)
   | foundCutOff c ha hf hl hloc he hs => inv_case
   | procExit c hs => inv_case
   | ret c ha hl hr' hd => inv_case
-  | commitResult c k ha hf hall hr' => inv_case
+  | commitResult c k ha hf hr' => inv_case
   | collect c ha hr' => inv_case
   | endTurn ha hw hp hm' => inv_case
   | stop ids o ha hw hi => inv_case

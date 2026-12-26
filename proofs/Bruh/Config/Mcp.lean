@@ -861,7 +861,7 @@ theorem stays_stopped {s s' : State} (hs : Step s s') (hc : s.closing = true)
 Every host publishes through a hub (`crates/mcp/src/shared.rs`) and mounts the
 registries that follow it: its own, on the daemon every conversation's, and
 each child agent's (`Inheritance::mount_for_agent`, mcp/src/shared.rs:384-396, from
-`child_tools`, crates/agents/src/lib.rs:1875-1878).
+`child_tools`, crates/agents/src/lib.rs:1878-1881).
 `Source::set` (mcp/src/shared.rs:282-300) stores the new catalog in the hub and has
 every mount follow it (`publish_all`, mcp/src/shared.rs:332-353). A registry in which
 another source owns one of the names the mount brings refuses them all;
@@ -876,7 +876,7 @@ child (`publish`, mcp/src/shared.rs:142-149). What `follow` does with them is th
 same, so the model does not tell the two apart. A child's registry has MCP
 tools through its mount only: deriving its catalog skips every binding of an
 MCP origin (`Inheritance::publishes`, mcp/src/shared.rs:380-382, asked at
-crates/agents/src/lib.rs:1816-1821). That skip is not modelled. With it,
+crates/agents/src/lib.rs:1819-1824). That skip is not modelled. With it,
 `held_catalog_is_current` says of a child's registry too that the MCP tools it
 has are bound to the entry's connection, not to an earlier one (#104).
 
@@ -901,7 +901,7 @@ states between iterations.
 Assumption `A-own`: only the hub closes a mount's sources. The `Definitions` in
 `Mounted.sources` are never cloned out of it (mcp/src/shared.rs:150-159, 163-167,
 323-328) and core removes a source only through its handle
-(core/src/tool.rs:2451-2460), so `Gone::Source` (mcp/src/shared.rs:112, 343-345) does not
+(core/src/tool.rs:2460-2469), so `Gone::Source` (mcp/src/shared.rs:112, 343-345) does not
 arise. `Gone::Registry` is `Step.unmount`.
 
 The code's own tests of this: mcp/src/lib.rs:1836-1896, 1902-1959, 1965-2051, and
@@ -945,7 +945,7 @@ structure Mount where
   rejection : Option Rejection
   /-- Another source of the registry owns a name this mount would bring with
   the server's next catalog: the name `register_set` / `set` answer
-  `DuplicateName` with (core/src/tool.rs:2800-2815). The registry's state, not the
+  `DuplicateName` with (core/src/tool.rs:2809-2824). The registry's state, not the
   hub's. -/
   taken : Option Nat
 
@@ -1005,16 +1005,16 @@ inductive Step : State → State → Prop where
   through `mount_with` (mcp/src/shared.rs:230-268): the registry is mounted and follows
   what the hub holds. The outcome is not looked at (mcp/src/shared.rs:247-251). A
   child's registry is mounted after its own tools are in it
-  (crates/agents/src/lib.rs:1871-1878), so `taken` may be one of their names. -/
+  (crates/agents/src/lib.rs:1874-1881), so `taken` may be one of their names. -/
   | mount {s : State} (m : Nat) (taken : Option Nat) (h : s.mounts m = none) :
       Step s { s with mounts := upd s.mounts m (some (follow s.hub ⟨none, none, taken⟩)) }
   /-- `Mount::drop` (mcp/src/shared.rs:399-406), when the conversation closes or the
-  child agent's slot goes (`_mounts`, crates/agents/src/lib.rs:677-678), or
+  child agent's slot goes (`_mounts`, crates/agents/src/lib.rs:679-680), or
   `publish_all` finding the registry dropped (mcp/src/shared.rs:342, 348-352). -/
   | unmount {s : State} (m : Nat) : Step s { s with mounts := upd s.mounts m none }
   /-- Another source of registry `m` takes a name of the server's next catalog,
   or gives it up. The model lets this happen at any time. A registry in fact
-  gives no source a name another of its sources holds (core/src/tool.rs:2800-2815),
+  gives no source a name another of its sources holds (core/src/tool.rs:2809-2824),
   so it cannot come to refuse the very catalog it holds; the theorems are
   about the larger set of runs. -/
   | retake {s : State} {mt : Mount} (m : Nat) (taken : Option Nat) (h : s.mounts m = some mt) :

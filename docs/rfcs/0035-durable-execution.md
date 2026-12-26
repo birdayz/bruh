@@ -298,10 +298,8 @@ coarse, or out of date, to see what the code does:
 
 ## How the implementation maps to the model
 
-The model's steps are coarser than the code's. The Lean executor model
-still uses a group-wide return barrier; its recovery proofs do not cover a
-crash after one result is committed while a sibling is still running. The
-model and citation-pin update is tracked in [#150](https://github.com/birdayz/bruh/issues/150).
+The model's steps are coarser than the code's. Like the code, it commits a
+result when its call returns, also while a sibling of its group still runs.
 The journal facts are the ones that change what recovery may do
 (`bruh_core::durable`):
 
