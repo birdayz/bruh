@@ -33,7 +33,7 @@ impl SessionAgent {
         // and the next executor continues it (RFC 0035). Interrupting would
         // end that turn for good.
         if !self.agent.is_suspended() {
-            let _ = self.agent.interrupt("Conversation closed");
+            let _ = self.agent.close_conversation("Conversation closed");
         }
         if let Some(secrets) = self.secrets.take() {
             secrets.revoke_by_ref(None);
@@ -65,6 +65,68 @@ pub struct ModelInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bruh_core::messaging::{
+        Acceptance, Envelope, Identity, Kind, Observer, Outcome, OutcomeStatus, Source,
+    };
+
+    #[derive(Default)]
+    struct Seen(std::sync::Mutex<Vec<Outcome>>);
+
+    impl Observer for Seen {
+        fn accepted(&self, _: Acceptance) {}
+        fn finished(&self, outcome: Outcome) {
+            self.0.lock().unwrap().push(outcome);
+        }
+    }
+
+    /// #112: closing an idle conversation stops no turn, so a session request
+    /// it never read is reported interrupted, not stopped.
+    #[tokio::test]
+    async fn closing_an_idle_conversation_reports_unread_requests_interrupted() {
+        let script = serde_json::from_value(serde_json::json!({ "steps": [] })).unwrap();
+        let agent = Agent::new(
+            Arc::new(bruh_core::mock::Mock::new(script)),
+            bruh_core::Registry::new(),
+            bruh_core::tool::ToolCtx {
+                cwd: std::env::temp_dir(),
+            },
+        );
+        let seen = Arc::new(Seen::default());
+        agent
+            .inbox()
+            .recipient()
+            .admit(
+                Envelope {
+                    request_id: "unread".into(),
+                    source: Source {
+                        identity: Identity {
+                            owner: "elsewhere".into(),
+                            generation: 0,
+                            session: None,
+                        },
+                        agent: "root".into(),
+                    },
+                    kind: Kind::Request,
+                    message: "question".into(),
+                },
+                seen.clone(),
+            )
+            .unwrap();
+        SessionAgent {
+            agent,
+            resources: None,
+            agents: None,
+            browsers: None,
+            secrets: None,
+            mcp: None,
+            computers: None,
+        }
+        .close()
+        .await;
+        let seen = seen.0.lock().unwrap();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(seen[0].status, OutcomeStatus::Interrupted, "{seen:?}");
+    }
 
     /// Resources whose close never returns.
     struct Stuck;
