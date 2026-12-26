@@ -52,7 +52,7 @@ inductive Ending where
   deriving DecidableEq, Repr
 
 /-- One agent and the endings of its table (`retire`,
-    crates/agents/src/lib.rs:511-535; `drive`, lib.rs:3255-3948). -/
+    crates/agents/src/lib.rs:511-535; `drive`, lib.rs:3255-3954). -/
 structure S where
   /-- Its slot is, or was, in the table (`install`, lib.rs:1673-1770). -/
   installed : Bool := false

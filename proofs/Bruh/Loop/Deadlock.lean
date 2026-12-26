@@ -19,7 +19,7 @@ What is modelled
   "not itself" (`Inbox::admit_message`, crates/core/src/inbox.rs:483-485).
 * `start` / `accept`: the target's turn takes queued requests at a boundary (at least one).
 * `finish`: an agent with no blocking wait of its own ends its turn; that answers every request
-  the turn consumed (crates/agents/src/lib.rs:3780-3810, 3892-3910).
+  the turn consumed (crates/agents/src/lib.rs:3780-3810, 3898-3916).
 * `timeout`: a wait stops blocking its requester because its script reached a deadline or was
   handed to the background (`FOREGROUND_WAIT` = 120 s, crates/core/src/tool.rs:1136,
   crates/core/src/scheduling.rs:113-125; script wall time, crates/script/src/lib.rs:71-72,
@@ -66,7 +66,7 @@ def consume (b : Nat) (sel : Wait → Bool) (w : Wait) : Wait :=
 
 /-- The transitions. `guard a b`: `a` may await `b`. `deadlines`: waits can time out.
 `ask`: crates/agents/src/lib.rs:1996-2076; `start`, `accept`: lib.rs:3354-3395 and
-crates/core/src/agent.rs:3005-3142; `finish`: lib.rs:3780-3810, 3892-3910; `timeout`:
+crates/core/src/agent.rs:3005-3142; `finish`: lib.rs:3780-3810, 3898-3916; `timeout`:
 crates/core/src/scheduling.rs:113-125. -/
 inductive Step (guard : Nat → Nat → Prop) (deadlines : Bool) : Sys → Sys → Prop
   | ask (s : Sys) (a b : Nat) (blocking : Bool) (f : Nat) :

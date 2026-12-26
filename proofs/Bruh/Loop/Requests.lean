@@ -11,7 +11,7 @@ What is modelled
   the agent's inbox, and the ids the running turn consumed (`TurnReply::ids`, lib.rs:3086-3119).
 * Sending (`Agents::queue`, lib.rs:1996-2076; awaited through `ask_at`, lib.rs:1969-1991).
 * The driver's turn: start (lib.rs:3354-3395), acceptance of queued requests at a boundary, and the
-  answer block at the turn's end (lib.rs:3731-3936): answer what was consumed, or hold it for a
+  answer block at the turn's end (lib.rs:3731-3942): answer what was consumed, or hold it for a
   waited-on task; failure answers everything (`cancel_requests`, lib.rs:2664-2682). Stop
   answers through the watermark and also answers any requests the turn actually accepted.
 * Pause (lib.rs:2752-2785), a stop while idle holding requests (lib.rs:3306-3338, 2711-2741), deletion
@@ -20,14 +20,14 @@ What is modelled
 * `reply_to` (lib.rs:2586-2604): an awaited request resolves its `Answer` (`Cell::offer`,
   answer.rs:61-77) unless that was let go; every other request is delivered to its requester's
   inbox (`reply_to_one`, lib.rs:2622-2634), or dropped when the requester has no inbox.
-* The holder's side of an `Answer`: taking it (`Answer::poll`, answer.rs:188-201) and dropping it
-  (`Answer::drop`, answer.rs:204-222, with `late_reply`, answer.rs:312-335).
+* The holder's side of an `Answer`: taking it (`Answer::poll`, answer.rs:189-202) and dropping it
+  (`Answer::drop`, answer.rs:205-223, with `late_reply`, answer.rs:313-336).
 
 What the model hides
 * A script's provisional take and its inbox fallback: the model treats a take as final. A take
   through a script's handoff is kept with its `Settle` (core/src/execution/handoffs.rs:154-169),
   and when the execution fails or is cancelled the answer it took goes to the requester's inbox
-  after all (`Handoffs::fail`, `cancel`, handoffs.rs:219-227; `Settle::lost`, answer.rs:234-249).
+  after all (`Handoffs::fail`, `cancel`, handoffs.rs:219-227; `Settle::lost`, answer.rs:235-250).
 * One slot: requests to different agents do not interact except through the table lock, and every
   transition here is one critical section of that lock (`Shared.table`, lib.rs:430). Deleting a
   subtree applies `Step.delete` to each of its slots in one critical section.
@@ -110,7 +110,7 @@ structure Slot where
   /-- Ghost: times the holder of the `Answer` received the outcome. -/
   taken : Nat → Nat
   /-- Ghost: the reply was dropped because its requester has no inbox any more or the session
-  ended (lib.rs:2623-2625, answer.rs:322-325, answer.rs:103-110). -/
+  ended (lib.rs:2623-2625, answer.rs:323-326, answer.rs:103-110). -/
   lost : Nat → Bool
 
 /-- Models `reply_to` for one request (crates/agents/src/lib.rs:2588-2596, 2622-2634). -/
@@ -246,10 +246,10 @@ def stop (gone : Nat → Bool) (s : Slot) : Slot :=
     (s.pending.filter (stopped s))
 
 /-- Models the answer block of a turn that ended normally (crates/agents/src/lib.rs:3754,
-3780-3810, 3892-3910). `waited` is `slot.operations.waited_on().is_some()` (task.rs:437-444).
+3780-3810, 3898-3916). `waited` is `slot.operations.waited_on().is_some()` (task.rs:437-444).
 This transition models uninterrupted settlement. A Stop arriving during successful settlement
 can answer only the held requests and leave unread requests queued; neither this transition nor
-the interrupted-turn Stop transition models that timing (lib.rs:3742-3761, 3931-3934; #188). -/
+the interrupted-turn Stop transition models that timing (lib.rs:3742-3761, 3937-3940; #188). -/
 def endOk (gone : Nat → Bool) (s : Slot) (waited : Bool) : Slot :=
   if s.pending.filter (served s) ≠ [] ∧ waited = true then
     { s with
@@ -268,8 +268,8 @@ def closeAll (s : Slot) : Slot :=
     cell := fun i => if i ∈ ids s.pending ∧ s.cell i = .waiting then .ready else s.cell i,
     lost := fun i => if i ∈ ids s.pending ∧ s.cell i ≠ .waiting then true else s.lost i }
 
-/-- Models `Answer::drop` (crates/agents/src/answer.rs:204-222): an unresolved answer is let go; a
-resolved one never taken goes to the requester's inbox (`late_reply`, answer.rs:312-335), unless
+/-- Models `Answer::drop` (crates/agents/src/answer.rs:205-223): an unresolved answer is let go; a
+resolved one never taken goes to the requester's inbox (`late_reply`, answer.rs:313-336), unless
 the table generation changed or the requester is gone (`deliverable = false`). -/
 def dropAnswer (s : Slot) (i : Nat) (deliverable : Bool) : Slot :=
   if s.cell i = .ready then
@@ -303,11 +303,11 @@ inductive Step : Slot → Slot → Prop
   their ids (lib.rs:3109-3119, 3432). -/
   | accept (s : Slot) (k : Nat) : s.alive = true → s.running = true →
       Step s { s with consumed := s.consumed ++ s.inbox.take k, inbox := s.inbox.drop k }
-  /-- The turn ended normally (lib.rs:3719-3720, 3754, 3780-3810, 3892-3910). -/
+  /-- The turn ended normally (lib.rs:3719-3720, 3754, 3780-3810, 3898-3916). -/
   | endOk (s : Slot) (gone : Nat → Bool) (waited : Bool) : s.alive = true → s.running = true →
       Step s (endOk gone s waited)
   /-- The turn failed (lib.rs:3721-3729, 3808); `pause`: it failed before reading
-  anything with input still queued (lib.rs:3925-3930). -/
+  anything with input still queued (lib.rs:3931-3936). -/
   | endErr (s : Slot) (gone : Nat → Bool) (pause : Bool) : s.alive = true → s.running = true →
       Step s { answerAll gone s with running := false, paused := pause }
   /-- The agent cannot accept input: it pauses, answering what it holds (lib.rs:3366-3372,
@@ -329,11 +329,11 @@ inductive Step : Slot → Slot → Prop
   | close (s : Slot) : s.alive = true → Step s (closeAll s)
   /-- `Agents::human_input` (lib.rs:2233-2243). -/
   | resume (s : Slot) : Step s { s with paused := false }
-  /-- The holder takes a resolved answer (`Answer::poll`, answer.rs:188-201; through
+  /-- The holder takes a resolved answer (`Answer::poll`, answer.rs:189-202; through
   `Handoffs::poll`, core/src/execution/handoffs.rs:143-177). -/
   | poll (s : Slot) (i : Nat) : s.cell i = .ready →
       Step s { s with cell := upd s.cell i .taken, taken := upd s.taken i (s.taken i + 1) }
-  /-- The holder drops its `Answer` (answer.rs:204-222; `Handoffs::finish` / `cancel`,
+  /-- The holder drops its `Answer` (answer.rs:205-223; `Handoffs::finish` / `cancel`,
   handoffs.rs:211-227). -/
   | drop (s : Slot) (i : Nat) (deliverable : Bool) : s.cell i = .waiting ∨ s.cell i = .ready →
       Step s (dropAnswer s i deliverable)

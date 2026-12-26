@@ -64,10 +64,10 @@ structure Entry where
   deriving DecidableEq, Repr
 
 /-- The user-intent ordering class: human input and idle-only commands
-(docs/specs/scheduling.md:263; the complement of crates/core/src/inbox.rs:1874-1875). -/
+(docs/specs/scheduling.md:267; the complement of crates/core/src/inbox.rs:1874-1875). -/
 def Entry.intent (e : Entry) : Bool := !e.kind.passes
 
-/-- The current-work-feedback class plus stale entries (docs/specs/scheduling.md:267;
+/-- The current-work-feedback class plus stale entries (docs/specs/scheduling.md:271;
 crates/core/src/inbox.rs:1874-1875). -/
 def Entry.passes (e : Entry) : Bool := e.kind.passes
 
