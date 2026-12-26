@@ -417,8 +417,12 @@ the provider requested, is a *resample* failure
 (`ResponseFailure::resample`). Nothing of it is committed or executed. In a
 conversation step core records its usage and samples the step again, owed or
 not, within the same per-step bound and backoff as silent retries, then
-surfaces the failure. Each provider's `README.md` names the wire reasons it maps
-here.
+surfaces the failure. An output-limit resample (`ResponseFailure::truncated`)
+also appends a runtime notice to the next model request: the preceding response
+hit the output limit, no calls from it ran, and the model should continue with
+less reasoning or shorter tool calls. The notice goes only to that request; it
+is not committed to history. Each provider's `README.md` names the wire reasons
+it maps here.
 
 Request output controls are provider-neutral: `ToolChoice::None` suppresses new
 tool calls without removing advertised definitions where the provider supports

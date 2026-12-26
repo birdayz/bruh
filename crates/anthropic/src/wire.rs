@@ -1021,7 +1021,8 @@ impl Accumulator {
         if !self.message_started || !self.completed {
             return Err(failure(self.premature_eof_message()));
         }
-        if !self.blocks.is_empty() {
+        let truncated = self.stop_reason.as_deref() == Some("max_tokens");
+        if !truncated && !self.blocks.is_empty() {
             return Err(failure(format!(
                 "anthropic: response {id} stopped with {} unfinished content block(s) \
                  ({diagnostics})",
@@ -1033,12 +1034,14 @@ impl Accumulator {
                 "anthropic: response {id} stopped without message_delta ({diagnostics})"
             )));
         }
+        // Open and closed indices are disjoint and unique. Their union is
+        // contiguous from zero exactly when all indices are below its size.
+        let blocks = self.closed_blocks.len() + self.blocks.len();
         if self
             .closed_blocks
             .keys()
-            .copied()
-            .enumerate()
-            .any(|(position, index)| index != position as u64)
+            .chain(self.blocks.keys())
+            .any(|&index| index >= blocks as u64)
         {
             return Err(failure(format!(
                 "anthropic: response {id} has noncontiguous content block indices ({diagnostics})"
@@ -1076,7 +1079,18 @@ impl Accumulator {
                     )));
                 }
             }
-            Some("max_tokens" | "model_context_window_exceeded") => {
+            Some("max_tokens") => {
+                // The terminal reason is authoritative even when a tool block
+                // closed: its arguments might have stopped mid-JSON. Never
+                // publish any items from this attempt.
+                return Err(ResponseFailure::truncated(
+                    format!("anthropic: response {id} hit the output limit ({diagnostics})"),
+                    usage,
+                    ttft,
+                )
+                .into());
+            }
+            Some("model_context_window_exceeded") => {
                 return Err(failure(format!(
                     "anthropic: response {id} was truncated ({diagnostics})"
                 )));

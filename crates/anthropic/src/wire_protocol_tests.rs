@@ -79,7 +79,7 @@ fn measured_failure(events: Vec<Value>, detail: &str) {
         .expect("failure keeps measured usage");
     assert_eq!(failure.usage().input, 11);
     // Broken wire and refusals are failures, never the model saying nothing.
-    assert!(!failure.is_silent(), "{error}");
+    assert!(!failure.is_silent() && !failure.is_resample(), "{error}");
 }
 
 #[test]
@@ -356,7 +356,6 @@ fn structural_tool_input_errors_fail_but_argument_strings_stay_verbatim() {
 #[test]
 fn terminal_stop_policy_cannot_execute_truncated_or_unauthorized_calls() {
     for reason in [
-        "max_tokens",
         "model_context_window_exceeded",
         "pause_turn",
         "unknown_future_reason",
@@ -398,6 +397,24 @@ fn terminal_stop_policy_cannot_execute_truncated_or_unauthorized_calls() {
     let mut events = complete(text(0), json!("end_turn"));
     events.insert(events.len() - 1, delta(Value::Null));
     assert!(replay(events).is_ok());
+}
+
+#[test]
+fn max_tokens_can_discard_an_unfinished_block_but_not_mask_a_sparse_index() {
+    let mut blocks = tool(0, "t1");
+    blocks.pop();
+    let error = replay(complete(blocks.clone(), json!("max_tokens"))).unwrap_err();
+    let failure = error.downcast_ref::<ResponseFailure>().unwrap();
+    assert!(failure.is_resample() && !failure.is_silent(), "{error}");
+    assert!(error.to_string().contains("max_tokens"));
+    assert_eq!(failure.usage().output, 8);
+
+    measured_failure(
+        complete(blocks.clone(), json!("tool_use")),
+        "unfinished content block",
+    );
+    blocks[0]["index"] = json!(1);
+    measured_failure(complete(blocks, json!("max_tokens")), "noncontiguous");
 }
 
 #[test]

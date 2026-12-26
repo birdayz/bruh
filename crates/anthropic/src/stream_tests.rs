@@ -4,6 +4,120 @@ use bytes::Bytes;
 use futures_util::stream;
 
 const RECORDED: &str = include_str!("../tests/fixtures/thinking_tool_call.sse");
+const OUTPUT_LIMIT: &str = include_str!("../tests/fixtures/output_limit_tool_call.sse");
+const ANSWER: &str = concat!(
+    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_done\",\"model\":\"claude-sonnet-4-6\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":12,\"output_tokens\":0}}}\n\n",
+    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"A shorter answer.\"}}\n\n",
+    "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\n",
+    "data: {\"type\":\"message_stop\"}\n\n",
+);
+
+struct OutputLimitFixture {
+    cutoffs: usize,
+    requests: std::sync::Mutex<Vec<Vec<Item>>>,
+}
+
+#[async_trait]
+impl Provider for OutputLimitFixture {
+    fn name(&self) -> &str {
+        "fixture"
+    }
+
+    fn default_model(&self) -> &str {
+        DEFAULT_MODEL
+    }
+
+    async fn stream(&self, req: Request<'_>, tx: &EventTx) -> Result<Response> {
+        let attempt = {
+            let mut requests = self.requests.lock().unwrap();
+            requests.push(req.items.to_vec());
+            requests.len()
+        };
+        let wire = if attempt <= self.cutoffs {
+            OUTPUT_LIMIT
+        } else {
+            ANSWER
+        };
+        read_stream(
+            wire::Accumulator::new(req.model),
+            stream::iter([Ok(Bytes::from_static(wire.as_bytes()))]),
+            tx,
+        )
+        .await
+    }
+}
+
+fn output_limit_agent(cutoffs: usize) -> (bruh_core::Agent, std::sync::Arc<OutputLimitFixture>) {
+    let provider = std::sync::Arc::new(OutputLimitFixture {
+        cutoffs,
+        requests: Default::default(),
+    });
+    let agent = bruh_core::Agent::new(
+        provider.clone(),
+        bruh_core::mock::tools(),
+        bruh_core::tool::ToolCtx {
+            cwd: std::env::temp_dir(),
+        },
+    )
+    .with_retry_policy(bruh_core::retry::RetryPolicy {
+        max_retries: 5,
+        initial_backoff_ms: 1,
+        max_backoff_ms: 4,
+    })
+    .unwrap();
+    (agent, provider)
+}
+
+#[tokio::test]
+async fn output_limit_drops_both_tool_calls_and_resamples_with_a_request_only_notice() {
+    let (mut agent, provider) = output_limit_agent(1);
+    let (tx, mut rx) = bruh_core::event::channel();
+    agent.run("Do the task", &tx).await.unwrap();
+
+    let user = Item::user("Do the task");
+    let answer = Item::assistant("A shorter answer.");
+    assert_eq!(agent.items(), [user.clone(), answer.clone()]);
+    assert_eq!(agent.cost().steps, 2);
+    let mut retried = false;
+    let mut measured_cutoff = false;
+    while let Ok(event) = rx.try_recv() {
+        assert!(!matches!(event, Event::ToolStart { .. }));
+        retried |= matches!(
+            event,
+            Event::Retry {
+                attempt: 1,
+                max_retries: 2,
+                reset_output: true,
+                ..
+            }
+        );
+        measured_cutoff |= matches!(event, Event::Usage { usage, .. } if usage.output == 128_000 && usage.reasoning == 109_000);
+    }
+    assert!(retried && measured_cutoff);
+
+    agent.run("Next task", &tx).await.unwrap();
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[0].as_slice(), std::slice::from_ref(&user));
+    assert!(matches!(
+        requests[1].as_slice(),
+        [original, Item::Message { text, origin: Some(bruh_core::item::MessageOrigin::Runtime), .. }]
+            if original == &user && text.contains("hit the output limit") && text.contains("No tool calls from it ran")
+    ));
+    assert_eq!(requests[2], [user, answer, Item::user("Next task")]);
+}
+
+#[tokio::test]
+async fn repeated_output_limits_stop_after_two_retries() {
+    let (mut agent, provider) = output_limit_agent(10);
+    let (tx, _rx) = bruh_core::event::channel();
+    let error = agent.run("Do the task", &tx).await.unwrap_err();
+    assert!(format!("{error:#}").contains("a truncated response after 2 retries"));
+    assert_eq!(agent.items(), [Item::user("Do the task")]);
+    assert_eq!(agent.cost().steps, 3);
+    assert_eq!(provider.requests.lock().unwrap().len(), 3);
+}
 
 #[tokio::test]
 async fn terminal_success_precedes_same_chunk_malformed_json_and_utf8_tails() {
