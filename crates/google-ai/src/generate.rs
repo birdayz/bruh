@@ -241,7 +241,7 @@ pub struct Fold {
     /// The nonce and count of the call ids this response minted.
     call_nonce: String,
     next_call: usize,
-    /// The candidate's `finishReason`, once a chunk carried one.
+    /// The first nonempty `finishReason` from the candidate.
     pub finish_reason: Option<String>,
     pub(crate) awaits_usage: bool,
     /// `promptFeedback.blockReason`: the prompt was refused outright.
@@ -268,7 +268,7 @@ impl Fold {
         }
     }
 
-    /// The stream has said all it will: a finish reason or a blocked prompt.
+    /// Response items are final; `awaits_usage` may still allow a usage trailer.
     pub fn ended(&self) -> bool {
         self.finish_reason.is_some() || self.blocked.is_some()
     }

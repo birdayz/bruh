@@ -452,10 +452,17 @@ async fn an_empty_finish_reason_is_not_terminal_and_a_usage_trailer_is_optional(
         let parts = [Some(preamble.clone()), Some(stop.clone()), suffix];
         let body = stream::iter(parts.into_iter().flatten().map(|s| Ok(bytes::Bytes::from(s))))
             .chain(stream::pending());
+        let started = tokio::time::Instant::now();
         let (items, usage, _) = provider
             .generation(&request(PRO, &[], &[], None), std::time::Instant::now(), body, &tx)
             .await
             .unwrap();
+        let expected = if expect_usage {
+            std::time::Duration::ZERO
+        } else {
+            std::time::Duration::from_secs(1)
+        };
+        assert_eq!(started.elapsed(), expected);
         assert!(matches!(&items[..], [Item::Message { text, .. }] if text == "17"));
         assert_eq!(usage.input, if expect_usage { 50 } else { 0 });
     }
