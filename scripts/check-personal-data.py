@@ -38,12 +38,12 @@ HOME = re.compile(
     r"(?:/home|/Users)/([A-Za-z0-9_][A-Za-z0-9._-]*)"
 )
 # A home directory as one path component, as tools name per-project directories.
-DASHED = re.compile(r"(?<![\w-])-(?:home|Users)-([A-Za-z0-9_]+)-")
+DASHED = re.compile(r"(?<![\w-])-(?:home|Users)-([A-Za-z0-9_]+)(?![A-Za-z0-9_])")
 MARKERS = [
     # Any ts.net name, generated or chosen, unless it says it is an example.
-    (re.compile(r"(?i)(?<![\w.-])(?![\w.-]*example)[\w-]+(?:\.[\w-]+)*\.ts\.net\b"), "tailnet name"),
-    # A generated tailnet name on its own: "tail" and six hex digits.
-    (re.compile(r"(?i)\btail(?=[a-f]*\d)[0-9a-f]{6}\b"), "tailnet name"),
+    (re.compile(r"(?i)(?<![\w-])(?<![\w-]\.)(?![\w.-]*example)[\w-]+(?:\.[\w-]+)*\.ts\.net\b"), "tailnet name"),
+    # A generated tailnet name on its own: "tail" and four to six hex digits.
+    (re.compile(r"(?i)\btail(?=[a-f]*\d)[0-9a-f]{4,6}\b"), "tailnet name"),
     # Tailscale addresses (100.64.0.0/10) other than the documentation examples
     # 100.64.0.x and Tailscale's own 100.100.100.100.
     (re.compile(r"(?<![\d.])100\.(?!64\.0\.|100\.100\.100(?!\d))(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?![\d.])"),
