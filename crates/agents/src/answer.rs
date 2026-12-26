@@ -1,8 +1,8 @@
 //! Awaiting an agent's answer instead of receiving it in the inbox.
 //!
 //! [`Agents::ask`] and [`Agents::create_with_task`] send a request exactly as
-//! the `agents` tool does and hand back an [`Answer`]: a future for the final
-//! message of the turn that consumes the request. The rules, which these doc
+//! the `agents` tool does and hand back an [`Answer`]: a future for the same
+//! outcome an inbox reply would carry. The rules, which these doc
 //! comments are the contract for (`docs/specs/agents.md`, "Awaiting an
 //! answer"):
 //!
@@ -10,8 +10,8 @@
 //!   the requester's inbox. A script's take is provisional until the whole
 //!   execution succeeds; failure, timeout or cancellation routes the answer
 //!   to the same live inbox.
-//! - **Failure rejects.** A stopped or failed turn, a deletion, a pause or the
-//!   end of the session resolves the [`Answer`] to [`Unanswered`].
+//! - **Failure rejects.** A discarded unread request, a stopped or failed turn,
+//!   a deletion, a pause or session end resolves the [`Answer`] to [`Unanswered`].
 //! - **Ownership.** An [`Owned`] agent's current turn is stopped when the
 //!   [`Owned`] is dropped, unless it was released.
 //!
@@ -112,9 +112,9 @@ impl Drop for Waiter {
 /// The answer to one request, still to come.
 ///
 /// Await it for the text an inbox reply would carry, including any held-turn
-/// fallback (see the agents spec). It resolves to [`Unanswered`] when the answering turn fails or is
-/// stopped, the agent (or one above it) is deleted or paused, or the session
-/// ends, with what the inbox reply would have said.
+/// fallback (see the agents spec). A discarded unread request, a failed or
+/// stopped turn, deletion or pause of the agent or an ancestor, or session end
+/// resolves to [`Unanswered`] with the same reason an inbox reply would carry.
 ///
 /// **One delivery.** While this is held and unresolved, the answer resolves it
 /// and is not queued to the requester's inbox. Dropping it unresolved lets it

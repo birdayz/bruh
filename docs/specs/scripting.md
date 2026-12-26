@@ -1136,8 +1136,8 @@ everything below about `spawn` means a waiting spawn.
 
 An answer has the same text as the inbox reply, including the fallback for a
 [held request](agents.md#a-request-waits-for-the-task-its-turn-waits-on).
-The promise rejects with the reason when that turn fails or is stopped, or the
-agent is deleted or paused.
+The promise rejects with the reason if the unread request is discarded, the
+answering turn fails or is stopped, or the agent is deleted or paused.
 
 - **One final delivery.** While the script runs, an observed `spawn` result or an
   `ask` promise receives its answer provisionally. An unobserved

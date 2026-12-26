@@ -509,6 +509,12 @@ async fn a_held_request_whose_task_is_cancelled_outside_a_turn_is_answered() {
     note.origin = Some(MessageOrigin::Agent);
     note.answer_optional = true;
     worker.push_plugin(note);
+    until("the silent note turn re-holds the request", || {
+        let entry = agents.entry("worker").unwrap();
+        entry.turns == 2 && entry.state == State::Idle && entry.held.is_some()
+    })
+    .await;
+    assert!(root.pending_users().is_empty());
     assert!(tasks.cancel(id));
     until("the held request is answered", || {
         !root.pending_users().is_empty()
@@ -636,20 +642,37 @@ async fn a_request_dropped_before_it_was_read_is_answered() {
 /// what the turn that held it said, not dropped.
 #[tokio::test]
 async fn a_held_forward_whose_task_is_cancelled_is_sent_with_what_was_said() {
-    cancelled_held_forward(false).await;
+    settle_held_forward(ForwardEnd::CancelAfterNote).await;
 }
 
 /// Even an answer to the creator does not replace a prior forward when the
 /// new answer is blank. The request and the forward carry different text.
 #[tokio::test]
 async fn a_creators_blank_answer_does_not_consume_a_held_forward() {
-    cancelled_held_forward(true).await;
+    settle_held_forward(ForwardEnd::Creator("")).await;
 }
 
-async fn cancelled_held_forward(creator_requests_again: bool) {
-    struct BlankFollowup(super::GatedDigger);
+#[tokio::test]
+async fn stopping_a_forward_only_agent_unblocks_the_drain_without_stopping_its_task() {
+    settle_held_forward(ForwardEnd::Stop).await;
+}
+
+#[tokio::test]
+async fn a_creators_answer_with_same_text_is_not_forwarded_twice() {
+    settle_held_forward(ForwardEnd::Creator("The fix is ready.")).await;
+}
+
+#[derive(Clone, Copy)]
+enum ForwardEnd {
+    CancelAfterNote,
+    Creator(&'static str),
+    Stop,
+}
+
+async fn settle_held_forward(end: ForwardEnd) {
+    struct Followup(super::GatedDigger, &'static str);
     #[async_trait]
-    impl bruh_core::Provider for BlankFollowup {
+    impl bruh_core::Provider for Followup {
         fn name(&self) -> &str {
             "mock"
         }
@@ -666,7 +689,7 @@ async fn cancelled_held_forward(creator_requests_again: bool) {
                 Item::Message { role: Role::User, text, .. } if text.ends_with("\nIs it ready?"))
             }) {
                 return Ok(bruh_core::Response {
-                    items: vec![Item::assistant("")],
+                    items: vec![Item::assistant(self.1)],
                     usage: Default::default(),
                     ttft: None,
                 });
@@ -681,19 +704,26 @@ async fn cancelled_held_forward(creator_requests_again: bool) {
         value["agent"] = "lead".into();
         value
     };
-    let provider = Arc::new(BlankFollowup(super::GatedDigger {
-        inner: script(serde_json::json!([
-            { "agent": "lead", "calls": [super::call("delegate", serde_json::json!({
-                "action": "create", "name": "digger", "task": "find the bug" }))] },
-            { "agent": "lead", "text": "Delegated; waiting for results." },
-            { "agent": "digger", "text": "Found the bug." },
-            lead(start_build()),
-            lead(collect("wait", true)),
-            { "agent": "lead", "text": "The bug is found; building the fix." },
-            { "agent": "lead", "text": "Noted." },
-        ])),
-        release: Notify::new(),
-    }));
+    let followup = match end {
+        ForwardEnd::Creator(text) => text,
+        _ => "",
+    };
+    let provider = Arc::new(Followup(
+        super::GatedDigger {
+            inner: script(serde_json::json!([
+                { "agent": "lead", "calls": [super::call("delegate", serde_json::json!({
+                    "action": "create", "name": "digger", "task": "find the bug" }))] },
+                { "agent": "lead", "text": "Delegated; waiting for results." },
+                { "agent": "digger", "text": "Found the bug." },
+                lead(start_build()),
+                lead(collect("wait", true)),
+                { "agent": "lead", "text": "The bug is found; building the fix." },
+                { "agent": "lead", "text": "Noted." },
+            ])),
+            release: Notify::new(),
+        },
+        followup,
+    ));
     let (s, factory) = capturing_session(provider.clone(), registry);
     s.agents.create(ROOT, create_request("lead")).await.unwrap();
     s.agents.send(ROOT, "lead", "fix it").unwrap();
@@ -712,42 +742,59 @@ async fn cancelled_held_forward(creator_requests_again: bool) {
         s.agents.has_pending_turns(),
         "a held forward keeps the run open"
     );
-    let records = s.agents.records("lead").unwrap();
-    let task = records
-        .iter()
-        .find_map(|record| match record {
-            SessionRecord::Item(Item::ToolResult { id, output, .. }) if id == "build" => {
-                let value: serde_json::Value =
-                    serde_json::from_str(output.split("\n\n").next().unwrap()).ok()?;
-                value["future_id"].as_str().map(str::to_owned)
-            }
-            _ => None,
-        })
-        .expect("the build's receipt");
+    let result = result_of(&s.agents, "lead", "build");
+    let receipt: serde_json::Value =
+        serde_json::from_str(result.split("\n\n").next().unwrap()).unwrap();
+    let task = receipt["future_id"].as_str().expect("the build's receipt");
     let tasks = factory.tasks("lead");
     let mut replies = vec!["[reply from lead to #1]\nDelegated; waiting for results.".to_owned()];
-    if creator_requests_again {
-        let Sent::Request { id } = s.agents.send(ROOT, "lead", "Is it ready?").unwrap() else {
-            panic!("a creator's message to its child is a request");
-        };
-        replies.push(format!("[reply from lead to #{id}]\n(no reply)"));
-    } else {
-        assert!(matches!(
-            s.agents.send("digger", "lead", "fyi").unwrap(),
-            Sent::Note
-        ));
-        until("lead answers the note while still waiting", || {
-            let entry = s.agents.entry("lead").unwrap();
-            entry.turns == 3 && entry.state == State::Idle
-        })
-        .await;
-        assert_eq!(s.root.inbox().pending_users().len(), 1);
-        assert!(s.agents.has_pending_turns());
-    }
-    replies.push("[reply from lead]\nThe bug is found; building the fix.".into());
-    assert!(tasks.cancel(tasks.parse_public_id(&task).unwrap()));
+    let id = tasks.parse_public_id(task).unwrap();
+    let saved = "The bug is found; building the fix.";
+    let turn = match end {
+        ForwardEnd::Stop => {
+            s.agents.stop(Some(ROOT), "lead").unwrap();
+            until("the forward no longer holds the drain open", || {
+                !s.agents.has_pending_turns()
+            })
+            .await;
+            assert_eq!(tasks.state(id), Some(bruh_core::task::State::Running));
+            assert_eq!(s.agents.entry("lead").unwrap().turns, 2);
+            replies.push(format!(
+                "[reply from lead]\nlead was stopped\n\nIts last message before that:\n{saved}"
+            ));
+            assert_eq!(s.root.inbox().pending_users(), replies);
+            return;
+        }
+        ForwardEnd::Creator(text) => {
+            let Sent::Request { id } = s.agents.send(ROOT, "lead", "Is it ready?").unwrap() else {
+                panic!("a creator's message to its child is a request");
+            };
+            let answer = if text.is_empty() { "(no reply)" } else { text };
+            replies.push(format!("[reply from lead to #{id}]\n{answer}"));
+            if text.is_empty() {
+                replies.push(format!("[reply from lead]\n{saved}"));
+            }
+            3
+        }
+        ForwardEnd::CancelAfterNote => {
+            assert!(matches!(
+                s.agents.send("digger", "lead", "fyi").unwrap(),
+                Sent::Note
+            ));
+            until("lead answers the note while still waiting", || {
+                let entry = s.agents.entry("lead").unwrap();
+                entry.turns == 3 && entry.state == State::Idle
+            })
+            .await;
+            assert_eq!(s.root.inbox().pending_users().len(), 1);
+            assert!(s.agents.has_pending_turns());
+            replies.push(format!("[reply from lead]\n{saved}"));
+            4
+        }
+    };
+    assert!(tasks.cancel(id));
     until("the held forward goes uphill", || {
-        s.agents.entry("lead").unwrap().turns >= if creator_requests_again { 3 } else { 4 }
+        s.agents.entry("lead").unwrap().turns >= turn
     })
     .await;
     idle(&s.agents).await;

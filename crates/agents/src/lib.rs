@@ -677,9 +677,8 @@ struct Slot {
     /// This agent's mounts of inherited producers (MCP): dropped with it.
     _mounts: Vec<Mount>,
     /// A descendant's result this agent would have passed to its creator, held
-    /// because its turn ended waiting on background work: the first turn that
-    /// ends without such a wait sends its own final uphill, or this text if
-    /// it says nothing.
+    /// because its turn ended waiting on background work. On release the
+    /// creator receives the new final, the saved text, or a stop/failure diagnostic.
     held_forward: Option<String>,
 }
 
@@ -2067,7 +2066,7 @@ impl Agents {
         if slot.state == State::Running {
             slot.stop.notify_waiters();
         } else if !matches!(slot.state, State::Paused(_))
-            && (!slot.inbox.is_empty() || !slot.pending.is_empty())
+            && (!slot.inbox.is_empty() || !slot.pending.is_empty() || slot.held_forward.is_some())
         {
             // Not registered yet: a permit stops the turn the moment it starts.
             slot.stop.notify_one();
@@ -2101,7 +2100,7 @@ impl Agents {
         if slot.state == State::Running {
             slot.stop.notify_waiters();
         } else if !matches!(slot.state, State::Paused(_))
-            && (!slot.inbox.is_empty() || !slot.pending.is_empty())
+            && (!slot.inbox.is_empty() || !slot.pending.is_empty() || slot.held_forward.is_some())
         {
             slot.stop.notify_one();
         }
@@ -2872,14 +2871,15 @@ fn preamble(name: &str, parent: &str) -> String {
         "You are the agent `{name}`, created by `{parent}`. Messages to you are headed with \
          their sender. `[request #N from X]` expects an answer: the final message of your turn \
          is delivered to X as that answer, so end with what X needs, complete and \
-         self-contained; X has not seen your tool calls. Multiple requests from X consumed \
-         in one turn receive one final reply. `[note from X]` needs no answer. \
+         self-contained; X has not seen your tool calls. Replies to X with the same outcome \
+         are grouped by request numbers. `[note from X]` needs no answer. \
          `[reply from X to #N]` (or `[reply from X]`) is a result, not a request to answer X. \
          You may end your turn after \
          delegating; a descendant's reply wakes you to continue. Synthesize its result: if \
          that turn has no requesters, your final message goes to your creator, not back to \
-         the replying descendant. A message without a header is the user typing to you \
-         directly; answer them. \
+         the replying descendant. Ending while waiting on a task can hold owed answers \
+         and uphill results until the wait ends. A message without a header is the user \
+         typing to you directly; answer them. \
          Message other agents with the `agents` tool or, inside script, \
          `agents.send({{to, message}})`. You share the machine and its files \
          with them and with the user."
@@ -3178,7 +3178,7 @@ async fn drive(
             tokio::select! {
                 _ = notified => {}
                 _ = requested(&mut suspended) => {}
-                // Stopped while idle holding requests for a task: answer them
+                // Stopped while idle holding replies for a task: settle them
                 // now, not when the task's notice next starts a turn.
                 _ = stop.notified() => {
                     let answered = 'stop: {
@@ -3194,17 +3194,27 @@ async fn drive(
                         }
                         // A permit stored for input that just arrived belongs
                         // to the turn that input starts: hand it back.
-                        if !slot.pending.iter().any(|request| request.held.is_some()) {
+                        let forward = slot.held_forward.take();
+                        if forward.is_none()
+                            && !slot.pending.iter().any(|request| request.held.is_some())
+                        {
                             if !slot.inbox.is_empty() {
                                 slot.stop.notify_one();
                             }
                             break 'stop Some(Vec::new());
                         }
-                        let text =
-                            with_last(format!("{name} was stopped"), slot.held_said.take().as_deref());
+                        let text = with_last(
+                            format!("{name} was stopped"),
+                            slot.held_said.take().as_deref().or(forward.as_deref()),
+                        );
                         let requests = cancel_requests(slot, &text);
+                        let parent = slot.spec.parent.clone();
+                        let parent_answered = requests.iter().any(|request| request.from == parent);
                         let answered: Vec<u64> = requests.iter().map(|request| request.id).collect();
                         reply_to(&table, &name, requests, Err(&text));
+                        if forward.is_some() && !parent_answered {
+                            reply_to_one(&table, &name, &parent, &[], &text);
+                        }
                         Some(answered)
                     };
                     let Some(answered) = answered else {

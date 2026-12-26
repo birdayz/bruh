@@ -202,8 +202,9 @@ impl ScriptOp {
                  NAME. Its final reply will arrive in your inbox.\" It never waits for the task, \
                  so a long task cannot hold the script past its wall time; the reply wakes you \
                  after the script ends. Pass wait: true to await the agent's answer instead, \
-                 the final message of its turn; that rejects with the reason when the turn \
-                 fails or is stopped or the agent is deleted. Run a script that waits on \
+                 the text an inbox reply would carry, including any held-turn fallback. \
+                 It rejects when the request is discarded unread, the answering turn fails \
+                 or is stopped, or the agent is deleted or paused. Run a script that waits on \
                  agents with background: true, or use agents.ask for a follow-up. The agent \
                  belongs to this script: cancelling the script stops its turn; ending lets it \
                  go. An answer you did not take, or that you took before the script failed, \
@@ -215,9 +216,9 @@ impl ScriptOp {
             Kind::Ask => (
                 "agents.ask",
                 "Ask an agent below you and await its answer. Call it as agents.ask(name, \
-                 message): it resolves to the final message of the turn that consumes the \
-                 request, and rejects with the reason when that turn fails or is stopped or the \
-                 agent is deleted or paused. Run a script that awaits agents with background: \
+                 message): it resolves to the text an inbox reply would carry, including any \
+                 held-turn fallback. It rejects when the request is discarded unread, the \
+                 answering turn fails or is stopped, or the agent is deleted or paused. Run a script that awaits agents with background: \
                  true. An untaken answer, or one taken before the script failed, timed out \
                  or was cancelled, reaches your inbox instead. agents.send queues without awaiting.",
                 json!({

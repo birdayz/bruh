@@ -238,11 +238,13 @@ The hold covers a result passed uphill too. A turn that would pass a
 descendant's reply on to its creator (it answers no request) and ends waiting
 on a task it waits on sends nothing and holds the forward with what it said.
 While the task remains outstanding, unrelated turns do not replace that text.
-The first later turn that ends without such a wait sends its own final to the
+A successful turn that ends without such a wait sends its own final to the
 creator, or the held text if it says nothing (the task was cancelled, or a
-script collected it). If that turn answers a request from the creator with
-the same text, it does not send a duplicate forward. The forward is held in
-memory only: a restart forgets it.
+script collected it). A failed or stopped turn sends the failure/stop reason
+instead. Stopping an idle agent also settles a held forward without cancelling
+its independent task. If the creator already gets the same outcome as a request
+answer, it does not get a duplicate forward. A non-paused held forward counts
+as pending work for one-shot or EOF draining. The forward lives only in memory.
 
 Held requests are pending like any other and are answered at once by a stop
 (`NAME was stopped` with the held turn's last assistant message), a failure (as
@@ -375,7 +377,7 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   never to another incarnation with that name. The request proof models taking
   as final, not provisional script takes or this fallback. This does not change
   the durable reply acknowledgement ([Durable agents](#durable-agents)).
-- **Failure rejects.** A turn that fails or is stopped, a deletion of the agent
+- **Failure rejects.** A discarded unread request, a turn that fails or is stopped, a deletion of the agent
   or one above it, a pause, or the end of the session resolves the `Answer` to an
   error whose reason is what the inbox reply would have said, partial work
   included (`lead was stopped`, `lead failed: …`, `lead was deleted`).
