@@ -901,7 +901,7 @@ states between iterations.
 Assumption `A-own`: only the hub closes a mount's sources. The `Definitions` in
 `Mounted.sources` are never cloned out of it (mcp/src/shared.rs:150-159, 163-167,
 323-328) and core removes a source only through its handle
-(core/src/tool.rs:2460-2469), so `Gone::Source` (mcp/src/shared.rs:112, 343-345) does not
+(core/src/tool.rs:2468-2477), so `Gone::Source` (mcp/src/shared.rs:112, 343-345) does not
 arise. `Gone::Registry` is `Step.unmount`.
 
 The code's own tests of this: mcp/src/lib.rs:1836-1896, 1902-1959, 1965-2051, and
@@ -945,7 +945,7 @@ structure Mount where
   rejection : Option Rejection
   /-- Another source of the registry owns a name this mount would bring with
   the server's next catalog: the name `register_set` / `set` answer
-  `DuplicateName` with (core/src/tool.rs:2809-2824). The registry's state, not the
+  `DuplicateName` with (core/src/tool.rs:2817-2832). The registry's state, not the
   hub's. -/
   taken : Option Nat
 
@@ -1014,7 +1014,7 @@ inductive Step : State → State → Prop where
   | unmount {s : State} (m : Nat) : Step s { s with mounts := upd s.mounts m none }
   /-- Another source of registry `m` takes a name of the server's next catalog,
   or gives it up. The model lets this happen at any time. A registry in fact
-  gives no source a name another of its sources holds (core/src/tool.rs:2809-2824),
+  gives no source a name another of its sources holds (core/src/tool.rs:2817-2832),
   so it cannot come to refuse the very catalog it holds; the theorems are
   about the larger set of runs. -/
   | retake {s : State} {mt : Mount} (m : Nat) (taken : Option Nat) (h : s.mounts m = some mt) :

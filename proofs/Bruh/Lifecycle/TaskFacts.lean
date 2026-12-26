@@ -3,10 +3,10 @@
 
   A background task is recorded in its agent's journal by three facts
   (crates/core/src/durable.rs:78-83): `TaskStarted`, `TaskNotified`,
-  `TaskSettled`. The operation table queues them (`promote`, task.rs:1562-1614;
-  `take_notification`, task.rs:1655-1687; `Inner::settle`, task.rs:286-312)
+  `TaskSettled`. The operation table queues them (`promote`, task.rs:1640-1692;
+  `take_notification`, task.rs:1733-1765; `Inner::settle`, task.rs:293-319)
   and the agent takes them for its next batch (`Tasks::take_facts`,
-  task.rs:993-1030; `Agent::commit_state`, agent.rs:3375-3459). The model
+  task.rs:1004-1041; `Agent::commit_state`, agent.rs:3401-3485). The model
   describes one task: `take_facts` decides fact by fact and blocks a task's
   later facts behind its earlier ones, so one task's facts are a projection.
 
@@ -27,7 +27,7 @@
     result of the call that collected or cancelled it (#114).
 
   Refuted (`failed_commit_drops_task_facts`): `commit_state` takes the facts
-  and releases the gates before it writes the batch (agent.rs:3406, 3433).
+  and releases the gates before it writes the batch (agent.rs:3432, 3463).
   When the write fails the facts are gone: a `TaskStarted` is never
   journaled, a `TaskSettled` neither. #171 fixed it (#167) after the commit
   these citations are of; the model follows with the next move of the pin.
@@ -43,73 +43,73 @@ inductive Kind where
   | started | notified | settled
   deriving DecidableEq, Repr
 
-/-- Where the task's `TaskStarted` is (`Inner::started`, task.rs:258-260). -/
+/-- Where the task's `TaskStarted` is (`Inner::started`, task.rs:265-267). -/
 inductive Start where
   /-- Not promoted yet: no receipt was given. -/
   | none
-  /-- In `Inner::started` (task.rs:258-260), waiting for the batch that
+  /-- In `Inner::started` (task.rs:265-267), waiting for the batch that
       releases this gate (`none`: any batch). -/
   | waiting (key : Option Nat)
   | journaled
-  /-- Taken by a batch that was not written (agent.rs:3406, 3433). -/
+  /-- Taken by a batch that was not written (agent.rs:3432, 3463). -/
   | dropped
   deriving DecidableEq, Repr
 
 /-- One task's share of the fact queue (`Inner::held` and `Inner::started`,
-    task.rs:252-260) and of the journal. -/
+    task.rs:259-267) and of the journal. -/
 structure Q where
   start : Start := .none
-  /-- `Task::open_in_journal` (task.rs:99): it has, or its next batch
+  /-- `Task::open_in_journal` (task.rs:100): it has, or its next batch
       carries, a `TaskStarted`, and no `TaskSettled` yet. -/
   openJ : Bool := false
-  /-- Its facts in `Inner::held` (task.rs:252-254), oldest first, each with
-      the gate it waits for (`Held::gate`, task.rs:316-324). -/
+  /-- Its facts in `Inner::held` (task.rs:259-261), oldest first, each with
+      the gate it waits for (`Held::gate`, task.rs:323-331). -/
   held : List (Option Nat × Kind) := []
   /-- Gates that are released (`ResultGate::release`, process.rs:71-73):
       `take_facts` releases those of the results its batch holds
-      (task.rs:995-999). -/
+      (task.rs:1006-1010). -/
   released : List Nat := []
   /-- Ghost: invocations whose results are in the journal. -/
   results : List Nat := []
   /-- This task's facts in the journal, in journal order. -/
   journal : List Kind := []
-  /-- Its spool was removed (`spool::collect_dirs`, agent.rs:3439-3446). -/
+  /-- Its spool was removed (`spool::collect_dirs`, agent.rs:3488-3495). -/
   spoolGone : Bool := false
   /-- Ghost: `Inner::settle` queued its `TaskSettled` (it does so once:
-      task.rs:290-293). -/
+      task.rs:297-300). -/
   settled : Bool := false
   /-- Ghost: the gate of the work that settled it, if a call did. -/
   gate : Option Nat := none
   deriving DecidableEq, Repr
 
-/-- What produces a task's facts (task.rs:1562-1614, 1655-1687, 286-312) and
-    what commits them (`Agent::commit_state`, agent.rs:3375-3459). -/
+/-- What produces a task's facts (task.rs:1640-1692, 1733-1765, 293-319) and
+    what commits them (`Agent::commit_state`, agent.rs:3401-3485). -/
 inductive Act where
   /-- `promote` queues `TaskStarted` behind the gate of the invocation that
-      holds the receipt (task.rs:1584-1605). -/
+      holds the receipt (task.rs:1662-1683). -/
   | promote (key : Option Nat)
   /-- A task taken back from the journal after a restart is open in it from
-      the start (`Tasks::reattach`, task.rs:851-871): its `TaskStarted` is
+      the start (`Tasks::reattach`, task.rs:862-882): its `TaskStarted` is
       there already. -/
   | reattach
-  /-- `take_notification` queues `TaskNotified` (task.rs:1676-1684). -/
+  /-- `take_notification` queues `TaskNotified` (task.rs:1754-1762). -/
   | notify
-  /-- `Inner::settle` queues `TaskSettled` (task.rs:286-312); `by_` is the
+  /-- `Inner::settle` queues `TaskSettled` (task.rs:293-319); `by_` is the
       gate of the invocation that collected or cancelled it, when one did
-      and it writes to the task's journal (task.rs:297-300). -/
+      and it writes to the task's journal (task.rs:304-307). -/
   | settle (by_ : Option Nat)
   /-- `commit_state` commits a batch holding the results of these
-      invocations (agent.rs:3399-3433). A group's results are committed one
-      by one as its calls return (agent.rs:2310-2312), so `results` is one
+      invocations (agent.rs:3425-3459). A group's results are committed one
+      by one as its calls return (agent.rs:2336-2338), so `results` is one
       result or none. The model allows any list. -/
   | commit (results : List Nat)
-  /-- The same, and the write fails (`commit_records`, agent.rs:3608-3635):
+  /-- The same, and the write fails (`commit_records`, agent.rs:3647-3674):
       `take_facts` has already run. -/
   | commitFail (results : List Nat)
   deriving DecidableEq, Repr
 
 /-- The gate `key` is released (no gate: always): `ready` in `take_facts`
-    (task.rs:1000-1002). -/
+    (task.rs:1015-1017). -/
 def keyOk (calls : List Nat) : Option Nat → Bool
   | none => true
   | some c => calls.contains c
@@ -124,24 +124,24 @@ def foldOpen : Bool → List Kind → Bool
 
 /-! ## The queue -/
 
-/-- The facts `take_facts` releases (task.rs:1020-1028): the longest prefix
+/-- The facts `take_facts` releases (task.rs:1034-1042): the longest prefix
     of a task's held facts whose gates are released. -/
 def releasable (calls : List Nat) : List (Option Nat × Kind) → List (Option Nat × Kind)
   | [] => []
   | p :: rest => if keyOk calls p.1 then p :: releasable calls rest else []
 
-/-- The facts `take_facts` pushes back (task.rs:1020-1028): from the first
+/-- The facts `take_facts` pushes back (task.rs:1034-1042): from the first
     one whose gate is not released. -/
 def remaining (calls : List Nat) : List (Option Nat × Kind) → List (Option Nat × Kind)
   | [] => []
   | p :: rest => if keyOk calls p.1 then remaining calls rest else p :: rest
 
 /-- What `take_facts` does to one task's share for a batch that releases
-    `rs` (task.rs:993-1030): the released gates, where its `TaskStarted` is
+    `rs` (task.rs:1004-1041): the released gates, where its `TaskStarted` is
     now, whether it goes with this batch, the facts that go and the ones that
     stay. A task whose `TaskStarted` still waits releases nothing
-    (task.rs:1006-1011), and a fact that waits holds back the task's later
-    ones (task.rs:1020-1028). -/
+    (task.rs:1020-1025), and a fact that waits holds back the task's later
+    ones (task.rs:1034-1042). -/
 def take (q : Q) (rs : List Nat) :
     List Nat × Bool × List (Option Nat × Kind) × List (Option Nat × Kind) :=
   let calls := q.released ++ rs
@@ -155,12 +155,12 @@ def take (q : Q) (rs : List Nat) :
     if blocked then q.held else remaining calls q.held)
 
 /-- The queue and the agent's commits, one case per step of `Act`:
-    `promote` (task.rs:1562-1614), `take_notification` (task.rs:1655-1687),
-    `Inner::settle` (task.rs:286-312), `take_facts` (task.rs:993-1030) inside
-    `commit_state` (agent.rs:3375-3459). The batch is the results, then the
-    `TaskStarted` facts, then the others in queue order (agent.rs:3416-3432);
+    `promote` (task.rs:1640-1692), `take_notification` (task.rs:1733-1765),
+    `Inner::settle` (task.rs:293-319), `take_facts` (task.rs:1004-1041) inside
+    `commit_state` (agent.rs:3401-3485). The batch is the results, then the
+    `TaskStarted` facts, then the others in queue order (agent.rs:3442-3458);
     the spools of the settled tasks it journals are removed right after
-    (agent.rs:3439-3446). -/
+    (agent.rs:3488-3495). -/
 def applyFixed (q : Q) : Act → Q
   | .promote key =>
     if q.start = .none then
@@ -507,7 +507,7 @@ theorem fixed_spool_after_result (acts : List Act) (h : NoFailedCommit acts)
 
 /-- **`failed_commit_drops_task_facts`.** `commit_state` takes the facts out
     of the queue, and releases the gates of the batch's results, before it
-    writes the batch (agent.rs:3406, 3433). When the write fails nothing puts
+    writes the batch (agent.rs:3432, 3463). When the write fails nothing puts
     them back.
 
     First execution: a task is promoted and the batch that takes its

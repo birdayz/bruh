@@ -223,7 +223,7 @@ def answerAll (gone : Nat → Bool) (s : Slot) : Slot :=
     { s with pending := [], inbox := s.inbox.filter (fun i => decide (i ∉ ids s.pending)) } s.pending
 
 /-- Models the answer block of a turn that ended normally (crates/agents/src/lib.rs:3595-3623,
-3671). `waited` is `slot.operations.waited_on().is_some()` (task.rs:430-437). -/
+3671). `waited` is `slot.operations.waited_on().is_some()` (task.rs:437-444). -/
 def endOk (gone : Nat → Bool) (s : Slot) (waited : Bool) : Slot :=
   if s.pending.filter (served s) ≠ [] ∧ waited = true then
     { s with
@@ -1029,8 +1029,8 @@ theorem waiting_turn_holds_served (gone : Nat → Bool) (s : Slot)
 
 /-- The slot together with the one core behaviour the agents table is never told about: core
 drops a drained request without accepting it. `Agent::accept_inbox` does so for an entry of an
-older generation (crates/core/src/agent.rs:3025-3034) and for input a plugin's preflight rejects
-(agent.rs:3053-3064); neither path tells the request's owner (`Slot::pending` keeps the request,
+older generation (crates/core/src/agent.rs:3051-3060) and for input a plugin's preflight rejects
+(agent.rs:3079-3090); neither path tells the request's owner (`Slot::pending` keeps the request,
 and `Request::input` names an envelope that no longer exists). -/
 inductive XStep : Slot → Slot → Prop
   | ok {s t : Slot} : Step s t → XStep s t

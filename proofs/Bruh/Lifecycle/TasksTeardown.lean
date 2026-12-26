@@ -1,7 +1,7 @@
 /-
   Bruh.Lifecycle.TasksTeardown — after `close_inner`, the workers go away.
 
-  `Tasks::shutdown` (task.rs:1803-1807) ends with `cancel_all` and a bounded
+  `Tasks::shutdown` (task.rs:1881-1885) ends with `cancel_all` and a bounded
   wait for `settled()`: the number of tracked workers reaching zero. This file
   proves that the wait is not in vain:
 
@@ -23,18 +23,18 @@ namespace Bruh.Lifecycle.Tasks
 
 open Bruh.Lifecycle
 
-/-- What `Tasks::settled` (task.rs:1819-1826) still waits for, per task: a
+/-- What `Tasks::settled` (task.rs:1897-1904) still waits for, per task: a
     worker whose future is not dropped yet, and a `spawn_owned` that has not
-    run its second section (task.rs:1329-1338). -/
+    run its second section (task.rs:1406-1415). -/
 def pendingT (t : Task) : Nat :=
   (if t.worker.alive then 1 else 0) + (if t.installing then 1 else 0)
 
-/-- What `Tasks::settled` waits for over the whole table (task.rs:1819-1826). -/
+/-- What `Tasks::settled` waits for over the whole table (task.rs:1897-1904). -/
 def pending (s : State) : Nat := sumOf pendingT s.tasks
 
 /-- **`pending_never_grows`.** In a closed table no action adds a worker:
     admission answers `Cancelled` and drops the future inline
-    (task.rs:1158-1166). -/
+    (task.rs:1233-1241). -/
 theorem pending_never_grows (s : State) (a : Act) (hc : s.closed = true) :
     pending (apply s a) ≤ pending s := by
   have mod : ∀ (i : Nat) (f : Task → Task), (∀ u, pendingT (f u) ≤ pendingT u) →
@@ -190,13 +190,13 @@ theorem settle_schedule_exists (acts : List Act) (hh : (run apply init acts).har
 
 /-! ### The one-shot's two-step close
 
-  `Tasks::interrupt_and_shutdown` (task.rs:1812-1816) sets `closed` first, so
+  `Tasks::interrupt_and_shutdown` (task.rs:1890-1894) sets `closed` first, so
   no queued operation starts while the processes get their `SIGINT` grace, and
   only afterwards runs `close_inner`. In between an entry can say `queued`
   with no worker left to run it. -/
 
 /-- A foreground call is queued behind a full pool; the one-shot closes
-    admission (`interrupt_and_shutdown`, task.rs:1812-1816); a permit frees
+    admission (`interrupt_and_shutdown`, task.rs:1890-1894); a permit frees
     and the worker finds the table closed. -/
 def interruptWindowTrace : List Act :=
   [.spawn .fg false, .install 0, .interruptClose, .start 0]
