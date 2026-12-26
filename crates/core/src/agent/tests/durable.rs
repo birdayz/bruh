@@ -997,3 +997,23 @@ async fn replaying_a_journal_reconciles_its_working_marker() {
         assert_eq!(index.lock().unwrap().last(), Some(&expected));
     }
 }
+
+#[test]
+fn replay_that_ends_a_turn_never_unlists_a_reply_it_still_owes() {
+    let records = vec![
+        SessionRecord::Durable(Fact::TurnStarted),
+        SessionRecord::Item(Item::user("go")),
+        SessionRecord::Durable(Fact::RequestAccepted {
+            from: "root".into(),
+            id: "7".into(),
+        }),
+    ];
+    let index = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut agent = agent(Script::new(vec![])).with_session(Box::new(Indexed(
+        RecordingSession::default(),
+        index.clone(),
+    )));
+    agent.resume(records).unwrap();
+    assert!(!agent.is_working());
+    assert_eq!(*index.lock().unwrap(), [true]);
+}

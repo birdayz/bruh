@@ -847,8 +847,8 @@ impl Agent {
         self.announced_repairs.clear();
         self.refresh_scratchpad(None);
         self.attach_call_log();
-        self.reattach_tasks();
-        self.sync_working_index(&crate::event::channel().0);
+        self.reattach_tasks(&fold);
+        self.reconcile_working_index(&fold);
     }
 
     /// Put this agent back where its journal last recorded its calls ran
@@ -883,11 +883,10 @@ impl Agent {
     /// a detached tool started by one of this agent's calls runs that call
     /// again, which reattaches to its supervised command; any other task ran
     /// inside a process that is gone and is reported lost.
-    fn reattach_tasks(&mut self) {
+    fn reattach_tasks(&mut self, fold: &crate::durable::Durable) {
         let Some(path) = self.session_path().map(Path::to_path_buf) else {
             return;
         };
-        let fold = crate::durable::Durable::fold(self.records());
         let issued = fold.issued_by(&path);
         self.tasks
             .restore_issued(issued.iter().map(|task| task.id.clone()));
@@ -1034,6 +1033,9 @@ impl Agent {
         let (tx, _rx) = crate::event::channel();
         // Not through `commit_state`: this is no part of a turn and must never
         // start or end one.
+        if matches!(fact, crate::durable::Fact::RequestAccepted { .. }) {
+            self.set_listed(true, &tx);
+        }
         let records = [SessionRecord::Durable(fact)];
         commit_records(&mut self.session, &mut self.plugins, &records, &tx)?;
         // A recorded `Replied` may be the last thing keeping the journal
@@ -1147,6 +1149,7 @@ impl Agent {
         self.announced_repairs.clear();
         self.refresh_scratchpad(None);
         self.attach_call_log();
+        self.reconcile_working_index(&fold);
         Ok(repairs)
     }
 
@@ -1207,10 +1210,10 @@ impl Agent {
         } else {
             &mut self.session
         };
+        // The installer reconciles the marker against the whole repaired
+        // fold. Ending a turn alone is not enough to clear it: a reply or
+        // task notice may still be owed.
         commit_replayed(target, &mut plugins, &repair_records)?;
-        if working && let Some(writer) = target {
-            let _ = writer.set_working(false);
-        }
         Ok((plugins, state, repairs))
     }
 
@@ -3225,6 +3228,13 @@ impl Agent {
     fn sync_working_index(&mut self, tx: &EventTx) {
         let want = self.working || !self.owed.is_empty() || self.tasks.notice_owed();
         self.set_listed(want, tx);
+    }
+
+    /// On replay use the repaired fold, even when no task could be restored
+    /// into a live table (for instance a replay without a runtime).
+    fn reconcile_working_index(&mut self, fold: &crate::durable::Durable) {
+        let want = self.session_path().is_some_and(|path| fold.needs_work_at(path));
+        self.set_listed(want, &crate::event::channel().0);
     }
 
     /// Tell the working index whether the journal needs work.
