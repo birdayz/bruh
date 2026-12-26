@@ -186,10 +186,12 @@ and an owed request is held for a task, carried by a continued turn, still
 queued, or being served by the running turn
 ([`Bruh.Loop.Requests.owed_request_reachable`](../../proofs/Bruh/Loop/Requests.lean)).
 The model is the agent's slot in the table, each step one critical section of
-the table's lock. It hides message text and what a turn does, and it assumes
-that core accepts every request it drains: no path discards one today, and
-[`Bruh.Loop.Requests.discarded_request_is_stranded`](../../proofs/Bruh/Loop/Requests.lean)
-is what would happen if one did. Across a restart, see
+the table's lock. It hides message text and what a turn does. A request core
+drops without accepting it (an entry of an older generation, or input a
+plugin's preflight refuses; neither happens to a child's request today) is
+answered when the turn ends, never held, `NAME never read request #N: it was not delivered`
+([`Bruh.Loop.Requests.discarded_request_is_answered`](../../proofs/Bruh/Loop/Requests.lean)).
+Across a restart, see
 [Durable agents](#durable-agents).
 
 ### A request waits for the task its turn waits on
@@ -217,12 +219,20 @@ service (`bash.bg` dev server, a watcher) started while serving a request must
 not hold it forever. A turn that starts with no held request forgets earlier
 waits, so a collect in a turn that served no request holds no later one.
 Cancelling the task ends the wait (a cancelled task is not outstanding), and an
-agent whose task table is gone was deleted, which answers anyway.
-Known gap: #112 (a hold ends only through a turn, so a task that the agent's own
-background script cancels leaves its requests held until other input arrives,
-and one that such a script collects is answered `(no reply)`; and the hold
-covers requests only, so a turn that would pass a descendant's result to its
-creator and ends waiting on a task sends its waiting message).
+agent whose task table is gone was deleted, which answers anyway. A cancel
+outside a turn (by the agent's own background script) wakes the agent, and the
+wake answers the held requests; so does the notice of a task such a script
+collected. A hold that ends without a turn that spoke answers with what the
+held turn said last, not `(no reply)`.
+
+The hold covers a result passed uphill too. A turn that would pass a
+descendant's reply on to its creator (it answers no request) and ends waiting
+on a task it waits on sends nothing and holds the forward with what it said;
+the first later turn that ends without such a wait sends its own final to the
+creator, or the held text if it says nothing (the task was cancelled, or a
+script collected it). A turn that answers a request of the creator's in between
+ends the forward, since the creator gets that final. The forward is held in
+memory only: a restart forgets it.
 
 Held requests are pending like any other and are answered at once by a stop
 (`NAME was stopped` with the held turn's last assistant message), a failure (as

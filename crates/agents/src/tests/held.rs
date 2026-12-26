@@ -398,3 +398,272 @@ async fn a_held_request_stays_held_across_a_restart_and_the_lost_task_wakes_it()
     })
     .await;
 }
+
+/// Builds every agent as `Fixture` does and keeps the task table of the last
+/// one, so a test can act as that agent's own background script.
+struct Capturing {
+    provider: Arc<dyn bruh_core::Provider>,
+    tasks: std::sync::Mutex<BTreeMap<String, bruh_core::task::Tasks>>,
+}
+
+impl Capturing {
+    fn tasks(&self, name: &str) -> bruh_core::task::Tasks {
+        self.tasks.lock().unwrap()[name].clone()
+    }
+}
+
+/// `session_with_registry`, building agents with [`Capturing`].
+fn capturing_session(
+    provider: Arc<dyn bruh_core::Provider>,
+    base: Registry,
+) -> (super::Session, Arc<Capturing>) {
+    let dir = tempfile::tempdir().unwrap();
+    let script_tool = Arc::new(bruh_script::TypeScriptTool::default());
+    let _ = base.register(script_tool.clone(), script_tool.definition());
+    let factory = Arc::new(Capturing {
+        provider: provider.clone(),
+        tasks: Default::default(),
+    });
+    let agents = Agents::new(
+        factory.clone(),
+        base.clone(),
+        vec!["tasks".into()],
+        Limits::default(),
+    );
+    agents.register_tools(&base, ROOT).unwrap();
+    let root = Agent::new(
+        provider,
+        base,
+        ToolCtx {
+            cwd: dir.path().into(),
+        },
+    )
+    .with_system("base prompt");
+    let journal = dir.path().join("sessions").join("root.jsonl");
+    agents.attach_root(root.inbox(), Some(&journal));
+    (
+        super::Session {
+            agents,
+            root,
+            _dir: dir,
+            journal,
+        },
+        factory,
+    )
+}
+
+#[async_trait]
+impl Factory for Capturing {
+    async fn build(&self, build: crate::Build) -> Result<Agent> {
+        let agent = Agent::new(
+            self.provider.clone(),
+            build.tools,
+            ToolCtx {
+                cwd: build.spec.cwd.clone(),
+            },
+        )
+        .with_system(format!("base prompt\n\n{}", build.preamble));
+        self.tasks
+            .lock()
+            .unwrap()
+            .insert(build.spec.name.clone(), agent.tasks().clone());
+        Ok(agent)
+    }
+    fn create_journal(&self, path: &Path, meta: &Meta) -> Result<Box<dyn SessionWriter>> {
+        bruh_session_store::create_unlisted(path, meta)
+    }
+    fn open_journal(&self, path: &Path) -> Result<(Box<dyn SessionWriter>, Vec<SessionRecord>)> {
+        let (writer, loaded) = bruh_session_store::open_unlisted(path)?;
+        Ok((writer, loaded.records))
+    }
+    fn providers(&self) -> Option<bruh_core::provider::Providers> {
+        let mut providers = bruh_core::provider::Providers::new();
+        providers.register(self.provider.clone());
+        Some(providers)
+    }
+}
+
+/// #112: the task a request is held for is cancelled outside a turn (by the
+/// agent's own background script). The agent wakes and answers with what the
+/// held turn said, rather than holding the request until other input comes.
+#[tokio::test]
+async fn a_held_request_whose_task_is_cancelled_outside_a_turn_is_answered() {
+    let (registry, _finish) = builds();
+    let (s, factory) = capturing_session(
+        script(serde_json::json!([
+            start_build(),
+            collect("wait", true),
+            { "agent": "worker", "text": FILLER },
+        ])),
+        registry,
+    );
+    let (agents, root) = (&s.agents, s.root.inbox());
+    agents.create(ROOT, create_request("worker")).await.unwrap();
+    agents.send(ROOT, "worker", "build it").unwrap();
+    let held = held(agents, "worker").await;
+    let tasks = factory.tasks("worker");
+    let id = tasks.parse_public_id(&held.task).unwrap();
+    assert!(tasks.cancel(id));
+    until("the held request is answered", || {
+        !root.pending_users().is_empty()
+    })
+    .await;
+    idle(agents).await;
+    assert_eq!(
+        root.pending_users(),
+        [format!("[reply from worker to #1]\n{FILLER}")]
+    );
+    assert!(agents.entry("worker").unwrap().held.is_none());
+}
+
+/// #112: the hold covers a descendant's result passed uphill too. A lead that
+/// got its digger's reply and ends its turn waiting on its own build does not
+/// send its waiting message to its creator; the turn the build's notice starts
+/// sends the real result.
+#[tokio::test]
+async fn a_result_passed_uphill_waits_for_the_task_its_turn_waits_on() {
+    let (registry, finish) = builds();
+    let lead = |value: serde_json::Value| {
+        let mut value = value;
+        value["agent"] = "lead".into();
+        value
+    };
+    let provider = Arc::new(super::GatedDigger {
+        inner: script(serde_json::json!([
+            { "agent": "lead", "calls": [super::call("delegate", serde_json::json!({
+                "action": "create", "name": "digger", "task": "find the bug" }))] },
+            { "agent": "lead", "text": "Delegated; waiting for results." },
+            { "agent": "digger", "text": "Found the bug." },
+            lead(start_build()),
+            lead(collect("wait", true)),
+            { "agent": "lead", "text": FILLER },
+            lead(collect("collect", false)),
+            { "agent": "lead", "text": "The fix is ready." },
+        ])),
+        release: Notify::new(),
+    });
+    let s = session_with_registry(provider.clone(), registry);
+    s.agents.create(ROOT, create_request("lead")).await.unwrap();
+    s.agents.send(ROOT, "lead", "fix it").unwrap();
+    until("lead answered the request", || {
+        s.agents.entry("lead").unwrap().turns == 1
+    })
+    .await;
+    provider.release.notify_one();
+    until("lead waits on its build", || {
+        let entry = s.agents.entry("lead").unwrap();
+        entry.turns == 2 && entry.state == State::Idle
+    })
+    .await;
+    assert_eq!(
+        s.root.inbox().pending_users(),
+        ["[reply from lead to #1]\nDelegated; waiting for results."],
+        "the waiting message is not the result"
+    );
+    finish.send(true).unwrap();
+    until("the result goes uphill", || {
+        s.root.inbox().pending_users().len() == 2
+    })
+    .await;
+    idle(&s.agents).await;
+    assert_eq!(
+        s.root.inbox().pending_users(),
+        [
+            "[reply from lead to #1]\nDelegated; waiting for results.",
+            "[reply from lead]\nThe fix is ready.",
+        ]
+    );
+}
+
+/// #112: a request that leaves the agent's queue without being read (core
+/// discards it, here simulated by a withdrawal) is answered when the turn
+/// ends, instead of staying owed with nothing left to answer it.
+#[tokio::test]
+async fn a_request_dropped_before_it_was_read_is_answered() {
+    let s = session(script(serde_json::json!([
+        { "agent": "worker", "text": "noted" },
+    ])));
+    s.agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
+    s.agents.create(ROOT, create_request("peer")).await.unwrap();
+    s.agents.send(ROOT, "worker", "do it").unwrap();
+    {
+        let mut table = s.agents.shared.table.lock().unwrap();
+        let slot = slot_mut(&mut table, "worker").unwrap();
+        let input = slot.pending[0].input.unwrap();
+        slot.inbox.withdraw(&[input], "dropped before acceptance");
+    }
+    assert!(matches!(
+        s.agents.send("peer", "worker", "fyi").unwrap(),
+        Sent::Note
+    ));
+    idle(&s.agents).await;
+    assert_eq!(
+        s.root.inbox().pending_users(),
+        ["[reply from worker to #1]\nworker never read request #1: it was not delivered"]
+    );
+    assert!(s.agents.entry("worker").unwrap().waiting.is_empty());
+}
+
+/// #112: a held forward whose task is cancelled outside a turn is sent with
+/// what the turn that held it said, not dropped.
+#[tokio::test]
+async fn a_held_forward_whose_task_is_cancelled_is_sent_with_what_was_said() {
+    let (registry, _finish) = builds();
+    let lead = |value: serde_json::Value| {
+        let mut value = value;
+        value["agent"] = "lead".into();
+        value
+    };
+    let provider = Arc::new(super::GatedDigger {
+        inner: script(serde_json::json!([
+            { "agent": "lead", "calls": [super::call("delegate", serde_json::json!({
+                "action": "create", "name": "digger", "task": "find the bug" }))] },
+            { "agent": "lead", "text": "Delegated; waiting for results." },
+            { "agent": "digger", "text": "Found the bug." },
+            lead(start_build()),
+            lead(collect("wait", true)),
+            { "agent": "lead", "text": "The bug is found; building the fix." },
+        ])),
+        release: Notify::new(),
+    });
+    let (s, factory) = capturing_session(provider.clone(), registry);
+    s.agents.create(ROOT, create_request("lead")).await.unwrap();
+    s.agents.send(ROOT, "lead", "fix it").unwrap();
+    until("lead answered the request", || {
+        s.agents.entry("lead").unwrap().turns == 1
+    })
+    .await;
+    provider.release.notify_one();
+    until("lead waits on its build", || {
+        let entry = s.agents.entry("lead").unwrap();
+        entry.turns == 2 && entry.state == State::Idle
+    })
+    .await;
+    assert_eq!(s.root.inbox().pending_users().len(), 1);
+    let records = s.agents.records("lead").unwrap();
+    let task = records
+        .iter()
+        .find_map(|record| match record {
+            SessionRecord::Item(Item::ToolResult { id, output, .. }) if id == "build" => {
+                let value: serde_json::Value =
+                    serde_json::from_str(output.split("\n\n").next().unwrap()).ok()?;
+                value["future_id"].as_str().map(str::to_owned)
+            }
+            _ => None,
+        })
+        .expect("the build's receipt");
+    let tasks = factory.tasks("lead");
+    assert!(tasks.cancel(tasks.parse_public_id(&task).unwrap()));
+    until("the held forward goes uphill", || {
+        s.root.inbox().pending_users().len() == 2
+    })
+    .await;
+    idle(&s.agents).await;
+    assert_eq!(
+        s.root.inbox().pending_users()[1],
+        "[reply from lead]\nThe bug is found; building the fix."
+    );
+}
