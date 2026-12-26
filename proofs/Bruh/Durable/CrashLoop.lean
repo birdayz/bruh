@@ -11,10 +11,10 @@ turn boundary, or the start of a call that had not started) and by a graceful
 hand-off (`Fact::Suspended`), every recovery without either counts one, and
 the count is bounded.
 
-Code modelled: `Durable::apply` (`crates/core/src/durable.rs:155-163`, the
-`CallsStarted` arm), `Durable::may_resume` (`crates/core/src/durable.rs:225-227`),
-`Agent::recover` (`crates/core/src/agent.rs:760-819`), `Agent::replay_continuing`
-(`crates/core/src/agent.rs:1217-1281`), `Agent::run_calls` (`crates/core/src/agent.rs:2206-2394`).
+Code modelled: `Durable::apply` (`crates/core/src/durable.rs:158-166`, the
+`CallsStarted` arm), `Durable::may_resume` (`crates/core/src/durable.rs:239-241`),
+`Agent::recover` (`crates/core/src/agent.rs:772-831`), `Agent::replay_continuing`
+(`crates/core/src/agent.rs:1241-1305`), `Agent::run_calls` (`crates/core/src/agent.rs:2245-2433`).
 -/
 import Bruh.Durable.Guarantees
 

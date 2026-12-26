@@ -296,10 +296,10 @@ theorem background_task_accounted (acts : List Act) (t : Task)
 
     No scheduling discipline is assumed: a marker may be drained while its
     task is observed (`Act.drainObserved`). `accept_inbox` runs only between
-    model steps (agent.rs:1904), after every call of the previous response has
-    settled (`run_calls`, agent.rs:2206-2287), and an `Observation` lives only
+    model steps (agent.rs:1928), after every call of the previous response has
+    settled (`run_calls`, agent.rs:2245-2326), and an `Observation` lives only
     inside such a call (crates/core/src/scheduling.rs:95;
-    crates/core/src/execution.rs:1537, on a hidden task), so the code does not
+    crates/core/src/execution.rs:1541, on a hidden task), so the code does not
     do that today, and the table no longer relies on it. -/
 theorem notice_is_owed (acts : List Act) (t : Task)
     (ht : t ∈ (run apply init acts).tasks) (hv : t.visible = true) (hr : t.result = true)
@@ -319,7 +319,7 @@ theorem unobserved_notice_is_queued (acts : List Act) (t : Task)
   grind
 
 /-- **`last_observer_queues_the_owed_marker`.** The step the guarantee rests
-    on (`Observation::drop`, task.rs:530-550): when the last observer of a
+    on (`Observation::drop`, task.rs:560-580): when the last observer of a
     ready, unnotified background task goes and a marker was drained meanwhile,
     it decides to push the marker again, and the debt is cleared. -/
 theorem last_observer_queues_the_owed_marker (t : Task) (hp : t.present = true)
@@ -406,7 +406,7 @@ theorem owed_only_while_observed (acts : List Act) (t : Task)
   invariant_run apply (fun s => ∀ t ∈ s.tasks, t.markerOwed = true → 0 < t.observers)
     owed_observed_step acts init (by intro t h; simp [init] at h) t ht hm
 
-/-- `a_marker_drained_while_observed_is_queued_again` (task.rs:2494-2507): two
+/-- `a_marker_drained_while_observed_is_queued_again` (task.rs:2607-2620): two
     observers, the marker drained while both observe, the first goes, then the
     second, which pushes the marker again. -/
 def owedMarkerTrace : List Act :=
@@ -434,7 +434,7 @@ theorem observed_marker_is_queued_again :
 
 /-- **`collected_owed_marker_is_not_queued_again`.**
     `an_owed_marker_collected_while_observed_is_not_queued_again`
-    (task.rs:2512-2522): the result is collected before the observer goes, so
+    (task.rs:2625-2635): the result is collected before the observer goes, so
     its drop queues nothing. -/
 theorem collected_owed_marker_is_not_queued_again :
     noticeView (run apply init

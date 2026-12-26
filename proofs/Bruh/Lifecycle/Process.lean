@@ -9,15 +9,15 @@
 
   Proved:
   * `no_group_outlives_teardown` — the adopt-versus-close race
-    (`Group::adopt_with` inserts then reads `closed`, process.rs:549-585;
+    (`Group::adopt_with` inserts then reads `closed`, process.rs:586-622;
     `Scope::terminate_with` writes `closed` then reads the groups,
-    process.rs:325-328): whatever the interleaving, a group that is still
+    process.rs:362-365): whatever the interleaving, a group that is still
     owned when the stop returns is dead or has been sent `SIGKILL`.
   * `suspended_detached_is_left_alone` — after `suspend_detached`, no teardown
     path signals a detached group that no stop had already taken.
-  * `one_live_graceful_signal` — the `STOPPING` registry (process.rs:455-489):
+  * `one_live_graceful_signal` — the `STOPPING` registry (process.rs:492-526):
     at most one unfinished stop has sent a group its graceful signal.
-  * `grace_loop_bound` — `terminate_groups` (process.rs:495-513) returns
+  * `grace_loop_bound` — `terminate_groups` (process.rs:532-550) returns
     within `grace + POLL` and at most `grace / POLL + 2` iterations, whatever
     the processes do.
 -/
@@ -27,50 +27,50 @@ namespace Bruh.Lifecycle.Process
 
 open Bruh.Lifecycle
 
-/-- Where a `Group::adopt_with` call is (process.rs:549-585). -/
+/-- Where a `Group::adopt_with` call is (process.rs:586-622). -/
 inductive APc where
   /-- The child is spawned; `adopt` has not inserted it yet. -/
   | spawned
-  /-- `root.insert` / `scope.insert` done (process.rs:560-565); `closed` not read yet. -/
+  /-- `root.insert` / `scope.insert` done (process.rs:597-602); `closed` not read yet. -/
   | inserted
-  /-- `closed` read (process.rs:577-579): the guard exists. -/
+  /-- `closed` read (process.rs:614-616): the guard exists. -/
   | adopted
   deriving DecidableEq, Repr
 
-/-- Where the `Scope::terminate_with` call is (process.rs:325-328, 495-513). -/
+/-- Where the `Scope::terminate_with` call is (process.rs:362-365, 532-550). -/
 inductive TPc where
   | idle
   /-- `self.close()` done. -/
   | closed
   /-- `self.teardown_groups()` read. -/
   | snapped
-  /-- `Stopping::signal` done (process.rs:464-479). -/
+  /-- `Stopping::signal` done (process.rs:501-516). -/
   | signalled
   /-- Returned: every group it waited on is gone, or the deadline passed and
-      the rest were sent `SIGKILL` (process.rs:501-510). -/
+      the rest were sent `SIGKILL` (process.rs:538-547). -/
   | done
   deriving DecidableEq, Repr
 
-/-- The snapshot has been taken (`teardown_groups`, process.rs:283-289, read
-    by `terminate_with`, process.rs:325-328). -/
+/-- The snapshot has been taken (`teardown_groups`, process.rs:320-326, read
+    by `terminate_with`, process.rs:362-365). -/
 def TPc.snapped? : TPc → Bool
   | .snapped | .signalled | .done => true
   | _ => false
 
-/-- `Stopping::signal` has run (process.rs:464-479). -/
+/-- `Stopping::signal` has run (process.rs:501-516). -/
 def TPc.signalled? : TPc → Bool
   | .signalled | .done => true
   | _ => false
 
-/-- One process group (an entry of `ScopeInner::groups`, process.rs:235) and
+/-- One process group (an entry of `ScopeInner::groups`, process.rs:272) and
     what this scope and this stop know of it. -/
 structure Group where
   apc : APc := .spawned
-  /-- In the scope's `groups` map: a `Group` guard owns it (process.rs:296-308). -/
+  /-- In the scope's `groups` map: a `Group` guard owns it (process.rs:333-345). -/
   member : Bool := false
   /-- Adopted with `adopt_detached` (a supervised command with a durable spool). -/
   detached : Bool
-  /-- `group_exists` (process.rs:443-445): some member process is left. -/
+  /-- `group_exists` (process.rs:480-482): some member process is left. -/
   alive : Bool := true
   /-- Graceful signals (`SIGTERM`/`SIGINT`) teardown sent it. -/
   grace : Nat := 0
@@ -78,7 +78,7 @@ structure Group where
   killed : Bool := false
   /-- Listed in `STOPPING` by some other stop that signalled it. -/
   listedOther : Bool := false
-  /-- In this stop's snapshot (`teardown_groups`, process.rs:283-289). -/
+  /-- In this stop's snapshot (`teardown_groups`, process.rs:320-326). -/
   inSnap : Bool := false
   /-- In this stop's `alive` list: it waits for it and kills it at the deadline. -/
   waiting : Bool := false
@@ -86,21 +86,21 @@ structure Group where
   late : Bool := false
   deriving DecidableEq, Repr
 
-/-- One scope (`ScopeInner`, process.rs:232-238), the process-wide `SUSPENDED`
-    flag (process.rs:153) and one stop of that scope. -/
+/-- One scope (`ScopeInner`, process.rs:269-275), the process-wide `SUSPENDED`
+    flag (process.rs:190) and one stop of that scope. -/
 structure State where
-  /-- `ScopeInner::closed` (process.rs:237). -/
+  /-- `ScopeInner::closed` (process.rs:274). -/
   closed : Bool := false
-  /-- `SUSPENDED` (process.rs:153): `suspend_detached` was called. -/
+  /-- `SUSPENDED` (process.rs:190): `suspend_detached` was called. -/
   suspended : Bool := false
   tpc : TPc := .idle
   groups : List Group := []
   deriving DecidableEq, Repr
 
-/-- What can happen to a scope and its groups: adoption (process.rs:549-585),
-    release and drop of a guard (process.rs:611-613, 629-641),
-    `suspend_detached` (process.rs:163-170), the stop (process.rs:325-328,
-    495-513) and `Scope::kill` (process.rs:331-336). -/
+/-- What can happen to a scope and its groups: adoption (process.rs:586-622),
+    release and drop of a guard (process.rs:648-650, 666-678),
+    `suspend_detached` (process.rs:200-207), the stop (process.rs:362-365,
+    532-550) and `Scope::kill` (process.rs:368-373). -/
 inductive Act where
   /-- A command is spawned in its own process group (`isolate`). -/
   | spawn (detached : Bool)
@@ -108,13 +108,13 @@ inductive Act where
   | insert (i : Nat)
   /-- `adopt_with`, second half: read `closed`; a closed scope kills at once. -/
   | check (i : Nat)
-  /-- `Group::release` (process.rs:611-613): the leader exited on its own. -/
+  /-- `Group::release` (process.rs:648-650): the leader exited on its own. -/
   | release (i : Nat)
-  /-- `Drop for Group` (process.rs:629-641). -/
+  /-- `Drop for Group` (process.rs:666-678). -/
   | dropGuard (i : Nat)
   /-- Every process of the group is gone (it exited, or died of a signal). -/
   | die (i : Nat)
-  /-- `suspend_detached` (process.rs:163-170). -/
+  /-- `suspend_detached` (process.rs:200-207). -/
   | suspend
   /-- Another stop lists (or unlists) the group in `STOPPING`. -/
   | otherStop (i : Nat) (listed : Bool)
@@ -124,40 +124,40 @@ inductive Act where
   | tSnapshot
   | tSignal
   | tFinish
-  /-- `Scope::kill` (process.rs:331-336): the path that cannot wait. -/
+  /-- `Scope::kill` (process.rs:368-373): the path that cannot wait. -/
   | scopeKill
   deriving DecidableEq, Repr
 
 /-- Teardown leaves a detached group alone once the process is suspending
-    (`teardown_groups`, process.rs:283-289; `Drop for Group`, process.rs:631-633). -/
+    (`teardown_groups`, process.rs:320-326; `Drop for Group`, process.rs:668-670). -/
 def Group.exempt (suspended : Bool) (g : Group) : Bool := suspended && g.detached
 
-/-- `adopt_with`, first half (process.rs:560-565): the group is inserted into
+/-- `adopt_with`, first half (process.rs:597-602): the group is inserted into
     the scope and the root. `late`: after this stop took its snapshot. -/
 def Group.insert (snapped : Bool) (g : Group) : Group :=
   if g.apc == .spawned then { g with apc := .inserted, member := true, late := snapped } else g
 
-/-- `adopt_with`, second half (process.rs:577-579): `closed` is read, and a
+/-- `adopt_with`, second half (process.rs:614-616): `closed` is read, and a
     closed scope kills the group at once. -/
 def Group.check (closed : Bool) (g : Group) : Group :=
   if g.apc == .inserted then { g with apc := .adopted, killed := g.killed || closed } else g
 
-/-- `Group::release` (process.rs:611-613): the guard goes, no signal is sent. -/
+/-- `Group::release` (process.rs:648-650): the guard goes, no signal is sent. -/
 def Group.release (g : Group) : Group :=
   if g.apc == .adopted then { g with member := false } else g
 
-/-- `Drop for Group` (process.rs:629-641): the group leaves the scope and is
+/-- `Drop for Group` (process.rs:666-678): the group leaves the scope and is
     sent `SIGKILL`, unless it is exempt. -/
 def Group.dropGuard (suspended : Bool) (g : Group) : Group :=
   if g.apc == .adopted && g.member then
     { g with member := false, killed := g.killed || !g.exempt suspended }
   else g
 
-/-- `teardown_groups` (process.rs:283-289): the groups this stop will signal. -/
+/-- `teardown_groups` (process.rs:320-326): the groups this stop will signal. -/
 def Group.snapshot (suspended : Bool) (g : Group) : Group :=
   { g with inSnap := g.member && !g.exempt suspended }
 
-/-- `Stopping::signal` on one group (process.rs:467-477): one already listed
+/-- `Stopping::signal` on one group (process.rs:504-514): one already listed
     by another stop is only waited on; otherwise it is signalled, and waited
     on if the signal reached anything. -/
 def Group.signal (g : Group) : Group :=
@@ -167,18 +167,18 @@ def Group.signal (g : Group) : Group :=
     else g
   else g
 
-/-- The stop returns (process.rs:501-510): what it still waits on gets `SIGKILL`. -/
+/-- The stop returns (process.rs:538-547): what it still waits on gets `SIGKILL`. -/
 def Group.finish (g : Group) : Group :=
   if g.waiting && g.alive then { g with killed := true } else g
 
-/-- `Scope::kill` on one group (process.rs:331-336). -/
+/-- `Scope::kill` on one group (process.rs:368-373). -/
 def Group.scopeKill (suspended : Bool) (g : Group) : Group :=
   if g.member && !g.exempt suspended then { g with killed := true } else g
 
 /-- The scope's step function: one case per lock or atomic access of
     process.rs. `tClose`, `tSnapshot`, `tSignal` and `tFinish` are the steps
-    of `Scope::terminate_with` (process.rs:325-328) and of the
-    `terminate_groups` it calls (process.rs:495-513); the other cases delegate
+    of `Scope::terminate_with` (process.rs:362-365) and of the
+    `terminate_groups` it calls (process.rs:532-550); the other cases delegate
     to the operations above. -/
 def apply (s : State) : Act → State
   | .spawn d => { s with groups := s.groups ++ [{ detached := d }] }
@@ -203,7 +203,7 @@ def apply (s : State) : Act → State
     else s
   | .scopeKill => { s with closed := true, groups := s.groups.map (Group.scopeKill s.suspended) }
 
-/-- A fresh scope: no group, not closed (`Scope::new`, process.rs:243-245). -/
+/-- A fresh scope: no group, not closed (`Scope::new`, process.rs:280-282). -/
 def init : State := {}
 
 /-! ## The invariant -/
@@ -424,7 +424,7 @@ theorem waited_group_is_gone_or_killed (acts : List Act) (g : Group)
   exact inv.finished rfl hw
 
 /-- **`closed_scope_admits_nothing`.** A group whose adoption starts after the
-    stop took its snapshot is killed by the adoption itself (process.rs:577). -/
+    stop took its snapshot is killed by the adoption itself (process.rs:614). -/
 theorem closed_scope_admits_nothing (acts : List Act) (g : Group)
     (hg : g ∈ (run apply init acts).groups) (hlate : g.late = true)
     (hadopted : g.apc = .adopted) : g.killed = true :=
@@ -432,9 +432,9 @@ theorem closed_scope_admits_nothing (acts : List Act) (g : Group)
 
 /-! ## Suspended detached groups -/
 
-/-- The actions of teardown: the stop's own steps (process.rs:325-328),
-    `Scope::kill` (process.rs:331-336), and a guard dropped with its owner
-    (process.rs:629-641). -/
+/-- The actions of teardown: the stop's own steps (process.rs:362-365),
+    `Scope::kill` (process.rs:368-373), and a guard dropped with its owner
+    (process.rs:666-678). -/
 def Act.teardown : Act → Bool
   | .tClose | .tSnapshot | .tSignal | .tFinish | .scopeKill | .dropGuard _ => true
   | _ => false
@@ -522,7 +522,7 @@ theorem hard_kill_reaches_every_owned_group (s : State) (g : Group)
     split at howned <;> split at hex <;> simp_all [Group.exempt]
 
 /-- **`closed_scope_kills_on_adoption`.** A group whose adoption reads a closed
-    scope is sent `SIGKILL` by the adoption (process.rs:577-579), detached or
+    scope is sent `SIGKILL` by the adoption (process.rs:614-616), detached or
     not: nothing started during teardown outlives it. -/
 theorem closed_scope_kills_on_adoption (s : State) (i : Nat) (g : Group)
     (hi : s.groups[i]? = some g) (hpc : g.apc = .inserted) (hc : s.closed = true) :
@@ -536,7 +536,7 @@ theorem closed_scope_kills_on_adoption (s : State) (i : Nat) (g : Group)
 
 namespace Registry
 
-/-- One group as the registry sees it (process.rs:455). -/
+/-- One group as the registry sees it (process.rs:492). -/
 structure G where
   /-- Listed in `STOPPING`, by the stop with this id. -/
   listed : Option Nat := none
@@ -547,29 +547,29 @@ structure G where
   total : Nat := 0
   deriving DecidableEq, Repr
 
-/-- What happens to the registry (`STOPPING`, process.rs:455-489). -/
+/-- What happens to the registry (`STOPPING`, process.rs:492-526). -/
 inductive Act where
   | spawn
   | die (i : Nat)
-  /-- Stop `k` runs `Stopping::signal` on group `i` (process.rs:467-477). -/
+  /-- Stop `k` runs `Stopping::signal` on group `i` (process.rs:504-514). -/
   | signal (k i : Nat)
-  /-- Stop `k` ends, however it ends (`Drop for Stopping`, process.rs:482-489). -/
+  /-- Stop `k` ends, however it ends (`Drop for Stopping`, process.rs:519-526). -/
   | endStop (k : Nat)
   deriving DecidableEq, Repr
 
-/-- `Stopping::signal` on one group (process.rs:467-477): a group some stop
+/-- `Stopping::signal` on one group (process.rs:504-514): a group some stop
     already listed is left to that stop. -/
 def G.signal (k : Nat) (g : G) : G :=
   if g.listed.isSome then g
   else if g.alive then { g with listed := some k, live := g.live + 1, total := g.total + 1 }
   else g
 
-/-- `Drop for Stopping` (process.rs:482-489): the stop's groups leave the
+/-- `Drop for Stopping` (process.rs:519-526): the stop's groups leave the
     registry. -/
 def G.endStop (k : Nat) (g : G) : G :=
   if g.listed = some k then { g with listed := none, live := g.live - 1 } else g
 
-/-- The registry's step function (`STOPPING`, process.rs:455-489). -/
+/-- The registry's step function (`STOPPING`, process.rs:492-526). -/
 def apply (s : List G) : Act → List G
   | .spawn => s ++ [{}]
   | .die i => modAt s i (fun g => { g with alive := false })
@@ -615,7 +615,7 @@ end Registry
 
 namespace GraceLoop
 
-/-- `terminate_groups` after its signal (process.rs:497-512), with time in
+/-- `terminate_groups` after its signal (process.rs:534-549), with time in
     units of the caller's choosing. `now` counts from the signal. -/
 structure L where
   now : Nat := 0
@@ -626,7 +626,7 @@ structure L where
   iters : Nat := 0
   deriving DecidableEq, Repr
 
-/-- One iteration (process.rs:497-512): `anyAlive` is what
+/-- One iteration (process.rs:534-549): `anyAlive` is what
     `alive.retain(group_exists)` leaves. -/
 def step (grace poll : Nat) (l : L) (anyAlive : Bool) : L :=
   if l.done then l
@@ -634,7 +634,7 @@ def step (grace poll : Nat) (l : L) (anyAlive : Bool) : L :=
   else if l.now ≥ grace then { l with done := true, killed := true, iters := l.iters + 1 }
   else { l with now := l.now + poll, iters := l.iters + 1 }
 
-/-- Run the loop (`terminate_groups`, process.rs:495-513) against any
+/-- Run the loop (`terminate_groups`, process.rs:532-550) against any
     behaviour of the processes. -/
 def runLoop (grace poll : Nat) : L → List Bool → L
   | l, [] => l

@@ -215,18 +215,18 @@ def RESOURCES_DEADLINE : Nat := 2 * GRACE
 
 /-! ## The code's teardown paths -/
 
-/-- `Scope::terminate` / `terminate_groups` (process.rs:321-328, 495-513):
+/-- `Scope::terminate` / `terminate_groups` (process.rs:358-365, 532-550):
     bounded by `Bruh.Lifecycle.Process.GraceLoop.grace_loop_bound`. -/
 def terminate : D := .within (GRACE + POLL)
 
-/-- `Tasks::settled` under `tokio::time::timeout(grace, …)` (task.rs:1680, 1693). -/
+/-- `Tasks::settled` under `tokio::time::timeout(grace, …)` (task.rs:1793, 1806). -/
 def settle : D := .timeout GRACE .unbounded
 
-/-- `Tasks::shutdown` (task.rs:1690-1694): terminate the scope, `cancel_all`,
+/-- `Tasks::shutdown` (task.rs:1803-1807): terminate the scope, `cancel_all`,
     wait for the workers. -/
 def tasksShutdown : D := .seq terminate (.seq .instant settle)
 
-/-- `Tasks::interrupt_and_shutdown` (task.rs:1699-1703). -/
+/-- `Tasks::interrupt_and_shutdown` (task.rs:1812-1816). -/
 def interruptAndShutdown : D := .seq .instant (.seq terminate (.seq .instant settle))
 
 /-- `retire` (crates/agents/src/lib.rs:482-506) for `n` agents: their scopes
@@ -235,11 +235,11 @@ def interruptAndShutdown : D := .seq .instant (.seq terminate (.seq .instant set
 def retire (n : Nat) : D :=
   .seq (.all n terminate) (.seq .instant (.timeout GRACE (.each n (.seq .unbounded .unbounded))))
 
-/-- `Agents::shutdown` (crates/agents/src/lib.rs:840-845): the slots leave the
+/-- `Agents::shutdown` (crates/agents/src/lib.rs:842-847): the slots leave the
     table and their turns are stopped, neither an await, then `retire`. -/
 def agentsShutdown (n : Nat) : D := retire n
 
-/-- `Agents::suspend` (crates/agents/src/lib.rs:854-876): wait for every
+/-- `Agents::suspend` (crates/agents/src/lib.rs:856-878): wait for every
     driver's acknowledgement under one deadline, then retire. -/
 def agentsSuspend (n : Nat) : D := .seq (.timeout GRACE (.each n .unbounded)) (retire n)
 
@@ -250,9 +250,9 @@ def agentsSuspend (n : Nat) : D := .seq (.timeout GRACE (.each n .unbounded)) (r
 def sessionClose : D :=
   .seq tasksShutdown (.seq .instant (.timeout RESOURCES_DEADLINE .unbounded))
 
-/-- `Conversation::close_as(true)` (crates/web/src/conversation.rs:3577-3618):
-    suspend the agents (conversation.rs:3591-3594), then join every task of
-    the conversation (conversation.rs:3605-3608): its root's task, which
+/-- `Conversation::close_as(true)` (crates/web/src/conversation.rs:3546-3587):
+    suspend the agents (conversation.rs:3560-3563), then join every task of
+    the conversation (conversation.rs:3574-3577): its root's task, which
     closes the session (conversation.rs:2199-2205), and its watchers
     (conversation.rs:2208-2417).
 
@@ -261,12 +261,12 @@ def sessionClose : D :=
     its end once `closed` is cancelled (the root's task its close, once its
     loop is told to end, conversation.rs:2177-2190; a watcher the end of the
     refresh it is in), and the close of the session's messaging
-    (conversation.rs:3612-3615). None of these has a deadline of its own. -/
+    (conversation.rs:3581-3584). None of these has a deadline of its own. -/
 def conversationSuspend (n : Nat) : D :=
   .seq (agentsSuspend n) (.seq .instant sessionClose)
 
-/-- `Conversation::close_as(false)` (crates/web/src/conversation.rs:3577-3618):
-    the root's processes and the agents at once (conversation.rs:3596-3601), then the same
+/-- `Conversation::close_as(false)` (crates/web/src/conversation.rs:3546-3587):
+    the root's processes and the agents at once (conversation.rs:3565-3570), then the same
     ending, with the same awaits taken as instant. -/
 def conversationClose (n : Nat) : D :=
   .seq (.par terminate (agentsShutdown n)) (.seq .instant sessionClose)
@@ -276,19 +276,19 @@ def joinAll : List D → D
   | [] => .instant
   | c :: cs => .par c (joinAll cs)
 
-/-- `Hub::end_all` (crates/web/src/conversation.rs:4291-4310): every
-    conversation is closed at once (conversation.rs:4305-4309). -/
+/-- `Hub::end_all` (crates/web/src/conversation.rs:4261-4280): every
+    conversation is closed at once (conversation.rs:4275-4279). -/
 def endAll (cs : List D) : D := joinAll cs
 
 /-- The teardown of the frontends that own their work, under its deadline
-    (crates/cli/src/lib.rs:2097-2147; crates/cli/src/daemon/embedded.rs:209-224), then the
+    (crates/cli/src/lib.rs:2098-2148; crates/cli/src/daemon/embedded.rs:209-224), then the
     runtime's bounded shutdown (crates/cli/src/lib.rs:1271). -/
 def frontendExit (teardown : D) : D :=
   .seq (.timeout TEARDOWN teardown) (.within RUNTIME_SHUTDOWN)
 
 /-- `lifecycle::watchdog` (crates/cli/src/lifecycle.rs:175-188): a thread
     outside the runtime that kills every owned group and exits after
-    `EXIT_LIMIT`, armed as teardown begins (crates/cli/src/lib.rs:2072,
+    `EXIT_LIMIT`, armed as teardown begins (crates/cli/src/lib.rs:2073,
     crates/cli/src/daemon.rs:82, crates/cli/src/daemon/embedded.rs:200). -/
 def watchdog (everything : D) : D := .timeout EXIT_LIMIT everything
 

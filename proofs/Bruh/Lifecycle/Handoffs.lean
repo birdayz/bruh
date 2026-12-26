@@ -5,7 +5,7 @@
   per-execution table of values handed over to be awaited outside the call
   that produced them (an agent's `Answer`, crates/agents/src/answer.rs) and of
   holds the execution owns until it ends (an `Owned` agent). Every action is
-  one section under the table's lock (`State`, handoffs.rs:42-53).
+  one section under the table's lock (`State`, handoffs.rs:58-69).
 
   The terminal step closes the coordinator's table and settles its holds.
   Not modelled: provisional takes (`put_settled`) that can survive this step
@@ -30,18 +30,18 @@ open Bruh.Lifecycle
 inductive Fate where
   /-- In the table (`State::values`), not ready or not polled yet. -/
   | waiting
-  /-- `Handoffs::poll` returned it to the execution (handoffs.rs:98-116). -/
+  /-- `Handoffs::poll` returned it to the execution (handoffs.rs:143-161). -/
   | taken
-  /-- Dropped with the table (`finish`/`cancel`, handoffs.rs:136-147). What dropping means
+  /-- Dropped with the table (`finish`/`cancel`, handoffs.rs:211-222). What dropping means
       is the value's business: an `Answer` goes to its requester's inbox. -/
   | dropped
-  /-- `put` refused it: the execution had ended (handoffs.rs:73-82). The producer disposes
+  /-- `put` refused it: the execution had ended (handoffs.rs:95-104). The producer disposes
       of it, which for an `Answer` is again its requester's inbox. -/
   | givenBack
   deriving DecidableEq, Repr
 
 /-- One handed-over value (`State::values`,
-    crates/core/src/execution/handoffs.rs:42-53). -/
+    crates/core/src/execution/handoffs.rs:58-69). -/
 structure Value where
   fate : Fate
   /-- The underlying future is ready (an answer arrived). -/
@@ -50,7 +50,7 @@ structure Value where
   settled : Nat := 0
   deriving DecidableEq, Repr
 
-/-- What became of a hold (`Release`, handoffs.rs:26-31). -/
+/-- What became of a hold (`Release`, handoffs.rs:31-36). -/
 inductive HoldFate where
   | held
   /-- `release()`: the execution finished; the agent keeps working. -/
@@ -60,13 +60,13 @@ inductive HoldFate where
   | givenBack
   deriving DecidableEq, Repr
 
-/-- How the execution ended (`State::ended`, handoffs.rs:51-52): `finish`
-    (handoffs.rs:136-142) or `cancel` (handoffs.rs:145-147). -/
+/-- How the execution ended (`State::ended`, handoffs.rs:73-74): `finish`
+    (handoffs.rs:211-217) or `cancel` (handoffs.rs:225-227). -/
 inductive End where
   | running | finished | cancelled
   deriving DecidableEq, Repr
 
-/-- The table (`State`, handoffs.rs:42-53). -/
+/-- The table (`State`, handoffs.rs:58-69). -/
 structure State where
   ended : End := .running
   values : List Value := []
@@ -75,40 +75,40 @@ structure State where
 
 /-- The table's operations, each one section under the table's lock. Bare
     line ranges below are in crates/core/src/execution/handoffs.rs (`put` is
-    handoffs.rs:73-82). -/
+    handoffs.rs:95-104). -/
 inductive Act where
-  /-- `Handoffs::put` (handoffs.rs:73-82). -/
+  /-- `Handoffs::put` (handoffs.rs:95-104). -/
   | put
   /-- The value's future becomes ready (the environment). -/
   | arrive (i : Nat)
-  /-- `Handoffs::poll` (handoffs.rs:98-116), by the interpreter. -/
+  /-- `Handoffs::poll` (handoffs.rs:143-161), by the interpreter. -/
   | poll (i : Nat)
-  /-- `Handoffs::hold` (handoffs.rs:85-92). -/
+  /-- `Handoffs::hold` (handoffs.rs:129-136). -/
   | hold
-  /-- `Handoffs::finish` (handoffs.rs:136-142): the execution returned, failed or hit a limit. -/
+  /-- `Handoffs::finish` (handoffs.rs:211-217): the execution returned, failed or hit a limit. -/
   | finish
-  /-- `Handoffs::cancel` (handoffs.rs:145-147): `Ending` dropped without `finish`
-      (handoffs.rs:181-187). -/
+  /-- `Handoffs::cancel` (handoffs.rs:225-227): `Ending` dropped without `finish`
+      (handoffs.rs:330-336). -/
   | cancel
   deriving DecidableEq, Repr
 
-/-- `Handoffs::poll` on one value (handoffs.rs:98-116): taken if ready, and
+/-- `Handoffs::poll` on one value (handoffs.rs:143-161): taken if ready, and
     only by an execution that has not ended. -/
 def Value.poll (ended : Bool) (v : Value) : Value :=
   if !ended && v.fate == .waiting && v.ready then { v with fate := .taken, settled := v.settled + 1 }
   else v
 
 /-- A value still in the table when it ends is dropped (`end`,
-    handoffs.rs:156-163, called by `finish` and `cancel`). -/
+    handoffs.rs:236-243, called by `finish` and `cancel`). -/
 def Value.drop (v : Value) : Value :=
   if v.fate == .waiting then { v with fate := .dropped, settled := v.settled + 1 } else v
 
-/-- `Handoffs::ended` (handoffs.rs:150-152). -/
+/-- `Handoffs::ended` (handoffs.rs:230-232). -/
 def isEnded (s : State) : Bool := s.ended != .running
 
 /-- The table's step function: one case per section under its lock
-    (handoffs.rs:73-82 `put`, handoffs.rs:85-92 `hold`, handoffs.rs:98-116 `poll`, handoffs.rs:136-142 `finish`,
-    handoffs.rs:145-147 `cancel`). -/
+    (handoffs.rs:95-104 `put`, handoffs.rs:129-136 `hold`, handoffs.rs:143-161 `poll`, handoffs.rs:211-217 `finish`,
+    handoffs.rs:225-227 `cancel`). -/
 def apply (s : State) : Act → State
   | .put =>
     if isEnded s then { s with values := s.values ++ [{ fate := .givenBack, settled := 1 }] }

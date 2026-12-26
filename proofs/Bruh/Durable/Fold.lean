@@ -9,10 +9,10 @@ model still owes an answer).
 Code modelled:
 
 * `crates/core/src/durable.rs:38-81`    `Fact`
-* `crates/core/src/durable.rs:110-134`   `Durable`
-* `crates/core/src/durable.rs:139-214`  `Durable::fold` / `Durable::apply`
-* `crates/core/src/durable.rs:220-227`  `needs_work`, `may_resume`
-* `crates/core/src/durable.rs:283-292`  `needs_work_at`
+* `crates/core/src/durable.rs:113-137`   `Durable`
+* `crates/core/src/durable.rs:142-217`  `Durable::fold` / `Durable::apply`
+* `crates/core/src/durable.rs:234-241`  `needs_work`, `may_resume`
+* `crates/core/src/durable.rs:297-306`  `needs_work_at`
 * `crates/core/src/state.rs:230-250`    `State::recovered` (phase from history)
 * `crates/core/src/state.rs:452-470`    `State::pending`
 * `crates/core/src/item.rs:273-278`     `Item::is_progress`
@@ -31,13 +31,13 @@ inductive Outcome where
 
 /-- What a tool result item says about its call.
 
-* `real`: the tool returned it (`Agent::run_calls`, `crates/core/src/agent.rs:2309`).
+* `real`: the tool returned it (`Agent::run_calls`, `crates/core/src/agent.rs:2338`).
 * `lost`: recovery answered a call that may have run (`durable::LOST`,
-  `crates/core/src/agent.rs:1261-1267`, `Synthetic::MayHaveRun`).
+  `crates/core/src/agent.rs:1285-1291`, `Synthetic::MayHaveRun`).
 * `interrupted`: a repair invented for a turn that was ended, not continued
   (`State::repair_with`, `crates/core/src/state.rs:484-504`).
 * `cutOff`: a supervised command's own report that it started and never
-  finished (`crates/core/src/tools/bash.rs:931-939`).
+  finished (`crates/core/src/tools/bash.rs:942-950`).
 * `refused`: the router's report that the call did not run, because the
   computer the agent is attached to is not connected (`Routed::target`,
   `crates/computers/src/lib.rs:1414`). -/
@@ -47,7 +47,7 @@ inductive Res where
 
 /-- Models `Fact` (`crates/core/src/durable.rs:38-81`). A task fact keeps only the task's
 handle and whether this journal wrote it (`StartedTask::journal`,
-`crates/core/src/durable.rs:95-97`). `attached remote` is
+`crates/core/src/durable.rs:98-100`). `attached remote` is
 `Fact::Attached { computer }` (`crates/core/src/durable.rs:47-53`): where the agent's calls
 run from here on, `false` for `"local"`. `suspended` is `Fact::Suspended`
 (`crates/core/src/durable.rs:56-59`): a graceful shutdown handed the running turn over. -/
@@ -85,7 +85,7 @@ inductive Rec where
   | compacted
   | other
 
-/-- An open background task as the fold keeps it (`OpenTask`, `crates/core/src/durable.rs:101-106`). -/
+/-- An open background task as the fold keeps it (`OpenTask`, `crates/core/src/durable.rs:104-109`). -/
 structure OpenTask where
   own : Bool
   notified : Bool
@@ -104,8 +104,8 @@ def upd {β : Type} (f : Id → β) (a : Id) (b : β) : Id → β :=
 
 /-- What the journal says about execution.
 
-The first group of fields models `Durable` (`crates/core/src/durable.rs:110-134`); maps and sets
-are functions. `computer` is `Durable::computer` (`crates/core/src/durable.rs:119-121`):
+The first group of fields models `Durable` (`crates/core/src/durable.rs:113-137`); maps and sets
+are functions. `computer` is `Durable::computer` (`crates/core/src/durable.rs:122-124`):
 whether the journal last recorded an attached computer; it outlives turns.
 `suspends` is a ghost: how many `Suspended` facts the journal holds.
 `ever` is a ghost: every call id any `CallsStarted` ever named
@@ -131,7 +131,7 @@ structure D where
   computer : Bool
   suspends : Nat
 
-/-- The fold of the empty journal (`Durable::default`, an empty history). (`crates/core/src/durable.rs:110`). -/
+/-- The fold of the empty journal (`Durable::default`, an empty history). (`crates/core/src/durable.rs:113`). -/
 def D.init : D where
   working := false
   attempts := 0
@@ -149,15 +149,15 @@ def D.init : D where
   computer := false
   suspends := 0
 
-/-- Models `Durable::apply` (`crates/core/src/durable.rs:147-214`) and the item projection.
+/-- Models `Durable::apply` (`crates/core/src/durable.rs:150-217`) and the item projection.
 
 `CallsStarted` resets the attempt count only when it names a call that was not
-started before (`crates/core/src/durable.rs:155-163`): a rerun's `CallsStarted` is not
-progress. `Suspended` resets it too (`crates/core/src/durable.rs:172-173`): only
+started before (`crates/core/src/durable.rs:158-166`): a rerun's `CallsStarted` is not
+progress. `Suspended` resets it too (`crates/core/src/durable.rs:175-176`): only
 exits that are not a graceful hand-off count toward the bound.
 
 Compaction is taken to change no unanswered call: it is only committed over
-complete history (`commit_projection`, `crates/core/src/agent.rs:3532-3566`, refuses malformed
+complete history (`commit_projection`, `crates/core/src/agent.rs:3660-3694`, refuses malformed
 history; `State::replace_history`, `crates/core/src/state.rs:277-287`, refuses while tools
 run), so the calls it drops are answered ones. -/
 def D.apply (d : D) : Rec → D
@@ -198,22 +198,22 @@ def D.apply (d : D) : Rec → D
   | .compacted => { d with attempts := 0 }
   | .other => d
 
-/-- Models `Durable::fold` (`crates/core/src/durable.rs:139-145`), from any starting state. -/
+/-- Models `Durable::fold` (`crates/core/src/durable.rs:142-148`), from any starting state. -/
 def D.run (d : D) (rs : List Rec) : D := rs.foldl D.apply d
 
-/-- The fold of a journal. (`crates/core/src/durable.rs:139`). -/
+/-- The fold of a journal. (`crates/core/src/durable.rs:142`). -/
 def fold (rs : List Rec) : D := D.init.run rs
 
 /-- Models `MAX_ATTEMPTS` (`crates/core/src/durable.rs:18`). -/
 def maxAttempts : Nat := 3
 
-/-- Models `Durable::needs_work` (`crates/core/src/durable.rs:220-222`). -/
+/-- Models `Durable::needs_work` (`crates/core/src/durable.rs:234-236`). -/
 def D.needsWork (d : D) : Prop := d.working = true ∨ ∃ id, (d.owed id).isSome
 
-/-- Models `Durable::may_resume` (`crates/core/src/durable.rs:225-227`). -/
+/-- Models `Durable::may_resume` (`crates/core/src/durable.rs:239-241`). -/
 def D.mayResume (d : D) : Bool := d.working && decide (d.attempts < maxAttempts)
 
-/-- Models `Durable::needs_work_at` (`crates/core/src/durable.rs:283-292`): besides a turn or a
+/-- Models `Durable::needs_work_at` (`crates/core/src/durable.rs:297-306`): besides a turn or a
 reply, an own open task whose completion notice is still owed. -/
 def D.needsWorkAt (d : D) : Prop :=
   d.needsWork ∨ ∃ t o, d.tasks t = some o ∧ o.own = true ∧ o.notified = false
@@ -357,7 +357,7 @@ theorem fold_owed (rs : List Rec) (id src : Id) :
   | none => simp [D.init]
   | some b => simp
 
-/-- A held request is an owed one (`crates/core/src/durable.rs:184-188`, `durable.rs:180-183`). -/
+/-- A held request is an owed one (`crates/core/src/durable.rs:191-195`, `durable.rs:183-186`). -/
 theorem run_held_owed (d : D) (rs : List Rec)
     (h : ∀ id, (d.held id).isSome → (d.owed id).isSome) :
     ∀ id, ((d.run rs).held id).isSome → ((d.run rs).owed id).isSome := by

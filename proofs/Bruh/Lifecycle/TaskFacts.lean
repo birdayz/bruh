@@ -2,11 +2,11 @@
   Bruh.Lifecycle.TaskFacts — in which batch a task's journal facts ride.
 
   A background task is recorded in its agent's journal by three facts
-  (crates/core/src/durable.rs:73-80): `TaskStarted`, `TaskNotified`,
-  `TaskSettled`. Before the fix, the operation table produced them (task.rs:1482-1497, 1569,
-  278-293) and the agent commits them with its next batch
-  (`Tasks::take_facts`, task.rs:942-953; `Agent::commit_state`,
-  agent.rs:3263-3333). Those ranges refer to the old code. The model describes
+  (crates/core/src/durable.rs:76-83): `TaskStarted`, `TaskNotified`,
+  `TaskSettled`. Before the fix, the operation table produced them (task.rs:1585-1600, 1677,
+  282-297) and the agent commits them with its next batch
+  (`Tasks::take_facts`, task.rs:993-1004; `Agent::commit_state`,
+  agent.rs:3375-3445). Those ranges refer to the old code. The model describes
   one task: the queue
   treats tasks independently (`take_facts` partitions `started` element by
   element and takes `facts` whole), so one task's facts are a projection.
@@ -31,49 +31,49 @@ namespace Bruh.Lifecycle.TaskFacts
 
 open Bruh.Lifecycle
 
-/-- The three task facts (durable.rs:73-80). -/
+/-- The three task facts (durable.rs:76-83). -/
 inductive Kind where
   | started | notified | settled
   deriving DecidableEq, Repr
 
-/-- Where the task's `TaskStarted` is (`Inner::started`, task.rs:257-259). -/
+/-- Where the task's `TaskStarted` is (`Inner::started`, task.rs:258-260). -/
 inductive Start where
   /-- Not promoted yet: no receipt was given. -/
   | none
-  /-- In `Inner::started` (task.rs:257-259), waiting for the batch that
+  /-- In `Inner::started` (task.rs:258-260), waiting for the batch that
       commits the result of this call (`none`: any batch). -/
   | waiting (key : Option Nat)
   | journaled
   deriving DecidableEq, Repr
 
 /-- One task's share of the fact queue (`Inner::facts` and `Inner::started`,
-    task.rs:255-259) and of the journal. -/
+    task.rs:252-256) and of the journal. -/
 structure Q where
   start : Start := .none
-  /-- Its facts in `Inner::facts` (task.rs:255-256), oldest first, each with
+  /-- Its facts in `Inner::facts` (task.rs:252-253), oldest first, each with
       the call whose result justifies it (used by the repaired queue only). -/
   held : List (Option Nat × Kind) := []
   /-- Calls whose results have been committed. -/
   committed : List Nat := []
   /-- This task's facts in the journal, in journal order. -/
   journal : List Kind := []
-  /-- Its spool was removed (`spool::collect_dirs`, agent.rs:3314-3321). -/
+  /-- Its spool was removed (`spool::collect_dirs`, agent.rs:3439-3446). -/
   spoolGone : Bool := false
-  /-- `Inner::settle` ran (it runs once: task.rs:282-285). -/
+  /-- `Inner::settle` ran (it runs once: task.rs:290-293). -/
   settled : Bool := false
   /-- The call that settled it by collecting its result, if a call did. -/
   gate : Option Nat := none
   deriving DecidableEq, Repr
 
-/-- What produces a task's facts (task.rs:1482-1497, 1568-1572, 278-293) and
-    what commits them (`Agent::commit_state`, agent.rs:3263-3333). -/
+/-- What produces a task's facts (task.rs:1585-1600, 1676-1680, 282-297) and
+    what commits them (`Agent::commit_state`, agent.rs:3375-3445). -/
 inductive Act where
   /-- `promote` queues `TaskStarted` for the receipt held by call `key`
-      (task.rs:1496-1497). -/
+      (task.rs:1597-1598). -/
   | promote (key : Option Nat)
-  /-- `take_notification` queues `TaskNotified` (task.rs:1568-1572). -/
+  /-- `take_notification` queues `TaskNotified` (task.rs:1676-1680). -/
   | notify
-  /-- `Inner::settle` queues `TaskSettled` (task.rs:278-293); `by_` is the
+  /-- `Inner::settle` queues `TaskSettled` (task.rs:282-297); `by_` is the
       call that collected or cancelled it, when a call did. -/
   | settle (by_ : Option Nat)
   /-- `commit_state` commits a batch holding the results of these calls. -/
@@ -81,7 +81,7 @@ inductive Act where
   deriving DecidableEq, Repr
 
 /-- The call `key` is among `calls` (no call: always): the test by which
-    `take_facts` releases a `TaskStarted` (task.rs:942-953). -/
+    `take_facts` releases a `TaskStarted` (task.rs:993-1004). -/
 def keyOk (calls : List Nat) : Option Nat → Bool
   | none => true
   | some c => calls.contains c
@@ -90,8 +90,8 @@ def keyOk (calls : List Nat) : Option Nat → Bool
 
 /-- `take_facts` + `commit_state`: the batch is the results, then the
     `TaskStarted` facts whose call is among them, then *every* other fact
-    queued so far (task.rs:944-952; agent.rs:3291-3303). The spools of settled
-    tasks are removed right after (agent.rs:3314-3321). -/
+    queued so far (task.rs:1003-1011; agent.rs:3416-3428). The spools of settled
+    tasks are removed right after (agent.rs:3439-3446). -/
 def applyCode (q : Q) : Act → Q
   | .promote key => if q.start = .none then { q with start := .waiting key } else q
   | .notify => { q with held := q.held ++ [(none, .notified)] }
@@ -113,14 +113,14 @@ def applyCode (q : Q) : Act → Q
     `1` (anything) and `2` (a script). The script starts a background task
     (`promote (some 2)`: its receipt is in the script's result) and cancels or
     collects it before returning (`settle`). `run_calls` commits the results in
-    call order (agent.rs:2289-2346): the batch of call 1 takes the
+    call order (agent.rs:2318-2375): the batch of call 1 takes the
     `TaskSettled`; the batch of call 2 then carries the `TaskStarted`. -/
 theorem code_settled_before_started :
     (run applyCode {} [.promote (some 2), .settle (some 2), .commit [1], .commit [2]]).journal =
       [.settled, .started] := by
   decide
 
-/-- The fold of `Durable::apply` for one task (durable.rs:189-205): open after
+/-- The fold of `Durable::apply` for one task (durable.rs:196-212): open after
     `TaskStarted`, closed by `TaskSettled`. -/
 def foldOpen : Bool → List Kind → Bool
   | o, [] => o
@@ -142,7 +142,7 @@ def NoLaterResult (c : Nat) (acts : List Act) : Prop :=
   ∀ a ∈ acts, ∀ rs, a = .commit rs → rs.contains c = false
 
 /-- Proof-side: only `TaskNotified` and `TaskSettled` wait in `Inner::facts`
-    (task.rs:255-256). -/
+    (task.rs:252-253). -/
 def HeldOk (q : Q) : Prop := ∀ p ∈ q.held, p.2 ≠ .started
 
 theorem heldOk_code (q : Q) (a : Act) (h : HeldOk q) : HeldOk (applyCode q a) := by
@@ -168,7 +168,7 @@ theorem heldOk_code (q : Q) (a : Act) (h : HeldOk q) : HeldOk (applyCode q a) :=
 /-- **`code_start_never_journaled`** (G1). A background script (call `1`)
     gets its receipt committed at once (`commit [1]`). When it later starts a
     background task of its own, `promote` keys that task's `TaskStarted` on
-    call `1` (crates/core/src/execution.rs:1513-1521). No later batch holds the result of call
+    call `1` (crates/core/src/execution.rs:1518-1526). No later batch holds the result of call
     `1`, so the fact is never journaled, whatever else happens. After a restart
     the task is unknown: not reattached, not reported lost. -/
 theorem code_start_never_journaled (more : List Act) (h : NoLaterResult 1 more) :
@@ -233,7 +233,7 @@ def remaining (calls : List Nat) : List (Option Nat × Kind) → List (Option Na
   | p :: rest => if keyOk calls p.1 then remaining calls rest else p :: rest
 
 /-- Proof-side: the repair specification for the historical queue at
-    `crates/core/src/task.rs:1459-1506` and `crates/core/src/task.rs:942-953`.
+    `crates/core/src/task.rs:1562-1609` and `crates/core/src/task.rs:993-1004`.
     It states three release rules:
     1. a `TaskStarted` whose receipt's call is already committed waits for no
        call (`promote`);
