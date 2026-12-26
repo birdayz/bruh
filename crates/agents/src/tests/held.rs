@@ -19,7 +19,7 @@ impl Tool for Build {
 }
 
 /// A registry with `build`, and the switch that finishes it.
-fn builds() -> (Registry, tokio::sync::watch::Sender<bool>) {
+pub(super) fn builds() -> (Registry, tokio::sync::watch::Sender<bool>) {
     let finish = tokio::sync::watch::channel(false).0;
     let registry = Registry::new();
     registry
@@ -67,7 +67,7 @@ async fn until(what: &str, mut condition: impl FnMut() -> bool) {
 }
 
 /// Until `name` is idle with its requests held for a task.
-async fn held(agents: &Agents, name: &str) -> Held {
+pub(super) async fn held(agents: &Agents, name: &str) -> Held {
     until("the request is held", || {
         agents
             .entry(name)
