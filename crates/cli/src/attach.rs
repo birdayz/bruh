@@ -2342,13 +2342,7 @@ impl Link {
         }
     }
 
-    /// Restore a lost stream: try at once, then back off, until a fresh Watch
-    /// and its snapshot are in hand or the terminal goes. Meanwhile nothing
-    /// the terminal asks for is sent or kept: a stop is not delivered later,
-    /// a session switch is refused.
-    ///
-    /// Returns the new stream and the barrier the terminal acknowledges once
-    /// it has shown the conversation again.
+    /// Show the connection as `state` (in tests, also logged).
     fn set_connection(&self, state: ConnectionState) {
         self.log_connection(&state);
         self.connection.send_replace(state);
@@ -2362,6 +2356,13 @@ impl Link {
     #[cfg(not(test))]
     fn log_connection(&self, _state: &ConnectionState) {}
 
+    /// Restore a lost stream: try at once, then back off, until a fresh Watch
+    /// and its snapshot are in hand or the terminal goes. Meanwhile nothing
+    /// the terminal asks for is sent or kept: a stop is not delivered later,
+    /// a session switch is refused.
+    ///
+    /// Returns the new stream and the barrier the terminal acknowledges once
+    /// it has shown the conversation again.
     async fn reconnect(
         &self,
         mut error: String,
@@ -3593,5 +3594,56 @@ impl bruh_tui::link::Sessions for Link {
                 .await
                 .map(|response| response.into_owned())
         })
+    }
+}
+
+/// A test's view of every state a link's connection was set to. A watch keeps
+/// only the latest, and a loaded machine can run a whole outage before the
+/// test looks; this reads the link's log instead.
+#[cfg(test)]
+struct ConnectionWatch {
+    link: Arc<Link>,
+    rx: watch::Receiver<ConnectionState>,
+    /// How much of the log has been read.
+    read: usize,
+}
+
+#[cfg(test)]
+impl ConnectionWatch {
+    /// Sees the states set from now on.
+    fn new(link: &Arc<Link>) -> Self {
+        let rx = link.connection.subscribe();
+        let read = link.connection_log.lock().unwrap().len();
+        Self {
+            link: link.clone(),
+            rx,
+            read,
+        }
+    }
+
+    /// The next state set that is `wanted`. Before any state is set at all,
+    /// the one the link started in, if wanted.
+    async fn next(
+        &mut self,
+        mut wanted: impl FnMut(&ConnectionState) -> bool,
+    ) -> ConnectionState {
+        loop {
+            // Marked seen before the log is read: a state logged after the
+            // read is sent after this, so `changed` wakes for it.
+            let current = self.rx.borrow_and_update().clone();
+            {
+                let log = self.link.connection_log.lock().unwrap();
+                if let Some(at) = log[self.read..].iter().position(&mut wanted) {
+                    let state = log[self.read + at].clone();
+                    self.read += at + 1;
+                    return state;
+                }
+                if log.is_empty() && wanted(&current) {
+                    return current;
+                }
+                self.read = log.len();
+            }
+            self.rx.changed().await.unwrap();
+        }
     }
 }

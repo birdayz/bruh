@@ -459,8 +459,8 @@ struct Attached {
     root: Root,
     recoveries: mpsc::UnboundedReceiver<bruh_tui::link::Recovery>,
     connection: watch::Receiver<ConnectionState>,
-    /// How much of the link's connection log `until` has read.
-    logged: usize,
+    /// Every state the link is set to, for `until`.
+    states: ConnectionWatch,
     pump: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
     socket: PathBuf,
@@ -506,6 +506,7 @@ impl Attached {
             }),
         );
         let connection = bruh_tui::link::Connection::subscribe(&*link);
+        let states = ConnectionWatch::new(&link);
         let (tasks, _) = mpsc::unbounded_channel();
         let pump = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
         let mut attached = Attached {
@@ -513,7 +514,7 @@ impl Attached {
             root,
             recoveries: recovery_rx,
             connection,
-            logged: 0,
+            states,
             pump,
             _dir: dir,
             socket,
@@ -529,42 +530,10 @@ impl Attached {
         recovery
     }
 
-    /// The first state since the last one returned that is `wanted`, from
-    /// every state the link was set to: an outage the pump got through before
-    /// this thread looked still counts. Otherwise the current state.
-    /// The first state since the last one returned that is `wanted`, from
-    /// every state the link was set to: an outage the pump got through before
-    /// this thread looked still counts. Otherwise the current state.
-    async fn until(&mut self, mut wanted: impl FnMut(&ConnectionState) -> bool) -> ConnectionState {
-        bounded(async {
-            loop {
-                let pending = {
-                    let log = self.link.connection_log.lock().unwrap();
-                    let found = log[self.logged..]
-                        .iter()
-                        .position(&mut wanted)
-                        .map(|at| (self.logged + at + 1, log[self.logged + at].clone()));
-                    found.ok_or(log.len())
-                };
-                match pending {
-                    Ok((next, state)) => {
-                        self.logged = next;
-                        return state;
-                    }
-                    Err(len) => {
-                        // Seen: `changed` then waits for the next one.
-                        let current = self.connection.borrow_and_update().clone();
-                        // Nothing set yet: the state the link started in.
-                        if len == 0 && wanted(&current) {
-                            return current;
-                        }
-                        self.logged = len;
-                    }
-                }
-                self.connection.changed().await.unwrap();
-            }
-        })
-        .await
+    /// The next state the link was set to that is `wanted`, even one it
+    /// had already left when this thread looked.
+    async fn until(&mut self, wanted: impl FnMut(&ConnectionState) -> bool) -> ConnectionState {
+        bounded(self.states.next(wanted)).await
     }
 
     async fn offline(&mut self) -> ConnectionState {
