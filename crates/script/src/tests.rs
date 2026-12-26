@@ -1697,7 +1697,7 @@ async fn shorter_background_deadline_replaces_the_default_wall_time() {
 
 #[tokio::test]
 async fn before_exit_waits_for_a_host_call_made_after_module_settlement() {
-    struct DelayedEcho;
+    struct DelayedEcho(bool);
     #[async_trait::async_trait]
     impl Host for DelayedEcho {
         fn operations(&self) -> Vec<Operation> {
@@ -1706,26 +1706,42 @@ async fn before_exit_waits_for_a_host_call_made_after_module_settlement() {
 
         async fn call(&self, _: &str, args: Value) -> Result<Value, String> {
             tokio::time::sleep(Duration::from_millis(25)).await;
-            Ok(args)
+            if self.0 {
+                Err("test host error".into())
+            } else {
+                Ok(args)
+            }
         }
     }
 
-    let execution = execute(
-        r#"
-        process.once('beforeExit', async () => {
-            const reply = await tools.echo({value: 42});
-            console.log('beforeExit finished', reply.value);
+    let source = r#"
+        let first = true;
+        process.on('beforeExit', async () => {
+            if (!first) {
+                console.log('beforeExit again');
+                return;
+            }
+            first = false;
+            try {
+                const reply = await tools.echo({value: 42});
+                console.log('beforeExit finished', reply.value);
+            } catch (error) {
+                console.log('beforeExit observed', error.message);
+            }
         });
         process.on('exit', () => console.log('exit'));
         return 7;
-        "#,
-        Arc::new(DelayedEcho),
-        Limits::default(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(execution.value, json!(7));
-    assert_eq!(execution.logs, ["beforeExit finished 42", "exit"]);
+        "#;
+    for (reject, line) in [
+        (false, "beforeExit finished 42"),
+        (true, "beforeExit observed test host error"),
+    ] {
+        let execution = execute(source, Arc::new(DelayedEcho(reject)), Limits::default())
+            .await
+            .unwrap();
+        assert_eq!(execution.value, json!(7));
+        assert_eq!(execution.logs, [line, "beforeExit again", "exit"]);
+    }
 }
 
 #[tokio::test]
