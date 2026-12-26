@@ -146,17 +146,21 @@ pool and starts on a background permit when one frees
 Even when a foreground permit is free, a queued worker that sees the
 handoff at the first poll (the watch) cannot take it
 ([`Bruh.Lifecycle.Tasks.queued_handoff_skips_foreground`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)).
+If the watch misses the handoff and the worker takes the permit, it checks
+again under the same lock as promotion. A worker still queued at the handoff
+returns the permit and waits in the background pool instead of starting
+([`Bruh.Lifecycle.Tasks.late_handoff_returns_foreground`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)).
 Two traces check nested work: calls of a background script fill the background
 pool while a foreground call runs, and a script handed off with eight running
 calls frees the foreground pool without ending any of them
 ([`Bruh.Lifecycle.Tasks.nested_work_leaves_foreground_free`](../../proofs/Bruh/Lifecycle/TasksSlots.lean),
 [`Bruh.Lifecycle.Tasks.nested_work_returns_foreground_permits`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)).
 The model reduces each semaphore to a count of permits held and has no clock.
-It takes polling the watch and the semaphore, acquiring a permit and marking
-the entry running as one step. It excludes a signal between the two polls:
-at the model's source pin, a sibling can release a permit in response to that
-signal and the queued worker can take it before noticing the handoff. Polling
-a worker after its handoff is left to the runtime.
+The table counts permits held from the transition to running. A separate
+worker step models the two polls and the locked recheck: a permit may become
+available between polls, even from a sibling reacting to the same handoff.
+The table omits the brief hold before the recheck and return. Polling a
+worker after its handoff is left to the runtime.
 
 ## Foreground, background and wait deadlines
 

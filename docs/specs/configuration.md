@@ -98,7 +98,9 @@ later changes nothing. A factory error, panic or the 30-second deadline keeps
 the whole active registry and reports one diagnostic; identical failed settings
 are not retried on unrelated edits. A build the hub has overtaken is not
 published: the reconciler checks the section and swaps the active registry
-under the hub's acceptance lock. If the section changed, it discards the build
+under the hub's acceptance lock
+([`Bruh.Config.Providers.publish_only_current`](../../proofs/Bruh/Config/Providers.lean)).
+If the section changed, it discards the build
 and reconciles the latest section instead. Once the reconciler has seen the
 hub's current `providers` section and is not building, the registry is built
 from that section, or exactly that section is recorded as failed and the

@@ -2,7 +2,7 @@
   Bruh.Lifecycle.Retire — what an agent that is being ended still does.
 
   An agent ends when it is deleted (`Agents::delete_as`,
-  crates/agents/src/lib.rs:2124-2193), when its table is given another root
+  crates/agents/src/lib.rs:2124-2203), when its table is given another root
   (`attach_root`, lib.rs:1003-1042), shut down (`Agents::shutdown`,
   lib.rs:858-863; `shutdown_observed`, lib.rs:900-945) or suspended for the
   next executor (`Agents::suspend`, lib.rs:872-894). Each takes the slot out
@@ -52,9 +52,9 @@ inductive Ending where
   deriving DecidableEq, Repr
 
 /-- One agent and the endings of its table (`retire`,
-    crates/agents/src/lib.rs:491-515; `drive`, lib.rs:3216-3782). -/
+    crates/agents/src/lib.rs:491-515; `drive`, lib.rs:3216-3875). -/
 structure S where
-  /-- Its slot is, or was, in the table (`install`, lib.rs:1647-1741). -/
+  /-- Its slot is, or was, in the table (`install`, lib.rs:1647-1743). -/
   installed : Bool := false
   /-- `Shared::closed` (lib.rs:460-472): nothing more is installed. -/
   closed : Bool := false
@@ -79,12 +79,12 @@ structure S where
   afterReturn : Nat := 0
   deriving DecidableEq, Repr
 
-/-- The steps of the endings (`delete_as`, crates/agents/src/lib.rs:2124-2193;
+/-- The steps of the endings (`delete_as`, crates/agents/src/lib.rs:2124-2203;
     `shutdown`, lib.rs:858-863; `suspend`, lib.rs:872-894), of the agent's
     creation and of its driver (lib.rs:3607-3638). -/
 inductive Act where
   /-- `install` puts the slot in the table, under the table's lock, unless
-      the table is closed or a suspension has read it (lib.rs:1657-1665, 1710-1737). -/
+      the table is closed or a suspension has read it (lib.rs:1657-1665, 1710-1739). -/
   | install
   /-- `delete_as` (lib.rs:2161-2164) or `attach_root` (lib.rs:1015) takes the
       slot out of the table. -/
@@ -95,7 +95,7 @@ inductive Act where
   /-- The `retire` that `retire_later` spawned after the stop (lib.rs:537)
       signals the groups (lib.rs:495-500). -/
   | deleteSignal
-  /-- `delete_as` returns, after `retire_later` (lib.rs:2188-2197). -/
+  /-- `delete_as` returns, after `retire_later` (lib.rs:2188-2203). -/
   | deleteReturn
   /-- `Shared::close` for `shutdown` (lib.rs:860) or `shutdown_observed`
       (lib.rs:909): the table is closed and every slot taken. A table already
@@ -122,9 +122,9 @@ inductive Act where
       which is biased and takes the suspension request and the stop first
       (lib.rs:3607-3618); stopped with its slot gone, it holds the turn
       unpolled until it is aborted (lib.rs:3624-3636, `retired`,
-      lib.rs:3210-3213). A stop that arrives between turns is kept as a
-      permit and taken by the idle wait (lib.rs:3267-3296) or by the next
-      turn's select, whose waiter is registered before the turn exists
+      lib.rs:3210-3213). A retirement stop between turns leaves a permit
+      for the idle wait (lib.rs:3261-3299) or the next turn's select,
+      whose waiter is registered before the turn exists
       (lib.rs:3303-3305); a suspension requested between turns parks the
       driver (lib.rs:3231-3233). -/
   | step

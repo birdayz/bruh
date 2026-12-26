@@ -15,11 +15,10 @@
     gone within `EXIT_LIMIT`, whatever teardown does.
   * `conversation_suspend_bound`, `conversation_close_bound`: one hosted
     conversation, with nothing assumed of its session's resources; what is
-    assumed of its tasks is at `conversationSuspend`.
+    assumed of its tasks is at `conversationEnd`.
   * `end_all_bound`, `hub_suspend_bound`, `hub_close_bound`: the host closes
     its conversations at once, so any number of them cost what the slowest
-    one does ("concurrently, so the bound is one grace, not one per session",
-    lifecycle.md).
+    one does.
 -/
 import Bruh.Lifecycle.Basic
 
@@ -212,6 +211,8 @@ def RUNTIME_SHUTDOWN : Nat := 2000
 def EXIT_LIMIT : Nat := 15000
 /-- `RESOURCES_DEADLINE` (crates/web/src/runtime.rs:51-52): twice the grace. -/
 def RESOURCES_DEADLINE : Nat := 2 * GRACE
+/-- `TASKS_DEADLINE` (crates/web/src/conversation.rs:3629-3631). -/
+def TASKS_DEADLINE : Nat := GRACE
 
 /-! ## The code's teardown paths -/
 
@@ -219,14 +220,14 @@ def RESOURCES_DEADLINE : Nat := 2 * GRACE
     bounded by `Bruh.Lifecycle.Process.GraceLoop.grace_loop_bound`. -/
 def terminate : D := .within (GRACE + POLL)
 
-/-- `Tasks::settled` under `tokio::time::timeout(grace, …)` (task.rs:1871, 1884). -/
+/-- `Tasks::settled` under `tokio::time::timeout(grace, …)` (task.rs:1918, 1931). -/
 def settle : D := .timeout GRACE .unbounded
 
-/-- `Tasks::shutdown` (task.rs:1881-1885): terminate the scope, `cancel_all`,
+/-- `Tasks::shutdown` (task.rs:1928-1932): terminate the scope, `cancel_all`,
     wait for the workers. -/
 def tasksShutdown : D := .seq terminate (.seq .instant settle)
 
-/-- `Tasks::interrupt_and_shutdown` (task.rs:1890-1894). -/
+/-- `Tasks::interrupt_and_shutdown` (task.rs:1937-1941). -/
 def interruptAndShutdown : D := .seq .instant (.seq terminate (.seq .instant settle))
 
 /-- `retire` (crates/agents/src/lib.rs:491-515) for `n` agents: their scopes
@@ -250,25 +251,30 @@ def agentsSuspend (n : Nat) : D := .seq (.timeout GRACE (.each n .unbounded)) (r
 def sessionClose : D :=
   .seq tasksShutdown (.seq .instant (.timeout RESOURCES_DEADLINE .unbounded))
 
-/-- `Conversation::close_as(true)` (crates/web/src/conversation.rs:3547-3597):
-    suspend the agents (conversation.rs:3561-3564), then await the root while
-    joining watchers within `TASKS_DEADLINE` (conversation.rs:3580-3589,
-    3643-3652). Closing messaging has its own `TASKS_DEADLINE`
-    (conversation.rs:3593-3597, crates/web/src/session_messaging.rs:1432-1434).
+/-- The shared end of `Conversation::close_as` (conversation.rs:3573-3619).
+    The root closes the session (conversation.rs:2200-2206) alongside the
+    watchers, which share one absolute deadline (`join_or_abort`,
+    conversation.rs:3641-3653). Then revoke the scope and close the messaging
+    under a fresh deadline (`Registration::close_within` and `Drop`,
+    crates/web/src/session_messaging.rs:1420-1434, 1465-1472). Neither abort
+    waits for the task it stops. An absent watcher or messaging server costs
+    nothing, which the timeouts allow.
 
-    After agent suspension, the term models only the root from its session
-    close (conversation.rs:2200-2206). It takes reaching the root's close
-    (conversation.rs:2178-2191), the bounded watcher join, and the bounded
-    messaging close as instant: the bounds below omit those elapsed times. -/
+    We still assume the root reaches `session.close()` immediately once
+    told to end (conversation.rs:2178-2206). Its join has no outer timeout. -/
+def conversationEnd : D :=
+  .seq (.par sessionClose (.timeout TASKS_DEADLINE .unbounded))
+    (.seq .instant (.timeout TASKS_DEADLINE .unbounded))
+
+/-- `Conversation::close_as(true)` (conversation.rs:3547-3564, 3696-3700):
+    suspend the agents before closing the session. -/
 def conversationSuspend (n : Nat) : D :=
-  .seq (agentsSuspend n) (.seq .instant sessionClose)
+  .seq (agentsSuspend n) (.seq .instant conversationEnd)
 
-/-- `Conversation::close_as(false)` (crates/web/src/conversation.rs:3547-3597):
-    terminate the root's processes and shut down the agents at once
-    (conversation.rs:3566-3571), then the same ending. As with suspension, this
-    model omits the bounded watcher join and messaging close. -/
+/-- `Conversation::close_as(false)` (conversation.rs:3547-3557, 3565-3574):
+    the root's processes and the agents at once, then the same ending. -/
 def conversationClose (n : Nat) : D :=
-  .seq (.par terminate (agentsShutdown n)) (.seq .instant sessionClose)
+  .seq (.par terminate (agentsShutdown n)) (.seq .instant conversationEnd)
 
 /-- Proof-side: every term of a list joined, `futures::join_all`. -/
 def joinAll : List D → D
@@ -339,33 +345,36 @@ theorem frontend_exit_bound (teardown : D) (t : Nat) (h : Takes (frontendExit te
       | within h4 => omega
 
 /-- **`conversation_suspend_bound`.** Suspending one hosted conversation with
-    any number of agents takes at most 5·GRACE + 2·POLL + RESOURCES_DEADLINE =
-    14.04 s, whatever its session's resources do. -/
+    any number of agents takes at most 6·GRACE + 2·POLL + RESOURCES_DEADLINE =
+    16.04 s, whatever its session's resources do. -/
 theorem conversation_suspend_bound (n : Nat) :
     ∃ b, bound (conversationSuspend n) = some b ∧
-      b ≤ 5 * GRACE + 2 * POLL + RESOURCES_DEADLINE := by
+      b ≤ 6 * GRACE + 2 * POLL + RESOURCES_DEADLINE := by
   cases n with
   | zero => exact ⟨_, rfl, by decide⟩
   | succ n => exact ⟨_, rfl, by decide⟩
 
 /-- **`conversation_close_bound`.** Closing one hosted conversation takes at
-    most 4·GRACE + 2·POLL + RESOURCES_DEADLINE = 12.04 s. -/
+    most 5·GRACE + 2·POLL + RESOURCES_DEADLINE = 14.04 s. -/
 theorem conversation_close_bound (n : Nat) :
     ∃ b, bound (conversationClose n) = some b ∧
-      b ≤ 4 * GRACE + 2 * POLL + RESOURCES_DEADLINE := by
+      b ≤ 5 * GRACE + 2 * POLL + RESOURCES_DEADLINE := by
   cases n with
   | zero => exact ⟨_, rfl, by decide⟩
   | succ n => exact ⟨_, rfl, by decide⟩
 
-/-- **`conversation_bounds_ms`.** The figures the specs quote: 14.04 s to
-    suspend a conversation, 12.04 s to close one, 4 s for a session's
-    resources; and the embedded host's `TEARDOWN` is less than either bound,
-    so a close that takes its worst case there is cut. -/
+/-- **`conversation_bounds_ms`.** The figures the specs quote: 16.04 s to
+    suspend a conversation, 14.04 s to close one, 4 s for a session's
+    resources. The suspension bound exceeds the watchdog's `EXIT_LIMIT`;
+    the embedded host's `TEARDOWN` is less than either bound. -/
 theorem conversation_bounds_ms :
+    6 * GRACE + 2 * POLL + RESOURCES_DEADLINE = 16040 ∧
     5 * GRACE + 2 * POLL + RESOURCES_DEADLINE = 14040 ∧
-    4 * GRACE + 2 * POLL + RESOURCES_DEADLINE = 12040 ∧
+    bound (conversationSuspend 1) = some 16040 ∧
+    bound (conversationClose 1) = some 14040 ∧
     RESOURCES_DEADLINE = 4000 ∧
-    TEARDOWN < 4 * GRACE + 2 * POLL + RESOURCES_DEADLINE := by
+    EXIT_LIMIT < 6 * GRACE + 2 * POLL + RESOURCES_DEADLINE ∧
+    TEARDOWN < 5 * GRACE + 2 * POLL + RESOURCES_DEADLINE := by
   decide
 
 /-- **`end_all_bound`.** Conversations closed at once cost what the slowest
@@ -385,30 +394,30 @@ theorem end_all_bound (x : Nat) (cs : List D)
 
 /-- **`hub_suspend_bound`.** A host that suspends its conversations, one
     entry of `agents` per conversation naming how many agents it has, is done
-    with all of them within one conversation's 14.04 s.
+    with all of them within one conversation's 16.04 s.
 
-    That is the conversations' close alone. It is not shown that a graceful
-    stop fits its budget: the watchdog's `EXIT_LIMIT` also covers what the
-    daemon awaits before and after this join (`Server::close_as`,
+    This bound alone exceeds the watchdog's `EXIT_LIMIT` (15 s), which
+    also covers what the daemon awaits before and after this join
+    (`Server::close_as`,
     crates/web/src/lib.rs:583-610; crates/cli/src/daemon.rs:188-191), and the
     terminal's embedded host gives its whole teardown `TEARDOWN`, which is
     less than this bound (crates/cli/src/daemon/embedded.rs:209-224). -/
 theorem hub_suspend_bound (agents : List Nat) :
     ∃ b, bound (endAll (agents.map conversationSuspend)) = some b ∧
-      b ≤ 5 * GRACE + 2 * POLL + RESOURCES_DEADLINE :=
-  end_all_bound (5 * GRACE + 2 * POLL + RESOURCES_DEADLINE)
+      b ≤ 6 * GRACE + 2 * POLL + RESOURCES_DEADLINE :=
+  end_all_bound (6 * GRACE + 2 * POLL + RESOURCES_DEADLINE)
     (agents.map conversationSuspend) (by
       intro c hc
       obtain ⟨n, _, rfl⟩ := List.mem_map.mp hc
       exact conversation_suspend_bound n)
 
 /-- **`hub_close_bound`.** The same for a host that closes its
-    conversations: 12.04 s for any number of them, with the same limit on
-    what it shows. -/
+    conversations: 14.04 s for any number of them. As with suspension,
+    this does not bound the rest of the daemon’s stop. -/
 theorem hub_close_bound (agents : List Nat) :
     ∃ b, bound (endAll (agents.map conversationClose)) = some b ∧
-      b ≤ 4 * GRACE + 2 * POLL + RESOURCES_DEADLINE :=
-  end_all_bound (4 * GRACE + 2 * POLL + RESOURCES_DEADLINE)
+      b ≤ 5 * GRACE + 2 * POLL + RESOURCES_DEADLINE :=
+  end_all_bound (5 * GRACE + 2 * POLL + RESOURCES_DEADLINE)
     (agents.map conversationClose) (by
       intro c hc
       obtain ⟨n, _, rfl⟩ := List.mem_map.mp hc

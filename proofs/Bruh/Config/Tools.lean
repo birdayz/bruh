@@ -3,7 +3,7 @@ import Bruh.Config.Basic
 /-!
 # The tool registry: sources, catalog snapshots, exposure
 
-Model of `crates/core/src/tool.rs:2428-2927` (`Inner`, `Definitions`,
+Model of `crates/core/src/tool.rs:2428-2926` (`Inner`, `Definitions`,
 `Registry`, `rebuild`, `advertisement`) and of the request boundary in
 `crates/core/src/agent.rs:1992-2008, 2261` and
 `crates/core/src/execution.rs:242, 660-668`.
@@ -17,7 +17,8 @@ Three parts:
 
 Not modelled: executors themselves (`Arc<dyn Tool>`), schemas, the lazily
 computed advertisement text (`advertised: OnceLock`, core/src/tool.rs:2249), built-in
-reconfiguration (`Tool::configure`, core/src/tool.rs:2791-2811; assumed to keep names),
+reconfiguration (including the read cap, `BuiltinSettings`, core/src/tool.rs:2061-2073;
+`Tool::configure`, core/src/tool.rs:2791-2811; assumed to keep names),
 and the producers a child agent's registry mounts instead of copying their
 tools (`inherited`, core/src/tool.rs:2433-2434, 2628-2646): for the one there is, see
 `Bruh.Config.Mcp.Mounts`.

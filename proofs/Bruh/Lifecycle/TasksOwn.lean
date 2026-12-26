@@ -46,7 +46,7 @@ structure Own (closed hard : Bool) (t : Task) : Prop where
   hard_handle : hard = true → t.handle = false
   /-- Only a worker that is running its tool's future holds a permit. -/
   holds_worker : t.holds = true → t.worker = .body
-  /-- A coordinator never holds an execution permit (task.rs:1131-1151). -/
+  /-- A coordinator never holds an execution permit (task.rs:1135-1155). -/
   coord_free : t.pool = .coord → t.holds = false
   /-- A handle is only kept for an open entry. -/
   handle_open : t.handle = true → t.present = true ∧ t.st.isOpen = true
@@ -293,7 +293,7 @@ theorem hard_stable (s : State) (a : Act) (h : s.hard = true) : (apply s a).hard
   cases a <;> simp [apply, h]
 
 /-- **`wait_resolves_after_close`.** After `close_inner`, `result_or_state`
-    (task.rs:1506-1537) no longer answers "pending" for any id: every
+    (task.rs:1553-1584) no longer answers "pending" for any id: every
     `wait_result` (a foreground call's wait, a blocking `tasks collect`) is
     enabled to return, now and after any further actions. -/
 theorem wait_resolves_after_close (acts more : List Act)

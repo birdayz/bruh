@@ -73,8 +73,9 @@ keeps one value (a section, a catalog, a connection) and the steps that read or
 change it; values are opaque.
 Liveness is stated on infinite executions under named fairness assumptions, or
 as a bound on the number of steps. Not modelled: what closing a connection does
-to processes (#100), the tools a child agent copies from its creator, a setup
-task that panics (#113), the file observers.
+to processes (#100), the tools a child agent copies from its creator, panics
+outside `setup_result`, the file observers. A connector panic caught during
+setup counts as a failed attempt.
 
 **`Bruh.Lifecycle`.** `Tasks` with `TasksOwn`, `TasksResults`, `TasksSlots` and
 `TasksTeardown` is one agent's operation table: who owns running work, what
@@ -90,15 +91,7 @@ interleaving of every thread, task and model request.
 
 ### Counterexamples
 
-These theorems are true of the models and say that the code is wrong. Each goes
-with its issue: the fix changes the code, the model follows, and the property
-the counterexample refuted is proved in its place.
-
-| Theorem | Issue |
-|---|---|
-| `Bruh.Config.Providers.superseded_build_is_published` | #113, fixed by #177; model follow-up #179 |
-
-Other traces mark where a guarantee ends rather than a defect, and the specs say
+These traces mark where a guarantee ends rather than a defect, and the specs say
 so in words: `Bruh.Config.Writers.external_edit_can_be_lost`,
 `Bruh.Config.Mcp.Call.send_after_revoke_reachable`,
 `Bruh.Config.Mcp.Mounts.diagnostic_is_told_again_after_reconnect`,
@@ -188,10 +181,8 @@ the ones to read; their new numbers are a guess to correct by hand. Then
 
 `proofs/test_citations.py` tests the checker itself.
 
-The move to the #163 runtime commit re-reads the reply watcher, the compactor
-ownership example, and the bounded watcher and messaging close in the deadline
-model. The remaining changed anchors move by line offset only: #179 tracks
-their review, and #188 tracks the remaining Loop model changes after #139.
+The citations are reviewed at the pin. #188 tracks the remaining Loop model
+changes after #139.
 
 ## The audit
 

@@ -2,7 +2,7 @@
 # Reconciling provider instances
 
 Model of `LiveProviders::follow`
-(`crates/cli/src/configuration/providers/live.rs:123-168`): the process's one
+(`crates/cli/src/configuration/providers/live.rs:138-191`): the process's one
 provider reconciler, which follows the `providers` section of the hub.
 
 ```rust
@@ -13,7 +13,16 @@ loop {
     else if failed.as_ref() != Some(&next.providers) {
         let result = /* build `next` on the blocking pool, 30 s deadline */;
         match result {
-            Ok(staged) => { self.publish(staged); failed = None; }
+            Ok(staged) => {
+                let retired = config.with_current(|latest| {
+                    if latest.value.providers != staged.config.providers {
+                        return Err(staged);
+                    }
+                    Ok(self.publish(staged))
+                });
+                drop(retired);
+                failed = None;
+            }
             Err(error) => { notice(..); failed = Some(next.providers.clone()); }
         }
     }
@@ -21,56 +30,63 @@ loop {
 }
 ```
 
-`V` is the value of the `providers` section. Unlike a managed section
-(`Bruh.Config.Runtime`, `config/src/runtime.rs:209-218`), `publish` is not preceded by a
-check against the hub's current snapshot.
+`V` is the value of the `providers` section, not the snapshot revision. An
+unrelated edit need not invalidate a build. The check and the swap are one
+step with respect to acceptance: `ConfigHandle::with_current` takes the same
+lock as the hub's update (`config/src/hub.rs:173-175, 418-429`). Readers of the
+separate settings, bindings and registry are outside this model.
 -/
 
 namespace Bruh.Config.Providers
 
 /-- The reconciler's view of itself and of the hub
-(`cli/src/configuration/providers/live.rs:44-54`, locals at
-`cli/src/configuration/providers/live.rs:129-130`). -/
+(`cli/src/configuration/providers/live.rs:44-56`, locals at
+`cli/src/configuration/providers/live.rs:144-145`). -/
 structure State (V : Type) where
   /-- The `providers` section of the hub's current snapshot. -/
   hub : V
   /-- The task has taken the watch's current value (`borrow_and_update`,
-  cli/src/configuration/providers/live.rs:132) and nothing was accepted since. -/
+  cli/src/configuration/providers/live.rs:147) and nothing was accepted since. -/
   seen : Bool
-  /-- `AppliedConfig` and the registry built from it (cli/src/configuration/providers/live.rs:26-36, 114-118). -/
+  /-- `AppliedConfig` and the registry built from it (cli/src/configuration/providers/live.rs:26-36, 124-133). -/
   applied : V
-  /-- The candidate under construction (cli/src/configuration/providers/live.rs:137-146). -/
+  /-- The candidate under construction (cli/src/configuration/providers/live.rs:152-161). -/
   building : Option V
-  /-- `failed` (cli/src/configuration/providers/live.rs:130): settings whose construction failed. -/
+  /-- `failed` (cli/src/configuration/providers/live.rs:145): settings whose construction failed. -/
   failed : Option V
 
 variable {V : Type}
 
 /-- One pass of the loop in `follow`
-(`cli/src/configuration/providers/live.rs:131-165`), split at its await, and the
+(`cli/src/configuration/providers/live.rs:146-188`), split at its await, and the
 hub accepting a snapshot. -/
 inductive Step : State V → State V → Prop where
   /-- The hub accepts a snapshot whose `providers` section is `v`. -/
   | accept {s : State V} (v : V) : Step s { s with hub := v, seen := false }
-  /-- The section is what is applied: clear a remembered failure (cli/src/configuration/providers/live.rs:134-135). -/
+  /-- The section is what is applied: clear a remembered failure (cli/src/configuration/providers/live.rs:149-150). -/
   | observeSame {s : State V} (hb : s.building = none) (hs : s.seen = false)
       (h : s.hub = s.applied) : Step s { s with seen := true, failed := none }
-  /-- The section is the one that failed: do not retry (cli/src/configuration/providers/live.rs:136). -/
+  /-- The section is the one that failed: do not retry (cli/src/configuration/providers/live.rs:151). -/
   | observeFailed {s : State V} (hb : s.building = none) (hs : s.seen = false)
       (h1 : s.hub ≠ s.applied) (h2 : s.failed = some s.hub) : Step s { s with seen := true }
-  /-- Otherwise build it (cli/src/configuration/providers/live.rs:137-146). -/
+  /-- Otherwise build it (cli/src/configuration/providers/live.rs:152-161). -/
   | observeBuild {s : State V} (hb : s.building = none) (hs : s.seen = false)
       (h1 : s.hub ≠ s.applied) (h2 : s.failed ≠ some s.hub) :
       Step s { s with seen := true, building := some s.hub }
-  /-- The build succeeded: publish it, whatever the hub holds now (cli/src/configuration/providers/live.rs:150-152). -/
-  | built {s : State V} {v : V} (hb : s.building = some v) :
+  /-- Publish a successful build only under the hub's acceptance lock and only
+  for the current section (`cli/src/configuration/providers/live.rs:167-176`). -/
+  | built {s : State V} {v : V} (hb : s.building = some v) (hc : v = s.hub) :
       Step s { s with applied := v, building := none, failed := none }
-  /-- The build failed, panicked or timed out: remember it (cli/src/configuration/providers/live.rs:154-159). -/
+  /-- A newer section won the lock. Discard the candidate and clear any old
+  failure (`cli/src/configuration/providers/live.rs:168-175`). -/
+  | superseded {s : State V} {v : V} (hb : s.building = some v) (hc : v ≠ s.hub) :
+      Step s { s with building := none, failed := none }
+  /-- The build failed, panicked or timed out: remember it (cli/src/configuration/providers/live.rs:177-182). -/
   | buildFailed {s : State V} {v : V} (hb : s.building = some v) :
       Step s { s with building := none, failed := some v }
 
 /-- `LiveProviders::start` built the startup section
-(`cli/src/configuration/providers/live.rs:58-79`); `follow` has not looked at the
+(`cli/src/configuration/providers/live.rs:60-83`); `follow` has not looked at the
 hub yet. -/
 structure Init (s : State V) : Prop where
   seen0 : s.seen = false
@@ -116,12 +132,14 @@ theorem inv {s : State V} (h : Reachable s) :
       · intro _ hn
         have hn' : some s.hub = (none : Option V) := hn
         cases hn'
-    | @built v hb =>
+    | built _ hc =>
       refine ⟨?_, ?_⟩
-      · intro _ v' hv'; cases hv'
-      · intro hsn _
-        have hsn' : s.seen = true := hsn
-        exact Or.inl (ih.1 hsn' v hb)
+      · intro _ _ hv; cases hv
+      · intro _ _; exact Or.inl hc
+    | @superseded v hb hc =>
+      refine ⟨?_, ?_⟩
+      · intro _ _ hv; cases hv
+      · intro hsn _; exact absurd (ih.1 hsn v hb) hc
     | @buildFailed v hb =>
       refine ⟨?_, ?_⟩
       · intro _ v' hv'; cases hv'
@@ -138,7 +156,7 @@ theorem quiescent_converged {s : State V} (h : Reachable s) (hs : s.seen = true)
     (hb : s.building = none) : s.applied = s.hub ∨ s.failed = some s.hub :=
   (inv h).2 hs hb
 
-/-- **A failed build keeps the active instances** (cli/src/configuration/providers/live.rs:154-159). -/
+/-- **A failed build keeps the active instances** (cli/src/configuration/providers/live.rs:177-182). -/
 theorem failed_build_keeps_applied {s s' : State V} (hs : Step s s')
     (hf : s'.failed ≠ none) (hch : s'.failed ≠ s.failed) : s'.applied = s.applied := by
   cases hs with
@@ -146,22 +164,17 @@ theorem failed_build_keeps_applied {s s' : State V} (hs : Step s s')
   | observeSame _ _ _ => rfl
   | observeFailed _ _ _ _ => rfl
   | observeBuild _ _ _ _ => rfl
-  | built _ => exact absurd rfl hf
+  | built _ _ => exact absurd rfl hf
+  | superseded _ _ => rfl
   | buildFailed _ => rfl
 
-/-- **Refuted for providers: "a superseded candidate is never published".** A
-build that the hub has overtaken is published all the same; the registry then
-holds a section that is not the latest accepted one until the next build
-completes. Trace over `Nat`: applied `0`; accept `1`; observe (build `1`);
-accept `2`; built. Reproduction against the code:
-`audit/config/repro/in-crate/cli_daemon_tests_providers.rs`. -/
-theorem superseded_build_is_published :
-    ∃ s s' : State Nat, Reachable s ∧ Step s s' ∧ s'.applied ≠ s.applied ∧ s'.applied ≠ s'.hub := by
-  let s0 : State Nat := { hub := 0, seen := false, applied := 0, building := none, failed := none }
-  have r0 : Reachable s0 := Reachable.init ⟨rfl, rfl, rfl⟩
-  have r1 := Reachable.step r0 (Step.accept (s := s0) 1)
-  have r2 := Reachable.step r1 (Step.observeBuild rfl rfl (by decide) (by decide))
-  have r3 := Reachable.step r2 (Step.accept 2)
-  exact ⟨_, _, r3, Step.built (v := 1) rfl, by decide, by decide⟩
+/-- **A superseded candidate is never published.** Every change of the active
+section installs the build in flight, and that section is still current at the
+swap. A later acceptance may of course leave the registry behind again. -/
+theorem publish_only_current {s s' : State V} (hs : Step s s') (h : s'.applied ≠ s.applied) :
+    s.building = some s'.applied ∧ s'.applied = s'.hub := by
+  cases hs with
+  | built hb hc => exact ⟨hb, hc⟩
+  | _ => exact absurd rfl h
 
 end Bruh.Config.Providers
