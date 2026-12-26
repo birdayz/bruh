@@ -18,7 +18,7 @@ Abstraction:
   success or failure; the 30 s deadline (config/src/runtime.rs:16) and a factory panic are
   both "failure".
 * The final check and the swap happen under the hub's acceptance lock
-  (config/src/runtime.rs:213-218 calls `ConfigHandle::with_current`, config/src/hub.rs:167-169; the hub
+  (config/src/runtime.rs:213-218 calls `ConfigHandle::with_current`, config/src/hub.rs:173-175; the hub
   replaces `current` under the same mutex, config/src/hub.rs:418-429), so `built*` is one
   atomic step that reads `hub`.
 * The generations a publication retires are the subject of

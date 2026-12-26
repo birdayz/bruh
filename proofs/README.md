@@ -90,15 +90,7 @@ interleaving of every thread, task and model request.
 
 ### Counterexamples
 
-These theorems are true of the models and say that the code is wrong. Each goes
-with its issue: the fix changes the code, the model follows, and the property
-the counterexample refuted is proved in its place.
-
-| Theorem | Issue |
-|---|---|
-| `Bruh.Config.Providers.superseded_build_is_published` | #113, fixed by #177; model follow-up #179 |
-
-Other traces mark where a guarantee ends rather than a defect, and the specs say
+These traces mark where a guarantee ends rather than a defect, and the specs say
 so in words: `Bruh.Config.Writers.external_edit_can_be_lost`,
 `Bruh.Config.Mcp.Call.send_after_revoke_reachable`,
 `Bruh.Config.Mcp.Mounts.diagnostic_is_told_again_after_reconnect`,

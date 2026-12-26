@@ -3,8 +3,8 @@ import Bruh.Config.Basic
 /-!
 # The MCP reconciler: generations, fencing, connection ownership
 
-Model of the drive loop of `crates/mcp/src/lib.rs:692-938` for one configured
-server id (`reconcile` lib.rs:944-1075, `start_setup` lib.rs:1091-1120, `schedule_retry`
+Model of the drive loop of `crates/mcp/src/lib.rs:692-941` for one configured
+server id (`reconcile` lib.rs:944-1075, `start_setup` lib.rs:1091-1124, `schedule_retry`
 lib.rs:1126-1138, `retry_generation` lib.rs:1140-1167, `finish` lib.rs:1255-1437, `publish_catalog`
 lib.rs:1440-1476, `unhealthy_generation` lib.rs:1507-1557). Server ids are independent in the
 code: a name that two servers share is refused by a registry, not by the
@@ -16,7 +16,9 @@ Abstraction:
 
 * A setup attempt (`Connector::connect` / `authorize` in the `setups` JoinSet) is
   an in-flight task tagged with the generation it was started for. It ends in
-  `Ok(Connected)` or `Err`, whether or not it was asked to cancel.
+  `Ok(Connected)` or `Err`, whether or not it was asked to cancel. A panic
+  caught by `setup_result` counts as `Err` for that same attempt
+  (mcp/src/lib.rs:1081-1089, 1105-1122, 821-837).
 * Every `Ok` yields a fresh connection, identified by a number. A connection is
   *fenced* once `Connection::revoke` ran (by the reconciler or by the connection
   itself: process exit, call failure, failed refresh) and has a *cleanup* once a
@@ -80,12 +82,12 @@ theorem bump_false {retries : Nat → Nat} {e : Entry} (h : e.retry = false) :
     bump retries e = upd retries e.gen (retries e.gen + 1) := by
   simp [bump, h]
 
-/-- One iteration of the drive loop (`mcp/src/lib.rs:742-899`), or a step of a
+/-- One iteration of the drive loop (`mcp/src/lib.rs:742-902`), or a step of a
 connection. -/
 inductive Step : State → State → Prop where
   /-- `reconcile` adds the server, or the second half of a management action:
   a fresh generation, an empty source, one setup attempt (mcp/src/lib.rs:1019-1074,
-  804-838). -/
+  804-841). -/
   | add {s : State} (hr : s.running = none) (hc : s.closing = false) :
       Step s { s with
         gen := s.gen + 1
