@@ -15,6 +15,7 @@ import Bruh.Config
 import Bruh.Durable
 import Bruh.Lifecycle
 import Bruh.Loop
+import Bruh.Provider
 
 open Lean Elab Command
 
