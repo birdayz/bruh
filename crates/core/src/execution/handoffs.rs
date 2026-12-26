@@ -277,10 +277,6 @@ impl Ending {
         Self(Some(handoffs))
     }
 
-    pub(crate) fn limit_error(&self) -> Option<&'static str> {
-        self.0.as_ref().and_then(Handoffs::limit_error)
-    }
-
     /// The execution ended without being cancelled; `returned` when it
     /// returned rather than failing or hitting a limit.
     pub(crate) fn finish(mut self, returned: bool) {

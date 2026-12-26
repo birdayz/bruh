@@ -1177,11 +1177,12 @@ async fn a_script_that_throws_or_times_out_after_taking_a_reply_delivers_it() {
     ] {
         let source = format!(
             "const reply = await agents.ask('helper', 'What is it?'); \
-             if (reply !== 'The answer.') throw new Error('unexpected answer');              await agents.spawn({{name: 'took-answer'}}); {ending}"
+             if (reply !== 'The answer.') throw new Error('unexpected answer'); \
+             console.log('took-answer'); {ending}"
         );
         let call = serde_json::json!({"calls": [{
             "id": "taking", "name": "script",
-            "args": serde_json::json!({"source": source, "timeout_ms": 6000}).to_string(),
+            "args": serde_json::json!({"source": source, "timeout_ms": 10000}).to_string(),
         }]});
         let (provider, _rounds) = Gated::new(
             serde_json::json!([
@@ -1200,7 +1201,7 @@ async fn a_script_that_throws_or_times_out_after_taking_a_reply_delivers_it() {
         s.root.run("Find out.", &tx).await.unwrap();
         let result = result_of(&s.root, "taking");
         assert!(
-            s.agents.entry("took-answer").is_some(),
+            result.as_str().is_some_and(|text| text.contains("took-answer")),
             "script did not take the answer: {result}"
         );
         assert!(

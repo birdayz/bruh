@@ -548,6 +548,8 @@ struct Origin {
     /// The agent's call whose result will hold its receipt, when its journal
     /// carries no call (work a script's host call started).
     receipt_call: Option<String>,
+    /// A coordinator's handoffs stay provisional until the worker accepts its result.
+    ending: Option<crate::execution::Ending>,
 }
 
 /// `request #7`, or `requests #7, #8`.
@@ -824,6 +826,7 @@ impl Tasks {
                 handle: Some(open.task.id.clone()),
                 notified: open.notified,
                 receipt_call: None,
+                ..Origin::default()
             },
         )
     }
@@ -966,6 +969,7 @@ impl Tasks {
         args: &str,
         fut: impl std::future::Future<Output = Done> + Send + 'static,
         started: Instant,
+        ending: Option<crate::execution::Ending>,
     ) -> u64 {
         self.spawn_owned(
             tool.into(),
@@ -974,7 +978,10 @@ impl Tasks {
             started,
             false,
             Pool::None,
-            Origin::default(),
+            Origin {
+                ending,
+                ..Origin::default()
+            },
         )
     }
 
@@ -1094,6 +1101,7 @@ impl Tasks {
         // never started: then nothing more is written.
         let ended = output::EndOnDrop(output);
         let public_id = self.public_id(id);
+        let ending = origin.ending;
         let future = async move {
             let _ended = ended;
             // Promoted while queued, foreground work stops waiting for a
@@ -1196,6 +1204,12 @@ impl Tasks {
                 forget_old_outputs(&mut g);
                 visible
             };
+            // Once the worker has stored the result, cancellation can no longer
+            // win. Dropping the guard on an earlier return routes provisional
+            // replies to the inbox instead, without taking it under Tasks.
+            if let Some(ending) = ending {
+                ending.finish(!done.is_error);
+            }
             changes.send_replace(());
             // Never acquire the inbox lock while holding the Tasks lock: inbox
             // eligibility checks call back into this table in the other order.

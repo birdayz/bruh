@@ -10,6 +10,7 @@ pub mod validation;
 
 pub(crate) use facts::{FactSettlement, MAX_PENDING, MAX_PENDING_BYTES};
 
+pub(crate) use handoffs::Ending;
 pub use handoffs::{Handoff, Handoffs, Release, Settle};
 
 use async_trait::async_trait;
@@ -765,10 +766,8 @@ impl Invocation {
                 scope: std::sync::OnceLock::new(),
             });
             // The whole execution, not each host await, owns the detachable task.
-            return ToolOut::coordinate(started, background, yield_after, async move {
-                // Cancelled unless it finishes: dropping this future is how a
-                // coordinator execution is cancelled.
-                let ending = handoffs::Ending::new(handoffs);
+            let ending = Ending::new(handoffs.clone());
+            return ToolOut::coordinate(started, background, yield_after, Some(ending), async move {
                 let _ = host.scope.set(crate::process::Scope::current());
                 // Its call log starts afresh: a call id can repeat, and an
                 // earlier script's calls under it must not mix with these.
@@ -785,11 +784,10 @@ impl Invocation {
                     .await;
                 // The coordinator may already have returned its rich error
                 // envelope (including script logs) for this limit.
-                let result = result.and_then(|value| match ending.limit_error() {
+                let result = result.and_then(|value| match handoffs.limit_error() {
                     Some(error) => Err(error.to_owned()),
                     None => Ok(value),
                 });
-                ending.finish(result.is_ok());
                 if result.is_err() {
                     host.invocation.inbox.cancel_switch_by_call(
                         host.invocation.generation,

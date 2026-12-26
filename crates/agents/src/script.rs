@@ -209,7 +209,7 @@ impl ScriptOp {
                  go. An answer you did not take, or that you took before the script failed, \
                  timed out or was cancelled, reaches your inbox instead.",
                 create_parameters(
-                    "Its first request, queued for its first turn; its answer reaches your inbox unless wait is true.",
+                    "Its first request, queued for its first turn.",
                 ),
             ),
             Kind::Ask => (

@@ -751,6 +751,7 @@ async fn a_coordinator_outliving_its_wait_moves_to_the_background_too() {
                 tokio::time::Instant::now(),
                 false,
                 Some(Duration::from_millis(50)),
+                None,
                 async move {
                     finish_rx.await.unwrap();
                     Done::ok("ran")
@@ -776,6 +777,74 @@ async fn a_coordinator_outliving_its_wait_moves_to_the_background_too() {
     assert_eq!(tasks.collect_now(id).text, "ran");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancellation_during_result_preparation_releases_a_taken_handoff() {
+    use crate::execution::{Ending, Handoffs, Settle};
+    use serde_json::Value;
+    use std::task::{Context, Poll, Waker};
+
+    struct Recovery(oneshot::Sender<Result<Value, String>>);
+    impl Settle for Recovery {
+        fn lost(self: Box<Self>, result: Result<Value, String>) {
+            let _ = self.0.send(result);
+        }
+    }
+
+    let (_, tasks, batch) = setup(1);
+    let handoffs = Handoffs::new();
+    let (recovered, recovery) = oneshot::channel();
+    let ticket = handoffs
+        .put_settled(
+            Box::pin(std::future::ready(Ok(Value::from("exact reply")))),
+            Box::new(Recovery(recovered)),
+        )
+        .ok()
+        .unwrap();
+    let ToolOut::Deferred(work) = ToolOut::coordinate(
+        tokio::time::Instant::now(),
+        true,
+        None,
+        Some(Ending::new(handoffs.clone())),
+        async move {
+            assert_eq!(
+                handoffs.poll(ticket, &mut Context::from_waker(Waker::noop())),
+                Poll::Ready(Some(Ok(Value::from("exact reply"))))
+            );
+            Done::ok("exact reply")
+        },
+    ) else {
+        unreachable!()
+    };
+    let (started, preparing) = oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let work = work.map(move |done| async move {
+        started.send(()).unwrap();
+        // Synchronous work inside the final poll cannot be aborted mid-poll.
+        blocked.recv_timeout(Duration::from_secs(10)).unwrap();
+        done
+    });
+    let out = batch.resolve("script", "{}", ToolOut::Deferred(work)).await;
+    let value: Value = serde_json::from_str(&out.text).unwrap();
+    let id = tasks
+        .parse_public_id(value["future_id"].as_str().unwrap())
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), preparing)
+        .await
+        .unwrap()
+        .unwrap();
+    let cancelled = tasks.cancel(id);
+    release.send(()).unwrap();
+    assert!(cancelled);
+    assert_eq!(tasks.state(id), Some(State::Cancelled));
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), recovery)
+            .await
+            .unwrap()
+            .unwrap(),
+        Ok(Value::from("exact reply"))
+    );
+}
+
 #[tokio::test]
 async fn a_coordinator_with_its_own_deadline_is_waited_for() {
     let (_inbox, _tasks, batch) = setup(1);
@@ -783,7 +852,7 @@ async fn a_coordinator_with_its_own_deadline_is_waited_for() {
         .resolve(
             "script",
             "{}",
-            ToolOut::coordinate(tokio::time::Instant::now(), false, None, async {
+            ToolOut::coordinate(tokio::time::Instant::now(), false, None, None, async {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 Done::ok("waited")
             }),
