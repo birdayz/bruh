@@ -227,10 +227,8 @@ structure Good (gen : Nat) (live : Bool) (m : Msg) : Prop where
   journal : ∀ g, m.journaled = some g → g = m.gen
   /-- Acceptance is published only after the commit. -/
   accAfterCommit : m.accN = 1 → m.journaled = some m.gen
-  /-- A queued entry of the current generation is not an accepted one: it is pending
-  unaccepted, or its message was settled while it was drained and it came back (`Step.retry`). -/
-  queued : m.entry = .queued → m.gen = gen → m.pend ≠ .accepted
-  /-- An entry not yet committed was neither journaled nor accepted. -/
+  /-- An entry not yet committed was neither journaled nor accepted. A queued entry may
+  already be settled: it can be settled while drained and then come back (`Step.retry`). -/
   fresh : m.entry ≠ .gone → m.journaled = none ∧ m.accN = 0 ∧ m.pend ≠ .accepted
 
 /-- Proof-side: the invariant. -/
@@ -242,7 +240,7 @@ theorem pend_cases (p : Pend) : p = .unaccepted ∨ p = .accepted ∨ p = .no :=
 theorem good_settleOne {gen : Nat} {live live' : Bool} {m : Msg} (h : Good gen live m)
     (hp : m.pend ≠ .no) : Good gen live' (settleOne m) := by
   refine ⟨by simp [settleOne], h.le, by simp [settleOne], by simp [settleOne], by simp [settleOne],
-    ?_, ?_, h.journal, h.accAfterCommit, ?_, ?_⟩
+    ?_, ?_, h.journal, h.accAfterCommit, ?_⟩
   · intro _ hk
     simp only [settleOne]
     rcases pend_cases m.pend with hpd | hpd | hpd
@@ -255,9 +253,6 @@ theorem good_settleOne {gen : Nat} {live live' : Bool} {m : Msg} (h : Good gen l
     · have := h.unacc hpd; omega
     · exact absurd hpd (h.note hk)
     · exact absurd hpd hp
-  · intro he _
-    simp only [settleOne] at he
-    split at he <;> simp_all
   · intro he
     simp only [settleOne] at he ⊢
     split at he
@@ -268,7 +263,7 @@ theorem good_settleOne {gen : Nat} {live live' : Bool} {m : Msg} (h : Good gen l
 theorem good_keep {gen : Nat} {live live' : Bool} {m : Msg} (h : Good gen live m)
     (hp : m.pend = .no) : Good gen live' m :=
   ⟨fun hne => absurd hp hne, h.le, h.note, h.unacc, h.acc, h.doneRequest, h.doneNote, h.journal,
-    h.accAfterCommit, h.queued, h.fresh⟩
+    h.accAfterCommit, h.fresh⟩
 
 theorem good_settleAll {gen : Nat} {live live' : Bool} {m : Msg} (h : Good gen live m) :
     Good gen live' (settleAll m) := by
@@ -297,7 +292,7 @@ theorem good_commitOne {gen : Nat} {live : Bool} {m : Msg} (h : Good gen live m)
                    pend := if m.kind = .note then .no else .accepted } := by
         simp [commitOne, hgen, hu]
       rw [hc]
-      refine ⟨fun _ => ⟨hgen, hcur.2⟩, h.le, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      refine ⟨fun _ => ⟨hgen, hcur.2⟩, h.le, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
       · intro hk
         have hk' : m.kind = .note := hk
         simp [hk']
@@ -322,9 +317,6 @@ theorem good_commitOne {gen : Nat} {live : Bool} {m : Msg} (h : Good gen live m)
         show some gen = some m.gen
         rw [hgen]
       · intro he
-        have he' : Loc.gone = .queued := he
-        cases he'
-      · intro he
         exact absurd rfl he
     · have hno : m.pend = .no := by
         rcases pend_cases m.pend with hp | hp | hp
@@ -335,7 +327,7 @@ theorem good_commitOne {gen : Nat} {live : Bool} {m : Msg} (h : Good gen live m)
         simp [commitOne, hgen, hno]
       rw [hc]
       refine ⟨fun hne => absurd hno hne, h.le, h.note, ?_, h.acc, h.doneRequest, h.doneNote, ?_, ?_,
-        ?_, ?_⟩
+        ?_⟩
       · intro hp
         exact absurd hp (by simp [hno])
       · intro g hg
@@ -345,9 +337,6 @@ theorem good_commitOne {gen : Nat} {live : Bool} {m : Msg} (h : Good gen live m)
       · intro ha
         have ha' : m.accN = 1 := ha
         omega
-      · intro he
-        have he' : Loc.gone = .queued := he
-        cases he'
       · intro he
         exact absurd rfl he
   · have hno : m.pend = .no := by
@@ -359,10 +348,7 @@ theorem good_commitOne {gen : Nat} {live : Bool} {m : Msg} (h : Good gen live m)
       simp [commitOne, hgen, hno]
     rw [hc]
     refine ⟨fun hne => absurd hno hne, h.le, h.note, h.unacc, h.acc, h.doneRequest, h.doneNote,
-      h.journal, h.accAfterCommit, ?_, ?_⟩
-    · intro he
-      have he' : Loc.gone = .queued := he
-      cases he'
+      h.journal, h.accAfterCommit, ?_⟩
     · intro he
       exact absurd rfl he
 
@@ -371,11 +357,10 @@ theorem good_replace {gen : Nat} {live : Bool} {m : Msg} (h : Good gen live m) :
   split
   · rename_i hp
     exact ⟨fun hne => absurd hp hne, Nat.le_succ_of_le h.le, h.note, h.unacc, h.acc, h.doneRequest,
-      h.doneNote, h.journal, h.accAfterCommit,
-      fun _ hg => by have := h.le; omega, h.fresh⟩
+      h.doneNote, h.journal, h.accAfterCommit, h.fresh⟩
   · rename_i hp
     refine ⟨by simp, Nat.le_succ_of_le h.le, by simp, by simp, by simp, ?_, ?_, h.journal,
-      h.accAfterCommit, fun _ hg => by have := h.le; simp at hg; omega, ?_⟩
+      h.accAfterCommit, ?_⟩
     · intro _ hk
       rcases pend_cases m.pend with hpd | hpd | hpd
       · have := h.unacc hpd; simp; omega
@@ -401,17 +386,17 @@ theorem step_inv {s t : Sys} (h : Step s t) (inv : Inv s) : Inv t := by
       split at hm
       · cases hm
         exact ⟨fun _ => ⟨rfl, hc.1⟩, Nat.le_refl _, by simp, by simp, by simp, by simp, by simp,
-          by simp, by simp, by simp, by simp⟩
+          by simp, by simp, by simp⟩
       · exact inv i m hm
     · exact inv
-  | drain id m0 hm0 hq =>
+  | drain id m0 hm0 hq | retry id m0 hm0 hq =>
     intro i m hm
     simp only [set] at hm
     split at hm
     · cases hm
       have g := inv id m0 hm0
       exact ⟨g.current, g.le, g.note, g.unacc, g.acc, g.doneRequest, g.doneNote, g.journal,
-        g.accAfterCommit, by simp, fun _ => g.fresh (by simp [hq])⟩
+        g.accAfterCommit, fun _ => g.fresh (by simp [hq])⟩
     · exact inv i m hm
   | commit id m0 hm0 hin =>
     intro i m hm
@@ -419,16 +404,6 @@ theorem step_inv {s t : Sys} (h : Step s t) (inv : Inv s) : Inv t := by
     split at hm
     · cases hm
       exact good_commitOne (inv id m0 hm0) hin
-    · exact inv i m hm
-  | retry id m0 hm0 hin =>
-    intro i m hm
-    simp only [set] at hm
-    split at hm
-    · cases hm
-      have g := inv id m0 hm0
-      have hf := g.fresh (by simp [hin])
-      exact ⟨g.current, g.le, g.note, g.unacc, g.acc, g.doneRequest, g.doneNote, g.journal,
-        g.accAfterCommit, fun _ _ => hf.2.2, fun _ => hf⟩
     · exact inv i m hm
   | turnCompleted =>
     intro i m hm
