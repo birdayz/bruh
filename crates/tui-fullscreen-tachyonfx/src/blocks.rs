@@ -22,6 +22,9 @@ pub const NONE: u32 = u32::MAX;
 /// Markdown is laid out once more at this width to find its logical lines.
 const WIDE: usize = 1_000;
 
+/// Widest Markdown prose is laid out.
+const PROSE: usize = 120;
+
 /// A running script's latest calls shown under it.
 const LIVE_CALLS: usize = 6;
 
@@ -41,6 +44,8 @@ pub struct Row {
     pub fill: Option<Color>,
     /// A glyph in the gutter's first column.
     pub bar: Option<(&'static str, Color)>,
+    /// Said at the row's right edge, dim: a tool call's duration.
+    pub aside: Option<String>,
 }
 
 /// A fenced code block of a message: its first row and its exact text.
@@ -290,6 +295,7 @@ impl Builder {
             col: 0,
             fill: None,
             bar: None,
+            aside: None,
         });
     }
 
@@ -302,6 +308,7 @@ impl Builder {
             col: 0,
             fill: self.fill,
             bar: self.bar,
+            aside: None,
         });
     }
 
@@ -313,6 +320,7 @@ impl Builder {
             col: col as u16,
             fill: self.fill,
             bar: self.bar,
+            aside: None,
         });
     }
 
@@ -404,11 +412,12 @@ fn user(b: &mut Builder, text: &str, turn: usize, origin: Option<Origin>) {
     };
     b.fill = Some(theme::PANEL);
     b.bar = Some(("┃", accent));
-    let pad = b.width.saturating_sub(wrap::width(&label) + 1);
-    b.deco(Line::from(vec![
-        Span::raw(" ".repeat(pad)),
-        Span::styled(label, Style::default().fg(theme::DIM)),
-    ]));
+    // The human's own words need no label; what the runtime or another
+    // agent said does.
+    if origin.is_some() {
+        b.deco(Line::styled(label, Style::default().fg(theme::DIM)));
+    }
+    let _ = turn;
     let width = b.width.saturating_sub(1);
     for line in text.split('\n') {
         b.text_within(
@@ -417,7 +426,6 @@ fn user(b: &mut Builder, text: &str, turn: usize, origin: Option<Origin>) {
             width,
         );
     }
-    b.deco(Line::default());
     b.fill = None;
     b.bar = None;
 }
@@ -464,25 +472,45 @@ fn reasoning(b: &mut Builder, text: &str, streaming: bool, ms: Option<u64>, expa
 /// at the width and once wide, where nothing wraps, and the two matched.
 /// While it streams, every row is its own line: it is laid out again on
 /// every frame, and a selection of it is rarer than its frames.
-fn markdown(b: &mut Builder, text: &str, streaming: bool, ctx: &Ctx) {
-    let width = b.width;
+fn markdown(b: &mut Builder, text: &str, _streaming: bool, ctx: &Ctx) {
+    // Prose past ~120 columns is hard to read; a wider terminal leaves it
+    // the room to its right.
+    let width = b.width.min(PROSE);
     let mut narrow = kit::md_lines_with_palette(text, width, &ctx.palette.markdown);
+    // Headings in the text's own colour, bold, not ANSI magenta.
+    for row in &mut narrow {
+        for span in &mut row.line.spans {
+            if matches!(span.style.fg, Some(Color::Magenta | Color::LightMagenta)) {
+                span.style = span.style.fg(theme::TEXT).add_modifier(Modifier::BOLD);
+            }
+            // The syntax palette's comment grey is too faint on the code tint.
+            if span.style.fg == Some(theme::RULE) {
+                span.style = span.style.fg(theme::DIM);
+            }
+        }
+    }
     // The block's own spacer separates it; Markdown's leading blank would double it.
     let blank = narrow
         .iter()
         .take_while(|row| wrap::text(&row.line).trim().is_empty())
         .count();
     narrow.drain(..blank);
-    if streaming {
-        for row in narrow {
-            let flat = wrap::text(&row.line);
-            let n = flat.trim_end().to_string();
-            let len = n.len();
-            let logical = b.new_logical(n);
-            b.mapped(row.line, logical, (0, len), 0);
+    let first = b.rows.len();
+    let code = markdown_settled(b, text, narrow, width);
+    for (i, code) in code.into_iter().enumerate() {
+        if code && let Some(row) = b.rows.get_mut(first + i) {
+            row.line.style = row.line.style.bg(theme::CODE);
         }
-        return;
     }
+}
+
+/// Markdown rows mapped onto logical lines; which of them are fenced code.
+fn markdown_settled(
+    b: &mut Builder,
+    text: &str,
+    narrow: Vec<bruh_tui::kit::OutputRow>,
+    width: usize,
+) -> Vec<bool> {
     struct Logical {
         full: String,
         strip: usize,
@@ -612,6 +640,30 @@ fn markdown(b: &mut Builder, text: &str, streaming: bool, ctx: &Ctx) {
         }
         l = end;
     }
+    let mut code: Vec<bool> = row_logical
+        .iter()
+        .map(|l| l.is_some_and(|l| logical[l].code))
+        .collect();
+    // Blank rows inside a block are the block's too.
+    let blank: Vec<bool> = b.rows[first_row..]
+        .iter()
+        .map(|row| wrap::text(&row.line).trim().is_empty())
+        .collect();
+    for i in 0..code.len() {
+        if blank[i]
+            && code[..i]
+                .iter()
+                .rposition(|c| *c)
+                .is_some_and(|p| blank[p + 1..i].iter().all(|b| *b))
+            && code[i + 1..]
+                .iter()
+                .position(|c| *c)
+                .is_some_and(|n| blank[i + 1..i + 1 + n].iter().all(|b| *b))
+        {
+            code[i] = true;
+        }
+    }
+    code
 }
 
 /// The furniture leading a Markdown continuation row: its indent, a quote's bar.
@@ -653,6 +705,63 @@ fn outdent(mut line: Line<'static>, n: usize) -> Line<'static> {
     line
 }
 
+/// The inline terminal's `⎿` hook, which hangs a result under its call:
+/// in a card the card does that.
+fn unhook(mut line: Line<'static>) -> Line<'static> {
+    // A glyph some fonts draw two cells wide, over what follows it.
+    for span in &mut line.spans {
+        if span.content.contains('✎') {
+            span.content = span.content.replace('✎', "± ").into();
+        }
+    }
+    for span in &mut line.spans {
+        if span.content.trim().is_empty() {
+            continue;
+        }
+        if let Some(rest) = span.content.trim_start().strip_prefix('⎿') {
+            let lead = span.content.len() - span.content.trim_start().len();
+            span.content = format!("{} {rest}", " ".repeat(lead)).into();
+        }
+        break;
+    }
+    line
+}
+
+/// A span that is only a duration (`24ms`, `1.5s`, `2m 3s`), as the inline
+/// terminal stamps calls after their glyph.
+fn is_duration(text: &str) -> bool {
+    let t = text.trim();
+    !t.is_empty()
+        && t.starts_with(|c: char| c.is_ascii_digit())
+        && t.ends_with(['s', 'm', 'h'])
+        && t.chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | ' ' | 'm' | 's' | 'h'))
+}
+
+/// A tool row without its duration, and the duration, for the right edge.
+fn split_duration(mut line: Line<'static>) -> (Line<'static>, Option<String>) {
+    match line.spans.iter().position(|s| is_duration(&s.content)) {
+        Some(at) => {
+            let span = line.spans.remove(at);
+            (line, Some(span.content.trim().to_string()))
+        }
+        None => (line, None),
+    }
+}
+
+/// One of a tool card's rows, its duration at the right edge.
+fn tool_text(b: &mut Builder, line: Line<'static>) {
+    let (line, elapsed) = split_duration(line);
+    // A zero says nothing.
+    let elapsed = elapsed.filter(|e| e != "0ms");
+    let decor = decor_of(&line);
+    let first = b.rows.len();
+    b.text(line, decor);
+    if let Some(row) = b.rows.get_mut(first) {
+        row.aside = elapsed;
+    }
+}
+
 /// The furniture of a tool row: a line-number gutter, a diff's sign, a
 /// result's `⎿ ` or `│ `, the indent.
 fn decor_of(line: &Line) -> usize {
@@ -692,9 +801,16 @@ fn decor_of(line: &Line) -> usize {
 }
 
 fn tool_rows(b: &mut Builder, tool: &Tool, expanded: bool, ctx: &Ctx) {
+    // A call that started a background task returned a receipt, not an
+    // outcome: it reads as started, not done.
+    let background = tool
+        .result
+        .as_ref()
+        .is_some_and(|r| !r.is_error && r.output.contains("\"future_id\""));
     let colour = match &tool.result {
         None if tool.stopped => theme::DIM,
         None => theme::ACCENT,
+        Some(_) if background => theme::ACCENT,
         Some(result) if result.is_error => theme::ERR,
         Some(_) => theme::mix(theme::BG, theme::OK, 0.55),
     };
@@ -710,10 +826,43 @@ fn tool_rows(b: &mut Builder, tool: &Tool, expanded: bool, ctx: &Ctx) {
         }
         None => running(tool, ctx),
     };
-    let mut rows = rows.into_iter().map(|line| outdent(line, 2));
-    if let Some(head) = rows.next() {
-        let decor = decor_of(&head);
-        b.text(head, decor);
+    let rows: Vec<Line<'static>> = if background && !expanded {
+        rows.into_iter()
+            .take(1)
+            .chain([Line::from(vec![
+                Span::styled("    started in the background · ", dim()),
+                Span::styled("Ctrl-B", Style::default().fg(theme::ACCENT)),
+                Span::styled(" tasks", dim()),
+            ])])
+            .collect()
+    } else {
+        rows
+    };
+    let mut rows = rows.into_iter().map(|line| unhook(outdent(line, 2)));
+    if let Some(mut head) = rows.next() {
+        // One disclosure chevron where the inline terminal puts its glyph;
+        // the card's rail says how it went.
+        if tool.result.is_some()
+            && let Some(first) = head.spans.first_mut()
+            && first.content.trim().chars().count() == 1
+            && !first.content.trim().chars().all(char::is_alphanumeric)
+        {
+            first.content = if expanded { "▾ " } else { "▸ " }.into();
+            first.style = Style::default().fg(theme::MUTED);
+            // The action in bold text; the rail says how it went.
+            // (Past the duration the inline terminal stamps after its glyph.)
+            if let Some(action) = head
+                .spans
+                .iter_mut()
+                .skip(1)
+                .find(|s| !s.content.trim().is_empty() && !is_duration(&s.content))
+            {
+                action.style = Style::default()
+                    .fg(theme::TEXT)
+                    .add_modifier(Modifier::BOLD);
+            }
+        }
+        tool_text(b, head);
     }
     let report = tool
         .result
@@ -726,20 +875,15 @@ fn tool_rows(b: &mut Builder, tool: &Tool, expanded: bool, ctx: &Ctx) {
     if expanded && let Some(result) = &tool.result {
         match &report {
             Some(report) => {
-                label(b, "source");
+                label(b, "Source");
                 let source = kit::script_source(&tool.name, &tool.args)
                     .unwrap_or_else(|| report.source.clone());
                 code(b, "script.ts", &source, ctx);
                 let total = report.calls.len() + report.omitted.calls;
                 if total > 0 {
-                    label(
-                        b,
-                        &format!("{total} call{}", if total == 1 { "" } else { "s" }),
-                    );
+                    label(b, "Calls");
                     for line in kit::call_rows(&report.calls, ctx.places) {
-                        let line = outdent(line, 2);
-                        let decor = decor_of(&line);
-                        b.text(line, decor);
+                        tool_text(b, unhook(outdent(line, 2)));
                     }
                     if report.omitted.calls > 0 {
                         b.text(
@@ -751,11 +895,11 @@ fn tool_rows(b: &mut Builder, tool: &Tool, expanded: bool, ctx: &Ctx) {
                         );
                     }
                 }
-                label(b, "result");
+                label(b, "Result");
             }
             None => {
                 // The whole output in place of its excerpt.
-                label(b, "output");
+                label(b, "Output");
                 let style = if result.is_error {
                     Style::default().fg(theme::ERR)
                 } else {
@@ -781,21 +925,15 @@ fn tool_rows(b: &mut Builder, tool: &Tool, expanded: bool, ctx: &Ctx) {
         }
     }
     for line in rows {
-        let decor = decor_of(&line);
-        b.text(line, decor);
+        tool_text(b, line);
     }
     b.fill = None;
     b.bar = None;
 }
 
 fn label(b: &mut Builder, text: &str) {
-    b.deco(Line::from(vec![
-        Span::styled(
-            "── ",
-            Style::default().fg(theme::mix(theme::CARD, theme::DIM, 0.6)),
-        ),
-        Span::styled(text.to_string(), dim().add_modifier(Modifier::ITALIC)),
-    ]));
+    b.deco(Line::default());
+    b.deco(Line::styled(text.to_string(), dim()));
 }
 
 /// Source behind a line-number gutter, which copying leaves out.
@@ -977,11 +1115,11 @@ mod tests {
         );
         let layout = block.layout(&ctx(&places, &palette, 16));
         let texts: Vec<String> = layout.rows.iter().map(|r| wrap::text(&r.line)).collect();
-        assert!(texts[1].ends_with("you · 3"), "{texts:?}");
+        assert_eq!(texts[1], "one two three", "{texts:?}");
         assert_eq!(
             copy_rows(layout, 0..layout.rows.len()).trim(),
             "one two three four five six seven"
         );
-        assert!(layout.rows[2].bar.is_some() && layout.rows[2].fill == Some(theme::PANEL));
+        assert!(layout.rows[1].bar.is_some() && layout.rows[1].fill == Some(theme::PANEL));
     }
 }

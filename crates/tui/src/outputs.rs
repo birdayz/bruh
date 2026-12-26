@@ -47,7 +47,7 @@ fn literal(text: &str, style: Style) -> Vec<Line<'static>> {
         .collect()
 }
 
-struct Viewer {
+pub(crate) struct Viewer {
     selected: usize,
     offset: usize,
     source: Option<Arc<Output>>,
@@ -68,7 +68,7 @@ impl Default for Viewer {
 }
 
 impl Viewer {
-    fn render(&mut self, frame: &mut ratatui::Frame, outputs: &[Arc<Output>]) -> usize {
+    pub(crate) fn render(&mut self, frame: &mut ratatui::Frame, outputs: &[Arc<Output>]) -> usize {
         self.selected = self.selected.min(outputs.len().saturating_sub(1));
         let output = outputs.get(self.selected);
         let subtitle = output.map_or_else(String::new, |output| {
@@ -125,7 +125,7 @@ impl Viewer {
     }
 
     /// Returns true when the panel should close. Never edits the composer.
-    fn key(&mut self, key: KeyEvent, page: usize, count: usize) -> bool {
+    pub(crate) fn key(&mut self, key: KeyEvent, page: usize, count: usize) -> bool {
         if matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
             || (key.modifiers.contains(KeyModifiers::CONTROL)
                 && matches!(key.code, KeyCode::Char('r' | 'c')))

@@ -77,13 +77,12 @@ fn a_frame_shows_the_transcript_the_composer_and_the_status_bar() {
     let mut terminal = Terminal::new(TestBackend::new(70, 20)).unwrap();
     let shown = draw(&mut app, &mut terminal);
     assert!(shown.contains("show me some code"), "{shown}");
-    assert!(shown.contains("you · 1"), "{shown}");
     assert!(shown.contains("fn main() {"), "{shown}");
     assert!(
         shown.contains("⧉ copy"),
         "a code block offers a copy marker:\n{shown}"
     );
-    assert!(shown.contains("Message bruh…"), "{shown}");
+    assert!(shown.contains("Message bruh"), "{shown}");
     assert!(
         shown.contains(" idle ") && shown.contains("mock-1"),
         "{shown}"
@@ -230,7 +229,7 @@ fn a_long_transcript_lays_out_only_what_is_on_screen() {
     let shown = draw(&mut app, &mut terminal);
     let first_frame = started.elapsed();
     assert!(shown.contains("Answer 9999"), "{shown}");
-    assert!(shown.contains("you · 5000"), "{shown}");
+    assert!(shown.contains("question 9998"), "{shown}");
     let laid_out = app.blocks.iter().filter(|b| b.cached().is_some()).count();
     assert!(laid_out < 20, "laid out {laid_out} blocks");
     assert!(
@@ -262,4 +261,86 @@ fn scrolled_up_new_output_waits_below_and_end_follows_again() {
     app.follow_tail();
     let tail = draw(&mut app, &mut terminal);
     assert!(tail.contains("streamed while scrolled up"), "{tail}");
+}
+
+fn key(code: crossterm::event::KeyCode) -> crossterm::event::Event {
+    crossterm::event::Event::Key(crossterm::event::KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+#[test]
+fn f1_opens_the_keys_panel_over_a_dimmed_transcript_and_esc_gives_the_composer_back() {
+    use crossterm::event::KeyCode;
+    let mut app = app();
+    app.load(&[user("hello"), assistant("A reply.")], 1);
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    draw(&mut app, &mut terminal);
+    let action = app.event(key(KeyCode::F(1)));
+    assert_eq!(action, Action::Open(crate::commands::Panel::Help));
+    app.open_overlay(Box::new(bruh_tui::overlays::Help::open(
+        crate::commands::help(),
+    )));
+    let shown = draw(&mut app, &mut terminal);
+    assert!(
+        shown.contains("Keys") && shown.contains("Ctrl-P"),
+        "{shown}"
+    );
+    // Keys go to the panel, not the composer.
+    app.event(key(KeyCode::Char('x')));
+    assert!(app.composer.is_empty());
+    app.event(key(KeyCode::Esc));
+    assert!(app.overlay.is_none());
+    assert_eq!(app.focus, crate::app::Focus::Composer);
+    let shown = draw(&mut app, &mut terminal);
+    assert!(!shown.contains("Ctrl-P"), "{shown}");
+}
+
+#[test]
+fn a_click_outside_a_panel_closes_it() {
+    let mut app = app();
+    app.load(&[assistant("text")], 0);
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    app.open_overlay(Box::new(bruh_tui::overlays::Live::open(vec![(
+        "here".into(),
+        false,
+    )])));
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("Live sessions"), "{shown}");
+    app.event(crossterm::event::Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert!(app.overlay.is_none());
+}
+
+#[test]
+fn colon_commands_go_to_the_queue_or_open_panels() {
+    use crossterm::event::KeyCode;
+    let mut app = app();
+    for c in ":effort high".chars() {
+        app.event(key(KeyCode::Char(c)));
+    }
+    assert_eq!(
+        app.event(key(KeyCode::Enter)),
+        Action::Command(crate::commands::Command::Effort("high".into()))
+    );
+    for c in ":ski".chars() {
+        app.event(key(KeyCode::Char(c)));
+    }
+    app.event(key(KeyCode::Tab));
+    assert_eq!(app.composer.text(), ":skills");
+    assert_eq!(
+        app.event(key(KeyCode::Enter)),
+        Action::Open(crate::commands::Panel::Skills)
+    );
+}
+
+#[test]
+fn an_empty_session_says_where_the_keys_are() {
+    let mut app = app();
+    app.load(&[], 0);
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("F1 keys"), "{shown}");
 }

@@ -11,8 +11,10 @@
 
 mod app;
 mod blocks;
+mod commands;
 mod composer;
 mod draw;
+mod overlay;
 mod term;
 mod theme;
 mod wrap;
@@ -111,7 +113,161 @@ async fn next_notice(
     }
 }
 
+async fn overlay_changed(overlay: &mut Option<overlay::Host>) {
+    match overlay {
+        Some(host) => host.panel.changed().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The connection's handles the panels and `:` commands use.
+struct Handles {
+    inbox: std::sync::Arc<dyn link::Queue>,
+    commands: std::sync::Arc<dyn link::CommandSource>,
+    tasks: std::sync::Arc<dyn link::TaskView>,
+    providers: Option<std::sync::Arc<dyn link::Providers>>,
+    sessions: Option<std::sync::Arc<dyn link::Sessions>>,
+    agents: Option<link::Agents>,
+    mcp_runtime: Option<std::sync::Arc<bruh_tui::McpRuntime>>,
+    mcp_control: Option<std::sync::Arc<dyn bruh_tui::McpControl>>,
+}
+
+impl Handles {
+    fn open(&self, app: &mut App, panel: commands::Panel) {
+        use bruh_tui::overlays as o;
+        use commands::Panel;
+        let panel: Box<dyn o::Overlay> = match panel {
+            Panel::Models => match self.providers.clone().and_then(|providers| {
+                o::Picker::open(providers, self.inbox.clone(), &app.status.provider)
+            }) {
+                Some(picker) => Box::new(picker),
+                None => return app.message = Some("no providers to pick from".into()),
+            },
+            Panel::Sessions => match self.sessions.clone() {
+                Some(store) => Box::new(o::Sessions::open(store, self.inbox.clone())),
+                None => return app.message = Some("session storage is disabled".into()),
+            },
+            Panel::Skills => Box::new(o::Skills::open(self.commands.clone())),
+            Panel::Mcp => match self.mcp_runtime.clone() {
+                Some(runtime) => Box::new(o::Mcp::open(runtime, self.mcp_control.clone())),
+                None => {
+                    return app.message = Some("MCP runtime is unavailable in this build".into());
+                }
+            },
+            Panel::Tasks => Box::new(o::Tasks::open(self.tasks.clone(), app.look.places.clone())),
+            Panel::Agents => match self.agents.clone() {
+                Some(agents) => Box::new(o::Agents::open(
+                    agents,
+                    app.root_status(),
+                    app.look.places.clone(),
+                )),
+                None => return app.message = Some("agents are unavailable in this session".into()),
+            },
+            Panel::Outputs => Box::new(o::Outputs::open(app.tool_calls())),
+            Panel::Live => Box::new(o::Live::open(vec![(
+                app.live_label(),
+                app.running_turn.is_some(),
+            )])),
+            Panel::Help => Box::new(o::Help::open(commands::help())),
+        };
+        app.open_overlay(panel);
+    }
+
+    /// A `:` command for the root's queue or the session.
+    fn command(&self, app: &mut App, command: commands::Command) {
+        use commands::Command;
+        use link::ActionKind;
+        let queue = |kind| self.inbox.push_action(link::action(kind));
+        match command {
+            Command::Compact => {
+                queue(ActionKind::Compact(true));
+                app.message = Some("compacting…".into());
+            }
+            Command::Effort(level) => queue(ActionKind::Effort(level)),
+            Command::GenerateName => queue(ActionKind::GenerateName(true)),
+            Command::Cd(dir) => {
+                let home = app.look.places.home.clone();
+                let dir = match (dir.as_deref(), home) {
+                    (None | Some("~"), Some(home)) => Some(home),
+                    (Some(path), Some(home)) if path.starts_with("~/") => {
+                        Some(home.join(&path[2..]))
+                    }
+                    (Some(path), _) => Some(path.into()),
+                    (None, None) => None,
+                };
+                match dir {
+                    Some(dir) => queue(ActionKind::ChangeDirectory(dir.display().to_string())),
+                    None => app.message = Some("cd: no home directory".into()),
+                }
+            }
+            Command::Pwd => app.message = Some(app.status.cwd.clone()),
+            Command::Name(name) => {
+                let Some(sessions) = self.sessions.clone() else {
+                    return app.message = Some("session storage is disabled".into());
+                };
+                let Some(shown) = sessions.shown() else {
+                    return app.message = Some("no saved session to name yet".into());
+                };
+                let title = if name == "-" { String::new() } else { name };
+                let rename = sessions.rename(pb::RenameConversationRequest {
+                    id: shown.id.clone(),
+                    title: title.clone(),
+                    ..Default::default()
+                });
+                // The connection's title news follows; the name shows at once.
+                tokio::spawn(async move {
+                    let _ = rename.await;
+                });
+                app.title = (!title.is_empty()).then(|| title.clone());
+                app.message = Some(if title.is_empty() {
+                    "session name cleared".into()
+                } else {
+                    format!("session named: {title}")
+                });
+            }
+            Command::Open(_) | Command::Quit | Command::Say(_) => {}
+        }
+    }
+}
+
 type Term = Terminal<CrosstermBackend<std::io::Stdout>>;
+
+/// The terminal, set up and painted before the conversation was open.
+static EARLY: std::sync::Mutex<Option<term::Guard>> = std::sync::Mutex::new(None);
+
+/// Take the screen and paint the chrome now, before the host is built and
+/// the conversation opened: what the human sees at once, filled in when
+/// [`run_embedded`] or [`run_attached`] starts. Call [`release_early`]
+/// once the terminal is no longer going to start, so an error is printed on
+/// the normal screen.
+pub fn early_frame() -> Result<()> {
+    let guard = term::Guard::enter()?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
+    terminal.clear()?;
+    let mut app = App::new(Seed {
+        provider: bruh_core::provider::ProviderId::default_instance("bruh"),
+        model: String::new(),
+        effort: None,
+        cwd: std::env::current_dir().unwrap_or_default(),
+        home: std::env::var_os("HOME").map(Into::into),
+        cost: pb::Cost::default(),
+        status: pb::AgentStatus::default(),
+        palette: bruh_tui::Palette::default(),
+    });
+    app.opening = true;
+    if let Ok(size) = terminal.size() {
+        app.resize(size.width);
+    }
+    paint(&mut terminal, &mut app)?;
+    bruh_core::startup::mark("terminal: early frame");
+    *EARLY.lock().unwrap_or_else(|e| e.into_inner()) = Some(guard);
+    Ok(())
+}
+
+/// Give the screen back if [`early_frame`] took it and nothing used it.
+pub fn release_early() {
+    drop(EARLY.lock().unwrap_or_else(|e| e.into_inner()).take());
+}
 
 /// One frame, synchronized: the terminal shows it whole or not yet.
 fn paint(terminal: &mut Term, app: &mut App) -> Result<()> {
@@ -149,6 +305,8 @@ async fn run(
         cost,
         status,
         inbox,
+        commands: start_commands,
+        tasks: start_tasks,
         mut task_news,
         recoveries,
         earlier,
@@ -165,19 +323,41 @@ async fn run(
         status,
         palette,
     });
+    bruh_core::startup::mark("terminal: run starts");
     app.load(&items, human_turns);
     drop(items);
     let (mut earlier, _earlier_count) = match earlier {
         Some(earlier) => (Some(earlier.items), earlier.count),
         None => (None, 0),
     };
+    let handles = Handles {
+        inbox: inbox.clone(),
+        commands: start_commands,
+        tasks: start_tasks,
+        providers: opts.providers.clone(),
+        sessions: opts.sessions.clone(),
+        agents: opts.agents.clone(),
+        mcp_runtime: opts.mcp_runtime.clone(),
+        mcp_control: opts.mcp_control.clone(),
+    };
     let mut recoveries = recoveries;
     let mut exit = opts.exit.take();
     let mut notices = opts.notices.take();
     let daemon = opts.daemon.clone();
 
-    let guard = term::Guard::enter()?;
+    let early = EARLY.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let fresh = early.is_none();
+    let guard = match early {
+        Some(guard) => guard,
+        None => term::Guard::enter()?,
+    };
     let mut terminal = Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
+    // After an early frame the screen holds what it painted, which this
+    // terminal's first diff knows nothing of: clear it in the same
+    // synchronized update as the first real frame.
+    if !fresh {
+        crossterm::queue!(std::io::stdout(), BeginSynchronizedUpdate)?;
+    }
     terminal.clear()?;
     let mut events = EventStream::new();
     let mut root = Some(root);
@@ -195,7 +375,9 @@ async fn run(
     if let Ok(size) = terminal.size() {
         app.resize(size.width);
     }
+    bruh_core::startup::mark("terminal: screen set up");
     paint(&mut terminal, &mut app)?;
+    bruh_tui::kit::first_frame();
     app.live = true;
     let mut painted = Instant::now();
 
@@ -278,6 +460,11 @@ async fn run(
                                 format!("copied {} chars", text.chars().count())
                             });
                         }
+                        Action::Open(panel) => handles.open(&mut app, panel),
+                        Action::CycleEffort => {
+                            inbox.push_action(link::action(link::ActionKind::CycleEffort(true)));
+                        }
+                        Action::Command(command) => handles.command(&mut app, command),
                         Action::ToggleMouse => {
                             app.mouse = !app.mouse;
                             guard.mouse(app.mouse);
@@ -338,6 +525,13 @@ async fn run(
                 }
             }
             Some(notice) = next_notice(&mut notices) => app.diagnostic(notice),
+            () = overlay_changed(&mut app.overlay) => {
+                let root = app.root_status();
+                if let Some(host) = &mut app.overlay {
+                    host.panel.root(&root);
+                }
+                app.dirty = true;
+            }
             Some(_) = task_news.recv() => {}
             _ = tokio::time::sleep_until(wake.unwrap_or(now).into()), if wake.is_some() => {
                 app.autoscroll_tick();
@@ -412,16 +606,9 @@ fn write_scrollback(app: &mut App, columns: u16) {
             let _ = term::write_row(&mut out, bar, line);
         }
     }
-    let cost = &app.status.cost;
-    let input = bruh_tui::kit::input_tokens(cost);
-    let _ = writeln!(
-        out,
-        "\n\x1b[2mbruh · {} sent this run · {} steps · {}↑ {}↓ tokens in the session\x1b[0m",
-        app.sent,
-        cost.steps,
-        bruh_core::fmt::abbrev(input),
-        bruh_core::fmt::abbrev(cost.output),
-    );
+    // The resume hint follows from the caller; the run's numbers are the
+    // footers' and the status bar's.
+    let _ = writeln!(out);
     let _ = out.flush();
 }
 

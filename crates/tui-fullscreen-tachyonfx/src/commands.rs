@@ -1,0 +1,151 @@
+//! The `:` command line and the keys help: what a command asks for, parsed
+//! as the inline terminal parses it, and what this renderer offers.
+
+/// A panel this renderer opens over the transcript.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    Models,
+    Sessions,
+    Skills,
+    Mcp,
+    Tasks,
+    Agents,
+    Outputs,
+    Live,
+    Help,
+}
+
+/// What a `:` command asks for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Command {
+    Open(Panel),
+    Compact,
+    /// Show (empty) or select an effort.
+    Effort(String),
+    /// Let the model name the session.
+    GenerateName,
+    /// Name the session; `-` clears it.
+    Name(String),
+    /// Move the session's working directory: `None` is home.
+    Cd(Option<String>),
+    Pwd,
+    Quit,
+    /// Feedback, for a command this renderer does not run.
+    Say(String),
+}
+
+pub fn parse(line: &str) -> Command {
+    let command = line.strip_prefix(':').unwrap_or(line).trim();
+    let (name, args) = command
+        .split_once(char::is_whitespace)
+        .map_or((command, ""), |(name, args)| (name, args.trim()));
+    let bare = args.is_empty();
+    match name {
+        "help" if bare => Command::Open(Panel::Help),
+        "compact" if bare => Command::Compact,
+        "mcp" | "mcps" if bare => Command::Open(Panel::Mcp),
+        "sessions" if bare => Command::Open(Panel::Sessions),
+        "live" if bare => Command::Open(Panel::Live),
+        "skills" if bare => Command::Open(Panel::Skills),
+        "outputs" if bare => Command::Open(Panel::Outputs),
+        "tasks" if bare => Command::Open(Panel::Tasks),
+        "agents" if bare => Command::Open(Panel::Agents),
+        "models" | "model" if bare => Command::Open(Panel::Models),
+        "effort" => Command::Effort(args.to_string()),
+        "name" if bare => Command::GenerateName,
+        "name" => Command::Name(args.to_string()),
+        "cd" => Command::Cd((!bare).then(|| args.to_string())),
+        "pwd" if bare => Command::Pwd,
+        "q" | "quit" | "exit" => Command::Quit,
+        "redraw" | "" => Command::Say(String::new()),
+        "fork" | "root" | "agent" | "browser" | "browser-profile" | "secrets" | "delivery"
+        | "diagnostics" | "scripts" => Command::Say(format!(
+            ":{name} is not in the full-screen renderer yet (--renderer inline has it)"
+        )),
+        _ => Command::Say(format!("E492: Not an editor command: {command}")),
+    }
+}
+
+/// The commands Tab completes, the inline terminal's.
+pub fn completions(prefix: &str) -> Vec<&'static str> {
+    bruh_tui::overlays::commands()
+        .iter()
+        .chain(["models"].iter())
+        .copied()
+        .filter(|name| name.starts_with(prefix))
+        .collect()
+}
+
+/// The keys help (F1).
+pub fn help() -> Vec<(String, Vec<(String, String)>)> {
+    let section = |title: &str, rows: &[(&str, &str)]| {
+        (
+            title.to_string(),
+            rows.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        )
+    };
+    vec![
+        section(
+            "Composer",
+            &[
+                ("Enter", "send (queued behind a running turn)"),
+                ("Shift-Enter / Alt-Enter / Ctrl-J", "new line"),
+                ("Esc", "stop the running turn"),
+                ("Ctrl-C", "clear, or quit when empty"),
+                ("Ctrl-D", "quit"),
+                ("Shift-Tab", "next reasoning effort"),
+                (":", "command line; Tab completes"),
+            ],
+        ),
+        section(
+            "Panels",
+            &[
+                ("Ctrl-P", "provider, model and effort"),
+                ("Ctrl-S", "saved sessions"),
+                ("Ctrl-K", "skills"),
+                ("Ctrl-M  (:mcp)", "MCP servers"),
+                ("Ctrl-B", "background tasks"),
+                ("Ctrl-T", "agents"),
+                ("Ctrl-R", "tool outputs"),
+                ("Ctrl-G", "live sessions"),
+                ("F1  ?", "this help"),
+            ],
+        ),
+        section(
+            "Transcript",
+            &[
+                ("Wheel  PgUp/PgDn", "scroll"),
+                ("Ctrl-Home / Ctrl-End", "top / follow the end"),
+                ("Tab", "move into the transcript: j/k, Enter, y, g/G"),
+                ("Click a tool row", "expand or collapse it"),
+                (
+                    "Drag  double  triple",
+                    "select text, a word, a line; copied on release",
+                ),
+                ("Right click", "extend the selection"),
+                ("⧉", "copy a code block or a whole message"),
+                ("Shift-drag", "the terminal's own selection"),
+                ("Alt-M", "mouse reporting off and on"),
+            ],
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_parse_as_the_inline_terminal_parses_them() {
+        assert_eq!(parse(":effort high"), Command::Effort("high".into()));
+        assert_eq!(parse(":effort"), Command::Effort(String::new()));
+        assert_eq!(parse(":mcp"), Command::Open(Panel::Mcp));
+        assert_eq!(parse(":cd"), Command::Cd(None));
+        assert_eq!(parse(":name x y"), Command::Name("x y".into()));
+        assert_eq!(parse(":q"), Command::Quit);
+        assert!(matches!(parse(":nope"), Command::Say(s) if s.contains("E492")));
+        assert_eq!(completions("se"), vec!["secrets", "sessions"]);
+    }
+}

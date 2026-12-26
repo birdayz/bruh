@@ -12,6 +12,20 @@ use unicode_width::UnicodeWidthStr;
 pub const ACCENT: Color = Color::Cyan;
 pub const SELECTION: Color = Color::Rgb(29, 48, 70);
 
+thread_local! {
+    static COMPACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Draw with `f` in compact panels: one header row (the title, its
+/// subtitle at the right) instead of three. The full-screen renderer's
+/// overlays draw this way; the inline terminal's alternate screen does not.
+pub fn compact<R>(f: impl FnOnce() -> R) -> R {
+    COMPACT.with(|c| c.set(true));
+    let result = f();
+    COMPACT.with(|c| c.set(false));
+    result
+}
+
 pub fn title() -> Style {
     Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
 }
@@ -64,11 +78,45 @@ pub fn shell_with_subtitle(
         area.width.saturating_sub(xpad * 2),
         area.height.saturating_sub(ypad * 2),
     );
-    let header = if inner.height >= 8 {
+    let compact = COMPACT.with(|c| c.get());
+    let header = if compact && inner.height >= 6 {
+        2
+    } else if inner.height >= 8 {
         4
     } else {
         u16::from(inner.height >= 3)
     };
+    if header == 2 {
+        let heading = heading.into();
+        let title_width = heading.width() as u16;
+        frame.render_widget(
+            Paragraph::new(Line::styled(heading, title())),
+            Rect::new(inner.x, inner.y, inner.width, 1),
+        );
+        let subtitle_width = subtitle.width() as u16;
+        let room = inner.width.saturating_sub(title_width + 4);
+        if room > 0 {
+            let w = subtitle_width.min(room);
+            frame.render_widget(
+                Paragraph::new(subtitle).alignment(ratatui::layout::Alignment::Right),
+                Rect::new(inner.right() - w, inner.y, w, 1),
+            );
+        }
+        rule(frame, Rect::new(inner.x, inner.y + 1, inner.width, 1));
+        let footer = if inner.height >= 6 { 2 } else { 0 };
+        if footer > 0 {
+            frame.render_widget(
+                Paragraph::new(hint),
+                Rect::new(inner.x, inner.bottom() - 1, inner.width, 1),
+            );
+        }
+        return Rect::new(
+            inner.x,
+            inner.y + header + 1,
+            inner.width,
+            inner.height.saturating_sub(header + 1 + footer),
+        );
+    }
     let footer = if inner.height >= 6 { 2 } else { 0 };
     if header > 0 {
         frame.render_widget(

@@ -1270,6 +1270,8 @@ pub unsafe fn run(extensions: Extensions) -> std::process::ExitCode {
         Err(error) => return lifecycle::exit_code(Err(error.into())),
     };
     let result = runtime.block_on(app(extensions));
+    // An error goes to the normal screen, not the full-screen renderer's.
+    bruh_tui_fullscreen_tachyonfx::release_early();
     // Whatever is still in the runtime is dropped here, and its guards kill
     // what it owned; a blocking job that never returns cannot hold the exit.
     runtime.shutdown_timeout(lifecycle::RUNTIME_SHUTDOWN);
@@ -1308,6 +1310,7 @@ mod agent_system_prompt_tests {
 }
 
 async fn app(extensions: Extensions) -> Result<()> {
+    bruh_core::startup::mark("main");
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("session")) {
         return session::run(args).await;
@@ -1404,6 +1407,11 @@ async fn app(extensions: Extensions) -> Result<()> {
         && !opts.plain
         && std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal();
+    // The full-screen renderer takes the screen and paints its chrome now;
+    // the conversation fills it in once it is open.
+    if interactive && opts.renderer == renderer::Renderer::FullscreenTachyonfx {
+        let _ = bruh_tui_fullscreen_tachyonfx::early_frame();
+    }
     let socket = opts
         .socket
         .clone()
@@ -1462,6 +1470,7 @@ async fn app(extensions: Extensions) -> Result<()> {
     });
     let config_path = bruh_config::default_path();
     let config = bruh_config::load(&config_path)?;
+    bruh_core::startup::mark("config loaded");
     if let Some(selection) = &config.selection
         && !opts.provider_explicit
     {
@@ -1491,6 +1500,7 @@ async fn app(extensions: Extensions) -> Result<()> {
         for note in store.1 {
             notice(format!("session catalog: {note}"));
         }
+        bruh_core::startup::mark("session catalog opened");
         Some(store.0)
     };
     // A turn an earlier bruh left running is continued by a daemon, or by the
@@ -1516,6 +1526,7 @@ async fn app(extensions: Extensions) -> Result<()> {
         if !daemon && let Some(line) = found.ok().as_deref().and_then(interrupted::notice) {
             notice(line);
         }
+        bruh_core::startup::mark("interrupted-turn scan, daemon probe");
     }
     if interactive {
         return daemon::embedded::run(

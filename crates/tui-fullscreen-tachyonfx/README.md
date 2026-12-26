@@ -35,6 +35,48 @@ ratatui's `Layout` splits the screen. The inline terminal stays the default
   expanded block sweeps open, the focused block flashes once, the phase pill
   fades when the phase changes, the copy toast fades in and out.
 
+## Panels
+
+The inline terminal's panels, through `bruh_tui::overlays`: the same panel
+state, drawing and keys and the same calls on the connection, drawn into a
+centred card over the dimmed transcript (sized to the panel's content, at
+most 85% of the screen; the panel's header compacted to one row). Keys go to
+the panel until it closes; Esc (where a panel has levels, Esc goes back one)
+or a click outside closes it and the composer has the keys again; the wheel
+moves through a panel's rows.
+
+| key | panel |
+|-|-|
+| Ctrl-P | provider, model and effort (u: quota) |
+| Ctrl-S | saved sessions (/ search) |
+| Ctrl-K | skills |
+| Ctrl-M, `:mcp` | MCP servers |
+| Ctrl-B | background tasks |
+| Ctrl-T | agents |
+| Ctrl-R | tool outputs |
+| Ctrl-G | live sessions |
+| F1, `?` in an empty composer | keys |
+
+`:` in the composer is the command line, with the inline terminal's commands
+(`:compact`, `:effort [level]`, `:name [text|-]`, `:cd`, `:pwd`, the panels,
+`:q`); Tab completes and the composer's last row lists what fits.
+
+## Chrome
+
+Every row earns its place: the transcript, one blank row, the composer card
+(a padding row, the text, and a last row that only says something while a
+turn runs: a pulse, its time, the running tool, Esc interrupt; or while
+typing a `:` command: what fits), and the status bar. No permanent key
+hints: F1 has them; the empty session's screen and the composer's
+placeholder are the only places that point at it.
+
+## Startup
+
+`BRUH_STARTUP_TRACE=path` writes the startup marks (`bruh_core::startup`)
+after the first frame. The full-screen renderer takes the screen and paints
+its chrome before the host is built (`early_frame`), and fills in the
+transcript once the conversation is open.
+
 ## Interaction
 
 | | |
@@ -58,7 +100,8 @@ names a file to log every input event and what it did.
 
 ## Not here
 
-Pickers and panels (Ctrl-P, Ctrl-S, :sessions, MCP, secrets, tasks,
-agents, browser view, dictation), `:` commands other than `:q`, plugin
-commands, queued-message previews, images, live forks, the script call log
-past what a result itemized (`ListExecutionCalls`).
+Provider sign-in from the picker, viewing another agent's conversation,
+live forks (Ctrl-F, `:fork`), secrets, the browser view, dictation,
+`:delivery`, `:diagnostics`, `:scripts`, plugin commands, queued-message
+previews, images, the script call log past what a result itemized
+(`ListExecutionCalls`).

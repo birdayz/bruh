@@ -9,10 +9,12 @@ pub const BG: Color = Color::Rgb(26, 27, 38);
 pub const PANEL: Color = Color::Rgb(36, 40, 59);
 /// Tool calls: a card a shade above the page.
 pub const CARD: Color = Color::Rgb(30, 33, 48);
+/// Fenced code in a message.
+pub const CODE: Color = Color::Rgb(32, 35, 52);
 /// The focused block, in the transcript's focus.
 pub const FOCUS: Color = Color::Rgb(41, 46, 66);
 /// Selected text.
-pub const SELECT: Color = Color::Rgb(54, 74, 130);
+pub const SELECT: Color = Color::Rgb(51, 70, 124);
 /// A flash: where a focus or a copy lands.
 pub const FLASH: Color = Color::Rgb(70, 86, 140);
 
@@ -23,8 +25,14 @@ pub const ERR: Color = Color::Rgb(247, 118, 142);
 pub const WARN: Color = Color::Rgb(224, 175, 104);
 pub const CYAN: Color = Color::Rgb(125, 207, 255);
 pub const TEXT: Color = Color::Rgb(192, 202, 245);
-pub const MUTED: Color = Color::Rgb(115, 122, 162);
-pub const DIM: Color = Color::Rgb(86, 95, 137);
+/// Secondary text.
+pub const MUTED: Color = Color::Rgb(154, 165, 206);
+/// Metadata that still has to be read.
+pub const DIM: Color = Color::Rgb(125, 137, 176);
+/// Rules, rails and other marks nobody reads.
+pub const RULE: Color = Color::Rgb(86, 95, 137);
+/// Text on a selection.
+pub const BRIGHT: Color = Color::Rgb(224, 230, 255);
 /// Text on a coloured pill.
 pub const INK: Color = Color::Rgb(26, 27, 38);
 

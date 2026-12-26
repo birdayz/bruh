@@ -39,6 +39,7 @@ mod names;
 mod output;
 pub use output::{LinkRange, OutputRow};
 mod outputs;
+pub mod overlays;
 mod panel;
 mod picker;
 mod quota;
@@ -124,6 +125,23 @@ pub mod kit {
     /// Whole-prompt input across the session, as the status bar counts it.
     pub fn input_tokens(cost: &pb::Cost) -> u64 {
         crate::tokens::input(cost)
+    }
+
+    /// The first frame is on screen: mark it, and write every startup mark
+    /// where `BRUH_STARTUP_TRACE` says, once.
+    pub fn first_frame() {
+        static DONE: std::sync::Once = std::sync::Once::new();
+        DONE.call_once(|| {
+            bruh_core::startup::mark("first frame");
+            let Some(path) = bruh_core::startup::trace_path() else {
+                return;
+            };
+            let text: String = bruh_core::startup::take()
+                .into_iter()
+                .map(|(name, at)| format!("{:>8.1} ms  {name}\n", at.as_secs_f64() * 1000.0))
+                .collect();
+            let _ = std::fs::write(path, text);
+        });
     }
 
     /// The running-call spinner's glyph for `frame`.
@@ -1360,7 +1378,9 @@ async fn terminal(
     // Built before any key reader exists: an inline viewport asks the terminal
     // where the cursor is, and a reader would eat the reply.
     let mut screen = TermScreen::new(BASE_LIVE as u16)?;
+    bruh_core::startup::mark("terminal: screen set up");
     let mut ui = Ui::new(start, opts, screen.width().max(1)).await?;
+    bruh_core::startup::mark("terminal: ui built");
     ui.root = Some(root);
     let mut keys = Keys::new();
     let result = ui.interact(&mut screen, &mut keys, location).await;
@@ -2817,7 +2837,7 @@ async fn load_catalog(
 /// Canonical names offered by command-line completion. Aliases remain accepted
 /// by the parser, but cycling through aliases would hide the commands that do
 /// distinct work.
-const COLON_COMMANDS: &[&str] = &[
+pub(crate) const COLON_COMMANDS: &[&str] = &[
     "agents",
     "agent",
     "root",
@@ -6120,6 +6140,7 @@ impl Ui {
             if !accepted.history || !accepted.live || self.shown_pending().is_empty() {
                 if accepted.live {
                     self.inbox.frame_boundary();
+                    kit::first_frame();
                 }
                 return Ok(());
             }

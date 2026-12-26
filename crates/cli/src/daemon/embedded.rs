@@ -44,6 +44,7 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
     } = start;
     // Fail before the terminal starts, as in process.
     let live_providers = crate::live_providers(process, &config)?;
+    bruh_core::startup::mark("providers built");
     let providers = live_providers.registry();
     let provider_login = live_providers.login();
     let Some(provider) = providers.get(&opts.provider) else {
@@ -112,6 +113,7 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
             return Err(error.into());
         }
     };
+    bruh_core::startup::mark("config hub started");
     let vault_settings = config.secrets.clone();
     let vault_hub = crate::secrets::build_vault_hub(&vault_settings, opts.no_secrets);
     // Every conversation, picker and child agent of this host shares this
@@ -141,6 +143,7 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
         embedded: Some(notice.clone()),
     });
     let server = bruh_web::Server::new(factory, store, options);
+    bruh_core::startup::mark("host built");
     let speech = hub.handle();
     let engine = SPEECH
         .get_or_init(|| {

@@ -36,7 +36,7 @@ pub(crate) fn result(update: &bruh_proto::pb::TaskUpdate) -> Option<bruh_proto::
     Some(result)
 }
 
-fn open(task: &Listing) -> bool {
+pub(crate) fn open(task: &Listing) -> bool {
     matches!(
         state_kind(task.state.as_known()),
         State::Queued | State::Running

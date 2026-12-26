@@ -249,6 +249,7 @@ async fn run_on(
             Host::Embedded(_) => anyhow::anyhow!("the embedded host did not answer: {error}"),
         })?
         .into_owned();
+    bruh_core::startup::mark("terminal: host answered");
 
     let create = create_request(opts)?;
     let config = bruh_config::load(&bruh_config::default_path())?;
@@ -275,11 +276,13 @@ async fn run_on(
             })?
             .into_owned()
             .id;
+        bruh_core::startup::mark("terminal: conversation open");
         // The newest window only: earlier history is paged in after the
         // first frame (see `Link::backfill`). Unless every entry is to be
         // written: then it all is, before the first frame, rather than
         // written again once it arrives.
         let (stream, snapshot) = watch_snapshot(&client, &id).await?;
+        bruh_core::startup::mark("terminal: first Watch snapshot");
         let (stream, snapshot) = if whole {
             hydrate_or_refresh(&client, &id, stream, snapshot).await?
         } else {
@@ -287,7 +290,12 @@ async fn run_on(
         };
         anyhow::Ok((id, stream, snapshot))
     };
-    let ((id, stream, snapshot), provider_list) = tokio::try_join!(open, list_providers(&client))?;
+    let providers_listed = async {
+        let list = list_providers(&client).await;
+        bruh_core::startup::mark("terminal: providers listed");
+        list
+    };
+    let ((id, stream, snapshot), provider_list) = tokio::try_join!(open, providers_listed)?;
 
     let (_palette_tx, palette) = watch::channel(crate::palette(&config.palette));
     let (_scrollback_tx, scrollback) = watch::channel(scrollback_policy);
@@ -335,6 +343,7 @@ async fn run_on(
             options: Some(conversation_options(opts)),
         },
     )?;
+    bruh_core::startup::mark("terminal: view opened");
     let mut options = startup.options(&view);
     let View {
         start,

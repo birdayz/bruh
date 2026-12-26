@@ -1227,7 +1227,7 @@ pub(crate) fn tool_outputs(items: &[pb::Entry]) -> Vec<std::sync::Arc<crate::out
 
 /// What the outputs view (Ctrl-R) and the script detail (Ctrl-O) keep of a
 /// finished call.
-fn output(
+pub(crate) fn output(
     name: &str,
     args: &str,
     result: &pb::ToolResult,

@@ -17,7 +17,7 @@ use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use crossterm::{execute, queue};
-use ratatui::style::{Color, Modifier};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 
 /// The terminal as this frontend sets it up; restored on drop, panics
@@ -137,8 +137,17 @@ pub fn write_row(
         }
         None => queue!(out, Print("  "))?,
     }
-    for span in &line.spans {
-        let style = line.style.patch(span.style);
+    for (i, span) in line.spans.iter().enumerate() {
+        // The code tint and the disclosure chevrons belong to the live view.
+        let style = Style {
+            bg: None,
+            ..line.style
+        }
+        .patch(span.style);
+        if i == 0 && matches!(span.content.as_ref(), "▸ " | "▾ ") {
+            queue!(out, Print("  "))?;
+            continue;
+        }
         if let Some(fg) = style.fg.and_then(colour) {
             queue!(out, SetForegroundColor(fg))?;
         }

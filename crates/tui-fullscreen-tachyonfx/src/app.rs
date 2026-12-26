@@ -14,12 +14,13 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use tachyonfx::{Effect, Interpolation, fx};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::blocks::{Block, Ctx, Kind, Layout, Nested, Origin, Tool};
+use crate::commands::{self, Command, Panel};
 use crate::composer::Composer;
 use crate::theme;
 use crate::wrap;
@@ -108,6 +109,8 @@ pub enum Target {
     Pill,
     /// The status bar's toast.
     Toast,
+    /// The open panel's card.
+    Overlay,
 }
 
 pub struct Anim {
@@ -128,6 +131,12 @@ pub enum Action {
     QuitBackground,
     Copy(String),
     ToggleMouse,
+    /// Open a panel over the transcript.
+    Open(Panel),
+    /// A `:` command for the root's queue or the session.
+    Command(Command),
+    /// Shift-Tab: the model's next effort.
+    CycleEffort,
 }
 
 #[derive(Default)]
@@ -230,6 +239,12 @@ pub struct App {
     pub quit: Quit,
     /// Human turns this terminal sent, for the exit summary.
     pub sent: usize,
+    /// The panel open over the transcript.
+    pub overlay: Option<crate::overlay::Host>,
+    /// Painted before the conversation is open: nothing in it is real yet.
+    pub opening: bool,
+    /// Tab's place among the `:` command completions.
+    pub completion: Option<(String, usize)>,
 }
 
 pub struct Seed {
@@ -284,7 +299,11 @@ mod link_kind {
 }
 
 impl App {
-    pub fn new(seed: Seed) -> Self {
+    pub fn new(mut seed: Seed) -> Self {
+        // Inline code in the theme's soft cyan, not the terminal's green.
+        if seed.palette.markdown.code.is_none() {
+            seed.palette.markdown.code = Some([125, 207, 255]);
+        }
         let pwd = kit::pwd(&seed.cwd, seed.home.as_deref());
         let places = Places {
             cwd: Some(seed.cwd.clone()),
@@ -352,6 +371,9 @@ impl App {
             live: false,
             quit: Quit::default(),
             sent: 0,
+            overlay: None,
+            opening: false,
+            completion: None,
         };
         app.status_update(&seed.status, false);
         app.running_turn = seed.status.running_turn;
@@ -535,7 +557,7 @@ impl App {
                     from: 0,
                     to: usize::MAX,
                 },
-                effect: fx::fade_from_fg(theme::BG, (260, Interpolation::QuadOut)),
+                effect: fx::fade_from_fg(theme::DIM, (260, Interpolation::QuadOut)),
             });
         }
         if matches!(self.scroll, Scroll::At(..)) {
@@ -668,13 +690,114 @@ impl App {
                 .ttft_ns
                 .map(Duration::from_nanos)
                 .or(usage.ttft_ms.map(Duration::from_millis));
-            self.close_stream();
-            let line = kit::step_usage(usage, elapsed, ttft);
-            self.push(Kind::Note {
-                rows: vec![restyle(line, theme::DIM)],
-                gap: false,
-            });
+            // Each step's own row is noise here: the turn's footer sums
+            // the steps and the status bar keeps the session's totals.
+            let _ = (elapsed, ttft);
         }
+        if live && let Some(finished) = status.action_finished.as_option() {
+            self.action_finished(finished);
+        }
+    }
+
+    /// What a queued action (an effort, a selection, a compaction, a move)
+    /// came to, said on the status bar.
+    fn action_finished(&mut self, finished: &pb::ActionFinishedUpdate) {
+        use pb::__buffa::oneof::action_finished_update::Result as Finished;
+        let Some(result) = finished.result.as_ref() else {
+            return;
+        };
+        self.progress = None;
+        self.message = Some(match result {
+            Finished::Error(error) => error.clone(),
+            Finished::Effort(effort) => {
+                let level = effort
+                    .settings
+                    .as_option()
+                    .and_then(|s| s.effort.clone())
+                    .or_else(|| effort.default_effort.clone())
+                    .unwrap_or_else(|| "default".into());
+                self.status.effort = level.clone();
+                if effort.levels.is_empty() {
+                    format!("{} has no selectable effort", self.status.model)
+                } else if effort.changed {
+                    format!("effort {level}")
+                } else {
+                    format!("effort {level} · available: {}", effort.levels.join(", "))
+                }
+            }
+            Finished::Selection(selection) => {
+                if let Some(window) = selection.context_window {
+                    self.status.window = Some(window);
+                }
+                format!(
+                    "switched to {}/{}",
+                    self.status.provider.label(),
+                    self.status.model
+                )
+            }
+            Finished::Name(name) if name.is_empty() => "session name cleared".into(),
+            Finished::Name(name) => {
+                self.title = Some(name.clone());
+                format!("session named: {name}")
+            }
+            Finished::Compact(compact) if compact.compacted => format!(
+                "compacted: {} → {} tokens",
+                bruh_core::fmt::abbrev(compact.before),
+                bruh_core::fmt::abbrev(compact.after)
+            ),
+            Finished::Compact(_) => "nothing to compact".into(),
+            Finished::Directory(directory) => format!("cd {}", directory.cwd),
+        });
+    }
+
+    /// The root as the agents panel lists it.
+    pub fn root_status(&self) -> pb::AgentStatus {
+        let running = self.running_turn.is_some();
+        pb::AgentStatus {
+            name: "root".into(),
+            state: if running {
+                pb::AgentState::AGENT_STATE_RUNNING
+            } else {
+                pb::AgentState::AGENT_STATE_IDLE
+            }
+            .into(),
+            phase: self.status.phase.into(),
+            provider: pb::ProviderIdentity {
+                r#type: self.status.provider.kind.clone(),
+                name: self.status.provider.name.clone(),
+                ..Default::default()
+            }
+            .into(),
+            model: self.status.model.clone(),
+            effort: self.status.effort.clone(),
+            cost: self.status.cost.clone().into(),
+            turns: Some(self.turn as u32),
+            turn_elapsed_ms: self
+                .turn_started
+                .map(|at| u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX)),
+            ..Default::default()
+        }
+    }
+
+    /// Every finished tool call, oldest first: the outputs panel's list.
+    pub fn tool_calls(&self) -> Vec<(String, String, pb::ToolResult)> {
+        self.blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                Kind::Tool(tool) => tool
+                    .result
+                    .as_ref()
+                    .map(|result| (tool.name.clone(), tool.args.clone(), result.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The live session's row in the live-session panel.
+    pub fn live_label(&self) -> String {
+        self.title
+            .clone()
+            .unwrap_or_else(|| self.status.cwd.clone())
     }
 
     /// The streamed text and reasoning are done with: what comes next is
@@ -917,25 +1040,30 @@ impl App {
             });
         }
         let (label, colour) = if stopped {
-            ("interrupted", theme::WARN)
+            ("Interrupted", theme::WARN)
         } else if failed {
-            ("failed", theme::ERR)
+            ("Failed", theme::ERR)
         } else {
-            ("done", theme::mix(theme::BG, theme::OK, 0.7))
+            ("Done", theme::mix(theme::BG, theme::OK, 0.7))
         };
         let elapsed = self
             .turn_started
             .take()
             .map_or(Duration::ZERO, |at| at.elapsed());
-        let cost = kit::turn_cost(&self.status.cost, &self.turn_base);
-        let footer = kit::turn_footer(label, &cost, self.turn_tools, elapsed);
-        let mut footer = restyle(footer, theme::DIM);
-        if let Some(first) = footer.spans.first_mut() {
-            first.content = first.content.trim_start().to_string().into();
+        // A receipt: how it ended, how long, how many calls. Tokens are the
+        // status bar's.
+        let mut text = format!("{label} · {}", bruh_core::fmt::duration(elapsed));
+        if self.turn_tools > 0 {
+            text.push_str(&format!(
+                " · {} tool{}",
+                self.turn_tools,
+                if self.turn_tools == 1 { "" } else { "s" }
+            ));
         }
-        footer
-            .spans
-            .insert(0, Span::styled("◆ ", Style::default().fg(colour)));
+        let footer = Line::from(vec![
+            Span::styled("◆  ", Style::default().fg(colour)),
+            Span::styled(text, Style::default().fg(theme::DIM)),
+        ]);
         self.push(Kind::Note {
             rows: vec![footer],
             gap: true,
@@ -1371,6 +1499,18 @@ impl App {
 
     pub fn event(&mut self, event: Event) -> Action {
         self.dirty = true;
+        if let Some(host) = &mut self.overlay {
+            let step = match event {
+                Event::Key(key) => host.key(key),
+                Event::Mouse(mouse) => host.mouse(mouse),
+                Event::Resize(columns, _) => {
+                    self.resize(columns);
+                    return Action::None;
+                }
+                _ => return Action::None,
+            };
+            return self.overlay_step(step);
+        }
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
             Event::Mouse(mouse) => self.mouse(mouse),
@@ -1385,6 +1525,44 @@ impl App {
             }
             _ => Action::None,
         }
+    }
+
+    /// What a key in the panel did.
+    pub fn overlay_step(&mut self, step: bruh_tui::overlays::Step) -> Action {
+        use bruh_tui::overlays::Step;
+        match step {
+            Step::Stay => {}
+            Step::Close => self.close_overlay(),
+            Step::Said(said) => {
+                self.close_overlay();
+                self.message = Some(said);
+            }
+            Step::View(name) => {
+                self.close_overlay();
+                self.message = Some(format!(
+                    "viewing {name}'s conversation is not in the full-screen renderer yet"
+                ));
+            }
+        }
+        Action::None
+    }
+
+    pub fn open_overlay(&mut self, panel: Box<dyn bruh_tui::overlays::Overlay>) {
+        self.selection = None;
+        self.overlay = Some(crate::overlay::Host::new(panel));
+        self.anims.push(Anim {
+            target: Target::Overlay,
+            effect: fx::fade_from(theme::PANEL, theme::PANEL, (160, Interpolation::QuadOut)),
+        });
+        self.dirty = true;
+    }
+
+    pub fn close_overlay(&mut self) {
+        self.overlay = None;
+        self.focus = Focus::Composer;
+        self.anims
+            .retain(|anim| !matches!(anim.target, Target::Overlay));
+        self.dirty = true;
     }
 
     fn quit_choice(&mut self, key: KeyEvent) -> Action {
@@ -1432,6 +1610,19 @@ impl App {
                 return Action::None;
             }
             KeyCode::Char('m') if alt => return Action::ToggleMouse,
+            KeyCode::Char('p') if ctrl => return Action::Open(Panel::Models),
+            KeyCode::Char('s') if ctrl => return Action::Open(Panel::Sessions),
+            KeyCode::Char('k') if ctrl => return Action::Open(Panel::Skills),
+            KeyCode::Char('m') if ctrl => return Action::Open(Panel::Mcp),
+            KeyCode::Char('b') if ctrl => return Action::Open(Panel::Tasks),
+            KeyCode::Char('t') if ctrl => return Action::Open(Panel::Agents),
+            KeyCode::Char('r') if ctrl => return Action::Open(Panel::Outputs),
+            KeyCode::Char('g') if ctrl => return Action::Open(Panel::Live),
+            KeyCode::F(1) => return Action::Open(Panel::Help),
+            KeyCode::Char('?') if self.composer.is_empty() || self.focus == Focus::Transcript => {
+                return Action::Open(Panel::Help);
+            }
+            KeyCode::BackTab => return Action::CycleEffort,
             KeyCode::PageUp => {
                 self.scroll_by(-(self.height.saturating_sub(2).max(1) as i64));
                 return Action::None;
@@ -1476,6 +1667,9 @@ impl App {
     }
 
     fn composer_key(&mut self, key: KeyEvent, ctrl: bool, alt: bool, shift: bool) -> Action {
+        if key.code != KeyCode::Tab {
+            self.completion = None;
+        }
         match key.code {
             KeyCode::Enter if shift || alt => self.composer.insert("\n"),
             KeyCode::Char('j') if ctrl => self.composer.insert("\n"),
@@ -1484,9 +1678,17 @@ impl App {
                 if text.trim().is_empty() {
                     return Action::None;
                 }
-                if matches!(text.trim(), ":q" | ":quit") {
+                if let Some(line) = text.trim().strip_prefix(':') {
                     self.composer.clear();
-                    return Action::Quit;
+                    return match commands::parse(line) {
+                        Command::Quit => Action::Quit,
+                        Command::Open(panel) => Action::Open(panel),
+                        Command::Say(said) => {
+                            self.message = (!said.is_empty()).then_some(said);
+                            Action::None
+                        }
+                        command => Action::Command(command),
+                    };
                 }
                 self.composer.clear();
                 self.selection = None;
@@ -1518,6 +1720,7 @@ impl App {
                     self.scroll_by(NOTCH);
                 }
             }
+            KeyCode::Tab if self.composer.text().starts_with(':') => self.complete(),
             KeyCode::Tab if !self.blocks.is_empty() => {
                 self.focus = Focus::Transcript;
                 let b = self
@@ -1534,6 +1737,33 @@ impl App {
             _ => {}
         }
         Action::None
+    }
+
+    /// Tab after `:`: the next command name that fits what was typed.
+    fn complete(&mut self) {
+        let typed = self.composer.text()[1..].to_string();
+        if typed.contains(char::is_whitespace) {
+            return;
+        }
+        let (prefix, index) = match self.completion.take() {
+            Some((prefix, index))
+                if commands::completions(&prefix)
+                    .get(index)
+                    .is_some_and(|n| *n == typed) =>
+            {
+                (prefix, index + 1)
+            }
+            _ => (typed, 0),
+        };
+        let names = commands::completions(&prefix);
+        if names.is_empty() {
+            self.message = Some(format!("no command starts with :{prefix}"));
+            return;
+        }
+        let index = index % names.len();
+        self.composer.clear();
+        self.composer.insert(&format!(":{}", names[index]));
+        self.completion = Some((prefix, index));
     }
 
     fn transcript_key(&mut self, key: KeyEvent) -> Action {
@@ -1747,13 +1977,4 @@ impl App {
     pub fn exit_ready(&self) -> bool {
         self.quit.requested && self.running_turn.is_none()
     }
-}
-
-/// Every span of `line` in `colour`, keeping its modifiers.
-fn restyle(mut line: Line<'static>, colour: ratatui::style::Color) -> Line<'static> {
-    line.style = Style::default();
-    for span in &mut line.spans {
-        span.style = span.style.fg(colour).remove_modifier(Modifier::DIM);
-    }
-    line
 }

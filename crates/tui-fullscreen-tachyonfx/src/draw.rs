@@ -20,9 +20,11 @@ impl App {
     pub fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
         self.width = area.width.saturating_sub(GUTTER + RIGHT).max(8) as usize;
-        let composer_width = area.width.saturating_sub(4).max(1) as usize;
+        let composer_width = area.width.saturating_sub(5).max(1) as usize;
         let composer_rows = self.composer.height(composer_width) as u16;
-        let [transcript, activity, composer, status] = Split::vertical([
+        // The transcript, a blank row, the composer (a pad row above its text
+        // and one below, which says what a running turn is doing), the status bar.
+        let [transcript, _gap, composer, status] = Split::vertical([
             Constraint::Min(1),
             Constraint::Length(1),
             Constraint::Length(composer_rows + 2),
@@ -31,12 +33,18 @@ impl App {
         .areas(area);
         self.step_scroll();
         let buf = frame.buffer_mut();
-        self.draw_transcript(buf, transcript);
-        self.draw_activity(buf, activity);
+        if self.blocks.is_empty() {
+            self.draw_empty(buf, transcript);
+        } else {
+            self.draw_transcript(buf, transcript);
+        }
         let caret = self.draw_composer(buf, composer, composer_width);
         self.draw_status(buf, status);
+        if let Some(host) = &mut self.overlay {
+            host.draw(buf, area);
+        }
         self.run_effects(buf);
-        if let Some(caret) = caret {
+        if let Some(caret) = caret.filter(|_| self.overlay.is_none()) {
             frame.set_cursor_position(caret);
         }
         self.dirty = false;
@@ -81,7 +89,7 @@ impl App {
                         to: rows,
                     },
                     effect: tachyonfx::fx::fade_from_fg(
-                        theme::BG,
+                        theme::DIM,
                         (180, tachyonfx::Interpolation::QuadOut),
                     ),
                 });
@@ -141,16 +149,18 @@ impl App {
 
             // Markers at the right edge: expand, copy.
             let right = content_x + content_width;
+            if let Some(aside) = &row.aside {
+                let w = wrap::width(aside) as u16;
+                if content_width > w + 30 {
+                    buf.set_string(right - 3 - w, y, aside, Style::default().fg(theme::DIM));
+                }
+            }
             if toggleable && heading {
-                let glyph = if expanded { "▾" } else { "▸" };
-                let colour = if hovered || focused {
-                    theme::ACCENT
-                } else {
-                    theme::DIM
-                };
-                let rect = Rect::new(right.saturating_sub(2), y, 2, 1);
-                buf.set_string(rect.x, y, format!("{glyph} "), Style::default().fg(colour));
-                self.map.markers.push((rect, Marker::Toggle(b)));
+                // The chevron at the row's start toggles it, as the row does.
+                self.map
+                    .markers
+                    .push((Rect::new(content_x, y, 2, 1), Marker::Toggle(b)));
+                let _ = expanded;
             } else if let Some(run) = run {
                 let colour = if hovered { theme::ACCENT } else { theme::DIM };
                 let rect = Rect::new(right.saturating_sub(6), y, 6, 1);
@@ -213,7 +223,7 @@ impl App {
                 .end_symbol(None)
                 .track_symbol(Some(" "))
                 .thumb_symbol("▐")
-                .thumb_style(Style::default().fg(theme::mix(theme::BG, theme::DIM, 0.8)))
+                .thumb_style(Style::default().fg(theme::RULE))
                 .render(area, buf, &mut state);
         }
 
@@ -239,92 +249,86 @@ impl App {
         }
     }
 
-    fn draw_activity(&mut self, buf: &mut Buffer, area: Rect) {
-        let mut spans: Vec<Span> = vec![Span::raw(" ")];
-        if self.quit.prompt {
-            spans.push(Span::styled(
-                "A turn is still running: (b)ackground (the daemon continues it) · (s)top · (c)ancel",
-                Style::default().fg(theme::WARN),
-            ));
-        } else if self.running_turn.is_some() {
-            // A pulse moving through blocks, as OpenCode's working indicator.
-            let head = (self.frame % 14) as f32;
-            let head = if head > 7.0 { 14.0 - head } else { head };
-            for i in 0..8 {
-                let d = (i as f32 - head).abs();
-                let t = (1.0 - d / 3.5).max(0.12);
-                spans.push(Span::styled(
-                    "■",
-                    Style::default().fg(theme::mix(theme::BG, theme::ACCENT, t)),
-                ));
-            }
-            spans.push(Span::styled(
-                "  esc ",
+    /// A session with nothing in it yet: what it is, and where the keys are.
+    fn draw_empty(&mut self, buf: &mut Buffer, area: Rect) {
+        self.height = area.height as usize;
+        self.map.transcript = area;
+        self.map.content_x = area.x + GUTTER;
+        self.map.markers.clear();
+        self.map.below = None;
+        self.map.rows = vec![None; area.height as usize];
+        let key = |k: &'static str| Span::styled(k, Style::default().fg(theme::ACCENT));
+        let what = |w: &'static str| Span::styled(w, Style::default().fg(theme::DIM));
+        let lines = [
+            Line::from(Span::styled(
+                "bruh",
                 Style::default()
                     .fg(theme::TEXT)
                     .add_modifier(Modifier::BOLD),
-            ));
-            spans.push(Span::styled("interrupt", Style::default().fg(theme::DIM)));
-            let doing = if self.quit.requested {
-                "stopping the turn before quitting".to_string()
-            } else if let Some(progress) = &self.progress {
-                progress.clone()
-            } else {
-                match self.status.phase {
-                    pb::Phase::PHASE_RUNNING_TOOLS => match &self.status.activity {
-                        Some(tool) => format!("running {tool}"),
-                        None => "running tools".into(),
-                    },
-                    pb::Phase::PHASE_CHECKING_STOP => "checking".into(),
-                    _ => "thinking".into(),
-                }
-            };
-            spans.push(Span::styled(
-                format!("   {doing}"),
-                Style::default().fg(theme::MUTED),
-            ));
-            if let Some(started) = self.turn_started {
-                spans.push(Span::styled(
-                    format!(" · {}s", started.elapsed().as_secs()),
-                    Style::default().fg(theme::DIM),
-                ));
-            }
-        } else if self.focus == Focus::Transcript {
-            spans.push(Span::styled(
-                "j/k move · enter expand · y copy · g/G top/end · esc back",
+            )),
+            Line::default(),
+            Line::from(vec![
+                key(":"),
+                what(" commands     "),
+                key("Ctrl-S"),
+                what(" sessions     "),
+                key("F1"),
+                what(" keys"),
+            ]),
+        ];
+        let opening = [
+            Line::from(Span::styled(
+                "bruh",
+                Style::default()
+                    .fg(theme::TEXT)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                "opening the session…",
                 Style::default().fg(theme::DIM),
-            ));
+            )),
+        ];
+        let lines: &[Line] = if self.opening { &opening } else { &lines };
+        let top = area.y + area.height.saturating_sub(lines.len() as u16) / 2;
+        for (i, line) in lines.iter().enumerate() {
+            let w = (line.width() as u16).min(area.width);
+            buf.set_line(
+                area.x + area.width.saturating_sub(w) / 2,
+                top + i as u16,
+                line,
+                w,
+            );
         }
-        buf.set_line(area.x, area.y, &Line::from(spans), area.width);
     }
 
+    /// The composer: a card with a bar on its left. Its last row says what
+    /// a running turn is doing (and how to stop it), or which commands fit
+    /// what is typed after `:`; otherwise it is the card's padding.
     fn draw_composer(&mut self, buf: &mut Buffer, area: Rect, width: usize) -> Option<(u16, u16)> {
         self.map.composer = area;
-        let focused = self.focus == Focus::Composer;
+        let focused = self.focus == Focus::Composer && self.overlay.is_none();
+        let command = self.composer.text().starts_with(':');
         buf.set_style(
-            Rect::new(
-                area.x + 1,
-                area.y,
-                area.width.saturating_sub(2),
-                area.height,
-            ),
+            Rect::new(area.x, area.y, area.width.saturating_sub(1), area.height),
             Style::default().bg(theme::PANEL),
         );
-        let accent = if focused { theme::ACCENT } else { theme::DIM };
+        let accent = match (focused, command) {
+            (false, _) => theme::RULE,
+            (true, true) => theme::WARN,
+            (true, false) => theme::ACCENT,
+        };
         for y in area.y..area.y + area.height {
-            buf.set_string(area.x, y, "┃", Style::default().fg(accent));
+            buf.set_string(area.x, y, "▎", Style::default().fg(accent).bg(theme::PANEL));
         }
         let rows = area.height.saturating_sub(2) as usize;
         let (lines, (row, col)) = self.composer.view(width, rows.max(1));
-        let text_x = area.x + 3;
+        let text_x = area.x + GUTTER;
         if self.composer.is_empty() {
             buf.set_string(
                 text_x,
                 area.y + 1,
-                "Message bruh…",
-                Style::default()
-                    .fg(theme::DIM)
-                    .add_modifier(Modifier::ITALIC),
+                "Message bruh",
+                Style::default().fg(theme::DIM),
             );
         }
         for (i, line) in lines.iter().enumerate() {
@@ -336,45 +340,106 @@ impl App {
                 Style::default().fg(theme::TEXT),
             );
         }
-        // Its last row: who answers, and how to send.
-        let info_y = area.y + area.height - 1;
-        let mut left = vec![
-            Span::styled(
-                "bruh",
-                Style::default()
-                    .fg(theme::ACCENT)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" · ", Style::default().fg(theme::DIM)),
-            Span::styled(self.status.model.clone(), Style::default().fg(theme::TEXT)),
-        ];
-        if self.status.effort != "default" {
-            left.push(Span::styled(
-                format!(" {}", self.status.effort),
-                Style::default().fg(theme::MUTED),
-            ));
-        }
-        buf.set_line(
+        let info = Rect::new(
             text_x,
-            info_y,
-            &Line::from(left),
-            area.width.saturating_sub(4),
+            area.y + area.height - 1,
+            area.width.saturating_sub(GUTTER + 2),
+            1,
         );
-        let hint = if self.running_turn.is_some() {
-            "enter queue · shift+enter newline"
-        } else {
-            "enter send · shift+enter newline · tab transcript"
-        };
-        let w = wrap::width(hint) as u16;
-        if area.width > w + 30 {
-            buf.set_string(
-                area.x + area.width - w - 2,
-                info_y,
-                hint,
-                Style::default().fg(theme::DIM),
-            );
-        }
+        self.draw_activity(buf, info);
         focused.then_some((text_x + col as u16, area.y + 1 + row as u16))
+    }
+
+    fn draw_activity(&mut self, buf: &mut Buffer, area: Rect) {
+        let mut spans: Vec<Span> = Vec::new();
+        let typed = self.composer.text();
+        if self.quit.prompt {
+            spans.push(Span::styled(
+                "A turn is still running: (b)ackground, the daemon continues it · (s)top · (c)ancel",
+                Style::default().fg(theme::WARN),
+            ));
+        } else if let Some(prefix) = typed.strip_prefix(':').filter(|t| !t.contains(' ')) {
+            let (base, selected) = match &self.completion {
+                Some((base, index)) => (base.as_str(), Some(*index)),
+                // Tab takes the first: say so before it is pressed.
+                None => (prefix, Some(0)),
+            };
+            let names = crate::commands::completions(base);
+            if names.is_empty() {
+                spans.push(Span::styled(
+                    "no such command",
+                    Style::default().fg(theme::DIM),
+                ));
+            } else {
+                // Whole commands, as many as fit, and how many did not.
+                let mut used = 0;
+                let budget = (area.width as usize).saturating_sub(18);
+                for (i, name) in names.iter().enumerate() {
+                    let w = name.len() + 3;
+                    if used + w > budget {
+                        spans.push(Span::styled(
+                            format!("+{} ", names.len() - i),
+                            Style::default().fg(theme::DIM),
+                        ));
+                        break;
+                    }
+                    used += w;
+                    let chosen = selected == Some(i);
+                    let style = if chosen {
+                        Style::default().fg(theme::BRIGHT).bg(theme::SELECT)
+                    } else {
+                        Style::default().fg(theme::MUTED)
+                    };
+                    spans.push(Span::styled(format!(" :{name} "), style));
+                    spans.push(Span::raw(" "));
+                }
+                spans.push(Span::styled(" Tab", Style::default().fg(theme::TEXT)));
+                spans.push(Span::styled(" complete", Style::default().fg(theme::DIM)));
+            }
+        } else if self.running_turn.is_some() {
+            // A pulse moving through blocks, as OpenCode's working indicator.
+            let head = (self.frame % 14) as f32;
+            let head = if head > 7.0 { 14.0 - head } else { head };
+            for i in 0..6 {
+                let d = (i as f32 * 1.4 - head).abs();
+                let t = (1.0 - d / 3.5).max(0.15);
+                spans.push(Span::styled(
+                    "▪",
+                    Style::default().fg(theme::mix(theme::PANEL, theme::ACCENT, t)),
+                ));
+            }
+            let doing = if self.quit.requested {
+                "stopping the turn before quitting".to_string()
+            } else if let Some(progress) = &self.progress {
+                progress.clone()
+            } else {
+                // The status bar's pill says the phase; only which tool is news.
+                match (&self.status.phase, &self.status.activity) {
+                    (pb::Phase::PHASE_RUNNING_TOOLS, Some(tool)) => tool.clone(),
+                    _ => String::new(),
+                }
+            };
+            if let Some(started) = self.turn_started {
+                spans.push(Span::styled(
+                    format!(
+                        "  {}",
+                        bruh_core::fmt::duration(std::time::Duration::from_secs(
+                            started.elapsed().as_secs()
+                        ))
+                    ),
+                    Style::default().fg(theme::MUTED),
+                ));
+            }
+            if !doing.is_empty() {
+                spans.push(Span::styled(
+                    format!("  {doing}"),
+                    Style::default().fg(theme::MUTED),
+                ));
+            }
+            spans.push(Span::styled("    Esc", Style::default().fg(theme::TEXT)));
+            spans.push(Span::styled(" interrupt", Style::default().fg(theme::DIM)));
+        }
+        buf.set_line(area.x, area.y, &Line::from(spans), area.width);
     }
 
     fn draw_status(&mut self, buf: &mut Buffer, area: Rect) {
@@ -382,42 +447,13 @@ impl App {
             pb::Phase::PHASE_AWAITING_PROVIDER => ("thinking", theme::ACCENT),
             pb::Phase::PHASE_RUNNING_TOOLS => ("tools", theme::WARN),
             pb::Phase::PHASE_CHECKING_STOP => ("checking", theme::USER),
+            _ if self.opening => ("starting", theme::DIM),
             _ if self.running_turn.is_some() => ("working", theme::ACCENT),
             _ => ("idle", theme::mix(theme::BG, theme::OK, 0.75)),
         };
         let pill = format!(" {label} ");
         let pill_width = wrap::width(&pill) as u16;
         self.map.pill = Rect::new(area.x, area.y, pill_width, 1);
-        let sep = || Span::styled(" ❯ ", Style::default().fg(theme::DIM));
-        let mut left = vec![
-            Span::styled(
-                pill,
-                Style::default()
-                    .fg(theme::INK)
-                    .bg(colour)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(" "),
-            Span::styled(
-                self.status.provider.label(),
-                Style::default().fg(theme::MUTED),
-            ),
-            Span::styled("/", Style::default().fg(theme::DIM)),
-            Span::styled(self.status.model.clone(), Style::default().fg(theme::TEXT)),
-            Span::styled(
-                format!(" · {}", self.status.effort),
-                Style::default().fg(theme::MUTED),
-            ),
-            sep(),
-            Span::styled(self.status.cwd.clone(), Style::default().fg(theme::MUTED)),
-        ];
-        if let Some(title) = &self.title {
-            left.push(sep());
-            left.push(Span::styled(
-                title.clone(),
-                Style::default().fg(theme::TEXT),
-            ));
-        }
         let abbrev = bruh_core::fmt::abbrev;
         let input = bruh_tui::kit::input_tokens(&self.status.cost);
         let mut right: Vec<Span> = Vec::new();
@@ -427,17 +463,17 @@ impl App {
                 format!("✓ {toast}"),
                 Style::default().fg(theme::OK),
             ));
-            right.push(Span::raw("  "));
+            right.push(Span::raw("   "));
         } else if let Some(message) = &self.message {
             right.push(Span::styled(
-                message.clone(),
+                bruh_tui::clip_columns(message, (area.width / 2) as usize),
                 Style::default().fg(theme::WARN),
             ));
-            right.push(Span::raw("  "));
+            right.push(Span::raw("   "));
         }
         if !self.mouse {
             right.push(Span::styled(
-                "mouse off · alt+m ",
+                "mouse off · Alt-M   ",
                 Style::default().fg(theme::WARN),
             ));
         }
@@ -456,11 +492,64 @@ impl App {
             }
             None => (abbrev(context), theme::MUTED),
         };
-        right.push(Span::styled(" · ", Style::default().fg(theme::DIM)));
+        right.push(Span::styled("  ·  ", Style::default().fg(theme::DIM)));
         right.push(Span::styled(ctx_text, Style::default().fg(ctx_colour)));
         right.push(Span::raw(" "));
+        if self.opening {
+            right.clear();
+        }
         let right_line = Line::from(right);
         let right_width = right_line.width() as u16;
+        let sep = || Span::styled(" ❯ ", Style::default().fg(theme::DIM));
+        let mut left = vec![
+            Span::styled(
+                pill,
+                Style::default()
+                    .fg(theme::INK)
+                    .bg(colour)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" "),
+            Span::styled(
+                self.status.provider.label(),
+                Style::default().fg(theme::MUTED),
+            ),
+            Span::styled("/", Style::default().fg(theme::DIM)),
+            Span::styled(self.status.model.clone(), Style::default().fg(theme::TEXT)),
+        ];
+        if self.status.effort != "default" {
+            left.push(Span::styled(
+                format!(" · {}", self.status.effort),
+                Style::default().fg(theme::MUTED),
+            ));
+        }
+        if self.opening {
+            left.truncate(1);
+        }
+        // What is left goes to the directory, cut from its start, and the title.
+        let used = Line::from(left.clone()).width() as u16 + 3;
+        let room = area.width.saturating_sub(used + right_width + 2) as usize;
+        let title = self.title.clone().unwrap_or_default();
+        let title_room = if title.is_empty() {
+            0
+        } else {
+            (wrap::width(&title) + 3).min(room / 2)
+        };
+        let cwd_room = room.saturating_sub(title_room);
+        if cwd_room > 4 {
+            left.push(sep());
+            left.push(Span::styled(
+                clip_start(&self.status.cwd, cwd_room),
+                Style::default().fg(theme::MUTED),
+            ));
+        }
+        if title_room > 4 {
+            left.push(sep());
+            left.push(Span::styled(
+                bruh_tui::clip_columns(&title, title_room - 3),
+                Style::default().fg(theme::TEXT),
+            ));
+        }
         let left_line = Line::from(left);
         buf.set_line(
             area.x,
@@ -515,11 +604,35 @@ impl App {
                 }
                 Target::Pill => self.map.pill,
                 Target::Toast => self.map.toast,
+                Target::Overlay => self
+                    .overlay
+                    .as_ref()
+                    .map_or(Rect::default(), |host| host.rect),
             };
             anim.effect.process(delta.into(), buf, rect);
         }
         self.anims.retain(|anim| !anim.effect.done());
     }
+}
+
+/// `text` in `width` columns, cut from its start: a path keeps its end.
+fn clip_start(text: &str, width: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    if wrap::width(text) <= width {
+        return text.to_string();
+    }
+    let mut kept: Vec<&str> = Vec::new();
+    let mut used = 1;
+    for g in text.graphemes(true).rev() {
+        let w = wrap::width(g);
+        if used + w > width {
+            break;
+        }
+        used += w;
+        kept.push(g);
+    }
+    kept.reverse();
+    format!("…{}", kept.concat())
 }
 
 /// A row as plain text with its colours, for writing to the normal screen.
