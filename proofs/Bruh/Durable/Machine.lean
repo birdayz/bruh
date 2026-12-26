@@ -11,18 +11,18 @@ restores it, and a rerun's `CallsStarted` is not progress.
 
 Code modelled:
 
-* `crates/core/src/agent.rs:3250-3320` `Agent::commit_state` (commit, then install), with
-  `crates/core/src/agent.rs:3273-3298`, the `Attached` fact when the routed tools
+* `crates/core/src/agent.rs:3263-3333` `Agent::commit_state` (commit, then install), with
+  `crates/core/src/agent.rs:3286-3311`, the `Attached` fact when the routed tools
   report another target than the journal
-* `crates/core/src/agent.rs:2936-3045` `Agent::accept_inbox`
-* `crates/core/src/agent.rs:2193-2381` `Agent::run_calls`
-* `crates/core/src/agent.rs:1531-1533` `Agent::interrupt`, `crates/core/src/agent.rs:1554-1578`
-  `repair_interrupt`, `crates/core/src/agent.rs:3239-3247` the end of a turn
+* `crates/core/src/agent.rs:2949-3058` `Agent::accept_inbox`
+* `crates/core/src/agent.rs:2206-2394` `Agent::run_calls`
+* `crates/core/src/agent.rs:1537-1539` `Agent::interrupt`, `crates/core/src/agent.rs:1560-1584`
+  `repair_interrupt`, `crates/core/src/agent.rs:3252-3260` the end of a turn
 * `crates/core/src/agent.rs:760-819` `Agent::recover`
-* `crates/core/src/agent.rs:1163-1205` `Agent::replay_ending`
-* `crates/core/src/agent.rs:1211-1275` `Agent::replay_continuing`
-* `crates/core/src/agent.rs:850-865` `Agent::restore_attachment`, called by every replay
-* `crates/core/src/agent.rs:979-994` `Agent::suspend` (a graceful hand-off writes `Suspended`)
+* `crates/core/src/agent.rs:1169-1211` `Agent::replay_ending`
+* `crates/core/src/agent.rs:1217-1281` `Agent::replay_continuing`
+* `crates/core/src/agent.rs:852-867` `Agent::restore_attachment`, called by every replay
+* `crates/core/src/agent.rs:981-996` `Agent::suspend` (a graceful hand-off writes `Suspended`)
 * `crates/core/src/durable.rs:246-253` `Recover::of(started, effect, spooled)`
 * `crates/computers/src/lib.rs:1371-1428` `Routed::target`, `crates/computers/src/lib.rs:1490-1503`
   `Routed::{effect, attached_computer, restore_attachment}`,
@@ -116,8 +116,8 @@ def Vol.dead : Vol :=
 agent's target: attached there if so, never connected, and on `local` if not
 (a journal that records no target leaves a live agent where it is unless a turn
 is continued; an executor that starts is on `local` either way)
-(`Agent::restore_attachment`, `crates/core/src/agent.rs:850-865`, called at
-`agent.rs:829`, `agent.rs:1122` and `agent.rs:1235`). An agent spawned pinned to
+(`Agent::restore_attachment`, `crates/core/src/agent.rs:852-867`, called at
+`agent.rs:829`, `agent.rs:1124` and `agent.rs:1241`). An agent spawned pinned to
 a computer is outside this: it starts attached and connected with no script,
 which the model has as an attach (`Step.attachBg`) at most. -/
 def Vol.restored (remote : Bool) : Vol :=
@@ -138,7 +138,7 @@ structure World where
   spool : Id → Spool
 
 /-- The whole state. `d` is the fold of `journal` (theorem `Reach.refines`):
-every guard below that reads `d` reads the journal (`crates/core/src/agent.rs:3250-3320`). -/
+every guard below that reads `d` reads the journal (`crates/core/src/agent.rs:3263-3333`). -/
 structure St where
   journal : List Rec
   d : D
@@ -147,19 +147,19 @@ structure St where
 
 /-- Commit one atomic batch (`SessionWriter::append_records`; atomic by
 `Journal.replay_whole_batches`), and with it the state it folds to. This is
-`commit_replayed`, what recovery uses (`crates/core/src/agent.rs:1273`). -/
+`commit_replayed`, what recovery uses (`crates/core/src/agent.rs:1279`). -/
 def St.commit (s : St) (b : List Rec) : St :=
   { s with journal := s.journal ++ b, d := s.d.run b }
 
 /-- The fact `commit_state` adds to a batch when the agent's routed tools
 report another target than the journal last recorded
-(`crates/core/src/agent.rs:3273-3298`). -/
+(`crates/core/src/agent.rs:3286-3311`). -/
 def targetFact (s : St) : List Rec :=
   if s.v.att = s.d.computer then [] else [.fact (.attached s.v.att)]
 
-/-- Commit a batch through `Agent::commit_state` (`crates/core/src/agent.rs:3250-3320`):
+/-- Commit a batch through `Agent::commit_state` (`crates/core/src/agent.rs:3263-3333`):
 the batch, and after it the `Attached` fact when the target changed
-(`crates/core/src/agent.rs:3282-3289`: last, so a turn's input stays right after
+(`crates/core/src/agent.rs:3295-3302`: last, so a turn's input stays right after
 `TurnStarted`). The state it folds to is written as the fold of the batch from
 the new target; `commitT_fold` shows that this is the fold of what the journal
 holds. -/
@@ -194,14 +194,14 @@ def D.noPending (d : D) : Prop := ∀ c, d.called c = true → d.answer c ≠ no
 /-- Models `Recover::of(started, effect, spooled) == Lost` for an open call
 (`crates/core/src/durable.rs:246-253`), with the effect class the catalog
 reports on the restored target: a started effectful call, or a started
-supervised command whose spool is not there (`crates/core/src/agent.rs:1245-1249`,
+supervised command whose spool is not there (`crates/core/src/agent.rs:1251-1255`,
 `spool::ran_here`, `crates/core/src/spool.rs:119-124`). -/
 def lostNow (T : Tools) (d : D) (sp : Id → Spool) (c : Id) : Bool :=
   d.started c && (decide (effOf T d.computer c = .effectful)
     || (decide (effOf T d.computer c = .detached) && decide (sp c = .none)))
 
 /-- The open calls recovery runs again: every one `Recover::of` does not answer
-as lost (`crates/core/src/agent.rs:1253-1254`). -/
+as lost (`crates/core/src/agent.rs:1259-1260`). -/
 def rerun (T : Tools) (d : D) (sp : Id → Spool) (c : Id) : Bool :=
   d.called c && (d.answer c).isNone && !lostNow T d sp c
 
@@ -216,25 +216,25 @@ executor on `local`. -/
 def St.init : St :=
   ⟨[], D.init, Vol.restored false, ⟨fun _ => 0, fun _ => 0, fun _ => 0, fun _ => false, fun _ => .none⟩⟩
 
-/-- The transitions (`crates/core/src/agent.rs:2193-2381` for a group of calls,
-`agent.rs:1211-1275` for a recovery that continues). -/
+/-- The transitions (`crates/core/src/agent.rs:2206-2394` for a group of calls,
+`agent.rs:1217-1281` for a recovery that continues). -/
 inductive Step (T : Tools) : St → St → Prop
   /-- Input is accepted at a boundary; the first commit that leaves rest carries
   `TurnStarted` in the same batch (`commit_state`,
-  `crates/core/src/agent.rs:3255-3291`). -/
+  `crates/core/src/agent.rs:3268-3304`). -/
   | accept (s : St) (ha : s.v.alive = true) (hp : s.d.noPending) :
       Step T s (s.commitT ((if s.d.working then [] else [.fact .turnStarted]) ++ [.user]))
   /-- The provider answered: its items are committed, and the calls it asked
-  for are to be run (`crates/core/src/agent.rs:2133-2151`, `agent.rs:2187`).
+  for are to be run (`crates/core/src/agent.rs:2146-2164`, `agent.rs:2200`).
   Call ids are new. -/
   | step (s : St) (cs : List Id) (ha : s.v.alive = true) (hw : s.d.working = true)
       (hp : s.d.noPending) (hm : s.d.mustAnswer = true)
       (hf : ∀ c, c ∈ cs → s.d.called c = false) :
       Step T s { s.commitT [.assistant cs] with v := { s.v with todo := fun c => cs.contains c } }
   /-- `CallsStarted` for a group is committed before any call of it runs
-  (`run_calls`, `crates/core/src/agent.rs:2199-2205`). A recovered turn runs its
-  open calls first and in history order (`drive_inner`, `agent.rs:1820-1825`),
-  and `batches` (`agent.rs:3947-3966`) never joins a call that had started
+  (`run_calls`, `crates/core/src/agent.rs:2212-2218`). A recovered turn runs its
+  open calls first and in history order (`drive_inner`, `agent.rs:1827-1832`),
+  and `batches` (`agent.rs:3972-3991`) never joins a call that had started
   with one that had not: the started ones are what is left of the one group
   that was in flight, and the call after that group is exclusive or follows an
   exclusive one. So a group is all started calls, or all unstarted ones with
@@ -247,7 +247,7 @@ inductive Step (T : Tools) : St → St → Prop
       Step T s { s.commitT [.fact (.callsStarted g)] with
         v := { s.v with todo := fun c => s.v.todo c && !g.contains c, flying := fun c => g.contains c, fresh := b } }
   /-- A tool that runs inside bruh, on the controller, is invoked
-  (`crates/core/src/agent.rs:2230-2255`). From here on
+  (`crates/core/src/agent.rs:2243-2268`). From here on
   its effect may have happened. A machine tool takes this path only when the
   agent's target is `local`. -/
   | launch (s : St) (c : Id) (ha : s.v.alive = true) (hf : s.v.flying c = true)
@@ -304,13 +304,13 @@ inductive Step (T : Tools) : St → St → Prop
   | procExit (s : St) (c : Id) (hs : s.w.spool c = .running) :
       Step T s { s with w := { s.w with spool := upd s.w.spool c .exited } }
   /-- A tool returns; a supervised one only once its exit is recorded
-  (`crates/core/src/agent.rs:2257-2276`). -/
+  (`crates/core/src/agent.rs:2270-2289`). -/
   | ret (s : St) (c : Id) (ha : s.v.alive = true) (hl : s.v.launched c = true)
       (hr : s.v.ret c = none) (hd : s.v.sup c = true → s.w.spool c = .exited) :
       Step T s { s with v := { s.v with ret := upd s.v.ret c (some .real) } }
   /-- At the pinned revision, once every call of the group has returned,
   each result is committed in its own batch (`run_calls`,
-  `crates/core/src/agent.rs:2257-2333`). The current executor does not wait
+  `crates/core/src/agent.rs:2270-2346`). The current executor does not wait
   for the group; this model still does. -/
   | commitResult (s : St) (c : Id) (k : Res) (ha : s.v.alive = true)
       (hf : s.v.flying c = true) (hall : ∀ x, s.v.flying x = true → s.v.ret x ≠ none)
@@ -319,16 +319,16 @@ inductive Step (T : Tools) : St → St → Prop
         v := { s.v with flying := upd s.v.flying c false, launched := upd s.v.launched c false,
                         sup := upd s.v.sup c false, ret := upd s.v.ret c none } }
   /-- The spool of a call whose result is journaled is removed
-  (`spool::collect`, `crates/core/src/agent.rs:2368-2376`). -/
+  (`spool::collect`, `crates/core/src/agent.rs:2381-2389`). -/
   | collect (s : St) (c : Id) (ha : s.v.alive = true) (hr : s.d.answer c ≠ none) :
       Step T s { s with w := { s.w with spool := upd s.w.spool c .none } }
   /-- The model answered and nothing is queued: the turn ends
-  (`crates/core/src/agent.rs:1858-1872`, `agent.rs:3239-3247`). -/
+  (`crates/core/src/agent.rs:1865-1879`, `agent.rs:3252-3260`). -/
   | endTurn (s : St) (ha : s.v.alive = true) (hw : s.d.working = true) (hp : s.d.noPending)
       (hm : s.d.mustAnswer = false) :
       Step T s (s.commitT [.fact (.turnEnded .done)])
   /-- A stop (or a failure): every open call is answered and the turn ends, in
-  one batch (`repair_interrupt`, `crates/core/src/agent.rs:1554-1578`). -/
+  one batch (`repair_interrupt`, `crates/core/src/agent.rs:1560-1584`). -/
   | stop (s : St) (ids : List Id) (o : Outcome) (ha : s.v.alive = true) (hw : s.d.working = true)
       (hi : ∀ c, c ∈ ids ↔ (s.d.called c = true ∧ s.d.answer c = none)) :
       Step T s { s.commitT [.results ids .interrupted, .fact (.turnEnded o)] with
@@ -342,7 +342,7 @@ inductive Step (T : Tools) : St → St → Prop
   | crash (s : St) (handoff : Bool) (ha : s.v.alive = true) :
       Step T s { s with v := Vol.dead, w := { s.w with spool := exitSpools handoff s.w.spool } }
   /-- A graceful shutdown hands the running turn over (`Agent::suspend`,
-  `crates/core/src/agent.rs:979-994`): one record, `Suspended`, committed outside
+  `crates/core/src/agent.rs:981-996`): one record, `Suspended`, committed outside
   `commit_state`, and the executor is gone. With no turn running it writes
   nothing and is the exit above. -/
   | suspend (s : St) (handoff : Bool) (ha : s.v.alive = true) (hw : s.d.working = true) :
@@ -361,12 +361,12 @@ inductive Step (T : Tools) : St → St → Prop
       Step T s { s.commit [.results ids .interrupted, .fact (.turnEnded .failed)] with
         v := Vol.restored s.d.computer }
   /-- Recovery finds the model had answered: only the end of the turn was lost
-  (`crates/core/src/agent.rs:1264-1269`). -/
+  (`crates/core/src/agent.rs:1270-1275`). -/
   | recoverEnd (s : St) (ha : s.v.alive = false) (hw : s.d.working = true)
       (hn : s.d.attempts < maxAttempts) (hp : s.d.noPending) (hm : s.d.mustAnswer = false) :
       Step T s { s.commit [.fact (.turnEnded .done)] with v := Vol.restored s.d.computer }
   /-- Recovery continues the turn (`replay_continuing`,
-  `crates/core/src/agent.rs:1211-1275`): the attachment is restored first; then
+  `crates/core/src/agent.rs:1217-1281`): the attachment is restored first; then
   every open call `Recover::of` (`crates/core/src/durable.rs:246-253`) calls
   lost is answered so,
   every other open call is to run again, and the attempt is recorded in the
@@ -392,12 +392,12 @@ inductive Step (T : Tools) : St → St → Prop
   /-- A script that is no longer in flight attaches or detaches (`attach`,
   `crates/computers/src/lib.rs:976-1060`; `detach`, `lib.rs:1063-1068`): one
   sent to the background (`background: true`, or after its foreground wait:
-  `Tasks::promote`, `crates/core/src/task.rs:1444-1491`,
+  `Tasks::promote`, `crates/core/src/task.rs:1459-1506`,
   `crates/core/src/scheduling.rs:107-118`) has returned a receipt and keeps
   running. This executor started it: a script is effectful (the default,
   `crates/core/src/tool.rs:1860-1862`), so recovery never runs one again, and a
   task that only lived in the process is reported lost by the next one, not
-  taken back (`Agent::reattach_tasks`, `crates/core/src/agent.rs:873-953`). It
+  taken back (`Agent::reattach_tasks`, `crates/core/src/agent.rs:875-955`). It
   started it in a group of calls that had not started before (`Inv.g2`); and
   once such a group has run here, no call that had started before is left to
   run (`Inv.ft`), so `fresh` stays true while this executor lives

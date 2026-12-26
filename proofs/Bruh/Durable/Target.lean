@@ -16,8 +16,8 @@ Code modelled: `Routed::target` (`crates/computers/src/lib.rs:1371-1428`),
 `Routed::{effect, attached_computer, restore_attachment}`
 (`crates/computers/src/lib.rs:1490-1503`), `Attachment::restore`
 (`crates/computers/src/lib.rs:701-732`), `Agent::restore_attachment`
-(`crates/core/src/agent.rs:850-865`), `Agent::replay_continuing`
-(`crates/core/src/agent.rs:1211-1275`), `Agent::commit_state` (`crates/core/src/agent.rs:3250-3320`).
+(`crates/core/src/agent.rs:852-867`), `Agent::replay_continuing`
+(`crates/core/src/agent.rs:1217-1281`), `Agent::commit_state` (`crates/core/src/agent.rs:3263-3333`).
 -/
 import Bruh.Durable.Guarantees
 

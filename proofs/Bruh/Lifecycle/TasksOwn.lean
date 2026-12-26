@@ -46,7 +46,7 @@ structure Own (closed hard : Bool) (t : Task) : Prop where
   hard_handle : hard = true → t.handle = false
   /-- Only a worker that is running its tool's future holds a permit. -/
   holds_worker : t.holds = true → t.worker = .body
-  /-- A coordinator never holds an execution permit (task.rs:963-979). -/
+  /-- A coordinator never holds an execution permit (task.rs:977-993). -/
   coord_free : t.pool = .coord → t.holds = false
   /-- A handle is only kept for an open entry. -/
   handle_open : t.handle = true → t.present = true ∧ t.st.isOpen = true
@@ -151,6 +151,11 @@ theorem own_drainObserved {c h : Bool} {t : Task} (o : Own c h t) :
   unfold Task.drainObserved
   constructor <;> grind [St.isOpen]
 
+theorem own_pushOwed {c h : Bool} {t : Task} (o : Own c h t) : Own c h t.pushOwed := by
+  obtain ⟨o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11⟩ := o
+  unfold Task.pushOwed
+  constructor <;> grind [St.isOpen]
+
 /-- `close_inner`: the table becomes closed and hard-closed. -/
 theorem own_closeOne {c h : Bool} {t : Task} (o : Own c h t) : Own true true t.closeOne := by
   obtain ⟨o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11⟩ := o
@@ -219,6 +224,7 @@ theorem ownAll_step (s : State) (a : Act) (inv : OwnAll s) : OwnAll (apply s a) 
   | unobserve i => exact ⟨hc, forall_modAt (fun _ o => own_unobserve o) ht⟩
   | drain i => exact ⟨hc, forall_modAt (fun _ o => own_drain o) ht⟩
   | drainObserved i => exact ⟨hc, forall_modAt (fun _ o => own_drainObserved o) ht⟩
+  | pushOwed i => exact ⟨hc, forall_modAt (fun _ o => own_pushOwed o) ht⟩
   | close =>
     refine ⟨fun _ => rfl, ?_⟩
     intro t h
@@ -287,7 +293,7 @@ theorem hard_stable (s : State) (a : Act) (h : s.hard = true) : (apply s a).hard
   cases a <;> simp [apply, h]
 
 /-- **`wait_resolves_after_close`.** After `close_inner`, `result_or_state`
-    (task.rs:1311-1342) no longer answers "pending" for any id: every
+    (task.rs:1326-1357) no longer answers "pending" for any id: every
     `wait_result` (a foreground call's wait, a blocking `tasks collect`) is
     enabled to return, now and after any further actions. -/
 theorem wait_resolves_after_close (acts more : List Act)

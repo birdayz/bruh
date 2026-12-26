@@ -31,9 +31,9 @@ inductive Outcome where
 
 /-- What a tool result item says about its call.
 
-* `real`: the tool returned it (`Agent::run_calls`, `crates/core/src/agent.rs:2296`).
+* `real`: the tool returned it (`Agent::run_calls`, `crates/core/src/agent.rs:2309`).
 * `lost`: recovery answered a call that may have run (`durable::LOST`,
-  `crates/core/src/agent.rs:1255-1261`, `Synthetic::MayHaveRun`).
+  `crates/core/src/agent.rs:1261-1267`, `Synthetic::MayHaveRun`).
 * `interrupted`: a repair invented for a turn that was ended, not continued
   (`State::repair_with`, `crates/core/src/state.rs:484-504`).
 * `cutOff`: a supervised command's own report that it started and never
@@ -157,7 +157,7 @@ progress. `Suspended` resets it too (`crates/core/src/durable.rs:172-173`): only
 exits that are not a graceful hand-off count toward the bound.
 
 Compaction is taken to change no unanswered call: it is only committed over
-complete history (`commit_projection`, `crates/core/src/agent.rs:3517-3551`, refuses malformed
+complete history (`commit_projection`, `crates/core/src/agent.rs:3532-3566`, refuses malformed
 history; `State::replace_history`, `crates/core/src/state.rs:277-287`, refuses while tools
 run), so the calls it drops are answered ones. -/
 def D.apply (d : D) : Rec → D

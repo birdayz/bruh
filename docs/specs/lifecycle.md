@@ -80,10 +80,29 @@ programs read a second interrupt as "quit now". A stop that is dropped
 mid-grace lets go of its groups, so the next stop signals them again
 (`process::STOPPING`).
 
+**Proved: an agent that is being ended takes no further step.** The steps of
+a delete, a change of root, a shutdown and a suspension are in the model in
+the order of their code, with the agent's driver and its creation. In every
+interleaving, a turn is told to end before its agent's processes are
+signalled and before `delete` returns
+([`Bruh.Lifecycle.Retire.turn_stopped_before_signal`](../../proofs/Bruh/Lifecycle/Retire.lean)),
+and it takes no step after either
+([`Bruh.Lifecycle.Retire.retired_agent_is_silent`](../../proofs/Bruh/Lifecycle/Retire.lean)).
+A step is one poll of the turn: a poll already running when the turn is told
+to end runs to its next await. The agent's operations are not its turn: they
+keep running through the grace, a script among them, until their table is
+closed. A suspension tells every agent it retires to suspend first.
+Known gap: #152.
+For a suspension the two theorems cover the agents it found in the table when
+it started; one installed between that and the close of the table is retired
+with its turn still polled
+([`Bruh.Lifecycle.Retire.suspend_retires_an_agent_it_did_not_ask`](../../proofs/Bruh/Lifecycle/Retire.lean)).
+
 Graceful paths: quit, end of input, a handled signal, `agents delete`, a session
 switch (`attach_root`), a web conversation's close. Each wait has a deadline;
 after it, the hard phase runs regardless of how the processes, tools, providers
 or MCP servers behave.
+Known gap: #156.
 
 **Proved: the bounds.** The awaits of each stop are transcribed into a term
 whose worst case is calculated and proved sound against every behaviour of
@@ -96,15 +115,23 @@ processes, tools, providers and servers
 | `Tasks::shutdown` | 2·`GRACE` + `POLL` | [`Bruh.Lifecycle.Deadline.tasks_shutdown_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean) |
 | `agents delete`, `Agents::shutdown`, any number of agents | 2·`GRACE` + `POLL` | [`Bruh.Lifecycle.Deadline.retire_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean) |
 | `Agents::suspend` | 3·`GRACE` + `POLL` | [`Bruh.Lifecycle.Deadline.agents_suspend_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean) |
-| Suspension of a hosted conversation whose session resources close within `R` | 5·`GRACE` + 2·`POLL` + `R` | [`Bruh.Lifecycle.Deadline.conversation_suspend_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean) |
+| Suspension of a hosted conversation, any number of agents | 5·`GRACE` + 2·`POLL` + `RESOURCES_DEADLINE` (14.04 s) | [`Bruh.Lifecycle.Deadline.conversation_suspend_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean) |
+| Close of a hosted conversation, any number of agents | 4·`GRACE` + 2·`POLL` + `RESOURCES_DEADLINE` (12.04 s) | [`Bruh.Lifecycle.Deadline.conversation_close_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean) |
+| A host's suspension or close of any number of conversations | that of one conversation | [`Bruh.Lifecycle.Deadline.hub_suspend_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean), [`Bruh.Lifecycle.Deadline.hub_close_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean) |
 | Exit of a frontend that owns its work | `TEARDOWN` + `RUNTIME_SHUTDOWN` (12 s) | [`Bruh.Lifecycle.Deadline.frontend_exit_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean) |
 | Any frontend once its watchdog is armed | `EXIT_LIMIT` (15 s) | [`Bruh.Lifecycle.Deadline.watchdog_bounds_exit`](../../proofs/Bruh/Lifecycle/Deadline.lean) |
 
 `GRACE` is `process::GRACE` and `POLL` the 20 ms at which a stop looks again;
 `TEARDOWN` (10 s), `RUNTIME_SHUTDOWN` (2 s) and `EXIT_LIMIT` are the
-frontends'. The terms are transcribed by hand from the functions they name,
+frontends'; `RESOURCES_DEADLINE` (4 s) is what a hosted session's resources
+get to close. The terms are transcribed by hand from the functions they name,
 and only awaits take time in the model: synchronous code and scheduling delay
-do not.
+do not. A hosted conversation's close joins every task of the conversation
+and closes its session messaging; neither has a deadline of its own (#156). The
+conversation's terms take as instant each task reaching its end once the
+conversation is closed (its root's task the close of the session, a watcher
+the end of the refresh it is in) and the close of the messaging, and count
+the session's close from there.
 
 **Proved: after the close, nothing is left waiting.** Once an operation table
 is closed no operation is open and none can become open
@@ -227,10 +254,11 @@ result handed out exactly once
 the agent accepts at most one completion notice per task
 ([`Bruh.Lifecycle.Tasks.one_notice`](../../proofs/Bruh/Lifecycle/TasksResults.lean));
 a task that ended with an uncollected result and an undelivered notice has
-its completion marker queued or about to be, given that no marker is drained
-while its task is observed, which the agent's loop ensures by draining only
-between model steps
-([`Bruh.Lifecycle.Tasks.notice_is_owed`](../../proofs/Bruh/Lifecycle/TasksResults.lean));
+its completion marker queued or about to be, or is still observed by
+something whose end queues it: a marker drained while its task is observed is
+queued again by the last observer to go
+([`Bruh.Lifecycle.Tasks.notice_is_owed`](../../proofs/Bruh/Lifecycle/TasksResults.lean),
+[`Bruh.Lifecycle.Tasks.observed_marker_is_queued_again`](../../proofs/Bruh/Lifecycle/TasksResults.lean));
 and the table produces at most one `TaskStarted` and one `TaskSettled` per
 task, never the second without the first
 ([`Bruh.Lifecycle.Tasks.journal_facts_once`](../../proofs/Bruh/Lifecycle/TasksResults.lean)).
@@ -471,9 +499,20 @@ session closes gracefully (concurrently, so the bound is one grace, not one per
 session), a final `process::shutdown` runs, and the process exits 0. A second
 signal exits at once. A suspending stop first halts every session's root turn
 (suspended where it is) and only then starts any session's grace, so no turn
-takes another step while processes anywhere are signalled. A session's
-resources (MCP servers, computer connections, configuration) get 4 s to close
+takes another step while processes anywhere are signalled.
+Known gap: #152.
+A session's resources (MCP servers, computer connections, configuration) get 4 s to close
 (`RESOURCES_DEADLINE`, twice the grace); what has not closed by then is dropped.
+Proved for the awaits of the close: any number of sessions take what one does,
+at most 14.04 s when suspending and 12.04 s when closing
+([`Bruh.Lifecycle.Deadline.hub_suspend_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean),
+[`Bruh.Lifecycle.Deadline.hub_close_bound`](../../proofs/Bruh/Lifecycle/Deadline.lean)).
+That is the sessions' close alone. The rest of the daemon's stop (the server's
+own waits before it, the host's MCP servers and the final `process::shutdown`
+after it) shares the watchdog's 15 s with it, and the terminal's embedded host
+gives its whole teardown `TEARDOWN` (10 s), less than either figure: a close
+that takes its worst case is cut, and the hard phase runs
+([`Bruh.Lifecycle.Deadline.conversation_bounds_ms`](../../proofs/Bruh/Lifecycle/Deadline.lean)).
 
 ## When bruh dies without running anything
 

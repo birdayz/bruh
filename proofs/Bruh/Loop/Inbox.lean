@@ -6,10 +6,10 @@ Models `crates/core/src/inbox.rs` (the one core-owned input authority, `docs/spe
 
 What is modelled
 * `Entry` and its two predicates `is_feedback` / `is_stale` (inbox.rs:24-49).
-* `Inbox::drain_tracked` (inbox.rs:1711-1761): one bounded slice per boundary.
-* The queue as a system: producers enqueue at the back (inbox.rs:149-174, 813-821, 1696-1704),
-  the agent drains at a boundary (agent.rs:1897 -> agent.rs:2936-3045), an idle agent claims the
-  next command (inbox.rs:209-233, 1475-1485) and finishes it (inbox.rs:1506-1518).
+* `Inbox::drain_tracked` (inbox.rs:1767-1817): one bounded slice per boundary.
+* The queue as a system: producers enqueue at the back (inbox.rs:149-174, 809-817, 1752-1760),
+  the agent drains at a boundary (agent.rs:1904 -> agent.rs:2949-3058), an idle agent claims the
+  next command (inbox.rs:209-233, 1531-1541) and finishes it (inbox.rs:1562-1574).
 
 What the model hides (abstractions)
 * Text, origins and plugin payloads: an entry is an id, a kind and its byte count.
@@ -35,28 +35,28 @@ inductive Kind where
   /-- `Entry::TaskFinished` (feedback, inbox.rs:35). -/
   | marker
   /-- `Entry::Plugin` whose generation is not the queue's (inbox.rs:46-48): drained for
-  disposition only, never delivered (agent.rs:2974-2983). -/
+  disposition only, never delivered (agent.rs:2987-2996). -/
   | stale
   /-- `Entry::Action`: an idle-only command, a FIFO barrier for later user intents. -/
   | action
   /-- `Entry::Action` holding `Action::Compact`: an idle-only command that
   `Inbox::request_compaction_for` may make eligible at the next complete-history boundary
-  (inbox.rs:1347-1349, 1375-1383, 1490-1504), out of command order. -/
+  (inbox.rs:1403-1405, 1431-1439, 1546-1560), out of command order. -/
   | compact
   deriving DecidableEq, Repr
 
-/-- `matches!(next.entry, Entry::Action(_))` (inbox.rs:1724). -/
+/-- `matches!(next.entry, Entry::Action(_))` (inbox.rs:1780). -/
 def Kind.isAction : Kind → Bool
   | .action | .compact => true
   | _ => false
 
-/-- `next.is_feedback() || stale` (inbox.rs:1729-1730): not subject to the user-intent barrier. -/
+/-- `next.is_feedback() || stale` (inbox.rs:1785-1786): not subject to the user-intent barrier. -/
 def Kind.passes : Kind → Bool
   | .feedback | .marker | .stale => true
   | _ => false
 
 /-- One queued `Envelope` (inbox.rs:52-57). `id` is the enqueue sequence; `bytes` is `next_bytes`
-(inbox.rs:1734-1739). -/
+(inbox.rs:1790-1795). -/
 structure Entry where
   id : Nat
   kind : Kind
@@ -64,15 +64,15 @@ structure Entry where
   deriving DecidableEq, Repr
 
 /-- The user-intent ordering class: human input and idle-only commands
-(docs/specs/scheduling.md:223; the complement of crates/core/src/inbox.rs:1729-1730). -/
+(docs/specs/scheduling.md:237; the complement of crates/core/src/inbox.rs:1785-1786). -/
 def Entry.intent (e : Entry) : Bool := !e.kind.passes
 
-/-- The current-work-feedback class plus stale entries (docs/specs/scheduling.md:227;
-crates/core/src/inbox.rs:1729-1730). -/
+/-- The current-work-feedback class plus stale entries (docs/specs/scheduling.md:241;
+crates/core/src/inbox.rs:1785-1786). -/
 def Entry.passes (e : Entry) : Bool := e.kind.passes
 
 /--
-Models the loop of `Inbox::drain_tracked` (crates/core/src/inbox.rs:1720-1745).
+Models the loop of `Inbox::drain_tracked` (crates/core/src/inbox.rs:1776-1801).
 
 `M` = `MAX_DRAIN_ENTRIES` (inbox.rs:19), `B` = `MAX_DRAIN_BYTES` (inbox.rs:21),
 `blocked` = `user_blocked`, `n` = `out.len()`, `bytes` = the running byte count.
@@ -82,18 +82,18 @@ def drainAux (M B : Nat) : Bool → Nat → Nat → List Entry → List Entry ×
   | _, _, _, [] => ([], [])
   | blocked, n, bytes, e :: rest =>
     if M ≤ n then ([], e :: rest)                              -- `while out.len() < MAX_DRAIN_ENTRIES`
-    else if e.kind.isAction then                               -- inbox.rs:1724-1728
+    else if e.kind.isAction then                               -- inbox.rs:1780-1784
       let r := drainAux M B true n bytes rest
       (r.1, e :: r.2)
-    else if blocked && !e.kind.passes then                     -- inbox.rs:1730-1733
+    else if blocked && !e.kind.passes then                     -- inbox.rs:1786-1789
       let r := drainAux M B blocked n bytes rest
       (r.1, e :: r.2)
-    else if n ≠ 0 ∧ B < bytes + e.bytes then ([], e :: rest)   -- inbox.rs:1740-1742
+    else if n ≠ 0 ∧ B < bytes + e.bytes then ([], e :: rest)   -- inbox.rs:1796-1798
     else
       let r := drainAux M B blocked (n + 1) (bytes + e.bytes) rest
-      (e :: r.1, r.2)                                          -- inbox.rs:1743-1744
+      (e :: r.1, r.2)                                          -- inbox.rs:1799-1800
 
-/-- `Inbox::drain_tracked` from its initial loop state (inbox.rs:1713-1718): `blocked` is
+/-- `Inbox::drain_tracked` from its initial loop state (inbox.rs:1769-1774): `blocked` is
 `Queue::user_intents_blocked` (inbox.rs:235-239), a running command of this generation. -/
 def drain (M B : Nat) (blocked : Bool) (q : List Entry) : List Entry × List Entry :=
   drainAux M B blocked 0 0 q
@@ -152,7 +152,7 @@ theorem drainAux_rest_sublist (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Ent
           · simp
           · exact (ih b (n + 1) (by_ + e.bytes)).cons e
 
-/-- A command is never drained as input (`unreachable!` at agent.rs:3025). -/
+/-- A command is never drained as input (`unreachable!` at agent.rs:3038). -/
 theorem drainAux_no_action (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Entry) :
     ∀ e ∈ (drainAux M B b n by_ q).1, e.kind.isAction = false := by
   induction q generalizing b n by_ with
@@ -265,7 +265,7 @@ theorem drainAux_filter_intent (M B : Nat) (b : Bool) (n by_ : Nat) (q : List En
             · simp [hi, ih b (n + 1) (by_ + e.bytes)]
             · simp [hi, ih b (n + 1) (by_ + e.bytes)]
 
-/-- The entry bound of one boundary (`MAX_DRAIN_ENTRIES`, inbox.rs:19, 1720). -/
+/-- The entry bound of one boundary (`MAX_DRAIN_ENTRIES`, inbox.rs:19, 1776). -/
 theorem drainAux_length (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Entry) :
     n + (drainAux M B b n by_ q).1.length ≤ max M n := by
   induction q generalizing b n by_ with
@@ -287,7 +287,7 @@ theorem drainAux_length (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Entry) :
 /-- Proof-side: sum of the byte counts of a slice. -/
 def bytesOf (l : List Entry) : Nat := (l.map Entry.bytes).sum
 
-/-- The byte bound of one boundary (`MAX_DRAIN_BYTES`, inbox.rs:21, 1740): once the slice is
+/-- The byte bound of one boundary (`MAX_DRAIN_BYTES`, inbox.rs:21, 1796): once the slice is
 nonempty it never grows past the budget. -/
 theorem drainAux_bytes (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Entry) (hn : n ≠ 0)
     (h : by_ ≤ B) : by_ + bytesOf (drainAux M B b n by_ q).1 ≤ B := by
@@ -320,7 +320,7 @@ def hasEligible : Bool → List Entry → Bool
     else true
 
 /-- Progress: an eligible entry is drained even when it alone exceeds the byte budget
-(inbox.rs:1740 `!out.is_empty() &&`), so an oversized head cannot wedge the queue. -/
+(inbox.rs:1796 `!out.is_empty() &&`), so an oversized head cannot wedge the queue. -/
 theorem drainAux_progress (M B : Nat) (b : Bool) (by_ : Nat) (q : List Entry) (hM : 0 < M)
     (h : hasEligible b q = true) : (drainAux M B b 0 by_ q).1 ≠ [] := by
   induction q generalizing b with
@@ -434,7 +434,7 @@ theorem drainAux_position_lt (M B : Nat) (b : Bool) (by_ : Nat) (pre post : List
 /-! ## The queue as a system -/
 
 /-- The strict FIFO part of the user-intent class: human input and every command except a
-compaction, which `context.compact` may expedite (crates/core/src/inbox.rs:1490-1504). -/
+compaction, which `context.compact` may expedite (crates/core/src/inbox.rs:1546-1560). -/
 def Entry.fifo (e : Entry) : Bool := e.intent && e.kind != .compact
 
 /-- Authoritative queue state (`Queue`, crates/core/src/inbox.rs:123-146) with ghost history. -/
@@ -442,12 +442,12 @@ structure Sys where
   /-- `Queue::entries`. -/
   queue : List Entry := []
   /-- Ghost: what the agent took, in the order it took it: drained input slices
-  (agent.rs:2937) and claimed commands (inbox.rs:218-233). -/
+  (agent.rs:2950) and claimed commands (inbox.rs:218-233). -/
   log : List Entry := []
   /-- Ghost: everything producers enqueued, in enqueue order. -/
   sent : List Entry := []
   /-- Ghost: entries a producer or owner removed before the agent took them (`Inbox::withdraw`,
-  inbox.rs:970-1001; `settle_messages`, inbox.rs:612-614), each with an explicit disposition. -/
+  inbox.rs:989-1020; `settle_messages`, inbox.rs:608-610), each with an explicit disposition. -/
   withdrawn : List Entry := []
   /-- Ghost: entries of a drained slice dropped by a failed commit (`FStep.drainFail`). -/
   dropped : List Entry := []
@@ -468,11 +468,11 @@ inductive Step (M B : Nat) : Sys → Label → Sys → Prop
   | enqueue (s : Sys) (k : Kind) (by_ : Nat) :
       Step M B s .enqueue { s with
         queue := s.queue ++ [⟨s.next, k, by_⟩], sent := s.sent ++ [⟨s.next, k, by_⟩], next := s.next + 1 }
-  /-- The agent accepts one bounded slice at a boundary (`Agent::accept_inbox`, agent.rs:2936). -/
+  /-- The agent accepts one bounded slice at a boundary (`Agent::accept_inbox`, agent.rs:2949). -/
   | drain (s : Sys) :
       Step M B s .drain { s with
         queue := (drain M B s.running s.queue).2, log := s.log ++ (drain M B s.running s.queue).1 }
-  /-- An idle agent claims the next command (`Inbox::start_action`, inbox.rs:1475-1485): no
+  /-- An idle agent claims the next command (`Inbox::start_action`, inbox.rs:1531-1541): no
   command is running and the first entry that is neither feedback nor stale is a command
   (`Queue::next_action_index`, inbox.rs:209-216). -/
   | startAction (s : Sys) (pre post : List Entry) (a : Entry) :
@@ -480,13 +480,13 @@ inductive Step (M B : Nat) : Sys → Label → Sys → Prop
       (∀ e ∈ pre, e.passes = true) →
       Step M B s .startAction { s with queue := pre ++ post, log := s.log ++ [a], running := true }
   /-- A requested compaction is claimed at a complete-history boundary wherever it is queued
-  (`Inbox::start_context_compaction`, inbox.rs:1490-1504). -/
+  (`Inbox::start_context_compaction`, inbox.rs:1546-1560). -/
   | startCompaction (s : Sys) (pre post : List Entry) (c : Entry) :
       s.running = false → s.queue = pre ++ c :: post → c.kind = .compact →
       Step M B s .startCompaction { s with queue := pre ++ post, log := s.log ++ [c], running := true }
-  /-- `Inbox::finish_action` (inbox.rs:1506-1518). -/
+  /-- `Inbox::finish_action` (inbox.rs:1562-1574). -/
   | finishAction (s : Sys) : Step M B s .finishAction { s with running := false }
-  /-- A producer or owner removes a still-queued entry (`Inbox::withdraw`, inbox.rs:970-1001). -/
+  /-- A producer or owner removes a still-queued entry (`Inbox::withdraw`, inbox.rs:989-1020). -/
   | withdraw (s : Sys) (pre post : List Entry) (e : Entry) :
       s.queue = pre ++ e :: post →
       Step M B s .withdraw { s with queue := pre ++ post, withdrawn := s.withdrawn ++ [e] }
@@ -876,7 +876,7 @@ theorem feedback_accepted_within {M B : Nat} (hM : 0 < M) {k : Nat} {s t : Sys}
 /-! ## What a failed journal commit does (refutation of unconditional "no loss") -/
 
 /-- A failed append removes only the attempted prefix of the eligible slice. The
-per-entry appends return on failure (agent.rs:2955, agent.rs:3015 at the citation pin);
+per-entry appends return on failure (agent.rs:2968, agent.rs:3028 at the citation pin);
 #144 now restores the unattempted entries instead of dropping them. The `k + 1`
 entry cap models stopping just after attempting entry `k` while retaining the
 unattempted entries in their original positions. -/

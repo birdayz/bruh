@@ -13,17 +13,17 @@ What is modelled
 * Admission (`Inbox::admit_message`, inbox.rs:450-508): identity check and enqueue in one
   critical section of the queue lock; the entry carries the generation (inbox.rs:498-500).
 * Acceptance in two steps, as in the code: the agent drains the entry (`drain_tracked`,
-  inbox.rs:1711-1761) and later commits it and publishes acceptance (`Agent::accept_inbox`,
-  crates/core/src/agent.rs:2972-3024; `Inbox::accepted_delivery`, inbox.rs:663-679;
+  inbox.rs:1767-1817) and later commits it and publishes acceptance (`Agent::accept_inbox`,
+  crates/core/src/agent.rs:2985-3037; `Inbox::accepted_delivery`, inbox.rs:659-675;
   `Ledger::accept`, messaging.rs:204-229). An entry of another generation is discarded instead
-  (agent.rs:2974-2983; `Ledger::discard`, messaging.rs:252-272).
-* The turn's end (`Inbox::finish_message_turn`, inbox.rs:530-536; `Ledger::settle`,
-  messaging.rs:274-321): a completed turn settles accepted requests; a failed or stopped one also
+  (agent.rs:2987-2996; `Ledger::discard`, messaging.rs:248-268).
+* The turn's end (`Inbox::finish_message_turn`, inbox.rs:526-532; `Ledger::settle`,
+  messaging.rs:270-317): a completed turn settles accepted requests; a failed or stopped one also
   settles and withdraws unread requests; notes stay queued.
 * Revocation by an owner handle (`Recipient::revoke`, messaging.rs:111-113; `revoke_messages`,
-  inbox.rs:538-545, with the identity check at inbox.rs:600-602), the end of the agent
-  (`close_messages`, inbox.rs:547-554), and replacement of the conversation
-  (`replace_session_identity`, inbox.rs:1125-1179).
+  inbox.rs:534-541, with the identity check at inbox.rs:596-598), the end of the agent
+  (`close_messages`, inbox.rs:543-550), and replacement of the conversation
+  (`replace_session_identity`, inbox.rs:1152-1206).
 
 What the model hides
 * The transport, its durable receipt/outcome ledger and waiters (`crates/web/src/session_messaging.rs`):
@@ -45,7 +45,7 @@ inductive Kind where
   deriving DecidableEq, Repr
 
 /-- Where a message's inbox entry is: in `Queue::entries` (crates/core/src/inbox.rs:124), taken
-by `drain_tracked` (inbox.rs:1744), or gone. -/
+by `drain_tracked` (inbox.rs:1800), or gone. -/
 inductive Loc where
   /-- In `Queue::entries`. -/
   | queued
@@ -96,20 +96,20 @@ def set (f : Nat → Option Msg) (k : Nat) (v : Msg) : Nat → Option Msg :=
   fun i => if i = k then some v else f i
 
 /-- `Ledger::settle` for one pending entry: one `Finished` notice, no longer pending; a still
-queued entry is withdrawn (`queue.entries.retain`, inbox.rs:612-614). -/
+queued entry is withdrawn (`queue.entries.retain`, inbox.rs:608-610). -/
 def settleOne (m : Msg) : Msg :=
   { m with pend := .no, finN := m.finN + 1, entry := if m.entry = .queued then .gone else m.entry }
 
-/-- `Ledger::settle(.., queued = true, notes = true)` (crates/core/src/messaging.rs:274-321):
+/-- `Ledger::settle(.., queued = true, notes = true)` (crates/core/src/messaging.rs:270-317):
 everything pending. -/
 def settleAll (m : Msg) : Msg := if m.pend = .no then m else settleOne m
 
-/-- `Ledger::settle(Completed, .., queued = false, ..)` (crates/core/src/messaging.rs:274-321):
+/-- `Ledger::settle(Completed, .., queued = false, ..)` (crates/core/src/messaging.rs:270-317):
 accepted requests only. -/
 def settleCompleted (m : Msg) : Msg := if m.pend = .accepted then settleOne m else m
 
 /-- `Ledger::settle(Failed | Stopped, .., queued = true, notes = false)`
-(crates/core/src/messaging.rs:274-321): accepted requests and unread requests; notes stay. -/
+(crates/core/src/messaging.rs:270-317): accepted requests and unread requests; notes stay. -/
 def settleFailed (m : Msg) : Msg :=
   if m.pend = .accepted ∨ (m.pend = .unaccepted ∧ m.kind = .request) then settleOne m else m
 
@@ -121,27 +121,27 @@ def admit (s : Sys) (g : Nat) (id : Nat) (kind : Kind) : Sys :=
     { s with msg := set s.msg id ⟨kind, s.gen, .queued, .unaccepted, 0, 0, none⟩ }
   else s
 
-/-- Models `Recipient::revoke` (messaging.rs:111-113, inbox.rs:538-545, 588-631) through a
-handle captured in generation `g`: nothing for a stale handle (inbox.rs:600-602). -/
+/-- Models `Recipient::revoke` (messaging.rs:111-113, inbox.rs:534-541, 584-627) through a
+handle captured in generation `g`: nothing for a stale handle (inbox.rs:596-598). -/
 def revoke (s : Sys) (g : Nat) : Sys :=
   if s.live = true ∧ g = s.gen then { s with live := false, msg := fun i => (s.msg i).map settleAll }
   else s
 
-/-- Models `Inbox::close_messages` (inbox.rs:547-554), from `Agent::drop` (agent.rs:302-306). -/
+/-- Models `Inbox::close_messages` (inbox.rs:543-550), from `Agent::drop` (agent.rs:302-306). -/
 def close (s : Sys) : Sys := { s with live := false, msg := fun i => (s.msg i).map settleAll }
 
-/-- Models `Inbox::replace_session_identity` (inbox.rs:1125-1179): everything pending is settled
+/-- Models `Inbox::replace_session_identity` (inbox.rs:1152-1206): everything pending is settled
 `Discarded`, the generation advances, the new incarnation is live. Queued plugin entries stay,
-now stale (inbox.rs:1160-1169). -/
+now stale (inbox.rs:1184-1193). -/
 def replace (s : Sys) : Sys :=
   { gen := s.gen + 1, live := true,
     msg := fun i => (s.msg i).map (fun m =>
       if m.pend = .no then m else { m with pend := .no, finN := m.finN + 1 }) }
 
-/-- The commit of a drained entry (agent.rs:2972-3024). -/
+/-- The commit of a drained entry (agent.rs:2985-3037). -/
 def commitOne (gen : Nat) (m : Msg) : Msg :=
   if m.gen ≠ gen then
-    -- stale: discarded, never delivered (agent.rs:2974-2983; `Ledger::discard`)
+    -- stale: discarded, never delivered (agent.rs:2987-2996; `Ledger::discard`)
     if m.pend = .unaccepted then { m with entry := .gone, pend := .no, finN := m.finN + 1 }
     else { m with entry := .gone }
   else if m.pend = .unaccepted then
@@ -156,14 +156,14 @@ def commitOne (gen : Nat) (m : Msg) : Msg :=
 are critical sections of the queue lock (crates/core/src/inbox.rs:355). -/
 inductive Step : Sys → Sys → Prop
   | admit (s : Sys) (g id : Nat) (kind : Kind) : Step s (admit s g id kind)
-  /-- `drain_tracked` takes the entry (inbox.rs:1744). -/
+  /-- `drain_tracked` takes the entry (inbox.rs:1800). -/
   | drain (s : Sys) (id : Nat) (m : Msg) : s.msg id = some m → m.entry = .queued →
       Step s { s with msg := set s.msg id { m with entry := .inflight } }
   | commit (s : Sys) (id : Nat) (m : Msg) : s.msg id = some m → m.entry = .inflight →
       Step s { s with msg := set s.msg id (commitOne s.gen m) }
-  /-- `finish_message_turn(Completed)` (agent.rs:1797-1799). -/
+  /-- `finish_message_turn(Completed)` (agent.rs:1803-1805). -/
   | turnCompleted (s : Sys) : Step s { s with msg := fun i => (s.msg i).map settleCompleted }
-  /-- `finish_message_turn(Failed | Stopped)` (agent.rs:1800-1803, 1543-1550). -/
+  /-- `finish_message_turn(Failed | Stopped)` (agent.rs:1806-1809, 1549-1556). -/
   | turnFailed (s : Sys) : Step s { s with msg := fun i => (s.msg i).map settleFailed }
   | revoke (s : Sys) (g : Nat) : Step s (revoke s g)
   | close (s : Sys) : Step s (close s)

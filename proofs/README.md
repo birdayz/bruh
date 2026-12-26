@@ -82,7 +82,7 @@ task that panics (#113), the file observers.
 becomes of a result, the execution permits, and what is left after a close.
 `TaskFacts` is the batch a task's journal facts ride in; `Process` process
 groups, scopes and the graceful stop; `Deadline` the awaits of teardown and how
-long they can take; `Tree` the agents table; `Retire` a deleted agent;
+long they can take; `Tree` the agents table; `Retire` an agent being ended;
 `Handoffs` what a script execution owns; `Script` the host-call window and the
 interpreter admissions; `Daemon` a hosted conversation, its watchers and its
 reaper. A model is a total step function, an action whose guard fails changes
@@ -99,14 +99,13 @@ the counterexample refuted is proved in its place.
 |---|---|
 | `Bruh.Lifecycle.TaskFacts.code_start_never_journaled` | #102, fixed by #145; `applyCode` is historical |
 | `Bruh.Lifecycle.TaskFacts.code_settled_before_started` | #103, fixed by #145; `applyCode` is historical |
-| `Bruh.Lifecycle.Deadline.end_all_is_sequential`, `Bruh.Lifecycle.Deadline.sequential_close_exceeds_watchdog` | #109, fixed by #134; the model has not followed yet |
 | `Bruh.Config.Providers.superseded_build_is_published` | #113 |
 | `Bruh.Lifecycle.TaskFacts.code_spool_removed_before_result` | #114, fixed by #145; `applyCode` is historical |
-| `Bruh.Lifecycle.Retire.code_deleted_agent_acts` | #117, fixed by #133; the model has not followed yet |
 | `Bruh.Lifecycle.Tasks.nested_work_of_background_scripts_starves_foreground_calls` | #129 |
+| `Bruh.Lifecycle.Retire.suspend_retires_an_agent_it_did_not_ask` | #152 |
 
-`Bruh.Lifecycle.TaskFacts` and `Bruh.Lifecycle.Retire` also hold the repaired
-model (`fixed_*`), as a statement of what the fix has to achieve.
+`Bruh.Lifecycle.TaskFacts` also holds the repaired model (`fixed_*`), as a
+statement of what the fix has to achieve.
 
 Other traces mark where a guarantee ends rather than a defect, and the specs say
 so in words: `Bruh.Config.Writers.external_edit_can_be_lost`,
@@ -197,6 +196,23 @@ the ones to read; their new numbers are a guess to correct by hand. Then
 `proofs/check.sh`.
 
 `proofs/test_citations.py` tests the checker itself.
+
+### Citations not read
+
+The move of the pin from e905bffb to 07fcb912 read the citations of
+`Bruh.Lifecycle` again. These others changed text between the two commits, keep the number the
+move guessed, and have not been read against the new code. `drift` no longer
+reports them, so they are listed here until a change reads them and takes
+them off (#153):
+
+- `Durable/Inbox.lean`: `Inbox::restore_durable` and
+  `replace_session_identity`, both rewritten by #143;
+  `Durable/Machine.lean`: the recovery of an idle journal (`agent.rs`).
+- `Loop/Fencing.lean`: `replace_session_identity` (#143).
+- `Loop/Reply.lean`: `TurnReply`, its `record`, the watcher's fold and the
+  silent step, all changed by the fix for #108, and the line of
+  session-messaging.md it cites; `Loop/Requests.lean`: the answer block at a
+  turn's end.
 
 ## The audit
 

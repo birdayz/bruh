@@ -307,6 +307,11 @@ arrived. Success and failure are treated identically for waiting and batch order
 - A marker reaching a boundary while its operation is observed (a foreground
   call or collector is waiting on it) is not delivered then, and not lost: the
   last observer to go queues it again if the notice is still owed.
+  Proved for every interleaving, with no assumption on when markers are
+  drained: the notice of a finished, uncollected, unnotified task is queued,
+  about to be pushed, or owed by an observer still there
+  ([`Bruh.Lifecycle.Tasks.notice_is_owed`](../../proofs/Bruh/Lifecycle/TasksResults.lean),
+  [`Bruh.Lifecycle.Tasks.last_observer_queues_the_owed_marker`](../../proofs/Bruh/Lifecycle/TasksResults.lean)).
 - Several waiters cannot consume the same final result twice. A losing collector
   receives the normal already-collected outcome, not a new operation.
   Proved for every interleaving of collectors, completion, cancellation and

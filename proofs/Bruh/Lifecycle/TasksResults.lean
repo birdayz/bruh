@@ -7,9 +7,10 @@
   * a stored result is handed out at most once (`result_delivered_once`);
   * at most one completion notice is accepted per task (`one_notice`);
   * a finished background task whose result nobody collected and whose
-    notice was not delivered always has its completion marker queued, as long
-    as no marker is drained while the task is observed (`notice_is_owed`),
-    and the counterexample when one is (`notice_lost_when_drained_observed`);
+    notice was not delivered always has its completion marker on its way,
+    also when a marker is drained while the task is observed
+    (`notice_is_owed`, `unobserved_notice_is_queued`,
+    `observed_marker_is_queued_again`);
   * a background task is always in exactly one accounted condition: open,
     ready, collected or cancelled, and never leaves the table
     (`background_task_accounted`);
@@ -30,9 +31,12 @@ structure Res (t : Task) : Prop where
   notices_le : t.notices ≤ 1
   unnotified : t.notified = false → t.notices = 0
   /-- The completion notice of a ready, unnotified background task is on its
-      way: a marker is queued, or the worker is about to push it. -/
-  notice_owed : t.hazard = false → t.present = true → t.visible = true → t.result = true →
-    t.notified = false → (0 < t.markers ∨ t.worker = .epilogue)
+      way: a marker is queued, the worker or an observation that ended is
+      about to push it, or its last observer will. -/
+  notice_owed : t.present = true → t.visible = true → t.result = true →
+    t.notified = false →
+    (0 < t.markers ∨ t.worker = .epilogue ∨ 0 < t.requeues ∨
+      (t.markerOwed = true ∧ 0 < t.observers))
   /-- A background task that ended, was not cancelled and holds no result was
       collected, exactly once. -/
   collected_fate : t.present = true → t.visible = true → t.st.isOpen = false →
@@ -128,7 +132,12 @@ theorem res_observe {t : Task} (r : Res t) : Res t.observe := by
 
 theorem res_unobserve {t : Task} (r : Res t) : Res t.unobserve := by
   obtain ⟨r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12⟩ := r
-  unfold Task.unobserve
+  unfold Task.unobserve Task.eligible
+  constructor <;> grind [St.isOpen]
+
+theorem res_pushOwed {t : Task} (r : Res t) : Res t.pushOwed := by
+  obtain ⟨r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12⟩ := r
+  unfold Task.pushOwed
   constructor <;> grind [St.isOpen]
 
 theorem res_drain {t : Task} (r : Res t) : Res t.drain := by
@@ -192,6 +201,7 @@ theorem resAll_step (s : State) (a : Act) (inv : ResAll s) : ResAll (apply s a) 
   | unobserve i => exact forall_modAt (fun _ r => res_unobserve r) inv
   | drain i => exact forall_modAt (fun _ r => res_drain r) inv
   | drainObserved i => exact forall_modAt (fun _ r => res_drainObserved r) inv
+  | pushOwed i => exact forall_modAt (fun _ r => res_pushOwed r) inv
   | close =>
     intro t h
     simp only [apply, List.mem_map] at h
@@ -276,44 +286,93 @@ theorem background_task_accounted (acts : List Act) (t : Task)
 
 /-! ### The completion notice -/
 
-/-- A trace in which no marker is drained while its task is observed: the
-    scheduling discipline of the code. `accept_inbox` runs only between model
-    steps (agent.rs:1897), after every call of the previous response has
-    settled (`run_calls`, agent.rs:2193-2274), and an `Observation` lives only
-    inside such a call (crates/core/src/scheduling.rs:95;
-    crates/core/src/execution.rs:1534, on a hidden task). -/
-def Disciplined (acts : List Act) : Prop := ∀ a ∈ acts, ∀ i, a ≠ .drainObserved i
+/-- **`notice_is_owed`.** In every execution, a background task that ended
+    with a result nobody collected, and whose completion notice the agent has
+    not accepted, has that notice on its way: a `TaskFinished` marker is in
+    the inbox, or its worker is about to push one, or an observation that
+    ended is about to push one, or a marker was drained while something
+    observed the task and something still does. The model is never left
+    waiting for a notice that cannot come.
 
-theorem no_hazard_step (s : State) (a : Act) (ha : ∀ i, a ≠ .drainObserved i)
-    (inv : ∀ t ∈ s.tasks, t.hazard = false) : ∀ t ∈ (apply s a).tasks, t.hazard = false := by
-  have keep : ∀ (f : Task → Task), (∀ t, t.hazard = false → (f t).hazard = false) →
-      ∀ i, ∀ t ∈ modAt s.tasks i f, t.hazard = false :=
-    fun f hf i => forall_modAt (P := fun (t : Task) => t.hazard = false) hf inv
+    No scheduling discipline is assumed: a marker may be drained while its
+    task is observed (`Act.drainObserved`). `accept_inbox` runs only between
+    model steps (agent.rs:1904), after every call of the previous response has
+    settled (`run_calls`, agent.rs:2206-2287), and an `Observation` lives only
+    inside such a call (crates/core/src/scheduling.rs:95;
+    crates/core/src/execution.rs:1537, on a hidden task), so the code does not
+    do that today, and the table no longer relies on it. -/
+theorem notice_is_owed (acts : List Act) (t : Task)
+    (ht : t ∈ (run apply init acts).tasks) (hv : t.visible = true) (hr : t.result = true)
+    (hn : t.notified = false) :
+    0 < t.markers ∨ t.worker = .epilogue ∨ 0 < t.requeues ∨
+      (t.markerOwed = true ∧ 0 < t.observers) :=
+  let r := tasks_results acts t ht
+  r.notice_owed (r.visible_present hv) hv hr hn
+
+/-- **`unobserved_notice_is_queued`.** Once nothing observes such a task and
+    nobody is in the middle of pushing, its marker is in the inbox. -/
+theorem unobserved_notice_is_queued (acts : List Act) (t : Task)
+    (ht : t ∈ (run apply init acts).tasks) (hv : t.visible = true) (hr : t.result = true)
+    (hn : t.notified = false) (ho : t.observers = 0) (hw : t.worker ≠ .epilogue)
+    (hq : t.requeues = 0) : 0 < t.markers := by
+  have := notice_is_owed acts t ht hv hr hn
+  grind
+
+/-- **`last_observer_queues_the_owed_marker`.** The step the guarantee rests
+    on (`Observation::drop`, task.rs:530-550): when the last observer of a
+    ready, unnotified background task goes and a marker was drained meanwhile,
+    it decides to push the marker again, and the debt is cleared. -/
+theorem last_observer_queues_the_owed_marker (t : Task) (hp : t.present = true)
+    (hv : t.visible = true) (hr : t.result = true) (hn : t.notified = false)
+    (ho : t.observers = 1) (hm : t.markerOwed = true) :
+    t.unobserve.requeues = t.requeues + 1 ∧ t.unobserve.markerOwed = false ∧
+      t.unobserve.pushOwed.markers = t.markers + 1 := by
+  unfold Task.pushOwed Task.unobserve Task.eligible
+  grind
+
+/-- **`settled_debt_is_not_queued_again`.** An observation that ends when
+    the notice is no longer owed (the result was collected, or the notice
+    accepted) pushes nothing. -/
+theorem settled_debt_is_not_queued_again (t : Task)
+    (h : t.result = false ∨ t.notified = true) : t.unobserve.requeues = t.requeues := by
+  unfold Task.unobserve Task.eligible
+  grind
+
+/-- Proof-side: `owed_only_while_observed` is inductive. -/
+theorem owed_observed_step (s : State) (a : Act)
+    (inv : ∀ t ∈ s.tasks, t.markerOwed = true → 0 < t.observers) :
+    ∀ t ∈ (apply s a).tasks, t.markerOwed = true → 0 < t.observers := by
+  have keep : ∀ (f : Task → Task),
+      (∀ t, (t.markerOwed = true → 0 < t.observers) →
+        ((f t).markerOwed = true → 0 < (f t).observers)) →
+      ∀ i, ∀ t ∈ modAt s.tasks i f, t.markerOwed = true → 0 < t.observers :=
+    fun f hf i =>
+      forall_modAt (P := fun (t : Task) => t.markerOwed = true → 0 < t.observers) hf inv
   cases a with
   | spawn pool vis =>
     intro t h
     simp only [apply, List.mem_append, List.mem_singleton] at h
     rcases h with h | h
     · exact inv t h
-    · subst h; unfold Task.spawned; split <;> rfl
+    · subst h; unfold Task.spawned; grind
   | spawnNested =>
     intro t h
     simp only [apply, List.mem_append, List.mem_singleton] at h
     rcases h with h | h
     · exact inv t h
-    · subst h; unfold Task.spawnedNested Task.spawned; split <;> rfl
+    · subst h; unfold Task.spawnedNested Task.spawned; grind
   | reattach n =>
     intro t h
     simp only [apply, List.mem_append, List.mem_singleton] at h
     rcases h with h | h
     · exact inv t h
-    · subst h; unfold Task.reattached Task.spawned; split <;> rfl
+    · subst h; unfold Task.reattached Task.spawned; grind
   | restoreLost n =>
     intro t h
     simp only [apply, List.mem_append, List.mem_singleton] at h
     rcases h with h | h
     · exact inv t h
-    · subst h; rfl
+    · subst h; unfold Task.restoredLost; grind
   | install i => exact keep _ (by intro t h; unfold Task.install; grind) i
   | start i => exact keep _ (by intro t h; unfold Task.start; grind) i
   | finish i err => exact keep _ (by intro t h; unfold Task.finish; grind) i
@@ -329,7 +388,8 @@ theorem no_hazard_step (s : State) (a : Act) (ha : ∀ i, a ≠ .drainObserved i
   | observe i => exact keep _ (by intro t h; unfold Task.observe; grind) i
   | unobserve i => exact keep _ (by intro t h; unfold Task.unobserve; grind) i
   | drain i => exact keep _ (by intro t h; unfold Task.drain Task.eligible Task.settle; grind) i
-  | drainObserved i => exact absurd rfl (ha i)
+  | drainObserved i => exact keep _ (by intro t h; unfold Task.drainObserved; grind) i
+  | pushOwed i => exact keep _ (by intro t h; unfold Task.pushOwed; grind) i
   | close =>
     intro t h
     simp only [apply, List.mem_map] at h
@@ -338,39 +398,48 @@ theorem no_hazard_step (s : State) (a : Act) (ha : ∀ i, a ≠ .drainObserved i
     unfold Task.closeOne; grind
   | interruptClose => exact inv
 
-/-- **`notice_is_owed`.** In every disciplined execution, a background task
-    that ended with a result nobody collected, and whose completion notice the
-    agent has not accepted, has that notice on its way: a `TaskFinished`
-    marker is in the inbox, or its worker is about to push one. The model is
-    never left waiting for a notice that cannot come. -/
-theorem notice_is_owed (acts : List Act) (hd : Disciplined acts) (t : Task)
-    (ht : t ∈ (run apply init acts).tasks) (hv : t.visible = true) (hr : t.result = true)
-    (hn : t.notified = false) : 0 < t.markers ∨ t.worker = .epilogue := by
-  have r := tasks_results acts t ht
-  have hz : t.hazard = false := by
-    have := invariant_run_of apply (fun s => ∀ t ∈ s.tasks, t.hazard = false)
-      (fun a => ∀ i, a ≠ .drainObserved i) no_hazard_step acts init hd
-      (by intro t h; simp [init] at h)
-    exact this t ht
-  exact r.notice_owed hz (r.visible_present hv) hv hr hn
+/-- **`owed_only_while_observed`.** `marker_owed` is set only while something
+    observes the task: the last observer clears it, so a later observation
+    never queues a marker for a drain it did not see. -/
+theorem owed_only_while_observed (acts : List Act) (t : Task)
+    (ht : t ∈ (run apply init acts).tasks) (hm : t.markerOwed = true) : 0 < t.observers :=
+  invariant_run apply (fun s => ∀ t ∈ s.tasks, t.markerOwed = true → 0 < t.observers)
+    owed_observed_step acts init (by intro t h; simp [init] at h) t ht hm
 
-/-- The undisciplined trace: a background task is observed, finishes, its
-    marker is drained while it is still observed (so it is discarded:
-    agent.rs:3034-3039), and the observer goes away without collecting
-    (`Observation::drop` only wakes, task.rs:527-537). -/
-def noticeLostTrace : List Act :=
-  [.spawn .bg true, .install 0, .start 0, .observe 0, .finish 0 false, .push 0,
+/-- `a_marker_drained_while_observed_is_queued_again` (task.rs:2494-2507): two
+    observers, the marker drained while both observe, the first goes, then the
+    second, which pushes the marker again. -/
+def owedMarkerTrace : List Act :=
+  [.spawn .bg true, .install 0, .start 0, .observe 0, .observe 0, .finish 0 false, .push 0,
    .drainObserved 0, .unobserve 0]
 
-/-- **`notice_lost_when_drained_observed`.** Without the discipline the
-    guarantee fails: after `noticeLostTrace` the task is ready, unnotified and
-    unobserved, no marker is queued and no worker will push one. Nothing will
-    ever tell the model. (Latent: no code path drains during an observation
-    today.) -/
-theorem notice_lost_when_drained_observed :
-    (run apply init noticeLostTrace).tasks.map
-      (fun t => (t.visible, t.result, t.notified, t.observers, t.markers, t.worker)) =
-    [(true, true, false, 0, 0, Worker.gone)] := by
+/-- Proof-side: what the checked executions below read off the one task. -/
+abbrev noticeView (s : State) : List (Nat × Nat × Bool × Nat × Bool × Nat) :=
+  s.tasks.map (fun t => (t.markers, t.requeues, t.markerOwed, t.observers, t.notified, t.notices))
+
+/-- **`observed_marker_is_queued_again`.** The execution of the code's test:
+    after the drain and the first observer's drop no marker is queued and
+    the debt is recorded; the last observer's drop queues the marker again;
+    the agent then accepts the notice, once. Before the fix for #117 this
+    execution ended with nothing that would ever tell the model. -/
+theorem observed_marker_is_queued_again :
+    noticeView (run apply init owedMarkerTrace) = [(0, 0, true, 1, false, 0)] ∧
+    noticeView (run apply init (owedMarkerTrace ++ [.unobserve 0])) =
+      [(0, 1, false, 0, false, 0)] ∧
+    noticeView (run apply init (owedMarkerTrace ++ [.unobserve 0, .pushOwed 0])) =
+      [(1, 0, false, 0, false, 0)] ∧
+    noticeView (run apply init (owedMarkerTrace ++ [.unobserve 0, .pushOwed 0, .drain 0])) =
+      [(0, 0, false, 0, true, 1)] :=
+  ⟨by decide, by decide, by decide, by decide⟩
+
+/-- **`collected_owed_marker_is_not_queued_again`.**
+    `an_owed_marker_collected_while_observed_is_not_queued_again`
+    (task.rs:2512-2522): the result is collected before the observer goes, so
+    its drop queues nothing. -/
+theorem collected_owed_marker_is_not_queued_again :
+    noticeView (run apply init
+      [.spawn .bg true, .install 0, .start 0, .observe 0, .finish 0 false, .push 0,
+       .drainObserved 0, .collect 0, .unobserve 0]) = [(0, 0, false, 0, false, 0)] := by
   decide
 
 /-! ### Observing is not owning -/
@@ -385,7 +454,7 @@ theorem dropping_an_observer_cancels_nothing (t : Task) :
     t.unobserve.aborted = t.aborted ∧ t.unobserve.result = t.result ∧
     t.unobserve.present = t.present := by
   unfold Task.unobserve
-  split <;> simp
+  grind
 
 /-- **`collecting_open_work_changes_nothing`.** A collect that finds the
     task still queued or running (`tasks collect` with `now` or `wait_ms`, a
@@ -453,6 +522,7 @@ theorem terminal_is_final (s : State) (a : Act) (j : Nat) (t : Task)
   | unobserve i => exact via i _ (by unfold Task.unobserve; grind)
   | drain i => exact via i _ (by unfold Task.drain Task.eligible Task.settle; grind)
   | drainObserved i => exact via i _ (by unfold Task.drainObserved; grind)
+  | pushOwed i => exact via i _ (by unfold Task.pushOwed; grind)
   | close =>
     refine ⟨t.closeOne, by simp [apply, hj], ?_⟩
     unfold Task.closeOne; grind
