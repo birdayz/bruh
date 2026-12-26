@@ -189,13 +189,15 @@ pub fn fork_with_prepublication(
     let staging_lease = Leased::take(temporary.as_file().try_clone()?)?;
     let mut journal = Journal::create(temporary.as_file().try_clone()?, meta)?;
     journal.append_each(records)?;
+    let boundary = bruh_core::durable::Durable::copy_boundary(records);
+    journal.append_each(boundary.as_slice())?;
     journal.sync()?;
     temporary.as_file().sync_all()?;
     // Use the shared decoder, not a clone of live Items: validation and skipped
     // image/presentation fields must agree on the first fork and its reopening.
     let normalized = load(temporary.path())?;
     ensure!(
-        normalized.records.len() == records.len(),
+        normalized.records.len() == records.len() + usize::from(boundary.is_some()),
         "fork codec changed the logical cutoff"
     );
     drop(normalized);

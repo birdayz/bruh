@@ -50,6 +50,7 @@ impl Entry {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Envelope {
+    order: u64,
     pub input_id: Option<u64>,
     pub entry: Entry,
     /// Where this entry is kept durably until it is accepted (RFC 0035).
@@ -122,6 +123,7 @@ impl std::ops::Deref for Envelope {
 #[derive(Default)]
 struct Queue {
     entries: VecDeque<Envelope>,
+    next_entry: u64,
     /// The current journal's durable inbox, when it has one.
     durable: Option<Arc<dyn crate::session::DurableInbox>>,
     delivery: crate::delivery::Ledger,
@@ -165,7 +167,9 @@ impl Queue {
             )),
             Entry::Action(_) => None,
         };
+        self.next_entry += 1;
         self.entries.push_back(Envelope {
+            order: self.next_entry,
             input_id,
             entry,
             stored,
@@ -951,6 +955,12 @@ impl Inbox {
                 merged.push_back(entry);
             }
             merged.extend(missing.map(|(_, entry)| entry));
+            // A subsequent failed drain restores envelopes by queue order.
+            // Delivery IDs are separate and do not change on reload.
+            for entry in &mut merged {
+                queue.next_entry += 1;
+                entry.order = queue.next_entry;
+            }
             queue.entries = merged;
         }
         // A deferred writer can open its store late. Publish it only after
@@ -1808,7 +1818,7 @@ impl Inbox {
     /// Commands block subsequent user intent, not current-work feedback. Stale
     /// native input is also acquired for disposition, never model delivery. The
     /// first entry always moves even if it alone exceeds the byte budget.
-    pub(crate) fn drain_tracked(&self) -> (Vec<Envelope>, crate::delivery::Acceptance) {
+    pub(crate) fn drain_tracked(&self) -> Drained {
         let mut queue = self.inner.queue.lock().unwrap();
         let mut user_blocked = queue.user_intents_blocked();
         let generation = queue.generation;
@@ -1853,48 +1863,70 @@ impl Inbox {
                 self.inner.wake.notify_one();
             }
         }
-        let acceptance = crate::delivery::Acceptance {
-            inbox: self.clone(),
-            ids: out.iter().filter_map(|entry| entry.input_id).collect(),
-        };
-        (out, acceptance)
-    }
-
-    /// Put entries drained but never accepted back at the front of the queue,
-    /// in their order. Within each ordering class a drained slice precedes
-    /// everything still queued, so this restores the order it was taken in.
-    /// Notify observers without waking the runner: whoever drained the slice
-    /// is stopping. A concurrent revocation can have discarded an input while
-    /// its envelope was out of the queue, so restore only inputs still queued.
-    pub(crate) fn requeue_front(&self, entries: Vec<Envelope>) {
-        if entries.is_empty() {
-            return;
-        }
-        let mut queue = self.inner.queue.lock().unwrap();
-        let mut changed = false;
-        for envelope in entries.into_iter().rev() {
-            if envelope.input_id.is_none_or(|id| {
-                queue
-                    .delivery
-                    .inputs
-                    .iter()
-                    .any(|input| input.id == id && input.state == crate::delivery::State::Queued)
-            }) {
-                queue.entries.push_front(envelope);
-                changed = true;
-            }
-        }
-        if changed {
-            queue.revision += 1;
-            drop(queue);
-            self.notify_changed();
+        Drained {
+            pending: out.into(),
+            acceptance: crate::delivery::Acceptance {
+                inbox: self.clone(),
+                ids: Vec::new(),
+            },
         }
     }
 
     #[cfg(test)]
     pub(crate) fn drain(&self) -> Vec<Entry> {
-        let (entries, _acceptance) = self.drain_tracked();
-        entries.into_iter().map(|envelope| envelope.entry).collect()
+        self.drain_tracked()
+            .map(|envelope| envelope.entry)
+            .collect()
+    }
+}
+
+/// An input slice acquired by the driver. Only attempted entries belong to
+/// the delivery guard; an early return puts the unattempted tail back.
+pub(crate) struct Drained {
+    pending: VecDeque<Envelope>,
+    acceptance: crate::delivery::Acceptance,
+}
+
+impl Iterator for Drained {
+    type Item = Envelope;
+
+    fn next(&mut self) -> Option<Envelope> {
+        let envelope = self.pending.pop_front()?;
+        self.acceptance.ids.extend(envelope.input_id);
+        Some(envelope)
+    }
+}
+
+impl Drained {
+    /// Restore the current envelope if its own append was not attempted.
+    pub(crate) fn retry(&mut self, envelope: Envelope) {
+        if envelope.input_id.is_some() {
+            debug_assert_eq!(self.acceptance.ids.last().copied(), envelope.input_id);
+            self.acceptance.ids.pop();
+        }
+        self.pending.push_front(envelope);
+    }
+}
+
+impl Drop for Drained {
+    fn drop(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let inbox = &self.acceptance.inbox;
+        let mut queue = inbox.inner.queue.lock().unwrap();
+        // A slice can skip blocked actions/human inputs. Restore their exact
+        // order relative to the tail and any arrivals during acceptance.
+        // This is not a producer submission. Advancing its revision would
+        // defeat the driver's no-progress park after a failed commit.
+        queue.entries.append(&mut self.pending);
+        queue
+            .entries
+            .make_contiguous()
+            .sort_unstable_by_key(|envelope| envelope.order);
+        drop(queue);
+        inbox.notify_changed();
+        inbox.inner.wake.notify_one();
     }
 }
 

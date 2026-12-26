@@ -3,14 +3,15 @@
 
   A background task is recorded in its agent's journal by three facts
   (crates/core/src/durable.rs:73-80): `TaskStarted`, `TaskNotified`,
-  `TaskSettled`. The operation table produces them (task.rs:1467-1482, 1549,
+  `TaskSettled`. Before the fix, the operation table produced them (task.rs:1467-1482, 1549,
   275-290) and the agent commits them with its next batch
   (`Tasks::take_facts`, task.rs:928-939; `Agent::commit_state`,
-  agent.rs:3250-3320). This file models that queue for one task: the queue
+  agent.rs:3250-3320). Those ranges refer to the old code. The model describes
+  one task: the queue
   treats tasks independently (`take_facts` partitions `started` element by
   element and takes `facts` whole), so one task's facts are a projection.
 
-  Refuted, each by a trace of the code's queue (`applyCode`):
+  Refuted, each by a trace of the original queue (`applyCode`):
   * `code_settled_before_started` (G2) — `TaskSettled` is journaled before the
     task's `TaskStarted`;
   * `code_start_never_journaled` (G1) — a `TaskStarted` keyed on a call whose
@@ -18,9 +19,11 @@
   * `code_spool_removed_before_result` (G3) — a settled task's spool is removed
     by a batch that does not hold the result of the call that collected it.
 
-  Proved, for the repaired queue (`applyFixed`, the minimal fix proposed in the
-  report): `fixed_started_first`, `fixed_start_is_released`,
-  `fixed_spool_after_result`.
+  Proved for the proposed repair (`applyFixed`): `fixed_started_first`,
+  `fixed_start_is_released`, `fixed_spool_after_result`. This is a
+  specification of the release rules, not a transcription of the Rust fix.
+  The transcription and its line citations still describe the pinned,
+  historical queue.
 -/
 import Bruh.Lifecycle.Basic
 
@@ -83,7 +86,7 @@ def keyOk (calls : List Nat) : Option Nat → Bool
   | none => true
   | some c => calls.contains c
 
-/-! ## The queue as the code has it -/
+/-! ## The historical queue and its counterexamples -/
 
 /-- `take_facts` + `commit_state`: the batch is the results, then the
     `TaskStarted` facts whose call is among them, then *every* other fact
@@ -217,22 +220,21 @@ theorem code_spool_removed_before_result :
     q.spoolGone = true ∧ q.committed.contains 5 = false := by
   decide
 
-/-! ## The repaired queue -/
+/-! ## The repair specification -/
 
-/-- Part of the repair (no such code yet; it would replace the whole-queue
-    take of `take_facts`, task.rs:928-939): the longest prefix of held facts
-    whose justifying call is committed. -/
+/-- Proof-side: the longest prefix of held facts whose justifying call is committed. -/
 def releasable (calls : List Nat) : List (Option Nat × Kind) → List (Option Nat × Kind)
   | [] => []
   | p :: rest => if keyOk calls p.1 then p :: releasable calls rest else []
 
-/-- Part of the repair (as `releasable`; task.rs:928-939): what stays queued. -/
+/-- Proof-side: what the repair specification leaves queued. -/
 def remaining (calls : List Nat) : List (Option Nat × Kind) → List (Option Nat × Kind)
   | [] => []
   | p :: rest => if keyOk calls p.1 then remaining calls rest else p :: rest
 
-/-- The repair, three small changes to `promote` (task.rs:1444-1491) and
-    `take_facts` (task.rs:928-939):
+/-- Proof-side: the repair specification for the historical queue at
+    `crates/core/src/task.rs:1444-1491` and `crates/core/src/task.rs:928-939`.
+    It states three release rules:
     1. a `TaskStarted` whose receipt's call is already committed waits for no
        call (`promote`);
     2. a task's other facts are released only once its `TaskStarted` is, in

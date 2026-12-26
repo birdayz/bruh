@@ -14,9 +14,8 @@ execution or when its documented
 [foreground handoff](scheduling.md#foreground-background-and-wait-deadlines)
 came due; input enters the
 next provider request after the current response's tool results are committed.
-One queue normally follows enqueue order; eligibility and bounded draining
-distinguish the two logical classes. Failed-slice recovery can preserve feedback
-that already passed command-blocked input ahead of that input. Core's
+One ordered queue retains enqueue order; eligibility and bounded draining
+distinguish the two logical classes. Core's
 per-input delivery ledger distinguishes queued, durably accepted, submitted and
 discarded input, independently of display latency; see the scheduling spec.
 
@@ -326,8 +325,8 @@ Human messages, human-prepared plugin input, agent notes/requests/replies, runti
 input, task completion markers and plugin-control next-step requests all wait for
 the same boundary. None releases a foreground observer, whether already queued
 before admission or arriving while it waits. All calls from the current response
-still run under their declared batch ordering and receive one result, committed
-in call order, before input is accepted. The scheduler never drops a tool call,
+still run under their declared batch ordering. Each result is committed as its
+call returns, and input is accepted only after all results are committed. The scheduler never drops a tool call,
 backgrounds it, restarts work, or invents cancellation to deliver input. This
 applies to every agent, not just the root; details and races are in
 [scheduling](scheduling.md).
@@ -374,7 +373,8 @@ empty provider requests.
   [`Bruh.Loop.Inbox.taken_once`](../../proofs/Bruh/Loop/Inbox.lean),
   [`Bruh.Loop.Inbox.no_loss`](../../proofs/Bruh/Loop/Inbox.lean)).
 - *In order.* Within each class, entries are accepted in the order they were
-  queued, and none is overtaken by a later entry of its class
+  queued, and none is overtaken by a later entry of its class during ordinary
+  draining, which does not include same-journal replay
   ([`Bruh.Loop.Inbox.taken_in_order`](../../proofs/Bruh/Loop/Inbox.lean),
   [`Bruh.Loop.Inbox.no_overtaking`](../../proofs/Bruh/Loop/Inbox.lean)).
   Human input behind a running command waits for it
@@ -397,19 +397,23 @@ atomic steps, and the turn's phases. It hides text, the delivery ledger and
 wake-ups, and it counts boundaries, not time: a foreground tool or a blocking
 collection postpones the next one.
 
-When the journal commit of an accepted entry fails, acceptance stops there: that
-entry is marked discarded, and the still-queued entries after it go back to the
-front of the queue in their order
-([`Bruh.Loop.Inbox.commit_failure_keeps_slice_tail`](../../proofs/Bruh/Loop/Inbox.lean)).
-Entries no longer marked queued, for example after revocation, are skipped.
-The session is poisoned and has to be reopened. Replay restores unaccepted
-entries from the [durable inbox](session.md). Replay places each missing durable
-entry before the first entry in the live queue with a later durable store rank,
-or at the end if none exists. Already queued envelopes keep their
-relative order and delivery IDs, including feedback that passed a command.
-When the commit that fails is the batch of task notices
-claimed so far, those notices' markers are discarded and not put back; the
-entry that was to follow is queued again.
+When committing an input fails, acceptance stops there. Unattempted entries
+from the slice return to the queue in their original order; they are not
+marked discarded. If publishing a required marker fails before append, the
+triggering input is requeued too, without advancing the producer revision.
+An uncertain journal append poisons the session until it is reopened. If the
+append was a batch of already claimed task notices, those markers are discarded;
+the text entry that was to follow the batch was not attempted and returns to
+its place in the live queue with the rest of the tail.
+
+Replay restores unaccepted entries from the [durable inbox](session.md). A
+missing durable entry goes before the first live entry with a later durable
+store rank, or at the end if none exists. Envelopes that remain deliverable on
+reload keep their relative order and delivery IDs. Other envelopes, such as
+non-durable runtime notes of the previous generation, may be discarded.
+A retained task marker can precede a restored note with no later durable anchor.
+The [failed-commit model](../../proofs/Bruh/Loop/Inbox.lean) preserves the
+unattempted tail in its original queue order, excluding reload and batching.
 
 ## The root's loop
 
@@ -430,11 +434,10 @@ attempt when its phase is not idle. Core exposes readiness for new input (idle
 phase and an unpoisoned session projection) for root and child drivers. If repair
 fails or the session is poisoned, the driver reports the failure once and parks
 until its owner shuts it down. Already queued and subsequently submitted input
-remains queued, without repeated failed turns or news amplification, including
-the unread tail restored by acceptance ([above](#draining-and-waking)). Usual
-failed-turn settlement still withdraws unread [agent](agents.md) and
-[session](session-messaging.md) requests. Neither ordinary input nor cancellation
-retries a poisoned journal. Recovery requires
+remains queued, without repeated failed turns or news amplification. This
+includes the unattempted tail of a failed acceptance slice
+([above](#draining-and-waking)). Neither
+ordinary input nor cancellation retries a poisoned journal. Recovery requires
 the owner to end that runner and reopen/replay the durable session into a fresh
 agent; queuing a normal session command is not recovery from a poisoned runner.
 The frontend remains responsive to quitting and other local UI work while parked.

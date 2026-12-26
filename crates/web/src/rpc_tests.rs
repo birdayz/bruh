@@ -2815,6 +2815,8 @@ async fn the_browser_cannot_write_journals_switch_sessions_or_touch_browser_prof
 /// continues a turn the source was cut off in: that turn is the source's.
 #[tokio::test]
 async fn a_copied_journal_does_not_continue_the_sources_cut_off_turn() {
+    use bruh_core::durable::{Durable, Fact};
+    use bruh_core::session::SessionRecord;
     use bruh_core::session_store::SessionStore;
     let (dir, server, factory) = fixture();
     factory.script.lock().unwrap()["steps"] = json!([{"text":"continued the source's turn"}]);
@@ -2837,9 +2839,13 @@ async fn a_copied_journal_does_not_continue_the_sources_cut_off_turn() {
         .append(&bruh_core::Item::user("cut off question"))
         .unwrap();
     writer
-        .append_records(&[bruh_core::session::SessionRecord::Durable(
-            bruh_core::durable::Fact::TurnStarted,
-        )])
+        .append_records(&[
+            SessionRecord::Durable(Fact::TurnStarted),
+            SessionRecord::Durable(Fact::RequestAccepted {
+                from: "root".into(),
+                id: "7".into(),
+            }),
+        ])
         .unwrap();
     drop(writer);
     let copy = dir.path().join("elsewhere/copy.jsonl");
@@ -2868,6 +2874,14 @@ async fn a_copied_journal_does_not_continue_the_sources_cut_off_turn() {
     assert!(!copied.contains("continued the source's turn"), "{copied}");
     let original = std::fs::read_to_string(&source).unwrap();
     assert!(!original.contains("continued"), "{original}");
+    let source_records = store.load(&source).unwrap().records;
+    assert!(Durable::fold(&source_records).owed.contains_key("7"));
+    let copy_records = store.load(&copy).unwrap().records;
+    assert_eq!(
+        &copy_records[..source_records.len()],
+        source_records.as_slice()
+    );
+    assert!(Durable::fold(&copy_records).owed.is_empty());
     drop(watch);
     hosted.finish(&server).await;
 }

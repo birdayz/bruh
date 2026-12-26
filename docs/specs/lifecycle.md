@@ -176,16 +176,47 @@ orphaned.
 
 A background task outlives the call that started it: the call's result is only
 its receipt. So the task itself is recorded in its agent's journal, as durable
-facts committed in the same batch as the result that names it:
-`TaskStarted` (its `future_id`, tool, arguments, the call that started it and
-the journal that wrote the fact), `TaskNotified` when its completion notice is
-accepted into history, and `TaskSettled` once nothing more can be asked of it
-(its result was collected, it was cancelled, or its loss was reported).
-Known gap: #102, #103, #114. The
-spool of a settled task is removed only after `TaskSettled` is journaled, and
-a call's own spool is not collected with its result while a task of that call
-(a command moved to the background after its foreground wait) is open, so a
-spool that is gone always means a task that is settled or never started.
+facts: `TaskStarted` (its `future_id`, tool, arguments, the call that started
+it and the journal that wrote the fact), `TaskNotified` when its completion
+notice is accepted into history, and `TaskSettled` once nothing more can be
+asked of it (its result was collected, it was cancelled, or its loss was
+reported).
+
+Each fact rides a batch the agent commits anyway, chosen by what justifies it:
+
+- `TaskStarted` is committed with the result of the owning invocation (its
+  receipt for a direct background call). A script can consume a nested
+  receipt without including it in its own result. If the owning invocation
+  already has a committed result, the agent journals the start in its next
+  batch.
+- A task's other facts are never journaled before its `TaskStarted`, and keep
+  their order.
+- `TaskSettled` goes with the result of the call that collected or cancelled
+  the task (for a call a script makes, the script's call), or with a later
+  batch, never before: until that result is durable, a restart must still find
+  the task open. One settled by no call (a reported loss, a teardown) waits
+  only for its `TaskStarted`. A collect inside a script that was handed off
+  has no journaled result of its own: it uses the script's gate, and its
+  output can be lost if the script's output was not collected before restart.
+
+The spool of a settled task is removed only after `TaskSettled` is journaled.
+For a direct collecting call this keeps the spool until its output is in the
+journal. A call's own spool is not collected with its result while a task of
+that call (a command moved to the background after its foreground wait) is
+open, so a spool that is gone always means a task that is settled or never
+started.
+
+**Proved** of the audit's repair specification, for one task in any sequence
+of promotions, notices, settles and commits: its journal facts begin with its one `TaskStarted`
+([`Bruh.Lifecycle.TaskFacts.fixed_started_first`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)),
+a `TaskStarted` never waits for a result already committed and the next batch
+takes one that waits for none
+([`Bruh.Lifecycle.TaskFacts.fixed_start_is_released`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)),
+and the spool goes only once the collecting call's result is committed
+([`Bruh.Lifecycle.TaskFacts.fixed_spool_after_result`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)).
+`Tasks::take_facts` follows these release rules. The proof is of the queue
+specification, not a transcription of the Rust implementation or of how the
+agent attributes a settlement to a call.
 
 **Proved** for the live table, in every interleaving of collectors,
 completion, cancellation and close: a background task never leaves the table
@@ -238,10 +269,10 @@ already owns is left alone.
 A journal with a task open in it whose completion notice is still owed stays in
 the store's working index after its turn ends (`Durable::needs_work_at` counts
 the tasks it recorded itself), so a daemon restart adopts it like a running
-turn. Known gap: #98. It leaves the index once no turn runs and every open
-task has been settled or notified: a delivered notice leaves only the model's
-collect, which needs no executor, and opening the session later still takes
-the task back.
+turn. A delivered notice no longer needs an executor: only the model's
+collect is left, and opening the session later still takes the task back.
+For all conditions on removing the marker, see the
+[working index](session.md#durable-inbox-and-working-index).
 
 Proved for the fold: a journal state that holds an open task of its own with
 no notice recorded needs an executor, whether or not a turn runs
@@ -253,7 +284,7 @@ modelled.
 Whether a reattached command was still running depends on how the last process
 ended: a daemon's suspend leaves it running, so it is adopted; a frontend that
 owns its work stops it on exit, so `--resume` reports the task cut off. Either way
-the model hears about every task it was waiting for. Known gap: #102.
+the model hears about every task it was waiting for.
 
 ## Stop is not delete
 
@@ -551,10 +582,17 @@ one-shot runs are executors only while the human is there (RFC 0035):
   the journal working, and exits; the daemon's rescan adopts it. Without a daemon
   there is nothing to hand the turn to, so quitting stops it as before and asks
   nothing. Child agents are suspended with the root (`Agents::suspend`).
-- **Working index.** A running turn is listed in the store's working index, where
-  executors look for work. One-shot runs (`-p`, `--prompt-stdin`) are never
-  listed (`Agent::set_working_index(false)`): they still journal every fact and
-  `--resume` can continue them, but a daemon never adopts them.
+- **Working index.** A running turn, or a journal that still owes a reply, is
+  listed in the store's working index, where executors look for work. The
+  marker is written before the batch that starts the turn or accepts the
+  request; failure to write it rejects the batch. Removal checks all work
+  listed in the [session spec](session.md#durable-inbox-and-working-index):
+  turns, replies, task notices and queued input. An agent replaying a journal
+  reconciles the marker with the fold under its lease, which removes one a
+  crash left stale. One-shot runs (`-p`, `--prompt-stdin`) do not add a marker
+  for their turn (`Agent::set_working_index(false)`), but replay still clears
+  an inherited marker if no work remains. They journal every fact and can
+  be continued by name with `--resume`.
 - **Startup.** An interactive start with no daemon running looks at the index.
   For each journal whose lease is free and that still needs work it shows one
   notice, "N sessions were interrupted; bruh --resume <path> continues one", and
@@ -577,7 +615,11 @@ guarantee.
 **Proved** for one journal and the executors that take it one after another,
 where any step may be the last before an exit (a crash, or a hand-off that
 leaves supervised commands running) and the next executor has the journal and
-the spools and nothing else:
+the spools and nothing else. The Lean executor model still waits for every
+call in a parallel group to return before committing results. Its recovery
+proofs do not cover a prefix where one result has committed while another
+call in the same group is still running. The proof transcription and shared
+citation pin will follow the implementation in [#150](https://github.com/birdayz/bruh/issues/150):
 
 - **The journal is the state.** The state every transition reads is the fold
   of the journal
@@ -589,7 +631,8 @@ the spools and nothing else:
   `TurnStarted`
   ([`Bruh.Durable.fold_working`](../../proofs/Bruh/Durable/Fold.lean)), and a
   reply is owed exactly when the last fact about its request is
-  `RequestAccepted`
+  `RequestAccepted`, counting only facts following any history-copy boundary.
+  The single-journal model proves this for histories without a copy boundary
   ([`Bruh.Durable.fold_owed`](../../proofs/Bruh/Durable/Fold.lean)).
 - **Write ahead.** A call whose effect was started is named by a
   `CallsStarted` in the journal
