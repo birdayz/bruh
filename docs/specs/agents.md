@@ -30,7 +30,7 @@ standalone `agents` tool is retired. Operations:
 | `send` | `to`, `message`. A request or a note, by direction (below). |
 | `list` | every live agent in tree order: state, model, turns, who it is answering (and the task a held request waits for, [below](#a-request-waits-for-the-task-its-turn-waits-on)), the first line of its last reply; then names still being created and saved agents that could not be reopened, with why. |
 | `models` | what agents can run on: every provider (ready, or why not), its default model, and each model's context window and effort levels, marking the caller's own; optional `provider` narrows it to one and lists all its models (otherwise 40 per provider). |
-| `stop` | cancels the agent's current turn and the calls attached to it; it keeps its conversation and every operation already handed off (background tasks keep running). |
+| `stop` | cancels the current turn and attached calls, or settles idle held replies as stopped. It keeps the conversation and independent background tasks. |
 | `delete` | removes the agent and every agent below it at once, then ends them gracefully: their turns are stopped first, so none takes another step once `delete` has returned, their processes get `SIGTERM` and a grace, then `SIGKILL`, then their drivers stop ([lifecycle](lifecycle.md)); their journals stay. |
 
 Every selectable provider is the structured pair `{type, name}`. `spawn` inputs,
@@ -219,8 +219,9 @@ delivered. A turn that ends normally while a task it waits on is outstanding
 keeps the requests it served **held** for that task. It still answers any
 request that was dropped unread. The task's completion notice wakes the agent, and the turn it starts
 serves the same held requests, with the same requesters and reply header. The
-answer is the final message of the first turn that ends with no waited-on task
-outstanding; such a turn may wait on further tasks the same way.
+answer normally uses the final message of the first turn that ends without a
+waited-on task outstanding, subject to the quiet release below. A turn may
+wait on further tasks the same way.
 
 Only an attempted collect counts, not a task merely started in the turn: a
 service (`bash.bg` dev server, a watcher) started while serving a request must
@@ -241,8 +242,8 @@ While the task remains outstanding, unrelated turns do not replace that text.
 A successful turn that ends without such a wait sends its own final to the
 creator, or the held text if it says nothing (the task was cancelled, or a
 script collected it). A failed or stopped turn sends the failure/stop reason
-instead. Stopping an idle agent also settles a held forward without cancelling
-its independent task. If the creator already gets the same outcome as a request
+instead. Explicit stop or dropping armed ownership also settles an idle held
+forward without cancelling its independent task. If the creator already gets the same outcome as a request
 answer, it does not get a duplicate forward. A non-paused held forward counts
 as pending work for one-shot or EOF draining. The forward lives only in memory.
 

@@ -358,11 +358,11 @@ message MessageSent {
   // What an awaited request came to, when the call saw it end; neither when
   // its script ended first.
   oneof outcome {
-    // The answer: the final message of the turn that took the request, at
-    // most 8 KiB of it.
+    // The request's answer, including saved text for a silent held-work
+    // release, at most 8 KiB of it.
     string answer = 8;
-    // Why there is none: the turn failed or stopped, or the receiver went
-    // away. At most 8 KiB; one cut short ends saying how much is missing.
+    // Why there is none: the request was discarded or could not be answered.
+    // At most 8 KiB; one cut short ends saying how much is missing.
     string failure = 9;
   }
   // The answer's full size in bytes.

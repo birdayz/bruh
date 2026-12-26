@@ -1160,7 +1160,8 @@ answering turn fails or is stopped, or the agent is deleted or paused.
   admission while only awaiting host calls or answers.
 - **Ownership.** Agents the script creates belong to its execution. Cancelling
   the script (`tasks cancel`, deleting or replacing the agent that runs it)
-  stops their current turns; their answers then reach the inbox as stopped.
+  stops their current turns and settles their idle held replies as stopped;
+  independent tasks are not cancelled by that stop.
   Ending, normally or with an error or a limit, lets them go: they keep working
   and answer to the inbox.
 - **Coordination.** A background script holds no turn, so a child's note or

@@ -253,9 +253,9 @@ impl bruh_core::execution::Settle for Settle {
 /// Dropping it stops that agent's current turn, as `agents stop` would; the
 /// requests that turn holds are answered as stopped (an awaited one rejects,
 /// the rest reach their requesters' inboxes). Input already queued for a turn
-/// that has not started yet is stopped with it. An idle agent with nothing
-/// queued is left alone, and a later agent that took the same name is never
-/// touched. [`Owned::release`] lets the agent go instead. It is never deleted
+/// that has not started yet is stopped with it. Idle held replies also settle
+/// as stopped, without cancelling independent tasks. An idle agent with no
+/// queued or held work is left alone; a replacement incarnation is never touched. [`Owned::release`] lets the agent go instead. It is never deleted
 /// either way: deleting is its creator's decision.
 pub struct Owned {
     agents: Agents,

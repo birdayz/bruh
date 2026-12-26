@@ -5,8 +5,8 @@
 //! turns, woken by a message in its inbox, with its own model, tools, working
 //! directory and journal. See `docs/rfcs/0016-agents.md`.
 //!
-//! A **request** goes to one of the sender's descendants. Its final turn reply
-//! arrives directly in each requester's inbox, once per requester per turn.
+//! A **request** goes to one of the sender's descendants. Its reply arrives
+//! in the requester's inbox, grouped with requests sharing the same outcome.
 //! Sending never waits. A **note** goes anywhere else and is answered by nothing;
 //! a **reply** likewise never creates another request.
 //!
@@ -444,6 +444,15 @@ struct Shared {
     panel_changed: watch::Sender<u64>,
     /// Where the panel was last shown, as a frontend reported it.
     panel_view: Mutex<Option<PanelView>>,
+    #[cfg(test)]
+    settlement_gate: Mutex<Option<SettlementGate>>,
+}
+
+#[cfg(test)]
+struct SettlementGate {
+    name: String,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
 }
 
 impl Shared {
@@ -801,6 +810,8 @@ impl Agents {
             panel_save: Mutex::new(()),
             panel_changed: watch::channel(0).0,
             panel_view: Mutex::new(None),
+            #[cfg(test)]
+            settlement_gate: Mutex::new(None),
         });
         Agents {
             _owner: Some(Arc::new(Owner(shared.clone()))),
@@ -2050,7 +2061,7 @@ impl Agents {
     }
 
     /// Stop one incarnation's current turn, or the turn its queued input is
-    /// about to start; nothing for an idle agent with nothing queued.
+    /// about to start. An idle agent with held work also gets a stop wake.
     fn stop_incarnation(&self, name: &str, life: Life) {
         let table = self.shared.table.lock().unwrap();
         if table.generation != life.generation {
@@ -2869,7 +2880,7 @@ fn validate_name(name: &str) -> Result<()> {
 fn preamble(name: &str, parent: &str) -> String {
     format!(
         "You are the agent `{name}`, created by `{parent}`. Messages to you are headed with \
-         their sender. `[request #N from X]` expects an answer: the final message of your turn \
+         their sender. `[request #N from X]` expects an answer: normally the final message of your turn \
          is delivered to X as that answer, so end with what X needs, complete and \
          self-contained; X has not seen your tool calls. Replies to X with the same outcome \
          are grouped by request numbers. `[note from X]` needs no answer. \
@@ -3563,6 +3574,21 @@ async fn drive(
         }
         let _ = end_turn.send(());
         drop(tx);
+        #[cfg(test)]
+        {
+            let gate = {
+                let mut gate = shared.settlement_gate.lock().unwrap();
+                if gate.as_ref().is_some_and(|gate| gate.name == name) {
+                    gate.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(gate) = gate {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+            }
+        }
         let mut turn_reply = (&mut watcher.0)
             .await
             .expect("agent event watcher panicked");
@@ -3598,6 +3624,15 @@ async fn drive(
             if slot.life != life.serial || slot.inbox.delivery().owner != owner {
                 break 'answer None;
             }
+            // While the slot was still Running, a stop could notify the old
+            // waiter after core finished. Transfer it to the idle boundary
+            // if this successful settlement leaves work held.
+            let late_stop = reply.is_ok()
+                && std::future::Future::poll(
+                    stopped.as_mut(),
+                    &mut std::task::Context::from_waker(std::task::Waker::noop()),
+                )
+                .is_ready();
             // A finished turn answers what it consumed; anything that arrived
             // after its last step waits for the next turn. A stopped or failed
             // turn answers everything it was asked, and what it had not read
@@ -3770,6 +3805,12 @@ async fn drive(
                 && retry
             {
                 answered.extend(pause(&mut table, &name, format!("a failure: {error}")));
+            }
+            if late_stop
+                && let Some(slot) = slot_mut(&mut table, &name)
+                && (held.is_some() || slot.held_forward.is_some())
+            {
+                slot.stop.notify_one();
             }
             Some((answered, held))
         };

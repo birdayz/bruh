@@ -1276,8 +1276,8 @@ export type MessageSent = Message<"bruh.web.v1.MessageSent"> & {
    */
   outcome: {
     /**
-     * The answer: the final message of the turn that took the request, at
-     * most 8 KiB of it.
+     * The request's answer, including saved text for a silent held-work
+     * release, at most 8 KiB of it.
      *
      * @generated from field: string answer = 8;
      */
@@ -1285,8 +1285,8 @@ export type MessageSent = Message<"bruh.web.v1.MessageSent"> & {
     case: "answer";
   } | {
     /**
-     * Why there is none: the turn failed or stopped, or the receiver went
-     * away. At most 8 KiB; one cut short ends saying how much is missing.
+     * Why there is none: the request was discarded or could not be answered.
+     * At most 8 KiB; one cut short ends saying how much is missing.
      *
      * @generated from field: string failure = 9;
      */

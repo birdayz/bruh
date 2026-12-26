@@ -485,7 +485,7 @@ impl Factory for Capturing {
 
 /// #112: the task a request is held for is cancelled outside a turn (by the
 /// agent's own background script). The agent wakes and answers with what the
-/// held turn said, even when the wake also reads a note and says nothing.
+/// held turn said, even after an unrelated silent note turn re-held it.
 #[tokio::test]
 async fn a_held_request_whose_task_is_cancelled_outside_a_turn_is_answered() {
     let (registry, _finish) = builds();
@@ -658,6 +658,16 @@ async fn stopping_a_forward_only_agent_unblocks_the_drain_without_stopping_its_t
 }
 
 #[tokio::test]
+async fn owner_drop_unblocks_a_forward_only_agent() {
+    settle_held_forward(ForwardEnd::OwnerDrop).await;
+}
+
+#[tokio::test]
+async fn stop_after_core_returns_still_settles_a_held_forward() {
+    settle_held_forward(ForwardEnd::StopWhileSettling).await;
+}
+
+#[tokio::test]
 async fn a_creators_answer_with_same_text_is_not_forwarded_twice() {
     settle_held_forward(ForwardEnd::Creator("The fix is ready.")).await;
 }
@@ -667,6 +677,8 @@ enum ForwardEnd {
     CancelAfterNote,
     Creator(&'static str),
     Stop,
+    OwnerDrop,
+    StopWhileSettling,
 }
 
 async fn settle_held_forward(end: ForwardEnd) {
@@ -751,14 +763,45 @@ async fn settle_held_forward(end: ForwardEnd) {
     let id = tasks.parse_public_id(task).unwrap();
     let saved = "The bug is found; building the fix.";
     let turn = match end {
-        ForwardEnd::Stop => {
-            s.agents.stop(Some(ROOT), "lead").unwrap();
+        ForwardEnd::Stop | ForwardEnd::OwnerDrop | ForwardEnd::StopWhileSettling => {
+            let stop_late = matches!(end, ForwardEnd::StopWhileSettling);
+            let release = if stop_late {
+                let entered = Arc::new(Notify::new());
+                let release = Arc::new(Notify::new());
+                *s.agents.shared.settlement_gate.lock().unwrap() = Some(SettlementGate {
+                    name: "lead".into(),
+                    entered: entered.clone(),
+                    release: release.clone(),
+                });
+                assert!(matches!(
+                    s.agents.send("digger", "lead", "fyi").unwrap(),
+                    Sent::Note
+                ));
+                tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+                    .await
+                    .unwrap();
+                assert_eq!(s.agents.entry("lead").unwrap().state, State::Running);
+                Some(release)
+            } else {
+                None
+            };
+            if matches!(end, ForwardEnd::OwnerDrop) {
+                drop(s.agents.own(ROOT, "lead").unwrap());
+            } else {
+                s.agents.stop(Some(ROOT), "lead").unwrap();
+            }
+            if let Some(release) = release {
+                release.notify_one();
+            }
             until("the forward no longer holds the drain open", || {
                 !s.agents.has_pending_turns()
             })
             .await;
             assert_eq!(tasks.state(id), Some(bruh_core::task::State::Running));
-            assert_eq!(s.agents.entry("lead").unwrap().turns, 2);
+            assert_eq!(
+                s.agents.entry("lead").unwrap().turns,
+                if stop_late { 3 } else { 2 }
+            );
             replies.push(format!(
                 "[reply from lead]\nlead was stopped\n\nIts last message before that:\n{saved}"
             ));

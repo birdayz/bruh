@@ -268,7 +268,7 @@ impl ScriptOp {
             ),
             Kind::Stop => (
                 "agents.stop",
-                "Cancel an agent's current turn; it keeps its conversation and runs again on the next message.",
+                "Stop an agent's current turn or settle idle held replies as stopped. It keeps its conversation and independent tasks.",
                 json!({
                     "type": "object",
                     "properties": {

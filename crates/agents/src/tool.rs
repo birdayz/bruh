@@ -77,8 +77,8 @@ impl AgentsTool {
                 Sent to anyone else (your creator, a sibling, root) it is a note that is queued \
                 and expects no reply. list: every agent and what it is doing. models: the providers and \
                 models an agent can run on, with context windows and effort levels (`provider` \
-                narrows it); look before choosing another model. stop: cancel an agent's \
-                current turn; it keeps its conversation. delete: remove an agent and the agents \
+                narrows it); look before choosing another model. stop: cancel an agent's turn \
+                or settle its idle held replies; it keeps its conversation and independent tasks. delete: remove an agent and the agents \
                 it created. Delegate work that is separable and benefits from a fresh context — \
                 exploring, reviewing, researching — not the step you need next; agents share \
                 the files you edit."
