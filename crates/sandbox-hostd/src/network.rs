@@ -1326,7 +1326,7 @@ mod tests {
 
     #[test]
     fn dns_uses_ipv4_upstreams_never_the_stub() {
-        let resolved = "# comment\nnameserver 192.168.1.1\nnameserver fd56::1\nnameserver 127.0.0.53\nsearch x.ts.net\nnameserver 1.1.1.1 # trailing\n";
+        let resolved = "# comment\nnameserver 192.168.1.1\nnameserver fd56::1\nnameserver 127.0.0.53\nsearch x.example.ts.net\nnameserver 1.1.1.1 # trailing\n";
         assert_eq!(
             upstream_servers(resolved),
             vec![Ipv4Addr::new(192, 168, 1, 1), Ipv4Addr::new(1, 1, 1, 1)]

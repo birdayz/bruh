@@ -2,6 +2,7 @@
 """Positive and negative samples for scripts/check-personal-data.py."""
 
 import importlib.util
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -22,6 +23,15 @@ class Markers(unittest.TestCase):
             "--listen 100.101" + ".5.6:7777",
             "100.127" + ".255.1",
             "~/.bruh/scratch/" + "0123456789abcdef" * 2,
+            '{"out": "a\\n' + '/home/' + 'jdoe/x"}',
+            "file://localhost" + "/home/" + "jdoe/x",
+            "." + "/home/" + "jdoe/x",
+            "projects/" + "-home-" + "jdoe-src/a",
+            "box.Tail1A2B" + ".TS.net",
+            "http://box." + "my-net" + ".ts.net",
+            "join " + "tail1a" + "2b3c",
+            "100.100" + ".7.8",
+            "/tmp/x/scratch/" + "0123456789abcdef" * 4,
         ]:
             self.assertTrue(check.problems(line), line)
 
@@ -36,8 +46,22 @@ class Markers(unittest.TestCase):
             "myhost.example.ts.net",
             "~/.bruh/scratch/notes.md",
             "$HOME/bin/bruh",
+            "api.example-tailnet.ts.net",
+            "projects/-home-me-src/a",
+            "the tailed log; tail -n 5",
+            "workstation.<your-tailnet>.ts.net",
+            "$ROOT/home/page and docs.example.com/home/page",
         ]:
             self.assertEqual(check.problems(line), [], line)
+
+    def test_only_binary_files_are_skipped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            text = Path(directory, "latin1")
+            text.write_bytes(b"caf\xe9\nsecond\n")
+            self.assertEqual(check.lines_of(text)[1], "second")
+            binary = Path(directory, "binary")
+            binary.write_bytes(b"a\0b")
+            self.assertEqual(check.lines_of(binary), [])
 
 
 if __name__ == "__main__":
