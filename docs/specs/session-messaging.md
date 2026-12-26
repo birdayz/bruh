@@ -95,9 +95,9 @@ Terminal outcomes distinguish completed, stopped, failed, discarded and interrup
 
 Sessions have no order, so two sessions can await each other, and admission does not refuse it: no process knows what another session's script awaits, and no wait-for graph across sessions is kept. Such a wait ends only at a deadline, and the deadlines are its bound ([`Bruh.Loop.Deadlock.cross_session_ask_cycle_deadlocks`](../../proofs/Bruh/Loop/Deadlock.lean), [`Bruh.Loop.Deadlock.no_deadlock_with_deadlines`](../../proofs/Bruh/Loop/Deadlock.lean)):
 
-- A foreground `sessions.ask` without `timeout_ms` is [handed off](scheduling.md#foreground-background-and-wait-deadlines) after 120 s. Its turn goes on, reaches a boundary and can accept the other session's request; the cycle then resolves when one side's turn ends, answering the other with what it said last, which may be that it is still waiting, since a cross-session request is not held for a task.
-- With `timeout_ms`, the script ends at that deadline or its wall time, whichever comes first.
-- In a background script the wait lasts until the script's wall time, 24 h by default; a turn that waits for that script with a blocking `tasks collect` has no deadline of its own.
+- A `sessions.ask` in a foreground script called without the script's `timeout_ms` is [handed off](scheduling.md#foreground-background-and-wait-deadlines) after 120 s. Its turn goes on, reaches a boundary and can accept the other session's request; the cycle then resolves when one side's turn ends, answering the other with what it said last, which may be that it is still waiting, since a cross-session request is not held for a task.
+- With the script's `timeout_ms`, the script ends at that deadline or its wall time, whichever comes first.
+- A background script holds no turn, so its session answers the other's request when its turn ends, as after the handoff. Only a turn that blocks on that script with `tasks collect`, which has no deadline of its own, waits until the script's wall time, 24 h by default: that is the bound.
 
 A longer cycle (A awaits B, B awaits C, C awaits A) is bounded the same way. To avoid one, answer a request before asking its sender anything, or `send` the question and let its answer arrive as a reply.
 
