@@ -1325,7 +1325,7 @@ fn resizing_during_large_resume_rendering_preserves_history_and_places_the_promp
         .size(50, 14)
         .start_unready();
 
-    pty.until_volatile_within(Duration::from_secs(20), |vt| {
+    pty.until_mid_frame_within(Duration::from_secs(20), |vt| {
         vt.prompt().is_none() && vt.transcript().iter().any(|row| row == "checkpoint 0100")
     });
     pty.grow_below(28);
@@ -1369,7 +1369,7 @@ fn narrowing_during_resume_refits_the_queued_rows() {
         .resume(items)
         .size(80, 20)
         .start_unready();
-    pty.until_volatile_within(Duration::from_secs(20), |vt| {
+    pty.until_mid_frame_within(Duration::from_secs(20), |vt| {
         vt.transcript().iter().any(|row| row.contains("head-0100"))
     });
     pty.stop();
