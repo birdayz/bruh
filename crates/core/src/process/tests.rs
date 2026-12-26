@@ -333,7 +333,12 @@ async fn lines_at_least(path: &Path, n: usize) -> usize {
 /// A group that logs every SIGTERM, so each signal it gets can be counted.
 /// It keeps running after the first and exits once it has logged a second, so
 /// a stop that signals it again ends without waiting for its `SIGKILL`.
-/// Returns the log and the file that says the trap is set.
+/// Returns the log and the file that says the handler is set.
+///
+/// The group is this test binary alone (`term_counter_child`), not a shell:
+/// a shell forks while it waits, and a signal that lands in a child between
+/// its fork and its exec runs the shell's trap there too (bash 3.2, macOS's
+/// `sh`), which logs one signal twice.
 fn counting_terms(
     dir: &Path,
     scope: &Scope,
@@ -345,16 +350,75 @@ fn counting_terms(
 ) {
     let log = dir.join("terms");
     let ready = dir.join("ready");
-    let (child, group) = spawn_in(
-        &format!(
-            "trap 'echo T >> \"{log}\"; [ $(wc -l < \"{log}\") -ge 2 ] && exit 0' TERM; \
-             touch '{}'; while :; do sleep 0.05; done",
-            ready.display(),
-            log = log.display()
-        ),
-        scope,
-    );
+    let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args([
+        "--exact",
+        "process::tests::term_counter_child",
+        "--test-threads=1",
+    ])
+    .env(TERM_LOG, &log)
+    .env(TERM_READY, &ready)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    isolate(&mut cmd);
+    let child = cmd.spawn().unwrap();
+    let group = Group::adopt_in(child.id(), scope);
     (child, group, log, ready)
+}
+
+const TERM_LOG: &str = "BRUH_TEST_TERM_LOG";
+const TERM_READY: &str = "BRUH_TEST_TERM_READY";
+
+#[cfg(unix)]
+static TERM_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+#[cfg(unix)]
+static TERMS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Only async-signal-safe calls: one line per signal, and out on the second.
+#[cfg(unix)]
+extern "C" fn count_term(_: libc::c_int) {
+    use std::sync::atomic::Ordering;
+    let fd = TERM_FD.load(Ordering::SeqCst);
+    // SAFETY: write(2) and _exit(2) are async-signal-safe.
+    unsafe { libc::write(fd, b"T\n".as_ptr().cast(), 2) };
+    if TERMS.fetch_add(1, Ordering::SeqCst) + 1 >= 2 {
+        unsafe { libc::_exit(0) };
+    }
+}
+
+/// The body of `counting_terms`, run in a copy of this binary it starts.
+#[cfg(unix)]
+#[test]
+fn term_counter_child() {
+    use std::os::fd::IntoRawFd;
+    let (Some(log), Some(ready)) = (std::env::var_os(TERM_LOG), std::env::var_os(TERM_READY))
+    else {
+        return;
+    };
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .unwrap();
+    TERM_FD.store(file.into_raw_fd(), std::sync::atomic::Ordering::SeqCst);
+    // SAFETY: installs a handler that only makes async-signal-safe calls.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = count_term as extern "C" fn(libc::c_int) as usize;
+        libc::sigemptyset(&mut action.sa_mask);
+        assert_eq!(
+            libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut()),
+            0
+        );
+    }
+    let ready = std::path::PathBuf::from(ready);
+    let partial = ready.with_extension("partial");
+    std::fs::write(&partial, "").unwrap();
+    std::fs::rename(&partial, &ready).unwrap();
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
 
 /// bruh may itself be started with signals ignored (a shell's background job
