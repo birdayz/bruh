@@ -1335,15 +1335,19 @@ impl Tasks {
                 let background = background_slots.clone().acquire_owned();
                 #[cfg(test)]
                 let background = {
-                    let waiting = waiting_for_background.take();
+                    let mut waiting = waiting_for_background.take();
                     async move {
                         tokio::pin!(background);
-                        if let Some(waiting) = waiting {
-                            // Tell the test only after this worker joins the queue.
-                            assert!(futures_util::poll!(&mut background).is_pending());
-                            waiting.send(()).unwrap();
-                        }
-                        background.await
+                        std::future::poll_fn(|cx| {
+                            let poll = background.as_mut().poll(cx);
+                            if let Some(waiting) = waiting.take() {
+                                // Tell the test only after this worker joins the queue.
+                                assert!(poll.is_pending());
+                                waiting.send(()).unwrap();
+                            }
+                            poll
+                        })
+                        .await
                     }
                 };
                 slot = Some(background.await.expect("task slots stay open"));
