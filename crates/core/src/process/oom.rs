@@ -56,42 +56,17 @@ pub fn below_children() {
 /// nothing.
 pub const SHELL_PREFIX: &str = sys::SHELL_PREFIX;
 
-/// For tests: lower this process's own `oom_score_adj` as far as an
-/// unprivileged process may (to the minimum it inherited), when that ends at
-/// `at_most` or below, and return the new score. `None` where it cannot get
-/// there, or where there are no scores. A test that checks children are
-/// raised to 1000 calls it to skip where 1000 is the minimum it inherited:
-/// there a child reading 1000 proves nothing.
+/// Lower this process's own `oom_score_adj` as far as an unprivileged
+/// process may (to the minimum it inherited, rounded up to the next of 0,
+/// 100, …, `at_most`), when that ends at `at_most` or below, and return the
+/// new score. `None` where it cannot get there, or where there are no
+/// scores. [`below_children`] relies on it as its fallback, with the steps
+/// `docs/specs/lifecycle.md` describes. Tests that check children are raised
+/// to 1000 call it to skip where 1000 is the minimum they inherited: there a
+/// child reading 1000 proves nothing.
 #[doc(hidden)]
 pub fn lower_own_score(at_most: i32) -> Option<i32> {
     sys::lower_own_score(at_most)
-}
-
-/// For tests: run the test `name` alone in a fresh copy of this test binary
-/// that starts at the children's score, 1000, as a bruh started by a bruh
-/// command does; true in that copy, which then runs the test.
-#[cfg(test)]
-pub(crate) fn at_childrens_score(name: &str) -> bool {
-    const HELPER: &str = "BRUH_TEST_OOM_AT_CHILDREN";
-    if std::env::var_os(HELPER).is_some() {
-        return true;
-    }
-    let output = std::process::Command::new("sh")
-        .arg("-c")
-        .arg("echo 1000 > /proc/self/oom_score_adj && exec \"$@\"")
-        .arg("sh")
-        .arg(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--test-threads=1"])
-        .env(HELPER, "1")
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("1 passed"),
-        "{stdout}{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    false
 }
 
 /// How many processes of bruh's cgroup (and the cgroups below it, where
@@ -113,6 +88,8 @@ pub fn kills_since(before: Option<u64>) -> u64 {
 mod linux;
 #[cfg(target_os = "linux")]
 use linux as sys;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use linux::at_childrens_score;
 
 #[cfg(target_os = "macos")]
 mod macos;

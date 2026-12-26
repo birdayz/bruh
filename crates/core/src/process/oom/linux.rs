@@ -56,6 +56,42 @@ pub(super) fn below_children() {
     }
 }
 
+/// For tests: run the test `name` alone in a fresh copy of this test binary
+/// that starts at the children's score, 1000, as a bruh started by a bruh
+/// command does; true in that copy, which then runs the test. Skipped
+/// (false, nothing asserted) where the copy could not get to 500 from there:
+/// an inherited minimum above it, where the nested score is another.
+#[cfg(test)]
+pub(crate) fn at_childrens_score(name: &str) -> bool {
+    const HELPER: &str = "BRUH_TEST_OOM_AT_CHILDREN";
+    if std::env::var_os(HELPER).is_some() {
+        return true;
+    }
+    let output = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(
+            "echo 500 2>/dev/null > /proc/self/oom_score_adj || exit 77; \
+             echo 1000 > /proc/self/oom_score_adj && exec \"$@\"",
+        )
+        .arg("sh")
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--test-threads=1"])
+        .env(HELPER, "1")
+        .output()
+        .unwrap();
+    if output.status.code() == Some(77) {
+        eprintln!("skipped: this process cannot lower its oom_score_adj to {NESTED_SCORE}");
+        return false;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
 pub(super) fn lower_own_score(at_most: i32) -> Option<i32> {
     const PATH: &str = "/proc/self/oom_score_adj";
     // Below the inherited minimum the kernel refuses (EACCES); the first

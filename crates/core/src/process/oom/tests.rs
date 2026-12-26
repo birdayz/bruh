@@ -23,8 +23,12 @@ mod linux {
     /// was raised rather than inherited it. `None`: it cannot be, and the test
     /// is skipped.
     fn lowered_for_test() -> Option<i32> {
-        static LOWERED: std::sync::LazyLock<Option<i32>> =
-            std::sync::LazyLock::new(|| super::super::lower_own_score(900));
+        static LOWERED: std::sync::LazyLock<Option<i32>> = std::sync::LazyLock::new(|| {
+            // First the one-time lowering any spawn does, so that it
+            // cannot overwrite this one afterwards.
+            super::super::below_children();
+            super::super::lower_own_score(900)
+        });
         if LOWERED.is_none() {
             eprintln!("skipped: this process cannot lower its oom_score_adj below 1000");
         }
