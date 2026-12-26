@@ -1837,9 +1837,14 @@ impl Tasks {
         if t.visible {
             Self::announce(&self.tx, id, &t.tool, State::Cancelled, None);
         }
+        let awaited = t.awaited;
         g.settle(id, &crate::process::Journal::current());
         forget_old_outputs(&mut g);
         drop(g);
+        if awaited {
+            // Wake the owner to release held work; there is no result notice.
+            self.inbox.push_task_finished(id);
+        }
         self.changed();
         true
     }

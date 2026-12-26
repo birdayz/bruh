@@ -220,27 +220,27 @@ def TASKS_DEADLINE : Nat := GRACE
     bounded by `Bruh.Lifecycle.Process.GraceLoop.grace_loop_bound`. -/
 def terminate : D := .within (GRACE + POLL)
 
-/-- `Tasks::settled` under `tokio::time::timeout(grace, …)` (task.rs:1918, 1931). -/
+/-- `Tasks::settled` under `tokio::time::timeout(grace, …)` (task.rs:1923, 1936). -/
 def settle : D := .timeout GRACE .unbounded
 
-/-- `Tasks::shutdown` (task.rs:1928-1932): terminate the scope, `cancel_all`,
+/-- `Tasks::shutdown` (task.rs:1933-1937): terminate the scope, `cancel_all`,
     wait for the workers. -/
 def tasksShutdown : D := .seq terminate (.seq .instant settle)
 
-/-- `Tasks::interrupt_and_shutdown` (task.rs:1937-1941). -/
+/-- `Tasks::interrupt_and_shutdown` (task.rs:1942-1946). -/
 def interruptAndShutdown : D := .seq .instant (.seq terminate (.seq .instant settle))
 
-/-- `retire` (crates/agents/src/lib.rs:491-515) for `n` agents: their scopes
-    terminated at once (lib.rs:495-500), then closed and aborted, then one shared
-    deadline for every driver and worker (lib.rs:507-514). -/
+/-- `retire` (crates/agents/src/lib.rs:511-535) for `n` agents: their scopes
+    terminated at once (lib.rs:515-520), then closed and aborted, then one shared
+    deadline for every driver and worker (lib.rs:527-534). -/
 def retire (n : Nat) : D :=
   .seq (.all n terminate) (.seq .instant (.timeout GRACE (.each n (.seq .unbounded .unbounded))))
 
-/-- `Agents::shutdown` (crates/agents/src/lib.rs:858-863): the slots leave the
+/-- `Agents::shutdown` (crates/agents/src/lib.rs:884-889): the slots leave the
     table and their turns are stopped, neither an await, then `retire`. -/
 def agentsShutdown (n : Nat) : D := retire n
 
-/-- `Agents::suspend` (crates/agents/src/lib.rs:872-894): wait for every
+/-- `Agents::suspend` (crates/agents/src/lib.rs:898-920): wait for every
     driver's acknowledgement under one deadline, then retire. -/
 def agentsSuspend (n : Nat) : D := .seq (.timeout GRACE (.each n .unbounded)) (retire n)
 

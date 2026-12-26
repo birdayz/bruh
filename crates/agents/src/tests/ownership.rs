@@ -216,38 +216,48 @@ async fn a_blank_final_answers_no_reply_not_earlier_commentary() {
 
 #[tokio::test]
 async fn a_failed_turn_answers_and_withdraws_requests_it_never_read() {
-    for stop in [false, true] {
-        let run = start(if stop { Mode::Hold } else { Mode::Fail }, false).await;
-        run.agents.send(ROOT, "helper", "FIRST").unwrap();
-        run.probe.entered.acquire().await.unwrap().forget();
-        run.agents.send(ROOT, "helper", "SECOND").unwrap();
-        if stop {
-            run.agents.stop(Some(ROOT), "helper").unwrap();
-        } else {
-            run.probe.release.add_permits(1);
-        }
-        let entry = run.settled(1).await;
-        // Give a wrongly retained request time to start a second turn.
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let expected = if stop {
-            "[reply from helper to #1, #2]\nhelper was stopped"
-        } else {
-            "[reply from helper to #1, #2]\nhelper failed: first request failed"
-        };
-        assert_eq!(run.root.inbox().pending_users(), [expected]);
-        assert_eq!(run.probe.calls.load(Ordering::SeqCst), 1);
-        assert!(
-            !run.probe
-                .seen
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|text| text.contains("SECOND"))
-        );
-        assert!(entry.waiting.is_empty());
-        assert!(!run.queued(), "the unread request left the queue");
-        assert_eq!(run.agents.entry("helper").unwrap().turns, 1);
-    }
+    let run = start(Mode::Fail, false).await;
+    run.agents.send(ROOT, "helper", "FIRST").unwrap();
+    run.probe.entered.acquire().await.unwrap().forget();
+    run.agents.send(ROOT, "helper", "SECOND").unwrap();
+    run.probe.release.add_permits(1);
+    idle(&run.agents).await;
+    assert_eq!(
+        run.root.inbox().pending_users(),
+        ["[reply from helper to #1, #2]\nhelper failed: first request failed"]
+    );
+    assert_eq!(run.probe.calls.load(Ordering::SeqCst), 1);
+    assert!(
+        !run.probe
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|text| text.contains("SECOND"))
+    );
+    let entry = run.agents.entry("helper").unwrap();
+    assert!(entry.waiting.is_empty());
+    assert!(!run.queued(), "the unread request left the queue");
+    assert_eq!(entry.turns, 1);
+}
+
+#[tokio::test]
+async fn stop_preserves_an_unread_request_queued_after_turn_publication() {
+    let run = start(Mode::Hold, false).await;
+    run.agents.send(ROOT, "helper", "FIRST").unwrap();
+    run.probe.entered.acquire().await.unwrap().forget();
+    run.agents.send(ROOT, "helper", "SECOND").unwrap();
+    run.agents.stop(Some(ROOT), "helper").unwrap();
+    idle(&run.agents).await;
+    assert_eq!(
+        run.root.inbox().pending_users(),
+        [
+            "[reply from helper to #1]\nhelper was stopped",
+            "[reply from helper to #2]\nanswer 1",
+        ]
+    );
+    assert_eq!(run.probe.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(run.agents.entry("helper").unwrap().turns, 2);
 }
 
 #[tokio::test]

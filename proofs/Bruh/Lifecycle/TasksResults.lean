@@ -95,12 +95,12 @@ theorem res_dropWorker {t : Task} (r : Res t) : Res t.dropWorker := by
   unfold Task.dropWorker
   constructor <;> grind [St.isOpen]
 
-theorem res_cancel {t : Task} (r : Res t) : Res t.cancel := by
+theorem res_cancel (awaited : Bool) {t : Task} (r : Res t) : Res (t.cancel awaited) := by
   obtain ⟨r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12⟩ := r
   unfold Task.cancel Task.settle
   constructor <;> grind [St.isOpen]
 
-theorem res_cancelAttached {t : Task} (r : Res t) : Res t.cancelAttached := by
+theorem res_cancelAttached (awaited : Bool) {t : Task} (r : Res t) : Res (t.cancelAttached awaited) := by
   obtain ⟨r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12⟩ := r
   unfold Task.cancelAttached Task.cancel Task.settle
   constructor <;> grind [St.isOpen]
@@ -191,8 +191,8 @@ theorem resAll_step (s : State) (a : Act) (inv : ResAll s) : ResAll (apply s a) 
   | finish i err => exact forall_modAt (fun _ r => res_finish err r) inv
   | push i => exact forall_modAt (fun _ r => res_push r) inv
   | dropWorker i => exact forall_modAt (fun _ r => res_dropWorker r) inv
-  | cancel i => exact forall_modAt (fun _ r => res_cancel r) inv
-  | cancelAttached i => exact forall_modAt (fun _ r => res_cancelAttached r) inv
+  | cancel i awaited => exact forall_modAt (fun _ r => res_cancel awaited r) inv
+  | cancelAttached i awaited => exact forall_modAt (fun _ r => res_cancelAttached awaited r) inv
   | promote i => exact forall_modAt (fun _ r => res_promote r) inv
   | requeue i => exact forall_modAt (fun _ r => res_requeue _ r) inv
   | release i => exact forall_modAt (fun _ r => res_release _ r) inv
@@ -378,8 +378,8 @@ theorem owed_observed_step (s : State) (a : Act)
   | finish i err => exact keep _ (by intro t h; unfold Task.finish; grind) i
   | push i => exact keep _ (by intro t h; unfold Task.push; grind) i
   | dropWorker i => exact keep _ (by intro t h; unfold Task.dropWorker; grind) i
-  | cancel i => exact keep _ (by intro t h; unfold Task.cancel Task.settle; grind) i
-  | cancelAttached i =>
+  | cancel i awaited => exact keep _ (by intro t h; unfold Task.cancel Task.settle; grind) i
+  | cancelAttached i awaited =>
     exact keep _ (by intro t h; unfold Task.cancelAttached Task.cancel Task.settle; grind) i
   | promote i => exact keep _ (by intro t h; unfold Task.promote; grind) i
   | requeue i => exact keep _ (by intro t h; unfold Task.requeue; grind) i
@@ -406,7 +406,7 @@ theorem owed_only_while_observed (acts : List Act) (t : Task)
   invariant_run apply (fun s => ∀ t ∈ s.tasks, t.markerOwed = true → 0 < t.observers)
     owed_observed_step acts init (by intro t h; simp [init] at h) t ht hm
 
-/-- `a_marker_drained_while_observed_is_queued_again` (task.rs:2927-2940): two
+/-- `a_marker_drained_while_observed_is_queued_again` (task.rs:2932-2945): two
     observers, the marker drained while both observe, the first goes, then the
     second, which pushes the marker again. -/
 def owedMarkerTrace : List Act :=
@@ -434,7 +434,7 @@ theorem observed_marker_is_queued_again :
 
 /-- **`collected_owed_marker_is_not_queued_again`.**
     `an_owed_marker_collected_while_observed_is_not_queued_again`
-    (task.rs:2945-2955): the result is collected before the observer goes, so
+    (task.rs:2950-2960): the result is collected before the observer goes, so
     its drop queues nothing. -/
 theorem collected_owed_marker_is_not_queued_again :
     noticeView (run apply init
@@ -511,8 +511,8 @@ theorem terminal_is_final (s : State) (a : Act) (j : Nat) (t : Task)
   | finish i err => exact via i _ (by unfold Task.finish; grind [St.isOpen])
   | push i => exact via i _ (by unfold Task.push; grind)
   | dropWorker i => exact via i _ (by unfold Task.dropWorker; grind)
-  | cancel i => exact via i _ (by unfold Task.cancel Task.settle; grind)
-  | cancelAttached i =>
+  | cancel i awaited => exact via i _ (by unfold Task.cancel Task.settle; grind)
+  | cancelAttached i awaited =>
     exact via i _ (by unfold Task.cancelAttached Task.cancel Task.settle; grind)
   | promote i => exact via i _ (by unfold Task.promote; grind)
   | requeue i => exact via i _ (by unfold Task.requeue; grind)
@@ -527,5 +527,24 @@ theorem terminal_is_final (s : State) (a : Act) (j : Nat) (t : Task)
     refine ⟨t.closeOne, by simp [apply, hj], ?_⟩
     unfold Task.closeOne; grind
   | interruptClose => exact ⟨t, hj, rfl⟩
+
+/-- Cancelling an open task adds a post-lock wake exactly when it was awaited.
+    The cancellation itself does not enqueue a marker under the table lock. -/
+theorem cancellation_wake (t : Task) (awaited : Bool) (hp : t.present = true)
+    (ho : t.st.isOpen = true) :
+    (t.cancel awaited).markers = t.markers ∧
+      (t.cancel awaited).requeues = if awaited then t.requeues + 1 else t.requeues := by
+  unfold Task.cancel Task.settle
+  grind
+
+/-- The wake for a cancelled wait is stale by design: the marker is pushed, but draining
+    it creates no result notice. This is the unobserved, immediate drain. -/
+theorem cancellation_marker_is_stale (t : Task) (hp : t.present = true)
+    (ho : t.st.isOpen = true) (hr : t.result = false) (hu : t.observers = 0) :
+    let pushed := (t.cancel true).pushOwed
+    pushed.markers = t.markers + 1 ∧ pushed.drain.markers = t.markers ∧
+      pushed.drain.notices = t.notices := by
+  simp [Task.cancel, hp, ho, Task.pushOwed, Task.drain, Task.eligible, hu, hr, Task.settle]
+  split <;> simp
 
 end Bruh.Lifecycle.Tasks

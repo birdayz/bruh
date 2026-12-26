@@ -84,8 +84,8 @@ theorem slots_step (s : State) (a : Act) (own : OwnAll s) (h : SlotsOk s) :
   | finish i err => exact mono i _ (by intro u _; unfold holdsIn Task.finish; grind)
   | push i => exact mono i _ (by intro u _; unfold holdsIn Task.push; grind)
   | dropWorker i => exact mono i _ (by intro u _; unfold holdsIn Task.dropWorker; grind)
-  | cancel i => exact mono i _ (by intro u _; unfold holdsIn Task.cancel Task.settle; grind)
-  | cancelAttached i =>
+  | cancel i awaited => exact mono i _ (by intro u _; unfold holdsIn Task.cancel Task.settle; grind)
+  | cancelAttached i awaited =>
     exact mono i _ (by intro u _; unfold holdsIn Task.cancelAttached Task.cancel Task.settle; grind)
   | promote i => exact mono i _ (by intro u _; unfold holdsIn Task.promote; grind)
   | requeue i =>
@@ -123,7 +123,7 @@ theorem slots_bounded (acts : List Act) (p : Pool) : used p (run apply init acts
 
 /-- A command started as explicit background work (`spawn_with`, the
     background pool; `background_tasks_do_not_starve_foreground_calls`,
-    task.rs:3560-3585). -/
+    task.rs:3565-3590). -/
 def explicitBackground (i : Nat) : List Act := [.spawn .bg true, .install i, .start i, .promote i]
 
 /-- Proof-side trace: eight `explicitBackground` (`spawn_with`,
@@ -365,7 +365,7 @@ theorem handed_off_work_cannot_starve_foreground_calls (acts : List Act) (j : Na
     pool, a ninth call queues behind them, their foreground waits run out,
     their workers give the permits back, and the ninth starts
     (`handed_off_running_work_gives_back_its_foreground_permit`,
-    task.rs:2585-2615). -/
+    task.rs:2590-2620). -/
 def handoffTrace : List Act :=
   directCall 0 ++ directCall 1 ++ directCall 2 ++ directCall 3 ++ directCall 4 ++
     directCall 5 ++ directCall 6 ++ directCall 7 ++ directCall 8 ++
@@ -412,7 +412,7 @@ theorem handed_off_work_runs_in_neither_pool :
     call cannot start, its foreground wait runs out, and its worker leaves the
     foreground queue and tries the background pool
     (`handed_off_queued_work_waits_for_a_background_permit`,
-    task.rs:2812-2841). -/
+    task.rs:2817-2846). -/
 def queuedHandoffTrace : List Act :=
   explicitBackground 0 ++ explicitBackground 1 ++ explicitBackground 2 ++ explicitBackground 3 ++
     explicitBackground 4 ++ explicitBackground 5 ++ explicitBackground 6 ++ explicitBackground 7 ++
@@ -480,7 +480,7 @@ theorem queued_handoff_skips_foreground (s : State) (i : Nat) (t : Task)
   simp [Task.pollForeground, apply, getElem?_modAt_eq, hi, Task.start, Task.requeue,
     hasPermit, hw, hp, hv]
 
-/-- #183 (task.rs:2694-2776). The watch missed the handoff. A permit was
+/-- #183 (task.rs:2699-2781). The watch missed the handoff. A permit was
     free by the second poll, possibly from a sibling reacting to that same
     handoff. If the entry is still queued and the signal has arrived by the
     locked check, the worker returns the permit and the table sees exactly
@@ -523,7 +523,7 @@ def scriptCalls (background : Bool) : List Act :=
 
 /-- One checked execution: eight background commands can fill the background
     pool and keep a ninth one queued, but not a foreground call. The calls
-    awaiting a background permit are hidden, not new receipts (task.rs:2656-2692, 2778-2810). -/
+    awaiting a background permit are hidden, not new receipts (task.rs:2661-2697, 2783-2815). -/
 theorem nested_work_leaves_foreground_free :
     let s := run apply init (scriptCalls true ++ nestedCall 0 9 ++ directCall 10)
     s.tasks.map (fun t => (t.pool, t.visible, t.st, t.holds)) =
@@ -534,7 +534,7 @@ theorem nested_work_leaves_foreground_free :
   decide
 
 /-- One checked execution: a coordinator's handoff frees the eight permits
-    of the calls it awaits, without finishing any of them (task.rs:2617-2654). -/
+    of the calls it awaits, without finishing any of them (task.rs:2622-2659). -/
 theorem nested_work_returns_foreground_permits :
     let s := run apply init (scriptCalls false ++ [.promote 0])
     let s' := run apply s [.release 1, .release 2, .release 3, .release 4,

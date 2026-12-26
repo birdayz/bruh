@@ -100,7 +100,7 @@ inductive Step : St → St → Prop
       (hr : s.table t = some .finished ∨ s.table t = some .lost) (ho : s.opened t = true) :
       Step s { s with opened := upd s.opened t false, collected := upd s.collected t true }
   /-- The model cancels it: the cancel's result and `TaskSettled` in one batch
-  (`Tasks::cancel`, `crates/core/src/task.rs:1820-1845`). -/
+  (`Tasks::cancel`, `crates/core/src/task.rs:1820-1850`). -/
   | cancel (s : St) (t : Id) (ha : s.alive = true) (ho : s.opened t = true) :
       Step s { s with opened := upd s.opened t false, cancelled := upd s.cancelled t true,
                       table := upd s.table t none }
