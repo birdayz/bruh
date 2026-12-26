@@ -804,7 +804,7 @@ async fn spawn_send_list_models_and_stop_operate_directly_in_the_agents_namespac
         v["stopped"]
             .as_str()
             .unwrap()
-            .contains("Later unread requests stay queued."),
+            .contains("Unread requests queued after the turn was marked Running"),
         "{v}"
     );
     assert_eq!(v["deleted"], "Deleted spare.");

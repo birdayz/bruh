@@ -548,9 +548,10 @@ impl Tool for ScriptOp {
             Kind::Stop => match serde_json::from_value::<NameArgs>(args) {
                 Ok(args) => match self.agents.stop_as(Some(&self.me), self.life, &args.name) {
                     Ok(()) => ToolOut::ok(format!(
-                        "Stopping {}'s turn. Requests covered by Stop are answered as stopped, with any \
-                         partial work. Later unread requests stay queued. The agent keeps its \
-                         conversation and can run again.",
+                        "Stopping {}'s turn. Unread requests queued after the turn was marked Running \
+                         (or after Stop if it came first) stay queued. Requests already queued \
+                         at that cutoff or read by the turn receive a stopped reply with any \
+                         partial work. The agent keeps its conversation and can run again.",
                         args.name
                     )),
                     Err(error) => ToolOut::err(model_error(&error)),
