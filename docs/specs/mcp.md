@@ -65,6 +65,13 @@ way, as each conversation's notice; the server stays READY rather than
 reconnecting in a loop it cannot win. Only a catalog that is invalid on its own
 (two tools with one name) fails the generation.
 
+Each child agent of a conversation gets a mount of its own: the same secret
+broker, with the tools wrapped for the child's name, narrowed to the child's
+`tools` selection when it has one. A child's MCP tools are never a copy of the
+root's executors, which the next reconnect, call timeout or config edit would
+leave bound to a closed connection; and a tool a server adds later reaches
+every child. Deleting the agent drops its mount.
+
 What depends on the caller stays per conversation. Each mount wraps the tools
 it publishes with that conversation's secret broker, inside the output cap, so
 handles resolve against the caller's grants and output is inspected before

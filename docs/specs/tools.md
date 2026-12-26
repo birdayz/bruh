@@ -166,6 +166,17 @@ tool is advertised exactly when a direct call reaches it
 and with no carrying coordinator every tool is advertised
 ([`Bruh.Config.Tools.no_coordinator_fallback`](../../proofs/Bruh/Config/Tools.lean)).
 
+A source that follows a live producer is not copied. A producer whose
+publications outlive the bindings of the moment (an MCP hub mount: a reconnect
+replaces every executor) registers itself on the registry it publishes into as
+inherited (`Registry::add_inherited`). Deriving a child's catalog skips every
+binding of its kind, current or revoked since the creator's snapshot (a revoked
+one would collide with the next generation), and asks it to mount itself into
+the child instead, after the child's own tools, for the
+child's name and narrowed to the child's selection; the child then follows
+later publications, revocations and exposure changes exactly as its parent
+does. The child's mount lives as long as the child.
+
 ## Documentation and delivery
 
 **proposed**, except [strategies](#strategies). A tool is documented once and delivered in the form its exposure
@@ -292,8 +303,8 @@ catalog. A refresher with nothing due returns at once.
 A refresher must bound its own wait and must not fail the turn: it returns
 human-only diagnostics, which core emits as `Notice` events under the
 refresher's registered source name, never as conversation items or tool results.
-Controls are serviced while refreshers run. A child agent's copied catalog has
-no refreshers.
+Controls are serviced while refreshers run. A child agent's copied sources have
+no refreshers; an inherited producer's mount in the child registers its own.
 
 ## Turn execution and thread mobility
 

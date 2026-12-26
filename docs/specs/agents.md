@@ -81,10 +81,13 @@ tools; given, it is a deliberate subset by exact name, and an agent never has a
 tool its creator lacks. A name no agent could have is refused with the
 available names in the error, so `Bash` for `bash` fails instead of building an
 agent with no shell (seen live). Children get the root's
-tools as they were when created (MCP tools included), less `tasks` and
+tools as they were when created, except MCP tools, less `tasks` and
 `skills`, which every agent installs for itself, and with `sudo` removed from
 `bash`: an authentication prompt for work the user did not start is the wrong
-thing to answer. Stateful tools may supply a fresh executor through the
+thing to answer. MCP tools are never copied: each child mounts the
+host's MCP servers itself ([mcp.md](mcp.md)), so it follows a reconnect, a
+revocation, tools added later and exposure changes as the root does, rather
+than keeping executors of a connection that no longer exists. Stateful tools may supply a fresh executor through the
 [tool inheritance hook](tools.md#exposure). In particular, every agent gets its
 own [lazy browser](browser.md#the-session-outlives-the-call): startup settings
 are shared, but tabs, live logins and browser state are not. An unused browser
