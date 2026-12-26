@@ -8,7 +8,7 @@ input and the `InputAccepted` fact naming it.
 Code modelled:
 
 * `crates/core/src/inbox.rs:777-811`    `push_user`, `persist` (put, then queue)
-* `crates/core/src/inbox.rs:913-941`    `push_plugin` (agent-origin input is kept)
+* `crates/core/src/inbox.rs:913-965`    `push_plugin` (agent-origin input is kept)
 * `crates/core/src/agent.rs:2936-3045`  `accept_inbox` (commit, then forget)
 * `crates/core/src/agent.rs:3325-3340`  `acceptance_facts`
 * `crates/core/src/inbox.rs:94-113`     `Stored::forget`
@@ -50,7 +50,7 @@ def St.init : St :=
 /-- The transitions of one journal's inbox: producers, the executor's acceptance, exits and restores (`crates/core/src/inbox.rs:776`). -/
 inductive Step : St → St → Prop
   /-- A producer queues input: the entry is written durably, then queued
-  (`persist` then `push_stored`, `crates/core/src/inbox.rs:788-813`;
+  (`persist` then `push_stored`, `crates/core/src/inbox.rs:788-821`;
   `FileInbox::put`, `crates/session-store/src/inbox.rs:190-203`). Ids are fresh
   (a UUID, `crates/core/src/inbox.rs:802`). -/
   | put (s : St) (i : Id) (ha : s.alive = true) (hf : s.put i = false) :

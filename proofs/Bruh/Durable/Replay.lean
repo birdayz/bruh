@@ -7,8 +7,8 @@ a journal that already holds those records. This module shows it then invents
 nothing more: the conversation a second recovery leaves is the one the first
 left, and it runs the same calls again. Only the attempt count moves.
 
-Code modelled: `Agent::replay_continuing` (`crates/core/src/agent.rs:1211`),
-`Agent::replay_ending` (`crates/core/src/agent.rs:1163`), `Recover::of`
+Code modelled: `Agent::replay_continuing` (`crates/core/src/agent.rs:1211-1275`),
+`Agent::replay_ending` (`crates/core/src/agent.rs:1163-1205`), `Recover::of`
 (`crates/core/src/durable.rs:246-253`).
 -/
 import Bruh.Durable.Machine

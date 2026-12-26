@@ -625,8 +625,9 @@ the spools and nothing else:
   and a call started both on a computer and on the controller had the agent's
   target changed while it was in flight
   ([`Bruh.Durable.never_both_unless_moved`](../../proofs/Bruh/Durable/Target.lean)),
-  which an effectful or supervised call never meets
-  ([computers](computers.md#attachment)).
+  and an effectful or supervised call is never started in both places
+  ([`Bruh.Durable.never_both_when_unsafe`](../../proofs/Bruh/Durable/Target.lean);
+  [computers](computers.md#attachment)).
 - **Rest is rest.** While no turn runs, no call is unanswered
   ([`Bruh.Durable.complete_at_rest`](../../proofs/Bruh/Durable/Guarantees.lean)),
   and a journal at rest starts working again only by accepting input: no
@@ -651,7 +652,9 @@ the spools and nothing else:
   [`Bruh.Durable.Phase.silent_step_differs`](../../proofs/Bruh/Durable/Phase.lean)).
 - **A crash loop ends.** A step without progress (no model step, no tool
   result, no turn boundary, no call started for the first time) and without a
-  graceful hand-off leaves the attempt count alone, and an executor taking the
+  graceful hand-off leaves the attempt count alone (a compaction resets it
+  too, and is not a step of the model: this is proved for a turn that is not
+  compacted between the recoveries), and an executor taking the
   journal adds one
   ([`Bruh.Durable.no_progress_step`](../../proofs/Bruh/Durable/CrashLoop.lean)).
   So a turn is recovered at most `MAX_ATTEMPTS` (3) times in a row without
@@ -682,8 +685,10 @@ A compaction is taken to drop no unanswered call, and a supervised command to
 have its spool before it starts ([core tools](core-tools.md#bash)). The
 provider and the working index are outside the model, so nothing above says
 that a turn finishes or that an executor finds the journal. A computer is
-attached or not, with no identity; only a `script` call changes that, and a
-script is effectful and not a machine tool. Each tool has one class of its
+attached or not, with no identity; only a `script` changes that, in flight or
+sent to the background, and a script is effectful and not a machine tool. A
+tool that runs only on `local` and is refused on a connected computer appears
+as a start there, which the code never makes. Each tool has one class of its
 own, the same when its call is recovered as when it ran; a tool declared
 read-only or idempotent is; and a tool is scheduled alone or in parallel the
 same way at recovery as when its step ran.

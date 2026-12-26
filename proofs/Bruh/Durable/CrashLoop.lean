@@ -12,9 +12,9 @@ hand-off (`Fact::Suspended`), every recovery without either counts one, and
 the count is bounded.
 
 Code modelled: `Durable::apply` (`crates/core/src/durable.rs:155-163`, the
-`CallsStarted` arm), `Durable::may_resume` (`crates/core/src/durable.rs:225`),
-`Agent::recover` (`crates/core/src/agent.rs:760`), `Agent::replay_continuing`
-(`crates/core/src/agent.rs:1211`), `Agent::run_calls` (`crates/core/src/agent.rs:2193`).
+`CallsStarted` arm), `Durable::may_resume` (`crates/core/src/durable.rs:225-227`),
+`Agent::recover` (`crates/core/src/agent.rs:760-819`), `Agent::replay_continuing`
+(`crates/core/src/agent.rs:1211-1275`), `Agent::run_calls` (`crates/core/src/agent.rs:2193-2381`).
 -/
 import Bruh.Durable.Guarantees
 
@@ -25,7 +25,9 @@ variable {T : Tools}
 /-- Proof-side. A step made no progress the fold can see: no new call, no new answer, no
 turn boundary, an owed answer still owed (no model step), and no call newly
 started; and the executor did not hand the turn over gracefully (no
-`Suspended` written). Accepting input is not progress (`durable.rs`: "Input,
+`Suspended` written). A compaction also resets the count (`Compacted`, in
+`Fold`), but no step of the model compacts: what follows is proved for a turn
+that is not compacted between the recoveries. Accepting input is not progress (`durable.rs`: "Input,
 including the note recovery itself queues, is not"). -/
 def NoProgress (s s' : St) : Prop :=
   (∀ c, s'.d.called c = s.d.called c) ∧ (∀ c, s'.d.answer c = s.d.answer c) ∧

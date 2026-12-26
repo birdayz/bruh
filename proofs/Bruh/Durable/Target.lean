@@ -12,12 +12,12 @@ machine tools starts anywhere; a start on a computer is always a first start;
 and a call started on a computer is started on the controller only if the
 agent's target was changed while that call was in flight.
 
-Code modelled: `Routed::target` (`crates/computers/src/lib.rs:1371`),
+Code modelled: `Routed::target` (`crates/computers/src/lib.rs:1371-1428`),
 `Routed::{effect, attached_computer, restore_attachment}`
 (`crates/computers/src/lib.rs:1490-1503`), `Attachment::restore`
 (`crates/computers/src/lib.rs:701-732`), `Agent::restore_attachment`
-(`crates/core/src/agent.rs:850`), `Agent::replay_continuing`
-(`crates/core/src/agent.rs:1211`), `Agent::commit_state` (`crates/core/src/agent.rs:3250`).
+(`crates/core/src/agent.rs:850-865`), `Agent::replay_continuing`
+(`crates/core/src/agent.rs:1211-1275`), `Agent::commit_state` (`crates/core/src/agent.rs:3250-3320`).
 -/
 import Bruh.Durable.Guarantees
 
@@ -118,9 +118,29 @@ theorem remote_at_most_once (hwf : T.WF) {s : St} (h : Reach T s) (c : Id) :
 /-- **Never both, unless the target moved under the call.** A call that was
 started on the attached computer and also on the controller had the agent's
 target changed while it was in flight. (For effectful and supervised tools not
-even then: `at_most_once_effectful`, `at_most_once_detached`.) -/
+even then: `never_both_when_unsafe`.) -/
 theorem never_both_unless_moved (hwf : T.WF) {s : St} (h : Reach T s) (c : Id)
     (hr : 0 < s.w.remote c) (hh : 0 < s.w.here c) : s.w.moved c = true :=
   (Reach.inv hwf h).bh c hr hh
+
+/-- **A start is in one place.** A start on a computer and a start on the
+controller are two starts: together they are no more than the starts counted. -/
+theorem starts_are_distinct (hwf : T.WF) {s : St} (h : Reach T s) (c : Id) :
+    s.w.remote c + s.w.here c ≤ s.w.runs c :=
+  (Reach.inv hwf h).rh c
+
+/-- **Never both, for a call that must not be repeated.** A call whose tool is
+effectful or supervised is not started both on a computer and on the
+controller, whatever happens to the agent's target. -/
+theorem never_both_when_unsafe (hwf : T.WF) {s : St} (h : Reach T s) (c : Id)
+    (he : T.loc c = .effectful ∨ T.loc c = .detached) :
+    ¬ (0 < s.w.remote c ∧ 0 < s.w.here c) := by
+  intro ⟨hr, hh⟩
+  have h1 : s.w.runs c ≤ 1 := by
+    cases he with
+    | inl he => exact at_most_once_effectful hwf h c he
+    | inr he => exact at_most_once_detached hwf h c he
+  have h2 := (Reach.inv hwf h).rh c
+  omega
 
 end Bruh.Durable

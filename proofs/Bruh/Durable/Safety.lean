@@ -1,8 +1,9 @@
 /-
 # Durable execution: safety
 
-Invariants of the executor state machine (`Bruh.Durable.Machine`), by induction
-over the reachable states.
+The invariant of the executor state machine (`Bruh.Durable.Machine`) and its
+preservation by every step. The induction over the reachable states, and what
+the invariant gives, are in `Bruh.Durable.Guarantees`.
 -/
 import Bruh.Durable.Machine
 
@@ -68,6 +69,7 @@ structure Inv (T : Tools) (s : St) : Prop where
   hh : ∀ c, s.w.here c ≤ s.w.runs c
   r1 : ∀ c, s.w.remote c ≤ 1
   bh : ∀ c, 0 < s.w.remote c → 0 < s.w.here c → s.w.moved c = true
+  rh : ∀ c, s.w.remote c + s.w.here c ≤ s.w.runs c
 
 theorem Inv.init (T : Tools) : Inv T St.init := by
   constructor <;> simp [St.init, D.init, Vol.restored, maxAttempts]
@@ -86,7 +88,7 @@ theorem Step.inv {T : Tools} (hwf : T.WF) {s s' : St} (h : Inv T s)
     (st : Step T s s') : Inv T s' := by
   obtain ⟨sc, se, ac, rc, re, rs, tp, fp, tf, lf, rl, sl, et, ef, e1, te, gf, d1, dt, ia, sr, ls,
     dv, lr, hm, hr, rk, lo, co, rf, nw, ab, pt, g1, g2, g3, oa, oc, m0, m1, m2, m3, rr, hh, r1,
-    bh⟩ := h
+    bh, rh⟩ := h
   cases st with
   | accept ha hp =>
     cases hw : s.d.working <;>
@@ -112,6 +114,7 @@ theorem Step.inv {T : Tools} (hwf : T.WF) {s s' : St} (h : Inv T s)
   | recoverEnd ha hw hn hp hm' => inv_case
   | recoverContinue lost ha hw hn hc hl => inv_case
   | attach b x ha hx hax hrx => inv_case
+  | attachBg b ha hfr => inv_case
   | disconnect ha => inv_case
 
 end Bruh.Durable

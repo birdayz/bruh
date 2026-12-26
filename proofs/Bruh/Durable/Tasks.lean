@@ -70,7 +70,7 @@ def St.init : St :=
 /-- The transitions of one journal's background tasks (`crates/core/src/task.rs:1444`). -/
 inductive Step : St → St → Prop
   /-- A call returns a receipt: its result and `TaskStarted` in one batch
-  (H-receipt; `Tasks::promote`, `crates/core/src/task.rs:1444-1488`; `take_facts`,
+  (H-receipt; `Tasks::promote`, `crates/core/src/task.rs:1444-1491`; `take_facts`,
   `crates/core/src/task.rs:928-939`). A supervised command has its spool before it starts
   (`crates/core/src/tools/bash.rs:476-493`). -/
   | start (s : St) (t : Id) (sup : Bool) (ha : s.alive = true) (hf : s.started t = false) :
