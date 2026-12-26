@@ -497,9 +497,10 @@ job that never returns cannot hold the exit; a final `kill_all` runs after it.
 `web` and `daemon` treat the same four signals as their normal stop: every
 session closes gracefully (concurrently, so the bound is one grace, not one per
 session), a final `process::shutdown` runs, and the process exits 0. A second
-signal exits at once. A suspending stop first halts every session's root turn
-(suspended where it is) and only then starts any session's grace, so no turn
-takes another step while processes anywhere are signalled.
+signal exits at once. On a suspending stop, the host requests suspension of
+all root turns before starting the individual session closes. Each session
+requests suspension of its own child agents and waits up to one shared grace
+for them to acknowledge before signalling their processes.
 A session's resources (MCP servers, computer connections, configuration) get 4 s to close
 (`RESOURCES_DEADLINE`, twice the grace); what has not closed by then is dropped.
 Proved for the awaits of the close: any number of sessions take what one does,
