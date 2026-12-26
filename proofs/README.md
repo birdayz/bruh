@@ -89,7 +89,6 @@ the counterexample refuted is proved in its place.
 | Theorem | Issue |
 |---|---|
 | `Bruh.Config.Mcp.Mounts.collision_leaves_revoked_tools_published` | #99, fixed by #118; the model has not followed yet |
-| `Bruh.Lifecycle.Tasks.foreground_starvation`, `Bruh.Lifecycle.Tasks.handed_off_work_keeps_its_foreground_permit` | #101, fixed by #122; the model has not followed yet |
 | `Bruh.Lifecycle.TaskFacts.code_start_never_journaled` | #102 |
 | `Bruh.Lifecycle.TaskFacts.code_settled_before_started` | #103 |
 | `Bruh.Lifecycle.Deadline.end_all_is_sequential`, `Bruh.Lifecycle.Deadline.sequential_close_exceeds_watchdog` | #109, fixed by #134; the model has not followed yet |
@@ -98,6 +97,7 @@ the counterexample refuted is proved in its place.
 | `Bruh.Config.Providers.superseded_build_is_published` | #113 |
 | `Bruh.Lifecycle.TaskFacts.code_spool_removed_before_result` | #114 |
 | `Bruh.Lifecycle.Retire.code_deleted_agent_acts` | #117, fixed by #133; the model has not followed yet |
+| `Bruh.Lifecycle.Tasks.nested_work_of_background_scripts_starves_foreground_calls` | #129 |
 
 `Bruh.Lifecycle.TaskFacts` and `Bruh.Lifecycle.Retire` also hold the repaired
 model (`fixed_*`), as a statement of what the fix has to achieve.

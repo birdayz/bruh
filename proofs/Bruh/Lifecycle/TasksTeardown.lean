@@ -65,6 +65,8 @@ theorem pending_never_grows (s : State) (a : Act) (hc : s.closed = true) :
     exact mod i _ (by
       intro u; unfold pendingT Task.cancelAttached Task.cancel Task.settle; grind [Worker.alive])
   | promote i => exact mod i _ (by intro u; unfold pendingT Task.promote; grind [Worker.alive])
+  | requeue i => exact mod i _ (by intro u; unfold pendingT Task.requeue; grind [Worker.alive])
+  | release i => exact mod i _ (by intro u; unfold pendingT Task.release; grind [Worker.alive])
   | collect i =>
     exact mod i _ (by intro u; unfold pendingT Task.collect Task.settle; grind [Worker.alive])
   | observe i => exact mod i _ (by intro u; unfold pendingT Task.observe; grind [Worker.alive])

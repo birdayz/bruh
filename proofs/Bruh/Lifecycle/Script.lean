@@ -313,9 +313,11 @@ theorem ranked_acyclic {α : Type} (r : α → α → Prop) (rank : α → Nat)
 /-- The parties that hold, or wait for, an execution permit or an interpreter
     admission. A coordinator awaiting its nested calls and a turn awaiting its
     batch hold neither (`Tasks.coordinator_holds_no_permit`,
-    `Admission.waiting_script_holds_no_admission`), so nothing can wait for
-    them through a resource. The permits are task.rs:1103-1120, the admissions
-    crates/script/src/lib.rs:642-648. -/
+    `Admission.waiting_script_holds_no_admission`), and neither does work that
+    was handed off while it runs
+    (`Tasks.handed_off_work_gives_its_foreground_permit_back`), so nothing can
+    wait for them through a resource. The permits are task.rs:1103-1120, the
+    admissions crates/script/src/lib.rs:642-648. -/
 inductive Party where
   /-- The outside world: a process exits, a provider, an MCP server or a
       computer answers, the kernel, a timer. Waits for nothing in bruh. -/
@@ -373,8 +375,8 @@ def rank : Party → Nat
     interpreter admissions leads back to where it started: every wait goes to
     a party of strictly lower rank, and the lowest is the outside world. So
     nested admission cannot deadlock on its own resources; it can only wait
-    for outside work to end (which `Tasks.foreground_starvation` shows may be
-    for ever, when that work is a server). -/
+    for outside work to end, which may be for ever when that work is a server
+    (`Tasks.nested_work_of_background_scripts_starves_foreground_calls`). -/
 theorem no_resource_deadlock (p : Party) : ¬ Reach WaitsFor p p := by
   intro h
   have := ranked_acyclic WaitsFor rank (by

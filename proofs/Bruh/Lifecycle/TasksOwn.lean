@@ -44,8 +44,8 @@ structure Own (closed hard : Bool) (t : Task) : Prop where
   hard_done : hard = true → t.present = true → t.st.isOpen = false
   /-- After `close_inner` no handle is left: every worker was aborted. -/
   hard_handle : hard = true → t.handle = false
-  /-- Only a worker in its body (or finishing) holds a permit. -/
-  holds_worker : t.holds = true → t.worker = .body ∨ t.worker = .epilogue
+  /-- Only a worker that is running its tool's future holds a permit. -/
+  holds_worker : t.holds = true → t.worker = .body
   /-- A coordinator never holds an execution permit (task.rs:963-979). -/
   coord_free : t.pool = .coord → t.holds = false
   /-- A handle is only kept for an open entry. -/
@@ -108,6 +108,16 @@ theorem own_cancelAttached {c h : Bool} {t : Task} (o : Own c h t) :
 theorem own_promote {c h : Bool} {t : Task} (o : Own c h t) : Own c h t.promote := by
   obtain ⟨o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11⟩ := o
   unfold Task.promote
+  constructor <;> grind [St.isOpen]
+
+theorem own_requeue {c h : Bool} {t : Task} (o : Own c h t) : Own c h t.requeue := by
+  obtain ⟨o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11⟩ := o
+  unfold Task.requeue
+  constructor <;> grind [St.isOpen]
+
+theorem own_release {c h : Bool} {t : Task} (o : Own c h t) : Own c h t.release := by
+  obtain ⟨o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11⟩ := o
+  unfold Task.release
   constructor <;> grind [St.isOpen]
 
 theorem own_collect {c h : Bool} {t : Task} (o : Own c h t) : Own c h t.collect := by
@@ -190,6 +200,8 @@ theorem ownAll_step (s : State) (a : Act) (inv : OwnAll s) : OwnAll (apply s a) 
   | cancel i => exact ⟨hc, forall_modAt (fun _ o => own_cancel o) ht⟩
   | cancelAttached i => exact ⟨hc, forall_modAt (fun _ o => own_cancelAttached o) ht⟩
   | promote i => exact ⟨hc, forall_modAt (fun _ o => own_promote o) ht⟩
+  | requeue i => exact ⟨hc, forall_modAt (fun _ o => own_requeue o) ht⟩
+  | release i => exact ⟨hc, forall_modAt (fun _ o => own_release o) ht⟩
   | collect i => exact ⟨hc, forall_modAt (fun _ o => own_collect o) ht⟩
   | observe i => exact ⟨hc, forall_modAt (fun _ o => own_observe o) ht⟩
   | unobserve i => exact ⟨hc, forall_modAt (fun _ o => own_unobserve o) ht⟩
@@ -247,6 +259,13 @@ theorem close_cancels_everything (acts : List Act) (t : Task)
 theorem coordinator_holds_no_permit (acts : List Act) (t : Task)
     (ht : t ∈ (run apply init acts).tasks) (hp : t.pool = .coord) : t.holds = false :=
   ((tasks_owned acts).2 t ht).coord_free hp
+
+/-- **`permit_holder_is_running`.** A permit is held only by a worker that is
+    running its tool's future: none is held while the work waits to start, and
+    none after its future completed. -/
+theorem permit_holder_is_running (acts : List Act) (t : Task)
+    (ht : t ∈ (run apply init acts).tasks) (hh : t.holds = true) : t.worker = .body :=
+  ((tasks_owned acts).2 t ht).holds_worker hh
 
 /-- `hard` and `closed` are never reset. -/
 theorem closed_stable (s : State) (a : Act) (h : s.closed = true) : (apply s a).closed = true := by

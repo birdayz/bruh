@@ -102,6 +102,16 @@ theorem res_promote {t : Task} (r : Res t) : Res t.promote := by
   unfold Task.promote
   constructor <;> grind [St.isOpen]
 
+theorem res_requeue {t : Task} (r : Res t) : Res t.requeue := by
+  obtain ⟨r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12⟩ := r
+  unfold Task.requeue
+  constructor <;> grind [St.isOpen]
+
+theorem res_release {t : Task} (r : Res t) : Res t.release := by
+  obtain ⟨r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12⟩ := r
+  unfold Task.release
+  constructor <;> grind [St.isOpen]
+
 theorem res_collect {t : Task} (r : Res t) : Res t.collect := by
   obtain ⟨r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12⟩ := r
   unfold Task.collect Task.settle
@@ -165,6 +175,8 @@ theorem resAll_step (s : State) (a : Act) (inv : ResAll s) : ResAll (apply s a) 
   | cancel i => exact forall_modAt (fun _ r => res_cancel r) inv
   | cancelAttached i => exact forall_modAt (fun _ r => res_cancelAttached r) inv
   | promote i => exact forall_modAt (fun _ r => res_promote r) inv
+  | requeue i => exact forall_modAt (fun _ r => res_requeue r) inv
+  | release i => exact forall_modAt (fun _ r => res_release r) inv
   | collect i => exact forall_modAt (fun _ r => res_collect r) inv
   | observe i => exact forall_modAt (fun _ r => res_observe r) inv
   | unobserve i => exact forall_modAt (fun _ r => res_unobserve r) inv
@@ -295,6 +307,8 @@ theorem no_hazard_step (s : State) (a : Act) (ha : ∀ i, a ≠ .drainObserved i
   | cancelAttached i =>
     exact keep _ (by intro t h; unfold Task.cancelAttached Task.cancel Task.settle; grind) i
   | promote i => exact keep _ (by intro t h; unfold Task.promote; grind) i
+  | requeue i => exact keep _ (by intro t h; unfold Task.requeue; grind) i
+  | release i => exact keep _ (by intro t h; unfold Task.release; grind) i
   | collect i => exact keep _ (by intro t h; unfold Task.collect Task.settle; grind) i
   | observe i => exact keep _ (by intro t h; unfold Task.observe; grind) i
   | unobserve i => exact keep _ (by intro t h; unfold Task.unobserve; grind) i
@@ -415,6 +429,8 @@ theorem terminal_is_final (s : State) (a : Act) (j : Nat) (t : Task)
   | cancelAttached i =>
     exact via i _ (by unfold Task.cancelAttached Task.cancel Task.settle; grind)
   | promote i => exact via i _ (by unfold Task.promote; grind)
+  | requeue i => exact via i _ (by unfold Task.requeue; grind)
+  | release i => exact via i _ (by unfold Task.release; grind)
   | collect i => exact via i _ (by unfold Task.collect Task.settle; grind)
   | observe i => exact via i _ (by unfold Task.observe; grind)
   | unobserve i => exact via i _ (by unfold Task.unobserve; grind)

@@ -104,6 +104,7 @@ running uncounted by either pool; not yet started (every foreground slot was
 busy), it leaves the foreground queue to wait for a background permit, and its
 receipt says it had not started rather than that it was still running. Handed-off
 servers and watchers therefore never keep later foreground calls from starting.
+Known gap: #129.
 There is no agent-wide tool-execution lock: owned background work cannot exclude later tool
 calls merely because it is still running. Direct response batches retain their
 declared ordering; nested and cross-agent I/O remain optimistic rather than
@@ -117,9 +118,19 @@ Work admitted as background work draws on the background pool only: with
 eight background commands that never end, a foreground call still starts at
 once
 ([`Bruh.Lifecycle.Tasks.explicit_background_leaves_foreground_free`](../../proofs/Bruh/Lifecycle/TasksSlots.lean),
-one checked execution of the model). The model reduces each semaphore to a
-count of permits held and has no clock. It is of the code before a handoff gave
-its foreground permit back, so it does not show that return.
+one checked execution of the model). Work that a direct call hands off gives
+its foreground permit back by a step of its worker's own, whatever its command
+does
+([`Bruh.Lifecycle.Tasks.handed_off_work_gives_its_foreground_permit_back`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)),
+so when handed-off work holds every foreground permit a queued foreground call
+still starts and no command has to end for it
+([`Bruh.Lifecycle.Tasks.handed_off_work_cannot_starve_foreground_calls`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)).
+Handed off while it runs, the work is counted by neither pool
+([`Bruh.Lifecycle.Tasks.handed_off_work_runs_in_neither_pool`](../../proofs/Bruh/Lifecycle/TasksSlots.lean));
+handed off before it started, it waits for a background permit
+([`Bruh.Lifecycle.Tasks.handed_off_queued_work_waits_for_a_background_permit`](../../proofs/Bruh/Lifecycle/TasksSlots.lean)).
+The model reduces each semaphore to a count of permits held and has no clock;
+a worker takes its permit and marks its entry running in one step of it.
 
 ## Foreground, background and wait deadlines
 
