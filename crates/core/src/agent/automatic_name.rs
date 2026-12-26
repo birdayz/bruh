@@ -296,6 +296,7 @@ impl Agent {
             output: Default::default(),
         };
         let mut cx = NativeInterceptorCx {
+            grounding: None,
             conversation_id: self.conversation_id(),
             provider: self.provider.clone(),
             default_model: self.state.model().to_owned(),

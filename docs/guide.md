@@ -166,6 +166,18 @@ compaction:
     - provider: {type: claude-subscription}
       model: claude-haiku-5-5
       trigger_percent: 70
+      prompt: checkpoint   # strategy settings may be overridden per provider/model too
+  # Strategies (defaults shown; all optional):
+  prompt: default          # or checkpoint: requirements, verified state, knowledge, dead ends, next
+  summary_chars: 12000     # the summary length asked for (at most 24000)
+  tail_items: 32           # recent history kept verbatim after the checkpoint
+  tail_bytes: 32768
+  file_ledger: false       # list the files read/modified through the file tools
+  reattach_bytes: 0        # attach current content of recently modified files (0: off)
+  reattach_file_bytes: 12288
+  transcript: false        # write the replaced history to the scratchpad and point to it
+  mask: false              # preview old tool results first; summarize only if that frees too little
+  mask_min_freed_percent: 30
 ```
 
 Both engines preserve the latest instruction/recent exchanges and only replace

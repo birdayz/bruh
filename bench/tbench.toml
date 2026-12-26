@@ -554,3 +554,89 @@ env = { CLAUDE_CODE_MAX_OUTPUT_TOKENS = "128000" }
 agent = "bench.harbor.bruh_agent:Bruh"
 kwargs = { tool_mode = "script", binary = "bench/dist/bruh-19e0a4cb-x" }
 env = { BRUH_PROVIDER = "claude-subscription/default" }
+
+# Compactor hill climb (bench/hillclimb/compactor.md): Sonnet 5.6 at medium on
+# the DeepSWE tasks of script-tune-x2 whose median peak context in hc7 was over
+# ~115k (those with no pass in six hc7 trials left out), compacting at 100k
+# measured input so that every trial compacts at least once and the summary's
+# quality decides what follows.
+[suites.cmp-tune]
+dataset = "hlb-deepswe"
+tasks = ["scriggo-method-declarations", "dynamodb-toolbox-lazy-recursive-schemas", "wasmi-trap-coredumps", "dynamodb-toolbox-conditional-attribute-requirements", "boa-hierarchical-evaluation-cancellation", "expr-try-catch-errors", "python-statemachine-state-data-scoping", "opa-template-string-reconstruction", "koota-composite-trait-aspects", "optique-conditional-option-dependencies", "koota-deferred-mutation-buffer", "sqlite-utils-safe-import-checkpoints", "arcane-drift-detection-baselines", "effect-sse-httpapi-streaming", "eicrud-keyset-pagination-cursor", "pebble-durability-wait-apis", "valibot-recursive-schema-composition", "query-persist-restored-query-state", "happy-dom-abort-pending-body-reads", "prometheus-transactional-reload-status"]
+model = "claude/claude-sonnet-5-6"
+effort = "medium"
+arms = ["cmp-off", "cmp-default", "cmp-chunked", "cmp-structured"]
+attempts = 2
+prune = true
+chunk = 10
+
+# Round 1: one binary (71515000, PR #92 with the summary cache fix), config
+# arms. cmp-off never compacts on these tasks (80% of 1M): the reference for
+# what compaction costs. The others compact at 100k.
+[arms.cmp-off]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-71515000-x" }
+
+[arms.cmp-default]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-71515000-x", config = { compaction = { trigger_tokens = 100000 } } }
+
+[arms.cmp-chunked]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-71515000-x", config = { compaction = { trigger_tokens = 100000, engine = "chunked" } } }
+
+[arms.cmp-structured]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-71515000-x", config = { compaction = { trigger_tokens = 100000, structured_output = true } } }
+
+# Round 2: one binary (3dcc3480: main after #92 plus the shape settings), config
+# arms, all compacting at 100k with the default engine. cmp2-default is the
+# control on the same binary.
+[suites.cmp-tune2]
+parts = [{ suite = "cmp-tune" }]
+model = "claude/claude-sonnet-5-6"
+effort = "medium"
+arms = ["cmp2-default", "cmp2-checkpoint", "cmp2-tail"]
+attempts = 2
+prune = true
+chunk = 10
+
+[arms.cmp2-default]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-3dcc3480-x", config = { compaction = { trigger_tokens = 100000 } } }
+
+[arms.cmp2-checkpoint]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-3dcc3480-x", config = { compaction = { trigger_tokens = 100000, prompt = "checkpoint" } } }
+
+[arms.cmp2-tail]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-3dcc3480-x", config = { compaction = { trigger_tokens = 100000, tail_items = 64, tail_bytes = 131072 } } }
+
+# Round 3 (prepared; started only on the user's word): one binary, config
+# arms at 100k. cmp3-reground appends a code-built file ledger, the current
+# content of the most recently modified files and a transcript pointer to the
+# checkpoint; cmp3-mask replaces old tool results with previews and summarizes
+# only when that frees under 30%.
+[suites.cmp-tune3]
+parts = [{ suite = "cmp-tune" }]
+model = "claude/claude-sonnet-5-6"
+effort = "medium"
+arms = ["cmp3-default", "cmp3-reground", "cmp3-mask"]
+attempts = 2
+prune = true
+chunk = 10
+
+[arms.cmp3-default]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-c0e11cd3-x", config = { compaction = { trigger_tokens = 100000 } } }
+
+[arms.cmp3-reground]
+# `reground` exists only in c0e11cd3; on a later build it is
+# file_ledger = true, reattach_bytes = 32768, transcript = true.
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-c0e11cd3-x", config = { compaction = { trigger_tokens = 100000, reground = true } } }
+
+[arms.cmp3-mask]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-c0e11cd3-x", config = { compaction = { trigger_tokens = 100000, mask = true } } }

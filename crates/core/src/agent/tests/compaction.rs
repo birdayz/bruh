@@ -508,3 +508,94 @@ async fn cancelling_either_engine_preserves_history_and_journals_one_failed_atte
         );
     }
 }
+
+/// A session whose scratchpad is a given directory.
+struct Scratch(PathBuf);
+
+impl SessionWriter for Scratch {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn scratchpad(&self) -> Result<Option<PathBuf>> {
+        Ok(Some(self.0.clone()))
+    }
+    fn append_records(&mut self, _: &[SessionRecord]) -> Result<()> {
+        Ok(())
+    }
+    fn sync(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Strategy settings reach both engines on the automatic path through a
+/// per-model override, with the agent's file ledger and scratchpad; a
+/// replayed session starts a new ledger.
+#[tokio::test]
+async fn an_override_shapes_automatic_compaction_with_the_agents_ledger_and_scratchpad() {
+    use crate::compaction::{Override, Prompt, ProviderMatch};
+    for engine in [Engine::Default, Engine::Chunked] {
+        let p = Script::new(vec![
+            vec![call("1", "read", r#"{"path":"notes.md"}"#)],
+            vec![Item::assistant("done")],
+            vec![Item::assistant("checkpoint")],
+            vec![Item::assistant("next done")],
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = agent(p.clone())
+            .with_plugin("compaction", |host| {
+                crate::compaction::install_with_config(
+                    host,
+                    Config {
+                        engine,
+                        trigger_tokens: Some(50),
+                        tail_items: Some(1),
+                        overrides: vec![Override {
+                            provider: ProviderMatch {
+                                kind: "script".into(),
+                                name: None,
+                            },
+                            model: Some("test-model".into()),
+                            prompt: Some(Prompt::Checkpoint),
+                            file_ledger: Some(true),
+                            transcript: Some(true),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        a = a.with_session(Box::new(Scratch(dir.path().to_path_buf())));
+        let (tx, _rx) = crate::event::channel();
+        a.run("look at the notes", &tx).await.unwrap();
+        a = a.seed_usage([Usage {
+            input: 50,
+            ..Default::default()
+        }]);
+        a.run("go on", &tx).await.unwrap();
+        assert_eq!(p.requests(), 4, "{engine:?}: one summary, then the step");
+        let instruction = "Write a checkpoint of the earlier conversation";
+        match engine {
+            Engine::Default => {
+                let summary = p.request(2);
+                let Some(Item::Message { text, .. }) = summary.last() else {
+                    panic!("summary instruction")
+                };
+                assert!(text.starts_with(instruction), "{text}");
+            }
+            Engine::Chunked => assert!(p.system(2).starts_with(instruction)),
+        }
+        let Item::Message { text, .. } = &a.items()[0] else {
+            panic!("checkpoint first")
+        };
+        let notes = std::env::temp_dir().join("notes.md");
+        assert!(text.contains("## Files"), "{text}");
+        assert!(text.contains(&notes.display().to_string()), "{text}");
+        let transcript = dir.path().join("compaction");
+        assert!(text.contains(&transcript.display().to_string()), "{text}");
+        assert_eq!(std::fs::read_dir(&transcript).unwrap().count(), 1);
+        assert!(a.grounding.0 > 0);
+        a.install_replayed(PluginRuntime::default(), a.state.clone());
+        assert_eq!(a.grounding.0, 0);
+    }
+}

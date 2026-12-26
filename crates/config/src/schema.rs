@@ -2529,8 +2529,9 @@ mod tests {
                     },
                     model: Some("claude-sonnet-5-6".into()),
                     trigger_percent: Some(50),
-                    trigger_tokens: None,
+                    ..Default::default()
                 }],
+                ..Default::default()
             }
         );
         save_selection(

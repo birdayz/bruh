@@ -103,6 +103,7 @@ docker run --rm \
 	-v "$cache/cargo:/cargo" \
 	-e CARGO_TARGET_DIR=/target \
 	-e CARGO_HOME=/cargo \
+	${CARGO_BUILD_JOBS:+-e CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS} \
 	-e OPENSSL_STATIC=1 \
 	-e RUSTFLAGS="-C link-self-contained=no" \
 	"$IMAGE" sh -c "

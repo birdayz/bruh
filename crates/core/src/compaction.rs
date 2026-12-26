@@ -18,7 +18,20 @@ use serde::{Deserialize, Serialize};
 
 const PROMPT: &str = "Summarize the earlier conversation for another model continuing the work. \
 Preserve decisions, constraints, relevant paths, commands and their results, unresolved problems, \
-and the current plan. Be concise (under 12000 characters). Return only the summary.";
+and the current plan.";
+const CHECKPOINT_PROMPT: &str = "Write a checkpoint of the earlier conversation for another model that \
+continues the work with no other memory of it: it replaces everything except the latest user \
+instruction and the most recent exchanges. Use these sections:\n\
+1. Requirements: every explicit requirement and constraint of the task, verbatim where the wording \
+matters (names, formats, limits, what must not change).\n\
+2. State: what is done and how it was verified (the exact check and its result); what is changed \
+but not yet verified; every file created or modified, with its path and what changed.\n\
+3. Knowledge: facts that are expensive to rediscover: exact paths, identifiers, signatures, \
+commands that work, and short verbatim excerpts of the code or output the next steps will need.\n\
+4. Dead ends: approaches that failed and why, so they are not tried again.\n\
+5. Next: the remaining steps in order, starting with the immediate next action.\n\
+Be specific and dense: exact names and short excerpts, not narrative.";
+const SUMMARY_CHARS: usize = 12_000;
 const SUMMARY_REQUEST: &str = "Summarize the conversation above for another model continuing the work. Return only the summary.";
 const TOOL_RESULT_LIMIT: usize = 2_000;
 const TOOL_RESULT_PREVIEW: usize = 400;
@@ -29,6 +42,24 @@ const RECENT_ITEMS: usize = 32;
 const RECENT_BYTES: usize = 32 * 1024;
 const SUMMARY_BYTES: usize = 64 * 1024;
 const SUMMARY_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// The strategy fields of a scope that has them all ([`Config`], [`Override`]).
+macro_rules! strategy_of {
+    ($scope:expr) => {
+        Strategy {
+            prompt: $scope.prompt,
+            summary_chars: $scope.summary_chars,
+            tail_items: $scope.tail_items,
+            tail_bytes: $scope.tail_bytes,
+            file_ledger: $scope.file_ledger,
+            reattach_bytes: $scope.reattach_bytes,
+            reattach_file_bytes: $scope.reattach_file_bytes,
+            transcript: $scope.transcript,
+            mask: $scope.mask,
+            mask_min_freed_percent: $scope.mask_min_freed_percent,
+        }
+    };
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,9 +83,194 @@ pub struct Config {
     /// Measured input tokens.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger_tokens: Option<u64>,
-    /// Triggers for a provider type, instance and/or model.
+    /// Triggers and strategy settings for a provider type, instance and/or
+    /// model.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<Override>,
+    /// The summary instruction; [`Prompt::Default`] when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<Prompt>,
+    /// The summary length the instruction asks for, in characters (12000).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_chars: Option<usize>,
+    /// Most items of recent history kept verbatim after the checkpoint (32).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tail_items: Option<usize>,
+    /// Most serialized bytes of recent history kept verbatim (32 KiB).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tail_bytes: Option<usize>,
+    /// List the files read and modified through the file tools after the
+    /// summary, built from the session's tool calls (off).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_ledger: Option<bool>,
+    /// Attach the current content of the most recently modified local files,
+    /// read from disk, up to this many bytes in all; 0 is off (the default).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reattach_bytes: Option<usize>,
+    /// The most bytes attached of any one file (12 KiB).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reattach_file_bytes: Option<usize>,
+    /// Write the replaced history to a transcript file in the session
+    /// scratchpad and point to it from the checkpoint (off).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<bool>,
+    /// Replace large old tool results with previews before summarizing, and
+    /// summarize only when that frees too little (off).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mask: Option<bool>,
+    /// The share of history (1–100) masking must free to be used instead of a
+    /// summary (30).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mask_min_freed_percent: Option<u64>,
+}
+
+/// The summary instruction.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Prompt {
+    /// Decisions, constraints, paths, commands, problems and the plan.
+    #[default]
+    Default,
+    /// Sections for the requirements, verified and unverified state,
+    /// knowledge needed verbatim, dead ends and the next steps.
+    Checkpoint,
+}
+
+/// The built-in strategies' settings for one request, every field resolved:
+/// what the summarizer is asked for, how much recent history stays verbatim,
+/// what grounds the checkpoint, and whether masking comes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shape {
+    pub prompt: Prompt,
+    pub summary_chars: usize,
+    pub tail_items: usize,
+    pub tail_bytes: usize,
+    pub file_ledger: bool,
+    pub reattach_bytes: usize,
+    pub reattach_file_bytes: usize,
+    pub transcript: bool,
+    pub mask: bool,
+    pub mask_min_freed_percent: u64,
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Strategy::default().shape()
+    }
+}
+
+impl Shape {
+    fn prompt(&self) -> String {
+        let chars = self.summary_chars;
+        match self.prompt {
+            Prompt::Default => {
+                format!("{PROMPT} Be concise (under {chars} characters). Return only the summary.")
+            }
+            Prompt::Checkpoint => format!(
+                "{CHECKPOINT_PROMPT} Stay under {chars} characters. Return only the checkpoint."
+            ),
+        }
+    }
+
+    /// Whether this reads [`InterceptorCx::grounding`].
+    fn grounded(&self) -> bool {
+        self.file_ledger || self.reattach_bytes > 0 || self.transcript
+    }
+}
+
+/// The longest summary that may be asked for: a checkpoint over
+/// `SUMMARY_BYTES / 2` is refused, and characters may take several bytes.
+const MAX_SUMMARY_CHARS: usize = 24_000;
+const DEFAULT_REATTACH_FILE_BYTES: usize = 12 * 1024;
+/// Reattached files are appended after the summary's own size check, so they
+/// have a bound of their own.
+const MAX_REATTACH_BYTES: usize = SUMMARY_BYTES;
+const DEFAULT_MASK_MIN_FREED_PERCENT: u64 = 30;
+
+/// The strategy settings of one scope (the global section or an override);
+/// an unset field falls through to a wider scope, then to the default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Strategy {
+    pub prompt: Option<Prompt>,
+    pub summary_chars: Option<usize>,
+    pub tail_items: Option<usize>,
+    pub tail_bytes: Option<usize>,
+    pub file_ledger: Option<bool>,
+    pub reattach_bytes: Option<usize>,
+    pub reattach_file_bytes: Option<usize>,
+    pub transcript: Option<bool>,
+    pub mask: Option<bool>,
+    pub mask_min_freed_percent: Option<u64>,
+}
+
+impl Strategy {
+    fn is_empty(&self) -> bool {
+        *self == Strategy::default()
+    }
+
+    fn validate(&self, at: &str) -> Result<()> {
+        for (name, value) in [
+            ("tail_items", self.tail_items),
+            ("tail_bytes", self.tail_bytes),
+            ("reattach_file_bytes", self.reattach_file_bytes),
+        ] {
+            anyhow::ensure!(value != Some(0), "{at}.{name} must be positive");
+        }
+        if let Some(chars) = self.summary_chars {
+            anyhow::ensure!(
+                (1..=MAX_SUMMARY_CHARS).contains(&chars),
+                "{at}.summary_chars must be 1..={MAX_SUMMARY_CHARS}, not {chars}"
+            );
+        }
+        if let Some(bytes) = self.reattach_bytes {
+            anyhow::ensure!(
+                bytes <= MAX_REATTACH_BYTES,
+                "{at}.reattach_bytes must be at most {MAX_REATTACH_BYTES}, not {bytes}"
+            );
+        }
+        if let Some(percent) = self.mask_min_freed_percent {
+            anyhow::ensure!(
+                (1..=100).contains(&percent),
+                "{at}.mask_min_freed_percent must be 1..=100, not {percent}"
+            );
+        }
+        Ok(())
+    }
+
+    /// This scope's settings, with `wider`'s where this one sets none.
+    fn over(self, wider: Strategy) -> Strategy {
+        Strategy {
+            prompt: self.prompt.or(wider.prompt),
+            summary_chars: self.summary_chars.or(wider.summary_chars),
+            tail_items: self.tail_items.or(wider.tail_items),
+            tail_bytes: self.tail_bytes.or(wider.tail_bytes),
+            file_ledger: self.file_ledger.or(wider.file_ledger),
+            reattach_bytes: self.reattach_bytes.or(wider.reattach_bytes),
+            reattach_file_bytes: self.reattach_file_bytes.or(wider.reattach_file_bytes),
+            transcript: self.transcript.or(wider.transcript),
+            mask: self.mask.or(wider.mask),
+            mask_min_freed_percent: self.mask_min_freed_percent.or(wider.mask_min_freed_percent),
+        }
+    }
+
+    fn shape(self) -> Shape {
+        Shape {
+            prompt: self.prompt.unwrap_or_default(),
+            summary_chars: self.summary_chars.unwrap_or(SUMMARY_CHARS),
+            tail_items: self.tail_items.unwrap_or(RECENT_ITEMS),
+            tail_bytes: self.tail_bytes.unwrap_or(RECENT_BYTES),
+            file_ledger: self.file_ledger.unwrap_or(false),
+            reattach_bytes: self.reattach_bytes.unwrap_or(0),
+            reattach_file_bytes: self
+                .reattach_file_bytes
+                .unwrap_or(DEFAULT_REATTACH_FILE_BYTES),
+            transcript: self.transcript.unwrap_or(false),
+            mask: self.mask.unwrap_or(false),
+            mask_min_freed_percent: self
+                .mask_min_freed_percent
+                .unwrap_or(DEFAULT_MASK_MIN_FREED_PERCENT),
+        }
+    }
 }
 
 impl Config {
@@ -72,15 +288,35 @@ impl Config {
                 "{at}: a provider name or model, when given, must not be empty"
             );
             anyhow::ensure!(
-                entry.settings().trigger(&at)?.is_some(),
-                "{at} sets no trigger: give trigger_percent or trigger_tokens"
+                entry.settings().trigger(&at)?.is_some() || !entry.strategy().is_empty(),
+                "{at} sets nothing: give a trigger or a strategy setting"
             );
+            entry.strategy().validate(&at)?;
             anyhow::ensure!(
                 seen.insert((&entry.provider.kind, &entry.provider.name, &entry.model)),
                 "{at} repeats an earlier entry's provider and model"
             );
         }
+        self.strategy().validate("compaction")?;
         Ok(())
+    }
+
+    /// The strategy settings of every scope, resolved per request like the
+    /// triggers.
+    pub fn strategies(&self) -> Strategies {
+        Strategies {
+            global: self.strategy(),
+            overrides: self
+                .overrides
+                .iter()
+                .filter(|entry| !entry.strategy().is_empty())
+                .map(|entry| (entry.clone(), entry.strategy()))
+                .collect(),
+        }
+    }
+
+    fn strategy(&self) -> Strategy {
+        strategy_of!(self)
     }
 
     /// Everything that decides when this configuration compacts, validated.
@@ -132,9 +368,10 @@ impl TriggerSettings {
     }
 }
 
-/// A trigger for the provider type `provider.type`, narrowed to one instance
+/// A trigger and/or strategy settings for the provider type `provider.type`,
+/// narrowed to one instance
 /// by `provider.name` and/or to one model by `model`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Override {
     pub provider: ProviderMatch,
@@ -144,9 +381,33 @@ pub struct Override {
     pub trigger_percent: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<Prompt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_chars: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_items: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_ledger: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reattach_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reattach_file_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_min_freed_percent: Option<u64>,
 }
 
 impl Override {
+    fn strategy(&self) -> Strategy {
+        strategy_of!(self)
+    }
+
     fn settings(&self) -> TriggerSettings {
         TriggerSettings {
             trigger_percent: self.trigger_percent,
@@ -171,7 +432,7 @@ impl Override {
 }
 
 /// A provider type, and optionally one of its instances.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderMatch {
     #[serde(rename = "type")]
@@ -207,6 +468,38 @@ impl Triggers {
             .map(|(_, trigger)| *trigger)
             .or(self.global)
             .unwrap_or_default()
+    }
+}
+
+/// All the strategy configuration of one compactor generation: a pure value,
+/// resolved per request for the provider instance and model it calls.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Strategies {
+    global: Strategy,
+    overrides: Vec<(Override, Strategy)>,
+}
+
+impl Strategies {
+    /// Field by field, the most specific matching entry that sets it, then
+    /// the global section, then the default.
+    pub fn resolve(&self, provider: &crate::provider::ProviderId, model: &str) -> Shape {
+        let mut matching: Vec<_> = self
+            .overrides
+            .iter()
+            .filter(|(entry, _)| entry.matches(provider, model))
+            .collect();
+        matching.sort_by_key(|(entry, _)| entry.specificity());
+        matching
+            .into_iter()
+            .fold(self.global, |wider, (_, narrower)| narrower.over(wider))
+            .shape()
+    }
+
+    /// Whether any scope reads [`InterceptorCx::grounding`].
+    fn grounded(&self) -> bool {
+        std::iter::once(&self.global)
+            .chain(self.overrides.iter().map(|(_, strategy)| strategy))
+            .any(|strategy| strategy.over(self.global).shape().grounded())
     }
 }
 
@@ -273,12 +566,26 @@ pub trait Compactor: Send {
         history: &[Item],
         cx: &mut dyn InterceptorCx,
     ) -> Result<Option<Vec<Item>>>;
+
+    /// [`compact`](Self::compact) with the built-in strategies' settings
+    /// resolved for this request's provider and model. An engine that takes
+    /// no settings ignores them.
+    async fn compact_with(
+        &mut self,
+        history: &[Item],
+        shape: &Shape,
+        cx: &mut dyn InterceptorCx,
+    ) -> Result<Option<Vec<Item>>> {
+        let _ = shape;
+        self.compact(history, cx).await
+    }
 }
 
 /// One managed compactor generation: the engine and when it runs.
 pub struct Instance {
     triggers: Triggers,
     engine: Mutex<Box<dyn Compactor>>,
+    strategies: Strategies,
 }
 
 impl Instance {
@@ -290,11 +597,18 @@ impl Instance {
         Instance {
             triggers,
             engine: Mutex::new(engine),
+            strategies: Strategies::default(),
         }
     }
 
     pub fn triggers(&self) -> &Triggers {
         &self.triggers
+    }
+
+    /// Whether the engine reads [`InterceptorCx::grounding`], so the agent
+    /// keeps the file ledger only when it is used.
+    pub fn wants_grounding(&self) -> bool {
+        self.strategies.grounded()
     }
 
     #[cfg(test)]
@@ -317,10 +631,24 @@ impl SharedCompactor {
     pub(crate) async fn compact(
         &self,
         history: &[Item],
+        provider: &crate::provider::ProviderId,
+        model: &str,
         cx: &mut dyn InterceptorCx,
     ) -> Result<Option<Vec<Item>>> {
         let instance = self.0.pin()?;
-        instance.engine.lock().await.compact(history, cx).await
+        let shape = instance.strategies.resolve(provider, model);
+        instance
+            .engine
+            .lock()
+            .await
+            .compact_with(history, &shape, cx)
+            .await
+    }
+
+    pub(crate) fn wants_grounding(&self) -> bool {
+        self.0
+            .pin()
+            .is_ok_and(|instance| instance.wants_grounding())
     }
 
     /// The trigger for the provider instance and model this call goes to.
@@ -556,11 +884,12 @@ impl ModelInterceptor for CompactorInterceptor {
         let instance = self.compactor.0.pin()?;
         let trigger = instance.triggers.resolve(&sent.provider, &sent.model);
         if should_compact(&sent, trigger) {
+            let shape = instance.strategies.resolve(&sent.provider, &sent.model);
             let history = instance
                 .engine
                 .lock()
                 .await
-                .compact(&call.history, cx)
+                .compact_with(&call.history, &shape, cx)
                 .await
                 .context("automatic compaction failed")?
                 .filter(|history| history != &call.history);
@@ -600,7 +929,9 @@ pub fn build(config: Config) -> Instance {
             ..Default::default()
         }),
     };
-    Instance::boxed(engine, config.triggers())
+    let mut instance = Instance::boxed(engine, config.triggers());
+    instance.strategies = config.strategies();
+    instance
 }
 
 /// One generation over the unchanged current conversation plus a summary request.
@@ -617,9 +948,23 @@ impl Compactor for LlmCompactor {
         history: &[Item],
         cx: &mut dyn InterceptorCx,
     ) -> Result<Option<Vec<Item>>> {
-        let Some((user_at, tail_at)) = compaction_boundary(history) else {
+        self.compact_with(history, &Shape::default(), cx).await
+    }
+
+    async fn compact_with(
+        &mut self,
+        history: &[Item],
+        shape: &Shape,
+        cx: &mut dyn InterceptorCx,
+    ) -> Result<Option<Vec<Item>>> {
+        let Some((user_at, tail_at)) = compaction_boundary(history, shape) else {
             return Ok(None);
         };
+        if shape.mask
+            && let Some(masked) = mask(history, tail_at, shape.mask_min_freed_percent)
+        {
+            return Ok(Some(masked));
+        }
         let mut request = cx
             .conversation()
             .cloned()
@@ -634,14 +979,16 @@ impl Compactor for LlmCompactor {
         } else {
             "Return only the summary text."
         };
+        let prompt = shape.prompt();
         request.items.push(Item::user(format!(
-            "{PROMPT}\nDo not continue the task or call tools. The latest user instruction and \
+            "{prompt}\nDo not continue the task or call tools. The latest user instruction and \
              recent exchanges will also be retained verbatim. {format_instruction}"
         )));
         let bytes = request.items.iter().map(item_bytes).sum();
         cx.progress("compaction", 0, bytes);
         let summary = request_summary(request, cx).await?;
         cx.progress("compaction", bytes, bytes);
+        let summary = ground(summary, &history[..tail_at], shape, cx.grounding().cloned()).await;
         Ok(Some(replacement(history, user_at, tail_at, summary)))
     }
 }
@@ -668,24 +1015,323 @@ impl Compactor for ChunkedCompactor {
         history: &[Item],
         cx: &mut dyn InterceptorCx,
     ) -> Result<Option<Vec<Item>>> {
-        let Some((user_at, tail_at)) = compaction_boundary(history) else {
+        self.compact_with(history, &Shape::default(), cx).await
+    }
+
+    async fn compact_with(
+        &mut self,
+        history: &[Item],
+        shape: &Shape,
+        cx: &mut dyn InterceptorCx,
+    ) -> Result<Option<Vec<Item>>> {
+        let Some((user_at, tail_at)) = compaction_boundary(history, shape) else {
             self.pending = None;
             return Ok(None);
         };
-        let summary = self.summarize(&history[..tail_at], cx).await?;
+        if shape.mask
+            && let Some(masked) = mask(history, tail_at, shape.mask_min_freed_percent)
+        {
+            self.pending = None;
+            return Ok(Some(masked));
+        }
+        let summary = self.summarize(&history[..tail_at], shape, cx).await?;
+        let summary = ground(summary, &history[..tail_at], shape, cx.grounding().cloned()).await;
         Ok(Some(replacement(history, user_at, tail_at, summary)))
     }
 }
 
-fn compaction_boundary(history: &[Item]) -> Option<(usize, usize)> {
+fn compaction_boundary(history: &[Item], shape: &Shape) -> Option<(usize, usize)> {
     let user_at = latest_user(history)?;
-    let tail_at = recent_tail(history).max(user_at);
+    let tail_at = recent_tail_within(history, shape.tail_items, shape.tail_bytes).max(user_at);
     // Keep the instruction and newest exchange, not an unbounded tool loop.
     history[..tail_at]
         .iter()
         .enumerate()
         .any(|(i, item)| i != user_at && !is_checkpoint(item))
         .then_some((user_at, tail_at))
+}
+
+/// What the session's tools did, as the agent saw it: the input to
+/// [`Shape`]'s file ledger, reattached files and transcript.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Grounding {
+    /// A local directory the model can read, for the transcript file.
+    pub scratchpad: Option<std::path::PathBuf>,
+    /// Files touched through the file tools, ordered by their last touch.
+    pub files: Vec<FileTouch>,
+    /// Direct file tool calls whose result (which says where they ran) has
+    /// not been scanned yet: id, tool name, path.
+    pending: Vec<(String, String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileTouch {
+    /// Absolute when the session knew its working directory.
+    pub path: String,
+    /// Written or edited at least once, not only read.
+    pub modified: bool,
+    /// On this machine, so its current content can be read here.
+    pub local: bool,
+}
+
+impl Grounding {
+    /// Record the file tool calls of journal records, direct and nested in
+    /// a script; relative local paths are taken against `cwd`. Where a call
+    /// ran is read from its record: a nested call's `computer`, a direct
+    /// call's result metadata (so calls routed to an attached computer count
+    /// as remote whether or not they named it).
+    pub fn scan(&mut self, records: &[crate::session::SessionRecord], cwd: &std::path::Path) {
+        use crate::session::SessionRecord;
+        let resolve = |path: &str| {
+            crate::execution::normalize_path(&cwd.join(path))
+                .display()
+                .to_string()
+        };
+        let is_local = |computer: Option<&str>| computer.is_none_or(|c| c == "local");
+        for record in records {
+            match record {
+                SessionRecord::Item(Item::ToolCall { id, name, args, .. }) => {
+                    if let Some(path) = argument_path(args) {
+                        self.pending.push((id.clone(), name.clone(), path));
+                    }
+                }
+                SessionRecord::Item(Item::ToolResult { id, metadata, .. }) => {
+                    if let Some(at) = self.pending.iter().position(|(call, ..)| call == id) {
+                        let (_, name, path) = self.pending.remove(at);
+                        let local = is_local(metadata.computer.as_deref());
+                        let path = if local { resolve(&path) } else { path };
+                        self.touch(&name, path, local);
+                    }
+                }
+                SessionRecord::Execution(trace) => {
+                    for call in &trace.calls {
+                        let local = is_local(call.computer.as_deref());
+                        if let Some(path) = argument_path(&call.arguments) {
+                            let path = if local { resolve(&path) } else { path };
+                            self.touch(&call.name, path, local);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Record one file tool call. `name` is the tool's (or a script's nested
+    /// call's) name; other tools are ignored.
+    pub fn touch(&mut self, name: &str, path: String, local: bool) {
+        let modified = match name {
+            "read" | "read.text" | "read.lines" | "read.json" => false,
+            "write" | "write.json" | "edit" => true,
+            _ => return,
+        };
+        let mut touch = FileTouch {
+            path,
+            modified,
+            local,
+        };
+        if let Some(at) = self.files.iter().position(|f| f.path == touch.path) {
+            let old = self.files.remove(at);
+            touch.modified |= old.modified;
+        }
+        self.files.push(touch);
+    }
+}
+
+/// The `path` argument of a file tool call. A script's trace keeps only an
+/// excerpt of a nested call's arguments, cut and marked, which is not JSON;
+/// then the path is read from a top-level `"path"` key in the excerpt (a key
+/// inside a JSON string would have its quotes escaped, so it cannot match).
+fn argument_path(args: &str) -> Option<String> {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(args) {
+        return value.get("path")?.as_str().map(String::from);
+    }
+    let mut from = 0;
+    while let Some(found) = args[from..].find("\"path\"") {
+        let at = from + found;
+        from = at + 6;
+        let before = args[..at].trim_end();
+        if !(before.ends_with('{') || before.ends_with(',')) {
+            continue;
+        }
+        let Some(rest) = args[from..].trim_start().strip_prefix(':') else {
+            continue;
+        };
+        let mut values =
+            serde_json::Deserializer::from_str(rest.trim_start()).into_iter::<String>();
+        if let Some(Ok(path)) = values.next() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+const GROUND_PATHS: usize = 60;
+const GROUND_RESULT_BYTES: usize = 64 * 1024;
+
+/// Append to a summary what the tools did, from the session rather than the
+/// summarizer's memory: no model can carry exact code through a summary, and
+/// re-reading or rewriting from memory is what follows when it tries.
+async fn ground(
+    summary: String,
+    replaced: &[Item],
+    shape: &Shape,
+    grounding: Option<Grounding>,
+) -> String {
+    if !shape.grounded() {
+        return summary;
+    }
+    let Some(grounding) = grounding else {
+        return summary;
+    };
+    let mut out = summary;
+    let modified: Vec<&FileTouch> = grounding.files.iter().filter(|f| f.modified).collect();
+    let read: Vec<&str> = grounding
+        .files
+        .iter()
+        .filter(|f| !f.modified)
+        .map(|f| f.path.as_str())
+        .collect();
+    let list = |paths: &[&str]| -> String {
+        let skip = paths.len().saturating_sub(GROUND_PATHS);
+        let mut text = paths[skip..].join("\n- ");
+        if skip > 0 {
+            text = format!("({skip} earlier not listed)\n- {text}");
+        }
+        text
+    };
+    if shape.file_ledger && (!modified.is_empty() || !read.is_empty()) {
+        out.push_str("\n\n## Files (from the session's tool calls, oldest first)");
+        if !modified.is_empty() {
+            let paths: Vec<&str> = modified.iter().map(|f| f.path.as_str()).collect();
+            out.push_str(&format!(
+                "\nModified (they exist on disk with these changes):\n- {}",
+                list(&paths)
+            ));
+        }
+        if !read.is_empty() {
+            out.push_str(&format!("\nRead:\n- {}", list(&read)));
+        }
+    }
+    let mut budget = shape.reattach_bytes;
+    let mut shown = Vec::new();
+    for file in modified.iter().rev().filter(|f| f.local) {
+        if budget < 512 {
+            break;
+        }
+        let Ok(bytes) = tokio::fs::read(&file.path).await else {
+            continue;
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        let limit = budget.min(shape.reattach_file_bytes);
+        let mut end = text.len().min(limit);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let note = if end < text.len() {
+            format!(
+                " (first {end} of {} bytes; read the rest when needed)",
+                text.len()
+            )
+        } else {
+            String::new()
+        };
+        budget -= end;
+        shown.push(format!(
+            "### {}{note}\n```\n{}\n```",
+            file.path,
+            &text[..end]
+        ));
+    }
+    if !shown.is_empty() {
+        out.push_str(
+            "\n\n## Current content of the most recently modified files, read from disk at this \
+             checkpoint (no need to read these again to recall them; read again after changing them)\n",
+        );
+        out.push_str(&shown.join("\n"));
+    }
+    if shape.transcript
+        && let Some(dir) = &grounding.scratchpad
+        && let Some(path) = write_transcript(dir, replaced).await
+    {
+        out.push_str(&format!(
+            "\n\n## Earlier transcript\nThe conversation this checkpoint replaces, tool output \
+             included, is in {}. For exact code, error text or output from before this checkpoint, \
+             search that file instead of guessing or redoing the work.",
+            path.display()
+        ));
+    }
+    out
+}
+
+/// Plain text of the replaced history, for the model to search later.
+async fn write_transcript(dir: &std::path::Path, items: &[Item]) -> Option<std::path::PathBuf> {
+    let mut text = String::new();
+    for item in items {
+        match item {
+            Item::Message {
+                role, text: body, ..
+            } => {
+                let who = if *role == Role::User {
+                    "user"
+                } else {
+                    "assistant"
+                };
+                text.push_str(&format!("\n## {who}\n{body}\n"));
+            }
+            Item::Reasoning { .. } => {}
+            Item::ToolCall { name, args, .. } => {
+                let args = serde_json::from_str::<serde_json::Value>(args)
+                    .ok()
+                    .and_then(|v| v.get("source").and_then(|s| s.as_str()).map(String::from))
+                    .unwrap_or_else(|| args.clone());
+                text.push_str(&format!("\n## tool call: {name}\n{args}\n"));
+            }
+            Item::ToolResult {
+                output, is_error, ..
+            } => {
+                let mut end = output.len().min(GROUND_RESULT_BYTES);
+                while !output.is_char_boundary(end) {
+                    end -= 1;
+                }
+                let status = if *is_error { " (error)" } else { "" };
+                text.push_str(&format!("\n## tool result{status}\n{}\n", &output[..end]));
+                if end < output.len() {
+                    text.push_str(&format!("[{} more bytes not kept]\n", output.len() - end));
+                }
+            }
+        }
+    }
+    let dir = dir.join("compaction");
+    tokio::fs::create_dir_all(&dir).await.ok()?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    let path = dir.join(format!("transcript-{stamp}.md"));
+    tokio::fs::write(&path, text).await.ok()?;
+    Some(path)
+}
+
+/// Old tool results outside the retained suffix, replaced by the previews the
+/// summarizer sees, everything else verbatim; `None` when that frees less than
+/// `min_freed_percent` of the history, so a summary is needed instead.
+fn mask(history: &[Item], tail_at: usize, min_freed_percent: u64) -> Option<Vec<Item>> {
+    let before: usize = history.iter().map(item_bytes).sum();
+    let mut masked = summary_input(&history[..tail_at]);
+    // summary_input also drops provider-native replay data; keep it here, so
+    // only the results change and the agent's own turns stay byte-identical.
+    for (new, old) in masked.iter_mut().zip(&history[..tail_at]) {
+        if !matches!(old, Item::ToolResult { .. }) {
+            *new = old.clone();
+        }
+    }
+    masked.extend_from_slice(&history[tail_at..]);
+    let after: usize = masked.iter().map(item_bytes).sum();
+    let freed = before.saturating_sub(after);
+    (before > 0 && freed * 100 >= before * min_freed_percent as usize).then_some(masked)
 }
 
 fn replacement(history: &[Item], user_at: usize, tail_at: usize, summary: String) -> Vec<Item> {
@@ -760,13 +1406,18 @@ fn item_bytes(item: &Item) -> usize {
     serde_json::to_vec(item).expect("Item serializes").len() + images
 }
 
+#[cfg(test)]
 fn recent_tail(history: &[Item]) -> usize {
+    recent_tail_within(history, RECENT_ITEMS, RECENT_BYTES)
+}
+
+fn recent_tail_within(history: &[Item], max_items: usize, max_bytes: usize) -> usize {
     let mut tail = history.len();
     let mut bytes = 0;
     for start in boundaries(history).into_iter().rev() {
         let block_bytes: usize = history[start..tail].iter().map(item_bytes).sum();
         if tail != history.len()
-            && (history.len() - start > RECENT_ITEMS || bytes + block_bytes > RECENT_BYTES)
+            && (history.len() - start > max_items || bytes + block_bytes > max_bytes)
         {
             break;
         }
@@ -777,7 +1428,12 @@ fn recent_tail(history: &[Item]) -> usize {
 }
 
 impl ChunkedCompactor {
-    async fn summarize(&mut self, history: &[Item], cx: &mut dyn InterceptorCx) -> Result<String> {
+    async fn summarize(
+        &mut self,
+        history: &[Item],
+        shape: &Shape,
+        cx: &mut dyn InterceptorCx,
+    ) -> Result<String> {
         let mut summary_items = crate::encode::encode(&summary_input(history)).items;
         crate::result::project(&mut summary_items);
         summary_items.push(Item::user(SUMMARY_REQUEST));
@@ -785,7 +1441,8 @@ impl ChunkedCompactor {
         if bytes <= SUMMARY_BYTES {
             self.pending = None;
             cx.progress("compaction", 0, bytes);
-            let summary = request_chunk_summary(summary_items, self.structured_output, cx).await?;
+            let summary =
+                request_chunk_summary(summary_items, self.structured_output, shape, cx).await?;
             cx.progress("compaction", bytes, bytes);
             return Ok(summary);
         }
@@ -819,6 +1476,7 @@ impl ChunkedCompactor {
             let checkpoint = request_chunk_summary(
                 fragment_items(&pending.checkpoint, &remaining[..end]),
                 self.structured_output,
+                shape,
                 cx,
             )
             .await
@@ -890,6 +1548,7 @@ fn summary_output(structured: bool, cx: &dyn InterceptorCx) -> Result<OutputOpti
 async fn request_chunk_summary(
     summary_items: Vec<Item>,
     structured: bool,
+    shape: &Shape,
     cx: &mut dyn InterceptorCx,
 ) -> Result<String> {
     // A prefix can end in assistant prose (an illegal prefill on some
@@ -904,9 +1563,12 @@ async fn request_chunk_summary(
         AuxiliaryRequest {
             purpose: "compaction".into(),
             system: if structured {
-                format!("{PROMPT} Encode the summary as a JSON object with a single summary string field.")
+                format!(
+                    "{} Encode the summary as a JSON object with a single summary string field.",
+                    shape.prompt()
+                )
             } else {
-                PROMPT.into()
+                shape.prompt()
             },
             items: summary_items,
             output: summary_output(structured, cx)?,
@@ -1685,8 +2347,7 @@ mod tests {
                 name: name.map(Into::into),
             },
             model: model.map(Into::into),
-            trigger_percent: None,
-            trigger_tokens: None,
+            ..Default::default()
         }
     }
 

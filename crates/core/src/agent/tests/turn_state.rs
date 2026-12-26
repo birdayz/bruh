@@ -133,6 +133,7 @@ impl Provider for AuxiliaryProbe {
 async fn auxiliary_requests_run_without_a_turn() {
     let provider = Arc::new(AuxiliaryProbe(Mutex::new(Vec::new())));
     let mut cx = NativeInterceptorCx {
+        grounding: None,
         conversation_id: "c".into(),
         provider: provider.clone(),
         default_model: "test-model".into(),
