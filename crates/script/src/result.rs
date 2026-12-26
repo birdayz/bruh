@@ -141,8 +141,10 @@ fn clip(value: &Value, t: usize) -> Value {
                 .collect();
             if items.len() > entries {
                 kept.push(json!(format!("…[{} items dropped]", items.len() - entries)));
+                smaller(value, Value::Array(kept))
+            } else {
+                Value::Array(kept)
             }
-            Value::Array(kept)
         }
         Value::Object(fields) => {
             let mut kept: Map<String, Value> = fields
@@ -160,10 +162,22 @@ fn clip(value: &Value, t: usize) -> Value {
                     marker_key,
                     json!(format!("[{} keys dropped]", fields.len() - entries)),
                 );
+                smaller(value, Value::Object(kept))
+            } else {
+                Value::Object(kept)
             }
-            Value::Object(kept)
         }
         other => other.clone(),
+    }
+}
+
+/// Like clipped strings, a container with a drop marker must not be larger
+/// than leaving the value alone, or the smallest trial can inflate a preview.
+fn smaller(original: &Value, marked: Value) -> Value {
+    if marked.to_string().len() < original.to_string().len() {
+        marked
+    } else {
+        original.clone()
     }
 }
 
@@ -300,22 +314,40 @@ mod tests {
 
     #[test]
     fn clipping_a_long_string_keeps_small_sibling_fields() {
-        let mut fields: Map<_, _> = (0..1200)
-            .map(|index| (format!("k{index:04}"), json!("ok")))
-            .collect();
-        fields.insert("large".into(), json!("x".repeat(40_000)));
+        for sibling in [json!("ok"), json!(["ok", "ok"]), json!({"a": 1, "b": 2})] {
+            let mut fields: Map<_, _> = (0..1200)
+                .map(|index| (format!("k{index:04}"), sibling.clone()))
+                .collect();
+            fields.insert("large".into(), json!("x".repeat(40_000)));
+            let fitted = render_value(Value::Object(fields));
+            assert!(fitted.to_string().len() <= PRESENTATION_BYTES);
+            let fitted = fitted.as_object().unwrap();
+            assert_eq!(fitted.len(), 1201);
+            for index in 0..1200 {
+                assert_eq!(fitted[&format!("k{index:04}")], sibling);
+            }
+            assert!(
+                fitted["large"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(" bytes dropped]")
+            );
+        }
+    }
+
+    #[test]
+    fn clipping_uses_the_encoded_size_of_a_short_suffix() {
+        let fields = (0..800)
+            .map(|index| (format!("k{index:04}"), json!("\0".repeat(6))))
+            .collect::<Map<_, _>>();
         let fitted = render_value(Value::Object(fields));
         assert!(fitted.to_string().len() <= PRESENTATION_BYTES);
         let fitted = fitted.as_object().unwrap();
-        assert_eq!(fitted.len(), 1201);
-        for index in 0..1200 {
-            assert_eq!(fitted[&format!("k{index:04}")], "ok");
-        }
+        assert_eq!(fitted.len(), 800);
         assert!(
-            fitted["large"]
-                .as_str()
-                .unwrap()
-                .ends_with(" bytes dropped]")
+            fitted
+                .values()
+                .all(|value| value.as_str().unwrap().ends_with(" bytes dropped]"))
         );
     }
 
