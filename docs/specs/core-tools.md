@@ -1021,8 +1021,9 @@ login shell's `PATH` rather than trusting user-writable directories as root.
   its process group and writes into a spool, `<journal>.calls/<call id>/`
   (`stdout`, `stderr`, `pid`, and `exit` when it ends; see
   `bruh_core::spool`). The directory exists before the process does, so a call
-  with no spool never started. Known gap: #114.
-  The supervisor sets up the spool and then
+  with no spool never started: when a durable spool cannot be created, the
+  command is not run and the call fails saying so. (A temporary spool, below,
+  only saves output: without one the command runs on pipes.) The supervisor sets up the spool and then
   becomes the login shell (`exec`), so the shell still leads the process group
   and `$$` is the group id; the command runs in a subshell of it, which records
   its exit status when it ends. The output reaches the files through two `cat`
@@ -1035,7 +1036,10 @@ login shell's `PATH` rather than trusting user-writable directories as root.
   by a signal reads `(exit 128+N)` rather than `(killed by SIGNAME)`. Called
   again with a call id whose spool exists, the tool runs nothing: with an
   `exit` file it returns the recorded result; with its supervisor still
-  alive it waits for it and returns its real result; with neither it returns
+  alive it waits for it and returns its real result (alive: on Linux, a process
+  with the recorded group id whose command line names the spool; on macOS only
+  that the process group exists, so a group id reused since the supervisor died
+  is taken for it, waited on, and signalled on a timeout or stop); with neither it returns
   an error saying the command was cut off, may have partly run, and where its
   output is. A supervised call that is cut off is never run twice. Sudo and
   `detach: true` calls have no supervisor and only ever report "cut off". A
