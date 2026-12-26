@@ -2028,6 +2028,91 @@ async fn a_nested_call_hands_values_to_its_execution_whose_end_releases_or_cance
     }
 }
 
+/// Hands over a value that knows whether its execution kept it.
+struct HandsSettled {
+    kept: Arc<AtomicUsize>,
+    lost: Arc<AtomicUsize>,
+}
+struct CountSettle(Arc<AtomicUsize>, Arc<AtomicUsize>);
+impl crate::execution::Settle for CountSettle {
+    fn kept(self: Box<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+    fn lost(self: Box<Self>, _: Result<Value, String>) {
+        self.1.fetch_add(1, Ordering::SeqCst);
+    }
+}
+#[async_trait]
+impl Tool for HandsSettled {
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+        let handoffs = Handoffs::current().expect("inside an execution");
+        let ticket = handoffs
+            .put_settled(
+                Box::pin(async { Ok(json!("answer")) }),
+                Box::new(CountSettle(self.kept.clone(), self.lost.clone())),
+            )
+            .ok()
+            .unwrap();
+        ToolOut::ok(json!({ "ticket": ticket }).to_string())
+    }
+}
+/// Takes its handed value, then returns or fails as its arguments say.
+struct TakesThenEnds;
+#[async_trait]
+impl Coordinator for TakesThenEnds {
+    async fn execute(&self, args: Value, host: Arc<dyn Host>) -> Result<Value, String> {
+        let ticket = host.call("hand", json!({})).await?["ticket"]
+            .as_u64()
+            .unwrap();
+        let handoffs = host.handoffs().expect("an execution has a handoff table");
+        let value = std::future::poll_fn(|cx| handoffs.poll(ticket, cx))
+            .await
+            .expect("still running")?;
+        if args["fail"] == true {
+            return Err("thrown after taking it".into());
+        }
+        Ok(value)
+    }
+}
+#[async_trait]
+impl Tool for TakesThenEnds {
+    fn coordinator(&self) -> Option<&dyn Coordinator> {
+        Some(self)
+    }
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+        panic!("coordinator bypassed host")
+    }
+}
+
+/// #112: an execution that returns keeps a settled value it took; one that
+/// fails after taking it loses it, through the real execution path.
+#[tokio::test]
+async fn a_failed_execution_loses_the_settled_value_it_took() {
+    for fail in [false, true] {
+        let registry = Registry::new();
+        let kept = Arc::new(AtomicUsize::new(0));
+        let lost = Arc::new(AtomicUsize::new(0));
+        registry
+            .register(
+                Arc::new(HandsSettled {
+                    kept: kept.clone(),
+                    lost: lost.clone(),
+                }),
+                definition("hand"),
+            )
+            .unwrap();
+        registry
+            .register(Arc::new(TakesThenEnds), definition("coordinate"))
+            .unwrap();
+        let invocation = invocation(&registry);
+        let args = json!({ "fail": fail }).to_string();
+        let done = finish(invocation.admit("coordinate", &args, false).await).await;
+        assert_eq!(done.is_error, fail, "{}", done.text);
+        assert_eq!(kept.load(Ordering::SeqCst), usize::from(!fail), "fail={fail}");
+        assert_eq!(lost.load(Ordering::SeqCst), usize::from(fail), "fail={fail}");
+    }
+}
+
 #[tokio::test]
 async fn a_background_coordinator_returns_a_receipt_and_finishes_as_a_task() {
     let registry = Registry::new();

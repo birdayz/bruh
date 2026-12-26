@@ -265,7 +265,8 @@ handoff ticket of each request it keeps, remembers its outcome (bounded) when th
 script takes it, and reads it when it finishes; the ticket is not part of the
 message. A failure cut short ends saying how much is missing. An answer the
 script did not take goes to the inbox as a reply, and the request shows as
-queued. `agents.spawn` keeps its own card ([web](web.md#agents)), which a reply
+queued; so does one it took before it failed, hit its wall time or was
+cancelled. `agents.spawn` keeps its own card ([web](web.md#agents)), which a reply
 to its task links to. `sessions.send` and `sessions.ask` report the
 same effect through the host ([session messaging](session-messaging.md#what-a-call-sent)).
 
@@ -523,7 +524,13 @@ memory, so it is recorded `Replied` once it is durable: when native code that
 awaited it takes it, when the script that took it returns, or once it is in the
 requester's inbox (the `Answer` was released, or the script that took it
 failed, hit its wall time or was cancelled). A host exit before that leaves the
-request owed, and the restore delivers it to the inbox.
+request owed, and the restore delivers it to the inbox. A restore answers from
+the agent's last turn, so an answer still unacknowledged when the agent's next
+turn starts is recorded then: redelivery covers an exit before that turn. A stop
+or pause records what it rejected at once, as before.
+Acknowledging on the script's return is earlier than the commit of the
+requester's call result that carries the answer, so an exit between the two
+still loses it. Known gap: #110.
 
 - **Restore** uses `Agent::recover`, not `resume`: a child that was mid-turn
   continues on its own (its driver starts on the runtime note recovery queues),

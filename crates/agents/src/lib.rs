@@ -2648,9 +2648,8 @@ fn pause(table: &mut Table, name: &str, reason: String) -> Vec<u64> {
     let requests = cancel_requests(slot, &text);
     let parent = slot.spec.parent.clone();
     let parent_answered = requests.iter().any(|request| request.from == parent);
-    let mut answered: Vec<u64> = requests.iter().map(|request| request.id).collect();
-    let awaited = reply_to(table, name, requests, Err(&text));
-    answered.retain(|id| !awaited.contains(id));
+    let answered = requests.iter().map(|request| request.id).collect();
+    reply_to(table, name, requests, Err(&text));
     if !parent_answered && let Some(inbox) = inbox_of(table, &parent) {
         let mut note = PluginInput::runtime(note, Vec::new());
         note.origin = Some(MessageOrigin::Runtime);
@@ -3139,11 +3138,17 @@ async fn drive(
     let inbox = agent.inbox();
     let owner = inbox.delivery().owner;
     let mut suspended = suspension.requested.subscribe();
+    // Awaited answers of the last turn not yet acknowledged durable (#110).
+    let mut deferred: BTreeSet<u64> = BTreeSet::new();
     loop {
         if *suspended.borrow() {
             park_suspended(&mut agent, &suspension).await;
         }
-        record_replied(&mut agent, &acks.take());
+        let acked = acks.take();
+        for id in &acked {
+            deferred.remove(id);
+        }
+        record_replied(&mut agent, &acked);
         // Arm the wake before looking, so a push between the look and the
         // wait is not missed.
         let notified = inbox.notified();
@@ -3201,10 +3206,9 @@ async fn drive(
                         let text =
                             with_last(format!("{name} was stopped"), slot.held_said.take().as_deref());
                         let requests = cancel_requests(slot, &text);
-                        let mut answered: Vec<u64> =
+                        let answered: Vec<u64> =
                             requests.iter().map(|request| request.id).collect();
-                        let awaited = reply_to(&table, &name, requests, Err(&text));
-                        answered.retain(|id| !awaited.contains(id));
+                        reply_to(&table, &name, requests, Err(&text));
                         Some(answered)
                     };
                     let Some(answered) = answered else {
@@ -3268,6 +3272,14 @@ async fn drive(
         if paused {
             record_replied(&mut agent, &answered);
             continue;
+        }
+        // A restore answers an owed request with the last turn's outcome, the
+        // wrong text once another turn has run: an awaited answer still not
+        // acknowledged durable is recorded now, so redelivery after a restart
+        // covers an exit before the agent's next turn (#110).
+        if !deferred.is_empty() {
+            let ids: Vec<u64> = std::mem::take(&mut deferred).into_iter().collect();
+            record_replied(&mut agent, &ids);
         }
 
         let (tx, mut rx) = bruh_core::event::channel();
@@ -3638,6 +3650,7 @@ async fn drive(
             let parent = slot.spec.parent.clone();
             let retry = !slot.inbox.is_empty();
             let mut answered: Vec<u64> = answer.iter().map(|request| request.id).collect();
+            let mut awaited = BTreeSet::new();
             if answer.is_empty()
                 && held.is_none()
                 && !said_nothing
@@ -3649,7 +3662,7 @@ async fn drive(
                 // only uphill; notes/human turns do not acquire reply ownership.
                 reply_to_one(&table, &name, &parent, &[], text);
             } else {
-                let awaited = reply_to(&table, &name, answer, outcome);
+                awaited = reply_to(&table, &name, answer, outcome);
                 answered.retain(|id| !awaited.contains(id));
             }
             // A turn that failed before reading anything would fail the same
@@ -3660,12 +3673,13 @@ async fn drive(
             {
                 answered.extend(pause(&mut table, &name, format!("a failure: {error}")));
             }
-            Some((answered, held))
+            Some((answered, held, awaited))
         };
-        let Some((answered, held)) = current else {
+        let Some((answered, held, awaited)) = current else {
             retired().await
         };
         record_replied(&mut agent, &answered);
+        deferred.extend(awaited);
         if let Some((task, ids)) = held {
             record_held(&mut agent, &ids, &task);
         }
