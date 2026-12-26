@@ -112,9 +112,10 @@ other narrow workers rarely load skills.
   background task ([below](#a-request-waits-for-the-task-its-turn-waits-on)). Outside
   a held-work release, a blank final answers `(no reply)`; earlier commentary in
   the answering turn is never promoted to the answer.
-  The answer is the last final message the turn gave after it read the request:
-  a later step in which the model answers a note or a reply with silence does
-  not erase it
+  The answer is the last final message given while serving the request. A new
+  request is served after the turn reads it; a request held for a task or carried
+  across a restart is served from the start of the turn. A later step in which
+  the model answers a note or a reply with silence does not erase the answer
   ([`Bruh.Loop.Reply.answer_is_final`](../../proofs/Bruh/Loop/Reply.lean)).
   Request numbers are unique within a
   session and continue past every restored journal's highest.
