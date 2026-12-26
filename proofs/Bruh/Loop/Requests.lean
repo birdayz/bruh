@@ -623,21 +623,17 @@ theorem step_inv {s t : Slot} (h : Step s t) (inv : Inv s) : Inv t := by
     -- facts shared by both branches
     have hkeep_reach : ∀ r ∈ s.pending.filter (fun r => !served s r), r.id ∈ s.inbox := by
       intro r hr
-      simp only [List.mem_filter, served, Bool.not_eq_true', Bool.or_eq_false_iff,
-        decide_eq_false_iff_not] at hr
-      rcases inv.reachable r hr.1 with h | h | h | h
-      · simp [hr.2.1.2] at h
-      · simp [hr.2.1.1] at h
-      · exact h
-      · exact absurd h.2 hr.2.2
+      have h := (List.mem_filter.mp hr).2
+      by_cases hn : r.id ∈ s.inbox
+      · exact hn
+      · simp [served, hn] at h
     have hinbox_keep : ∀ i ∈ s.inbox, ∃ r ∈ s.pending.filter (fun r => !served s r),
         r.id = i ∧ r.held = false ∧ r.carried = false := by
       intro i hi
       rcases inv.inbox_owed i hi with ⟨r, hr, rfl, h2, h3⟩
       refine ⟨r, ?_, rfl, h2, h3⟩
-      simp only [List.mem_filter, served, Bool.not_eq_true', Bool.or_eq_false_iff,
-        decide_eq_false_iff_not]
-      exact ⟨hr, ⟨h3, h2⟩, inv.inbox_fresh _ hi⟩
+      have hf := inv.inbox_fresh _ hi
+      simp [List.mem_filter, served, hr, h2, h3, hf, hi]
     unfold endOk
     split
     · -- held for the waited-on task
