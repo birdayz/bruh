@@ -164,8 +164,21 @@ impl<C> ConfigHandle<C> {
     }
 
     /// Serialize a short publication against acceptance of a newer snapshot.
-    pub(crate) fn with_current<R>(&self, f: impl FnOnce(&ConfigSnapshot<C>) -> R) -> R {
+    /// The callback must not re-enter the hub or do slow work while it holds
+    /// the acceptance lock.
+    ///
+    /// # Panics
+    /// If the callback unwinds, it poisons the acceptance lock: subsequent
+    /// reads and attempts to accept updates will panic.
+    pub fn with_current<R>(&self, f: impl FnOnce(&ConfigSnapshot<C>) -> R) -> R {
         f(&self.current.lock().unwrap())
+    }
+
+    /// Test probe for publication callers in other workspace crates.
+    #[doc(hidden)]
+    #[cfg(feature = "test-support")]
+    pub fn acceptance_is_locked(&self) -> bool {
+        matches!(self.current.try_lock(), Err(std::sync::TryLockError::WouldBlock))
     }
 
     pub fn subscribe(&self) -> watch::Receiver<Arc<ConfigSnapshot<C>>> {

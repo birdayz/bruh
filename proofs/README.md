@@ -96,7 +96,7 @@ the counterexample refuted is proved in its place.
 
 | Theorem | Issue |
 |---|---|
-| `Bruh.Config.Providers.superseded_build_is_published` | #113 |
+| `Bruh.Config.Providers.superseded_build_is_published` | #113, fixed by #177; model follow-up #179 |
 
 Other traces mark where a guarantee ends rather than a defect, and the specs say
 so in words: `Bruh.Config.Writers.external_edit_can_be_lost`,

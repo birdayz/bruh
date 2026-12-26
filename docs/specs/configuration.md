@@ -97,10 +97,12 @@ only the reconciler publishes, so a build abandoned at the deadline that finishe
 later changes nothing. A factory error, panic or the 30-second deadline keeps
 the whole active registry and reports one diagnostic; identical failed settings
 are not retried on unrelated edits. A build the hub has overtaken is not
-published. Known gap: #113. Once the reconciler has seen the hub's current
-`providers` section and is not building, the registry is built from that
-section, or exactly that section is recorded as failed and the previous
-instances remain
+published: the reconciler checks the section and swaps the active registry
+under the hub's acceptance lock. If the section changed, it discards the build
+and reconciles the latest section instead. Once the reconciler has seen the
+hub's current `providers` section and is not building, the registry is built
+from that section, or exactly that section is recorded as failed and the
+previous instances remain
 ([`Bruh.Config.Providers.quiescent_converged`](../../proofs/Bruh/Config/Providers.lean),
 [`Bruh.Config.Providers.failed_build_keeps_applied`](../../proofs/Bruh/Config/Providers.lean)).
 The model keeps the section's value, the build in flight and the remembered
