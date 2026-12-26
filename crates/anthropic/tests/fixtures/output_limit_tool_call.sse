@@ -17,4 +17,3 @@ data: {"type":"content_block_stop","index":2}
 data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":128000,"output_tokens_details":{"thinking_tokens":109000}}}
 
 data: {"type":"message_stop"}
-
