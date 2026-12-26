@@ -1081,19 +1081,21 @@ async fn a_deleted_descendant_failure_resumes_its_creator_and_reaches_root() {
     });
     let s = session(provider);
     s.agents.create(ROOT, create_request("lead")).await.unwrap();
+    let root = s.root.inbox();
+    let mut replies = root.subscribe_changes();
     s.agents.send(ROOT, "lead", "fix it").unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while s.agents.entry("lead").unwrap().turns != 1 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    // Deletion must follow the first reply's settlement, not merely the
+    // delegate tool call, so its reply resumes lead in a separate turn.
+    while root.pending_users().is_empty() {
+        replies.changed().await.unwrap();
+    }
     s.agents.delete(Some(ROOT), "digger").unwrap();
-    idle(&s.agents).await;
+    while root.pending_users().len() < 2 {
+        replies.changed().await.unwrap();
+    }
     assert_eq!(s.agents.entry("lead").unwrap().turns, 2);
     assert_eq!(
-        s.root.inbox().pending_users(),
+        root.pending_users(),
         [
             "[reply from lead to #1]\nDelegated.",
             "[reply from lead]\nDigger was deleted; reporting failure.",
