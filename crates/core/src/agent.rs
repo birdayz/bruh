@@ -828,8 +828,8 @@ impl Agent {
         self.working = fold.working;
         self.restore_attachment(&fold, false);
         self.listed = self.working;
-        // The same journal, read again: its durable inbox still holds what
-        // was queued, and `restore_inbox` queues that again.
+        // Keep pending durable input already queued for this journal. The
+        // restore below adds the unaccepted entries not already queued.
         self.inbox.reload_session(&fold.accepted);
         self.inbox.set_settings(self.settings());
         self.restore_inbox();

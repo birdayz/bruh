@@ -874,6 +874,9 @@ impl Inbox {
     ) -> anyhow::Result<usize> {
         let mut restored = 0;
         let mut done = Vec::new();
+        // A deferred session writer may have opened its store since the agent
+        // installed it. Use the same handle for producers and restored input.
+        let store = self.inner.queue.lock().unwrap().durable.get_or_insert(store).clone();
         let entries = store.list()?;
         let mut queue = self.inner.queue.lock().unwrap();
         let generation = queue.generation;
@@ -1185,10 +1188,14 @@ impl Inbox {
         let mut retained = std::collections::HashSet::new();
         let mut accepted_on_reload = std::collections::HashSet::new();
         let generation = queue.generation;
+        let store = queue.durable.clone();
         queue.entries.retain_mut(|entry| {
+            // A put can complete just as the inbox switches to another store.
+            // Do not retag an entry that still belongs to the old one.
             if let Some(accepted) = reload
                 && !entry.is_stale(previous_generation)
                 && let Some(stored) = &entry.stored
+                && store.as_ref().is_some_and(|store| Arc::ptr_eq(store, &stored.store))
             {
                 if accepted.contains(&stored.id) {
                     accepted_on_reload.extend(entry.input_id);
