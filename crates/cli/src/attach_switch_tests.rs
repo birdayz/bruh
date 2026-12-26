@@ -693,6 +693,7 @@ async fn prepared_switch_drains_old_stop_and_maintenance_before_committing_targe
     let mut initial = State::from_snapshot(&snapshot).unwrap();
     initial.id = "a".into();
     *link.state.lock().unwrap() = initial;
+    let (claim, _claimed) = oneshot::channel();
     let (accepted, ready) = oneshot::channel();
     link.switches
         .send(SwitchRequest {
@@ -701,6 +702,7 @@ async fn prepared_switch_drains_old_stop_and_maintenance_before_committing_targe
             generation: 0,
             stream: target_stream,
             snapshot: target_snapshot,
+            claim,
             accepted,
         })
         .unwrap_or_else(|_| panic!("switch queue closed"));
