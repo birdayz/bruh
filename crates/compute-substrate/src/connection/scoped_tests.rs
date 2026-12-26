@@ -171,8 +171,7 @@ async fn guest_creation_checks_files_and_dangling_links_at_the_destination() {
     assert_eq!(tokio::fs::read_link(&link).await.unwrap(), target);
     assert!(!target.exists());
 
-    // stat cannot examine an entry beneath a non-directory, and ReadFile
-    // reports a more specific error than NotFound rather than allowing a write.
+    // Probing beneath a non-directory reports an error instead of absence.
     let bad = path.join("child");
     assert!(computer.entry_exists(&bad).await.is_err());
     assert!(computer.write_new(&bad, b"invalid").await.is_err());

@@ -121,31 +121,26 @@ impl Computer for GuestComputer {
 
     async fn entry_exists(&self, file: &Path) -> Result<bool> {
         let name = path(file)?;
-        let probe = async {
+        // Negotiate before accessing the destination; an unrecognized probe
+        // becomes an ordinary read on old guests, which might open a FIFO.
+        if self.check().await?.read_entry_probe {
             let mut stream = self
                 .guest
                 .read_file(pb::ReadFileRequest {
                     path: name.clone(),
-                    length: 1,
                     probe_entry: true,
                     ..Default::default()
                 })
-                .await?;
-            Ok::<_, ConnectError>(
-                stream
-                    .message()
-                    .await?
-                    .and_then(|message| message.view().entry_exists),
-            )
-        };
-        match probe.await {
-            Ok(Some(exists)) => return Ok(exists),
-            Ok(None) => return Ok(true), // successful ordinary read from an old guest
-            Err(e) if e.code == connectrpc::ErrorCode::NotFound => {}
-            Err(e) => return Err(guest_error(e)),
+                .await
+                .map_err(guest_error)?;
+            return stream
+                .message()
+                .await
+                .map_err(guest_error)?
+                .and_then(|message| message.view().entry_exists)
+                .context("sandbox guest omitted the entry probe result");
         }
-        // An older guest returned NotFound for the read. It may still be a
-        // dangling symlink; check for it using stat only on that legacy path.
+        // Old guests need stat: ordinary ReadFile follows the final symlink.
         // stat does not follow a final symlink by default. Pass the path as
         // an argument, without a shell or interpretation of the filename.
         let timeout = Duration::from_secs(30);
@@ -160,14 +155,36 @@ impl Computer for GuestComputer {
                 },
                 timeout,
             )
-            .await?;
+            .await
+            .context("upgrade the guest daemon or provide stat on its PATH for patch creation")?;
         match (out.shell_exited, out.exit_code) {
-            (true, 0) => Ok(true),
-            (true, 1) => Ok(false),
+            (true, 0) => return Ok(true),
+            (true, 1) => {}
             _ => bail!(
                 "guest could not check the destination: {}",
                 String::from_utf8_lossy(&out.output).trim()
             ),
+        }
+        // stat exit 1 can also mean EACCES; require a genuine read NotFound.
+        let check = async {
+            let mut stream = self
+                .guest
+                .read_file(pb::ReadFileRequest {
+                    path: name,
+                    length: 1,
+                    ..Default::default()
+                })
+                .await?;
+            stream.message().await?;
+            Ok::<_, ConnectError>(())
+        };
+        match tokio::time::timeout(timeout, check)
+            .await
+            .context("legacy destination probe timed out")?
+        {
+            Ok(()) => Ok(true),
+            Err(e) if e.code == connectrpc::ErrorCode::NotFound => Ok(false),
+            Err(e) => Err(guest_error(e)),
         }
     }
 

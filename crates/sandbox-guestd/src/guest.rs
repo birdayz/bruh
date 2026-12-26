@@ -317,6 +317,7 @@ impl bruh_sandbox_api::service::GuestService for Guest {
             version: env!("CARGO_PKG_VERSION").into(),
             active_calls,
             hold_token: hold.unwrap_or_default(),
+            read_entry_probe: true,
             ..Default::default()
         })
     }

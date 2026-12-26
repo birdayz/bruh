@@ -240,6 +240,8 @@ message GetGuestResponse {
   uint32 active_calls = 2;
   // The holding token; empty when open.
   string hold_token = 3;
+  // ReadFile understands probe_entry and returns entry_exists.
+  bool read_entry_probe = 4;
 }
 
 message HoldRequest {

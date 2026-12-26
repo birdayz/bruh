@@ -208,8 +208,12 @@ each `WriteFile` chunk must stay below that.
 Paths must be absolute. Symlinks inside the sandbox are followed, as by
 `open(2)`: the sandbox, not this daemon, is the security boundary.
 
-- `ReadFile`: the file is opened before the call answers, so a missing file is
-  `not_found` and a directory `failed_precondition`; chunks are at most 64 KiB.
+- `ReadFile`: an ordinary read opens the file before answering, so a missing
+  file is `not_found` and a directory `failed_precondition`; chunks are at most
+  64 KiB. With `probe_entry`, the guest instead checks the directory entry
+  without opening it or following a final symlink and returns one `entry_exists`
+  result. Only `NotFound` yields `false`; other filesystem errors fail the
+  check. `GetGuest.read_entry_probe` advertises support for this mode.
 - `WriteFile`: the header first, data after. The path's final symlinks are
   resolved first (at most 40, relative ones against the link's directory), so a
   write to a link writes its target, a dangling link creates its target, and a

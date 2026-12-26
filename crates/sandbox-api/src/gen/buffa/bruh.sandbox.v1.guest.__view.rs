@@ -6687,6 +6687,10 @@ pub struct GetGuestResponseView<'a> {
     ///
     /// Field 3: `hold_token`
     pub hold_token: &'a str,
+    /// ReadFile understands probe_entry and returns entry_exists.
+    ///
+    /// Field 4: `read_entry_probe`
+    pub read_entry_probe: bool,
     pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
 }
 impl<'a> ::buffa::MessageView<'a> for GetGuestResponseView<'a> {
@@ -6740,6 +6744,13 @@ impl<'a> ::buffa::MessageView<'a> for GetGuestResponseView<'a> {
                 )?;
                 view.hold_token = ::buffa::types::borrow_str(&mut cur)?;
             }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                view.read_entry_probe = ::buffa::types::decode_bool(&mut cur)?;
+            }
             _ => {
                 ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                 let span_len = before_tag.len() - cur.len();
@@ -6765,6 +6776,7 @@ impl<'a> ::buffa::MessageView<'a> for GetGuestResponseView<'a> {
             version: self.version.to_string(),
             active_calls: self.active_calls,
             hold_token: self.hold_token.to_string(),
+            read_entry_probe: self.read_entry_probe,
             __buffa_unknown_fields: self.__buffa_unknown_fields.to_owned()?.into(),
             ..::core::default::Default::default()
         })
@@ -6785,6 +6797,9 @@ impl<'a> ::buffa::ViewEncode<'a> for GetGuestResponseView<'a> {
         if !self.hold_token.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.hold_token) as u64;
         }
+        if self.read_entry_probe {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -6804,6 +6819,9 @@ impl<'a> ::buffa::ViewEncode<'a> for GetGuestResponseView<'a> {
         }
         if !self.hold_token.is_empty() {
             ::buffa::types::put_string_field(3u32, &self.hold_token, buf);
+        }
+        if self.read_entry_probe {
+            ::buffa::types::put_bool_field(4u32, self.read_entry_probe, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -6838,6 +6856,9 @@ impl<'__a> ::serde::Serialize for GetGuestResponseView<'__a> {
         }
         if !::buffa::json_helpers::skip_if::is_empty_str(self.hold_token) {
             __map.serialize_entry("holdToken", self.hold_token)?;
+        }
+        if self.read_entry_probe {
+            __map.serialize_entry("readEntryProbe", &self.read_entry_probe)?;
         }
         __map.end()
     }
@@ -6951,6 +6972,13 @@ impl GetGuestResponseOwnedView {
     #[must_use]
     pub fn hold_token(&self) -> &'_ str {
         self.0.reborrow().hold_token
+    }
+    /// ReadFile understands probe_entry and returns entry_exists.
+    ///
+    /// Field 4: `read_entry_probe`
+    #[must_use]
+    pub fn read_entry_probe(&self) -> bool {
+        self.0.reborrow().read_entry_probe
     }
 }
 impl ::core::convert::From<::buffa::OwnedView<GetGuestResponseView<'static>>>
