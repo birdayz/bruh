@@ -54,12 +54,15 @@ moves through a panel's rows.
 | Ctrl-B | background tasks |
 | Ctrl-T | agents |
 | Ctrl-R | tool outputs |
-| Ctrl-G | live sessions |
 | F1, `?` in an empty composer | keys |
 
 `:` in the composer is the command line, with the inline terminal's commands
 (`:compact`, `:effort [level]`, `:name [text|-]`, `:cd`, `:pwd`, the panels,
 `:q`); Tab completes and the composer's last row lists what fits.
+
+Ctrl-F or `:fork` saves a new conversation with the current history and
+opens it. The original conversation can keep running. When you return
+to it with Ctrl-S, its unsent draft is restored.
 
 ## Chrome
 
@@ -101,7 +104,7 @@ names a file to log every input event and what it did.
 ## Not here
 
 Provider sign-in from the picker, viewing another agent's conversation,
-live forks (Ctrl-F, `:fork`), secrets, the browser view, dictation,
+secrets, the browser view, dictation,
 `:delivery`, `:diagnostics`, `:scripts`, plugin commands, queued-message
 previews, images, the script call log past what a result itemized
 (`ListExecutionCalls`).

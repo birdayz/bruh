@@ -37,6 +37,11 @@ pub enum Step {
     Said(String),
     /// Show this agent's conversation.
     View(String),
+    /// Open a saved session from the catalog generation the panel showed.
+    SelectSession {
+        generation: u64,
+        path: PathBuf,
+    },
 }
 
 /// One panel, drawn into whatever frame it is given.
@@ -46,8 +51,9 @@ pub trait Overlay: Send {
     fn draw(&mut self, frame: &mut Frame);
     fn key(&mut self, key: KeyEvent) -> Step;
     /// Resolves once there is something new to draw: a catalog arrived, a
-    /// table changed, a clock ticked. Pending forever when nothing can.
-    fn changed(&mut self) -> BoxFuture<'_, ()>;
+    /// table changed, a clock ticked. Keys replayed once data arrives can
+    /// also return a step. Pending forever when nothing can.
+    fn changed(&mut self) -> BoxFuture<'_, Step>;
     /// The size it wants, in cells: its width, and its height when its
     /// content decides it (`None`: as tall as the frontend allows).
     fn size(&self) -> (u16, Option<u16>) {
@@ -207,7 +213,7 @@ impl Overlay for Picker {
         }
     }
 
-    fn changed(&mut self) -> BoxFuture<'_, ()> {
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
         Box::pin(async move {
             tokio::select! {
                 result = async { self.refresh.as_mut().expect("refreshing").await }, if self.refresh.is_some() => {
@@ -241,6 +247,7 @@ impl Overlay for Picker {
                 _ = tokio::time::sleep(Duration::from_secs(1)), if self.quota.is_open() => {}
                 else => std::future::pending::<()>().await,
             }
+            Step::Stay
         })
     }
 }
@@ -251,7 +258,6 @@ type Load = BoxFuture<'static, anyhow::Result<sessions::Pager>>;
 
 /// The saved sessions (Ctrl-S): page through them, search with `/`, resume one.
 pub struct Sessions {
-    inbox: Arc<dyn link::Queue>,
     generation: u64,
     current: Option<PathBuf>,
     pager: Option<sessions::Pager>,
@@ -262,12 +268,10 @@ pub struct Sessions {
 }
 
 impl Sessions {
-    pub fn open(store: Arc<dyn link::Sessions>, inbox: Arc<dyn link::Queue>) -> Self {
-        let snapshot = inbox.snapshot();
+    pub fn open(store: Arc<dyn link::Sessions>, snapshot: pb::InboxSnapshot) -> Self {
         let current = link::path(&snapshot.session_path);
         let path = current.clone();
         Sessions {
-            inbox,
             generation: snapshot.generation,
             current,
             pager: None,
@@ -281,11 +285,9 @@ impl Sessions {
     }
 
     fn select(&self, session: pb::ConversationSummary) -> Step {
-        let path = PathBuf::from(session.path.unwrap_or_default());
-        match self.inbox.select_session(self.generation, path) {
-            link::Selected::Done => Step::Close,
-            link::Selected::Changed => Step::Said(CHANGED.into()),
-            link::Selected::Said(said) => Step::Said(said),
+        Step::SelectSession {
+            generation: self.generation,
+            path: PathBuf::from(session.path.unwrap_or_default()),
         }
     }
 
@@ -406,7 +408,7 @@ impl Overlay for Sessions {
         self.page_key(key)
     }
 
-    fn changed(&mut self) -> BoxFuture<'_, ()> {
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
         Box::pin(async move {
             let Some(loading) = self.loading.as_mut() else {
                 return std::future::pending().await;
@@ -421,12 +423,84 @@ impl Overlay for Sessions {
                         && self.pager.is_some()
                         && let Some(key) = self.pending.pop_front()
                     {
-                        self.page_key(key);
+                        let step = self.page_key(key);
+                        if step != Step::Stay {
+                            return step;
+                        }
                     }
                 }
                 Err(error) => self.error = Some(format!("session catalog: {error:#}")),
             }
+            Step::Stay
         })
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    struct Catalog;
+
+    impl link::Sessions for Catalog {
+        fn conversations(
+            &self,
+        ) -> BoxFuture<'static, anyhow::Result<pb::ListConversationsResponse>> {
+            Box::pin(async {
+                Ok(pb::ListConversationsResponse {
+                    conversations: vec![
+                        pb::ConversationSummary {
+                            id: "source".into(),
+                            path: Some("/sessions/source.jsonl".into()),
+                            activity: 1,
+                            ..Default::default()
+                        },
+                        pb::ConversationSummary {
+                            id: "fork".into(),
+                            path: Some("/sessions/fork.jsonl".into()),
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                })
+            })
+        }
+
+        fn shown(&self) -> Option<pb::ConversationSummary> {
+            None
+        }
+
+        fn rename(
+            &self,
+            _: pb::RenameConversationRequest,
+        ) -> BoxFuture<'static, anyhow::Result<pb::RenameConversationResponse>> {
+            unreachable!("the session picker only reads the catalog")
+        }
+    }
+
+    #[tokio::test]
+    async fn a_selection_queued_during_catalog_load_is_returned_to_the_frontend() {
+        let mut panel = Sessions::open(
+            Arc::new(Catalog),
+            pb::InboxSnapshot {
+                generation: 42,
+                ..Default::default()
+            },
+        );
+        for code in [KeyCode::Down, KeyCode::Enter] {
+            assert_eq!(
+                panel.key(KeyEvent::new(code, KeyModifiers::NONE)),
+                Step::Stay
+            );
+        }
+        assert_eq!(panel.changed().await, Step::Stay);
+        assert_eq!(
+            panel.changed().await,
+            Step::SelectSession {
+                generation: 42,
+                path: "/sessions/fork.jsonl".into()
+            }
+        );
     }
 }
 
@@ -491,12 +565,13 @@ impl Overlay for Skills {
         }
     }
 
-    fn changed(&mut self) -> BoxFuture<'_, ()> {
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
         Box::pin(async move {
             if self.updates.changed().await.is_err() {
                 return std::future::pending().await;
             }
             self.stale = true;
+            Step::Stay
         })
     }
 }
@@ -566,7 +641,7 @@ impl Overlay for Mcp {
         }
     }
 
-    fn changed(&mut self) -> BoxFuture<'_, ()> {
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
         Box::pin(async move {
             // The runtime projection has no change signal: the inline panel
             // polls it too, and only while it is open.
@@ -580,6 +655,7 @@ impl Overlay for Mcp {
                     Err(_) => Some("MCP action stopped".into()),
                 };
             }
+            Step::Stay
         })
     }
 }
@@ -641,7 +717,7 @@ impl Overlay for Tasks {
         }
     }
 
-    fn changed(&mut self) -> BoxFuture<'_, ()> {
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
         let ticking = self.listed.iter().any(tasks::open);
         Box::pin(async move {
             tokio::select! {
@@ -649,6 +725,7 @@ impl Overlay for Tasks {
                 _ = tokio::time::sleep(crate::SPINNER_FRAME), if ticking => {}
                 else => std::future::pending::<()>().await,
             }
+            Step::Stay
         })
     }
 }
@@ -724,7 +801,7 @@ impl Overlay for Agents {
         }
     }
 
-    fn changed(&mut self) -> BoxFuture<'_, ()> {
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
         let running = self.listed.iter().any(agents::running);
         Box::pin(async move {
             tokio::select! {
@@ -732,6 +809,7 @@ impl Overlay for Agents {
                 _ = tokio::time::sleep(crate::SPINNER_FRAME), if running => {}
                 else => std::future::pending::<()>().await,
             }
+            Step::Stay
         })
     }
 }
@@ -781,86 +859,7 @@ impl Overlay for Outputs {
         }
     }
 
-    fn changed(&mut self) -> BoxFuture<'_, ()> {
-        Box::pin(std::future::pending())
-    }
-}
-
-// ------------------------------------------------------------------ Ctrl-G
-
-/// The live sessions of this terminal (Ctrl-G).
-pub struct Live {
-    entries: Vec<(String, bool)>,
-    cursor: usize,
-}
-
-impl Live {
-    /// Each live session's label and whether a turn runs in it; the first is
-    /// the one shown.
-    pub fn open(entries: Vec<(String, bool)>) -> Self {
-        Live { entries, cursor: 0 }
-    }
-}
-
-impl Overlay for Live {
-    fn size(&self) -> (u16, Option<u16>) {
-        (84, Some(9 + self.entries.len() as u16))
-    }
-
-    fn name(&self) -> &'static str {
-        "live"
-    }
-
-    fn draw(&mut self, frame: &mut Frame) {
-        let area = panel::shell(
-            frame,
-            "Live sessions",
-            "● shown",
-            panel::hints(&[("↑↓", "move"), ("Enter", "view"), ("Esc", "close")]),
-        );
-        let rows = self
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(i, (label, running))| {
-                vec![
-                    Line::raw(format!("{} {label}", if i == 0 { "●" } else { " " })),
-                    Line::styled(if *running { "working" } else { "idle" }, panel::muted()),
-                ]
-            })
-            .collect();
-        panel::table(
-            frame,
-            area,
-            &[("SESSION", area.width.saturating_sub(12)), ("STATE", 10)],
-            rows,
-            self.cursor,
-        );
-    }
-
-    fn key(&mut self, key: KeyEvent) -> Step {
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => Step::Close,
-            KeyCode::Char('c' | 'g') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                Step::Close
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.cursor = self.cursor.saturating_sub(1);
-                Step::Stay
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.cursor = (self.cursor + 1).min(self.entries.len().saturating_sub(1));
-                Step::Stay
-            }
-            KeyCode::Enter if self.cursor == 0 => Step::Close,
-            KeyCode::Enter => {
-                Step::Said("live forks are not in the full-screen renderer yet".into())
-            }
-            _ => Step::Stay,
-        }
-    }
-
-    fn changed(&mut self) -> BoxFuture<'_, ()> {
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
         Box::pin(std::future::pending())
     }
 }
@@ -976,7 +975,7 @@ impl Overlay for Help {
         }
     }
 
-    fn changed(&mut self) -> BoxFuture<'_, ()> {
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
         Box::pin(std::future::pending())
     }
 }

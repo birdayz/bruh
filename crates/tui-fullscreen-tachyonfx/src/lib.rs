@@ -20,6 +20,7 @@ mod theme;
 mod wrap;
 
 use std::io::Write;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -29,6 +30,7 @@ use bruh_tui::{ExitRequest, FinalSession, Options};
 use crossterm::event::EventStream;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::StreamExt;
+use futures_util::future::BoxFuture;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
@@ -77,6 +79,24 @@ async fn next_recovery(
     }
 }
 
+fn apply_recovery(
+    app: &mut App,
+    root: &mut Option<link::Root>,
+    earlier: &mut Option<tokio::sync::oneshot::Receiver<Vec<pb::Entry>>>,
+    recovery: link::Recovery,
+    path: Option<&Path>,
+) {
+    // Queued news and earlier history belong to the old projection.
+    if let Some(root) = root {
+        while root.news.try_recv().is_ok() {}
+    }
+    app.recover(&recovery, path);
+    *earlier = recovery.earlier.map(|more| more.items);
+    if let Some(applied) = recovery.applied {
+        let _ = applied.send(());
+    }
+}
+
 async fn next_earlier(
     earlier: &mut Option<tokio::sync::oneshot::Receiver<Vec<pb::Entry>>>,
 ) -> Option<Vec<pb::Entry>> {
@@ -113,7 +133,16 @@ async fn next_notice(
     }
 }
 
-async fn overlay_changed(overlay: &mut Option<overlay::Host>) {
+type PendingFork = BoxFuture<'static, Result<link::ForkOpening>>;
+
+async fn next_fork(fork: &mut Option<PendingFork>) -> Result<link::ForkOpening> {
+    match fork {
+        Some(fork) => fork.await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn overlay_changed(overlay: &mut Option<overlay::Host>) -> bruh_tui::overlays::Step {
     match overlay {
         Some(host) => host.panel.changed().await,
         None => std::future::pending().await,
@@ -144,7 +173,7 @@ impl Handles {
                 None => return app.message = Some("no providers to pick from".into()),
             },
             Panel::Sessions => match self.sessions.clone() {
-                Some(store) => Box::new(o::Sessions::open(store, self.inbox.clone())),
+                Some(store) => Box::new(o::Sessions::open(store, self.inbox.snapshot())),
                 None => return app.message = Some("session storage is disabled".into()),
             },
             Panel::Skills => Box::new(o::Skills::open(self.commands.clone())),
@@ -164,10 +193,6 @@ impl Handles {
                 None => return app.message = Some("agents are unavailable in this session".into()),
             },
             Panel::Outputs => Box::new(o::Outputs::open(app.tool_calls())),
-            Panel::Live => Box::new(o::Live::open(vec![(
-                app.live_label(),
-                app.running_turn.is_some(),
-            )])),
             Panel::Help => Box::new(o::Help::open(commands::help())),
         };
         app.open_overlay(panel);
@@ -225,7 +250,7 @@ impl Handles {
                     format!("session named: {title}")
                 });
             }
-            Command::Open(_) | Command::Quit | Command::Say(_) => {}
+            Command::Open(_) | Command::Fork | Command::Quit | Command::Say(_) => {}
         }
     }
 }
@@ -369,6 +394,7 @@ async fn run(
             .open(path)
             .ok()
     });
+    let mut pending_fork = None;
     let mut suspended = false;
     let mut suspend_requested = false;
 
@@ -382,6 +408,17 @@ async fn run(
     let mut painted = Instant::now();
 
     loop {
+        // A fork or picker selection adopts its route synchronously. Apply
+        // that projection before a key can act on its old composer or turn.
+        if let Some(recovery) = recoveries.as_mut().and_then(|rx| rx.try_recv().ok()) {
+            apply_recovery(
+                &mut app,
+                &mut root,
+                &mut earlier,
+                recovery,
+                inbox.session_path().as_deref(),
+            );
+        }
         if app.exit_ready() {
             break;
         }
@@ -404,72 +441,15 @@ async fn run(
             app.toast_due()
         };
         let mut input = false;
+        let mut action = Action::None;
         tokio::select! {
             event = events.next() => match event {
                 Some(Ok(event)) => {
                     input = true;
                     let traced = trace.is_some().then(|| format!("{event:?}"));
-                    let action = app.event(event);
+                    action = app.event(event);
                     if let (Some(file), Some(event)) = (&mut trace, traced) {
                         let _ = writeln!(file, "{event} -> {action:?} markers={:?}", app.map.markers);
-                    }
-                    match action {
-                        Action::None => {}
-                        Action::Submit(text) => {
-                            if let Err(error) = inbox.push_user(text.clone()) {
-                                app.composer.paste(&text);
-                                app.message = Some(format!("not sent: {error}"));
-                            } else {
-                                app.sent += 1;
-                                if let Some(agents) = &opts.agents {
-                                    agents.human_input();
-                                }
-                            }
-                        }
-                        Action::Stop => stop(&root, &app),
-                        Action::Quit => {
-                            let probe = match (&daemon, owned && app.running_turn.is_some()) {
-                                (Some(probe), true) => probe().await,
-                                _ => false,
-                            };
-                            if probe {
-                                app.quit.prompt = true;
-                            } else {
-                                app.quit.requested = true;
-                                stop(&root, &app);
-                            }
-                        }
-                        Action::QuitStop => {
-                            app.quit.requested = true;
-                            stop(&root, &app);
-                        }
-                        Action::QuitBackground => {
-                            suspend_requested = true;
-                            suspended = app.running_turn.is_some();
-                            if let Some(root) = root.take() {
-                                root.suspend();
-                            }
-                            break;
-                        }
-                        Action::Copy(text) => {
-                            term::copy(&text);
-                            let lines = text.lines().count();
-                            app.toast(if lines > 1 {
-                                format!("copied {lines} lines")
-                            } else {
-                                format!("copied {} chars", text.chars().count())
-                            });
-                        }
-                        Action::Open(panel) => handles.open(&mut app, panel),
-                        Action::CycleEffort => {
-                            inbox.push_action(link::action(link::ActionKind::CycleEffort(true)));
-                        }
-                        Action::Command(command) => handles.command(&mut app, command),
-                        Action::ToggleMouse => {
-                            app.mouse = !app.mouse;
-                            guard.mouse(app.mouse);
-                            app.selection = None;
-                        }
                     }
                 }
                 // The terminal is gone: nobody asked to stop, so an owned
@@ -498,13 +478,19 @@ async fn run(
                 None => break,
             },
             Some(recovery) = next_recovery(&mut recoveries) => {
-                app.recover(&recovery);
-                if let Some(applied) = recovery.applied {
-                    let _ = applied.send(());
+                apply_recovery(
+                    &mut app, &mut root, &mut earlier, recovery, inbox.session_path().as_deref(),
+                );
+            }
+            result = next_fork(&mut pending_fork),
+                if !app.quit.requested && !app.quit.prompt && app.overlay.is_none() => {
+                pending_fork = None;
+                match result.and_then(|open| if app.switching { Ok(false) } else { open() }) {
+                    Ok(true) => app.switching = true,
+                    Ok(false) => app.message = Some("Fork saved. Ctrl-S to open it.".into()),
+                    Err(error) => app.message = Some(format!("Fork: {error:#}")),
                 }
-                if let Some(more) = recovery.earlier {
-                    earlier = Some(more.items);
-                }
+                app.dirty = true;
             }
             Some(items) = next_earlier(&mut earlier) => app.prepend(&items),
             Some(request) = next_exit(&mut exit) => {
@@ -519,13 +505,15 @@ async fn run(
                         break;
                     }
                     ExitRequest::Stop => {
+                        pending_fork = None;
                         app.quit.requested = true;
                         stop(&root, &app);
                     }
                 }
             }
             Some(notice) = next_notice(&mut notices) => app.diagnostic(notice),
-            () = overlay_changed(&mut app.overlay) => {
+            step = overlay_changed(&mut app.overlay) => {
+                action = app.overlay_step(step);
                 let root = app.root_status();
                 if let Some(host) = &mut app.overlay {
                     host.panel.root(&root);
@@ -541,6 +529,94 @@ async fn run(
                 }
             }
         }
+        match action {
+            Action::None => {}
+            Action::Submit(text) if app.switching => {
+                app.composer.paste(&text);
+                app.message = Some("switching sessions…".into());
+            }
+            Action::Submit(text) => {
+                if let Err(error) = inbox.push_user(text.clone()) {
+                    app.composer.paste(&text);
+                    app.message = Some(format!("not sent: {error}"));
+                } else {
+                    app.sent += 1;
+                    if let Some(agents) = &opts.agents {
+                        agents.human_input();
+                    }
+                }
+            }
+            Action::Fork => {
+                app.message = Some(if app.switching {
+                    "cannot fork while switching sessions".into()
+                } else if pending_fork.is_some() {
+                    "A fork is already in progress".into()
+                } else {
+                    pending_fork = Some(inbox.clone().fork(inbox.generation()));
+                    "Forking…".into()
+                });
+            }
+            Action::SelectSession { generation, path } => {
+                // A newer selection wins even before its generation changes.
+                // The host can still save a fork it has already started.
+                pending_fork = None;
+                match inbox.select_session(generation, path) {
+                    link::Selected::Done => app.switching = true,
+                    link::Selected::Changed => {
+                        app.message = Some(
+                            "session changed while the panel was open; reopen it to select".into(),
+                        );
+                    }
+                    link::Selected::Said(message) => app.message = Some(message),
+                }
+            }
+            Action::Stop => stop(&root, &app),
+            Action::Quit => {
+                let probe = match (&daemon, owned && app.running_turn.is_some()) {
+                    (Some(probe), true) => probe().await,
+                    _ => false,
+                };
+                if probe {
+                    app.quit.prompt = true;
+                } else {
+                    pending_fork = None;
+                    app.quit.requested = true;
+                    stop(&root, &app);
+                }
+            }
+            Action::QuitStop => {
+                pending_fork = None;
+                app.quit.requested = true;
+                stop(&root, &app);
+            }
+            Action::QuitBackground => {
+                suspend_requested = true;
+                suspended = app.running_turn.is_some();
+                if let Some(root) = root.take() {
+                    root.suspend();
+                }
+                break;
+            }
+            Action::Copy(text) => {
+                term::copy(&text);
+                let lines = text.lines().count();
+                app.toast(if lines > 1 {
+                    format!("copied {lines} lines")
+                } else {
+                    format!("copied {} chars", text.chars().count())
+                });
+            }
+            Action::Open(panel) => handles.open(&mut app, panel),
+            Action::CycleEffort => {
+                inbox.push_action(link::action(link::ActionKind::CycleEffort(true)));
+            }
+            Action::Command(command) => handles.command(&mut app, command),
+            Action::ToggleMouse => {
+                app.mouse = !app.mouse;
+                guard.mouse(app.mouse);
+                app.selection = None;
+            }
+        }
         if input && app.dirty {
             // A key or a click is drawn at once, not at the next frame.
             paint(&mut terminal, &mut app)?;
@@ -548,6 +624,7 @@ async fn run(
         }
     }
 
+    drop(pending_fork);
     let snapshot = inbox.snapshot();
     let effort = (app.status.effort != "default").then(|| app.status.effort.clone());
     let final_session = FinalSession {

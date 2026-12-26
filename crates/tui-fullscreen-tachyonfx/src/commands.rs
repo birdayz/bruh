@@ -11,7 +11,6 @@ pub enum Panel {
     Tasks,
     Agents,
     Outputs,
-    Live,
     Help,
 }
 
@@ -20,6 +19,7 @@ pub enum Panel {
 pub enum Command {
     Open(Panel),
     Compact,
+    Fork,
     /// Show (empty) or select an effort.
     Effort(String),
     /// Let the model name the session.
@@ -45,7 +45,7 @@ pub fn parse(line: &str) -> Command {
         "compact" if bare => Command::Compact,
         "mcp" | "mcps" if bare => Command::Open(Panel::Mcp),
         "sessions" if bare => Command::Open(Panel::Sessions),
-        "live" if bare => Command::Open(Panel::Live),
+        "fork" if bare => Command::Fork,
         "skills" if bare => Command::Open(Panel::Skills),
         "outputs" if bare => Command::Open(Panel::Outputs),
         "tasks" if bare => Command::Open(Panel::Tasks),
@@ -58,7 +58,7 @@ pub fn parse(line: &str) -> Command {
         "pwd" if bare => Command::Pwd,
         "q" | "quit" | "exit" => Command::Quit,
         "redraw" | "" => Command::Say(String::new()),
-        "fork" | "root" | "agent" | "browser" | "browser-profile" | "secrets" | "delivery"
+        "root" | "agent" | "browser" | "browser-profile" | "secrets" | "delivery"
         | "diagnostics" | "scripts" => Command::Say(format!(
             ":{name} is not in the full-screen renderer yet (--renderer inline has it)"
         )),
@@ -102,6 +102,7 @@ pub fn help() -> Vec<(String, Vec<(String, String)>)> {
         section(
             "Panels",
             &[
+                ("Ctrl-F  (:fork)", "fork the conversation and open the fork"),
                 ("Ctrl-P", "provider, model and effort"),
                 ("Ctrl-S", "saved sessions"),
                 ("Ctrl-K", "skills"),
@@ -109,7 +110,6 @@ pub fn help() -> Vec<(String, Vec<(String, String)>)> {
                 ("Ctrl-B", "background tasks"),
                 ("Ctrl-T", "agents"),
                 ("Ctrl-R", "tool outputs"),
-                ("Ctrl-G", "live sessions"),
                 ("F1  ?", "this help"),
             ],
         ),
@@ -145,6 +145,9 @@ mod tests {
         assert_eq!(parse(":cd"), Command::Cd(None));
         assert_eq!(parse(":name x y"), Command::Name("x y".into()));
         assert_eq!(parse(":q"), Command::Quit);
+        assert_eq!(parse(":fork"), Command::Fork);
+        assert!(matches!(parse(":live"), Command::Say(s) if s.contains("E492")));
+        assert!(completions("liv").is_empty());
         assert!(matches!(parse(":nope"), Command::Say(s) if s.contains("E492")));
         assert_eq!(completions("se"), vec!["secrets", "sessions"]);
     }

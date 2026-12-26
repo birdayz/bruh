@@ -299,12 +299,11 @@ fn a_click_outside_a_panel_closes_it() {
     let mut app = app();
     app.load(&[assistant("text")], 0);
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-    app.open_overlay(Box::new(bruh_tui::overlays::Live::open(vec![(
-        "here".into(),
-        false,
-    )])));
+    app.open_overlay(Box::new(bruh_tui::overlays::Help::open(
+        crate::commands::help(),
+    )));
     let shown = draw(&mut app, &mut terminal);
-    assert!(shown.contains("Live sessions"), "{shown}");
+    assert!(shown.contains("Keys"), "{shown}");
     app.event(crossterm::event::Event::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: 0,
@@ -334,6 +333,90 @@ fn colon_commands_go_to_the_queue_or_open_panels() {
         app.event(key(KeyCode::Enter)),
         Action::Open(crate::commands::Panel::Skills)
     );
+}
+
+#[test]
+fn fork_shortcut_and_command_request_the_same_action() {
+    use crossterm::event::{Event, KeyCode, KeyEvent};
+    let mut app = app();
+    app.composer.paste("keep this draft");
+    assert_eq!(
+        app.event(Event::Key(KeyEvent::new(
+            KeyCode::Char('f'),
+            KeyModifiers::CONTROL,
+        ))),
+        Action::Fork
+    );
+    assert_eq!(app.composer.text(), "keep this draft");
+    assert_eq!(
+        app.event(Event::Key(KeyEvent::new(
+            KeyCode::Char('g'),
+            KeyModifiers::CONTROL,
+        ))),
+        Action::None
+    );
+    assert!(app.overlay.is_none());
+    app.composer.clear();
+    app.composer.paste(":fork");
+    assert_eq!(app.event(key(KeyCode::Enter)), Action::Fork);
+    assert!(app.composer.is_empty());
+}
+
+#[test]
+fn a_fork_opens_with_its_own_composer_and_restores_each_draft() {
+    use bruh_tui::link::Recovery;
+    use std::path::Path;
+
+    let source = Path::new("/sessions/source.jsonl");
+    let fork = Path::new("/sessions/fork.jsonl");
+    let mut app = app();
+    app.composer.paste("source draft");
+    app.composer.home();
+    app.title = Some("source title".into());
+    app.running_turn = Some(42);
+    app.turn_started = Some(std::time::Instant::now());
+    app.progress = Some("source progress".into());
+    app.switching = true;
+    let mut recovery = Recovery {
+        switch_from: Some(source.into()),
+        switched_to: None,
+        reloaded: false,
+        items: vec![user("shared thought")],
+        human_turns: 1,
+        status: pb::AgentStatus::default(),
+        context_files: vec![],
+        context_measured: true,
+        running_turn: None,
+        streaming_text: String::new(),
+        streaming_reasoning: String::new(),
+        title: None,
+        title_revision: 0,
+        applied: None,
+        reconnected: None,
+        earlier: None,
+    };
+    app.recover(&recovery, Some(fork));
+    assert!(app.composer.is_empty());
+    assert!(app.title.is_none());
+    assert!(app.running_turn.is_none());
+    assert!(app.turn_started.is_none());
+    assert!(app.progress.is_none());
+    assert!(!app.switching);
+    assert!(app.blocks[0].copy_all().contains("shared thought"));
+
+    app.composer.paste("fork draft");
+    recovery.switch_from = Some(fork.into());
+    app.recover(&recovery, Some(source));
+    app.composer.insert("my ");
+    assert_eq!(app.composer.text(), "my source draft");
+
+    recovery.switch_from = Some(source.into());
+    app.recover(&recovery, Some(fork));
+    assert_eq!(app.composer.text(), "fork draft");
+
+    recovery.switch_from = None;
+    app.recover(&recovery, Some(fork));
+    assert_eq!(app.composer.text(), "fork draft");
 }
 
 #[test]

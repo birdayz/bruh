@@ -3,6 +3,7 @@
 //! and the human's keys and mouse; draws nothing (see `draw`).
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use bruh_core::provider::ProviderId;
@@ -124,6 +125,11 @@ pub struct Anim {
 pub enum Action {
     None,
     Submit(String),
+    Fork,
+    SelectSession {
+        generation: u64,
+        path: PathBuf,
+    },
     /// Stop the running turn.
     Stop,
     Quit,
@@ -193,6 +199,8 @@ pub struct App {
     pub status: Status,
     pub title: Option<String>,
     pub composer: Composer,
+    session_drafts: HashMap<PathBuf, Composer>,
+    pub switching: bool,
     pub focus: Focus,
     pub focused: Option<usize>,
     pub scroll: Scroll,
@@ -337,6 +345,8 @@ impl App {
             },
             title: None,
             composer: Composer::default(),
+            session_drafts: HashMap::new(),
+            switching: false,
             focus: Focus::Composer,
             focused: None,
             scroll: Scroll::Tail,
@@ -527,9 +537,59 @@ impl App {
     }
 
     /// A replacement snapshot: after falling behind, a reconnect, a switch.
-    pub fn recover(&mut self, recovery: &link::Recovery) {
+    pub fn recover(&mut self, recovery: &link::Recovery, path: Option<&Path>) {
+        if let Some(previous) = &recovery.switch_from {
+            let next = path
+                .and_then(|path| self.session_drafts.remove(path))
+                .unwrap_or_default();
+            let left = std::mem::replace(&mut self.composer, next);
+            if recovery.switched_to.is_some() && !left.is_empty() {
+                // A host-run switch carries the editor along. A draft already
+                // kept for the target waits until the next time it is opened.
+                let kept = std::mem::replace(&mut self.composer, left);
+                if !kept.is_empty()
+                    && let Some(path) = path
+                {
+                    self.session_drafts.insert(path.to_owned(), kept);
+                }
+            } else if !left.is_empty() {
+                self.session_drafts.insert(previous.clone(), left);
+            }
+            self.completion = None;
+            self.close_overlay();
+            self.toast = None;
+            let label = recovery
+                .switched_to
+                .as_deref()
+                .or(recovery.title.as_deref())
+                .or_else(|| path?.file_name()?.to_str());
+            self.message = Some(label.map_or_else(
+                || "switched sessions".into(),
+                |label| format!("switched to {label}"),
+            ));
+        }
+        self.switching = false;
         self.load(&recovery.items, recovery.human_turns);
+        self.anims.clear();
+        self.hover = None;
+        self.press = None;
+        self.selecting = false;
+        self.clicked = false;
+        self.autoscroll = 0;
+        self.pending_scroll = 0;
+        self.unseen = false;
+        self.stream_rows = 0;
+        self.progress = None;
+        self.status.cost = Default::default();
+        self.status.context = None;
+        self.status.window = None;
         self.status_update(&recovery.status, false);
+        self.turn_base = self.status.cost.clone();
+        self.turn_tools = 0;
+        self.last_usage = None;
+        if self.running_turn != recovery.running_turn || recovery.switch_from.is_some() {
+            self.turn_started = recovery.running_turn.map(|_| Instant::now());
+        }
         self.running_turn = recovery.running_turn;
         if !recovery.streaming_reasoning.is_empty() {
             self.think_delta(&recovery.streaming_reasoning);
@@ -537,12 +597,7 @@ impl App {
         if !recovery.streaming_text.is_empty() {
             self.text_delta(&recovery.streaming_text);
         }
-        if let Some(title) = &recovery.title {
-            self.title = Some(title.clone());
-        }
-        if recovery.switched_to.is_some() || recovery.switch_from.is_some() {
-            self.message = Some("switched sessions".into());
-        }
+        self.title = recovery.title.clone();
     }
 
     // -------------------------------------------------------------- live news
@@ -578,7 +633,17 @@ impl App {
             News::Title { title, .. } => {
                 self.title = (!title.title.is_empty()).then(|| title.title.clone());
             }
-            News::Switch(_) => self.message = Some("switching sessions…".into()),
+            News::Switch(progress) => match progress.state.as_known() {
+                Some(pb::SessionSwitchState::Preparing | pb::SessionSwitchState::Closing) => {
+                    self.switching = true;
+                    self.message = Some("switching sessions…".into());
+                }
+                Some(pb::SessionSwitchState::Failed) => {
+                    self.switching = false;
+                    self.message = Some("could not switch sessions".into());
+                }
+                _ => {}
+            },
         }
         self.dirty = true;
     }
@@ -791,13 +856,6 @@ impl App {
                 _ => None,
             })
             .collect()
-    }
-
-    /// The live session's row in the live-session panel.
-    pub fn live_label(&self) -> String {
-        self.title
-            .clone()
-            .unwrap_or_else(|| self.status.cwd.clone())
     }
 
     /// The streamed text and reasoning are done with: what comes next is
@@ -1537,6 +1595,10 @@ impl App {
                 self.close_overlay();
                 self.message = Some(said);
             }
+            Step::SelectSession { generation, path } => {
+                self.close_overlay();
+                return Action::SelectSession { generation, path };
+            }
             Step::View(name) => {
                 self.close_overlay();
                 self.message = Some(format!(
@@ -1617,7 +1679,7 @@ impl App {
             KeyCode::Char('b') if ctrl => return Action::Open(Panel::Tasks),
             KeyCode::Char('t') if ctrl => return Action::Open(Panel::Agents),
             KeyCode::Char('r') if ctrl => return Action::Open(Panel::Outputs),
-            KeyCode::Char('g') if ctrl => return Action::Open(Panel::Live),
+            KeyCode::Char('f') if ctrl => return Action::Fork,
             KeyCode::F(1) => return Action::Open(Panel::Help),
             KeyCode::Char('?') if self.composer.is_empty() || self.focus == Focus::Transcript => {
                 return Action::Open(Panel::Help);
@@ -1682,6 +1744,7 @@ impl App {
                     self.composer.clear();
                     return match commands::parse(line) {
                         Command::Quit => Action::Quit,
+                        Command::Fork => Action::Fork,
                         Command::Open(panel) => Action::Open(panel),
                         Command::Say(said) => {
                             self.message = (!said.is_empty()).then_some(said);
