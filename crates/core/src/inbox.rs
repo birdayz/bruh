@@ -874,9 +874,8 @@ impl Inbox {
     ) -> anyhow::Result<usize> {
         let mut restored = 0;
         let mut done = Vec::new();
-        // A deferred session writer may have opened its store since the agent
-        // installed it. Use the same handle for producers and restored input.
-        let store = self.inner.queue.lock().unwrap().durable.get_or_insert(store).clone();
+        // Use the handle already shared by producers if one was installed.
+        let store = self.inner.queue.lock().unwrap().durable.clone().unwrap_or(store);
         let entries = store.list()?;
         let mut queue = self.inner.queue.lock().unwrap();
         let generation = queue.generation;
@@ -914,6 +913,10 @@ impl Inbox {
             queue.enqueue_stored(item, Some(stored));
             restored += 1;
         }
+        // A deferred writer can open its store late. Publish it only after
+        // enqueuing the snapshot, so a first producer's put cannot appear
+        // both in this snapshot and in its own enqueue.
+        queue.durable.get_or_insert(store.clone());
         if restored > 0 {
             queue.revision += 1;
         }

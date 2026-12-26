@@ -1068,3 +1068,38 @@ async fn reloading_leaves_an_already_accepted_input_out_of_the_live_queue() {
     let (tx, _rx) = crate::event::channel();
     assert!(!agent.run_pending(&tx).await.unwrap());
 }
+
+#[test]
+fn a_late_opened_inbox_is_not_visible_to_producers_during_restore() {
+    struct PushDuringList {
+        inbox: Mutex<Option<crate::inbox::Inbox>>,
+        inner: MemoryInbox,
+    }
+
+    impl DurableInbox for PushDuringList {
+        fn put(&self, input: &StoredInput) -> Result<()> {
+            self.inner.put(input)
+        }
+        fn remove(&self, ids: &[String]) -> Result<()> {
+            self.inner.remove(ids)
+        }
+        fn list(&self) -> Result<Vec<StoredInput>> {
+            if let Some(inbox) = self.inbox.lock().unwrap().take() {
+                inbox.push_user("arrived during restore");
+            }
+            self.inner.list()
+        }
+    }
+
+    let agent = agent(Script::new(vec![]));
+    let inbox = agent.inbox();
+    let store = Arc::new(PushDuringList {
+        inbox: Mutex::new(Some(inbox.clone())),
+        inner: MemoryInbox::default(),
+    });
+    assert_eq!(inbox.restore_durable(store.clone(), &Default::default()).unwrap(), 0);
+    assert!(store.inner.list().unwrap().is_empty(), "the store should not be published during the listing");
+    inbox.push_user("arrived after restore");
+    assert_eq!(store.inner.list().unwrap().len(), 1, "the store is available after restoration");
+    assert_eq!(inbox.pending_users(), ["arrived during restore", "arrived after restore"]);
+}
