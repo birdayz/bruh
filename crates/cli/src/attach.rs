@@ -1570,6 +1570,7 @@ impl Link {
         stream: WatchStream,
         snapshot: pb::Snapshot,
     ) -> Result<bool> {
+        let mut updates = self.applied.subscribe();
         if self.route_for(generation).is_none()
             || self.recovering.load(std::sync::atomic::Ordering::SeqCst)
         {
@@ -1590,9 +1591,20 @@ impl Link {
                 accepted,
             })
             .map_err(|_| anyhow::anyhow!("the attached watch is no longer running"))?;
-        ready
-            .await
-            .context("the attached watch ended before accepting the session")
+        let recovering = async {
+            while !self.recovering.load(std::sync::atomic::Ordering::SeqCst) {
+                updates
+                    .changed()
+                    .await
+                    .context("the attached watch ended")?;
+            }
+            Ok(false)
+        };
+        tokio::select! {
+            biased;
+            accepted = ready => accepted.context("the attached watch ended before accepting the session"),
+            result = recovering => result,
+        }
     }
 
     fn apply(
@@ -1610,6 +1622,12 @@ impl Link {
         applied
     }
 
+    fn begin_recovery(&self) {
+        self.recovering
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.applied.send_replace(());
+    }
+
     /// Wait for the terminal to take a replacement snapshot; false when it is
     /// gone. Meanwhile a request does not wait to see its own updates applied,
     /// and any session switch that races with the unapplied snapshot is
@@ -1621,8 +1639,7 @@ impl Link {
         switches: &mut mpsc::UnboundedReceiver<SwitchRequest>,
     ) -> bool {
         use std::sync::atomic::Ordering;
-        self.recovering.store(true, Ordering::SeqCst);
-        self.applied.send_replace(());
+        self.begin_recovery();
         let taken = loop {
             tokio::select! {
                 _ = &mut applied => break true,
@@ -2223,6 +2240,7 @@ impl Link {
                             state: pb::SessionSwitchState::SESSION_SWITCH_STATE_SWITCHED.into(),
                             ..Default::default()
                         }));
+                        self.begin_recovery();
                         let opened = tokio::select! {
                             opened = async {
                                 let (target_stream, target_snapshot) = watch_snapshot(&self.client, &target_id).await?;
@@ -2264,6 +2282,7 @@ impl Link {
                                 self.apply_session_switch(sw);
                             }
                             let id = self.id();
+                            self.begin_recovery();
                             let refreshed = tokio::select! {
                                 refreshed = hydrate_or_refresh(&self.client, &id, stream, *snapshot) => refreshed,
                                 _ = elsewhere.dropped.changed() => return Follow::Dropped,
@@ -2280,10 +2299,12 @@ impl Link {
                         }
                         update => message.update = update,
                     }
-                    if let Some(applied) = self.apply(message, tasks)
-                        && !self.recovered(applied, &mut elsewhere.dropped, switches).await
-                    {
-                        return Follow::Dropped;
+                    if let Some(applied) = self.apply(message, tasks) {
+                        if !self.recovered(applied, &mut elsewhere.dropped, switches).await {
+                            return Follow::Dropped;
+                        }
+                    } else {
+                        self.recovering.store(false, std::sync::atomic::Ordering::SeqCst);
                     }
                     deadline = quiet();
                 }
@@ -2890,8 +2911,10 @@ impl bruh_tui::link::Queue for Link {
                 .context("fork saved but could not open it")?;
             Ok(Box::new(move || {
                 self.block_on(async {
+                    // The watch is prepared; only the pump's acknowledgement
+                    // remains. Do not block input on an unresponsive source pump.
                     tokio::time::timeout(
-                        timeout,
+                        self.timing.call.min(Duration::from_millis(100)),
                         self.adopt_watch(generation, id, false, stream, snapshot),
                     )
                     .await
@@ -3568,11 +3591,14 @@ impl bruh_tui::link::ExecutionCalls for Link {
     }
 }
 
-/// The host's saved conversations, for the session picker and `:name`.
+/// The host's selectable conversations and current journal metadata.
 impl bruh_tui::link::Sessions for Link {
     fn conversations(&self) -> BoxFuture<'static, Result<pb::ListConversationsResponse>> {
         let client = self.client.clone();
-        let shown = self.id();
+        let (shown, current_path) = {
+            let state = self.state.lock().unwrap();
+            (state.id.clone(), state.session_path.clone())
+        };
         self.later(async move {
             let mut list = client
                 .list_conversations(pb::ListConversationsRequest::default())
@@ -3582,13 +3608,17 @@ impl bruh_tui::link::Sessions for Link {
             // selectable without displacing the usual default when it is shown.
             list.conversations
                 .retain(|entry| entry.activity != 0 || entry.id != shown);
+            // Identify the current row by ID even if the server registered
+            // its journal under an alias of the path in the Watch snapshot.
+            if let Some(row) = list.conversations.iter_mut().find(|row| row.id == shown) {
+                row.path = current_path.map(|path| path.display().to_string());
+            }
             Ok(list)
         })
     }
 
     fn shown(&self) -> Option<pb::ConversationSummary> {
-        // A newly attached conversation's journal is written once there is
-        // something to save: until then only Watch knows its name.
+        // A current conversation may not have written its journal yet.
         let state = self.state.lock().unwrap();
         let path = state.session_path.as_ref()?;
         Some(pb::ConversationSummary {

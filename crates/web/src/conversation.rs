@@ -3233,6 +3233,10 @@ impl Conversation {
         self.operations.output(id)
     }
 
+    pub(crate) fn is_ephemeral(&self) -> bool {
+        self.ephemeral
+    }
+
     pub(crate) fn generation(&self) -> u64 {
         self.inbox.snapshot().generation
     }

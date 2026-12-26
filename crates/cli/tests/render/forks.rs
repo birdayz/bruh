@@ -167,6 +167,27 @@ fn a_fork_can_return_to_an_unwritten_external_source_with_its_draft() {
 }
 
 #[test]
+fn ephemeral_resumed_source_is_not_selectable_from_its_fork() {
+    let mut pty = Session::new(r#"{"steps":[]}"#)
+        .resume(vec![bruh_core::Item::user("saved thought")])
+        .no_context()
+        .size(130, 32)
+        .start();
+    command(&mut pty, ":fork");
+    pty.until(|vt| vt.transcript().join("\n").contains("fork-") && vt.status().contains("WAITING"));
+    pty.send(key::CTRL_S);
+    pty.until(|vt| vt.screen().contains("Resume session") && vt.screen().contains("fork-"));
+    assert!(
+        !pty.vt.screen().contains("resume.jsonl"),
+        "picker offered a read-only source"
+    );
+    pty.send(key::ESC);
+    pty.until_volatile(|vt| vt.prompt().is_some());
+    command(&mut pty, ":quit");
+    assert!(pty.wait_for_exit(Duration::from_secs(15)).success());
+}
+
+#[test]
 fn quitting_embedded_host_reaps_an_unwatched_source() {
     let root = Session::directory();
     let script = serde_json::json!({"steps": [

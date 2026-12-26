@@ -80,7 +80,6 @@ async fn opening_a_fork_replaces_the_source_watch_and_catalog_reopens_it() {
     let mut after = session("fork-b", None);
     after.secrets_enabled = Some(true);
     after.agents[0].transcript_start = 1;
-    fork.send(Ok(snapshot_message(after))).unwrap();
     let returned = service.watch_channel();
     returned
         .send(Ok(snapshot_message(session("a", Some(1)))))
@@ -88,14 +87,36 @@ async fn opening_a_fork_replaces_the_source_watch_and_catalog_reopens_it() {
 
     let fixture = controlled(service.clone());
     let stream = open(&fixture.client, "a").await;
-    let (link, root, elsewhere, mut recoveries) = make_link(fixture.client.clone(), "a");
+    let (link, mut root, elsewhere, mut recoveries) = make_link(fixture.client.clone(), "a");
     let (tasks, _task_rx) = mpsc::unbounded_channel();
     let pumping = tokio::spawn(pump(link.clone(), stream, elsewhere, tasks));
     let initial = bounded(recoveries.recv()).await.unwrap();
     acknowledge_and_wait(&link, initial).await;
 
     let generation = link.snapshot().generation;
-    let open = bounded(link.clone().fork(generation)).await.unwrap();
+    let preparing = tokio::spawn(link.clone().fork(generation));
+    bounded(async {
+        while service.watch_requests.lock().unwrap().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(!preparing.is_finished());
+    source
+        .send(Ok(change_message(
+            bruh_agents::ROOT,
+            Change::Delta(Box::new(pb::Delta {
+                text: "source continues while the fork opens".into(),
+                ..Default::default()
+            })),
+        )))
+        .unwrap();
+    assert!(
+        matches!(bounded(root.news.recv()).await.unwrap(), News::Root(Change::Delta(delta))
+        if delta.text == "source continues while the fork opens")
+    );
+    fork.send(Ok(snapshot_message(after))).unwrap();
+    let open = bounded(preparing).await.unwrap().unwrap();
     assert!(
         service.requests.lock().unwrap().is_empty(),
         "older history blocked opening"
@@ -105,11 +126,17 @@ async fn opening_a_fork_replaces_the_source_watch_and_catalog_reopens_it() {
     assert_eq!(request.source_conversation_id, "a");
     assert!(!request.idempotency_key.is_empty());
     assert!(open().unwrap());
-    gate.add_permits(1);
-    let recovery = bounded(recoveries.recv()).await.unwrap();
+    let mut recovery = bounded(recoveries.recv()).await.unwrap();
     assert_eq!(link.id(), "fork-b");
     assert!(bruh_tui::SecretControl::enabled(&*link));
-    assert!(recovery.earlier.is_some());
+    assert_eq!(recovery.items, vec![message("fork-b history")]);
+    let earlier = recovery.earlier.take().unwrap();
+    assert_eq!(earlier.count, 1);
+    gate.add_permits(1);
+    assert_eq!(
+        bounded(earlier.items).await.unwrap(),
+        vec![message("older entry")]
+    );
     assert_eq!(recovery.switch_from.as_deref(), Some(Path::new("/a.jsonl")));
     acknowledge_and_wait(&link, recovery).await;
     bounded(source.closed()).await;

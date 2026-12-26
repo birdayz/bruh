@@ -338,7 +338,7 @@ the model hears about every task it was waiting for.
 | `tasks cancel` | that operation (hard) | everything else |
 | `agents delete` | the agent and its descendants, their operations and processes (graceful) | their journals |
 | in-place session replacement, session switch, conversation close | every agent of that session and every operation (graceful; 10 s shared deadline for `sessions.switch` with observed countdown and `Esc` kill-now escalation) | journals |
-| select another hosted live view | nothing | all hosted session owners and work |
+| select another hosted conversation | only this terminal’s previous watch | all hosted session owners and work |
 | host quit | every hosted session and construction job (graceful) | journals |
 
 ## Process groups and scopes

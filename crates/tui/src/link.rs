@@ -156,11 +156,11 @@ pub fn provider_id(id: &pb::ProviderIdentity) -> ProviderId {
     ProviderId::new(&id.r#type, &id.name)
 }
 
-/// The host's saved conversations, in the protocol's terms: what the session
+/// The host's selectable conversations, in the protocol's terms: what the session
 /// picker (Ctrl-S, `:sessions`) lists and `:name` renames
 /// (`ListConversations`, `RenameConversation`).
 pub trait Sessions: Send + Sync {
-    /// Every saved conversation, most recent activity first.
+    /// Saved and hosted deferred conversations, most recent activity first.
     fn conversations(&self) -> BoxFuture<'static, Result<pb::ListConversationsResponse>>;
     /// The conversation this connection shows, as its `Watch` reports it:
     /// a new conversation's journal is written only once there is something

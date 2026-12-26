@@ -394,15 +394,15 @@ impl Api {
         }
     }
 
-    /// The conversations in the store, most recent activity first.
+    /// The durable catalog, optionally extended with socket-only entries.
     async fn summaries(
         &self,
-        include_hosted: bool,
+        include_socket_entries: bool,
     ) -> Result<Vec<pb::ConversationSummary>, ConnectError> {
         let server = self.0.clone();
         tokio::task::spawn_blocking(move || {
             let mut list = crate::catalog::summaries(&server)?;
-            if include_hosted {
+            if include_socket_entries {
                 crate::catalog::add_socket_entries(&server, &mut list);
             }
             Ok::<_, anyhow::Error>(list)

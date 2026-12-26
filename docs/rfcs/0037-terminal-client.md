@@ -390,8 +390,6 @@ attached, `embedded (this process)` otherwise.
 
 - Recovery notices other than a give-up are not shown on resume.
 - Palette and scrollback settings are read once at start.
-- The picker lists the host's session directory; the in-process catalog also
-  listed journals the store had created elsewhere.
 - Streamed code highlighting depends on frame boundaries (stage 1's note).
 
 ## Stage 3, as built

@@ -148,10 +148,20 @@ fn summary(id: String, entry: SessionInfo) -> pb::ConversationSummary {
 /// The ordinary socket picker can reopen known external journals even after
 /// an idle owner closes. It can also join a hosted deferred journal.
 pub(crate) fn add_socket_entries(server: &Server, list: &mut Vec<pb::ConversationSummary>) {
+    // A read-only resume may have a durable row but no writable conversation
+    // to join or park a draft in. Do not select its ephemeral owner.
+    let ephemeral = |id: &str| server.hub.live(id).is_some_and(|c| c.is_ephemeral());
+    list.retain(|row| {
+        row.path
+            .as_deref()
+            .and_then(|path| server.id_for(std::path::Path::new(path)).ok())
+            .is_none_or(|id| !ephemeral(&id))
+    });
     let external = server.external.lock().unwrap().clone();
     let mut listed: HashSet<_> = list.iter().filter_map(|s| s.path.clone()).collect();
     for (id, path) in external {
-        if !listed.contains(path.to_string_lossy().as_ref())
+        if !ephemeral(&id)
+            && !listed.contains(path.to_string_lossy().as_ref())
             && path.is_file()
             && let Ok(mut entry) = server.store.metadata(&path)
         {

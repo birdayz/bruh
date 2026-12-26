@@ -823,9 +823,8 @@ only its committed prefix; its mutable tail remains in the live frame. A replay
 never advances those checkpoints or repeats model/tool lifecycle events.
 
 `tui.scrollback-items` (default 30; 0 is unlimited) bounds how much of the ledger
-one write puts into native scrollback. A resize rebuild, a return from another
-agent's or live view, and the history projected when a session is resumed or
-switched write only the newest that many entries, after one dim marker line
+one write puts into native scrollback. A resize rebuild, a return from a child
+agent's view, and the history projected when a session is resumed or switched write only the newest that many entries, after one dim marker line
 counting the earlier entries left out. The cost of a rebuild is then independent of
 the conversation's length. Left-out entries stay in the ledger and the session;
 Ctrl-L and `:redraw` replay the entire ledger once. A changed bound applies to the

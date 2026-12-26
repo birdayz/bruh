@@ -13,7 +13,8 @@ session catalog (Ctrl-S in the terminal) when it has a journal path. The
 socket client can return to an open, save-enabled source before its first
 record has created the journal. A known external source whose journal exists
 remains selectable after the daemon reclaims its idle conversation. An ephemeral
-source has no catalog entry.
+source has no catalog entry. A saved journal opened read-only by that ephemeral
+owner is not selectable through the picker until the owner closes.
 
 ## Capture
 
