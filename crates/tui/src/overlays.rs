@@ -436,74 +436,6 @@ impl Overlay for Sessions {
     }
 }
 
-#[cfg(test)]
-mod session_tests {
-    use super::*;
-
-    struct Catalog;
-
-    impl link::Sessions for Catalog {
-        fn conversations(
-            &self,
-        ) -> BoxFuture<'static, anyhow::Result<pb::ListConversationsResponse>> {
-            Box::pin(async {
-                Ok(pb::ListConversationsResponse {
-                    conversations: vec![
-                        pb::ConversationSummary {
-                            id: "source".into(),
-                            path: Some("/sessions/source.jsonl".into()),
-                            activity: 1,
-                            ..Default::default()
-                        },
-                        pb::ConversationSummary {
-                            id: "fork".into(),
-                            path: Some("/sessions/fork.jsonl".into()),
-                            ..Default::default()
-                        },
-                    ],
-                    ..Default::default()
-                })
-            })
-        }
-
-        fn shown(&self) -> Option<pb::ConversationSummary> {
-            None
-        }
-
-        fn rename(
-            &self,
-            _: pb::RenameConversationRequest,
-        ) -> BoxFuture<'static, anyhow::Result<pb::RenameConversationResponse>> {
-            unreachable!("the session picker only reads the catalog")
-        }
-    }
-
-    #[tokio::test]
-    async fn a_selection_queued_during_catalog_load_is_returned_to_the_frontend() {
-        let mut panel = Sessions::open(
-            Arc::new(Catalog),
-            pb::InboxSnapshot {
-                generation: 42,
-                ..Default::default()
-            },
-        );
-        for code in [KeyCode::Down, KeyCode::Enter] {
-            assert_eq!(
-                panel.key(KeyEvent::new(code, KeyModifiers::NONE)),
-                Step::Stay
-            );
-        }
-        assert_eq!(panel.changed().await, Step::Stay);
-        assert_eq!(
-            panel.changed().await,
-            Step::SelectSession {
-                generation: 42,
-                path: "/sessions/fork.jsonl".into()
-            }
-        );
-    }
-}
-
 // ------------------------------------------------------------------ Ctrl-K
 
 /// Skills (Ctrl-K), as the skills plugin lists them.
@@ -988,4 +920,72 @@ pub fn commands() -> &'static [&'static str] {
 /// Draw with `f` as a compact panel: its title and subtitle on one row.
 pub fn compact<R>(f: impl FnOnce() -> R) -> R {
     panel::compact(f)
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    struct Catalog;
+
+    impl link::Sessions for Catalog {
+        fn conversations(
+            &self,
+        ) -> BoxFuture<'static, anyhow::Result<pb::ListConversationsResponse>> {
+            Box::pin(async {
+                Ok(pb::ListConversationsResponse {
+                    conversations: vec![
+                        pb::ConversationSummary {
+                            id: "source".into(),
+                            path: Some("/sessions/source.jsonl".into()),
+                            activity: 1,
+                            ..Default::default()
+                        },
+                        pb::ConversationSummary {
+                            id: "fork".into(),
+                            path: Some("/sessions/fork.jsonl".into()),
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                })
+            })
+        }
+
+        fn shown(&self) -> Option<pb::ConversationSummary> {
+            None
+        }
+
+        fn rename(
+            &self,
+            _: pb::RenameConversationRequest,
+        ) -> BoxFuture<'static, anyhow::Result<pb::RenameConversationResponse>> {
+            unreachable!("the session picker only reads the catalog")
+        }
+    }
+
+    #[tokio::test]
+    async fn a_selection_queued_during_catalog_load_is_returned_to_the_frontend() {
+        let mut panel = Sessions::open(
+            Arc::new(Catalog),
+            pb::InboxSnapshot {
+                generation: 42,
+                ..Default::default()
+            },
+        );
+        for code in [KeyCode::Down, KeyCode::Enter] {
+            assert_eq!(
+                panel.key(KeyEvent::new(code, KeyModifiers::NONE)),
+                Step::Stay
+            );
+        }
+        assert_eq!(panel.changed().await, Step::Stay);
+        assert_eq!(
+            panel.changed().await,
+            Step::SelectSession {
+                generation: 42,
+                path: "/sessions/fork.jsonl".into()
+            }
+        );
+    }
 }
