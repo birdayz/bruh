@@ -2088,13 +2088,9 @@ impl Agents {
         if table.generation != life.generation {
             return;
         }
-        let Some(slot) = table
-            .slots
-            .iter()
-            .find(|slot| slot.spec.name == name && slot.life == life.serial)
-        else {
+        if !table.slots.iter().any(|slot| slot.spec.name == name && slot.life == life.serial) {
             return;
-        };
+        }
         if signal_stop(&mut table, name) {
             self.touch();
         }
@@ -2106,11 +2102,11 @@ impl Agents {
     }
 
     pub(crate) fn stop_as(&self, by: Option<&str>, life: Option<Life>, name: &str) -> Result<()> {
-        let table = self.shared.table.lock().unwrap();
+        let mut table = self.shared.table.lock().unwrap();
         if let Some(by) = by {
             check_life(&table, by, life)?;
         }
-        let Some(slot) = table.slots.iter().find(|slot| slot.spec.name == name) else {
+        if !table.slots.iter().any(|slot| slot.spec.name == name) {
             // A saved agent that could not reopen has no turn to stop.
             if table.unopened.iter().any(|spec| spec.name == name)
                 && by.is_none_or(|by| is_descendant(&table, name, by))
@@ -2118,7 +2114,7 @@ impl Agents {
                 return Ok(());
             }
             return Err(missing(&table, name));
-        };
+        }
         if let Some(by) = by
             && !is_descendant(&table, name, by)
         {
