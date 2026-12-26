@@ -1518,6 +1518,17 @@ impl Inbox {
     }
 
     /// Human messages waiting to be delivered, for frontend projection.
+    /// Whether the input with delivery id `id` is still queued here.
+    pub fn is_queued(&self, id: u64) -> bool {
+        self.inner
+            .queue
+            .lock()
+            .unwrap()
+            .entries
+            .iter()
+            .any(|envelope| envelope.input_id == Some(id))
+    }
+
     pub fn pending_users(&self) -> Vec<String> {
         let queue = self.inner.queue.lock().unwrap();
         queue

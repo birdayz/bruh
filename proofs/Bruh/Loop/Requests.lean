@@ -206,8 +206,11 @@ theorem mem_ids {rs : List Req} {i : Nat} : i ∈ ids rs ↔ ∃ r ∈ rs, r.id 
   simp [ids]
 
 /-- The ending turn serves this request (crates/agents/src/lib.rs:3493-3495): it was carried over
-a restart, is held for a task, or the turn consumed it. -/
-def served (s : Slot) (r : Req) : Bool := r.carried || r.held || decide (r.id ∈ s.consumed)
+a restart, is held for a task, the turn consumed it, or (since #112) it is no longer queued
+although the turn did not consume it, because core dropped it unread. The citation is of the
+commit in `cited-at`, before that fix. -/
+def served (s : Slot) (r : Req) : Bool :=
+  r.carried || r.held || decide (r.id ∈ s.consumed) || decide (r.id ∉ s.inbox)
 
 /-- `request.held = Some(task)` (crates/agents/src/lib.rs:3504-3507). -/
 def hold (r : Req) : Req := { r with held := true }
@@ -1022,7 +1025,7 @@ theorem waiting_turn_holds_served (gone : Nat → Bool) (s : Slot)
   unfold endOk
   simp [hne]
 
-/-! ## What breaks the "not stranded" invariant (refutation under a core discard) -/
+/-! ## A request core drops unread -/
 
 /-- The slot together with the one core behaviour the agents table is never told about: core
 drops a drained request without accepting it. `Agent::accept_inbox` does so for an entry of an
@@ -1039,19 +1042,18 @@ inductive XReach : Slot → Prop
   | init : XReach Slot.init
   | step {s t : Slot} : XReach s → XStep s t → XReach t
 
-/-- **Refuted under a core discard: "an owed request is never stranded".** A request is sent;
-its turn starts; core discards the queued envelope instead of accepting it; the turn ends
-normally having consumed nothing. The request is then still owed, not held, not carried, not
-queued, and the agent is idle: nothing will ever answer it except a later failure, stop of a
-running turn, pause or deletion. -/
-theorem discarded_request_is_stranded :
-    ∃ s : Slot, XReach s ∧ s.running = false ∧ s.alive = true ∧
-      ∃ r ∈ s.pending, r.held = false ∧ r.carried = false ∧ r.id ∉ s.inbox := by
+/-- **A request core drops unread is answered by the turn's end** (#112). A request is sent; its
+turn starts; core discards the queued envelope instead of accepting it; the turn ends normally
+having consumed nothing. The request is answered once, in its requester's inbox, and nothing is
+owed. (Before #112 it stayed owed with nothing left to answer it.) -/
+theorem discarded_request_is_answered :
+    ∃ s : Slot, XReach s ∧ s.running = false ∧ s.alive = true ∧ s.pending = [] ∧
+      s.inboxed 0 = 1 := by
   refine ⟨_, XReach.step (XReach.step (XReach.step (XReach.step XReach.init
     (XStep.ok (Step.send Slot.init 7 false rfl rfl)))
     (XStep.ok (Step.start _ rfl rfl rfl)))
     (XStep.discardUnread _ 0 rfl))
     (XStep.ok (Step.endOk _ (fun _ => false) false rfl rfl)), ?_⟩
-  refine ⟨by decide, by decide, ⟨0, 7, false, false⟩, by decide, rfl, rfl, by decide⟩
+  refine ⟨by decide, by decide, by decide, by decide⟩
 
 end Bruh.Loop.Requests

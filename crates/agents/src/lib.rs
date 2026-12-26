@@ -665,6 +665,10 @@ struct Slot {
     held_said: Option<String>,
     /// This agent's mounts of inherited producers (MCP): dropped with it.
     _mounts: Vec<Mount>,
+    /// A descendant's result this agent would have passed to its creator, held
+    /// because its turn ended waiting on this background task: the first turn
+    /// that ends without such a wait sends its final uphill instead.
+    held_forward: Option<String>,
 }
 
 impl Slot {
@@ -1719,6 +1723,7 @@ impl Agents {
             colour,
             held_said: None,
             _mounts: mounts,
+            held_forward: None,
         });
         drop(table);
         self.touch();
@@ -3255,7 +3260,9 @@ async fn drive(
             } else {
                 // A turn holding no request for a task does not inherit an
                 // earlier turn's waits.
-                if !slot.pending.iter().any(|request| request.held.is_some()) {
+                if !slot.pending.iter().any(|request| request.held.is_some())
+                    && slot.held_forward.is_none()
+                {
                     slot.operations.forget_waits();
                 }
                 publish_requests(slot);
@@ -3589,11 +3596,31 @@ async fn drive(
             // what it would have answered stays held for that task, and the
             // turn its completion notice starts serves it again.
             let mut held: Option<(String, Vec<u64>)> = None;
+            // A request core dropped without accepting it (one of an older
+            // generation, or input a plugin refused) was neither consumed nor
+            // is it still queued: nothing else would ever answer it.
+            let never_read: BTreeSet<u64> = slot
+                .pending
+                .iter()
+                .filter(|request| {
+                    !request.carried
+                        && request.held.is_none()
+                        && !ids.contains(&request.id)
+                        && request
+                            .input
+                            .is_some_and(|input| !slot.inbox.is_queued(input))
+                })
+                .map(|request| request.id)
+                .collect();
+            let held_before = slot.held_said.take();
             let answer = match &reply {
                 Ok(_) => {
                     let (answer, keep): (Vec<_>, Vec<_>) =
                         slot.pending.drain(..).partition(|request| {
-                            request.carried || request.held.is_some() || ids.contains(&request.id)
+                            request.carried
+                                || request.held.is_some()
+                                || ids.contains(&request.id)
+                                || never_read.contains(&request.id)
                         });
                     match (!answer.is_empty())
                         .then(|| slot.operations.waited_on())
@@ -3621,9 +3648,12 @@ async fn drive(
                 Err(text) => cancel_requests(slot, text),
             };
             publish_requests(slot);
-            slot.held_said = held
-                .as_ref()
-                .and_then(|_| turn_reply.last().map(str::to_owned));
+            slot.held_said = held.as_ref().and_then(|_| {
+                turn_reply
+                    .last()
+                    .map(str::to_owned)
+                    .or_else(|| held_before.clone())
+            });
             // Silence answers a reply or note; there is nothing to show or pass on.
             let said_nothing = reply.is_ok() && turn_reply.final_reply().is_none();
             if let Ok(text) = &reply
@@ -3650,27 +3680,67 @@ async fn drive(
             let text = match &reply {
                 Ok(text) | Err(text) => text,
             };
-            let outcome = reply.as_deref().map_err(String::as_str);
+            // A hold that ended without a turn that spoke (its task was
+            // cancelled, or collected by the agent's own background script)
+            // answers with what the held turn said last, not with silence.
+            let held_text = (reply.is_ok()
+                && !consumed
+                && turn_reply.final_reply().is_none()
+                && answer.iter().any(|request| request.held.is_some()))
+            .then_some(held_before)
+            .flatten();
+            let outcome = match &held_text {
+                Some(said) => Ok(said.as_str()),
+                None => reply.as_deref().map_err(String::as_str),
+            };
             let parent = slot.spec.parent.clone();
             let retry = !slot.inbox.is_empty();
+            // A turn ending on a task it waits on holds a result it would pass
+            // uphill as it holds requests; one ending otherwise lets it go.
+            let waited_on = match &reply {
+                Ok(_) if held.is_none() => slot.operations.waited_on(),
+                _ => None,
+            };
+            let forward_held = std::mem::take(&mut slot.held_forward).is_some();
             let mut answered: Vec<u64> = answer.iter().map(|request| request.id).collect();
             let mut awaited = BTreeSet::new();
             if answer.is_empty()
                 && held.is_none()
                 && !said_nothing
-                && sources
-                    .iter()
-                    .any(|source| was_descendant(&table, source, &name))
+                && (forward_held
+                    || sources
+                        .iter()
+                        .any(|source| was_descendant(&table, source, &name)))
             {
-                // A descendant's reply resumes an idle delegation chain. Send
-                // only uphill; notes/human turns do not acquire reply ownership.
-                reply_to_one(&table, &name, &parent, &[], text);
-            } else {
-                let resolved = reply_to(&table, &name, answer, outcome);
-                if reply.is_ok() {
-                    answered.retain(|id| !resolved.contains(id));
-                    awaited = resolved;
+                if let Some(task) = waited_on {
+                    // Waiting on its own work: the real result comes later.
+                    if let Some(slot) = slot_mut(&mut table, &name) {
+                        slot.held_forward = Some(task);
+                    }
+                } else {
+                    // A descendant's reply resumes an idle delegation chain.
+                    // Send only uphill; notes/human turns do not acquire reply
+                    // ownership.
+                    reply_to_one(&table, &name, &parent, &[], text);
                 }
+            } else if said_nothing && forward_held && waited_on.is_some() {
+                // Still waiting and nothing said: keep holding.
+                if let Some(slot) = slot_mut(&mut table, &name) {
+                    slot.held_forward = waited_on;
+                }
+            } else {
+                let (never, read): (Vec<_>, Vec<_>) = answer
+                    .into_iter()
+                    .partition(|request| never_read.contains(&request.id));
+                awaited = reply_to(&table, &name, read, outcome);
+                for request in never {
+                    let reason = format!(
+                        "{name} never read request #{}: it was not delivered",
+                        request.id
+                    );
+                    awaited.extend(reply_to(&table, &name, vec![request], Err(&reason)));
+                }
+                answered.retain(|id| !awaited.contains(id));
             }
             // A turn that failed before reading anything would fail the same
             // way on the input still queued: wait for the human instead.
