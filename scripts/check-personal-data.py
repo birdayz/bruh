@@ -44,6 +44,13 @@ MARKERS = [
 ]
 
 
+def problems(line):
+    """What in one line names a person or their machine."""
+    users = (m.group(1).rstrip(".") for m in HOME.finditer(line))
+    found = [f"home path of {u!r}" for u in users if u not in PLACEHOLDER_USERS]
+    return found + [what for pattern, what in MARKERS if pattern.search(line)]
+
+
 def tracked():
     out = subprocess.run(["git", "ls-files", "-z"], check=True, capture_output=True).stdout
     return [p for p in out.decode().split("\0") if p and not p.startswith(SKIPPED)]
@@ -58,10 +65,7 @@ def main():
         except (UnicodeDecodeError, FileNotFoundError, IsADirectoryError):
             continue
         for n, line in enumerate(lines, 1):
-            users = (m.group(1).rstrip(".") for m in HOME.finditer(line))
-            problems = [f"home path of {u!r}" for u in users if u not in PLACEHOLDER_USERS]
-            problems += [what for pattern, what in MARKERS if pattern.search(line)]
-            for what in problems:
+            for what in problems(line):
                 print(f"{path}:{n}: {what}: {line.strip()[:160]}")
                 found += 1
     if found:
