@@ -1163,10 +1163,20 @@ impl Inbox {
         // Retain invalidated native input until the agent can publish its
         // disposition. It is never eligible in the replacement conversation.
         let mut forgotten = Vec::new();
-        queue.entries.retain(|entry| {
+        let replayed_store = replay_current.then(|| queue.durable.clone()).flatten();
+        queue.entries.retain_mut(|entry| {
             let keep = matches!(entry.entry, Entry::TaskFinished(_) | Entry::Plugin { .. });
-            if !keep && !replay_current {
-                forgotten.extend(entry.stored.clone());
+            let replayed = entry.stored.as_ref().is_some_and(|stored| {
+                replayed_store
+                    .as_ref()
+                    .is_some_and(|store| Arc::ptr_eq(store, &stored.store))
+            });
+            if replayed {
+                // Replay owns deletion now. The stale projection can still
+                // report its disposition, but must not delete the live copy.
+                entry.stored = None;
+            } else if !keep {
+                forgotten.extend(entry.stored.take());
             }
             keep
         });

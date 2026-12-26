@@ -425,13 +425,13 @@ async fn queued_input_is_kept_until_accepted() {
 /// a failed commit left it in the old queue projection.
 #[tokio::test]
 async fn replay_keeps_the_durable_tail_after_a_failed_input_commit() {
-    struct RefuseOnce(WithInbox, bool);
-    impl SessionWriter for RefuseOnce {
+    struct RefuseTwice(WithInbox, usize);
+    impl SessionWriter for RefuseTwice {
         fn path(&self) -> &Path {
             self.0.path()
         }
         fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
-            if self.1
+            if self.1 != 0
                 && records.iter().any(|record| {
                     matches!(
                         record,
@@ -442,7 +442,7 @@ async fn replay_keeps_the_durable_tail_after_a_failed_input_commit() {
                     )
                 })
             {
-                self.1 = false;
+                self.1 -= 1;
                 anyhow::bail!("nothing appended");
             }
             self.0.append_records(records)
@@ -457,16 +457,32 @@ async fn replay_keeps_the_durable_tail_after_a_failed_input_commit() {
 
     let store = Arc::new(MemoryInbox::default());
     let mut agent = agent(Script::new(vec![vec![Item::assistant("done")]])).with_session(Box::new(
-        RefuseOnce(WithInbox(RecordingSession::default(), store.clone()), true),
+        RefuseTwice(WithInbox(RecordingSession::default(), store.clone()), 2),
     ));
     let inbox = agent.inbox();
     inbox.push_user("failed input");
-    inbox.push_user("durable tail");
+    inbox.push_user("durable human tail");
+    let mut reply = crate::plugin::PluginInput::new("durable agent tail", Vec::new());
+    reply.origin = Some(crate::item::MessageOrigin::Agent);
+    inbox.push_plugin(reply);
     let (tx, _rx) = crate::event::channel();
-    assert!(agent.run_pending(&tx).await.is_err());
-    assert_eq!(inbox.pending_users(), ["durable tail"]);
-    agent.resume(agent.records().to_vec()).unwrap();
-    assert_eq!(inbox.pending_users(), ["failed input", "durable tail"]);
+    for _ in 0..2 {
+        assert!(agent.run_pending(&tx).await.is_err());
+        assert_eq!(
+            inbox.pending_users(),
+            ["durable human tail", "durable agent tail"]
+        );
+        assert_eq!(
+            store.list().unwrap().len(),
+            3,
+            "stale copies must not delete replayed entries"
+        );
+        agent.resume(agent.records().to_vec()).unwrap();
+        assert_eq!(
+            inbox.pending_users(),
+            ["failed input", "durable human tail", "durable agent tail"]
+        );
+    }
     agent.run_pending(&tx).await.unwrap();
     assert!(store.list().unwrap().is_empty());
 }
