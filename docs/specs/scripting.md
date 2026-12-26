@@ -1180,6 +1180,9 @@ answer only while the module is unsettled and the table is open, under the table
 lock, so taking an answer and ending or cancelling the script are strictly
 ordered: an answer not
 taken is dropped with the table, and dropping an `Answer` sends it to the inbox.
+An answer the script took is settled by how the script ends: kept when it
+returns, sent to the inbox when it fails, hits its wall time or is cancelled
+(`Handoffs::put_settled`, `Settle`).
 The operations are registered nested in each agent's catalog when it has a
 coordinator; an agent without `script` has no use for them.
 
@@ -1193,7 +1196,8 @@ and what the execution holds is released exactly when it finished and
 dropped exactly when it was cancelled
 ([`Bruh.Lifecycle.Handoffs.hold_released_or_dropped`](../../proofs/Bruh/Lifecycle/Handoffs.lean)).
 In the model a value is only ready or not, and what dropping it means is the
-value's own business.
+value's own business; settled values and `Handoffs::fail` (a taken value lost
+with a failed execution) are not modelled.
 
 Session IDs/cursors are opaque catalog handles scoped to the granted store and
 execution. Supplying an arbitrary path cannot read a journal. No store supplied

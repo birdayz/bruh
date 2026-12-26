@@ -120,8 +120,9 @@ impl Drop for Waiter {
 /// go: an answer that arrives afterwards, or that arrived and was never taken,
 /// enters the requester's inbox as an ordinary `[reply from NAME to #N]`, once, as if
 /// nothing had awaited it. Arrival and dropping are serialized, so an answer
-/// never reaches both places or neither. A resolved answer has been delivered;
-/// nothing goes to the inbox after that.
+/// never reaches both places or neither. A native take completes delivery;
+/// a script take is provisional until the script returns. If the script
+/// fails, times out or is cancelled, the answer instead goes to the inbox.
 ///
 /// Holding an `Answer` keeps no turn alive and no agent running: the agent
 /// works on whatever it is; this only decides where its answer goes.
@@ -150,6 +151,17 @@ impl Answer {
             agent: agent.to_string(),
             requester: requester.to_string(),
             request,
+        }
+    }
+
+    /// Where an answer taken by a script goes if that script cannot return it.
+    pub(crate) fn settle(&self) -> Settle {
+        Settle {
+            agents: self.agents.clone(),
+            generation: self.generation,
+            agent: self.agent.clone(),
+            requester: self.requester.clone(),
+            request: self.request,
         }
     }
 
@@ -199,6 +211,31 @@ impl Drop for Answer {
                 text,
             );
         }
+    }
+}
+
+/// Fallback delivery for the answer a failed script already took.
+pub(crate) struct Settle {
+    agents: Agents,
+    generation: u64,
+    agent: String,
+    requester: String,
+    request: u64,
+}
+
+impl bruh_core::execution::Settle for Settle {
+    fn lost(self: Box<Self>, value: Result<serde_json::Value, String>) {
+        let text = match value {
+            Ok(serde_json::Value::String(text)) | Err(text) => text,
+            Ok(other) => other.to_string(),
+        };
+        self.agents.late_reply(
+            self.generation,
+            &self.requester,
+            &self.agent,
+            self.request,
+            &text,
+        );
     }
 }
 

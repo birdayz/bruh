@@ -269,7 +269,9 @@ handoff ticket of each request it keeps, remembers its outcome (bounded) when th
 script takes it, and reads it when it finishes; the ticket is not part of the
 message. A failure cut short ends saying how much is missing. An answer the
 script did not take goes to the inbox as a reply, and the request shows as
-queued. `agents.spawn` keeps its own card ([web](web.md#agents)), which a reply
+queued. An answer taken before failure, timeout or cancellation also goes to
+the inbox; the captured outcome can still appear in the execution's card.
+`agents.spawn` keeps its own card ([web](web.md#agents)), which a reply
 to its task links to. `sessions.send` and `sessions.ask` report the
 same effect through the host ([session messaging](session-messaging.md#what-a-call-sent)).
 
@@ -349,6 +351,10 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   awaited it. Arrival and release are serialized on the answer, so there is no
   window in which an answer reaches both places or neither. Requests of the same
   turn from the same requester that nobody awaits still get one inbox reply.
+- **Provisional script take.** A script that took an answer and then fails,
+  hits its wall time or is cancelled made no result that carries it: the answer
+  goes to the requester's inbox as if its `Answer` had been released. This
+  does not change the durable reply acknowledgement ([Durable agents](#durable-agents)).
 - **Failure rejects.** A turn that fails or is stopped, a deletion of the agent
   or one above it, a pause, or the end of the session resolves the `Answer` to an
   error whose reason is what the inbox reply would have said, partial work
