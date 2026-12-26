@@ -126,6 +126,7 @@ mod tests {
         let seen = seen.0.lock().unwrap();
         assert_eq!(seen.len(), 1, "{seen:?}");
         assert_eq!(seen[0].status, OutcomeStatus::Interrupted, "{seen:?}");
+        assert_eq!(seen[0].text, "Conversation closed");
     }
 
     /// Resources whose close never returns.

@@ -1942,6 +1942,49 @@ async fn interrupting_a_failed_turn_reports_its_requests_failed() {
     assert_eq!(outcomes[0].text, "the turn failed");
 }
 
+#[tokio::test]
+async fn closing_an_active_conversation_stops_the_turn_and_closes_admission() {
+    let started = Arc::new(tokio::sync::Notify::new());
+    let memory = Arc::new(Memory::default());
+    let mut agent = Agent::new(
+        Arc::new(Script {
+            steps: Mutex::default(),
+            barrier: Some(started.clone()),
+        }),
+        Registry::new(),
+        ToolCtx { cwd: "/".into() },
+    )
+    .with_session(Box::new(Writer(memory.clone())));
+    let observed = Arc::new(Observed::default());
+    admit(&agent, "read", Kind::Request, &observed);
+    let recipient = agent.inbox().recipient();
+    {
+        let tx = crate::event::channel().0;
+        let run = agent.run_pending(&tx);
+        tokio::pin!(run);
+        tokio::select! {
+            _ = started.notified() => {},
+            result = &mut run => panic!("turn unexpectedly ended: {result:?}"),
+        }
+    }
+    assert!(agent.is_working());
+    agent.close_conversation("closed").unwrap();
+    assert!(memory.records.lock().unwrap().iter().any(|record| matches!(
+        record,
+        SessionRecord::Durable(crate::durable::Fact::TurnEnded(
+            crate::durable::Outcome::Stopped
+        ))
+    )));
+    assert!(
+        recipient
+            .admit(envelope("late", Kind::Request), observed.clone())
+            .is_err()
+    );
+    let outcomes = observed.outcomes.lock().unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].status, OutcomeStatus::Stopped);
+}
+
 #[test]
 fn closing_an_idle_conversation_commits_its_repair_before_settlement() {
     use std::sync::atomic::{AtomicBool, Ordering};

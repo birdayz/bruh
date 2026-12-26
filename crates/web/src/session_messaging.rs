@@ -1501,11 +1501,6 @@ impl Endpoint {
         Ok(())
     }
 
-    fn authority(&self, token: &str) -> Result<()> {
-        self.owner_authority(token)?;
-        self.recipient.validate().map_err(anyhow::Error::msg)
-    }
-
     fn authorize_message(
         &self,
         request: pb::AuthorizeSessionMessageRequest,
@@ -1553,7 +1548,7 @@ impl Endpoint {
     }
 
     async fn send_message(&self, request: pb::SendSessionMessageRequest) -> Result<Receipt> {
-        self.authority(&request.owner_token)?;
+        self.owner_authority(&request.owner_token)?;
         ensure!(
             request.source_grant.is_some() != request.external_receipt_token.is_some(),
             "exactly one source capability is required"
@@ -1595,7 +1590,7 @@ impl Endpoint {
         };
         #[cfg(test)]
         pause_at(&self.admission_gate).await;
-        self.authority(&request.owner_token)?;
+        self.owner_authority(&request.owner_token)?;
         let external_token = request.external_receipt_token.clone();
         self.directory.transaction(&request.request_id, |path| {
             ensure!(
@@ -1612,9 +1607,16 @@ impl Endpoint {
                     entry.target == self.owner.id && entry.envelope == envelope,
                     "request id was already used with different input"
                 );
+                ensure!(
+                    entry.receipt.recipient == self.owner.identity,
+                    "request belongs to another owner incarnation"
+                );
                 ensure!(entry.queued, "prior admission is uncertain; do not replay");
                 return Ok(entry.receipt);
             }
+            // Looking up a durable duplicate isn't new admission. Any new
+            // receipt still needs a live matching inbox before writing.
+            self.recipient.validate().map_err(anyhow::Error::msg)?;
             let receipt = Receipt {
                 request_id: envelope.request_id.clone(),
                 recipient: self.recipient.identity().clone(),
@@ -1663,9 +1665,8 @@ impl Endpoint {
 
     async fn wait_message(&self, request: pb::WaitSessionMessageRequest) -> Result<Outcome> {
         self.owner_authority(&request.owner_token)?;
-        // Admission can close while the owner endpoint is still finishing its
-        // shutdown. While registered, it can read its own settled receipts.
-        let recipient = self.recipient.validate();
+        // A registered owner can serve its own durable receipts after it
+        // closes admission. An already queued request may be settling now.
         ensure!(
             request.source_grant.is_some() != request.external_receipt_token.is_some(),
             "exactly one source capability is required"
@@ -1719,7 +1720,9 @@ impl Endpoint {
                     entry.outcome.context("durable outcome is unavailable")
                 });
             }
-            recipient.as_ref().map_err(|error| anyhow::Error::msg(error.clone()))?;
+            if !entry.queued {
+                self.recipient.validate().map_err(anyhow::Error::msg)?;
+            }
             tokio::select! {
                 _ = self.closed.cancelled() => return self.directory.transaction(&request.request_id, |path| {
                     self.directory.interrupted_at(path, Some(self.errors.as_ref()))

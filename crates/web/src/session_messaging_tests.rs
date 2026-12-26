@@ -187,8 +187,7 @@ async fn dropping_waiters_does_not_withdraw_work_or_lose_results() {
     registration.close().await;
 }
 
-#[tokio::test]
-async fn fresh_wait_reads_idle_close_outcome_while_owner_is_registered() {
+fn preparation_gated_agent(path: &Path) -> (Agent, Arc<tokio::sync::Notify>) {
     struct Preparing(Arc<tokio::sync::Notify>);
     #[async_trait]
     impl Provider for Preparing {
@@ -207,27 +206,37 @@ async fn fresh_wait_reads_idle_close_outcome_while_owner_is_registered() {
         }
     }
 
-    let temp = tempfile::tempdir().unwrap();
-    let directory = Directory::new(temp.path()).unwrap();
     let preparing = Arc::new(tokio::sync::Notify::new());
     let target = Agent::new(
         Arc::new(Preparing(preparing.clone())),
         Registry::new(),
         ToolCtx {
-            cwd: temp.path().to_owned(),
+            cwd: path.to_owned(),
         },
     );
     let meta = Meta {
         provider: target.provider_id(),
         model: target.model().to_owned(),
-        cwd: temp.path().to_string_lossy().into_owned(),
+        cwd: path.to_string_lossy().into_owned(),
     };
     let target = target.with_session(
-        bruh_session_store::create_unlisted(&temp.path().join("target.jsonl"), &meta).unwrap(),
+        bruh_session_store::create_unlisted(&path.join("target.jsonl"), &meta).unwrap(),
     );
+    (target, preparing)
+}
+
+#[tokio::test]
+async fn fresh_wait_reads_idle_close_outcome_while_owner_is_registered() {
+    let temp = tempfile::tempdir().unwrap();
+    let directory = Directory::new(temp.path()).unwrap();
+    let (target, preparing) = preparation_gated_agent(temp.path());
     let recipient = target.inbox().recipient();
     let registration = directory.register(recipient.clone()).await.unwrap();
     let client = directory.external();
+    client
+        .send_with_id("first", "target", "first question", true)
+        .await
+        .unwrap();
     let receipt = client
         .send_with_id("request", "target", "question", true)
         .await
@@ -247,14 +256,107 @@ async fn fresh_wait_reads_idle_close_outcome_while_owner_is_registered() {
         "the driver must leave admission to close-time repair"
     );
     assert!(!target.is_working());
-    target.close_conversation("Conversation closed").unwrap();
+    let first = directory.path("ledger", "first", "json");
+    let publishing = Arc::new(tokio::sync::Notify::new());
+    let entered = publishing.clone();
+    let (release, blocker) = std::sync::mpsc::channel();
+    let blocker = Mutex::new(blocker);
+    *directory.storage_hook.lock().unwrap() = Some(Arc::new(move |stage, path, entry| {
+        if path == first
+            && matches!(stage, StorageStage::BeforeWrite)
+            && entry.is_some_and(|entry| entry.outcome.is_some())
+        {
+            entered.notify_one();
+            blocker
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))?;
+        }
+        Ok(())
+    }));
+    let closing = tokio::task::spawn_blocking(move || {
+        target.close_conversation("Conversation closed").unwrap();
+        target
+    });
+    tokio::time::timeout(Duration::from_secs(5), publishing.notified())
+        .await
+        .unwrap();
     assert!(recipient.validate().is_err());
+    assert!(directory.entry("request").unwrap().outcome.is_none());
+    // The second receipt is still pending while the first outcome is written.
+    let mut pending = Box::pin(
+        registration
+            .endpoint
+            .wait_message(pb::WaitSessionMessageRequest {
+                request_id: receipt.request_id.clone(),
+                owner_token: registration.endpoint.owner.token.clone(),
+                external_receipt_token: Some(directory.external_token("request", false).unwrap()),
+                ..Default::default()
+            }),
+    );
+    let was_pending = futures_util::poll!(pending.as_mut()).is_pending();
+    let duplicate = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.send_with_id("request", "target", "question", true),
+    )
+    .await;
+    release.send(()).unwrap();
+    let _target = closing.await.unwrap();
+    assert!(
+        was_pending,
+        "fresh wait must remain live during outcome publication"
+    );
+    assert_eq!(duplicate.unwrap().unwrap(), receipt);
+    assert_eq!(pending.await.unwrap().status, OutcomeStatus::Interrupted);
+    assert!(
+        client
+            .send_with_id("late", "target", "too late", true)
+            .await
+            .is_err()
+    );
+    assert!(
+        directory.entry("late").is_err(),
+        "closed admission wrote a new receipt"
+    );
     // Keep the socket and lease registered as during a gated resource close.
     let owner = directory.live_owner("target").unwrap().unwrap();
     assert_eq!(owner.identity, receipt.recipient);
     let outcome = client.wait(&receipt.request_id).await.unwrap();
     assert_eq!(outcome.status, OutcomeStatus::Interrupted);
     assert_eq!(outcome.text, "Conversation closed");
+    registration.close().await;
+}
+
+#[tokio::test]
+async fn explicit_stop_during_request_preparation_still_reports_stopped() {
+    let temp = tempfile::tempdir().unwrap();
+    let directory = Directory::new(temp.path()).unwrap();
+    let (target, preparing) = preparation_gated_agent(temp.path());
+    let registration = directory
+        .register(target.inbox().recipient())
+        .await
+        .unwrap();
+    let client = directory.external();
+    let receipt = client
+        .send_with_id("request", "target", "question", true)
+        .await
+        .unwrap();
+    let (mut driver, run) = bruh_core::driver::start_owned(target);
+    let run = tokio::spawn(run);
+    tokio::time::timeout(Duration::from_secs(5), preparing.notified())
+        .await
+        .unwrap();
+    let bruh_core::driver::News::Started(turn) = driver.news.recv().await.unwrap() else {
+        panic!("the driver did not start preparing a request");
+    };
+    driver.stop(turn);
+    let outcome = tokio::time::timeout(Duration::from_secs(5), client.wait(&receipt.request_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome.status, OutcomeStatus::Stopped);
+    drop(driver);
+    let _target = run.await.unwrap();
     registration.close().await;
 }
 
