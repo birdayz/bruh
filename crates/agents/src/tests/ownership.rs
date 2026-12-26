@@ -330,6 +330,25 @@ fn done(out: bruh_core::tool::ToolOut) -> bruh_core::tool::Done {
 }
 
 #[tokio::test]
+async fn direct_stop_tool_explains_which_unread_requests_stay_queued() {
+    let s = session(script(serde_json::json!([])));
+    s.agents.create(ROOT, create_request("lead")).await.unwrap();
+    let ctx = ToolCtx {
+        cwd: std::env::temp_dir(),
+    };
+    let out = done(
+        bruh_core::Tool::run(
+            &s.agents.tool(ROOT),
+            serde_json::json!({"action":"stop", "name":"lead"}),
+            &ctx,
+        )
+        .await,
+    );
+    assert!(!out.is_error, "{}", out.text);
+    assert!(out.text.contains("Unread requests queued after the turn was marked Running (or after Stop if it came first) stay queued."), "{}", out.text);
+}
+
+#[tokio::test]
 async fn a_tool_from_a_replaced_tree_cannot_act_in_the_new_one() {
     let s = session(script(serde_json::json!([])));
     s.agents.create(ROOT, create_request("lead")).await.unwrap();
