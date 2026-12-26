@@ -271,4 +271,31 @@ theorem bare_stop_keeps_forward (s : Slot) (creator saved : Nat) (last : Option 
     simp [fresh r hr hs (by simpa using hc)] at ht
   · rfl
 
+/-- A descendant final starts a forward. A fresh request from the creator joins the
+release turn and gets the default reply, not the saved text. That different numbered
+outcome does not replace delivery of the saved forward. -/
+theorem different_answer_still_forwards :
+    let first := { Slot.init with running := true }
+    let saved := save first {} 7 true false true (some 42) (some 42)
+    let fresh : Req := ⟨0, 7, false, false⟩
+    let next := { first with next := 1, pending := [fresh], consumed := [0] }
+    saved.forward = some 42 ∧
+      numbered next saved false false none none fresh = .success 0 ∧
+      uphill next saved 7 false false false none = .send 42 := by
+  decide
+
+/-- The first turn says 42 while waiting. A second request joins a quiet re-hold.
+On quiet release both are served but only the original request gets 42. -/
+theorem quiet_release_after_join :
+    let original : Req := ⟨0, 7, false, false⟩
+    let fresh : Req := ⟨1, 7, false, false⟩
+    let first := { Slot.init with running := true, next := 1, pending := [original], consumed := [0] }
+    let saved := save first {} 7 true false false (some 42) (some 42)
+    let second := { first with next := 2, pending := [hold original, fresh], consumed := [1] }
+    let again := save second saved 7 true false false none none
+    let third := { second with pending := [hold original, hold fresh], consumed := [] }
+    numbered third again false false none none (hold original) = .success 42 ∧
+      numbered third again false false none none (hold fresh) = .success 0 := by
+  decide
+
 end Bruh.Loop.Settlement
