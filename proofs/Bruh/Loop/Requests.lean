@@ -220,7 +220,10 @@ def answerAll (gone : Nat → Bool) (s : Slot) : Slot :=
     { s with pending := [], inbox := s.inbox.filter (fun i => decide (i ∉ ids s.pending)) } s.pending
 
 /-- Models the answer block of a turn that ended normally (crates/agents/src/lib.rs:3573-3601,
-3649). `waited` is `slot.operations.waited_on().is_some()` (task.rs:400-407). -/
+3649). `waited` is `slot.operations.waited_on().is_some()` (task.rs:400-407).
+This transition models uninterrupted settlement. A Stop arriving during successful settlement
+can answer only the held requests and leave unread requests queued; neither this transition nor
+the all-requests Stop transitions model that timing. -/
 def endOk (gone : Nat → Bool) (s : Slot) (waited : Bool) : Slot :=
   if s.pending.filter (served s) ≠ [] ∧ waited = true then
     { s with

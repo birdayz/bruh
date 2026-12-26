@@ -420,6 +420,18 @@ impl Activity {
         }
     }
 
+    /// Whether a queued completion can currently deliver a task notice.
+    pub fn notification_eligible(&self, id: u64) -> bool {
+        self.inner.upgrade().is_some_and(|inner| {
+            inner
+                .lock()
+                .unwrap()
+                .tasks
+                .get(&id)
+                .is_some_and(Tasks::eligible)
+        })
+    }
+
     /// Clear the flags that mark tasks as waited on.
     pub fn forget_waits(&self) {
         if let Some(inner) = self.inner.upgrade() {

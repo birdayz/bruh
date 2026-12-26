@@ -187,6 +187,7 @@ an answered request never runs
 ([`Bruh.Loop.Requests.answered_never_runs`](../../proofs/Bruh/Loop/Requests.lean));
 a failed or stopped turn, a pause, a stop of an agent holding requests and a
 deletion answer everything the agent holds and leave no `Answer` waiting
+(except for a Stop during successful settlement, described below)
 ([`Bruh.Loop.Requests.failure_answers_everything`](../../proofs/Bruh/Loop/Requests.lean),
 [`Bruh.Loop.Requests.dead_slot_resolved`](../../proofs/Bruh/Loop/Requests.lean));
 and an owed request is held for a task, carried by a continued turn, still
@@ -248,7 +249,8 @@ While the task remains outstanding, unrelated turns do not replace that text.
 A successful turn that ends without such a wait sends its own final to the
 creator, or the held text if it says nothing (the task was cancelled, or a
 script collected it). A failed or stopped turn sends the failure/stop reason
-instead. Explicit stop or dropping armed ownership also settles an idle held
+instead. Pause or deletion also settles the held forward for a surviving
+creator. Explicit stop or dropping armed ownership also settles an idle held
 forward without cancelling its independent task. If the creator already gets the same outcome as a request
 answer, it does not get a duplicate forward. A non-paused held forward counts
 as pending work for one-shot or EOF draining. The forward lives only in memory.

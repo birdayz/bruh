@@ -756,9 +756,96 @@ async fn a_creators_answer_with_same_text_is_not_forwarded_twice() {
     settle_held_forward(ForwardEnd::Creator("The fix is ready.")).await;
 }
 
+#[tokio::test]
+async fn late_stop_before_committing_the_first_hold_answers_the_request() {
+    late_stop_of_numbered_request(false).await;
+}
+
+#[tokio::test]
+async fn late_stop_during_a_completion_wake_answers_the_held_request() {
+    late_stop_of_numbered_request(true).await;
+}
+
+async fn late_stop_of_numbered_request(on_completion: bool) {
+    let (registry, finish) = builds();
+    let mut steps = vec![
+        start_build(),
+        collect("wait", true),
+        serde_json::json!({"agent": "worker", "text": FILLER}),
+    ];
+    if on_completion {
+        steps.push(serde_json::json!({"agent": "worker", "text": "The build is ready."}));
+    }
+    steps.push(serde_json::json!({"agent": "worker", "text": "Handled the next request."}));
+    let s = session_with_registry(script(steps.into()), registry);
+    s.agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
+    if on_completion {
+        s.agents.send(ROOT, "worker", "build it").unwrap();
+        held(&s.agents, "worker").await;
+        until("the hold is journaled", || {
+            !fold(&s.agents, "worker").held.is_empty()
+        })
+        .await;
+    }
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    *s.agents.shared.settlement_gate.lock().unwrap() = Some(SettlementGate {
+        name: "worker".into(),
+        entered: entered.clone(),
+        release: release.clone(),
+    });
+    if on_completion {
+        finish.send(true).unwrap();
+    } else {
+        s.agents.send(ROOT, "worker", "build it").unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    s.agents.stop(Some(ROOT), "worker").unwrap();
+    s.agents.send(ROOT, "worker", "next request").unwrap();
+    release.notify_one();
+    until("both numbered requests are answered", || {
+        s.root.inbox().pending_users().len() >= 2
+    })
+    .await;
+    idle(&s.agents).await;
+    let replies = s.root.inbox().pending_users();
+    assert_eq!(replies.len(), 2);
+    assert!(
+        replies[0].starts_with("[reply from worker to #1]\nworker was stopped"),
+        "{replies:?}"
+    );
+    assert_eq!(
+        replies[1],
+        "[reply from worker to #2]\nHandled the next request."
+    );
+    assert!(s.agents.entry("worker").unwrap().held.is_none());
+    until("no durable request or hold remains", || {
+        let state = fold(&s.agents, "worker");
+        state.owed.is_empty() && state.held.is_empty()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn stopping_after_a_cancel_marker_does_not_stop_the_next_request() {
+    settle_held_forward(ForwardEnd::CancelThenStop).await;
+}
+
+#[tokio::test]
+async fn deleting_a_forward_only_agent_notifies_its_creator() {
+    settle_held_forward(ForwardEnd::Delete).await;
+}
+
 #[derive(Clone, Copy)]
 enum ForwardEnd {
     CancelAfterNote,
+    CancelThenStop,
+    Delete,
     Creator(&'static str),
     Stop,
     OwnerDrop,
@@ -806,7 +893,8 @@ async fn settle_held_forward(end: ForwardEnd) {
         ForwardEnd::Stop
         | ForwardEnd::OwnerDrop
         | ForwardEnd::StopWhileSettling
-        | ForwardEnd::StopDuringRelease => "Ready after the old stop.",
+        | ForwardEnd::StopDuringRelease
+        | ForwardEnd::CancelThenStop => "Ready after the old stop.",
         _ => "",
     };
     let provider = Arc::new(Followup(
@@ -852,7 +940,18 @@ async fn settle_held_forward(end: ForwardEnd) {
     let id = tasks.parse_public_id(task).unwrap();
     let saved = "The bug is found; building the fix.";
     let turn = match end {
-        ForwardEnd::Stop
+        ForwardEnd::Delete => {
+            s.agents.delete(Some(ROOT), "lead").unwrap();
+            replies.push(
+                "[reply from lead]
+lead was deleted"
+                    .into(),
+            );
+            assert_eq!(s.root.inbox().pending_users(), replies);
+            return;
+        }
+        ForwardEnd::CancelThenStop
+        | ForwardEnd::Stop
         | ForwardEnd::OwnerDrop
         | ForwardEnd::StopWhileSettling
         | ForwardEnd::StopDuringRelease => {
@@ -884,6 +983,9 @@ async fn settle_held_forward(end: ForwardEnd) {
             } else {
                 None
             };
+            if matches!(end, ForwardEnd::CancelThenStop) {
+                assert!(tasks.cancel(id));
+            }
             if matches!(end, ForwardEnd::OwnerDrop) {
                 drop(s.agents.own(ROOT, "lead").unwrap());
             } else {
@@ -903,15 +1005,20 @@ async fn settle_held_forward(end: ForwardEnd) {
                 || s.root.inbox().pending_users().len() == 3 && !s.agents.has_pending_turns(),
             )
             .await;
-            if matches!(end, ForwardEnd::StopDuringRelease) {
+            if matches!(
+                end,
+                ForwardEnd::StopDuringRelease | ForwardEnd::CancelThenStop
+            ) {
                 assert_ne!(tasks.state(id), Some(bruh_core::task::State::Running));
             } else {
                 assert_eq!(tasks.state(id), Some(bruh_core::task::State::Running));
             }
-            assert_eq!(
-                s.agents.entry("lead").unwrap().turns,
-                if stop_late { 4 } else { 3 }
-            );
+            if !matches!(end, ForwardEnd::CancelThenStop) {
+                assert_eq!(
+                    s.agents.entry("lead").unwrap().turns,
+                    if stop_late { 4 } else { 3 }
+                );
+            }
             replies.push(format!(
                 "[reply from lead]\nlead was stopped\n\nIts last message before that:\n{saved}"
             ));

@@ -2164,7 +2164,12 @@ impl Agents {
         table.slots = kept;
         let mut retired = retired;
         for slot in &mut retired {
-            replies.push((slot.spec.name.clone(), std::mem::take(&mut slot.pending)));
+            replies.push((
+                slot.spec.name.clone(),
+                slot.spec.parent.clone(),
+                std::mem::take(&mut slot.pending),
+                slot.held_forward.take().is_some(),
+            ));
             let mut spec = slot.current_spec();
             spec.deleted = true;
             removed.push(spec);
@@ -2183,8 +2188,13 @@ impl Agents {
         retire_later(retired);
         let names = removed.iter().map(|spec| spec.name.clone()).collect();
         table.gone.extend(removed);
-        for (name, requests) in replies {
-            reply_to(&table, &name, requests, Err(&format!("{name} was deleted")));
+        for (name, parent, requests, forward) in replies {
+            let text = format!("{name} was deleted");
+            let parent_answered = requests.iter().any(|request| request.from == parent);
+            reply_to(&table, &name, requests, Err(&text));
+            if forward && !parent_answered {
+                reply_to_one(&table, &name, &parent, &[], &text);
+            }
         }
         drop(table);
         self.save();
@@ -2643,14 +2653,20 @@ fn signal_stop(table: &mut Table, name: &str) -> bool {
     if slot.state == State::Running {
         slot.stop.notify_waiters();
     } else if !matches!(slot.state, State::Paused(_)) {
-        if !slot.inbox.is_empty() || !slot.pending.is_empty() {
-            // Not registered yet: stop the already queued work at its wake.
-            slot.stop.notify_one();
-        } else if slot.held_forward.is_some() {
+        if slot.held_forward.is_some()
+            && slot.pending.is_empty()
+            && !slot
+                .inbox
+                .has_work_other_than_stale_tasks(|id| slot.operations.notification_eligible(id))
+        {
             // There is no queued turn to cancel. A permit here would belong
             // to a future request the caller has not even sent yet.
             stop_held_work(table, name, false);
             return true;
+        }
+        if !slot.inbox.is_empty() || !slot.pending.is_empty() {
+            // Not registered yet: stop the already queued work at its wake.
+            slot.stop.notify_one();
         }
     }
     false
@@ -2709,11 +2725,17 @@ fn pause(table: &mut Table, name: &str, reason: String) -> Vec<u64> {
          again when the user next speaks."
     );
     slot.state = State::Paused(reason);
+    let forward = slot.held_forward.take().is_some();
+    slot.held_said = None;
+    slot.held_last = None;
     let requests = cancel_requests(slot, &text);
     let parent = slot.spec.parent.clone();
     let parent_answered = requests.iter().any(|request| request.from == parent);
     let answered = requests.iter().map(|request| request.id).collect();
     reply_to(table, name, requests, Err(&text));
+    if forward && !parent_answered {
+        reply_to_one(table, name, &parent, &[], &text);
+    }
     if !parent_answered && let Some(inbox) = inbox_of(table, &parent) {
         let mut note = PluginInput::runtime(note, Vec::new());
         note.origin = Some(MessageOrigin::Runtime);
