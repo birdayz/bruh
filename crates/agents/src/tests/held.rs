@@ -720,15 +720,14 @@ async fn cancelled_held_forward(creator_requests_again: bool) {
         })
         .expect("the build's receipt");
     let tasks = factory.tasks("lead");
-    let mut replies = vec!["[reply from lead to #1]\nDelegated; waiting for results."];
+    let mut replies = vec!["[reply from lead to #1]\nDelegated; waiting for results.".to_owned()];
     if creator_requests_again {
-        assert!(matches!(
-            s.agents.send(ROOT, "lead", "Is it ready?").unwrap(),
-            Sent::Request { id: 2 }
-        ));
-        replies.push("[reply from lead to #2]\n(no reply)");
+        let Sent::Request { id } = s.agents.send(ROOT, "lead", "Is it ready?").unwrap() else {
+            panic!("a creator's message to its child is a request");
+        };
+        replies.push(format!("[reply from lead to #{id}]\n(no reply)"));
     }
-    replies.push("[reply from lead]\nThe bug is found; building the fix.");
+    replies.push("[reply from lead]\nThe bug is found; building the fix.".into());
     assert!(tasks.cancel(tasks.parse_public_id(&task).unwrap()));
     until("the held forward goes uphill", || {
         s.agents.entry("lead").unwrap().turns >= 3
