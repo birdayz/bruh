@@ -209,8 +209,14 @@ pub struct Agent {
     /// executors look for work. A one-shot run turns it off: its process is
     /// the only executor it should ever have.
     index_working: bool,
-    /// What this agent last told the working index about its journal.
-    listed: bool,
+    /// What this agent last told the working index about its journal;
+    /// `None` when unknown (a replayed journal may have left a marker), so
+    /// the next sync writes whatever the journal needs.
+    listed: Option<bool>,
+    /// Requests whose reply this journal still owes (`RequestAccepted`
+    /// without `Replied`). Kept in step with every commit; while any is owed
+    /// the journal stays in the working index (RFC 0035).
+    owed: std::collections::BTreeSet<String>,
     /// Calls a recovered turn runs before its next model step.
     recovering: Option<Vec<crate::state::PendingCall>>,
     /// Where the journal last said this agent's calls run (its last
@@ -359,7 +365,8 @@ impl Agent {
             invoked: Vec::new(),
             announced_repairs: Vec::new(),
             working: false,
-            listed: false,
+            listed: Some(false),
+            owed: Default::default(),
             suspended: false,
             index_working: true,
             recovering: None,
@@ -804,18 +811,25 @@ impl Agent {
         let (plugins, state, recovery) = self.replay_continuing(records, model, effort)?;
         self.install_replayed(plugins, state);
         if recovery.finished {
-            self.working = false;
-            // Still listed for the background tasks the journal keeps open.
-            self.listed = true;
-            self.sync_working_index(&crate::event::channel().0);
             return Ok(recovery);
         }
-        self.working = true;
         self.recovering = Some(recovery.rerun.clone());
         let mut note = crate::plugin::PluginInput::new(recovery.note(), Vec::new());
         note.origin = Some(crate::item::MessageOrigin::Runtime);
         self.inbox.push_plugin(note);
         Ok(recovery)
+    }
+
+    /// Take what the working index follows from the replayed journal. What
+    /// the index holds for it is unknown: the next sync, under this agent's
+    /// lease, writes what the journal needs, removing a marker a crash left
+    /// stale or restoring one that is missing.
+    fn adopt_fold(&mut self) -> crate::durable::Durable {
+        let fold = crate::durable::Durable::fold(self.records());
+        self.working = fold.working;
+        self.owed = fold.owed.keys().cloned().collect();
+        self.listed = None;
+        fold
     }
 
     /// Install projections a replay built, as `resume` does.
@@ -824,10 +838,8 @@ impl Agent {
         self.grounding = Default::default();
         self.state = state;
         self.startup_effort = None;
-        let fold = crate::durable::Durable::fold(self.records());
-        self.working = fold.working;
+        let fold = self.adopt_fold();
         self.restore_attachment(&fold, false);
-        self.listed = self.working;
         self.inbox.new_session();
         self.inbox.set_settings(self.settings());
         self.restore_inbox();
@@ -836,6 +848,7 @@ impl Agent {
         self.refresh_scratchpad(None);
         self.attach_call_log();
         self.reattach_tasks();
+        self.sync_working_index(&crate::event::channel().0);
     }
 
     /// Put this agent back where its journal last recorded its calls ran
@@ -949,7 +962,6 @@ impl Agent {
                 }
             }
         }
-        self.sync_working_index(&crate::event::channel().0);
     }
 
     /// Queue what the journal's durable inbox still holds (RFC 0035).
@@ -1022,12 +1034,12 @@ impl Agent {
         let (tx, _rx) = crate::event::channel();
         // Not through `commit_state`: this is no part of a turn and must never
         // start or end one.
-        commit_records(
-            &mut self.session,
-            &mut self.plugins,
-            &[SessionRecord::Durable(fact)],
-            &tx,
-        )
+        let records = [SessionRecord::Durable(fact)];
+        commit_records(&mut self.session, &mut self.plugins, &records, &tx)?;
+        // A recorded `Replied` may be the last thing keeping the journal
+        // in the working index.
+        self.track_working(&records, &tx);
+        Ok(())
     }
 
     /// End the journal's running turn as failed without interrupting
@@ -1110,9 +1122,7 @@ impl Agent {
             std::mem::replace(&mut self.state, state),
         );
         self.startup_effort = None;
-        let fold = crate::durable::Durable::fold(self.records());
-        self.working = fold.working;
-        self.listed = self.working;
+        let fold = self.adopt_fold();
         if writer.is_some() {
             self.session = writer;
             self.session_detached = false;
@@ -3196,6 +3206,12 @@ impl Agent {
             match record {
                 SessionRecord::Durable(Fact::TurnStarted) => self.working = true,
                 SessionRecord::Durable(Fact::TurnEnded(_)) => self.working = false,
+                SessionRecord::Durable(Fact::RequestAccepted { id, .. }) => {
+                    self.owed.insert(id.clone());
+                }
+                SessionRecord::Durable(Fact::Replied { id }) => {
+                    self.owed.remove(id);
+                }
                 _ => {}
             }
         }
@@ -3203,18 +3219,24 @@ impl Agent {
     }
 
     /// List the journal in the store's working index while some executor has
-    /// to act on it: a running turn, or a background task open in it whose
-    /// notice a later executor must still deliver (docs/specs/daemon.md).
+    /// to act on it: a running turn, a reply still owed, or a background task
+    /// open in it whose notice a later executor must still deliver
+    /// (docs/specs/daemon.md): what `Durable::needs_work_at` counts.
     fn sync_working_index(&mut self, tx: &EventTx) {
-        let want = self.working || self.tasks.notice_owed();
-        if want == self.listed || !self.index_working {
+        let want = self.working || !self.owed.is_empty() || self.tasks.notice_owed();
+        self.set_listed(want, tx);
+    }
+
+    /// Tell the working index whether the journal needs work.
+    fn set_listed(&mut self, want: bool, tx: &EventTx) {
+        if Some(want) == self.listed || !self.index_working {
             return;
         }
         let Some(session) = &mut self.session else {
             return;
         };
         match session.set_working(want) {
-            Ok(()) => self.listed = want,
+            Ok(()) => self.listed = Some(want),
             // The index is derived: a missed update costs a resume or a
             // wasted load, never the journal.
             Err(error) => {
@@ -3266,6 +3288,19 @@ impl Agent {
             })
             .collect();
         let tasks = self.tasks.take_facts(&results);
+        // The marker before the fact that makes it necessary: a batch that
+        // starts a turn or accepts a request is listed before it is durable,
+        // so an exit right after the commit leaves the journal in the index.
+        // A failed commit leaves a stale marker, which costs one load.
+        let owes = records.iter().any(|record| {
+            matches!(
+                record,
+                SessionRecord::Durable(crate::durable::Fact::RequestAccepted { .. })
+            )
+        });
+        if starts || owes {
+            self.set_listed(true, tx);
+        }
         // Where this agent's calls run goes with the first batch after it
         // changed: with the result of the call that attached or detached, so
         // nothing the model issues afterwards is journaled without it, and

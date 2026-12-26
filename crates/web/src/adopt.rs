@@ -155,7 +155,9 @@ impl Server {
             return false;
         }
         // A journal that folds to no work (and has nothing queued) was a stale
-        // entry: no need to build a whole conversation to find out.
+        // entry: no need to build a whole conversation to find out. The store
+        // decides again under each journal's lease before it forgets one: a
+        // turn may start between this look and the forget.
         if self.settled(&listed).await {
             self.forget(&listed).await;
             return false;
@@ -171,13 +173,10 @@ impl Server {
                 return false;
             }
         };
-        let conversation = lease.conversation();
+        // The conversation's agents replayed their journals under their
+        // leases and reconciled their markers with what they found; nobody
+        // else can remove one while they hold them.
         drop(lease);
-        if let Some(journals) = conversation.at_rest()
-            && self.settled(&journals).await
-        {
-            self.forget(&listed).await;
-        }
         true
     }
 

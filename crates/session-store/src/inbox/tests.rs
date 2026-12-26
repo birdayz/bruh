@@ -153,6 +153,10 @@ fn marker_lifecycle() {
         .unwrap()
         .remove(&["m".into()])
         .unwrap();
+    // Forgetting decides under the lease: the writer holding it is left alone.
+    store.forget_working(&path).unwrap();
+    assert_eq!(store.working().unwrap(), std::slice::from_ref(&path));
+    drop(writer);
     store.forget_working(&path).unwrap();
     assert!(store.working().unwrap().is_empty());
     store.forget_working(&path).unwrap();
@@ -211,4 +215,107 @@ fn unlisted_journals_use_the_index_of_the_sessions_root_they_live_under() {
     let mut loose = create_unlisted(&other.path().join("j.jsonl"), &meta()).unwrap();
     loose.set_working(true).unwrap();
     assert!(other.path().join(INDEX).is_dir());
+}
+
+/// Run `run` the next time this thread reaches `point` ([`crate::reach`]).
+fn at(point: &'static str, run: impl FnOnce() -> Result<()> + 'static) {
+    crate::HOOK.set(Some((point, Box::new(run))));
+}
+
+/// #98 (a): whoever forgets a journal it found settled decides again under its
+/// lease. A turn that started after the look (its marker "already there") is
+/// not forgotten.
+#[test]
+fn forgetting_a_journal_found_settled_keeps_a_turn_that_started_since() {
+    use bruh_core::durable::{Durable, Fact, Outcome};
+    use bruh_core::session::SessionRecord;
+    use bruh_core::Item;
+    let (_dir, store) = store();
+    let (mut writer, path) = journal(&store, "b.jsonl");
+    // An earlier turn ended; its marker was left behind (the process died
+    // between `TurnEnded` and the unmark).
+    writer
+        .append_records(&[
+            SessionRecord::Durable(Fact::TurnStarted),
+            SessionRecord::Item(Item::user("hi")),
+            SessionRecord::Durable(Fact::TurnEnded(Outcome::Done)),
+        ])
+        .unwrap();
+    writer.set_working(true).unwrap();
+    drop(writer);
+    // A scan looks without the lease and finds nothing to do.
+    let loaded = store.load(&path).unwrap();
+    assert!(!Durable::fold(&loaded.records).needs_work_at(&path));
+    // Meanwhile another executor starts a turn (the marker is already there)
+    // and dies.
+    let (mut writer, _) = store.open_and_load(&path).unwrap();
+    writer
+        .append_records(&[
+            SessionRecord::Durable(Fact::TurnStarted),
+            SessionRecord::Item(Item::user("again")),
+        ])
+        .unwrap();
+    writer.set_working(true).unwrap();
+    drop(writer);
+    // The scan now forgets what it found settled.
+    store.forget_working(&path).unwrap();
+    assert!(Durable::fold(&store.load(&path).unwrap().records).working);
+    assert_eq!(store.working().unwrap(), std::slice::from_ref(&path));
+
+    // Once the turn has ended, forgetting does forget.
+    let (mut writer, _) = store.open_and_load(&path).unwrap();
+    writer
+        .append_records(&[SessionRecord::Durable(Fact::TurnEnded(Outcome::Done))])
+        .unwrap();
+    drop(writer);
+    store.forget_working(&path).unwrap();
+    assert!(store.working().unwrap().is_empty());
+}
+
+/// #98 (a): a journal whose lease another writer holds is that writer's to
+/// list or not, whatever it folds to now: it may be starting a turn.
+#[test]
+fn forgetting_leaves_a_journal_another_writer_holds() {
+    let (_dir, store) = store();
+    let (mut writer, path) = journal(&store, "a.jsonl");
+    writer.set_working(true).unwrap();
+    store.forget_working(&path).unwrap();
+    assert_eq!(store.working().unwrap(), std::slice::from_ref(&path));
+    drop(writer);
+    store.forget_working(&path).unwrap();
+    assert!(store.working().unwrap().is_empty());
+    // A journal that is gone has nothing to forget; `working` drops its marker.
+    let (mut writer, path) = journal(&store, "c.jsonl");
+    writer.set_working(true).unwrap();
+    drop(writer);
+    std::fs::remove_file(&path).unwrap();
+    store.forget_working(&path).unwrap();
+    assert!(store.working().unwrap().is_empty());
+}
+
+/// At either race point the competing operation cannot enter its critical
+/// section, even through a separately opened descriptor (as in another process).
+#[test]
+fn inbox_publication_and_working_marker_removal_share_a_lock() {
+    let (_dir, store) = store();
+    let (mut writer, path) = journal(&store, "a.jsonl");
+    let producer = store.durable_inbox(&path).unwrap();
+    let assert_locked = || {
+        let dir = inbox_dir(&path);
+        move || {
+            assert!(matches!(
+                std::fs::File::open(dir)?.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            Ok(())
+        }
+    };
+    at("put marked", assert_locked());
+    producer.put(&input("x", 1)).unwrap();
+    writer.set_working(false).unwrap();
+    assert_eq!(store.working().unwrap(), std::slice::from_ref(&path));
+    producer.remove(&["x".into()]).unwrap();
+    at("unmark checked", assert_locked());
+    writer.set_working(false).unwrap();
+    assert!(store.working().unwrap().is_empty());
 }

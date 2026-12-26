@@ -238,7 +238,7 @@ already owns is left alone.
 A journal with a task open in it whose completion notice is still owed stays in
 the store's working index after its turn ends (`Durable::needs_work_at` counts
 the tasks it recorded itself), so a daemon restart adopts it like a running
-turn. Known gap: #98. It leaves the index once no turn runs and every open
+turn. It leaves the index once no turn runs and every open
 task has been settled or notified: a delivered notice leaves only the model's
 collect, which needs no executor, and opening the session later still takes
 the task back.
@@ -551,10 +551,16 @@ one-shot runs are executors only while the human is there (RFC 0035):
   the journal working, and exits; the daemon's rescan adopts it. Without a daemon
   there is nothing to hand the turn to, so quitting stops it as before and asks
   nothing. Child agents are suspended with the root (`Agents::suspend`).
-- **Working index.** A running turn is listed in the store's working index, where
-  executors look for work. One-shot runs (`-p`, `--prompt-stdin`) are never
-  listed (`Agent::set_working_index(false)`): they still journal every fact and
-  `--resume` can continue them, but a daemon never adopts them.
+- **Working index.** A running turn, or a journal that still owes a reply, is
+  listed in the store's working index, where executors look for work. The
+  marker is written before the batch that starts the turn or accepts the
+  request, and removed only when the turn has ended and every reply it owed is
+  recorded (`Replied`), so an exit at any point leaves the journal listed. An
+  agent replaying a journal reconciles the marker with the fold under its
+  lease, which removes one a crash left stale. One-shot runs (`-p`,
+  `--prompt-stdin`) are never listed (`Agent::set_working_index(false)`): they
+  still journal every fact and `--resume` can continue them, but a daemon
+  never adopts them.
 - **Startup.** An interactive start with no daemon running looks at the index.
   For each journal whose lease is free and that still needs work it shows one
   notice, "N sessions were interrupted; bruh --resume <path> continues one", and

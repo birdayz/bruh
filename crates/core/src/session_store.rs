@@ -136,7 +136,8 @@ pub trait SessionStore: Send + Sync {
     fn working(&self) -> Result<Vec<std::path::PathBuf>> {
         Ok(Vec::new())
     }
-    /// Drop `path` from that index once a load showed it needs no work.
+    /// Drop `path` from the index if idle with an empty inbox. Implementations
+    /// recheck the journal under its writer lease and leave busy journals alone.
     fn forget_working(&self, _path: &Path) -> Result<()> {
         Ok(())
     }

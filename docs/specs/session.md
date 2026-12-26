@@ -95,9 +95,16 @@ producers write without holding its lease.
 - Working index: one marker per journal in `<sessions root>/.working/`, named by
   the FNV-1a 64 hash (hex) of the canonical journal path, containing that path.
   `set_working(true)` and every `put` create it (before the entry, so a crash
-  leaves a stale marker, never an unindexed entry). `set_working(false)` and
-  `forget_working` remove it unless the inbox still holds entries.
-  Known gap: #98.
+  leaves a stale marker, never an unindexed entry). `set_working(false)`
+  removes it only if the inbox is empty. Marker removal and publication both
+  lock the inbox directory, independent of the journal lease, so a producer
+  cannot publish an entry while a marker is being removed. `forget_working`
+  decides under the journal's
+  writer lease: it loads the journal while holding it and removes the marker
+  only if the fold needs no work (`Durable::needs_work_at`) and the inbox is
+  empty; a journal another writer holds is left alone, its executor keeps its
+  marker. A check made without the lease is never acted on, since a turn can
+  start between the check and the removal.
   `SessionStore::working` lists the journals whose marker names a file that exists
   and deletes the other markers. Agent journals under `sessions/agents/…` use the
   index of the nearest enclosing `sessions` directory; an unlisted journal outside

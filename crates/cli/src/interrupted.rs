@@ -33,15 +33,15 @@ pub fn find(store: &dyn SessionStore, skip: Option<&Path>) -> Vec<PathBuf> {
         }
         // The lease is the only honest answer to "is someone running it":
         // a live process holds it, a dead one cannot.
-        let Ok((writer, loaded)) = store.open_and_load(&path) else {
+        let Ok((mut writer, loaded)) = store.open_and_load(&path) else {
             continue;
         };
-        let needs_work = Durable::fold(&loaded.records).needs_work_at(&path);
-        drop(writer);
-        if needs_work {
+        if Durable::fold(&loaded.records).needs_work_at(&path) {
             found.push(path);
         } else {
-            let _ = store.forget_working(&path);
+            // Make the decision and remove the marker under the same lease.
+            // The writer also checks the inbox under its own lock.
+            let _ = writer.set_working(false);
         }
     }
     found
