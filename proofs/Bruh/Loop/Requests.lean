@@ -23,6 +23,7 @@ What is modelled
   (`Answer::drop`, answer.rs:186-203, with `late_reply`, answer.rs:266-280).
 
 What the model hides
+* A script's provisional take and its inbox fallback: the model treats a take as final.
 * One slot: requests to different agents do not interact except through the table lock, and every
   transition here is one critical section of that lock (`Shared.table`, lib.rs:430). Deleting a
   subtree applies `Step.delete` to each of its slots in one critical section.

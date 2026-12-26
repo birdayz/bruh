@@ -1160,3 +1160,138 @@ async fn a_real_scripts_presentation_lists_and_counts_and_survives_a_timeout() {
         .collect();
     assert_eq!(seen, [("note", "", false, None)]);
 }
+
+/// Exercise the real interpreter and agent handoff, not just the handoff
+/// table: a timeout or exception after taking an answer must not lose it.
+#[tokio::test]
+async fn a_script_that_throws_or_times_out_after_taking_a_reply_delivers_it() {
+    for (ending, expected) in [
+        (
+            "throw new Error('after taking the answer');",
+            "after taking the answer",
+        ),
+        (
+            "await new Promise(resolve => setTimeout(resolve, 60000));",
+            "wall time limit exceeded",
+        ),
+    ] {
+        let source = format!(
+            "const reply = await agents.ask('helper', 'What is it?'); \
+             if (reply !== 'The answer.') throw new Error('unexpected answer');              await agents.spawn({{name: 'took-answer'}}); {ending}"
+        );
+        let call = serde_json::json!({"calls": [{
+            "id": "taking", "name": "script",
+            "args": serde_json::json!({"source": source, "timeout_ms": 6000}).to_string(),
+        }]});
+        let (provider, _rounds) = Gated::new(
+            serde_json::json!([
+                call,
+                {"agent": "helper", "text": "The answer."},
+                {"text": "Received."},
+            ]),
+            &[],
+        );
+        let mut s = scripted(provider, bruh_script::Limits::default());
+        s.agents
+            .create(ROOT, create_request("helper"))
+            .await
+            .unwrap();
+        let (tx, _rx) = bruh_core::event::channel();
+        s.root.run("Find out.", &tx).await.unwrap();
+        let result = result_of(&s.root, "taking");
+        assert!(
+            s.agents.entry("took-answer").is_some(),
+            "script did not take the answer: {result}"
+        );
+        assert!(
+            result.as_str().is_some_and(|text| text.contains(expected)),
+            "{result}"
+        );
+        assert_eq!(
+            replies_anywhere(&s),
+            ["[reply from helper to #1]\nThe answer."]
+        );
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_background_script_after_it_takes_a_reply_delivers_it() {
+    let (provider, _) = Gated::new(
+        serde_json::json!([
+            run_script("taking", "const reply = await agents.ask('helper', 'What is it?');\
+                if (reply !== 'The answer.') throw new Error('unexpected answer');\
+                await agents.spawn({name: 'took-answer'});\
+                await new Promise(resolve => setTimeout(resolve, 60000));", true),
+            {"agent": "helper", "text": "The answer."},
+            {"text": "Pending."},
+        ]),
+        &[],
+    );
+    let mut s = scripted(provider, bruh_script::Limits::default());
+    s.agents
+        .create(ROOT, create_request("helper"))
+        .await
+        .unwrap();
+    s.root
+        .run("Find out.", &bruh_core::event::channel().0)
+        .await
+        .unwrap();
+    let task = task_of(&s, "taking");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while s.agents.entry("took-answer").is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the script did not take the answer");
+    assert!(replies_anywhere(&s).is_empty());
+    assert!(s.root.tasks().cancel(task));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while replies_anywhere(&s).is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the answer was not delivered on cancellation");
+    assert_eq!(
+        replies_anywhere(&s),
+        ["[reply from helper to #1]\nThe answer."]
+    );
+}
+
+#[tokio::test]
+async fn a_taken_answer_cannot_reach_a_replacement_requester() {
+    let (provider, _) = Gated::new(
+        serde_json::json!([
+            {"agent": "helper", "text": "The answer."},
+        ]),
+        &[],
+    );
+    let s = scripted(provider, bruh_script::Limits::default());
+    s.agents
+        .create(ROOT, create_request("requester"))
+        .await
+        .unwrap();
+    s.agents
+        .create("requester", create_request("helper"))
+        .await
+        .unwrap();
+    let handoffs = bruh_core::execution::Handoffs::new();
+    let answer = s.agents.ask("requester", "helper", "What is it?").unwrap();
+    let ticket = crate::script::hand_over(&handoffs, answer).unwrap();
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        std::future::poll_fn(|cx| handoffs.poll(ticket, cx)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result, Some(Ok("The answer.".into())));
+    s.agents.delete(Some(ROOT), "requester").unwrap();
+    s.agents
+        .create(ROOT, create_request("requester"))
+        .await
+        .unwrap();
+    let replacement = inbox_of(&s.agents.shared.table.lock().unwrap(), "requester").unwrap();
+    handoffs.cancel();
+    assert!(replacement.pending_users().is_empty());
+}

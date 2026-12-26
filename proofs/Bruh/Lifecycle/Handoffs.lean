@@ -7,6 +7,10 @@
   holds the execution owns until it ends (an `Owned` agent). Every action is
   one section under the table's lock (`State`, handoffs.rs:42-53).
 
+  Not modelled: values handed over with a settle (`put_settled`) and
+  `Handoffs::fail`, added after the commit in cited-at, which settle a taken
+  value as kept or lost when the execution ends.
+
   Proved (the claim of handoffs.rs:7-11, "never both, never neither"):
   * `value_has_one_fate` — a handed-over value is taken by the live execution,
     or dropped with the table, or given back to its producer, exactly one of

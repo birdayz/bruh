@@ -21,7 +21,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
-use crate::{Agents, Entry, Life, ROOT, deliver, inbox_of};
+use crate::{Agents, Entry, Life, ROOT, check_life, deliver, inbox_of};
 
 /// Why an awaited request has no answer: the text its inbox reply would have
 /// carried — `lead was stopped`, `lead failed: …`, `lead was deleted`, `lead
@@ -120,8 +120,9 @@ impl Drop for Waiter {
 /// go: an answer that arrives afterwards, or that arrived and was never taken,
 /// enters the requester's inbox as an ordinary `[reply from NAME to #N]`, once, as if
 /// nothing had awaited it. Arrival and dropping are serialized, so an answer
-/// never reaches both places or neither. A resolved answer has been delivered;
-/// nothing goes to the inbox after that.
+/// never reaches both places or neither. A native take completes delivery;
+/// a script take is provisional until the script returns. If the script
+/// fails, times out or is cancelled, the answer instead goes to the inbox.
 ///
 /// Holding an `Answer` keeps no turn alive and no agent running: the agent
 /// works on whatever it is; this only decides where its answer goes.
@@ -131,6 +132,7 @@ pub struct Answer {
     generation: u64,
     agent: String,
     requester: String,
+    requester_life: Option<Life>,
     request: u64,
 }
 
@@ -141,6 +143,7 @@ impl Answer {
         generation: u64,
         agent: &str,
         requester: &str,
+        requester_life: Option<Life>,
         request: u64,
     ) -> Self {
         Answer {
@@ -149,7 +152,20 @@ impl Answer {
             generation,
             agent: agent.to_string(),
             requester: requester.to_string(),
+            requester_life,
             request,
+        }
+    }
+
+    /// Where an answer taken by a script goes if that script cannot return it.
+    pub(crate) fn settle(&self) -> Settle {
+        Settle {
+            agents: self.agents.clone(),
+            generation: self.generation,
+            agent: self.agent.clone(),
+            requester: self.requester.clone(),
+            requester_life: self.requester_life,
+            request: self.request,
         }
     }
 
@@ -194,11 +210,39 @@ impl Drop for Answer {
             self.agents.late_reply(
                 self.generation,
                 &self.requester,
+                self.requester_life,
                 &self.agent,
                 self.request,
                 text,
             );
         }
+    }
+}
+
+/// Fallback delivery for the answer a failed script already took.
+pub(crate) struct Settle {
+    agents: Agents,
+    generation: u64,
+    agent: String,
+    requester: String,
+    requester_life: Option<Life>,
+    request: u64,
+}
+
+impl bruh_core::execution::Settle for Settle {
+    fn lost(self: Box<Self>, value: Result<serde_json::Value, String>) {
+        let text = match value {
+            Ok(serde_json::Value::String(text)) | Err(text) => text,
+            Ok(other) => other.to_string(),
+        };
+        self.agents.late_reply(
+            self.generation,
+            &self.requester,
+            self.requester_life,
+            &self.agent,
+            self.request,
+            &text,
+        );
     }
 }
 
@@ -262,10 +306,19 @@ pub struct Started {
 }
 
 impl Agents {
-    /// An answer that arrived for an [`Answer`] dropped before taking it.
-    fn late_reply(&self, generation: u64, requester: &str, agent: &str, request: u64, text: &str) {
+    /// Inbox fallback for an untaken or abandoned provisional answer.
+    fn late_reply(
+        &self,
+        generation: u64,
+        requester: &str,
+        requester_life: Option<Life>,
+        agent: &str,
+        request: u64,
+        text: &str,
+    ) {
         let table = self.shared.table.lock().unwrap();
-        if table.generation != generation {
+        if table.generation != generation || check_life(&table, requester, requester_life).is_err()
+        {
             return;
         }
         if let Some(inbox) = inbox_of(&table, requester) {
