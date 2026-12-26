@@ -3707,14 +3707,13 @@ async fn drive(
             };
             let prior = slot.held_forward.take();
             let forwards = prior.is_some()
-                || (reply.is_ok()
-                    && !said_nothing
+                || (!said_nothing
                     && answer.is_empty()
                     && held.is_none()
                     && sources
                         .iter()
                         .any(|source| was_descendant(&table, source, &name)));
-            let forward_text = if reply.is_ok() && !said_nothing {
+            let forward_text = if !said_nothing {
                 Some(text.clone())
             } else {
                 prior.map(|(_, said)| said)
