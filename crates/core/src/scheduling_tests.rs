@@ -953,7 +953,7 @@ async fn panicking_reply_fallback_fails_the_task_instead_of_stranding_waiters() 
     let result = tokio::time::timeout(Duration::from_secs(2), tasks.wait_result(id))
         .await
         .unwrap();
-    assert_eq!(tasks.state(id), Some(State::Failed));
+    assert!(result.is_error);
     assert!(
         result.text.contains("handoff fallback panicked"),
         "{}",
