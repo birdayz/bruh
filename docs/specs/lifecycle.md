@@ -68,7 +68,7 @@ its processes running forever.
 | Phase | What happens | Where |
 |---|---|---|
 | **Hard** (`Drop`) | Abort tasks, drop futures; a dropped `process::Group` sends `SIGKILL` to its whole process group. Runs on cancellation, timeouts, a dropped owner, and during a panic's unwinding. | `process::Group`, `Tasks` (last handle), `Agent`, slot `Driver`, `Agents` owner |
-| **Graceful** (`async`, bounded) | Stop the turns of what is being ended (an agent being deleted or shut down takes no further step; its turn is held unpolled, not dropped, so its calls still reap their processes), close the scope (a process adopted into a closed scope is killed at once), signal every group it owns (normally `SIGTERM`) while the operations that started them still run to reap them, wait until each group is empty or `process::GRACE` (2 s) has passed, `SIGKILL` the rest, then abort/drop as above. | `Scope::terminate`, `Tasks::shutdown`, `Agents::shutdown`/`delete`, `process::shutdown`, frontends |
+| **Graceful** (`async`, bounded) | Stop the turns of what is being ended (once the driver observes retirement it holds the turn unpolled rather than dropping it, so its calls still reap their processes), close the scope (a process adopted into a closed scope is killed at once), signal every group it owns (normally `SIGTERM`) while the operations that started them still run to reap them, wait until each group is empty or `process::GRACE` (2 s) has passed, `SIGKILL` the rest, then abort/drop as above. | `Scope::terminate`, `Tasks::shutdown`, `Agents::shutdown`/`delete`, `process::shutdown`, frontends |
 
 Graceful stops overlap (at exit the root scope, a session's tasks and its
 agents are stopped at once, and every group is in the root too). A group is
@@ -87,10 +87,15 @@ signalled and before `delete` returns
 ([`Bruh.Lifecycle.Retire.turn_stopped_before_signal`](../../proofs/Bruh/Lifecycle/Retire.lean)),
 and it takes no step after either
 ([`Bruh.Lifecycle.Retire.retired_agent_is_silent`](../../proofs/Bruh/Lifecycle/Retire.lean)).
-A step is one poll of the turn: a poll already running when the turn is told
-to end runs to its next await. The agent's operations are not its turn: they
-keep running through the grace, a script among them, until their table is
-closed. A suspension tells every agent it retires to suspend first: it reads
+A turn step is one poll of the driver's biased `select!` that reaches the
+turn branch. It starts when the driver begins that poll, not when it polls
+the inner turn future. If the stop arrives after the driver checks for it,
+that same poll can still begin polling the turn even after `delete` returns.
+Once the driver observes the stop, it does not poll that turn again.
+
+The agent's operations are not its turn: they keep running through the grace,
+a script among them, until their table is closed.
+A suspension tells every agent it retires to suspend first: it reads
 the table and closes it to new agents in one step, so the agents it asks are
 the agents it retires
 ([`Bruh.Lifecycle.Tree.suspension_gains_no_agent`](../../proofs/Bruh/Lifecycle/Tree.lean),

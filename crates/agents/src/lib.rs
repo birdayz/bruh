@@ -534,10 +534,10 @@ async fn retire(mut slots: Vec<Slot>, grace: Duration) {
     }
 }
 
-/// Stop the turns of slots already out of the table. A stopped driver finds
-/// its slot gone and holds its turn unpolled until it is aborted: the turn
-/// takes no further step while its processes are signalled, and its calls
-/// still reap them.
+/// Tell the turns of slots already out of the table to stop. Once the
+/// driver observes the stop it finds its slot gone and holds the turn
+/// unpolled until abort, so its calls can still reap their processes.
+/// A select poll already past the stop check can still poll the turn.
 fn stop_retired(slots: &[Slot]) {
     for slot in slots {
         slot.stop.notify_one();
@@ -545,8 +545,8 @@ fn stop_retired(slots: &[Slot]) {
 }
 
 /// Retire `slots` in the background when a runtime is available; dropping
-/// them is the immediate fallback. Their turns are stopped before this
-/// returns, so a caller (`delete`) that has returned sees no further step.
+/// them is the immediate fallback. We send the stop before returning, but
+/// `delete` does not wait for an in-progress driver select poll to finish.
 fn retire_later(slots: Vec<Slot>) {
     if slots.is_empty() {
         return;

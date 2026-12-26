@@ -30,13 +30,14 @@
   `a_shut_down_agent_takes_no_further_step`
   (crates/agents/src/tests/lifecycle.rs:564-572).
 
-  What a step is. One poll of the turn's future by its driver, atomic here.
-  A poll already running on another thread when the turn is told to end began
-  before that, and is ordered before it here: it runs to its next await, and
-  that can be after `delete` has returned. The agent's operations are not the
-  turn: the workers of its calls keep running through the grace, which is how
-  their processes are reaped, and a script among them goes on until `retire`
-  closes the operation table (lib.rs:521-526).
+  A step is one poll of the driver's biased `select!` that reaches the turn
+  branch. We order it at the start of that poll, before the suspension and
+  stop checks. A stop sent after its check can therefore precede the inner
+  turn poll, even if `delete` has already returned when that inner poll
+  begins (#189). A poll that observes the stop takes no turn step.
+  The agent's operations are not the turn: the workers of its calls keep
+  running through the grace to reap their processes. A script among them
+  goes on until `retire` closes the operation table (lib.rs:521-526).
 -/
 import Bruh.Lifecycle.Basic
 
@@ -117,9 +118,8 @@ inductive Act where
   | suspendClose
   /-- `retire` on the slots taken (lib.rs:919). -/
   | suspendSignal
-  /-- The driver polls the turn: a tool's result is recorded, the model is
-      asked again, a tool is started. It polls the turn only in its select,
-      which is biased and takes the suspension request and the stop first
+  /-- One driver poll that reaches the turn branch. The biased select
+      checks suspension and stop before polling the turn
       (lib.rs:3655-3666); stopped with its slot gone, it holds the turn
       unpolled until it is aborted (lib.rs:3672-3684, `retired`,
       lib.rs:3249-3252). A retirement stop between turns leaves a permit
@@ -212,10 +212,9 @@ theorem turn_stopped_before_signal (acts : List Act) :
     | shutdown => exact h4 hrem hs
     | suspend => exact h8 hrem
 
-/-- **`retired_agent_is_silent`.** The turn takes no step once the agent's
-    processes are signalled, and none once `delete` has returned: a call
-    whose process was killed cannot hand its result to a turn that asks the
-    model again. -/
+/-- **`retired_agent_is_silent`.** Once the agent's processes are signalled
+    or `delete` returns, no new poll of its driver's select reaches the turn
+    branch. A poll already in progress can still have effects. -/
 theorem retired_agent_is_silent (acts : List Act) :
     (run apply {} acts).duringGrace = 0 ∧ (run apply {} acts).afterReturn = 0 :=
   ⟨(inv_run acts).grace, (inv_run acts).after⟩

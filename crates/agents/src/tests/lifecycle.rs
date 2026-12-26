@@ -555,9 +555,9 @@ async fn stopping_a_turn_leaves_its_background_process_running() {
     assert!(!group_exists(pgid));
 }
 
-/// Once `agents delete` has returned, the deleted agent takes no further step
-/// (#117): its turn is stopped before its processes are signalled, so a killed
-/// call cannot hand its result back to a turn that asks the model again. The
+/// A driver woken by its killed command after `agents delete` should see
+/// the stop before polling the turn again (#117). This does not exercise a
+/// stop arriving between branches of an ongoing select poll (#189). The
 /// stopped turn is held, not dropped, so its foreground command still gets
 /// `SIGTERM` and the grace, not an immediate `SIGKILL`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
