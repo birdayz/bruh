@@ -36,6 +36,55 @@ pub const SCRIPT_ENV: &str = "BRUH_MOCK_SCRIPT";
 
 pub use crate::tools::sleep::Sleep;
 
+/// A computer-routed tool's stand-in: its calls run on `remote`, it accepts
+/// being restored there, and its local executor is detached. For testing that
+/// wrappers forward the attachment (RFC 0035, `Fact::Attached`).
+pub struct Attached;
+
+/// [`Attached`]'s local executor.
+struct AttachedLocal;
+
+#[async_trait]
+impl crate::tool::Tool for AttachedLocal {
+    fn effect(&self) -> crate::tool::Effect {
+        crate::tool::Effect::Detached
+    }
+    async fn run(&self, _: serde_json::Value, _: &crate::tool::ToolCtx) -> crate::tool::ToolOut {
+        crate::tool::ToolOut::ok("local")
+    }
+}
+
+#[async_trait]
+impl crate::tool::Tool for Attached {
+    fn attached_computer(&self) -> Option<String> {
+        Some("remote".into())
+    }
+    fn restore_attachment(&self, computer: &str) -> bool {
+        computer == "remote"
+    }
+    fn local_executor(&self) -> Option<Arc<dyn crate::tool::Tool>> {
+        Some(Arc::new(AttachedLocal))
+    }
+    async fn run(&self, _: serde_json::Value, _: &crate::tool::ToolCtx) -> crate::tool::ToolOut {
+        crate::tool::ToolOut::err("routed")
+    }
+}
+
+/// Panics unless `wrapped`, a wrapper around [`Attached`], forwards where
+/// its calls run, restoring it, and its local executor: recovery finds the
+/// attachment only through these (issue #96).
+pub fn assert_forwards_the_attachment(wrapped: &dyn crate::tool::Tool) {
+    assert_eq!(wrapped.attached_computer().as_deref(), Some("remote"));
+    assert!(wrapped.restore_attachment("remote"));
+    assert_eq!(
+        wrapped
+            .local_executor()
+            .expect("the local executor")
+            .effect(),
+        crate::tool::Effect::Detached
+    );
+}
+
 /// Whether this process was started with a mock script.
 pub fn active() -> bool {
     std::env::var_os(SCRIPT_ENV).is_some()

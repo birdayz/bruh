@@ -222,7 +222,9 @@ already owns is left alone.
   reads as cut off. Without a local spool, or with arguments naming a computer,
   nothing proves where or whether it ran (it may have run on a computer the
   agent was attached to): it is reported lost like the tasks below, never run
-  again. When it ends,
+  again. One that did run here is reattached through the tool's local
+  executor, whatever computer the agent is attached to now (a computer the
+  journal restores is not connected, and would refuse it). When it ends,
   the usual completion notice reaches the model, unless one was delivered before
   the restart, and `tasks collect` with the old id returns its result. A task
   that finished while bruh was down is delivered the same way, at once.
@@ -387,7 +389,7 @@ signal does to a running turn depends on whether the human asked to stop
 
 | Signal | TUI, plain | One-shot |
 |---|---|---|
-| `SIGHUP`, `SIGTERM` | **suspend**: the turn is dropped without being recorded, so its journal still says it is running and the next executor (a daemon, or `bruh --resume`) continues it | stop |
+| `SIGHUP`, `SIGTERM` | **suspend**: the turn is dropped without being repaired or ended (only `Suspended` is recorded, so the next resume is not a crash attempt), so its journal still says it is running and the next executor (a daemon, or `bruh --resume`) continues it | stop |
 | `SIGINT`, `SIGQUIT` | stop: `TurnEnded(Stopped)`, terminal | stop |
 
 A closed terminal that the TUI notices first (its keys end) suspends the same
@@ -531,7 +533,11 @@ one-shot runs are executors only while the human is there (RFC 0035):
   `Agent::recover`, so a turn cut off by a
   crash continues once the frontend is up: calls that are safe to repeat run
   again, effectful ones are answered as lost, and a runtime note tells the model.
-  Known gap: #96.
+  Only a call that provably ran on this machine is run again here: a started
+  detached call (local `bash`) needs its spool in this journal's `.calls`, as
+  a task does above, and an agent the journal shows attached to a computer comes
+  back attached, not connected ([computers](computers.md#attachment)), so its
+  machine calls are refused rather than run on the controller.
   A fork copies the journal and never continues the source's turn; a one-shot run
   given a new prompt ends the cut-off turn (`Agent::resume`).
 - **Quitting mid-turn.** With a daemon answering on its socket (the `--socket`

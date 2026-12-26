@@ -114,19 +114,67 @@ fn accepted_inputs_accumulate_across_turns() {
 }
 
 #[test]
-fn only_a_started_effectful_call_is_lost() {
+fn a_started_call_is_rerun_only_when_safe() {
     for effect in [
         Effect::ReadOnly,
         Effect::Idempotent,
         Effect::Effectful,
         Effect::Detached,
     ] {
-        assert_eq!(Recover::of(false, effect), Recover::Run);
+        assert_eq!(Recover::of(false, effect, false), Recover::Run);
     }
-    assert_eq!(Recover::of(true, Effect::Effectful), Recover::Lost);
-    assert_eq!(Recover::of(true, Effect::ReadOnly), Recover::Run);
-    assert_eq!(Recover::of(true, Effect::Idempotent), Recover::Run);
-    assert_eq!(Recover::of(true, Effect::Detached), Recover::Run);
+    assert_eq!(Recover::of(true, Effect::Effectful, true), Recover::Lost);
+    assert_eq!(Recover::of(true, Effect::ReadOnly, false), Recover::Run);
+    assert_eq!(Recover::of(true, Effect::Idempotent, false), Recover::Run);
+    assert_eq!(Recover::of(true, Effect::Detached, true), Recover::Run);
+}
+
+/// Issue #96: no spool proves a detached call never ran *here*, not that it
+/// never ran: it may have run on a computer the agent was attached to.
+#[test]
+fn a_started_detached_call_without_its_spool_is_lost() {
+    assert_eq!(Recover::of(true, Effect::Detached, false), Recover::Lost);
+}
+
+/// Issue #97: recovery starting a cut-off call again is not progress.
+#[test]
+fn only_starting_a_new_call_resets_the_attempts() {
+    let started = |ids: &[&str]| {
+        SessionRecord::Durable(Fact::CallsStarted {
+            ids: ids.iter().map(|id| id.to_string()).collect(),
+        })
+    };
+    let mut state = Durable::fold(&[
+        SessionRecord::Durable(Fact::TurnStarted),
+        started(&["a"]),
+        SessionRecord::Durable(Fact::Resumed { attempt: 2 }),
+    ]);
+    state.apply(&started(&["a"]));
+    assert_eq!(state.attempts, 2, "a rerun is not progress");
+    state.apply(&started(&["a", "b"]));
+    assert_eq!(state.attempts, 0, "a call not started before is");
+}
+
+#[test]
+fn the_last_attachment_is_where_calls_run() {
+    let attached = |computer: &str| {
+        SessionRecord::Durable(Fact::Attached {
+            computer: computer.into(),
+        })
+    };
+    assert_eq!(Durable::fold(&[]).computer, None);
+    let state = Durable::fold(&[
+        attached("devbox"),
+        SessionRecord::Durable(Fact::TurnStarted),
+        SessionRecord::Durable(Fact::TurnEnded(Outcome::Done)),
+    ]);
+    assert_eq!(
+        state.computer.as_deref(),
+        Some("devbox"),
+        "it outlives turns"
+    );
+    let state = Durable::fold(&[attached("devbox"), attached("local")]);
+    assert_eq!(state.computer.as_deref(), Some("local"));
 }
 
 #[test]
@@ -141,6 +189,10 @@ fn facts_round_trip_through_json() {
         }),
         Fact::TurnEnded(Outcome::Done),
         Fact::Resumed { attempt: 2 },
+        Fact::Attached {
+            computer: "devbox".into(),
+        },
+        Fact::Suspended,
         Fact::InputAccepted {
             ids: vec!["i".into()],
         },

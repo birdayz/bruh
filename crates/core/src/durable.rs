@@ -44,8 +44,19 @@ pub enum Fact {
     CallsStarted { ids: Vec<String> },
     /// The turn is over. Committed in the same batch as its last records.
     TurnEnded(Outcome),
+    /// From this batch on the agent's calls run on `computer` (`local` after
+    /// a detach). Committed with the first batch after the agent's execution
+    /// target changed, so every call the model issues afterwards is journaled
+    /// after it. A call started in the same parallel group as the call that
+    /// attached may precede it: the spool rule of [`Recover::of`] covers that.
+    /// A replay puts the agent back there, not connected.
+    Attached { computer: String },
     /// An executor took over a turn that was cut off.
     Resumed { attempt: u32 },
+    /// The executor handed the running turn over in a graceful shutdown (a
+    /// daemon restart, a terminal sending its work to the background): the
+    /// next resume is a hand-off, not a crash attempt.
+    Suspended,
     /// Durable inbox entries accepted into history, by id. Committed in the
     /// batch that accepts them, so an entry is accepted once however often it
     /// is delivered.
@@ -103,6 +114,11 @@ pub struct Durable {
     pub attempts: u32,
     /// Calls of the running turn that may have started.
     pub started: BTreeSet<String>,
+    /// Where the agent's calls run, as last journaled; `None` when the
+    /// journal records none (a new journal, or one older than `Attached`): a
+    /// replay then leaves the agent where it is, except that a continued turn
+    /// runs on `local`, where it was issued.
+    pub computer: Option<String>,
     /// Every durable input id ever accepted.
     pub accepted: BTreeSet<String>,
     /// The outcome of the last turn that ended.
@@ -136,10 +152,16 @@ impl Durable {
                     self.attempts = 0;
                     self.started.clear();
                 }
+                // Starting a call is progress only the first time: recovery
+                // starts a cut-off call again, and a host that dies in it
+                // every time must still run out of attempts.
                 Fact::CallsStarted { ids } => {
+                    if ids.iter().any(|id| !self.started.contains(id)) {
+                        self.attempts = 0;
+                    }
                     self.started.extend(ids.iter().cloned());
-                    self.attempts = 0;
                 }
+                Fact::Attached { computer } => self.computer = Some(computer.clone()),
                 Fact::TurnEnded(outcome) => {
                     self.working = false;
                     self.attempts = 0;
@@ -147,6 +169,8 @@ impl Durable {
                     self.last = Some(outcome.clone());
                 }
                 Fact::Resumed { attempt } => self.attempts = *attempt,
+                // Only crashes count toward the bound.
+                Fact::Suspended => self.attempts = 0,
                 Fact::InputAccepted { ids } => {
                     self.accepted.extend(ids.iter().cloned());
                 }
@@ -214,11 +238,17 @@ pub enum Recover {
 }
 
 impl Recover {
-    pub fn of(started: bool, effect: Effect) -> Self {
+    /// `effect` is the tool's on the agent's journaled target, restored
+    /// first. `spooled`: the call's spool exists in this journal's `.calls`,
+    /// the only proof that a detached call ran here, under a supervisor it
+    /// can reattach to. Without it a started detached call may have run
+    /// anywhere (a computer the agent was attached to then) and is lost.
+    pub fn of(started: bool, effect: Effect, spooled: bool) -> Self {
         match (started, effect) {
             (false, _) => Self::Run,
-            (true, Effect::ReadOnly | Effect::Idempotent | Effect::Detached) => Self::Run,
-            (true, Effect::Effectful) => Self::Lost,
+            (true, Effect::ReadOnly | Effect::Idempotent) => Self::Run,
+            (true, Effect::Detached) if spooled => Self::Run,
+            (true, Effect::Detached | Effect::Effectful) => Self::Lost,
         }
     }
 }

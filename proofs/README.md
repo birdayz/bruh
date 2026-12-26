@@ -50,8 +50,8 @@ invariant and what follows from it; `Replay`, `CrashLoop`, `Phase`, `Inbox`,
 at a time (the lease is assumed), unique call ids, and a call as an id with an
 effect class; the provider and the working index are outside. The safety
 theorems assume `Stable eff`: a call's effect class is the same when it runs and
-when it is recovered, which today holds only for an agent that never attaches to
-another computer (#96). `Tasks` assumes that a task's facts ride in the batches
+when it is recovered, which held only for an agent that never attaches to
+another computer (#96, fixed by #123; the model has not followed yet). `Tasks` assumes that a task's facts ride in the batches
 the spec names; #102, #103 and #114 are the executions where they do not.
 
 **`Bruh.Config`.** `Managed` and `Drained` are generations, leases and the wait
@@ -86,8 +86,8 @@ the counterexample refuted is proved in its place.
 
 | Theorem | Issue |
 |---|---|
-| `Bruh.Durable.ran_there_then_here` | #96 |
-| `Bruh.Durable.rerun_crash_loop_unbounded` | #97 |
+| `Bruh.Durable.ran_there_then_here` | #96, fixed by #123; the model has not followed yet |
+| `Bruh.Durable.rerun_crash_loop_unbounded` | #97, fixed by #123; the model has not followed yet |
 | `Bruh.Config.Mcp.Mounts.collision_leaves_revoked_tools_published` | #99, fixed by #118; the model has not followed yet |
 | `Bruh.Lifecycle.Tasks.foreground_starvation`, `Bruh.Lifecycle.Tasks.handed_off_work_keeps_its_foreground_permit` | #101, fixed by #122; the model has not followed yet |
 | `Bruh.Lifecycle.TaskFacts.code_start_never_journaled` | #102 |

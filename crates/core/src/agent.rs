@@ -210,6 +210,10 @@ pub struct Agent {
     listed: bool,
     /// Calls a recovered turn runs before its next model step.
     recovering: Option<Vec<crate::state::PendingCall>>,
+    /// Where the journal last said this agent's calls run (its last
+    /// `Attached` fact; `None` is `local`). A commit that finds the routed
+    /// tools elsewhere journals where (RFC 0035).
+    journaled_computer: Option<String>,
     /// Why queued input could not be restored, reported on the next drive.
     durable_error: Option<String>,
 }
@@ -223,6 +227,9 @@ pub struct Recovery {
     pub rerun: Vec<crate::state::PendingCall>,
     /// Calls answered as lost: they may have partly run.
     pub lost: Vec<crate::state::PendingCall>,
+    /// The computer the journal had this agent attached to, now restored
+    /// without a connection: its machine calls are refused.
+    pub disconnected: Option<String>,
     /// Results invented by a replay that did not continue the turn.
     pub repairs: Vec<Item>,
     /// The turn was not resumed, and why.
@@ -261,6 +268,11 @@ impl Recovery {
             note.push_str(&format!(
                 "\n- Run again, because they had not started or are safe to repeat: {}.",
                 calls(&self.rerun)
+            ));
+        }
+        if let Some(computer) = &self.disconnected {
+            note.push_str(&format!(
+                "\n- You are attached to computer {computer}, which is not connected after the restart: your calls of tools that run on a computer (bash, read, write, edit, …) are refused, and none runs on the controller in their place, until you call compute.attach({{computer:'{computer}'}}) or compute.detach({{}}) inside script."
             ));
         }
         note.push_str("\nContinue where you left off.");
@@ -347,6 +359,7 @@ impl Agent {
             suspended: false,
             index_working: true,
             recovering: None,
+            journaled_computer: None,
             durable_error: None,
         };
         agent.compose_system();
@@ -653,6 +666,7 @@ impl Agent {
             self.inbox.set_durable_inbox(session.durable_inbox());
         }
         self.session = Some(session);
+        self.journaled_computer = None;
         self.refresh_scratchpad(None);
         self.attach_call_log();
         self.publish_snapshot();
@@ -779,7 +793,9 @@ impl Agent {
         self.plugins = plugins;
         self.state = state;
         self.startup_effort = None;
-        self.working = crate::durable::Durable::fold(self.records()).working;
+        let fold = crate::durable::Durable::fold(self.records());
+        self.working = fold.working;
+        self.restore_attachment(&fold, false);
         self.listed = self.working;
         self.inbox.new_session();
         self.inbox.set_settings(self.settings());
@@ -789,6 +805,32 @@ impl Agent {
         self.refresh_scratchpad(None);
         self.attach_call_log();
         self.reattach_tasks();
+    }
+
+    /// Put this agent back where its journal last recorded its calls ran
+    /// (docs/specs/computers.md): on a computer, attached and not connected,
+    /// since history never connects and nothing runs on the controller in
+    /// that computer's place; on `local`, detached from whatever this process
+    /// had attached. A journal that records nothing (new, or older than the
+    /// fact) leaves the agent where it is, and its next commit records that,
+    /// except that a turn being continued (`continuing`) runs where it was
+    /// issued: `local`. Returns the computer when the agent is on it without
+    /// a connection.
+    fn restore_attachment(
+        &mut self,
+        fold: &crate::durable::Durable,
+        continuing: bool,
+    ) -> Option<String> {
+        self.journaled_computer = fold.computer.clone();
+        let computer = match fold.computer.as_deref() {
+            Some(computer) => computer,
+            None if continuing => "local",
+            None => return None,
+        };
+        self.tools
+            .snapshot()
+            .restore_attachment(computer)
+            .then(|| computer.to_owned())
     }
 
     /// Take back the background tasks this session's journal recorded and did
@@ -837,15 +879,17 @@ impl Agent {
             // call again could run its command twice: it is reported lost.
             let args: serde_json::Value =
                 serde_json::from_str(&open.task.args).unwrap_or(serde_json::Value::Null);
-            let ran_here = |call: &str| {
-                args.get("computer").is_none()
-                    && crate::spool::task_spools(call)
-                        .iter()
-                        .any(|dir| crate::spool::calls_dir(&path).join(dir).exists())
-            };
+            let ran_here =
+                |call: &str| args.get("computer").is_none() && crate::spool::ran_here(&path, call);
+            // It ran here, so it is reattached here: through the tool's local
+            // executor, not wherever the agent is attached now (a computer
+            // restored from the journal, not connected, would refuse it).
+            // Only with `ran_here` as the evidence: the local executor is
+            // never a fallback for a call that may have run elsewhere.
             let tool = catalog
                 .get(&open.task.tool)
-                .filter(|_| catalog.effect(&open.task.tool) == crate::tool::Effect::Detached)
+                .map(|tool| tool.local_executor().unwrap_or(tool))
+                .filter(|tool| tool.effect() == crate::tool::Effect::Detached)
                 .filter(|_| open.task.call.as_deref().is_some_and(ran_here));
             match (tool, open.task.call.as_deref()) {
                 (Some(tool), Some(call)) => {
@@ -896,10 +940,22 @@ impl Agent {
     }
 
     /// Suspend for a host shutdown (RFC 0035): drop whatever is in flight
-    /// without recording anything, so the journal still says the turn is
-    /// running and the next executor continues it. Nothing more is
-    /// committed through this agent.
+    /// without repairing anything, so the journal still says the turn is
+    /// running and the next executor continues it. The one record is
+    /// `Suspended`, so the next executor's resume is not counted as a crash
+    /// attempt: a long detached command survives any number of graceful
+    /// restarts. Nothing more is committed through this agent.
     pub fn suspend(&mut self) {
+        if self.working && !self.suspended {
+            // Best effort: without it the next resume counts as an attempt,
+            // which is the conservative side.
+            let _ = commit_records(
+                &mut self.session,
+                &mut self.plugins,
+                &[SessionRecord::Durable(crate::durable::Fact::Suspended)],
+                &crate::event::channel().0,
+            );
+        }
         self.suspended = true;
         self.recovering = None;
         self.state.abandon();
@@ -1023,12 +1079,16 @@ impl Agent {
             std::mem::replace(&mut self.state, state),
         );
         self.startup_effort = None;
-        self.working = crate::durable::Durable::fold(self.records()).working;
+        let fold = crate::durable::Durable::fold(self.records());
+        self.working = fold.working;
         self.listed = self.working;
         if writer.is_some() {
             self.session = writer;
             self.session_detached = false;
         }
+        // The live attachment is this process's; the journal says where its
+        // history ran. The agent goes where the journal says.
+        self.restore_attachment(&fold, false);
         self.inbox
             .finish_message_turn(crate::messaging::OutcomeStatus::Completed, "");
         self.inbox.new_session_at(
@@ -1139,14 +1199,27 @@ impl Agent {
             }
         }
         let attempt = fold.attempts + 1;
+        // Where the calls ran first: a tool's effect class is its class on
+        // that target, and a call cut off on a computer is never local.
+        let disconnected = self.restore_attachment(&fold, true);
         let mut recovery = Recovery {
             attempt,
+            disconnected,
             ..Recovery::default()
         };
         let catalog = self.tools.snapshot();
+        // The call's own spool, or its task's (`background: true`), whose
+        // receipt may not be journaled yet: either proves it ran here.
+        let journal = self.session_path().map(Path::to_path_buf);
+        let spooled = |id: &str| {
+            journal
+                .as_deref()
+                .is_some_and(|journal| crate::spool::ran_here(journal, id))
+        };
         let mut out = Vec::new();
         for call in state.pending() {
-            match Recover::of(fold.started.contains(&call.id), catalog.effect(&call.name)) {
+            let started = fold.started.contains(&call.id);
+            match Recover::of(started, catalog.effect(&call.name), spooled(&call.id)) {
                 Recover::Run => recovery.rerun.push(call),
                 Recover::Lost => {
                     let mut done = Done::err(LOST);
@@ -3154,19 +3227,36 @@ impl Agent {
             })
             .collect();
         let tasks = self.tasks.take_facts(&results);
+        // Where this agent's calls run goes with the first batch after it
+        // changed: with the result of the call that attached or detached, so
+        // nothing the model issues afterwards is journaled without it, and
+        // a replay never runs on the controller what was meant for a computer.
+        let attached = self.session.as_ref().and_then(|_| {
+            let now = self.tools.snapshot().attached_computer()?;
+            (now != self.journaled_computer.as_deref().unwrap_or("local")).then_some(now)
+        });
         let started;
-        let records = if starts || !tasks.facts.is_empty() {
+        let records = if starts || !tasks.facts.is_empty() || attached.is_some() {
             started = starts
                 .then_some(SessionRecord::Durable(crate::durable::Fact::TurnStarted))
                 .into_iter()
                 .chain(records.iter().cloned())
                 .chain(tasks.facts.into_iter().map(SessionRecord::Durable))
+                // Last: a batch is atomic, so where in it does not matter to
+                // the fold, and a turn's input stays right after TurnStarted
+                // (`input_record`).
+                .chain(attached.clone().map(|computer| {
+                    SessionRecord::Durable(crate::durable::Fact::Attached { computer })
+                }))
                 .collect::<Vec<_>>();
             started.as_slice()
         } else {
             records
         };
         commit_records(&mut self.session, &mut self.plugins, records, tx)?;
+        if attached.is_some() {
+            self.journaled_computer = attached;
+        }
         // Settled tasks are journaled now: their spools have nothing left to
         // tell a later executor.
         if !tasks.spools.is_empty()

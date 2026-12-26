@@ -3550,8 +3550,9 @@ impl Conversation {
     }
 
     /// Close for a host shutdown (RFC 0035): the turn the root is running is
-    /// suspended, not stopped. Nothing is recorded about it, so its journal
-    /// still says it is running and the next executor continues it. What the
+    /// suspended, not stopped. Only `Suspended` is recorded (the next resume
+    /// is a hand-off, not a crash attempt), so its journal still says it is
+    /// running and the next executor continues it. What the
     /// turn started still dies with the host, at the same grace; recovery
     /// answers such calls as lost or runs them again.
     pub(crate) async fn suspend(&self) {

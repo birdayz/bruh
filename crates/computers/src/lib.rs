@@ -659,7 +659,8 @@ impl Link {
 
 /// One agent's execution target: `local` until it attaches a computer.
 /// Held by the agent's own routed tools and compute methods, so it goes away
-/// with the agent; a later agent of the same name starts on `local`.
+/// with the agent; a later agent of the same name starts on `local`, unless
+/// it replays a journal that recorded a computer ([`Attachment::restore`]).
 pub struct Attachment {
     agent: String,
     /// A spawn-time pin, fixed for the agent's life.
@@ -692,6 +693,42 @@ impl Attachment {
         // The previous link may be the last reference: drop it unlocked.
         let previous = std::mem::replace(&mut *self.link.lock().unwrap(), link);
         drop(previous);
+    }
+    /// Back on `id` as a journal recorded, never connecting: a link with no
+    /// computer, as a revoked one leaves, unless the agent already holds a
+    /// link to `id` or is pinned; `local` detaches. Whether it is now on
+    /// `id`, not connected.
+    fn restore(&self, id: &str) -> bool {
+        if id == "local" {
+            if self.pin.lock().unwrap().is_none() {
+                self.set(None);
+            }
+            return false;
+        }
+        if self.pin.lock().unwrap().is_none() {
+            let held = self
+                .link
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|link| link.id == id);
+            if !held {
+                self.set(Some(Arc::new(Link {
+                    id: id.to_owned(),
+                    endpoint: String::new(),
+                    identity: None,
+                    cwd: PathBuf::new(),
+                    computer: Mutex::new(None),
+                })));
+            }
+        }
+        let connected = self
+            .link
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|link| link.id == id && link.computer().is_some());
+        self.target() == id && !connected
     }
     fn may_change_to(&self, id: &str) -> Result<()> {
         match self.pin.lock().unwrap().as_deref() {
@@ -1374,7 +1411,7 @@ impl Routed {
         };
         let Some(computer) = link.computer() else {
             return Err(format!(
-                "computer {expected} was disconnected; no new calls are accepted until compute.attach({{computer:'{expected}'}}) or compute.detach({{}}); no local fallback"
+                "computer {expected} was disconnected (revoked, or bruh restarted) and this call did not run; no new calls are accepted until compute.attach({{computer:'{expected}'}}) or compute.detach({{}}); no local fallback"
             ));
         };
         if self.local_only || !matches!(self.name.as_str(), "bash" | "read" | "write" | "edit") {
@@ -1455,6 +1492,19 @@ impl Tool for Routed {
             Ok(target) if target.computer.is_none() => self.local.effect(),
             _ => bruh_core::tool::Effect::Effectful,
         }
+    }
+    fn attached_computer(&self) -> Option<String> {
+        Some(self.agent.target())
+    }
+    fn restore_attachment(&self, computer: &str) -> bool {
+        let restored = self.agent.restore(computer);
+        self.inner.changed();
+        restored
+    }
+    /// A supervised command that provably ran here is reattached here,
+    /// whatever the agent is attached to now.
+    fn local_executor(&self) -> Option<Arc<dyn Tool>> {
+        Some(self.local.local_executor().unwrap_or_else(|| self.local.clone()))
     }
     fn output_schema(&self) -> Option<Value> {
         self.local.output_schema()
@@ -1727,6 +1777,7 @@ mod tests {
 
     mod commits;
     mod diagnostics;
+    mod recovery;
     mod scopes;
 
     struct Memory(Mutex<BTreeMap<PathBuf, Vec<u8>>>);

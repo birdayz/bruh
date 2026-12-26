@@ -27,7 +27,7 @@ journal *is* the execution state, and resuming is not a special path.
    work and whose lease is free, and moves it one step. Starting, resuming after
    a crash and adopting an abandoned session are the same rule.
 4. **Best effort, honestly reported.** Nothing that is unsafe to repeat runs
-   twice. Known gap: #96. What cannot be known is reported to the model as
+   twice. What cannot be known is reported to the model as
    unknown, never guessed.
 5. **Terminal is terminal.** Stopped, failed and finished turns are never
    resumed. Only a new input starts work again.
@@ -65,10 +65,18 @@ treats it as such; dropping the clause strands the parent).
 | (all calls done) | | `Calls → Ready` |
 | `TurnEnded(outcome)` | one batch | open calls `cancelled`, processes killed, a child's reply to its request committed to its outbox |
 | `Resumed(attempt)` | when an executor takes a non-terminal agent | counts toward the crash-loop bound |
+| `Suspended` | when a graceful shutdown hands a running turn over | the next `Resumed` is a hand-off, not a crash: resets the attempt count |
+| `Attached(computer)` | with the first batch after the agent's execution target changed | where its calls run; a replay restores it (a computer: attached, not connected); not progress |
 
 Every batch is atomic (`append_records`). Progress facts reset the attempt count.
+A `CallStarted` is progress only for a call not started before: recovery
+starting a cut-off call again is not, or a host that dies in that call every
+time would never run out of attempts. A graceful hand-off (`Suspended`) is
+not a crash either: it resets the count, so a long detached command survives
+any number of daemon restarts, while a host that keeps crashing still runs out.
 
-The table is the design's vocabulary and the TLA+ model's. The implementation
+The table is the design's vocabulary and the TLA+ model's, except `Suspended`
+and `Attached`, which the model does not have. The implementation
 writes fewer facts, listed under
 [How the implementation maps to the model](#how-the-implementation-maps-to-the-model):
 one `CallsStarted { ids }` for a group of calls where the table has a
@@ -88,7 +96,8 @@ An executor that takes an agent acts only on the fold:
 | call `Started`, read-only | run it again |
 | call `Started`, idempotent | run it again: its tool declares that the same call, repeated, changes nothing more |
 | call `Started`, effectful | answer `lost: may have partly run`; the model decides |
-| call `Started`, detached | reattach to its supervisor (its recorded exit, or wait for it); spawn it if it never started; answer `lost` if it was killed before it recorded an exit |
+| call `Started`, detached | reattach to its supervisor (its recorded exit, or wait for it); answer `lost` if it was killed before it recorded an exit, or if no local spool proves it ran here (also one cut off between `CallStarted` and creating its spool: safe, if pessimistic) |
+| any call of an agent journaled as attached to a computer | the agent comes back attached, not connected: a started machine call is `lost`, an unstarted one is refused (it never ran), and nothing runs on the controller in its place |
 | `Waiting` | nothing: the reply arrives through the inbox |
 | outbox not acknowledged | deliver again; the recipient deduplicates |
 
@@ -102,7 +111,8 @@ Each tool declares one, defaulting to effectful:
 - **effectful** — `bash` in-process, deploys: never rerun.
 - **detached** — local commands under a supervisor. The supervisor writes a
   spool (`<journal>.calls/<id>/{pid,stdout,stderr,exit}`) *before* exec, so
-  "no spool" proves "never started". A daemon handing its work to the next one
+  "no spool" proves "never started *here*": a started call without one is
+  answered as lost, since it may have run on a computer. A daemon handing its work to the next one
   leaves the command running; the next one reattaches and reads the real exit
   status. Any other exit (a crash, the TUI) still kills it, and a command killed
   before it recorded an exit is reported lost.
@@ -159,7 +169,7 @@ checked (`Executors = {"tui"}` and `{"daemon", "tui"}`).
 - A turn resumed `MaxAttempts` (3) times without a progress fact ends
   `Failed` ("not resumed after a restart: 3 attempts made no progress"), and
   the human is told. With unbounded crashes this still terminates, because
-  progress facts are finite. Known gap: #97.
+  progress facts are finite; a graceful hand-off (`Suspended`) is not counted.
 - Work older than 24 h is not resumed automatically.
 - A resumed turn receives a runtime note ("[bruh restarted] … your turn was
   resumed (attempt 1 of 3)", then the calls that were cut off and may have
@@ -262,11 +272,13 @@ coarse, or out of date, to see what the code does:
 1. `Accept` and `Sample` count as progress. The code has no `StepStarted`, and
    an accepted input does not reset the attempt count.
 2. `Retry` and `Spawn` write nothing. The code commits `CallsStarted` again
-   for a call it runs again, and that fact resets the attempt count. With
-   bounded exits the liveness check cannot notice. Known gap: #97.
-3. A call's effect kind is a constant. In the code it is what the tool catalog
-   reports when the journal is recovered, which depends on what the agent is
-   attached to at that moment. Known gap: #96.
+   for a call it runs again; that resets the attempt count only for a call not
+   started before, so a rerun is no progress, as in the model. A graceful
+   hand-off writes `Suspended`, which resets it; the model counts only the
+   other exits.
+3. A call's effect kind is a constant. In the code it is the tool's class on
+   the agent's journaled target (`Attached`), which recovery restores before
+   it classifies, plus the spool rule for detached calls.
 4. Calls start and finish one at a time. The code starts a group with one
    fact, which is as safe, and commits the group's results together, once
    every call of it has returned. Known gap: #114.
@@ -291,9 +303,11 @@ that change what recovery may do (`bruh_core::durable`):
 | Fact | Committed | Model step |
 |---|---|---|
 | `TurnStarted` | prepended to the first batch that leaves rest (the accepted input) | `Accept` from `Idle`/`Ended` |
-| `CallsStarted { ids }` | before a batch group of calls runs | `StartCall` |
+| `CallsStarted { ids }` | before a batch group of calls runs, rerun calls included; resets the attempt count only when it names a call not started before | `StartCall` |
+| `Attached { computer }` | in the first batch after the agent's execution target changed (`local` after a detach): with the result of the call that attached, at the latest with the `CallsStarted` of a call that runs there | where calls run (not modelled in TLA+) |
 | `TurnEnded(Done \| Stopped \| Failed)` | with the turn's last records; with an interruption's repairs | `EndTurn`, `Complete` (final) |
 | `Resumed { attempt }` | by `Agent::recover`, before anything else it writes | `Acquire` of a working agent |
+| `Suspended` | by `Agent::suspend`, the only record of a graceful shutdown; resets the attempt count | a daemon hand-off exit (the model's crash count counts only the others) |
 | `InputAccepted { ids }` | in the batch that accepts durable inbox entries | `Accept` |
 | `RequestAccepted { from, id }` / `Replied { id }` | with an accepted request / after its reply is in the requester's inbox. Known gap: #110. | the outbox of a reply |
 | `RequestHeld { id, task }` | after a turn that holds request `id` for background task `task` ends; cleared by `Replied` | the outbox of a reply (not modelled) |
@@ -303,7 +317,7 @@ There is no `StepStarted`: recovery treats "ready" and "sampling" alike (send
 the request again), so the fact would only cost a write per step. Assistant
 items and tool results are the model's `Complete` and `Finish`; they, not
 inputs, reset the attempt count, so a turn that crashes the host on every
-attempt still runs out of attempts. Known gap: #97. A result is committed when
+attempt still runs out of attempts. A result is committed when
 its call has returned. Known gap: #114 (the results of a group of calls are
 committed together, once every call of the group has returned).
 
@@ -312,13 +326,33 @@ committed together, once every call of the group has returned).
   on `--resume`, the picker and session switches. Plain `resume` (forks,
   one-shot) ends a cut-off turn as `Stopped`.
 - **Suspend** is `driver::Root::suspend`, `Agent::suspend` and
-  `Agents::suspend`: the loop ends without repairing or recording anything,
-  and `process::suspend_detached` leaves supervised commands running.
+  `Agents::suspend`: the loop ends without repairing anything, recording only
+  `Suspended`, and `process::suspend_detached` leaves supervised commands
+  running.
 - **Effect classes**: `Tool::effect`; `read`, `sleep` and `speech` are
   read-only, `write` and `skills` idempotent, local `bash` detached, everything
   else effectful. MCP tools map `readOnlyHint` and `idempotentHint` (with
-  `destructiveHint: false`). A tool routed to another computer is effectful
-  whatever its class here ([core tools](../specs/core-tools.md#effect-class)).
+  `destructiveHint: false`). The class is the tool's on its current target: a
+  machine tool routed to a computer, or refused because its computer is not
+  connected, is effectful ([core tools](../specs/core-tools.md#effect-class)).
+  Recovery first restores the journaled target (`Tool::restore_attachment`),
+  so a call cut off on a computer is never classified as local. A started
+  detached call without its spool (its own, or its task's
+  `<call dir>.task` for `background: true`) is lost: no spool proves it never ran
+  *here*, not that it never ran. That rule carries weight: `Attached` rides
+  the batch after the change, so a `bash` in the same parallel group as the
+  `script` that attached can run on the computer while the journal still
+  says `local`. `Attached` is not write-ahead: a machine call that is
+  neither effectful nor detached (only `write`, which is exclusive) and is
+  in flight while a background script changes the target can, after an exit
+  before its result commits, run again on the journal's older target.
+  Accepted as residual; closing it would mean journaling the target before
+  any call uses it. A started call and an unstarted one never share a group
+  when recovery batches the calls again (groups run one after another, so
+  only the last started group can have calls left, and what ended it is
+  exclusive), which keeps a `script` that attaches from racing a rerun
+  `bash`. That assumes each tool's scheduling class is the same at recovery
+  as when the step ran; an unknown tool is exclusive, the safe direction.
 - **Detached bash**: a POSIX `sh` supervisor writes
   `<journal>.calls/<call id>/{pid,stdout,stderr,exit}` before the command
   runs. Rerunning the call reattaches: a recorded exit is returned without

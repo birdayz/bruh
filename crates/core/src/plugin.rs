@@ -820,6 +820,20 @@ impl Tool for OwnedTool {
             reject_machine_arg: self.reject_machine_arg,
         }))
     }
+    fn attached_computer(&self) -> Option<String> {
+        self.inner.attached_computer()
+    }
+    fn restore_attachment(&self, computer: &str) -> bool {
+        self.inner.restore_attachment(computer)
+    }
+    fn local_executor(&self) -> Option<Arc<dyn Tool>> {
+        Some(Arc::new(Self {
+            owner: self.owner.clone(),
+            inner: self.inner.local_executor()?,
+            immediate: self.immediate,
+            reject_machine_arg: self.reject_machine_arg,
+        }))
+    }
     fn supports_nested(&self) -> bool {
         self.inner.supports_nested()
     }
@@ -1392,6 +1406,16 @@ mod pending_tests {
             owned(Arc::new(Once(Mutex::new(None)))).effect(),
             crate::tool::Effect::Effectful
         );
+    }
+
+    #[test]
+    fn owned_wrapper_forwards_the_attachment() {
+        crate::mock::assert_forwards_the_attachment(&OwnedTool {
+            owner: "test".into(),
+            inner: Arc::new(crate::mock::Attached),
+            immediate: false,
+            reject_machine_arg: false,
+        });
     }
 
     async fn wrapped(out: ToolOut) -> Pending {
