@@ -504,7 +504,10 @@ async fn a_held_request_whose_task_is_cancelled_outside_a_turn_is_answered() {
     let tasks = factory.tasks("worker");
     let id = tasks.parse_public_id(&held.task).unwrap();
     assert!(tasks.cancel(id));
-    until("the held request is answered", || !root.pending_users().is_empty()).await;
+    until("the held request is answered", || {
+        !root.pending_users().is_empty()
+    })
+    .await;
     idle(agents).await;
     assert_eq!(
         root.pending_users(),
@@ -580,7 +583,10 @@ async fn a_request_dropped_before_it_was_read_is_answered() {
     let s = session(script(serde_json::json!([
         { "agent": "worker", "text": "noted" },
     ])));
-    s.agents.create(ROOT, create_request("worker")).await.unwrap();
+    s.agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
     s.agents.create(ROOT, create_request("peer")).await.unwrap();
     s.agents.send(ROOT, "worker", "do it").unwrap();
     {

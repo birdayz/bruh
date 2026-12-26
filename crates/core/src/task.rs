@@ -553,7 +553,11 @@ struct Origin {
 /// `request #7`, or `requests #7, #8`.
 pub fn requests_named(ids: &[u64]) -> String {
     let list: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
-    let noun = if ids.len() == 1 { "request" } else { "requests" };
+    let noun = if ids.len() == 1 {
+        "request"
+    } else {
+        "requests"
+    };
     format!("{noun} {}", list.join(", "))
 }
 
@@ -1752,7 +1756,10 @@ mod tests {
             Done::ok("built")
         });
         state_is(&tasks, id, State::Running).await;
-        let output = tasks.activity().output(id).expect("a visible task has output");
+        let output = tasks
+            .activity()
+            .output(id)
+            .expect("a visible task has output");
         let mut changes = output.subscribe();
         tokio::time::timeout(Duration::from_secs(2), async {
             while output.read(0).end == 0 {

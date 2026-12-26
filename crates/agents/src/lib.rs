@@ -3621,12 +3621,9 @@ async fn drive(
                         .pending
                         .drain(..)
                         .partition(|request| never_read.contains(&request.id));
-                    let (answer, keep): (Vec<_>, Vec<_>) =
-                        rest.into_iter().partition(|request| {
-                            request.carried
-                                || request.held.is_some()
-                                || ids.contains(&request.id)
-                        });
+                    let (answer, keep): (Vec<_>, Vec<_>) = rest.into_iter().partition(|request| {
+                        request.carried || request.held.is_some() || ids.contains(&request.id)
+                    });
                     match (!answer.is_empty())
                         .then(|| slot.operations.waited_on())
                         .flatten()
