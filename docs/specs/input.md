@@ -400,10 +400,11 @@ When the journal commit of an accepted entry fails, acceptance stops there: that
 entry is marked discarded, and the still-queued entries after it go back to the
 front of the queue in their order. Revoked or withdrawn input is not restored
 ([`Bruh.Loop.Inbox.commit_failure_keeps_slice_tail`](../../proofs/Bruh/Loop/Inbox.lean)).
-The session is poisoned and has to be reopened, into a fresh queue. When the
-commit that fails is the batch of task notices claimed so far, those notices'
-markers are discarded and not put back; the entry that was to follow is queued
-again.
+The session is poisoned and has to be reopened. Replay restores unaccepted
+entries from the durable inbox; resetting the queue for replay of the current
+journal must not delete those entries. When the commit that fails is the batch
+of task notices claimed so far, those notices' markers are discarded and not
+put back; the entry that was to follow is queued again.
 
 ## The root's loop
 

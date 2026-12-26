@@ -1107,6 +1107,8 @@ impl Inbox {
     pub(crate) fn generation(&self) -> u64 {
         self.inner.queue.lock().unwrap().generation
     }
+    /// Reset the generation before replaying the current journal. Keep its
+    /// unaccepted durable entries on disk for replay to read again.
     pub(crate) fn new_session(&self) {
         self.replace_session_identity(None);
     }
@@ -1128,6 +1130,7 @@ impl Inbox {
         #[cfg(not(test))]
         let _settlement = self.inner.message_settlement.lock().unwrap();
         let mut queue = self.inner.queue.lock().unwrap();
+        let replay_current = session.is_none();
         if let Some((path, durable)) = session {
             queue.session_path = path;
             queue.durable = durable;
@@ -1162,7 +1165,7 @@ impl Inbox {
         let mut forgotten = Vec::new();
         queue.entries.retain(|entry| {
             let keep = matches!(entry.entry, Entry::TaskFinished(_) | Entry::Plugin { .. });
-            if !keep {
+            if !keep && !replay_current {
                 forgotten.extend(entry.stored.clone());
             }
             keep
