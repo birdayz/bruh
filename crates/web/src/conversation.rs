@@ -3529,10 +3529,9 @@ impl Conversation {
         self.close_as(false).await;
     }
 
-    /// The first step of a host shutdown, taken for every conversation
-    /// before any of them starts a grace: the root's loop ends and a running
-    /// turn is suspended where it is, so no turn takes another step while
-    /// processes anywhere are being signalled.
+    /// Request suspension of this conversation's root turn. The host does this
+    /// for every root before starting the individual closes; each close handles
+    /// its own child agents.
     pub(crate) fn halt_for_suspend(&self) {
         self.mark_closing();
         self.suspend.store(true, Ordering::SeqCst);
@@ -4257,8 +4256,8 @@ impl Hub {
     }
 
     /// Every conversation closes at once, so the bound is one grace, not
-    /// one per conversation (lifecycle.md). A suspension halts every root's
-    /// turn before any grace starts.
+    /// one per conversation (lifecycle.md). A suspension requests every root
+    /// to suspend before starting the individual closes.
     async fn end_all(&self, suspend: bool) {
         let all: Vec<_> = {
             let mut live = self.live.lock().unwrap();
