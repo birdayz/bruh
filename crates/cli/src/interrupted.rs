@@ -93,6 +93,72 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_started_during_stale_cleanup_is_reported_by_the_next_scan() {
+        use bruh_core::durable::Fact;
+        use bruh_core::session::{Loaded, Meta, SessionRecord, SessionWriter};
+        use bruh_core::session_store::{SessionInfo, SessionPage, SessionQuery};
+        use bruh_session_store::JsonlStore;
+
+        struct Interleaved(JsonlStore);
+        impl SessionStore for Interleaved {
+            fn create(&self, path: &Path, meta: &Meta) -> anyhow::Result<Box<dyn SessionWriter>> {
+                self.0.create(path, meta)
+            }
+            fn open(&self, path: &Path) -> anyhow::Result<Box<dyn SessionWriter>> {
+                self.0.open(path)
+            }
+            fn load(&self, path: &Path) -> anyhow::Result<Loaded> {
+                self.0.load(path)
+            }
+            fn list(&self, query: &SessionQuery) -> anyhow::Result<SessionPage> {
+                self.0.list(query)
+            }
+            fn metadata(&self, path: &Path) -> anyhow::Result<SessionInfo> {
+                self.0.metadata(path)
+            }
+            fn rename(
+                &self,
+                path: &Path,
+                revision: u64,
+                name: Option<&str>,
+            ) -> anyhow::Result<SessionInfo> {
+                self.0.rename(path, revision, name)
+            }
+            fn reconcile(&self) -> anyhow::Result<Vec<String>> {
+                self.0.reconcile()
+            }
+            fn working(&self) -> anyhow::Result<Vec<PathBuf>> {
+                self.0.working()
+            }
+            fn forget_working(&self, path: &Path) -> anyhow::Result<()> {
+                // The scan released its lease. Let another writer start a turn
+                // and disappear before the stale cleanup reaches the store.
+                let mut writer = self.0.open(path)?;
+                writer.set_working(true)?;
+                writer.append_records(&[SessionRecord::Durable(Fact::TurnStarted)])?;
+                drop(writer);
+                self.0.forget_working(path)
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Interleaved(JsonlStore::new(dir.path()).unwrap());
+        let path = dir.path().join("sessions/stale.jsonl");
+        let meta = Meta {
+            provider: bruh_core::provider::ProviderId::default_instance("mock"),
+            model: "mock-1".into(),
+            cwd: dir.path().display().to_string(),
+        };
+        let mut writer = store.create(&path, &meta).unwrap();
+        writer.set_working(true).unwrap();
+        let path = writer.path().to_path_buf();
+        drop(writer);
+        assert!(find(&store, None).is_empty());
+        assert!(Durable::fold(&store.load(&path).unwrap().records).working);
+        assert_eq!(find(&store, None), [path]);
+    }
+
+    #[test]
     fn an_agents_journal_is_not_offered() {
         assert!(is_agent_journal(Path::new(
             "/h/sessions/agents/root/a.jsonl"

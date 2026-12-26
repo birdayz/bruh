@@ -711,6 +711,7 @@ mod tests {
         let (memory, mut writer, store, path) = setup();
         let order = std::sync::atomic::Ordering::Relaxed;
         memory.4.store(true, order);
+        writer.append_records(&[usage()]).unwrap();
         writer.set_working(true).unwrap();
         assert!(store.rename(&path, 0, Some("named")).is_err());
         assert!(writer.created());
@@ -719,7 +720,13 @@ mod tests {
         memory.4.store(false, order);
         writer.append(&Item::user("hello")).unwrap();
         assert_eq!(*memory.3.lock().unwrap(), [0, 0, 0]);
-        assert_eq!(memory.0.lock().unwrap()[&path].0.len(), 1);
+        let journals = memory.0.lock().unwrap();
+        let groups = &journals[&path].0;
+        assert_eq!(groups.len(), 1);
+        assert!(matches!(
+            groups[0].as_slice(),
+            [SessionRecord::Usage(_), SessionRecord::Item(_)]
+        ));
     }
 
     #[test]

@@ -922,9 +922,16 @@ async fn failing_to_mark_leaves_the_turn_unstarted() {
     let provider = Script::new(vec![vec![Item::assistant("done")]]);
     let session = RecordingSession::default();
     let mut agent = agent(provider).with_session(Box::new(CannotMark(session.clone())));
+    let request = Fact::RequestAccepted {
+        from: "root".into(),
+        id: "7".into(),
+    };
+    assert!(agent.record_fact(request.clone()).is_err());
     let (tx, _rx) = crate::event::channel();
     assert!(agent.run("go", &tx).await.is_err());
-    assert!(!facts(&journal(&session)).contains(&Fact::TurnStarted));
+    let saved = journal(&session);
+    assert!(!facts(&saved).contains(&Fact::TurnStarted));
+    assert!(!facts(&saved).contains(&request));
 }
 
 /// A journal that remembers what the working index was told and has a
@@ -1039,7 +1046,9 @@ async fn a_one_shot_repair_clears_an_inherited_marker_without_marking_its_turn()
     agent
         .resume(vec![
             SessionRecord::Durable(Fact::TurnStarted),
-            SessionRecord::Item(Item::user("interrupted")),
+            SessionRecord::Item(Item::user("earlier")),
+            SessionRecord::Item(Item::assistant("done")),
+            SessionRecord::Durable(Fact::TurnEnded(Outcome::Done)),
         ])
         .unwrap();
     // The writer had a marker before the one-shot took over, so replay
@@ -1047,6 +1056,28 @@ async fn a_one_shot_repair_clears_an_inherited_marker_without_marking_its_turn()
     assert_eq!(*index.lock().unwrap(), [false]);
     agent.run("go", &crate::event::channel().0).await.unwrap();
     assert_eq!(*index.lock().unwrap(), [false]);
+}
+
+#[test]
+fn a_one_shot_does_not_remove_an_inherited_marker_for_an_owed_reply() {
+    let index = Arc::new(std::sync::Mutex::new(vec![true]));
+    let mut agent = agent(Script::new(vec![])).with_session(Box::new(Indexed(
+        RecordingSession::default(),
+        index.clone(),
+    )));
+    agent.set_working_index(false);
+    agent
+        .resume(vec![
+            SessionRecord::Durable(Fact::TurnStarted),
+            SessionRecord::Item(Item::user("interrupted")),
+            SessionRecord::Durable(Fact::RequestAccepted {
+                from: "root".into(),
+                id: "7".into(),
+            }),
+        ])
+        .unwrap();
+    assert!(!agent.is_working());
+    assert_eq!(*index.lock().unwrap(), [true]);
 }
 
 #[test]

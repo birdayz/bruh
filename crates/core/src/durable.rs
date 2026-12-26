@@ -281,14 +281,21 @@ impl Durable {
     /// deliver it. A notified task only waits for the model to collect it.
     /// Tasks a fork copied from its source do not count.
     pub fn needs_work_at(&self, journal: &std::path::Path) -> bool {
-        if self.needs_work() {
-            return true;
-        }
-        let canonical = journal.canonicalize();
-        [Some(journal), canonical.as_deref().ok()]
-            .into_iter()
-            .flatten()
-            .any(|path| self.tasks_of(path).iter().any(|open| !open.notified))
+        self.needs_work() || self.owed_task_notices_at(journal).next().is_some()
+    }
+
+    pub(crate) fn owed_task_notices_at<'a>(
+        &'a self,
+        journal: &'a std::path::Path,
+    ) -> impl Iterator<Item = &'a OpenTask> {
+        let canonical = journal.canonicalize().ok();
+        self.tasks.iter().filter(move |open| {
+            !open.notified
+                && (open.task.journal == journal.to_string_lossy()
+                    || canonical
+                        .as_ref()
+                        .is_some_and(|path| open.task.journal == path.to_string_lossy()))
+        })
     }
 }
 

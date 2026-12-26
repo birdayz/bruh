@@ -833,16 +833,7 @@ impl Agent {
         self.working = fold.working;
         self.owed = fold.owed.keys().cloned().collect();
         self.replayed_notices = self.session_path().map_or_else(Default::default, |path| {
-            let canonical = path.canonicalize().ok();
-            fold.tasks
-                .iter()
-                .filter(|open| {
-                    !open.notified
-                        && (open.task.journal == path.to_string_lossy()
-                            || canonical
-                                .as_ref()
-                                .is_some_and(|p| open.task.journal == p.to_string_lossy()))
-                })
+            fold.owed_task_notices_at(path)
                 .map(|open| open.task.id.clone())
                 .collect()
         });

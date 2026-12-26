@@ -30,6 +30,16 @@ impl Tool for Probe {
 /// A host over the session directory under `dir`: a new one each time, as
 /// after a restart.
 fn host(dir: &std::path::Path, steps: Value, hang: bool, adopt: bool) -> (Arc<Server>, Arc<Probe>) {
+    adoption_host(dir, steps, hang, adopt, false)
+}
+
+fn adoption_host(
+    dir: &std::path::Path,
+    steps: Value,
+    hang: bool,
+    adopt: bool,
+    agents: bool,
+) -> (Arc<Server>, Arc<Probe>) {
     let probe = Arc::new(Probe {
         runs: AtomicUsize::new(0),
         hang,
@@ -38,7 +48,7 @@ fn host(dir: &std::path::Path, steps: Value, hang: bool, adopt: bool) -> (Arc<Se
         script: json!({"models":["mock-2"], "efforts":["high"], "window":128000, "steps":steps}),
         retry: Default::default(),
         closed: Default::default(),
-        agents: false,
+        agents,
         child_inboxes: Default::default(),
         extra_tool: Some((
             probe.clone(),
@@ -257,6 +267,106 @@ async fn a_turn_started_after_the_stale_check_is_adopted_on_the_next_scan() {
     assert_eq!(server.adopt(&mut adoption).await, 1);
     until_true("the recovered turn finished", || finished(&server, &path)).await;
     server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_listed_only_for_its_owed_reply_is_adopted_and_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, _) = adoption_host(dir.path(), json!([{"text":"ready"}]), false, false, true);
+    let id = create(&first).await;
+    send(&first, &id, "wake up").await;
+    let root = first.path(&id).unwrap();
+    until_true("the root turn finished", || {
+        first
+            .store
+            .load(&root)
+            .is_ok_and(|loaded| Durable::fold(&loaded.records).last == Some(Outcome::Done))
+    })
+    .await;
+    let conversation = first.hub.live(&id).unwrap();
+    let child = conversation
+        .agents()
+        .unwrap()
+        .create(
+            bruh_agents::ROOT,
+            bruh_agents::Create {
+                name: "worker".into(),
+                provider: None,
+                model: None,
+                effort: None,
+                cwd: dir.path().into(),
+                computer: None,
+                tools: None,
+            },
+        )
+        .await
+        .unwrap()
+        .journal
+        .unwrap();
+    drop(conversation);
+    first.close().await;
+
+    // Run the child up to the durable TurnEnded, with no agents host to
+    // deliver the reply. Dropping its writer is the crash before Replied.
+    let child_provider = Arc::new(Mock::new(
+        serde_json::from_value(json!({
+            "models":["mock-2"], "steps":[{"text":"the answer"}]
+        }))
+        .unwrap(),
+    ));
+    let (writer, loaded) = bruh_session_store::open_unlisted(&child).unwrap();
+    let mut worker = Agent::new(
+        child_provider,
+        bruh_core::mock::tools(),
+        ToolCtx {
+            cwd: dir.path().into(),
+        },
+    )
+    .with_session(writer);
+    worker.recover(loaded.records).unwrap();
+    let mut input =
+        bruh_core::plugin::PluginInput::new("[request #7 from root]\nwork".into(), Vec::new());
+    input.origin = Some(bruh_core::item::MessageOrigin::Agent);
+    worker.inbox().push_request(
+        input,
+        bruh_core::session::StoredRequest {
+            from: bruh_agents::ROOT.into(),
+            id: "7".into(),
+        },
+    );
+    let (tx, _rx) = bruh_core::event::channel();
+    assert!(worker.run_pending(&tx).await.unwrap());
+    drop(worker);
+
+    let (next, _) = adoption_host(
+        dir.path(),
+        json!([{"text":"reply received"}]),
+        false,
+        true,
+        true,
+    );
+    let owed = Durable::fold(&next.store.load(&child).unwrap().records);
+    assert!(!owed.working);
+    assert_eq!(
+        owed.owed.get("7").map(String::as_str),
+        Some(bruh_agents::ROOT)
+    );
+    assert_eq!(next.store.working().unwrap(), std::slice::from_ref(&child));
+    assert_eq!(next.adopt(&mut Adoption::default()).await, 1);
+    until_true("the idle root received its reply", || {
+        next.store.load(&root).unwrap().items.iter().any(|item| matches!(
+            item,
+            bruh_core::Item::Message { text, .. } if text == "[reply from worker to #7]\nthe answer"
+        ))
+    })
+    .await;
+    assert!(
+        Durable::fold(&next.store.load(&child).unwrap().records)
+            .owed
+            .is_empty()
+    );
+    assert!(!next.store.working().unwrap().contains(&child));
+    next.close().await;
 }
 
 /// In-process background work that never ends, as a script's may.

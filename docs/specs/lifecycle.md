@@ -556,12 +556,12 @@ one-shot runs are executors only while the human is there (RFC 0035):
   marker is written before the batch that starts the turn or accepts the
   request; failure to write it rejects the batch. Removal checks all work
   listed in the [session spec](session.md#durable-inbox-and-working-index):
-  turns, replies, task notices and queued input. An
-  agent replaying a journal reconciles the marker with the fold under its
-  lease, which removes one a crash left stale. One-shot runs (`-p`,
-  `--prompt-stdin`) are never listed (`Agent::set_working_index(false)`): they
-  still journal every fact and `--resume` can continue them, but a daemon
-  never adopts them.
+  turns, replies, task notices and queued input. An agent replaying a journal
+  reconciles the marker with the fold under its lease, which removes one a
+  crash left stale. One-shot runs (`-p`, `--prompt-stdin`) do not add a marker
+  for their turn (`Agent::set_working_index(false)`), but replay still clears
+  an inherited marker if no work remains. They journal every fact and can
+  be continued by name with `--resume`.
 - **Startup.** An interactive start with no daemon running looks at the index.
   For each journal whose lease is free and that still needs work it shows one
   notice, "N sessions were interrupted; bruh --resume <path> continues one", and

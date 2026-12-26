@@ -384,7 +384,8 @@ committed together, once every call of the group has returned).
   at most four at a time, skipping journals another writer holds and work
   older than 24 h; `--no-resume` turns adoption off. The TUI asks
   *background / stop / cancel* when quitting mid-turn beside a running daemon,
-  and suspends on `SIGHUP`/`SIGTERM`. One-shot runs are never indexed.
+  and suspends on `SIGHUP`/`SIGTERM`. One-shot runs do not add markers for
+  their turns.
 
 ## Storage changes and migration
 
