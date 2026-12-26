@@ -951,7 +951,7 @@ the failing one is queued again (issue #112). -/
 theorem commit_failure_keeps_slice_tail {M B : Nat} (s : Sys) (k : Nat)
     (hk : k < (drain M B s.running s.queue).1.length) :
     ∃ t, FStep M B s t ∧ ∀ e ∈ ((drain M B s.running s.queue).1.drop k).drop 1, e ∈ t.queue :=
-  ⟨_, FStep.drainFail s k hk, fun e he => List.mem_append_left _ he⟩
+  ⟨_, FStep.drainFail s k hk, fun _ he => List.mem_append_left _ he⟩
 
 /-- The trace that refuted "no loss" before #112: two human messages queued, both drained, the
 commit of the first fails. The second is queued again. -/
