@@ -875,9 +875,11 @@ theorem feedback_accepted_within {M B : Nat} (hM : 0 < M) {k : Nat} {s t : Sys}
 
 /-! ## What a failed journal commit does (refutation of unconditional "no loss") -/
 
-/-- A failed append removes only the attempted prefix of the eligible slice. The `k + 1`
-entry cap models stopping just after attempting entry `k`: it leaves unattempted
-entries in their original positions relative to anything the drain skipped. -/
+/-- A failed append removes only the attempted prefix of the eligible slice. The
+acceptance loop returns on the first failure (agent.rs:2945 at the citation pin);
+#144 now restores the unattempted entries instead of dropping them. The `k + 1`
+entry cap models stopping just after attempting entry `k` while retaining the
+unattempted entries in their original positions. -/
 inductive FStep (M B : Nat) : Sys → Sys → Prop
   | ok {s t : Sys} {l : Label} : Step M B s l t → FStep M B s t
   /-- The commit of the slice's entry number `k` fails: entries before it were accepted. -/
