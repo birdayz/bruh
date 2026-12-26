@@ -874,9 +874,22 @@ impl Inbox {
     ) -> anyhow::Result<usize> {
         let mut restored = 0;
         let mut done = Vec::new();
+        // A slice whose acceptance failed was put back in memory: those
+        // entries are queued already.
+        let queued: std::collections::BTreeSet<String> = {
+            let queue = self.inner.queue.lock().unwrap();
+            queue
+                .entries
+                .iter()
+                .filter_map(|envelope| envelope.stored.as_ref().map(|stored| stored.id.clone()))
+                .collect()
+        };
         for entry in store.list()? {
             if accepted.contains(&entry.id) {
                 done.push(entry.id);
+                continue;
+            }
+            if queued.contains(&entry.id) {
                 continue;
             }
             let (item, request) = match entry.input {
@@ -1758,6 +1771,23 @@ impl Inbox {
             ids: out.iter().filter_map(|entry| entry.input_id).collect(),
         };
         (out, acceptance)
+    }
+
+    /// Put entries drained but never accepted back at the front of the queue,
+    /// in their order. Within each ordering class a drained slice precedes
+    /// everything still queued, so this restores the order it was taken in.
+    /// Wakes nobody: whoever drained them is stopping.
+    pub(crate) fn requeue_front(&self, entries: Vec<Envelope>) {
+        if entries.is_empty() {
+            return;
+        }
+        let mut queue = self.inner.queue.lock().unwrap();
+        queue.revision += 1;
+        for envelope in entries.into_iter().rev() {
+            queue.entries.push_front(envelope);
+        }
+        drop(queue);
+        self.notify_changed();
     }
 
     #[cfg(test)]

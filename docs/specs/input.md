@@ -396,12 +396,14 @@ atomic steps, and the turn's phases. It hides text, the delivery ledger and
 wake-ups, and it counts boundaries, not time: a foreground tool or a blocking
 collection postpones the next one.
 
-When the journal commit of an accepted entry fails, acceptance stops there. The
-entries of the drained slice after it have already left the queue and are
-marked discarded; the session is poisoned and has to be reopened, which queues
-again those that have a durable copy
-([`Bruh.Loop.Inbox.commit_failure_discards_slice_tail`](../../proofs/Bruh/Loop/Inbox.lean)).
-Whether they should stay queued instead is undecided: #112.
+When the journal commit of an accepted entry fails, acceptance stops there: that
+entry is marked discarded, and the entries of the drained slice after it go back
+to the front of the queue in their order, still queued, as if they had never been
+drained
+([`Bruh.Loop.Inbox.commit_failure_keeps_slice_tail`](../../proofs/Bruh/Loop/Inbox.lean)).
+The session is poisoned and has to be reopened; a reopen that restores the
+durable inbox into the same queue does not queue those entries twice. Task
+notices already claimed for the failed batch are not put back.
 
 ## The root's loop
 
@@ -422,9 +424,8 @@ attempt when its phase is not idle. Core exposes readiness for new input (idle
 phase and an unpoisoned session projection) for root and child drivers. If repair
 fails or the session is poisoned, the driver reports the failure once and parks
 until its owner shuts it down. Already queued and subsequently submitted input
-remains queued, without repeated failed turns or news amplification; the
-exception is the rest of a slice whose acceptance failed
-([above](#draining-and-waking), #112). Neither
+remains queued, without repeated failed turns or news amplification, including
+the rest of a slice whose acceptance failed ([above](#draining-and-waking)). Neither
 ordinary input nor cancellation retries a poisoned journal. Recovery requires
 the owner to end that runner and reopen/replay the durable session into a fresh
 agent; queuing a normal session command is not recovery from a poisoned runner.

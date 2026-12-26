@@ -17,7 +17,7 @@ What the model hides (abstractions)
   authoritative queue state; `Bruh.Loop.Inbox.feedback_accepted_within` assumes boundaries occur.
 * Journal commits: `Step.drain` accepts the whole drained slice. The code commits the slice entry
   by entry and returns early on the first failed commit (agent.rs:2941-3045); that is modelled
-  separately by `FStep.drainFail` (see `commit_failure_discards_slice_tail`).
+  separately by `FStep.drainFail` (see `commit_failure_keeps_slice_tail`).
 * Concurrency: every transition is one critical section of `Inner.queue` (inbox.rs:355), so
   interleaving is exactly the nondeterministic choice of the next `Step`.
 -/
@@ -449,7 +449,7 @@ structure Sys where
   /-- Ghost: entries a producer or owner removed before the agent took them (`Inbox::withdraw`,
   inbox.rs:970-1001; `settle_messages`, inbox.rs:612-614), each with an explicit disposition. -/
   withdrawn : List Entry := []
-  /-- Ghost: entries of a drained slice dropped by a failed commit (`FStep.drainFail`). -/
+  /-- Ghost: the entry of a drained slice whose commit failed (`FStep.drainFail`). -/
   dropped : List Entry := []
   /-- `Queue::running` is a command of this generation (inbox.rs:235-239). -/
   running : Bool := false
@@ -873,27 +873,43 @@ theorem feedback_accepted_within {M B : Nat} (hM : 0 < M) {k : Nat} {s t : Sys}
   · exact Or.inr h
   · omega
 
-/-! ## What a failed journal commit does (refutation of unconditional "no loss") -/
+/-! ## What a failed journal commit does -/
 
-/-- The queue with the failure the code has: `Agent::accept_inbox` commits a drained slice entry
-by entry and returns on the first failed commit (the `?` at agent.rs:2945, 2955, 2973, 3015,
-3043). The slice was already removed from the queue (inbox.rs:1744); its uncommitted tail is
-dropped with the local `entries` vector and `Acceptance::drop` marks it discarded
-(delivery.rs:211-216). Nothing puts it back. -/
+/-- The queue with failing commits: `Agent::accept_inbox` commits a drained slice entry by entry
+and returns on the first failed commit (the `?` at agent.rs:2945, 2955, 2973, 3015, 3043). Since
+#112 the part of the slice after the failing entry goes back to the front of the queue
+(`Inbox::requeue_front`), and only the failing entry is marked discarded by
+`Acceptance::drop` (delivery.rs:211-216). The citations are of the commit in `cited-at`, before
+that fix, when the whole uncommitted tail was dropped. -/
 inductive FStep (M B : Nat) : Sys → Sys → Prop
   | ok {s t : Sys} {l : Label} : Step M B s l t → FStep M B s t
-  /-- The commit of the slice's entry number `k` fails: entries before it were accepted. -/
+  /-- The commit of the slice's entry number `k` fails: entries before it were accepted, it is
+  dropped, and the entries after it are queued again in front of the rest. -/
   | drainFail (s : Sys) (k : Nat) :
       k < (drain M B s.running s.queue).1.length →
       FStep M B s { s with
-        queue := (drain M B s.running s.queue).2,
+        queue := ((drain M B s.running s.queue).1.drop k).drop 1 ++ (drain M B s.running s.queue).2,
         log := s.log ++ (drain M B s.running s.queue).1.take k,
-        dropped := s.dropped ++ (drain M B s.running s.queue).1.drop k }
+        dropped := s.dropped ++ ((drain M B s.running s.queue).1.drop k).take 1 }
 
 /-- Proof-side: states reachable when commits can fail. -/
 inductive FReach (M B : Nat) : Sys → Prop
   | init : FReach M B {}
   | step {s t : Sys} : FReach M B s → FStep M B s t → FReach M B t
+
+/-- Dropping one element of a list leaves a sublist of it. -/
+theorem take_drop_one_sublist (l : List Entry) (k : Nat) :
+    (l.take k ++ (l.drop k).drop 1).Sublist l := by
+  conv => rhs; rw [← List.take_append_drop k l]
+  exact List.Sublist.append (List.Sublist.refl _) (List.drop_sublist _ _)
+
+/-- The slice's order survives a failure, for any class `p` the drain splits as `drain_filter_*`
+say: what was accepted, then what was queued again, then the rest, is a sublist of the queue. -/
+theorem fail_order (p : Entry → Bool) (D R q : List Entry) (k : Nat)
+    (hq : q.filter p = D.filter p ++ R.filter p) :
+    ((D.take k).filter p ++ (((D.drop k).drop 1) ++ R).filter p).Sublist (q.filter p) := by
+  rw [hq, List.filter_append, ← List.append_assoc, ← List.filter_append]
+  exact List.Sublist.append ((take_drop_one_sublist D k).filter p) (List.Sublist.refl _)
 
 /-- Even with failed commits nothing is duplicated and order is kept: an entry is taken once, is
 still queued, or was withdrawn or dropped. -/
@@ -901,54 +917,49 @@ theorem fstep_inv {M B : Nat} {s t : Sys} (h : FStep M B s t) (inv : Inv s) : In
   cases h with
   | ok hs => exact step_inv hs inv
   | drainFail k hk =>
-    have htd := List.take_append_drop k (drain M B s.running s.queue).1
+    have hp := drain_perm M B s.running s.queue
+    have hpa := drain_filter_passes M B s.running s.queue
+    have hfi := drain_filter_fifo M B s.running s.queue
+    generalize (drain M B s.running s.queue) = d at hp hpa hfi ⊢
     refine ⟨?_, ?_, ?_, inv.fresh, inv.nodup⟩
-    · have hp := drain_perm M B s.running s.queue
-      have h1 : (s.log ++ (drain M B s.running s.queue).1.take k ++ (drain M B s.running s.queue).2
-          ++ s.withdrawn ++ (s.dropped ++ (drain M B s.running s.queue).1.drop k)).Perm
-          (s.log ++ ((drain M B s.running s.queue).1.take k ++ (drain M B s.running s.queue).1.drop k
-            ++ (drain M B s.running s.queue).2) ++ s.withdrawn ++ s.dropped) := by
-        simp only [List.append_assoc]
-        refine List.Perm.append_left _ (List.Perm.append_left _ ?_)
-        have e1 : ((drain M B s.running s.queue).2 ++ (s.withdrawn ++ (s.dropped ++ List.drop k (drain M B s.running s.queue).1))) =
-            ((drain M B s.running s.queue).2 ++ (s.withdrawn ++ s.dropped)) ++ List.drop k (drain M B s.running s.queue).1 := by
-          simp
-        rw [e1]
-        exact List.perm_append_comm
-      have h2 : (s.log ++ ((drain M B s.running s.queue).1.take k ++ (drain M B s.running s.queue).1.drop k
-            ++ (drain M B s.running s.queue).2) ++ s.withdrawn ++ s.dropped).Perm
-            (s.log ++ s.queue ++ s.withdrawn ++ s.dropped) := by
-        rw [htd]
-        simp only [List.append_assoc]
-        refine List.Perm.append_left _ ?_
-        rw [← List.append_assoc]
-        exact hp.append_right _
-      exact (h1.trans h2).trans inv.perm
+    · refine List.Perm.trans ?_ inv.perm
+      refine List.Perm.trans ?_ (((hp.append_left s.log).append_right s.withdrawn).append_right s.dropped)
+      rw [List.perm_iff_count]
+      intro a
+      have c1 : d.1.count a = (d.1.take k).count a + (d.1.drop k).count a := by
+        rw [← List.count_append, List.take_append_drop]
+      have c2 : (d.1.drop k).count a = ((d.1.drop k).take 1).count a + ((d.1.drop k).drop 1).count a := by
+        rw [← List.count_append, List.take_append_drop]
+      simp only [List.count_append]
+      omega
     · refine List.Sublist.trans ?_ inv.passes
-      rw [drain_filter_passes M B s.running s.queue]
-      simp only [List.filter_append, List.append_assoc]
-      refine List.Sublist.append (List.Sublist.refl _) (List.Sublist.append ?_ (List.Sublist.refl _))
-      exact (List.take_sublist _ _).filter _
+      have ho := fail_order Entry.passes d.1 d.2 s.queue k hpa
+      simp only [List.filter_append, List.append_assoc] at ho ⊢
+      exact List.Sublist.append (List.Sublist.refl _) ho
     · refine List.Sublist.trans ?_ inv.fifo
-      rw [drain_filter_fifo M B s.running s.queue]
-      simp only [List.filter_append, List.append_assoc]
-      refine List.Sublist.append (List.Sublist.refl _) (List.Sublist.append ?_ (List.Sublist.refl _))
-      exact (List.take_sublist _ _).filter _
+      have ho := fail_order Entry.fifo d.1 d.2 s.queue k hfi
+      simp only [List.filter_append, List.append_assoc] at ho ⊢
+      exact List.Sublist.append (List.Sublist.refl _) ho
 
 theorem freach_inv {M B : Nat} {s : Sys} (h : FReach M B s) : Inv s := by
   induction h with
   | init => exact inv_init
   | step _ hs ih => exact fstep_inv hs ih
 
-/-- **Refuted: "a queued input is never lost" when a journal commit fails.** With the code's
-limits (32 entries, 64 KiB) two human messages are queued; the boundary drains both; the commit
-of the second fails. The second message is then neither accepted nor queued nor withdrawn: it
-was removed from the queue by the drain and dropped with the failed slice. -/
-theorem commit_failure_discards_slice_tail :
-    ∃ s : Sys, FReach 32 65536 s ∧ ∃ e ∈ s.sent, e ∉ s.log ∧ e ∉ s.queue ∧ e ∉ s.withdrawn := by
+/-- **A failed commit loses only the entry it failed on.** Every entry of the drained slice after
+the failing one is queued again (issue #112). -/
+theorem commit_failure_keeps_slice_tail {M B : Nat} (s : Sys) (k : Nat)
+    (hk : k < (drain M B s.running s.queue).1.length) :
+    ∃ t, FStep M B s t ∧ ∀ e ∈ ((drain M B s.running s.queue).1.drop k).drop 1, e ∈ t.queue :=
+  ⟨_, FStep.drainFail s k hk, fun e he => List.mem_append_left _ he⟩
+
+/-- The trace that refuted "no loss" before #112: two human messages queued, both drained, the
+commit of the first fails. The second is queued again. -/
+theorem commit_failure_requeues_the_second :
+    ∃ s : Sys, FReach 32 65536 s ∧ (⟨1, .user, 7⟩ : Entry) ∈ s.queue := by
   refine ⟨_, FReach.step (FReach.step (FReach.step FReach.init
     (FStep.ok (Step.enqueue {} .user 5))) (FStep.ok (Step.enqueue _ .user 7)))
-    (FStep.drainFail _ 1 (by decide)), ?_⟩
-  exact ⟨⟨1, .user, 7⟩, by decide, by decide, by decide, by decide⟩
+    (FStep.drainFail _ 0 (by decide)), ?_⟩
+  decide
 
 end Bruh.Loop.Inbox

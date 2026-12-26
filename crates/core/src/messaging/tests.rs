@@ -1786,3 +1786,61 @@ fn compaction_records_cannot_rewrite_request_correlation_or_final() {
         }
     );
 }
+
+/// Refuses to append the user message with this text.
+struct RefuseText(&'static str);
+impl SessionWriter for RefuseText {
+    fn path(&self) -> &Path {
+        Path::new("/test/session.jsonl")
+    }
+
+    fn append_records(&mut self, records: &[SessionRecord]) -> anyhow::Result<()> {
+        let refused = records.iter().any(|record| {
+            matches!(record, SessionRecord::Item(Item::Message { text, .. }) if text == self.0)
+        });
+        anyhow::ensure!(!refused, "append refused");
+        Ok(())
+    }
+
+    fn sync(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+/// #112: a failed commit ends acceptance at the entry it failed on; the rest of
+/// the drained slice stays queued, not discarded, so its senders learn nothing
+/// false and the reopened session still gets it.
+#[tokio::test]
+async fn a_failed_commit_leaves_the_rest_of_the_slice_queued() {
+    let mut agent = agent(vec![]).with_session(Box::new(RefuseText("second")));
+    let inbox = agent.inbox();
+    inbox.push_user("first");
+    inbox.push_user("second");
+    let observed = Arc::new(Observed::default());
+    admit(&agent, "after", Kind::Note, &observed);
+    inbox.push_user("third");
+    assert!(agent.run_pending(&crate::event::channel().0).await.is_err());
+    assert_eq!(inbox.pending_users().len(), 2, "{:?}", inbox.pending_users());
+    assert_eq!(inbox.pending_users()[1], "third");
+    assert!(
+        observed.outcomes.lock().unwrap().is_empty(),
+        "the note after the failure is still queued: {:?}",
+        observed.outcomes.lock().unwrap()
+    );
+    assert!(observed.accepted.lock().unwrap().is_empty());
+    let states: Vec<_> = inbox
+        .delivery()
+        .inputs
+        .iter()
+        .map(|input| input.state)
+        .collect();
+    assert_eq!(
+        states,
+        [
+            crate::delivery::State::Accepted,
+            crate::delivery::State::Discarded,
+            crate::delivery::State::Queued,
+            crate::delivery::State::Queued,
+        ]
+    );
+}
