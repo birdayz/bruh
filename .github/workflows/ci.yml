@@ -2,9 +2,14 @@
 #
 #   check   clippy -D warnings, workspace tests            Linux; macOS (arm64) on
 #           main, manual runs and pull requests labelled "macos"
+#   members clippy -D warnings on each workspace member alone Linux; main and manual runs
 #   static  the static musl release binary builds and runs Linux
-#   scripts shellcheck on the installer and release scripts; actionlint
+#   scripts shellcheck on the installer, release and CI scripts; the macOS retry's
+#           decisions; actionlint
 #   proofs  the Lean proofs build and cite existing code   Linux
+#
+# retry-macos.yml re-runs check (macos-15) when GitHub cancels it because no macOS
+# runner took it. Caches: rust-cache for check (per OS) and static, written by main.
 #
 # release.yml builds the release artifacts on a tag; publish.yml updates the AUR
 # on a published release. See docs/releasing.md.
@@ -58,6 +63,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ env.SAVE_CACHE }}
+          # Main's macOS job fails or is cancelled often; the dependencies it built
+          # are good all the same, and without this macOS would never get a cache.
+          cache-on-failure: true
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Allow capabilities in unprivileged user namespaces
         # Ubuntu 24.04's AppArmor policy lets an unprivileged user namespace be
@@ -82,6 +90,33 @@ jobs:
           ./target/debug/bruh --version
           ./target/debug/bruh --help >/dev/null
 
+  # Each workspace member alone. Workspace-wide clippy unifies features across all
+  # members, which can hide a lint or a missing feature in one crate that only
+  # shows when it is built by itself. Slow, so main and manual runs only.
+  members:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+          components: clippy
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+        with:
+          tool: cargo-hack
+      # Reads check's Linux cache and saves nothing: built one member at a time the
+      # target directory is about 2.5 times the workspace build's, and a cache of
+      # its own would push check's out of the repository's 10 GB.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: check
+          save-if: false
+      - run: cargo hack clippy --workspace --keep-going --all-targets --locked -- -D warnings
+
   static:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -89,8 +124,24 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Build the static musl binary as release.yml does
-        run: scripts/release/build-linux.sh "$PWD" dist
+      # rust-cache needs cargo on the host to prune the cache; the build itself
+      # runs in the image build-linux.sh names.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      # Dependencies only, as in check: the image's target directory and the
+      # downloaded crates. release.yml has no cache and always builds from nothing.
+      # Keyed on build-linux.sh too, so a new image (compiler) starts a new cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ env.SAVE_CACHE }}
+          workspaces: ". -> target/musl"
+          key: ${{ hashFiles('scripts/release/build-linux.sh') }}
+      # release.yml's script; here with the cache, which release.yml never sets.
+      - name: Build the static musl binary with release.yml's script
+        run: |
+          BRUH_BUILD_TARGET_DIR=target/musl BRUH_BUILD_CARGO_REGISTRY="${CARGO_HOME:-$HOME/.cargo}/registry" \
+            scripts/release/build-linux.sh "$PWD" dist
       - run: file dist/bruh | tee /dev/stderr | grep -q 'static'
       - run: dist/bruh --version
 
@@ -101,7 +152,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - run: shellcheck packaging/install.sh scripts/release/*.sh proofs/check.sh
+      - run: shellcheck packaging/install.sh scripts/release/*.sh proofs/check.sh scripts/ci/*.sh
+      - name: The macOS retry re-runs runner-capacity cancellations and nothing else
+        run: scripts/ci/test-retry-macos-capacity.sh
       - name: No personal paths or markers in tracked files
         run: |
           python3 scripts/test_check_personal_data.py
@@ -112,7 +165,8 @@ jobs:
         # pages.yml uses a YAML alias, which actionlint cannot read; the rest is linted.
         run: |
           docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color \
-            .github/workflows/ci.yml .github/workflows/release.yml .github/workflows/publish.yml
+            .github/workflows/ci.yml .github/workflows/release.yml .github/workflows/publish.yml \
+            .github/workflows/retry-macos.yml
 
   proofs:
     runs-on: ubuntu-24.04
