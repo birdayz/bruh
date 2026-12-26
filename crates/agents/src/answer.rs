@@ -21,7 +21,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
-use crate::{Agents, Entry, Life, ROOT, deliver, inbox_of};
+use crate::{Acks, Agents, Entry, Life, ROOT, deliver, inbox_of};
 
 /// Why an awaited request has no answer: the text its inbox reply would have
 /// carried — `lead was stopped`, `lead failed: …`, `lead was deleted`, `lead
@@ -125,6 +125,12 @@ impl Drop for Waiter {
 ///
 /// Holding an `Answer` keeps no turn alive and no agent running: the agent
 /// works on whatever it is; this only decides where its answer goes.
+///
+/// **Acknowledged when durable.** The answering agent records the request
+/// `Replied` only once the answer is somewhere a restart keeps it: taken by
+/// native code that awaited it, or by a script that then returned, or put in
+/// the requester's inbox. Until then a restart delivers it to the inbox again
+/// (#110).
 pub struct Answer {
     cell: Arc<Cell>,
     agents: Agents,
@@ -132,6 +138,10 @@ pub struct Answer {
     agent: String,
     requester: String,
     request: u64,
+    /// Where the answering agent learns that the answer is durable.
+    acks: Option<Arc<Acks>>,
+    /// A script's handoff acknowledges it when the script ends, not on taking.
+    deferred: bool,
 }
 
 impl Answer {
@@ -142,6 +152,7 @@ impl Answer {
         agent: &str,
         requester: &str,
         request: u64,
+        acks: Option<Arc<Acks>>,
     ) -> Self {
         Answer {
             cell,
@@ -150,6 +161,22 @@ impl Answer {
             agent: agent.to_string(),
             requester: requester.to_string(),
             request,
+            acks,
+            deferred: false,
+        }
+    }
+
+    /// Leave the acknowledgement to the returned settle: for a script, which
+    /// holds the answer only in memory until it returns.
+    pub(crate) fn settle(&mut self) -> Settle {
+        self.deferred = true;
+        Settle {
+            agents: self.agents.clone(),
+            generation: self.generation,
+            agent: self.agent.clone(),
+            requester: self.requester.clone(),
+            request: self.request,
+            acks: self.acks.clone(),
         }
     }
 
@@ -170,7 +197,15 @@ impl Future for Answer {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut state = self.cell.0.lock().unwrap();
         match std::mem::replace(&mut *state, State::Closed) {
-            State::Ready(outcome) => Poll::Ready(outcome.map_err(Unanswered)),
+            State::Ready(outcome) => {
+                drop(state);
+                if !self.deferred
+                    && let Some(acks) = &self.acks
+                {
+                    acks.push(self.request);
+                }
+                Poll::Ready(outcome.map_err(Unanswered))
+            }
             State::Waiting | State::WaitingOn(_) => {
                 *state = State::WaitingOn(cx.waker().clone());
                 Poll::Pending
@@ -197,8 +232,45 @@ impl Drop for Answer {
                 &self.agent,
                 self.request,
                 text,
+                self.acks.as_deref(),
             );
         }
+    }
+}
+
+/// What becomes of an awaited answer a script took: kept when the script
+/// returns, sent to the requester's inbox when it fails, hits its wall time
+/// or is cancelled, so it is never lost with the script (#112). Either way
+/// the answering agent then records it `Replied`.
+pub(crate) struct Settle {
+    agents: Agents,
+    generation: u64,
+    agent: String,
+    requester: String,
+    request: u64,
+    acks: Option<Arc<Acks>>,
+}
+
+impl bruh_core::execution::Settle for Settle {
+    fn kept(self: Box<Self>) {
+        if let Some(acks) = &self.acks {
+            acks.push(self.request);
+        }
+    }
+
+    fn lost(self: Box<Self>, value: Result<serde_json::Value, String>) {
+        let text = match value {
+            Ok(serde_json::Value::String(text)) | Err(text) => text,
+            Ok(other) => other.to_string(),
+        };
+        self.agents.late_reply(
+            self.generation,
+            &self.requester,
+            &self.agent,
+            self.request,
+            &text,
+            self.acks.as_deref(),
+        );
     }
 }
 
@@ -262,8 +334,18 @@ pub struct Started {
 }
 
 impl Agents {
-    /// An answer that arrived for an [`Answer`] dropped before taking it.
-    fn late_reply(&self, generation: u64, requester: &str, agent: &str, request: u64, text: &str) {
+    /// An answer that arrived for an [`Answer`] dropped before taking it, or
+    /// that a script took and then failed with: to the requester's inbox,
+    /// after which the answering agent records it `Replied`.
+    fn late_reply(
+        &self,
+        generation: u64,
+        requester: &str,
+        agent: &str,
+        request: u64,
+        text: &str,
+        acks: Option<&Acks>,
+    ) {
         let table = self.shared.table.lock().unwrap();
         if table.generation != generation {
             return;
@@ -276,6 +358,9 @@ impl Agents {
                 true,
                 None,
             );
+            if let Some(acks) = acks {
+                acks.push(request);
+            }
         }
     }
 }

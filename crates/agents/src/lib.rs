@@ -651,6 +651,8 @@ struct Slot {
     stop: Arc<Notify>,
     /// Woken when a pause ends.
     resume: Arc<Notify>,
+    /// Awaited answers that became durable after their turn ended.
+    acks: Arc<Acks>,
     driver: Option<Driver>,
     suspension: Arc<Suspension>,
     /// The process groups its operations own, for a graceful retirement.
@@ -711,6 +713,26 @@ struct Request {
     /// with no waited-on task outstanding answers it (`docs/specs/agents.md`,
     /// "A request waits for the task its turn waits on").
     held: Option<String>,
+}
+
+/// Requests whose awaited answers reached a durable place after their turn
+/// ended: the awaiting script returned with the answer, or it went to the
+/// requester's inbox. The driver records `Replied` for them (#110).
+#[derive(Default)]
+pub(crate) struct Acks {
+    ids: Mutex<Vec<u64>>,
+    ready: Notify,
+}
+
+impl Acks {
+    pub(crate) fn push(&self, id: u64) {
+        self.ids.lock().unwrap().push(id);
+        self.ready.notify_one();
+    }
+
+    fn take(&self) -> Vec<u64> {
+        std::mem::take(&mut *self.ids.lock().unwrap())
+    }
 }
 
 /// A host shutdown that leaves running turns running (RFC 0035): the driver
@@ -1644,6 +1666,7 @@ impl Agents {
         table.next_colour += 1;
         let stop = Arc::new(Notify::new());
         let resume = Arc::new(Notify::new());
+        let acks = Arc::new(Acks::default());
         let inbox = agent.inbox();
         let tools = agent.tool_registry().clone();
         let operations = agent.tasks().activity();
@@ -1659,6 +1682,7 @@ impl Agents {
             agent,
             stop.clone(),
             resume.clone(),
+            acks.clone(),
             suspension.clone(),
         ));
         let pending = match origin {
@@ -1688,6 +1712,7 @@ impl Agents {
             pending,
             stop,
             resume,
+            acks,
             driver: Some(Driver(driver)),
             suspension,
             scope,
@@ -1884,7 +1909,7 @@ impl Agents {
         text: &str,
         life: Option<Life>,
     ) -> Result<Sent> {
-        self.queue(from, to, text, life, None).map(|(sent, _)| sent)
+        self.queue(from, to, text, life, None).map(|(sent, _, _)| sent)
     }
 
     /// Send `message` from `from` to `to`, one of its descendants, as a
@@ -1905,15 +1930,17 @@ impl Agents {
         life: Option<Life>,
     ) -> Result<Answer> {
         let cell = Arc::new(answer::Cell::default());
-        let (sent, generation) = self.queue(from, to, message, life, Some(cell.clone()))?;
+        let (sent, generation, acks) =
+            self.queue(from, to, message, life, Some(cell.clone()))?;
         let Sent::Request { id } = sent else {
             unreachable!("an awaited message is always a request")
         };
-        Ok(Answer::new(cell, self.handle(), generation, to, from, id))
+        Ok(Answer::new(cell, self.handle(), generation, to, from, id, acks))
     }
 
     /// Queue a request or a note; with `awaited`, only a request, answered
-    /// through that cell. Returns the table generation it was queued in.
+    /// through that cell. Returns the table generation it was queued in, and
+    /// for a request where its recipient acknowledges an awaited answer.
     fn queue(
         &self,
         from: &str,
@@ -1921,7 +1948,7 @@ impl Agents {
         text: &str,
         life: Option<Life>,
         awaited: Option<Arc<answer::Cell>>,
-    ) -> Result<(Sent, u64)> {
+    ) -> Result<(Sent, u64, Option<Arc<Acks>>)> {
         if from == to {
             bail!("an agent cannot send to itself");
         }
@@ -1937,6 +1964,7 @@ impl Agents {
                  note, which nothing answers"
             );
         }
+        let mut acks = None;
         let sent = if request {
             if let Some(slot) = table.slots.iter().find(|slot| slot.spec.name == to)
                 && let State::Paused(reason) = &slot.state
@@ -1971,6 +1999,7 @@ impl Agents {
                 held: None,
             });
             publish_requests(slot);
+            acks = Some(slot.acks.clone());
             Sent::Request { id }
         } else {
             deliver(
@@ -1985,7 +2014,7 @@ impl Agents {
         let generation = table.generation;
         drop(table);
         self.touch();
-        Ok((sent, generation))
+        Ok((sent, generation, acks))
     }
 
     /// Hold the agent `name`, as it is now, for `owner`, one of its ancestors:
@@ -2497,15 +2526,24 @@ fn entry(slot: &Slot) -> Entry {
 /// Deliver directly, never via `send`: a reply must not become a new request.
 /// Called under the table lock after checking the driver's session generation.
 /// An awaited request resolves its [`Answer`] instead, unless that was let go;
-/// every other requester gets one inbox reply.
-fn reply_to(table: &Table, name: &str, requests: Vec<Request>, outcome: Result<&str, &str>) {
+/// every other requester gets one inbox reply. Returns the requests whose
+/// [`Answer`] it resolved: their `Replied` waits until the answer is durable
+/// ([`Acks`]).
+fn reply_to(
+    table: &Table,
+    name: &str,
+    requests: Vec<Request>,
+    outcome: Result<&str, &str>,
+) -> BTreeSet<u64> {
     let mut requesters: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    let mut awaited = BTreeSet::new();
     for mut request in requests {
         if request
             .waiter
             .as_mut()
             .is_some_and(|waiter| waiter.offer(outcome))
         {
+            awaited.insert(request.id);
             continue;
         }
         requesters.entry(request.from).or_default().push(request.id);
@@ -2516,6 +2554,7 @@ fn reply_to(table: &Table, name: &str, requests: Vec<Request>, outcome: Result<&
     for (requester, ids) in requesters {
         reply_to_one(table, name, &requester, &ids, text);
     }
+    awaited
 }
 
 /// A reply's header: `[reply from NAME to #3]`, naming the requests it
@@ -2609,8 +2648,9 @@ fn pause(table: &mut Table, name: &str, reason: String) -> Vec<u64> {
     let requests = cancel_requests(slot, &text);
     let parent = slot.spec.parent.clone();
     let parent_answered = requests.iter().any(|request| request.from == parent);
-    let answered = requests.iter().map(|request| request.id).collect();
-    reply_to(table, name, requests, Err(&text));
+    let mut answered: Vec<u64> = requests.iter().map(|request| request.id).collect();
+    let awaited = reply_to(table, name, requests, Err(&text));
+    answered.retain(|id| !awaited.contains(id));
     if !parent_answered && let Some(inbox) = inbox_of(table, &parent) {
         let mut note = PluginInput::runtime(note, Vec::new());
         note.origin = Some(MessageOrigin::Runtime);
@@ -3090,6 +3130,7 @@ async fn drive(
     mut agent: Agent,
     stop: Arc<Notify>,
     resume: Arc<Notify>,
+    acks: Arc<Acks>,
     suspension: Arc<Suspension>,
 ) {
     let shared = agents.shared.clone();
@@ -3101,6 +3142,7 @@ async fn drive(
         if *suspended.borrow() {
             park_suspended(&mut agent, &suspension).await;
         }
+        record_replied(&mut agent, &acks.take());
         // Arm the wake before looking, so a push between the look and the
         // wait is not missed.
         let notified = inbox.notified();
@@ -3132,6 +3174,7 @@ async fn drive(
             tokio::select! {
                 _ = notified => {}
                 _ = requested(&mut suspended) => {}
+                _ = acks.ready.notified() => {}
                 // Stopped while idle holding requests for a task: answer them
                 // now, not when the task's notice next starts a turn.
                 _ = stop.notified() => {
@@ -3157,8 +3200,10 @@ async fn drive(
                         let text =
                             with_last(format!("{name} was stopped"), slot.held_said.take().as_deref());
                         let requests = cancel_requests(slot, &text);
-                        let answered: Vec<u64> = requests.iter().map(|request| request.id).collect();
-                        reply_to(&table, &name, requests, Err(&text));
+                        let mut answered: Vec<u64> =
+                            requests.iter().map(|request| request.id).collect();
+                        let awaited = reply_to(&table, &name, requests, Err(&text));
+                        answered.retain(|id| !awaited.contains(id));
                         Some(answered)
                     };
                     let Some(answered) = answered else {
@@ -3603,7 +3648,8 @@ async fn drive(
                 // only uphill; notes/human turns do not acquire reply ownership.
                 reply_to_one(&table, &name, &parent, &[], text);
             } else {
-                reply_to(&table, &name, answer, outcome);
+                let awaited = reply_to(&table, &name, answer, outcome);
+                answered.retain(|id| !awaited.contains(id));
             }
             // A turn that failed before reading anything would fail the same
             // way on the input still queued: wait for the human instead.

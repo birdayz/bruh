@@ -307,3 +307,111 @@ async fn deleting_an_agent_still_answers_its_requester() {
         ["[reply from worker to #1]\nworker was deleted"]
     );
 }
+
+/// #110: an answer that resolved an `Answer` lives only in memory until it is
+/// taken, so the child records `Replied` only then. A host exit before that
+/// delivers it to the requester's inbox after the restart.
+#[tokio::test]
+async fn an_awaited_answer_is_recorded_only_once_taken_and_otherwise_redelivered() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("sessions").join("root.jsonl");
+    let root_agent = root_agent();
+    let first = life(
+        script(serde_json::json!([
+            { "agent": "worker", "text": "the answer" },
+            { "agent": "worker", "text": "the second answer" },
+        ])),
+        root_agent.inbox(),
+        &journal,
+    );
+    first
+        .agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
+    let entry = first.agents.entry("worker").unwrap();
+    let path = entry.journal.clone().unwrap();
+
+    // Taken: recorded once the holder has it.
+    let awaited = first.agents.ask(ROOT, "worker", "question").unwrap();
+    idle(&first.agents).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        fold_at(&path).owed.get("1").map(String::as_str),
+        Some(ROOT),
+        "an answer nobody has taken yet is still owed"
+    );
+    assert_eq!(awaited.await.unwrap(), "the answer");
+    until("the taken answer is recorded", || {
+        fold_at(&path).owed.is_empty()
+    })
+    .await;
+
+    // Not taken when the host exits: delivered to the inbox after a restart.
+    let awaited = first.agents.ask(ROOT, "worker", "again").unwrap();
+    idle(&first.agents).await;
+    first.agents.suspend(Duration::from_secs(5)).await;
+    assert_eq!(fold_at(&path).owed.get("2").map(String::as_str), Some(ROOT));
+    // The process is gone: nothing of its memory runs again.
+    std::mem::forget(awaited);
+    let second = life(script(serde_json::json!([])), Inbox::new(), &journal);
+    let (restored, failed) = second.agents.restore().await;
+    assert_eq!(restored, ["worker"], "{failed:?}");
+    assert_eq!(
+        second.root.pending_users(),
+        ["[reply from worker to #2]\nthe second answer"]
+    );
+    assert!(fold_at(&path).owed.is_empty(), "and recorded");
+}
+
+/// #110, #112: a script's handoff acknowledges a taken answer when the script
+/// returns; a script that fails, hits its wall time or is cancelled after
+/// taking it sends it to the requester's inbox, so it is never lost with it.
+#[tokio::test]
+async fn a_script_that_took_an_answer_and_failed_leaves_it_in_the_inbox() {
+    use bruh_core::execution::Handoffs;
+    for end in ["return", "fail", "cancel"] {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("sessions").join("root.jsonl");
+        let root_agent = root_agent();
+        let s = life(
+            script(serde_json::json!([{ "agent": "worker", "text": "the answer" }])),
+            root_agent.inbox(),
+            &journal,
+        );
+        s.agents
+            .create(ROOT, create_request("worker"))
+            .await
+            .unwrap();
+        let path = s.agents.entry("worker").unwrap().journal.unwrap();
+        let handoffs = Handoffs::new();
+        let awaited = s.agents.ask(ROOT, "worker", "question").unwrap();
+        let ticket = crate::script::hand_over(&handoffs, awaited).unwrap();
+        let taken = tokio::time::timeout(
+            Duration::from_secs(10),
+            std::future::poll_fn(|cx| handoffs.poll(ticket, cx)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(taken, Some(Ok(serde_json::Value::from("the answer"))));
+        idle(&s.agents).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            fold_at(&path).owed.get("1").map(String::as_str),
+            Some(ROOT),
+            "{end}: a script holding the answer in memory has not made it durable"
+        );
+        match end {
+            "return" => handoffs.finish(),
+            "fail" => handoffs.fail(),
+            _ => handoffs.cancel(),
+        }
+        until("the answer is recorded", || fold_at(&path).owed.is_empty()).await;
+        let expected: &[&str] = if end == "return" {
+            &[]
+        } else {
+            &["[reply from worker to #1]\nthe answer"]
+        };
+        assert_eq!(s.root.pending_users(), expected, "{end}");
+    }
+}

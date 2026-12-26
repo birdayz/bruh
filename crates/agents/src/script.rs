@@ -451,9 +451,10 @@ const NOT_IN_A_SCRIPT: &str =
 
 /// Give the execution the answer to await. An execution that has already
 /// ended gives it back; dropping it sends the answer to the inbox.
-fn hand_over(handoffs: &Handoffs, answer: Answer) -> Result<u64, String> {
+pub(crate) fn hand_over(handoffs: &Handoffs, mut answer: Answer) -> Result<u64, String> {
+    let settle = Box::new(answer.settle());
     handoffs
-        .put(Box::pin(AnswerValue(answer)))
+        .put_settled(Box::pin(AnswerValue(answer)), settle)
         .map_err(|_| "the script has ended; the answer will reach your inbox".to_string())
 }
 

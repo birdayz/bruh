@@ -10,7 +10,7 @@ pub mod validation;
 
 pub(crate) use facts::{FactSettlement, MAX_PENDING, MAX_PENDING_BYTES};
 
-pub use handoffs::{Handoff, Handoffs, Release};
+pub use handoffs::{Handoff, Handoffs, Release, Settle};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -783,7 +783,7 @@ impl Invocation {
                     .expect("coordinator capability")
                     .execute(parsed.clone(), host.clone())
                     .await;
-                ending.finish();
+                ending.finish(result.is_ok());
                 if result.is_err() {
                     host.invocation.inbox.cancel_switch_by_call(
                         host.invocation.generation,

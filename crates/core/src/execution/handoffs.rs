@@ -12,6 +12,12 @@
 //!
 //! The table also holds what the execution owns until it ends: a [`Release`]
 //! is released when the execution finishes and dropped when it is cancelled.
+//!
+//! A value may come with a [`Settle`]: once the value is taken, the execution's
+//! end decides it. An execution that returns had the value when its result was
+//! made ([`Settle::kept`]); one that fails, hits a limit or is cancelled after
+//! taking it made no result that carries it ([`Settle::lost`]), so the value
+//! goes where it would have gone had nothing taken it.
 
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -30,6 +36,15 @@ pub trait Release: Send {
     fn release(self: Box<Self>);
 }
 
+/// What becomes of a taken value when its execution ends.
+pub trait Settle: Send {
+    /// The execution returned after taking the value.
+    fn kept(self: Box<Self>);
+    /// The execution failed, hit a limit or was cancelled after taking the
+    /// value: `value` is what it took.
+    fn lost(self: Box<Self>, value: Result<Value, String>);
+}
+
 tokio::task_local! {
     static CURRENT: Option<Handoffs>;
 }
@@ -44,6 +59,10 @@ struct State {
     next: u64,
     values: BTreeMap<u64, Handoff>,
     holds: Vec<Box<dyn Release>>,
+    /// What decides a value once it is taken, by ticket, until it is.
+    settles: BTreeMap<u64, Box<dyn Settle>>,
+    /// Taken values whose execution's end decides them, with what was taken.
+    taken: Vec<(Box<dyn Settle>, Result<Value, String>)>,
     /// Tickets whose value is remembered when taken, for the execution to
     /// present (an awaited message's answer): what it came to, bounded, once
     /// taken.
@@ -81,6 +100,24 @@ impl Handoffs {
         Ok(ticket)
     }
 
+    /// Hand `value` to the execution with what decides it once taken
+    /// ([`Settle`]). Once the execution has ended both are given back.
+    pub fn put_settled(
+        &self,
+        value: Handoff,
+        settle: Box<dyn Settle>,
+    ) -> Result<u64, (Handoff, Box<dyn Settle>)> {
+        let mut state = self.0.lock().unwrap();
+        if state.ended {
+            return Err((value, settle));
+        }
+        state.next += 1;
+        let ticket = state.next;
+        state.values.insert(ticket, value);
+        state.settles.insert(ticket, settle);
+        Ok(ticket)
+    }
+
     /// Own `hold` until the execution ends. Once it has, the hold is given back.
     pub fn hold(&self, hold: Box<dyn Release>) -> Result<(), Box<dyn Release>> {
         let mut state = self.0.lock().unwrap();
@@ -106,6 +143,9 @@ impl Handoffs {
         match value.as_mut().poll(cx) {
             Poll::Ready(result) => {
                 state.values.remove(&ticket);
+                if let Some(settle) = state.settles.remove(&ticket) {
+                    state.taken.push((settle, result.clone()));
+                }
                 if let Some(seen) = state.watched.get_mut(&ticket) {
                     *seen = Some(crate::tool::MessageOutcome::of(&result));
                 }
@@ -132,18 +172,41 @@ impl Handoffs {
         self.0.lock().unwrap().watched.remove(&ticket).flatten()
     }
 
-    /// The execution finished: drop every value not taken and release every hold.
+    /// The execution returned: drop every value not taken, release every
+    /// hold, and keep every settled value it took.
     pub fn finish(&self) {
-        let (values, holds) = self.end();
-        drop(values);
-        for hold in holds {
+        let ended = self.end();
+        drop(ended.values);
+        for hold in ended.holds {
             hold.release();
+        }
+        for (settle, _) in ended.taken {
+            settle.kept();
         }
     }
 
-    /// The execution was cancelled: drop every value not taken and every hold.
+    /// The execution failed or hit a limit: as [`Self::finish`], except that
+    /// the settled values it took are lost with it.
+    pub fn fail(&self) {
+        let ended = self.end();
+        drop(ended.values);
+        for hold in ended.holds {
+            hold.release();
+        }
+        for (settle, value) in ended.taken {
+            settle.lost(value);
+        }
+    }
+
+    /// The execution was cancelled: drop every value not taken and every
+    /// hold; the settled values it took are lost with it.
     pub fn cancel(&self) {
-        drop(self.end());
+        let ended = self.end();
+        drop(ended.values);
+        drop(ended.holds);
+        for (settle, value) in ended.taken {
+            settle.lost(value);
+        }
     }
 
     /// Whether the execution has ended.
@@ -153,14 +216,25 @@ impl Handoffs {
 
     /// Mark the end; what it held is dropped by the caller, outside the lock,
     /// since dropping a value may take other locks.
-    fn end(&self) -> (BTreeMap<u64, Handoff>, Vec<Box<dyn Release>>) {
+    fn end(&self) -> Ended {
         let mut state = self.0.lock().unwrap();
         state.ended = true;
-        (
-            std::mem::take(&mut state.values),
-            std::mem::take(&mut state.holds),
-        )
+        Ended {
+            // A value never taken decides itself when it is dropped.
+            _untaken: std::mem::take(&mut state.settles),
+            values: std::mem::take(&mut state.values),
+            holds: std::mem::take(&mut state.holds),
+            taken: std::mem::take(&mut state.taken),
+        }
     }
+}
+
+/// What an ended execution held.
+struct Ended {
+    _untaken: BTreeMap<u64, Box<dyn Settle>>,
+    values: BTreeMap<u64, Handoff>,
+    holds: Vec<Box<dyn Release>>,
+    taken: Vec<(Box<dyn Settle>, Result<Value, String>)>,
 }
 
 /// Cancels the table when dropped unless the execution finished first.
@@ -171,9 +245,15 @@ impl Ending {
         Self(Some(handoffs))
     }
 
-    pub(crate) fn finish(mut self) {
+    /// The execution ended without being cancelled; `returned` when it
+    /// returned rather than failing or hitting a limit.
+    pub(crate) fn finish(mut self, returned: bool) {
         if let Some(handoffs) = self.0.take() {
-            handoffs.finish();
+            if returned {
+                handoffs.finish();
+            } else {
+                handoffs.fail();
+            }
         }
     }
 }
@@ -266,13 +346,65 @@ mod tests {
             if cancel {
                 drop(ending);
             } else {
-                ending.finish();
+                ending.finish(true);
             }
             assert!(handoffs.ended());
             assert_eq!(untaken.load(Ordering::SeqCst), 1, "cancel={cancel}");
             assert_eq!(released.load(Ordering::SeqCst), usize::from(!cancel));
             assert_eq!(dropped.load(Ordering::SeqCst), usize::from(cancel));
             assert_eq!(handoffs.poll(ticket, &mut noop()), Poll::Ready(None));
+        }
+    }
+
+    /// Counts what became of a settled value.
+    struct Settled(Arc<AtomicUsize>, Arc<Mutex<Vec<Result<Value, String>>>>);
+    impl Settle for Settled {
+        fn kept(self: Box<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+        fn lost(self: Box<Self>, value: Result<Value, String>) {
+            self.1.lock().unwrap().push(value);
+        }
+    }
+
+    #[test]
+    fn a_taken_settled_value_is_kept_on_return_and_lost_on_failure_or_cancel() {
+        for end in ["finish", "fail", "cancel"] {
+            let handoffs = Handoffs::new();
+            let kept = Arc::new(AtomicUsize::new(0));
+            let lost = Arc::new(Mutex::new(Vec::new()));
+            let settled = || Box::new(Settled(kept.clone(), lost.clone()));
+            let taken = handoffs
+                .put_settled(Box::pin(async { Ok(Value::from("answer")) }), settled())
+                .ok()
+                .unwrap();
+            let untaken = handoffs
+                .put_settled(
+                    Box::pin(std::future::pending::<Result<Value, String>>()),
+                    settled(),
+                )
+                .ok()
+                .unwrap();
+            assert!(handoffs.poll(taken, &mut noop()).is_ready());
+            assert!(handoffs.poll(untaken, &mut noop()).is_pending());
+            match end {
+                "finish" => handoffs.finish(),
+                "fail" => handoffs.fail(),
+                _ => handoffs.cancel(),
+            }
+            // A value never taken decides itself; only the taken one is settled.
+            assert_eq!(kept.load(Ordering::SeqCst), usize::from(end == "finish"));
+            let expected = if end == "finish" {
+                Vec::new()
+            } else {
+                vec![Ok(Value::from("answer"))]
+            };
+            assert_eq!(*lost.lock().unwrap(), expected, "{end}");
+            assert!(
+                handoffs
+                    .put_settled(Box::pin(async { Ok(Value::Null) }), settled())
+                    .is_err()
+            );
         }
     }
 

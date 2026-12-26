@@ -345,6 +345,11 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   awaited it. Arrival and release are serialized on the answer, so there is no
   window in which an answer reaches both places or neither. Requests of the same
   turn from the same requester that nobody awaits still get one inbox reply.
+- **Not lost with its script.** A script that took an answer and then fails,
+  hits its wall time or is cancelled made no result that carries it: the answer
+  goes to the requester's inbox as if its `Answer` had been released. The
+  answering agent records it delivered only then, or once the script returned
+  ([Durable agents](#durable-agents)).
 - **Failure rejects.** A turn that fails or is stopped, a deletion of the agent
   or one above it, a pause, or the end of the session resolves the `Answer` to an
   error whose reason is what the inbox reply would have said, partial work
@@ -513,7 +518,12 @@ keeps one for the root's current conversation, not one for a conversation the
 root has since replaced, which is never delivered), so a restart while the
 recipient is mid-turn does not lose them. Delivery is at least once: an exit between the
 reply and `Replied` delivers it again on restore.
-Known gap: #110.
+An answer that resolved an awaited `Answer` is still only in the requester's
+memory, so it is recorded `Replied` once it is durable: when native code that
+awaited it takes it, when the script that took it returns, or once it is in the
+requester's inbox (the `Answer` was released, or the script that took it
+failed, hit its wall time or was cancelled). A host exit before that leaves the
+request owed, and the restore delivers it to the inbox.
 
 - **Restore** uses `Agent::recover`, not `resume`: a child that was mid-turn
   continues on its own (its driver starts on the runtime note recovery queues),
@@ -535,7 +545,7 @@ Known gap: #110.
   `shutdown` and closing keep their behaviour: requesters are answered, and a
   stop or pause records `Replied` for what it answered.
 - Awaiting an `Answer` is in-process only. After a restart an owed reply goes to
-  the requester's inbox, as if its `Answer` had been released. Known gap: #110.
+  the requester's inbox, as if its `Answer` had been released.
 - **Held requests** ([above](#a-request-waits-for-the-task-its-turn-waits-on))
   record `RequestHeld{id, task}` after the turn that holds them ends. On
   restore, a child that is not working keeps an owed request held for a task
