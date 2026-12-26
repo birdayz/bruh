@@ -296,10 +296,23 @@ async fn a_request_joining_a_failing_turn_keeps_committed_partial_work() {
 
 #[tokio::test]
 async fn a_descendant_reply_joins_the_running_turn_before_its_final_delivery() {
+    descendant_reply_joins(Some(CONTINUED)).await;
+}
+
+#[tokio::test]
+async fn silence_to_a_joined_descendant_reply_keeps_the_answer_already_given() {
+    descendant_reply_joins(None).await;
+}
+
+async fn descendant_reply_joins(continued: Option<&str>) {
+    let step = match continued {
+        Some(text) => serde_json::json!({"agent": "helper", "text": text}),
+        None => serde_json::json!({"agent": "helper", "usage": {"input": 100, "output": 2}}),
+    };
     let mut s = CandidateSession::new(serde_json::json!([
         { "agent": "helper", "text": CANDIDATE },
         { "agent": "digger", "text": "Found the missing detail." },
-        { "agent": "helper", "text": CONTINUED },
+        step,
     ]));
     let first = s.start().await;
     let first_id = first.request();
@@ -324,22 +337,20 @@ async fn a_descendant_reply_joins_the_running_turn_before_its_final_delivery() {
             .await
             .expect("the resumed turn never answered")
             .unwrap(),
-        CONTINUED
+        continued.unwrap_or(CANDIDATE)
     );
     s.settled().await;
     assert!(s.session.root.inbox().pending_users().is_empty());
     let digger = s.session.agents.entry("digger").unwrap();
     assert_eq!(digger.turns, 1);
     assert!(digger.waiting.is_empty());
-    assert_eq!(
-        s.history("helper"),
-        [
-            format!("[request #{first_id} from root]\nfirst"),
-            CANDIDATE.into(),
-            reply,
-            CONTINUED.into(),
-        ]
-    );
+    let mut history = vec![
+        format!("[request #{first_id} from root]\nfirst"),
+        CANDIDATE.into(),
+        reply,
+    ];
+    history.extend(continued.map(str::to_owned));
+    assert_eq!(s.history("helper"), history);
     assert_eq!(
         s.history("digger"),
         [

@@ -523,10 +523,6 @@ impl Inbox {
         Ok(())
     }
 
-    pub(crate) fn silent_message_response(&self) {
-        self.inner.queue.lock().unwrap().messages.silent();
-    }
-
     pub(crate) fn finish_message_turn(
         &self,
         status: crate::messaging::OutcomeStatus,

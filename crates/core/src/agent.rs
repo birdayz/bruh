@@ -2045,8 +2045,8 @@ impl Agent {
                         if silent && !self.state.answer_owed() {
                             step_retry = None;
                             self.state.provider_silent()?;
-                            self.inbox.silent_message_response();
-                            let _ = tx.send(Event::FinalResponse { text: None });
+                            // Silence answers nothing new: a final already
+                            // given in this turn stays its answer.
                             self.announce(tx);
                             continue;
                         }

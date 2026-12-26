@@ -92,7 +92,6 @@ the counterexample refuted is proved in its place.
 | `Bruh.Lifecycle.Tasks.foreground_starvation`, `Bruh.Lifecycle.Tasks.handed_off_work_keeps_its_foreground_permit` | #101, fixed by #122; the model has not followed yet |
 | `Bruh.Lifecycle.TaskFacts.code_start_never_journaled` | #102 |
 | `Bruh.Lifecycle.TaskFacts.code_settled_before_started` | #103 |
-| `Bruh.Loop.Reply.silent_step_erases_the_answer` | #108 |
 | `Bruh.Lifecycle.Deadline.end_all_is_sequential`, `Bruh.Lifecycle.Deadline.sequential_close_exceeds_watchdog` | #109, fixed by #134; the model has not followed yet |
 | `Bruh.Loop.Deadlock.cross_session_ask_cycle_deadlocks` | #111 |
 | `Bruh.Loop.Inbox.commit_failure_discards_slice_tail` | #112 |

@@ -113,7 +113,9 @@ other narrow workers rarely load skills.
   `(no reply)`; earlier commentary in the turn is never promoted to the answer.
   The answer is the last final message the turn gave after it read the request:
   a later step in which the model answers a note or a reply with silence does
-  not erase it. Known gap: #108. Request numbers are unique within a
+  not erase it
+  ([`Bruh.Loop.Reply.answer_is_final`](../../proofs/Bruh/Loop/Reply.lean)).
+  Request numbers are unique within a
   session and continue past every restored journal's highest.
 - To **anyone else** — the creator, a sibling, the root: a **note**,
   `[note from SENDER]`. Nothing comes back.
@@ -151,9 +153,11 @@ uphill, below) is headed `[reply from NAME]`.
 It enters the requester's inbox directly with agent origin. Replies are not
 requests and are never automatically answered back to the replying child. If a
 turn consumes a descendant's reply after its original request was already answered,
-its final goes to its creator when there are no current requesters. This lets nested
-agents delegate, go idle, and report the eventual result upward without a polling
-turn or an explicit forwarding send. The fallback only applies to descendant-reply
+its final goes to its creator when there are no current requesters. Only a final
+written after the turn consumed its first descendant reply is eligible to go
+uphill; silence to another reply that joins later does not erase it. This lets
+nested agents delegate, go idle, and report the eventual result upward without
+a polling turn or an explicit forwarding send. The fallback only applies to descendant-reply
 turns, not ordinary notes or human messages; routing always moves up the tree.
 
 Every accepted request gets exactly one reply, and a request that has been
