@@ -570,6 +570,12 @@ fn the_ledger_reads_direct_and_nested_file_calls_from_the_journal() {
             nested("write", r#"{"path":"/srv/c.rs"}"#, "devbox"),
             nested("bash", r#"{"command":"cat d"}"#, "local"),
             nested("write", &excerpt, "local"),
+            // A "path" value before the key is not the key.
+            nested(
+                "edit",
+                r#"{"mode":"path","path":"real.rs","old":"xx… [truncated]"#,
+                "local",
+            ),
         ],
         omitted: Default::default(),
         presentation: None,
@@ -589,6 +595,7 @@ fn the_ledger_reads_direct_and_nested_file_calls_from_the_journal() {
             ("/work/b.rs", false, true),
             ("/srv/c.rs", true, false),
             ("/work/app/big.rs", true, true),
+            ("/work/app/real.rs", true, true),
         ]
     );
 }
