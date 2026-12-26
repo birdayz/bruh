@@ -621,9 +621,10 @@ one-shot runs are executors only while the human is there (RFC 0035):
   the journal working, and exits; the daemon's rescan adopts it. Without a daemon
   there is nothing to hand the turn to, so quitting stops it as before and asks
   nothing. Child agents are suspended with the root (`Agents::suspend`).
-  This covers every child agent the host retires, including one installed
-  during suspension before the agent table closes. The host gives their
-  drivers one shared grace to acknowledge before signalling their processes.
+  Suspension closes admission to the agent table before it requests suspension
+  from the installed agents. Builds already in flight cannot install after that.
+  The host waits up to one shared grace for the drivers to acknowledge before
+  signalling their processes.
 - **Working index.** A running turn, or a journal that still owes a reply, is
   listed in the store's working index, where executors look for work. The
   marker is written before the batch that starts the turn or accepts the

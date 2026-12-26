@@ -571,101 +571,54 @@ async fn a_shut_down_agent_takes_no_further_step() {
     ends_without_another_step(true).await;
 }
 
-/// A journal reopened after suspension starts still gets suspended before its
-/// process group is signalled (#152).
+/// A reopen that finishes after the suspension snapshot cannot install an
+/// agent the host would retire without asking it to suspend (#152).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn suspension_covers_an_agent_installed_before_close() {
-    let tree = tree(|dir| {
-        let journal = dir.join("worker.jsonl");
-        let at_term = dir.join("worker-at-term.jsonl");
-        let ready = dir.join("worker.ready");
-        let command = format!(
-            "trap 'cp \"{journal}\" \"{at_term}\"; exit 143' TERM; sleep 300 & : > \"{ready}\"; wait",
-            journal = journal.display(),
-            at_term = at_term.display(),
-            ready = ready.display(),
-        );
-        vec![
-            serde_json::json!({"agent": "worker", "calls": [{
-                "id": "long", "name": "bash",
-                "args": serde_json::json!({"command": command, "background": true}).to_string(),
-            }]}),
-            serde_json::json!({"agent": "worker", "delay_ms": 600_000, "text": "never"}),
-        ]
-    });
+async fn suspension_refuses_an_install_before_close() {
+    let tree = tree(|_| Vec::new());
     let agents = tree.agents.clone();
-    let early = agents.create(ROOT, create_request("early")).await.unwrap();
-    let spec = Spec {
-        name: "worker".into(),
-        parent: ROOT.into(),
-        provider: early.provider,
-        model: early.model,
-        effort: None,
-        cwd: tree.dir.path().into(),
-        computer: None,
-        tools: None,
-        plugin_tools: None,
-        journal: Some(tree.dir.path().join("worker.jsonl")),
-        deleted: false,
-        created: 0,
-    };
-    drop(
-        tree.factory
-            .create_journal(
-                spec.journal.as_ref().unwrap(),
-                &Meta {
-                    provider: spec.provider.clone(),
-                    model: spec.model.clone(),
-                    cwd: spec.cwd.display().to_string(),
-                },
-            )
-            .unwrap(),
-    );
+    agents.create(ROOT, create_request("early")).await.unwrap();
 
-    let ending = tokio::task::spawn_blocking(move || {
-        // Hold close at the manifest lock, just as an in-progress save could.
-        // Reopening, unlike public create, does not need this lock to finish.
+    let (ending, reopened) = tokio::task::spawn_blocking(move || {
+        // Keep close waiting for the manifest lock. The initial request tells
+        // us the snapshot is complete; reopening does not need this lock.
         let _saving = agents.shared.save.lock().unwrap();
-        let (generation, mut early) = {
+        let (generation, mut requested, mut spec) = {
             let table = agents.shared.table.lock().unwrap();
+            let early = &table.slots[0];
             (
                 table.generation,
-                table.slots[0].suspension.requested.subscribe(),
+                early.suspension.requested.subscribe(),
+                early.current_spec(),
             )
         };
-        tokio::runtime::Handle::current().block_on(async {
-            let ending = tokio::spawn({
-                let agents = agents.clone();
-                async move { agents.suspend(GRACE).await }
-            });
+        spec.name = "late".into();
+        spec.journal = None;
+        let ending = tokio::spawn({
+            let agents = agents.clone();
+            async move { agents.suspend(GRACE).await }
+        });
+        let reopened = tokio::runtime::Handle::current().block_on(async {
             tokio::time::timeout(
                 Duration::from_secs(10),
-                early.wait_for(|requested| *requested),
+                requested.wait_for(|requested| *requested),
             )
             .await
             .expect("suspension never reached the early agent")
             .unwrap();
-            agents.reopen(&spec, generation).await.unwrap();
-            agents.send(ROOT, "worker", "start it").unwrap();
-            eventually("the new agent's command is ready for SIGTERM", || {
-                spec.cwd.join("worker.ready").exists()
-            })
-            .await;
-            ending
-        })
+            agents.reopen(&spec, generation).await
+        });
+        (ending, reopened)
     })
     .await
     .unwrap();
     ending.await.unwrap();
 
-    let at_term = bruh_session_store::load(&tree.dir.path().join("worker-at-term.jsonl"))
-        .expect("the worker's process did not receive SIGTERM");
-    assert!(
-        at_term.records.iter().any(|record| matches!(
-            record,
-            SessionRecord::Durable(bruh_core::durable::Fact::Suspended)
-        )),
-        "SIGTERM reached the new agent's process before its turn was suspended"
+    assert_eq!(
+        reopened
+            .expect_err("installed an agent after the suspension snapshot")
+            .to_string(),
+        "the session's agents have been shut down"
     );
 }
 

@@ -540,6 +540,8 @@ struct Table {
     root_generation: u64,
     /// Where this session's agents keep their journals and manifest.
     dir: Option<PathBuf>,
+    /// A suspension has taken its snapshot: no more agents may be installed.
+    suspending: bool,
     slots: Vec<Slot>,
     /// Saved agents that could not be reopened. Keep their exact selection in
     /// the manifest rather than dropping unavailable instances during a save.
@@ -852,31 +854,24 @@ impl Agents {
     /// Reopening the agents (`restore`) from the same journals continues them.
     /// Their processes then end as in `shutdown`, within about `grace`.
     pub async fn suspend(&self, grace: Duration) {
-        let suspensions: Vec<_> = self
-            .shared
-            .table
-            .lock()
-            .unwrap()
-            .slots
-            .iter()
-            .map(|slot| slot.suspension.clone())
-            .collect();
+        let suspensions: Vec<_> = {
+            let mut table = self.shared.table.lock().unwrap();
+            table.suspending = true;
+            table
+                .slots
+                .iter()
+                .map(|slot| slot.suspension.clone())
+                .collect()
+        };
         for suspension in &suspensions {
             suspension.requested.send_replace(true);
         }
         let slots = self.shared.close();
-        // A build can install a slot after the snapshot (for example, while
-        // close waits for a manifest save). Suspend it before retirement too.
-        for slot in &slots {
-            if !*slot.suspension.requested.borrow() {
-                slot.suspension.requested.send_replace(true);
-            }
-        }
         // A driver acknowledges once its agent no longer commits anything, so
         // no journal write races the processes' retirement below.
         let deadline = tokio::time::Instant::now() + grace;
-        for slot in &slots {
-            let mut done = slot.suspension.done.subscribe();
+        for suspension in &suspensions {
+            let mut done = suspension.done.subscribe();
             let _ = tokio::time::timeout_at(deadline, done.wait_for(|done| *done)).await;
         }
         retire(slots, grace).await;
@@ -1638,10 +1633,11 @@ impl Agents {
         origin: Origin<'_>,
     ) -> Result<()> {
         let mut table = self.shared.table.lock().unwrap();
-        if self
-            .shared
-            .closed
-            .load(std::sync::atomic::Ordering::Acquire)
+        if table.suspending
+            || self
+                .shared
+                .closed
+                .load(std::sync::atomic::Ordering::Acquire)
         {
             bail!("the session's agents have been shut down");
         }
