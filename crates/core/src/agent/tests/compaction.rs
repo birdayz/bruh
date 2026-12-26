@@ -600,6 +600,87 @@ async fn an_override_shapes_automatic_compaction_with_the_agents_ledger_and_scra
     }
 }
 
+/// The installed manual and automatic paths share one agent's engine. After
+/// the first fragment finishes, change either the trigger or the prompt before
+/// the automatic path retries. A matching prompt override applies to the retry
+/// without losing the completed fragment (#105).
+#[tokio::test]
+async fn automatic_compaction_resumes_a_manual_attempt_after_a_live_edit() {
+    use crate::compaction::{Override, Prompt, ProviderMatch, build};
+
+    for prompt_edit in [false, true] {
+        let mut steps = vec![vec![Item::assistant("retained first fragment")], vec![]];
+        steps.extend((0..10).map(|_| vec![Item::assistant("next checkpoint")]));
+        let provider = Script::new(steps);
+        let mut config = Config {
+            engine: Engine::Chunked,
+            trigger_tokens: Some(if prompt_edit { 50 } else { 80 }),
+            ..Default::default()
+        };
+        let (generations, publisher) = crate::managed::channel(build(config.clone()));
+        let mut agent = agent(provider.clone())
+            .with_plugin("compaction", |host| host.managed_compactor(generations))
+            .unwrap();
+        let history = vec![
+            Item::user("earlier question"),
+            Item::assistant("earlier work ".repeat(18_000)),
+            Item::user("latest question"),
+            Item::assistant("latest answer"),
+        ];
+        agent.seed_history(history.clone());
+        let (tx, _rx) = crate::event::channel();
+        let error = agent.compact(&tx).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("retry to resume"),
+            "{error:#}"
+        );
+        assert_eq!(agent.items(), history);
+        assert_eq!(provider.requests(), 2);
+
+        if prompt_edit {
+            config.overrides.push(Override {
+                provider: ProviderMatch {
+                    kind: "script".into(),
+                    name: None,
+                },
+                model: Some("test-model".into()),
+                prompt: Some(Prompt::Checkpoint),
+                ..Default::default()
+            });
+        } else {
+            config.trigger_tokens = Some(50);
+        }
+        config.validate().unwrap();
+        publisher.replace(build(config));
+        agent = agent.seed_usage([Usage {
+            input: 50,
+            ..Default::default()
+        }]);
+        agent.run("continue the work", &tx).await.unwrap();
+
+        let resumed = provider.request(2);
+        assert_eq!(
+            resumed[..2],
+            provider.request(1)[..2],
+            "the retry sends the same preserved checkpoint and unfinished fragment"
+        );
+        assert!(matches!(
+            &resumed[0],
+            Item::Message { text, .. } if text.ends_with("retained first fragment")
+        ));
+        if prompt_edit {
+            assert!(
+                provider
+                    .system(2)
+                    .starts_with("Write a checkpoint of the earlier conversation")
+            );
+            assert_ne!(provider.system(1), provider.system(2));
+        } else {
+            assert_eq!(provider.system(1), provider.system(2));
+        }
+    }
+}
+
 /// A provider whose first request waits for a release, like a long summary.
 struct HeldSummary {
     script: Arc<Script>,
@@ -616,8 +697,10 @@ impl Provider for HeldSummary {
         "test-model"
     }
     async fn stream(&self, req: Request<'_>, tx: &EventTx) -> Result<Response> {
-        self.entered.notify_one();
-        self.release.notified().await;
+        if self.script.requests() == 0 {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
         self.script.stream(req, tx).await
     }
 }
@@ -647,9 +730,13 @@ async fn agents_sharing_the_compaction_section_compact_independently() {
             release: tokio::sync::Notify::new(),
         });
         let handle = shared.clone();
-        let mut root = Agent::new(held.clone(), Registry::new(), ToolCtx { cwd: "/tmp".into() })
-            .with_plugin("compaction", move |host| host.managed_compactor(handle))
-            .unwrap();
+        let mut root = Agent::new(
+            held.clone(),
+            Registry::new(),
+            ToolCtx { cwd: "/tmp".into() },
+        )
+        .with_plugin("compaction", move |host| host.managed_compactor(handle))
+        .unwrap();
         compactable(&mut root);
         let handle = shared.clone();
         let mut child = agent(Script::new(vec![vec![Item::assistant("child checkpoint")]]))
@@ -657,14 +744,19 @@ async fn agents_sharing_the_compaction_section_compact_independently() {
             .unwrap();
         compactable(&mut child);
 
-        let root_task = tokio::spawn(async move {
-            let (tx, _rx) = crate::event::channel();
-            root.compact(&tx).await
-        });
-        held.entered.notified().await;
-
+        let timeout = std::time::Duration::from_secs(5);
         let (tx, _rx) = crate::event::channel();
-        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), child.compact(&tx))
+        let mut root_compaction = Box::pin(root.compact(&tx));
+        tokio::time::timeout(timeout, async {
+            tokio::select! {
+                _ = held.entered.notified() => {},
+                result = &mut root_compaction => panic!("root completed before its first summary: {result:?}"),
+            }
+        })
+        .await
+        .expect("root started its first summary");
+
+        let outcome = tokio::time::timeout(timeout, child.compact(&tx))
             .await
             .unwrap_or_else(|_| panic!("{engine:?}: the child waited for the root's compaction"))
             .unwrap();
@@ -674,7 +766,10 @@ async fn agents_sharing_the_compaction_section_compact_independently() {
         );
 
         held.release.notify_one();
-        let outcome = root_task.await.unwrap().unwrap();
+        let outcome = tokio::time::timeout(timeout, root_compaction)
+            .await
+            .expect("root completes after release")
+            .unwrap();
         assert!(
             matches!(outcome, CompactionOutcome::Compacted { .. }),
             "{engine:?}: {outcome:?}"
@@ -722,23 +817,20 @@ fn stub_def(name: &str) -> ToolDef {
     }
 }
 
-/// The managed `tools` value. The registry calls `apply` on the value it
-/// takes up in every snapshot; while `armed`, that stands in for a reload
-/// publishing the other mode right after the snapshot was taken.
+/// While armed, reading the pinned policy publishes another generation, as a
+/// reload could do between two consecutive snapshots.
 struct Flipping {
     exposure: crate::tool::ExposurePolicy,
     other: crate::tool::ExposurePolicy,
-    publisher: Arc<std::sync::OnceLock<crate::managed::Publisher<Flipping>>>,
+    publisher: std::sync::Weak<std::sync::OnceLock<crate::managed::Publisher<Flipping>>>,
     armed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl crate::tool::ToolPolicy for Flipping {
     fn exposure(&self) -> &crate::tool::ExposurePolicy {
-        &self.exposure
-    }
-    fn apply(&self) {
         if self.armed.load(std::sync::atomic::Ordering::SeqCst)
-            && let Some(publisher) = self.publisher.get()
+            && let Some(cell) = self.publisher.upgrade()
+            && let Some(publisher) = cell.get()
         {
             publisher.replace(Flipping {
                 exposure: self.other.clone(),
@@ -747,6 +839,7 @@ impl crate::tool::ToolPolicy for Flipping {
                 armed: self.armed.clone(),
             });
         }
+        &self.exposure
     }
 }
 
@@ -775,7 +868,9 @@ impl Compactor for Capture {
 #[tokio::test]
 async fn a_reload_during_a_summary_request_does_not_tear_its_prefix() {
     let registry = Registry::new();
-    registry.register(Arc::new(ScriptStub), stub_def("script")).unwrap();
+    registry
+        .register(Arc::new(ScriptStub), stub_def("script"))
+        .unwrap();
     registry.register(Arc::new(Stub), stub_def("bash")).unwrap();
     let standard = crate::tool::ExposurePolicy::Source;
     let script_mode = crate::tool::ExposurePolicy::DirectOnly(["script".to_string()].into());
@@ -784,7 +879,7 @@ async fn a_reload_during_a_summary_request_does_not_tear_its_prefix() {
     let (policy, publisher) = crate::managed::channel(Flipping {
         exposure: standard.clone(),
         other: script_mode.clone(),
-        publisher: cell.clone(),
+        publisher: Arc::downgrade(&cell),
         armed: armed.clone(),
     });
     cell.set(publisher).ok().unwrap();
@@ -808,7 +903,7 @@ async fn a_reload_during_a_summary_request_does_not_tear_its_prefix() {
     cell.get().unwrap().replace(Flipping {
         exposure: script_mode.clone(),
         other: standard.clone(),
-        publisher: cell.clone(),
+        publisher: Arc::downgrade(&cell),
         armed: armed.clone(),
     });
     agent.compact(&tx).await.unwrap();
@@ -818,7 +913,10 @@ async fn a_reload_during_a_summary_request_does_not_tear_its_prefix() {
     };
     assert!(standard_prefix.1.contains(&"bash".to_string()));
     assert_eq!(script_prefix.1, ["script"]);
-    assert_ne!(standard_prefix.0, script_prefix.0, "each mode has its own system prompt");
+    assert_ne!(
+        standard_prefix.0, script_prefix.0,
+        "each mode has its own system prompt"
+    );
 
     // A reload lands right after the request's catalog snapshot.
     armed.store(true, std::sync::atomic::Ordering::SeqCst);
