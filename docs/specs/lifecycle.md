@@ -670,7 +670,9 @@ leaves supervised commands running) and the next executor has the journal and
 the spools and nothing else. A result is committed when its call returns, also
 while other calls of its group still run (the model's step for it is enabled
 then:
-[`Bruh.Durable.result_commits_beside_a_running_sibling`](../../proofs/Bruh/Durable/Liveness.lean)),
+[`Bruh.Durable.result_commits_beside_a_running_sibling`](../../proofs/Bruh/Durable/Liveness.lean),
+and two launched calls reach such a state:
+[`Bruh.Durable.parallel_commit_reachable`](../../proofs/Bruh/Durable/Liveness.lean)),
 so an exit may come between two of them:
 
 - **The journal is the state.** The state every transition reads is the fold
@@ -683,8 +685,7 @@ so an exit may come between two of them:
   `TurnStarted`
   ([`Bruh.Durable.fold_working`](../../proofs/Bruh/Durable/Fold.lean)), and a
   reply is owed exactly when the last fact about its request is
-  `RequestAccepted`, counting only facts following any history-copy boundary.
-  The single-journal model proves this for histories without a copy boundary
+  `RequestAccepted`, counting only facts following any history-copy boundary
   ([`Bruh.Durable.fold_owed`](../../proofs/Bruh/Durable/Fold.lean)).
 - **Write ahead.** A call whose effect was started is named by a
   `CallsStarted` in the journal

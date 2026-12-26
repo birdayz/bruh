@@ -51,7 +51,8 @@ at a time (the lease is assumed), unique call ids, and a call as an id with an
 effect class; the provider and the working index are outside. The machine
 commits a result when its call returns, also while a sibling of its group
 still runs: the step is enabled then
-(`Bruh.Durable.result_commits_beside_a_running_sibling`). The safety
+(`Bruh.Durable.result_commits_beside_a_running_sibling`), and two launched
+calls reach such a state (`Bruh.Durable.parallel_commit_reachable`). The safety
 theorems assume `Tools.WF`: a call that changes what the agent is attached to
 is a `script`, effectful and not a machine tool. A script sent to the
 background changes it too, under the guard argued at `Step.attachBg`. Where the calls run is in the
@@ -193,21 +194,9 @@ the ones to read; their new numbers are a guess to correct by hand. Then
 
 ### Citations not read
 
-The move of the pin to 46f39847 crossed #136, #137, #144 and #145. The
-citations of `Bruh.Lifecycle` were read again, except those of `Handoffs`.
-These others changed text between the pins, keep the number the move guessed,
-and have not been read against the new code. `drift` no longer reports them,
-so they are listed here, by Lean file, until a change reads them and takes
-them off (#173; `Handoffs`: #168):
-
-- `Lifecycle/Handoffs.lean`: every citation of `handoffs.rs`, rewritten by
-  #136.
-- `Durable/Machine.lean` (but `Step.commitResult` and `install_replayed` at
-  `Step.recoverIdle`, which are read), `Durable/Tasks.lean`,
-  `Durable/Fold.lean`, `Durable/Journal.lean`, `Durable/CrashLoop.lean`,
-  `Durable/Replay.lean`, `Durable/Target.lean`.
-- `Loop/Inbox.lean`, `Loop/Requests.lean`, `Loop/Fencing.lean`,
-  `Loop/Deadlock.lean`.
+The citations of `Lifecycle/Handoffs.lean` to `handoffs.rs`, rewritten by
+#136, still have the numbers guessed when the pin moved to 46f39847.
+`drift` no longer reports them. #168 tracks reading them against the new code.
 
 ## The audit
 

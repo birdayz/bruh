@@ -17,7 +17,7 @@ Code modelled (paths relative to the repository root):
 * `crates/session-store/src/file_writer.rs:134-145` `FileWriter::record` (append, then sync)
 * `crates/session-store/src/journal.rs:422-530`  `scan` / `scan_with`
 * `crates/session-store/src/journal.rs:264-282`  `Journal::reopen` (truncate, terminate)
-* `crates/session-store/src/journal.rs:190-221`  `Record::flatten` (batches to logical records)
+* `crates/session-store/src/journal.rs:190-223`  `Record::flatten` (batches to logical records)
 -/
 
 namespace Bruh.Durable.Journal
@@ -380,7 +380,7 @@ theorem reopen_idempotent (c : Codec α ρ) (rs : List ρ) (q t : List α)
 /-! ## Batches
 
 A line is one `append_records` group. The logical journal is the concatenation
-of the groups (`Record::flatten`, `crates/session-store/src/journal.rs:190-221`; `Loaded.records`). -/
+of the groups (`Record::flatten`, `crates/session-store/src/journal.rs:190-223`; `Loaded.records`). -/
 
 /-- The logical records of a list of committed batches. (`crates/session-store/src/journal.rs:190`). -/
 def logical {φ : Type} (batches : List (List φ)) : List φ := batches.flatten

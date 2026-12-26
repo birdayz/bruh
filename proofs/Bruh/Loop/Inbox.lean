@@ -6,9 +6,9 @@ Models `crates/core/src/inbox.rs` (the one core-owned input authority, `docs/spe
 
 What is modelled
 * `Entry` and its two predicates `is_feedback` / `is_stale` (inbox.rs:24-49).
-* `Inbox::drain_tracked` (inbox.rs:1821-1871): one bounded slice per boundary.
-* The queue as a system: producers enqueue at the back (inbox.rs:151-176, 813-821, 1806-1814),
-  the agent drains at a boundary (agent.rs:1928 -> agent.rs:2976-3085), an idle agent claims the
+* `Inbox::drain_tracked` (inbox.rs:1821-1873): one bounded slice per boundary.
+* The queue as a system: producers enqueue at the back (inbox.rs:151-178, 813-821, 1806-1814),
+  the agent drains at a boundary (agent.rs:1928 -> agent.rs:2976-3113), an idle agent claims the
   next command (inbox.rs:213-237, 1585-1595) and finishes it (inbox.rs:1616-1628).
 
 What the model hides (abstractions)
@@ -35,7 +35,7 @@ inductive Kind where
   /-- `Entry::TaskFinished` (feedback, inbox.rs:35). -/
   | marker
   /-- `Entry::Plugin` whose generation is not the queue's (inbox.rs:46-48): drained for
-  disposition only, never delivered (agent.rs:2994-3003). -/
+  disposition only, never delivered (agent.rs:3025-3034). -/
   | stale
   /-- `Entry::Action`: an idle-only command, a FIFO barrier for later user intents. -/
   | action
@@ -55,7 +55,7 @@ def Kind.passes : Kind → Bool
   | .feedback | .marker | .stale => true
   | _ => false
 
-/-- One queued `Envelope` (inbox.rs:52-57). `id` is the enqueue sequence; `bytes` is `next_bytes`
+/-- One queued `Envelope` (inbox.rs:52-58). `id` is the enqueue sequence (`order`, inbox.rs:53); `bytes` is `next_bytes`
 (inbox.rs:1844-1849). -/
 structure Entry where
   id : Nat
@@ -152,7 +152,7 @@ theorem drainAux_rest_sublist (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Ent
           · simp
           · exact (ih b (n + 1) (by_ + e.bytes)).cons e
 
-/-- A command is never drained as input (`unreachable!` at agent.rs:3102). -/
+/-- A command is never drained as input (`unreachable!` at agent.rs:3076). -/
 theorem drainAux_no_action (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Entry) :
     ∀ e ∈ (drainAux M B b n by_ q).1, e.kind.isAction = false := by
   induction q generalizing b n by_ with
@@ -437,7 +437,7 @@ theorem drainAux_position_lt (M B : Nat) (b : Bool) (by_ : Nat) (pre post : List
 compaction, which `context.compact` may expedite (crates/core/src/inbox.rs:1600-1614). -/
 def Entry.fifo (e : Entry) : Bool := e.intent && e.kind != .compact
 
-/-- Authoritative queue state (`Queue`, crates/core/src/inbox.rs:124-147) with ghost history. -/
+/-- Authoritative queue state (`Queue`, crates/core/src/inbox.rs:124-148) with ghost history. -/
 structure Sys where
   /-- `Queue::entries`. -/
   queue : List Entry := []
@@ -464,7 +464,7 @@ inductive Label where
 /-- The transitions of the queue. Each is one critical section of `Inner.queue`
 (crates/core/src/inbox.rs:359). -/
 inductive Step (M B : Nat) : Sys → Label → Sys → Prop
-  /-- A producer enqueues at the back (`Queue::enqueue_stored`, inbox.rs:155-176). -/
+  /-- A producer enqueues at the back (`Queue::enqueue_stored`, inbox.rs:155-178). -/
   | enqueue (s : Sys) (k : Kind) (by_ : Nat) :
       Step M B s .enqueue { s with
         queue := s.queue ++ [⟨s.next, k, by_⟩], sent := s.sent ++ [⟨s.next, k, by_⟩], next := s.next + 1 }
@@ -876,7 +876,7 @@ theorem feedback_accepted_within {M B : Nat} (hM : 0 < M) {k : Nat} {s t : Sys}
 /-! ## What a failed journal commit does (refutation of unconditional "no loss") -/
 
 /-- A failed append removes only the attempted prefix of the eligible slice. The
-per-entry appends return on failure (agent.rs:2995, agent.rs:3077 at the citation pin);
+per-entry appends return on failure (agent.rs:3007, agent.rs:3066);
 #144 now restores the unattempted entries instead of dropping them. The `k + 1`
 entry cap models stopping just after attempting entry `k` while retaining the
 unattempted entries in their original positions. -/

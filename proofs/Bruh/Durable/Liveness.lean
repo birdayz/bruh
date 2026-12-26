@@ -212,9 +212,7 @@ theorem internal_decreases {s s' : St} (hi : Inv T s) (l : List Id)
 /-- **A result is committed beside a running sibling.** When a call of a
 group has returned and another call of the group is still running, the result
 can be committed at once (`run_calls`, `crates/core/src/agent.rs:2310-2312`):
-the sibling is still flying afterwards, with no result. This is the step's
-enabledness in such a state; that the state is reachable (a group of two
-started, one call returned) is not proved here. -/
+the sibling is still flying afterwards, with no result. -/
 theorem result_commits_beside_a_running_sibling {s : St} (c d : Id) (k : Res)
     (ha : s.v.alive = true) (hf : s.v.flying c = true) (hr : s.v.ret c = some k)
     (hd : s.v.flying d = true) (hdr : s.v.ret d = none) :
@@ -225,6 +223,29 @@ theorem result_commits_beside_a_running_sibling {s : St} (c d : Id) (k : Res)
     exact absurd hdr (by simp)
   exact ⟨_, Step.commitResult s c k ha hf hr, by simp [upd], by simp [upd, hne, hd],
     by simp [upd, hne, hdr]⟩
+
+/-- **Two launched calls reach the per-result commit.** From an empty journal
+launch two read-only calls. One returns and its result alone is journaled;
+the other call is still running. -/
+theorem parallel_commit_reachable :
+    ∃ (T : Tools) (s s' : St), T.WF ∧ Reach T s ∧
+      s.v.alive = true ∧ s.v.flying 0 = true ∧ s.v.ret 0 = some .real ∧
+      s.v.flying 1 = true ∧ s.v.launched 1 = true ∧ s.v.ret 1 = none ∧
+      Step T s s' ∧ s'.journal = s.journal ++ [.results [0] .real] ∧
+      s'.v.flying 0 = false ∧ s'.v.flying 1 = true ∧ s'.v.launched 1 = true ∧ s'.v.ret 1 = none := by
+  let t : Tools := ⟨fun _ => false, fun _ => .readOnly, fun _ => false⟩
+  have h₀ : Reach t St.init := .init
+  have h₁ := h₀.step (.accept _ rfl (fun _ h => (Bool.false_ne_true h).elim))
+  have h₂ := h₁.step (.step _ [0, 1] rfl rfl (fun _ h => (Bool.false_ne_true h).elim)
+    rfl (fun _ _ => rfl))
+  have h₃ := h₂.step (.startGroup _ [0, 1] true rfl (by decide)
+    (fun _ h => List.contains_iff_mem.mpr h) (fun _ => rfl)
+    (.inr ⟨rfl, fun _ _ => rfl, fun _ _ => rfl⟩))
+  have h₄ := h₃.step (.launch _ 0 rfl rfl rfl (fun h => Bool.false_ne_true h.1) (by decide))
+  have h₅ := h₄.step (.launch _ 1 rfl rfl rfl (fun h => Bool.false_ne_true h.1) (by decide))
+  have h₆ := h₅.step (.ret _ 0 rfl rfl rfl (fun h => (Bool.false_ne_true h).elim))
+  exact ⟨t, _, _, fun _ h => (Bool.false_ne_true h).elim, h₆, rfl, rfl, rfl, rfl, rfl, rfl,
+    .commitResult _ 0 .real rfl rfl rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- **When no internal step is enabled, no call is open.** A live executor
 that is not waiting for a tool or a command has answered every call. -/
