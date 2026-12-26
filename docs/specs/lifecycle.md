@@ -241,7 +241,12 @@ takes one that waits for none
 ([`Bruh.Lifecycle.TaskFacts.fixed_start_is_released`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)),
 and the spool goes only once the collecting call's result is committed
 ([`Bruh.Lifecycle.TaskFacts.fixed_spool_after_result`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)).
-`Tasks::take_facts` follows these release rules. The proof is of the queue
+The task table selects facts for a proposed batch without removing them or
+releasing its result gates. Only a successful journal append removes the
+selected facts and releases those gates. A failed append leaves the facts,
+gates, and pending spool cleanup intact. If the journal accepted the batch
+but a later catalog or projection step fails, the facts are still committed
+and the spools can still be cleaned up. The proof is of the queue
 specification, not a transcription of the Rust implementation or of how the
 agent attributes a settlement to a call.
 

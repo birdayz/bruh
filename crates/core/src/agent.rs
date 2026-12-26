@@ -851,7 +851,8 @@ impl Agent {
         let fold = self.adopt_fold();
         self.restore_attachment(&fold, false);
         // Keep pending durable input already queued for this journal. The
-        // restore below adds the unaccepted entries not already queued.
+        // restore below adds the unaccepted entries that are neither queued
+        // nor owned by a producer still putting them for this conversation.
         self.inbox.reload_session(&fold.accepted);
         self.inbox.set_settings(self.settings());
         self.restore_inbox();
@@ -1562,17 +1563,42 @@ impl Agent {
         self.interrupt_with(why, crate::durable::Outcome::Stopped)
     }
 
+    /// Repair the journal, then close message admission and settle requests.
+    /// A conversation that is idle has no turn to stop.
+    pub fn close_conversation(&mut self, why: &str) -> Result<Vec<Item>> {
+        use crate::messaging::OutcomeStatus;
+        let status = if self.working || self.phase() != Phase::Idle {
+            OutcomeStatus::Stopped
+        } else {
+            OutcomeStatus::Interrupted
+        };
+        let result = self.repair_interrupt(why, crate::durable::Outcome::Stopped);
+        match &result {
+            Ok(_) => self.inbox.close_messages_with(status, why),
+            Err(error) => self.inbox.close_messages_with(
+                OutcomeStatus::Failed,
+                &format!("interruption repair failed: {}", model_error(error)),
+            ),
+        }
+        result
+    }
+
     /// [`interrupt`](Self::interrupt), ending the journal's turn with `outcome`.
     pub fn interrupt_with(
         &mut self,
         why: &str,
         outcome: crate::durable::Outcome,
     ) -> Result<Vec<Item>> {
+        // Requesters learn what ended the turn: a failure is not a stop.
+        let status = match &outcome {
+            crate::durable::Outcome::Failed { .. } => crate::messaging::OutcomeStatus::Failed,
+            crate::durable::Outcome::Stopped | crate::durable::Outcome::Done => {
+                crate::messaging::OutcomeStatus::Stopped
+            }
+        };
         let result = self.repair_interrupt(why, outcome);
         match &result {
-            Ok(_) => self
-                .inbox
-                .finish_message_turn(crate::messaging::OutcomeStatus::Stopped, why),
+            Ok(_) => self.inbox.finish_message_turn(status, why),
             Err(error) => self.inbox.finish_message_turn(
                 crate::messaging::OutcomeStatus::Failed,
                 &format!("interruption repair failed: {}", model_error(error)),
@@ -3403,7 +3429,7 @@ impl Agent {
                 _ => None,
             })
             .collect();
-        let tasks = self.tasks.take_facts(&results);
+        let mut tasks = self.tasks.prepare_facts(&results);
         // Where this agent's calls run goes with the first batch after it
         // changed: with the result of the call that attached or detached, so
         // nothing the model issues afterwards is journaled without it, and
@@ -3418,7 +3444,11 @@ impl Agent {
                 .then_some(SessionRecord::Durable(crate::durable::Fact::TurnStarted))
                 .into_iter()
                 .chain(records.iter().cloned())
-                .chain(tasks.facts.into_iter().map(SessionRecord::Durable))
+                .chain(
+                    std::mem::take(&mut tasks.facts)
+                        .into_iter()
+                        .map(SessionRecord::Durable),
+                )
                 // Last: a batch is atomic, so where in it does not matter to
                 // the fold, and a turn's input stays right after TurnStarted
                 // (`input_record`).
@@ -3430,19 +3460,28 @@ impl Agent {
         } else {
             records
         };
-        commit_records(&mut self.session, &mut self.plugins, records, tx)?;
+        let task_table = &self.tasks;
+        commit_records_with(
+            &mut self.session,
+            &mut self.plugins,
+            records,
+            tx,
+            |journal| {
+                task_table.confirm_facts(&tasks);
+                // Settled tasks are journaled now: their spools have nothing left
+                // to tell a later executor, even if the projection fails below.
+                if !tasks.spools.is_empty()
+                    && let Some(journal) = journal
+                {
+                    let left = crate::spool::collect_dirs(journal, &tasks.spools);
+                    if !left.is_empty() {
+                        task_table.retry_spools(left);
+                    }
+                }
+            },
+        )?;
         if attached.is_some() {
             self.journaled_computer = attached;
-        }
-        // Settled tasks are journaled now: their spools have nothing left to
-        // tell a later executor.
-        if !tasks.spools.is_empty()
-            && let Some(journal) = self.session_path()
-        {
-            let left = crate::spool::collect_dirs(journal, &tasks.spools);
-            if !left.is_empty() {
-                self.tasks.retry_spools(left);
-            }
         }
         self.track_working(records);
         self.reconcile_listing(self.wants_working_marker(), tx);
@@ -3459,8 +3498,8 @@ impl Agent {
     }
 }
 
-/// The journal facts accepting a durable inbox entry, committed in the same
-/// batch as the input itself (RFC 0035).
+/// Records acceptance of input with an assigned inbox ID, whether its put
+/// published a file or not, in the same batch as the input (RFC 0035).
 fn acceptance_facts(stored: Option<&crate::inbox::Stored>) -> Vec<SessionRecord> {
     use crate::durable::Fact;
     let Some(stored) = stored else {
@@ -3611,11 +3650,22 @@ fn commit_records(
     records: &[SessionRecord],
     tx: &EventTx,
 ) -> Result<()> {
+    commit_records_with(session, plugins, records, tx, |_| {})
+}
+
+/// Run the hook before projection after a successful append (including
+/// `PostCommitError`), or without an append for an in-memory or empty batch.
+/// An empty batch can still retry spool cleanup for committed settlements.
+fn commit_records_with(
+    session: &mut Option<Box<dyn SessionWriter>>,
+    plugins: &mut PluginRuntime,
+    records: &[SessionRecord],
+    tx: &EventTx,
+    committed: impl FnOnce(Option<&Path>),
+) -> Result<()> {
     plugins.ensure_ready()?;
-    if records.is_empty() {
-        return Ok(());
-    }
-    if let Some(writer) = session
+    if !records.is_empty()
+        && let Some(writer) = session
         && let Err(error) = writer.append_records(records)
     {
         if error.is::<crate::session::IndexMarkError>() {
@@ -3627,10 +3677,15 @@ fn commit_records(
             return Err(error).context("session append failed; reopen before continuing");
         }
     }
+    let path = session.as_ref().map(|writer| writer.path());
+    committed(path);
+    if records.is_empty() {
+        return Ok(());
+    }
     for record in records {
         plugins.apply(record.clone())?;
     }
-    plugins.publish_committed(session.as_ref().map(|writer| writer.path().to_path_buf()));
+    plugins.publish_committed(path.map(Path::to_path_buf));
     Ok(())
 }
 

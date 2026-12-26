@@ -188,14 +188,19 @@ pub(crate) struct Notification {
     pub lost: bool,
 }
 
-/// Journal facts this table's tasks produced, for the agent to commit with its
-/// next batch ([`Tasks::take_facts`]).
+/// A snapshot of the task facts to commit with the agent's next batch.
+/// The snapshot does not take anything out of the task table.
 #[derive(Debug, Default)]
 pub(crate) struct Facts {
     pub facts: Vec<crate::durable::Fact>,
     /// Spool directory names ([`crate::spool::collect_dirs`]) that may go
     /// once the facts are journaled: those of settled tasks.
     pub spools: Vec<String>,
+    /// Positions in append-only queues; only the owning agent confirms a batch.
+    starts: Vec<usize>,
+    followups: Vec<usize>,
+    retry_spools: usize,
+    gates: Vec<(String, crate::process::ResultGate)>,
 }
 
 fn tally(inner: &Inner) -> Tally {
@@ -252,7 +257,7 @@ struct Inner {
     changes: tokio::sync::watch::Sender<()>,
     scope: crate::process::Scope,
     /// `TaskNotified` and `TaskSettled` facts not yet committed to the
-    /// journal, oldest first ([`Tasks::take_facts`]).
+    /// journal, oldest first ([`Tasks::prepare_facts`]).
     held: Vec<Held>,
     /// Spools of settled tasks whose removal failed, offered again with the
     /// next batch.
@@ -999,43 +1004,84 @@ impl Tasks {
     /// - a `TaskSettled` goes with or after the result of the call that
     ///   collected or cancelled the task, and so does the removal of its
     ///   spool.
-    pub(crate) fn take_facts(&self, results: &[&str]) -> Facts {
-        let mut g = self.inner.lock().unwrap();
-        for id in results {
-            if let Some(gate) = g.pending_results.remove(*id) {
-                gate.release();
-            }
-        }
-        let ready = |gate: Option<&crate::process::ResultGate>| {
-            gate.is_none_or(crate::process::ResultGate::ready)
+    pub(crate) fn prepare_facts(&self, results: &[&str]) -> Facts {
+        let g = self.inner.lock().unwrap();
+        let mut batch = Facts {
+            spools: g.spools.clone(),
+            retry_spools: g.spools.len(),
+            gates: results
+                .iter()
+                .filter_map(|&id| Some((id.to_owned(), g.pending_results.get(id)?.clone())))
+                .collect(),
+            ..Default::default()
         };
-        let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut g.started)
-            .into_iter()
-            .partition(|(gate, _)| ready(gate.as_ref()));
+        let ready = |gate: Option<&crate::process::ResultGate>| {
+            gate.is_none_or(|gate| {
+                gate.ready() || batch.gates.iter().any(|(_, in_batch)| gate == in_batch)
+            })
+        };
         // A task whose `TaskStarted` still waits, or one of whose facts does,
         // releases nothing after it.
-        let mut blocked: std::collections::HashSet<String> = later
-            .iter()
-            .map(|(_, task)| task.id.clone())
-            .collect();
-        g.started = later;
-        let mut facts = Facts {
-            facts: now
-                .into_iter()
-                .map(|(_, task)| crate::durable::Fact::TaskStarted(task))
-                .collect(),
-            spools: std::mem::take(&mut g.spools),
-        };
-        for held in std::mem::take(&mut g.held) {
-            if !blocked.contains(&held.task) && ready(held.gate.as_ref()) {
-                facts.facts.push(held.fact);
-                facts.spools.extend(held.spools);
+        let mut blocked = std::collections::HashSet::new();
+        for (index, (gate, task)) in g.started.iter().enumerate() {
+            if ready(gate.as_ref()) {
+                batch.starts.push(index);
+                batch
+                    .facts
+                    .push(crate::durable::Fact::TaskStarted(task.clone()));
             } else {
-                blocked.insert(held.task.clone());
-                g.held.push(held);
+                blocked.insert(&task.id);
             }
         }
-        facts
+        for (index, held) in g.held.iter().enumerate() {
+            if !blocked.contains(&held.task) && ready(held.gate.as_ref()) {
+                batch.followups.push(index);
+                batch.facts.push(held.fact.clone());
+                batch.spools.extend(held.spools.iter().cloned());
+            } else {
+                blocked.insert(&held.task);
+            }
+        }
+        batch
+    }
+
+    /// Confirm only what the journal accepted. Producers may have appended
+    /// more facts while it was writing; they belong to the next batch.
+    pub(crate) fn confirm_facts(&self, batch: &Facts) {
+        fn remove_selected<T>(queue: &mut Vec<T>, indices: &[usize]) {
+            let mut selected = indices.iter().copied().peekable();
+            let mut index = 0;
+            queue.retain(|_| {
+                let keep = selected.next_if_eq(&index).is_none();
+                index += 1;
+                keep
+            });
+        }
+
+        if batch.starts.is_empty()
+            && batch.followups.is_empty()
+            && batch.retry_spools == 0
+            && batch.gates.is_empty()
+        {
+            return;
+        }
+        let mut g = self.inner.lock().unwrap();
+        remove_selected(&mut g.started, &batch.starts);
+        remove_selected(&mut g.held, &batch.followups);
+        g.spools.drain(..batch.retry_spools);
+        for (id, gate) in &batch.gates {
+            if g.pending_results.get(id) == Some(gate) {
+                g.pending_results.remove(id);
+            }
+            gate.release();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_facts(&self, results: &[&str]) -> Facts {
+        let batch = self.prepare_facts(results);
+        self.confirm_facts(&batch);
+        batch
     }
 
     /// Own foreground work without announcing it as a background task. A later
@@ -2788,6 +2834,40 @@ mod tests {
         assert_eq!(tasks.wait_result(id).await.text, "built");
         drop(observation);
         assert!(tasks.inbox.drain().is_empty());
+    }
+
+    #[tokio::test]
+    async fn confirming_a_prepared_batch_keeps_facts_appended_during_the_write() {
+        let tasks = Tasks::new();
+        let gate = tasks.begin_result("c1");
+        let journal = crate::process::Journal::new(Some(std::path::Path::new("fixture.jsonl")));
+        let first = tasks.spawn_in(
+            journal.clone().with_result_gate(Some(gate.clone())),
+            "build",
+            "{}",
+            std::future::pending(),
+            Instant::now(),
+        );
+        assert!(!tasks.promote(first).is_error);
+        let batch = tasks.prepare_facts(&["c1"]);
+        assert!(
+            matches!(batch.facts.as_slice(), [crate::durable::Fact::TaskStarted(task)] if task.id == tasks.public_id(first))
+        );
+        assert!(!gate.ready());
+
+        let second = tasks.spawn_in(
+            journal,
+            "build",
+            "{}",
+            std::future::pending(),
+            Instant::now(),
+        );
+        assert!(!tasks.promote(second).is_error);
+        tasks.confirm_facts(&batch);
+        assert!(gate.ready());
+        assert!(
+            matches!(tasks.take_facts(&[]).facts.as_slice(), [crate::durable::Fact::TaskStarted(task)] if task.id == tasks.public_id(second))
+        );
     }
 
     /// #103: a `TaskSettled` that waits for no call (a teardown's, a reported
