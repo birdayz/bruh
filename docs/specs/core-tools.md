@@ -891,9 +891,9 @@ by explicit read metadata, not substitute prose.
 
 Returned text is capped at `tools.read_max_bytes` (default 150,000) bytes on a
 UTF-8 boundary, without splitting a CRLF pair. The cap is managed
-configuration carried in the catalog snapshot, not a process global: a read uses
-the cap of the snapshot its call was routed through, so a reload, or another
-conversation's, changes it only from the next model-step snapshot of this
+configuration carried in the catalog snapshot: a read uses the cap of the
+snapshot its call was routed through. A conversation takes up its own accepted
+settings at the next snapshot; that does not change any cap in another
 conversation. A zero value is rejected with the last accepted cap kept. Read
 metadata records the resolved path, total file bytes/lines,
 starting line, half-open returned byte range, the selected range's end before the

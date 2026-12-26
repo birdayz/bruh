@@ -2033,8 +2033,6 @@ pub enum ExposurePolicy {
 /// exposure policy, plus whatever the value also carries for the built-ins.
 pub trait ToolPolicy: Send + Sync + 'static {
     fn exposure(&self) -> &ExposurePolicy;
-    /// Called with each accepted value the registry takes up.
-    fn apply(&self) {}
     /// How the built-in tools are configured; `None` leaves them as
     /// registered.
     fn builtins(&self) -> Option<BuiltinSettings> {
@@ -2043,7 +2041,7 @@ pub trait ToolPolicy: Send + Sync + 'static {
 }
 
 /// What configuration chooses about the built-in tools themselves
-/// (`tools.edit`, `tools.write`, `tools.script`). Part of the catalog
+/// (`tools.edit`, `tools.write`, `tools.script`, `tools.read_max_bytes`). Part of the catalog
 /// snapshot: the registry reconfigures its tools through [`Tool::configure`]
 /// when it changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2561,7 +2559,6 @@ impl Registry {
     pub fn set_exposure_policy<P: ToolPolicy>(&self, policy: Managed<P>) {
         let source: PolicySource = Arc::new(move || {
             let lease = policy.pin().ok()?;
-            lease.apply();
             Some((lease.exposure().clone(), lease.builtins()))
         });
         let mut inner = self.inner.lock().unwrap();

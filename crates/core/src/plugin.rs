@@ -853,6 +853,22 @@ impl Tool for OwnedTool {
     fn mcp_origin(&self) -> Option<(&str, &str)> {
         self.inner.mcp_origin()
     }
+    fn configure(
+        &self,
+        settings: &crate::tool::BuiltinSettings,
+        def: &ToolDef,
+    ) -> Option<(Arc<dyn Tool>, ToolDef)> {
+        let (inner, def) = self.inner.configure(settings, def)?;
+        Some((
+            Arc::new(Self {
+                owner: self.owner.clone(),
+                inner,
+                immediate: self.immediate,
+                reject_machine_arg: self.reject_machine_arg,
+            }),
+            def,
+        ))
+    }
     async fn run(&self, args: serde_json::Value, ctx: &ToolCtx) -> ToolOut {
         if self.reject_machine_arg && args.get("computer").is_some() {
             return ToolOut::err(
