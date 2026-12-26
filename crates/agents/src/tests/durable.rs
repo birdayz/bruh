@@ -494,7 +494,11 @@ struct SlowStore {
 }
 
 impl SlowStore {
-    fn new() -> (Arc<Self>, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    fn new() -> (
+        Arc<Self>,
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
         let (entered, entered_rx) = std::sync::mpsc::sync_channel(1);
         let (release, release_rx) = std::sync::mpsc::channel();
         let store = Arc::new(SlowStore {
@@ -514,7 +518,10 @@ impl bruh_core::session::DurableInbox for SlowStore {
         Ok(())
     }
     fn remove(&self, ids: &[String]) -> Result<()> {
-        self.kept.lock().unwrap().retain(|input| !ids.contains(&input.id));
+        self.kept
+            .lock()
+            .unwrap()
+            .retain(|input| !ids.contains(&input.id));
         Ok(())
     }
     fn list(&self) -> Result<Vec<bruh_core::session::StoredInput>> {
@@ -526,8 +533,13 @@ impl bruh_core::session::DurableInbox for SlowStore {
 /// table lock, so a slow disk under one send does not stall every other agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_slow_durable_inbox_does_not_hold_the_agents_table() {
-    let s = session(script(serde_json::json!([{ "agent": "worker", "text": "done" }])));
-    s.agents.create(ROOT, create_request("worker")).await.unwrap();
+    let s = session(script(
+        serde_json::json!([{ "agent": "worker", "text": "done" }]),
+    ));
+    s.agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
     let (store, entered_rx, release) = SlowStore::new();
     {
         let table = s.agents.shared.table.lock().unwrap();
@@ -568,7 +580,10 @@ async fn a_slow_durable_inbox_does_not_hold_the_agents_table() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_send_refused_after_its_durable_write_removes_the_copy() {
     let s = session(script(serde_json::json!([])));
-    s.agents.create(ROOT, create_request("worker")).await.unwrap();
+    s.agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
     let (store, entered, release) = SlowStore::new();
     {
         let table = s.agents.shared.table.lock().unwrap();

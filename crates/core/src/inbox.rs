@@ -925,7 +925,10 @@ impl Inbox {
     /// Queue input made durable by [`Self::prepare_request`] or
     /// [`Self::prepare_plugin`]. Memory only. Returns its delivery ID.
     pub fn push_prepared(&self, mut prepared: Prepared) -> Option<u64> {
-        let input = prepared.input.take().expect("prepared input is queued once");
+        let input = prepared
+            .input
+            .take()
+            .expect("prepared input is queued once");
         let stored = prepared.stored.take();
         let mut queue = self.inner.queue.lock().unwrap();
         let generation = prepared
