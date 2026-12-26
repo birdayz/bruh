@@ -310,10 +310,10 @@ A failed sampling attempt may have displayed partial `TextDelta` or
 `ReasoningDelta`; either can be retried. Their visible text remains diagnostic,
 not authoritative history. Failed-attempt Items are never committed and tools
 are never executed from them: only a successful `Response.items` advances
-history/execution. Accepted provider-emitted committed `Item`, `ToolStart` or
-`ToolEnd` still blocks replay conservatively, because such emissions are outside
-the correct sampling contract and may represent external side effects. Closing
-a receiver does not erase that guard. A measured terminal `ResponseFailure`
+history/execution. A committed `Item`, `ToolStart` or `ToolEnd` accepted by the provider's event
+channel blocks replay conservatively, because such emissions are outside the
+sampling contract and may represent external side effects. This does not depend
+on successful forwarding to the display receiver. A measured terminal `ResponseFailure`
 remains nonretryable, including completed-but-unusable reasoning-only output.
 Core detects it through anyhow downcast and the error context chain so wrapping
 cannot hide the valid measured usage or re-enable replay.

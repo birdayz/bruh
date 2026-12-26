@@ -725,6 +725,53 @@ async fn retry_output_reset_identity_is_pinned_at_logical_request_admission() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn tool_start_accepted_before_output_receiver_closes_blocks_replay() {
+    struct ClosingOutput {
+        attempts: AtomicUsize,
+        receiver: Mutex<Option<event::EventRx>>,
+    }
+    #[async_trait]
+    impl Provider for ClosingOutput {
+        fn name(&self) -> &str {
+            "closing-output"
+        }
+        fn default_model(&self) -> &str {
+            "model"
+        }
+        fn is_retryable(&self, _: &anyhow::Error) -> bool {
+            true
+        }
+        async fn stream(&self, _: Request<'_>, tx: &EventTx) -> Result<Response> {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            tx.send(Event::ToolStart {
+                id: "call".into(),
+                name: "tool".into(),
+                args: "{}".into(),
+                of: 1,
+            })?;
+            // Return the retryable error in this same poll: core hasn't had
+            // a chance to drain the accepted event onto the outer channel.
+            self.receiver.lock().unwrap().take();
+            anyhow::bail!("503 after accepting tool start")
+        }
+    }
+    let (output, receiver) = event::channel();
+    let provider = ClosingOutput {
+        attempts: AtomicUsize::new(0),
+        receiver: Mutex::new(Some(receiver)),
+    };
+    let (events, mut rx) = event::channel();
+    let err = RetryPolicy::default()
+        .stream(&provider, request(), &output, &events)
+        .await
+        .unwrap_err();
+    assert_eq!(provider.attempts.load(Ordering::SeqCst), 1);
+    assert!(err.to_string().contains("503 after accepting tool start"));
+    assert!(output.is_closed());
+    assert!(retries(&drain(&mut rx)).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn cancellation_during_backoff_never_starts_the_next_attempt() {
     let provider = Flaky::new(5);
     let (tx, mut rx) = event::channel();
