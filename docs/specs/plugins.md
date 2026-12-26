@@ -203,9 +203,12 @@ can supply other implementations of the same trait.
 Application compactor instances are managed by the shared
 [configuration runtime](configuration.md), not by a compactor-specific watcher.
 Automatic and manual compaction pin the same managed handle for the entire
-operation. Engine/output-mode/trigger changes build a replacement for subsequent work;
-in-flight fragments continue unchanged. Unrelated settings retain the existing
-instance and its resumable checkpoints. Each session owns its own generations.
+operation. The managed value holds the triggers and the engine's settings, not
+the engine: each agent owns its engine and builds it from the engine kind and
+output mode it pins. An engine/output-mode change replaces the agent's engine
+when its next compaction starts; in-flight fragments continue unchanged. Trigger
+and unrelated changes keep the engine and its resumable checkpoints. Agents never
+share an engine, within a session or across sessions.
 
 The `default` engine makes **one logical auxiliary generation request**, subject
 to core's ordinary same-request retry policy. It uses the
@@ -231,7 +234,7 @@ session requires an oversized chunked-engine request. The default engine has no
 64 KiB input cap: a rejected request leaves history unchanged and reports the
 error, without launching a second strategy.
 The chunked engine caches completed fragments by exact transcript prefix for the
-life of the compactor: failure or cancellation can resume that work, including
+life of the agent's engine: failure or cancellation can resume that work, including
 when new input has arrived. Changed prefixes invalidate the cache; process restart
 recomputes it.
 

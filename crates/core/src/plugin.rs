@@ -711,7 +711,7 @@ impl PluginHost {
             self.compactor.is_none(),
             "plugin already registered a compactor"
         );
-        self.compactor = Some(SharedCompactor(compactor));
+        self.compactor = Some(SharedCompactor::managed(compactor));
         Ok(())
     }
     pub fn compactor(&mut self, compactor: impl Compactor + 'static) -> Result<()> {

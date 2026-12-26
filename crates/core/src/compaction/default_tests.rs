@@ -161,8 +161,8 @@ async fn both_engines_preserve_nonhuman_input_from_base_history_not_generated_co
                 engine,
                 ..Default::default()
             })
-            .lock()
-            .await
+            .engine()
+            .build()
             .compact(&history, &mut cx)
             .await
             .unwrap()
@@ -191,8 +191,8 @@ async fn both_engines_keep_human_priority_over_newer_agent_and_runtime_feedback(
             engine,
             ..Default::default()
         })
-        .lock()
-        .await
+        .engine()
+        .build()
         .compact(&history, &mut cx)
         .await
         .unwrap()

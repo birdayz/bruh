@@ -232,7 +232,9 @@ cancel that request. Calls from its response resolve against the snapshot that
 was advertised, including its executor, `Async`, `Concurrency`, and renderer.
 An executor may resolve live state itself; computer-routed tools see attachments
 made after the snapshot ([computers](computers.md#attachment)).
-The next model step observes the newest accepted snapshot.
+The next model step observes the newest accepted snapshot. An auxiliary request
+that carries the conversation's prefix, such as a compaction summary, takes its
+system prompt and its tools from one snapshot too.
 
 A definition change does not itself wake an idle model and does not become a
 conversation item. A producer that also needs model attention uses the ordinary
