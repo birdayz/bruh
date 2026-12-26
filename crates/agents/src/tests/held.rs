@@ -537,6 +537,7 @@ async fn a_result_passed_uphill_waits_for_the_task_its_turn_waits_on() {
             lead(start_build()),
             lead(collect("wait", true)),
             { "agent": "lead", "text": FILLER },
+            { "agent": "lead", "text": "The build is still running." },
             lead(collect("collect", false)),
             { "agent": "lead", "text": "The fix is ready." },
         ])),
@@ -560,6 +561,16 @@ async fn a_result_passed_uphill_waits_for_the_task_its_turn_waits_on() {
         ["[reply from lead to #1]\nDelegated; waiting for results."],
         "the waiting message is not the result"
     );
+    assert!(matches!(
+        s.agents.send("digger", "lead", "one more detail").unwrap(),
+        Sent::Note
+    ));
+    until("the note's turn ends before the build finishes", || {
+        let entry = s.agents.entry("lead").unwrap();
+        entry.turns == 3 && entry.state == State::Idle
+    })
+    .await;
+    assert_eq!(s.root.inbox().pending_users().len(), 1);
     finish.send(true).unwrap();
     until("the result goes uphill", || {
         s.root.inbox().pending_users().len() == 2

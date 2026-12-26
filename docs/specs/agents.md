@@ -216,22 +216,23 @@ outstanding; such a turn may wait on further tasks the same way.
 
 Only an attempted collect counts, not a task merely started in the turn: a
 service (`bash.bg` dev server, a watcher) started while serving a request must
-not hold it forever. A turn that starts with no held request forgets earlier
-waits, so a collect in a turn that served no request holds no later one.
+not hold it forever. A turn that starts with neither a held request nor a held forward forgets
+earlier waits, so an unrelated collect does not hold a later reply.
 Cancelling the task ends the wait (a cancelled task is not outstanding), and an
 agent whose task table is gone was deleted, which answers anyway. A cancel
 outside a turn (by the agent's own background script) wakes the agent, and the
 wake answers the held requests; so does the notice of a task such a script
 collected. A hold that ends without a turn that spoke answers with what the
-held turn said last, not `(no reply)`.
+held turn said last, not `(no reply)`. This fallback applies only to
+previously held requests, even if the releasing turn also accepts new input.
 
 The hold covers a result passed uphill too. A turn that would pass a
 descendant's reply on to its creator (it answers no request) and ends waiting
 on a task it waits on sends nothing and holds the forward with what it said;
 the first later turn that ends without such a wait sends its own final to the
 creator, or the held text if it says nothing (the task was cancelled, or a
-script collected it). A turn that answers a request of the creator's in between
-ends the forward, since the creator gets that final. The forward is held in
+script collected it). If that turn answers a request from the creator with
+the same text, it does not send a duplicate forward. The forward is held in
 memory only: a restart forgets it.
 
 Held requests are pending like any other and are answered at once by a stop
