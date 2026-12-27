@@ -57,6 +57,13 @@ providers:
         default: high
 ```
 
+## Tool-call history
+
+When assistant prose follows tool calls in the same assistant turn, it is
+folded into the content of that assistant message. Prose on either side of the
+calls is kept in order, with a blank line between nonempty fragments. Matching
+tool results follow as separate tool messages.
+
 ## Images
 
 A `tool` message is text-only across the servers implementing this API; images
