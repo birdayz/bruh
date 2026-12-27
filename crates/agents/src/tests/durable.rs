@@ -825,6 +825,7 @@ async fn reopen_after_awaited_deletion(fail_put: bool) {
         assert_eq!(bruh_core::execution::Settle::durable_reply_key(&settle),
             Some(format!("agent-reply:{stem}:{id}")));
     }
+    assert!(root.inbox().is_empty(), "the live waiter has no duplicate inbox reply");
     assert!(!fold_at(&worker).working, "the worker never read the request");
 
     bodies.sort();

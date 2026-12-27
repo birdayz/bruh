@@ -19,7 +19,7 @@ agent: the agents they start are its children, under the agents limits.
 | Call | Does |
 |---|---|
 | `review.plan({target?, intent?, previous?, lenses?, replicas?, post?})` | Pin the target, load config and lenses, plan the reviewers and write their prompts into a new run directory. With `post: true` (a run to post; the target must be a PR), list the PR's open bruh threads once the target is pinned and give each to the reviewer that has its rule and file (see [Posting](#posting)). Returns the plan: `run_dir`, `id`, `target`, every reviewer (`name`, `lens`, `scope`, `prompt`, `result`, suggested `agent`, `model`), `verifier_agent`, the verifier's `model`, `warnings` and `digest`. |
-| `review.execute(plan \| {target?, …}, {verify?, post?})` | Plan first when given plan options (with `post: true`, planned to post). Refuse a plan whose digest no longer matches. Start one agent per reviewer, await all of them, send an invalid result back to its agent once; then, unless `verify: false`, merge, run the verifier the same way, verify, decide and render `report.md`. With `post: true`, show the run's checklist in the PR's summary and post at the end ([Posting](#posting)); a run that fails after it took the summary sets the status `error`. Delete its agents. Returns `{run, verdict, report_md, report}` (plus `summary_url`, and `review_url` when a review of new findings was posted), or with `verify: false` the reviewer results. |
+| `review.execute(plan \| {target?, …}, {verify?, post?})` | Plan first when given plan options (with `post: true`, planned to post). Refuse a plan whose digest no longer matches. Start one agent per reviewer, await all of them, send an invalid result back to its agent once; then, unless `verify: false`, merge, run the verifier the same way, verify, decide and render `report.md`. With `post: true`, show the run's checklist in the PR's summary and post at the end ([Posting](#posting)); a run that fails after it took the summary sets the status `error`. Attempt to delete its agents. Returns `{run, verdict, report_md, report}` (plus `summary_url`, and `review_url` when a review of new findings was posted), or with `verify: false` the reviewer results. |
 | `review.runVerifier(...results)` | Merge one or more `execute(…, {verify: false})` results (several plans or replicas of one target), run the verifier, decide, render. Returns `{run, verdict, report_md, report}`. |
 | `review.post(result)` | Post the run of an `execute` or `runVerifier` result to its PR as [Posting](#posting) says. Refuses a stale PR. Returns `{review_url, summary_url, log}`. |
 
@@ -65,8 +65,10 @@ agent: the agents they start are its children, under the agents limits.
 - **Agents.** A reviewer is created with its plan's suggested agent name, tools `bash`,
   `read` and `write`, working directory the repository root, its model, and the task
   `Read <prompt> and follow it.` The verifier likewise, on the verifier's model. Each is
-  held by the operation: cancelling it (the script is cancelled) stops their turns and
-  deletes them; finishing deletes them.
+  held by the operation: cancellation stops their turns. Cancellation and normal
+  completion both attempt to delete them. A [delete that fails before commit](agents.md#durable-agents)
+  can leave a reviewer in the table; dropping ownership still stops its turn. An
+  unaccepted durable deletion reply can replay when the caller reopens.
 - **Results.** A reviewer's (or the verifier's) result file is validated when its answer
   arrives. An invalid or missing result goes back to the same agent once, as a request
   carrying the validation message; whatever the file holds after that answer is final. A

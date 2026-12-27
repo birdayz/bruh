@@ -262,6 +262,12 @@ pub struct StoredInput {
 /// A journal's durable inbox (RFC 0035). Anyone may put; only the journal's
 /// lease holder accepts. Implementations live in the storage crate.
 pub trait DurableInbox: Send + Sync {
+    /// Whether this handle has a backing inbox now, without creating one.
+    /// Availability does not promise that any later write will succeed.
+    fn available(&self) -> bool {
+        true
+    }
+
     /// Insert unless an entry with this id exists. Durable when it returns.
     fn put(&self, input: &StoredInput) -> Result<()>;
     /// Forget accepted entries. Missing ids are not an error.

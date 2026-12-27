@@ -354,6 +354,10 @@ impl DeferredInbox {
 }
 
 impl crate::session::DurableInbox for DeferredInbox {
+    fn available(&self) -> bool {
+        self.inner().is_some_and(|inbox| inbox.available())
+    }
+
     fn put(&self, input: &crate::session::StoredInput) -> Result<()> {
         self.inner().context("the deferred journal has no durable inbox yet")?.put(input)
     }
@@ -555,6 +559,8 @@ mod tests {
         Mutex<Vec<usize>>,
         std::sync::atomic::AtomicBool,
         Mutex<Option<Arc<dyn crate::session::DurableInbox>>>,
+        /// The materialized writer has no durable inbox.
+        std::sync::atomic::AtomicBool,
     );
 
     struct EmptyInbox;
@@ -593,6 +599,9 @@ mod tests {
             Ok(())
         }
         fn durable_inbox(&self) -> Option<Arc<dyn crate::session::DurableInbox>> {
+            if self.0.6.load(std::sync::atomic::Ordering::Relaxed) {
+                return None;
+            }
             Some(self.0.5.lock().unwrap().clone().unwrap_or_else(|| Arc::new(EmptyInbox)))
         }
         fn set_working(&mut self, working: bool) -> Result<()> {
@@ -781,6 +790,24 @@ mod tests {
         writer.set_working(false).unwrap();
         writer.append(&Item::user("hi")).unwrap();
         assert!(memory.2.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_deferred_inbox_has_no_durable_target_until_a_backing_inbox_exists() {
+        for no_backing in [false, true] {
+            let (memory, mut writer, _, path) = setup();
+            memory.6.store(no_backing, std::sync::atomic::Ordering::Relaxed);
+            let inbox = crate::Inbox::new();
+            inbox.set_session_path(Some(path.clone()));
+            inbox.set_durable_inbox(writer.durable_inbox());
+            assert_eq!(inbox.durable_journal_path(), None);
+            assert!(!writer.created(), "probing the inbox must not create the journal");
+            writer.append(&Item::user("hi")).unwrap();
+            assert!(writer.created());
+            assert_eq!(inbox.durable_journal_path(), (!no_backing).then_some(path));
+            drop(writer);
+            assert_eq!(inbox.durable_journal_path(), None);
+        }
     }
 
     #[test]

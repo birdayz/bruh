@@ -651,10 +651,12 @@ and no input discard (including plugin preflight rejection). The model checks
 committed batches, not transport of the key through a script, concurrent
 reloads, or recovery before the stage succeeds.
 
-With a readable manifest, deletion commits the subtree's tombstones and its
-replies to surviving requesters with durable inboxes in one replacement. This
-includes numbered requests without live waiters and held forwards. Before that replacement, a failed delete leaves the
-agents and their requests in place and publishes no deletion outcome. If the
+With a readable manifest, deletion commits the subtree's tombstones and the
+replies that its live slots owe to surviving requesters with durable inboxes
+in one replacement. This includes numbered requests without live waiters and
+held forwards. Deleting an unopened agent does not reopen it or reconstruct
+its queued or owed requests. Before that replacement, a failed delete leaves
+the agents and their requests in place and publishes no deletion outcome. If the
 rename succeeds but syncing its directory fails, report that retirement was
 not confirmed durable; do not offer the saved replies in this case.
 Once the tombstones are durable, transfer each saved reply to its original
