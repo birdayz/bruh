@@ -66,7 +66,7 @@ import { AgentState } from "./gen/bruh/web/v1/web_pb";
 import { ModelSelector } from "./components/model-selector";
 import { SecretPrompts, SecretsDialog, SecretsPill } from "./components/secrets";
 import { ComputerPill } from "./components/computer-pill";
-import { Composer, formatBytes } from "./components/composer";
+import { Composer, formatBytes, nextFocusRequest } from "./components/composer";
 import { Wordmark } from "./components/brand";
 import { inBar } from "./lib/in-bar";
 import { Login } from "./components/login";
@@ -384,6 +384,8 @@ export default function App() {
   );
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [suggestion, setSuggestion] = useState({ text: "", sequence: 0 });
+  /** Raised when a conversation is opened, for its composer to take the focus. */
+  const [composerFocus, setComposerFocus] = useState(0);
   const [settings, setSettings] = useState(false);
   const [secretsOpen, setSecretsOpen] = useState(false);
   const [rename, setRename] = useState<Chat | null>(null);
@@ -922,6 +924,7 @@ export default function App() {
     }
     setViewing(null);
     setSuggestion({ text: "", sequence: 0 });
+    setComposerFocus(nextFocusRequest());
     if (isMobileLayout()) setSidebar(false);
   }, []);
   /** The home page: the host at a glance, no conversation open. */
@@ -1438,6 +1441,7 @@ export default function App() {
       settingsRef={settingsButton}
       onInteract={interact}
       browser={browserSteps}
+      focusRequest={composerFocus}
     />
   );
   const error = state.error ?? agent?.error;
