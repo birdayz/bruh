@@ -165,7 +165,10 @@ putting an entry for that conversation owns enqueueing that id, even if the
 write has made it visible but has not reported success. A reload keeps that
 ownership with the producer, including for generation-scoped input. Replacing
 the conversation invalidates that ownership: a subsequent restore may claim
-the stored entry, in which case the original producer does not enqueue it.
+the stored entry, in which case the original producer does not enqueue it. A
+prepared local agent send additionally requires final admission after the put;
+its temporary ownership keeps same-inbox reload from claiming the copy while
+admission or rollback is still pending.
 
 A history-only copy or fork keeps the source records, but not responsibility
 for its unanswered agent requests. When the source still owes replies, the

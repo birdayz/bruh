@@ -976,8 +976,14 @@ async fn reload_snapshot_cannot_enqueue_a_preparation_cancelled_after_listing() 
     });
     tokio::time::timeout(Duration::from_secs(5), store.listed.notified()).await.unwrap();
     assert!(prepared.enqueue().is_none(), "generation changed before the snapshot");
+    let contended = Arc::new(tokio::sync::Notify::new());
+    inbox.observe_prepared_cancel(contended.clone());
     let mut rollback = tokio::task::spawn_blocking(move || prepared.cancel());
-    assert!(tokio::time::timeout(Duration::from_millis(50), &mut rollback).await.is_err());
+    tokio::select! {
+        biased;
+        result = &mut rollback => panic!("rollback bypassed the restore snapshot: {result:?}"),
+        waiting = tokio::time::timeout(Duration::from_secs(5), contended.notified()) => waiting.unwrap(),
+    }
     release.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(5), reload).await.unwrap().unwrap();
     tokio::time::timeout(Duration::from_secs(5), rollback).await.unwrap().unwrap().unwrap();

@@ -181,9 +181,9 @@ async fn prepare_does_not_authorize_a_deleted_sender_or_same_name_replacement() 
             let agents = agents.clone();
             move || agents.delete(Some(ROOT), deleted)
         })).await.unwrap().unwrap();
+        let replacement = agents.create(ROOT, create_request(deleted)).await.unwrap();
+        assert_eq!(replacement.name, deleted);
         if !delete_sender {
-            let replacement = agents.create(ROOT, create_request("worker")).await.unwrap();
-            assert_eq!(replacement.name, "worker");
             assert_ne!(replacement.journal.as_ref(), Some(&old_worker));
         }
         release.send(()).unwrap();

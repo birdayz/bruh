@@ -359,13 +359,13 @@ impl ScriptOp {
                 )));
             }
             let summary = describe_created(&entry);
-            // Created but not queued: the agent stays, like a failed send.
+            // The agent stays even if admission is refused or uncertain.
             let sent = self
                 .agents
                 .send_at(&self.me, &entry.name, &task, self.life)
                 .map_err(|error| {
                     format!(
-                        "{summary}, but its task was not queued: {}",
+                        "{summary}. Initial task admission: {}",
                         model_error(&error)
                     )
                 })?;

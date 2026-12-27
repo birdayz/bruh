@@ -378,6 +378,8 @@ struct Inner {
     // Serialize a restore snapshot through enqueue with deleting a prepared file.
     prepared_restore: Mutex<()>,
     #[cfg(test)]
+    prepared_cancel_waiting: Mutex<Option<Arc<Notify>>>,
+    #[cfg(test)]
     message_settlement_observer: Mutex<Option<std::sync::mpsc::Sender<MessageSettlement>>>,
     wake: Notify,
     control_wake: Notify,
@@ -391,6 +393,8 @@ impl Default for Inner {
             message_settlement: Mutex::new(()),
             agent_message_order: Mutex::new(()),
             prepared_restore: Mutex::new(()),
+            #[cfg(test)]
+            prepared_cancel_waiting: Mutex::new(None),
             #[cfg(test)]
             message_settlement_observer: Mutex::new(None),
             wake: Notify::new(),
@@ -457,7 +461,10 @@ impl PreparedAgentMessage {
     /// hidden from this inbox's reloads; a fresh executor may recover the file.
     pub fn cancel(self) -> anyhow::Result<()> {
         if let Some(stored) = self.stored {
+            #[cfg(not(test))]
             let _restore = self.inbox.inner.prepared_restore.lock().unwrap();
+            #[cfg(test)]
+            let _restore = self.inbox.lock_prepared_cancel();
             stored.store.cancel_prepared(&stored.id)?;
             let mut queue = self.inbox.inner.queue.lock().unwrap();
             queue.putting.remove(&stored.id);
@@ -927,6 +934,25 @@ impl Inbox {
         let mut queue = self.inner.queue.lock().unwrap();
         queue.durable_epoch += 1;
         queue.durable = store;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observe_prepared_cancel(&self, waiting: Arc<Notify>) {
+        *self.inner.prepared_cancel_waiting.lock().unwrap() = Some(waiting);
+    }
+
+    #[cfg(test)]
+    fn lock_prepared_cancel(&self) -> std::sync::MutexGuard<'_, ()> {
+        match self.inner.prepared_restore.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if let Some(waiting) = self.inner.prepared_cancel_waiting.lock().unwrap().as_ref() {
+                    waiting.notify_one();
+                }
+                self.inner.prepared_restore.lock().unwrap()
+            }
+            Err(error) => panic!("prepared input restore lock: {error}"),
+        }
     }
 
     /// Serialize only local agent sends to this inbox, not its driver or other targets.
