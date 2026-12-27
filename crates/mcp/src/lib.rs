@@ -2098,7 +2098,10 @@ mod tests {
 
         // A changed catalog dropping the conflicting tool must restore the
         // server here even while the local owner still holds the name.
-        updates.send(Catalog::from(tools("docs.query"))).await.unwrap();
+        updates
+            .send(Catalog::from(tools("docs.query")))
+            .await
+            .unwrap();
         next_state(&mut statuses, "docs", |state| {
             matches!(state, ApplyState::Ready { tools: 1, .. })
         })
