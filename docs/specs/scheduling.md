@@ -344,7 +344,8 @@ arrived. Success and failure are treated identically for waiting and batch order
   Proved for every interleaving of collectors, completion, cancellation and
   close: the stored result is handed out at most once
   ([`Bruh.Lifecycle.Tasks.result_delivered_once`](../../proofs/Bruh/Lifecycle/TasksResults.lean)).
-  The model does not count the marked copy that a repeated collect returns.
+  The model does not count the copy a repeated collect returns.
+  [Only ordinary text copies carry a notice](core-tools.md#completion-delivery).
 - Child failure, stop or deletion delivers a failure message to affected
   requesters through their inboxes, without creating a task.
 
