@@ -31184,6 +31184,13 @@ pub struct ToolCallView<'a> {
     ///
     /// Field 4: `of`
     pub of: ::core::option::Option<u32>,
+    /// When it started running, in milliseconds since the Unix epoch, by the
+    /// host's clock: a client shows a running call's time from here, not from
+    /// when it first saw the call. Until the call starts, when the host saw it;
+    /// absent for a call read back from a journal rather than seen live.
+    ///
+    /// Field 5: `started_at_ms`
+    pub started_at_ms: ::core::option::Option<u64>,
     pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
 }
 impl<'a> ::buffa::MessageView<'a> for ToolCallView<'a> {
@@ -31244,6 +31251,13 @@ impl<'a> ::buffa::MessageView<'a> for ToolCallView<'a> {
                 )?;
                 view.of = Some(::buffa::types::decode_uint32(&mut cur)?);
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                view.started_at_ms = Some(::buffa::types::decode_uint64(&mut cur)?);
+            }
             _ => {
                 ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                 let span_len = before_tag.len() - cur.len();
@@ -31270,6 +31284,7 @@ impl<'a> ::buffa::MessageView<'a> for ToolCallView<'a> {
             name: self.name.to_string(),
             args: self.args.to_string(),
             of: self.of,
+            started_at_ms: self.started_at_ms,
             __buffa_unknown_fields: self.__buffa_unknown_fields.to_owned()?.into(),
             ..::core::default::Default::default()
         })
@@ -31293,6 +31308,9 @@ impl<'a> ::buffa::ViewEncode<'a> for ToolCallView<'a> {
         if let Some(v) = self.of {
             size += 1u64 + ::buffa::types::uint32_encoded_len(v) as u64;
         }
+        if let Some(v) = self.started_at_ms {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -31315,6 +31333,9 @@ impl<'a> ::buffa::ViewEncode<'a> for ToolCallView<'a> {
         }
         if let Some(v) = self.of {
             ::buffa::types::put_uint32_field(4u32, v, buf);
+        }
+        if let Some(v) = self.started_at_ms {
+            ::buffa::types::put_uint64_field(5u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -31348,6 +31369,13 @@ impl<'__a> ::serde::Serialize for ToolCallView<'__a> {
         }
         if let ::core::option::Option::Some(__v) = self.of {
             __map.serialize_entry("of", &::buffa::json_helpers::ProtoJson(&__v))?;
+        }
+        if let ::core::option::Option::Some(__v) = self.started_at_ms {
+            __map
+                .serialize_entry(
+                    "startedAtMs",
+                    &::buffa::json_helpers::ProtoJson(&__v),
+                )?;
         }
         __map.end()
     }
@@ -31459,6 +31487,16 @@ impl ToolCallOwnedView {
     #[must_use]
     pub fn of(&self) -> ::core::option::Option<u32> {
         self.0.reborrow().of
+    }
+    /// When it started running, in milliseconds since the Unix epoch, by the
+    /// host's clock: a client shows a running call's time from here, not from
+    /// when it first saw the call. Until the call starts, when the host saw it;
+    /// absent for a call read back from a journal rather than seen live.
+    ///
+    /// Field 5: `started_at_ms`
+    #[must_use]
+    pub fn started_at_ms(&self) -> ::core::option::Option<u64> {
+        self.0.reborrow().started_at_ms
     }
 }
 impl ::core::convert::From<::buffa::OwnedView<ToolCallView<'static>>>

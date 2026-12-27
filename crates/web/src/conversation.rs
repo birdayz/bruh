@@ -544,6 +544,33 @@ impl AgentView {
         self.transcript.last()
     }
 
+    /// The call `id`, already settled when the model's response was, started
+    /// at `started`: stamp its entry, so a running call counts from its start
+    /// wherever it is shown. Only a call that waited behind others is worth
+    /// the enrichment; one that started with its response is already right.
+    fn started(&mut self, id: &str, started: u64) -> Option<&SettledEntry> {
+        if self.results.contains(id) {
+            return None;
+        }
+        let entry = self
+            .transcript
+            .iter_mut()
+            .rev()
+            .find(|entry| matches!(&entry.kind, Some(Kind::ToolCall(call)) if call.id == id))?;
+        let Some(Kind::ToolCall(call)) = &mut entry.proto.kind else {
+            return None;
+        };
+        if call
+            .started_at_ms
+            .is_some_and(|seen| started.saturating_sub(seen) < QUEUED_MS)
+        {
+            return None;
+        }
+        call.started_at_ms = Some(started);
+        self.revision += 1;
+        Some(entry)
+    }
+
     fn delivery(&mut self, snapshot: &bruh_core::delivery::Snapshot) -> Option<Change> {
         if self
             .delivery
@@ -631,7 +658,12 @@ impl AgentView {
                 })));
             }
             Event::Item(item) => {
-                if let Some(entry) = self.settle(stored_entry(item)) {
+                let mut entry = stored_entry(item);
+                // Seen live: its time runs from now until it starts.
+                if let Some(Kind::ToolCall(call)) = &mut entry.proto.kind {
+                    call.started_at_ms = Some(unix_ms());
+                }
+                if let Some(entry) = self.settle(entry) {
                     changes.push(Change::Entry(Box::new(entry.to_proto())));
                 }
             }
@@ -645,17 +677,21 @@ impl AgentView {
                 }
                 .into();
                 status = true;
+                let started = unix_ms();
                 let call = pb::Entry {
                     kind: Some(Kind::ToolCall(Box::new(pb::ToolCall {
                         id: id.clone(),
                         name: name.clone(),
                         args: args.clone(),
                         of: Some(u32::try_from(*of).unwrap_or(u32::MAX)),
+                        started_at_ms: Some(started),
                         ..Default::default()
                     }))),
                     ..Default::default()
                 };
                 if let Some(entry) = self.settle(SettledEntry::new(call, None)) {
+                    changes.push(Change::Entry(Box::new(entry.to_proto())));
+                } else if let Some(entry) = self.started(id, started) {
                     changes.push(Change::Entry(Box::new(entry.to_proto())));
                 }
             }
@@ -1286,6 +1322,60 @@ mod execution_tests {
         assert_eq!(result.output, "literal result");
     }
 
+    /// A call seen live carries when it started by the host's clock, so a
+    /// client that opens later counts from there; one that waited behind
+    /// others is stamped again when it starts, one replayed is not stamped.
+    #[test]
+    fn a_live_call_is_stamped_with_when_it_started() {
+        let call = |id: &str| Item::ToolCall {
+            id: id.into(),
+            name: "bash".into(),
+            args: "{}".into(),
+            opaque: None,
+        };
+        let stamp = |view: &AgentView, at: usize| match &view.transcript[at].kind {
+            Some(Kind::ToolCall(call)) => call.started_at_ms,
+            _ => panic!("tool call"),
+        };
+        let start = |id: &str| Event::ToolStart {
+            id: id.into(),
+            name: "bash".into(),
+            args: "{}".into(),
+            of: 1,
+        };
+        let mut view = AgentView::new("root");
+        let before = unix_ms();
+        view.fold(&Event::Item(call("a")));
+        view.fold(&Event::Item(call("b")));
+        let seen = stamp(&view, 0).expect("a live call is stamped");
+        assert!(seen >= before && seen <= unix_ms());
+        // Started with its response: nothing to enrich.
+        let revision = view.revision;
+        assert!(
+            view.fold(&start("a"))
+                .iter()
+                .all(|c| !matches!(c, Change::Entry(_)))
+        );
+        assert_eq!((stamp(&view, 0), view.revision), (Some(seen), revision));
+        // Started after waiting behind `a`: stamped again and published.
+        if let Some(Kind::ToolCall(call)) = &mut view.transcript[1].proto.kind {
+            call.started_at_ms = Some(seen - 5_000);
+        }
+        let changes = view.fold(&start("b"));
+        let published = changes.iter().find_map(|change| match change {
+            Change::Entry(entry) => match &entry.kind {
+                Some(Kind::ToolCall(call)) => call.started_at_ms,
+                _ => None,
+            },
+            _ => None,
+        });
+        assert!(published.is_some_and(|at| at >= seen));
+        assert_eq!(stamp(&view, 1), published);
+        assert_eq!(view.revision, revision + 1);
+        let replayed = AgentView::with_history("root", [call("c")]);
+        assert_eq!(stamp(&replayed, 0), None);
+    }
+
     /// A result whose presentation was journaled beside it (a skill it
     /// loaded) shows it when replayed from records, as a reopened child or a
     /// root whose agent no longer holds the result after compaction.
@@ -1467,6 +1557,20 @@ mod execution_tests {
 /// become cards and provider opaque data stays behind.
 pub fn entry(item: &Item) -> pb::Entry {
     stored_entry(item).into_proto()
+}
+
+/// How long after its response a call must start before its entry is stamped
+/// again with the later time ([`AgentView::started`]).
+const QUEUED_MS: u64 = 1_000;
+
+/// Now, in milliseconds since the Unix epoch: when a call started, as
+/// `ToolCall.started_at_ms` says it.
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 fn stored_entry(item: &Item) -> SettledEntry {

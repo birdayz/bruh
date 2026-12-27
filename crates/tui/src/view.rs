@@ -853,6 +853,23 @@ struct LiveCall {
     finished: Option<(bool, Option<Duration>)>,
 }
 
+/// When `call` started, on this process's clock: from the host's stamp (a
+/// wall-clock time, so a call already running when the terminal attached
+/// counts from its start), else now, when the terminal first sees it.
+fn started_at(call: &pb::ToolCall) -> std::time::Instant {
+    let now = std::time::Instant::now();
+    let Some(started) = call
+        .started_at_ms
+        .and_then(|ms| std::time::UNIX_EPOCH.checked_add(Duration::from_millis(ms)))
+    else {
+        return now;
+    };
+    let running = std::time::SystemTime::now()
+        .duration_since(started)
+        .unwrap_or_default();
+    now.checked_sub(running).unwrap_or(now)
+}
+
 /// Calls of a running script shown under it; earlier ones are counted.
 const LIVE_CALLS: usize = 6;
 
@@ -898,7 +915,7 @@ impl ToolTranscript {
                     call.id.clone(),
                     call.name.clone(),
                     call.args.clone(),
-                    std::time::Instant::now(),
+                    started_at(call),
                 ));
                 Vec::new()
             }
@@ -3185,6 +3202,34 @@ mod tests {
         assert!(row.starts_with("  ⠋ 12.4s ⌁pr-1 "), "{row}");
         tools.run_for(Duration::from_secs(72));
         assert!(text(&tools).starts_with("  ⠋ 1m12s "), "{}", text(&tools));
+    }
+
+    #[test]
+    fn a_call_already_running_counts_from_the_hosts_stamp() {
+        let mut tools = ToolTranscript::new(Places::default());
+        let started = std::time::SystemTime::now() - Duration::from_secs(90);
+        let mut call = entry(&Item::ToolCall {
+            id: "c1".into(),
+            name: "bash".into(),
+            args: r#"{"command":"sleep 240"}"#.into(),
+            opaque: Default::default(),
+        });
+        let Some(Kind::ToolCall(c)) = &mut call.kind else {
+            unreachable!()
+        };
+        c.started_at_ms = Some(
+            started
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64,
+        );
+        tools.push(&call, &SyntaxPalette::default());
+        let row: String = tools.pending_lines(0, 80)[0]
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(row.starts_with("  ⠋ 1m30s "), "{row}");
     }
 
     #[test]

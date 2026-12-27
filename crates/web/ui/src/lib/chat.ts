@@ -584,6 +584,17 @@ function applyDelta(
   };
 }
 
+/**
+ * When a running call started, on `performance.now()`'s clock: from the
+ * host's stamp (a wall-clock time) when the call has one, else from when this
+ * page first saw it.
+ */
+function runningSince(startedAtMs: bigint | undefined, seen: number | undefined): number {
+  const now = performance.now();
+  if (startedAtMs === undefined) return seen ?? now;
+  return now - Math.max(0, Date.now() - Number(startedAtMs));
+}
+
 function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
   const e = entry.kind;
   if (e.case === "toolCall" || e.case === "toolResult") {
@@ -596,7 +607,7 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
     const presentation = e.case === "toolResult" ? parsePresentation(e.value.presentationJson) : undefined;
     const block: Block =
       e.case === "toolCall"
-        ? { ...old, name: e.value.name, args: e.value.args, startedAt: old.output === undefined ? old.startedAt ?? performance.now() : undefined }
+        ? { ...old, name: e.value.name, args: e.value.args, startedAt: old.output === undefined ? runningSince(e.value.startedAtMs, old.startedAt) : undefined }
         : {
             ...old,
             startedAt: undefined,
@@ -981,7 +992,10 @@ function fromSnapshot(state: ChatState, snapshot: Snapshot): ChatState {
     acc = applyDelta(acc, "assistant", agent.streamingText);
     nextKey = acc.nextKey;
     const previous = state.agents.find(a => a.name === agent.status!.name && a.epoch === agent.transcriptEpoch);
-    const starts = new Map(previous?.blocks.filter(b => b.startedAt !== undefined).map(b => [b.toolId, b.startedAt]));
+    // Calls the host stamped count from their stamp; the rest keep the time
+    // this page first saw them.
+    const stamped = new Set(agent.transcript.flatMap(e => e.kind.case === "toolCall" && e.kind.value.startedAtMs !== undefined ? [e.kind.value.id] : []));
+    const starts = new Map(previous?.blocks.filter(b => b.startedAt !== undefined && !stamped.has(b.toolId!)).map(b => [b.toolId, b.startedAt]));
     return [
       {
         name: agent.status.name,
