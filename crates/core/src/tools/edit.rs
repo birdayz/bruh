@@ -434,6 +434,9 @@ impl Edit {
             Ok(done) => done,
             Err(e) => return ToolOut::err(format!("{}: {e}", path.display())),
         };
+        if updated == content {
+            return ToolOut::err(unchanged(&path));
+        }
         let first = first_lines(&content, &replacements, edits.len());
         let count = replacements.len();
         let summary = format!(
@@ -493,7 +496,8 @@ impl Edit {
             if e.old == e.new {
                 return Err(format!("{}old and new are identical", at(i)));
             }
-            let hits: Vec<usize> = content.match_indices(&e.old).map(|(o, _)| o).collect();
+            let spans = occurrences(content, &e.old, e.replace_all);
+            let hits: Vec<usize> = spans.iter().map(|s| s.0).collect();
             let mut rule = "it must match the file exactly, including whitespace".to_string();
             if hits.is_empty() && !e.replace_all && self.style().shifts() {
                 match shifted(content, &e.old, &e.new) {
@@ -517,7 +521,13 @@ impl Edit {
                         out.push(Replacement {
                             start: found.start,
                             end: found.end,
-                            new: found.new,
+                            new: reline(
+                                content,
+                                (found.start, found.end),
+                                &e.old,
+                                &e.new,
+                                &found.new,
+                            ),
                             from: i,
                         });
                         continue;
@@ -558,10 +568,15 @@ impl Edit {
                         }
                     ));
                 }
-                _ => out.extend(hits.into_iter().map(|start| Replacement {
+                _ => out.extend(spans.into_iter().map(|(start, end)| Replacement {
                     start,
-                    end: start + e.old.len(),
-                    new: e.new.clone(),
+                    end,
+                    // A `\r` the model wrote is meant: its text goes in as written.
+                    new: if e.old.contains('\r') || e.new.contains('\r') {
+                        e.new.clone()
+                    } else {
+                        reline(content, (start, end), &e.old, &e.new, &e.new)
+                    },
                     from: i,
                 })),
             }
@@ -589,7 +604,7 @@ impl Edit {
                 self.plan_blocks(blocks, given, ctx, computer).await
             }
         };
-        let planned = match planned {
+        let planned = match planned.and_then(|p| nested(&p).map(|()| p)) {
             Ok(p) => p,
             Err(e) => return ToolOut::err(format!("{e} — nothing was changed")),
         };
@@ -702,6 +717,9 @@ impl Edit {
                         }
                         None => path.clone(),
                     };
+                    if target == path && updated == content {
+                        return Err(unchanged(&path));
+                    }
                     let count = replacements.len();
                     let mut summary = format!(
                         "edited {} ({} replacement{} from {} hunk{}, at line{} {})",
@@ -752,7 +770,7 @@ impl Edit {
         } else {
             file_lines(content)
         };
-        let lines: Vec<&str> = raw
+        let mut lines: Vec<&str> = raw
             .iter()
             .map(|l| l.strip_suffix('\r').unwrap_or(l))
             .collect();
@@ -763,12 +781,25 @@ impl Edit {
             spans.push((start, start + text.len()));
             start += raw.len() + 1;
         }
+        // A BOM is no part of the first line, and stays where it is.
+        if let Some(first) = lines.first_mut()
+            && let Some(rest) = first.strip_prefix('\u{feff}')
+        {
+            *first = rest;
+            spans[0].0 = '\u{feff}'.len_utf8();
+        }
+        let line_start = |i: usize| spans.get(i).map_or(content.len(), |s| s.0);
         let eol = match content.find('\n') {
             Some(i) if i > 0 && content.as_bytes()[i - 1] == b'\r' => "\r\n",
             _ => "\n",
         };
         let final_newline = content.ends_with('\n');
-        let mut out = Vec::new();
+        // Line `i`'s own ending, or the file's where it has none.
+        let ending = |i: usize| match &content[spans[i].1..line_start(i + 1)] {
+            t if t.ends_with('\n') => t,
+            _ => eol,
+        };
+        let mut out: Vec<Replacement> = Vec::new();
         let mut from = 0;
         for (h, hunk) in hunks.iter().enumerate() {
             let label = format!("hunk {}", h + 1);
@@ -810,27 +841,28 @@ impl Edit {
                 } else {
                     lines.len()
                 };
+                let near = at.checked_sub(1).map_or(eol, ending);
                 let added: Vec<&str> = lines_of.iter().map(|(_, l)| *l).collect();
-                let text = added.join(eol);
+                let text = added.join(near);
                 out.push(if at < lines.len() {
                     Replacement {
                         start: spans[at].0,
                         end: spans[at].0,
-                        new: format!("{text}{eol}"),
+                        new: format!("{text}{near}"),
                         from: h,
                     }
                 } else if content.is_empty() || final_newline {
                     Replacement {
                         start: content.len(),
                         end: content.len(),
-                        new: format!("{text}{eol}"),
+                        new: format!("{text}{near}"),
                         from: h,
                     }
                 } else {
                     Replacement {
                         start: content.len(),
                         end: content.len(),
-                        new: format!("{eol}{text}"),
+                        new: format!("{near}{text}"),
                         from: h,
                     }
                 });
@@ -838,13 +870,13 @@ impl Edit {
             }
             let mut found = patch::seek(&lines, &old, from, hunk.end_of_file);
             // Codex retries without a trailing blank line, which models add.
-            if found == Found::Missing && old.last() == Some(&"") {
+            // Only a context line: a blank line to remove must be there.
+            if found == Found::Missing
+                && let Some(at) = lines_of.iter().rposition(|(k, _)| *k != Kind::Added)
+                && lines_of[at] == (Kind::Context, "")
+            {
                 old.pop();
-                if let Some(at) = lines_of.iter().rposition(|(k, _)| *k != Kind::Added)
-                    && lines_of[at] == (Kind::Context, "")
-                {
-                    lines_of.remove(at);
-                }
+                lines_of.remove(at);
                 found = patch::seek(&lines, &old, from, hunk.end_of_file);
             }
             let at = match found {
@@ -874,47 +906,56 @@ impl Edit {
                     ));
                 }
             };
-            let mut new = Vec::new();
+            // The hunk's lines with their endings. A context line keeps the
+            // file's; an added one takes that of the line it replaces, or
+            // else of the line before it.
+            let mut new = String::new();
             let mut index = at;
+            let mut near = at.checked_sub(1).map_or(eol, ending);
+            let mut last_ending = 0;
             for (kind, text) in &lines_of {
-                match kind {
+                let (text, end) = match kind {
                     Kind::Context => {
-                        new.push(lines[index]);
+                        near = ending(index);
                         index += 1;
+                        (lines[index - 1], near)
                     }
-                    Kind::Removed => index += 1,
-                    Kind::Added => new.push(text),
-                }
+                    Kind::Removed => {
+                        near = ending(index);
+                        index += 1;
+                        continue;
+                    }
+                    Kind::Added => (*text, near),
+                };
+                new.push_str(text);
+                new.push_str(end);
+                last_ending = end.len();
             }
             let last = at + old.len() - 1;
-            out.push(if !new.is_empty() {
-                Replacement {
-                    start: spans[at].0,
-                    end: spans[last].1,
-                    new: new.join(eol),
-                    from: h,
+            let end = line_start(last + 1);
+            let mut start = spans[at].0;
+            // Whether the file ends in a newline stays as it is.
+            if end == content.len() && !final_newline {
+                if !new.is_empty() {
+                    new.truncate(new.len() - last_ending);
+                } else if at > 0 {
+                    match out.last_mut() {
+                        // The hunk before wrote the line before, and its ending.
+                        Some(before) if before.end == start && before.new.ends_with('\n') => {
+                            before.new.pop();
+                            if before.new.ends_with('\r') {
+                                before.new.pop();
+                            }
+                        }
+                        _ => start = spans[at - 1].1,
+                    }
                 }
-            } else if last + 1 < lines.len() {
-                Replacement {
-                    start: spans[at].0,
-                    end: spans[last + 1].0,
-                    new: String::new(),
-                    from: h,
-                }
-            } else if final_newline || at == 0 {
-                Replacement {
-                    start: spans[at].0,
-                    end: content.len(),
-                    new: String::new(),
-                    from: h,
-                }
-            } else {
-                Replacement {
-                    start: spans[at - 1].1,
-                    end: content.len(),
-                    new: String::new(),
-                    from: h,
-                }
+            }
+            out.push(Replacement {
+                start,
+                end,
+                new,
+                from: h,
             });
             from = last + 1;
         }
@@ -976,33 +1017,32 @@ impl Edit {
                 });
                 continue;
             };
-            let crlf = content.contains("\r\n");
             let mut edits = Vec::new();
             let mut appended = Vec::new();
             for (i, block) in &blocks {
-                let fix = |s: &str| {
-                    if crlf && !s.contains('\r') {
-                        s.replace('\n', "\r\n")
-                    } else {
-                        s.to_string()
-                    }
-                };
-                let (mut search, mut replace) = (fix(&block.search), fix(&block.replace));
+                let (mut search, mut replace) = (block.search.clone(), block.replace.clone());
                 if search.is_empty() {
+                    let end = content.len();
+                    if !replace.contains('\r') {
+                        replace = reline(&content, (end, end), "", &replace, &replace);
+                    }
                     appended.push((*i, replace));
                     continue;
                 }
                 // The file's last line may lack the newline every SEARCH line has.
-                if !content.contains(&search) && !content.ends_with('\n') {
-                    let eol = if crlf { "\r\n" } else { "\n" };
-                    if let Some(s) = search.strip_suffix(eol)
-                        && content.ends_with(s)
+                if !content.ends_with('\n')
+                    && occurrences(&content, &search, true).is_empty()
+                    && let Some(s) = search.strip_suffix('\n')
+                {
+                    let s = s.strip_suffix('\r').unwrap_or(s);
+                    if occurrences(&content, s, false)
+                        .last()
+                        .is_some_and(|&(_, end)| end == content.len())
                     {
                         search = s.to_string();
-                        replace = replace
-                            .strip_suffix(eol)
-                            .map(str::to_string)
-                            .unwrap_or(replace);
+                        if let Some(r) = replace.strip_suffix('\n') {
+                            replace = r.strip_suffix('\r').unwrap_or(r).to_string();
+                        }
                     }
                 }
                 edits.push((
@@ -1043,6 +1083,9 @@ impl Edit {
                 format!("SEARCH/REPLACE blocks {}", numbered(k) + 1)
             })
             .map_err(|e| format!("{}: {e}", path.display()))?;
+            if updated == content {
+                return Err(unchanged(&path));
+            }
             let count = replacements.len();
             let lines: Vec<usize> = replacements
                 .iter()
@@ -1116,6 +1159,120 @@ async fn require_missing(
     }
 }
 
+fn unchanged(path: &Path) -> String {
+    format!(
+        "{}: the edits leave the file as it is; nothing to change",
+        path.display()
+    )
+}
+
+/// A patch cannot write a file and another one inside it: the second write
+/// would fail after the first had happened.
+fn nested(planned: &[Planned]) -> Result<(), String> {
+    let writes = || {
+        planned.iter().filter_map(|change| match change {
+            Planned::Write { path, .. } => Some(path),
+            Planned::Delete { .. } => None,
+        })
+    };
+    for outer in writes() {
+        if let Some(inner) = writes().find(|p| *p != outer && p.starts_with(outer)) {
+            return Err(format!(
+                "the patch writes {} as a file and {} inside it",
+                outer.display(),
+                inner.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The byte spans of `old` in `content`. A line break of an `old` written
+/// without `\r` matches `\r\n` too. With `all`, the matches `replace_all`
+/// replaces; without, every position `old` starts at, so that overlapping
+/// matches are not taken for one.
+fn occurrences(content: &str, old: &str, all: bool) -> Vec<(usize, usize)> {
+    // Where in the view a `\r` was taken out.
+    let mut removed = Vec::new();
+    let view: std::borrow::Cow<str> = if old.contains('\r') || !content.contains("\r\n") {
+        content.into()
+    } else {
+        for (i, (at, _)) in content.match_indices("\r\n").enumerate() {
+            removed.push(at - i);
+        }
+        content.replace("\r\n", "\n").into()
+    };
+    let mut starts = Vec::new();
+    if all {
+        starts.extend(view.match_indices(old).map(|(at, _)| at));
+    } else {
+        let step = old.chars().next().map_or(1, char::len_utf8);
+        let mut from = 0;
+        while let Some(at) = view.get(from..).and_then(|rest| rest.find(old)) {
+            starts.push(from + at);
+            from += at + step;
+        }
+    }
+    let original = |at: usize| at + removed.partition_point(|&r| r < at);
+    starts
+        .into_iter()
+        .map(|at| (original(at), original(at + old.len())))
+        .collect()
+}
+
+/// `text`, which replaces `span` of `content`, with line breaks as the file
+/// has them there. A line `new` keeps from the start or end of `old` keeps
+/// its own ending, also in a file that mixes them.
+fn reline(content: &str, span: (usize, usize), old: &str, new: &str, text: &str) -> String {
+    if !content.contains("\r\n") {
+        return text.to_string();
+    }
+    let ending = |line: &str| if line.ends_with("\r\n") { "\r\n" } else { "\n" };
+    let breaks: Vec<&str> = content[span.0..span.1]
+        .split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
+        .map(ending)
+        .collect();
+    // With no break replaced: that of the line the text is on, or, on the
+    // last line, of the one before.
+    let around = || {
+        let next = content[span.1..].find('\n').map(|at| span.1 + at);
+        next.or_else(|| content[..span.0].rfind('\n'))
+            .map_or("\n", |at| ending(&content[..=at]))
+    };
+    let old: Vec<&str> = old.split('\n').collect();
+    let new: Vec<&str> = new.split('\n').collect();
+    let kept_after = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let lines: Vec<&str> = text.split('\n').collect();
+    let count = lines.len() - 1;
+    let mut out = String::with_capacity(text.len() + count);
+    for (i, line) in lines.iter().enumerate() {
+        if i == count {
+            out.push_str(line);
+            break;
+        }
+        out.push_str(line.strip_suffix('\r').unwrap_or(line));
+        // Counted from the end for the lines kept there, else from the start.
+        let same = if i + kept_after > count {
+            breaks.len().checked_sub(count - i)
+        } else {
+            Some(i)
+        };
+        out.push_str(
+            same.and_then(|k| breaks.get(k))
+                .or(breaks.last())
+                .copied()
+                .unwrap_or_else(around),
+        );
+    }
+    out
+}
+
 /// Check `replacements` for overlap, then apply them: the new text, and
 /// where each replacement landed in it. `name` says which edit an index is.
 fn apply(
@@ -1123,8 +1280,8 @@ fn apply(
     replacements: &mut [Replacement],
     name: impl Fn(usize) -> String,
 ) -> Result<(String, Vec<(usize, usize)>), String> {
-    // Overlap is only possible between edits: `match_indices` within one
-    // edit never returns overlapping hits.
+    // Overlap is only possible between edits: the matches one edit replaces
+    // never overlap.
     replacements.sort_by_key(|r| (r.start, r.end));
     for pair in replacements.windows(2) {
         let (a, b) = (&pair[0], &pair[1]);
@@ -1806,7 +1963,7 @@ fn shifted(content: &str, old: &str, new: &str) -> Shift {
     let mut lines_new = Vec::new();
     let pieces: Vec<&str> = new.split('\n').collect();
     for (n, line) in pieces.iter().enumerate() {
-        // Every line takes the file's line ending at the join below.
+        // `reline` gives every line break the file's ending.
         let line = if n + 1 < pieces.len() {
             line.strip_suffix('\r').unwrap_or(line)
         } else {
@@ -1823,7 +1980,6 @@ fn shifted(content: &str, old: &str, new: &str) -> Shift {
             };
         }
     }
-    let eol = if raw[j].ends_with('\r') { "\r\n" } else { "\n" };
     // A count of spaces only when both are spaces; a mixed indentation's
     // byte difference is no number of spaces.
     let spaces = |s: &str| s.bytes().all(|b| b == b' ');
@@ -1846,7 +2002,7 @@ fn shifted(content: &str, old: &str, new: &str) -> Shift {
     Shift::One(Shifted {
         start,
         end,
-        new: lines_new.join(eol),
+        new: lines_new.join("\n"),
         note,
     })
 }
@@ -1855,7 +2011,12 @@ fn shifted(content: &str, old: &str, new: &str) -> Shift {
 /// lines are, what differs line by line, and those lines as they are, so the
 /// model can correct `old` without reading the file again.
 fn not_found(head: &str, content: &str, old: &str) -> String {
-    let file = file_lines(content);
+    let mut file = file_lines(content);
+    if !old.contains('\r') {
+        for line in &mut file {
+            *line = line.strip_suffix('\r').unwrap_or(line);
+        }
+    }
     let mut want: Vec<&str> = old.split('\n').collect();
     if want.len() > 1 && want.last() == Some(&"") {
         want.pop();
@@ -2951,23 +3112,150 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn not_found_notices_crlf_line_endings() {
+    /// Run one call on a file of `before`; return the result and the file.
+    async fn edited(before: &str, mut args: Value) -> (bool, String, String) {
         let (_d, ctx) = fixture();
-        write(&ctx, "m.txt", "one\r\ntwo\r\nthree\r\n");
+        write(&ctx, "f", before);
+        if args.get("patch").is_none() {
+            args["path"] = json!("f");
+        }
+        let out = run(&Edit::default(), &ctx, args).await;
+        (out.is_error, out.text, read(&ctx, "f"))
+    }
 
-        let out = run(
-            &Edit::default(),
-            &ctx,
-            json!({ "path": "m.txt", "old": "one\ntwo", "new": "x" }),
+    fn update(hunk: &str) -> Value {
+        json!({ "patch": format!("*** Begin Patch\n*** Update File: f\n{hunk}\n*** End Patch") })
+    }
+
+    #[tokio::test]
+    async fn overlapping_matches_are_not_unique() {
+        for args in [
+            json!({ "old": "ana", "new": "x" }),
+            json!({ "patch": "f\n<<<<<<< SEARCH\na\na\n=======\nx\n>>>>>>> REPLACE\n" }),
+        ] {
+            let before = if args.get("patch").is_some() {
+                "a\na\na\n"
+            } else {
+                "banana"
+            };
+            let (failed, text, after) = edited(before, args).await;
+            assert!(failed && text.contains("matches 2 times"), "{text}");
+            assert_eq!(after, before);
+        }
+        // `replace_all` replaces what `str::replace` would.
+        let (failed, text, after) = edited(
+            "banana",
+            json!({ "old": "ana", "new": "x", "replace_all": true }),
         )
         .await;
+        assert!(!failed, "{text}");
+        assert_eq!(after, "bxna");
+    }
 
-        assert!(out.is_error);
+    #[tokio::test]
+    async fn lf_text_takes_the_line_endings_of_what_it_replaces() {
+        for (before, old, new, expected) in [
+            ("a\r\nb\r\n", "a", "aa\nnext", "aa\r\nnext\r\nb\r\n"),
+            ("a\r\nb", "b", "b\nc", "a\r\nb\r\nc"),
+            (
+                "\u{feff}alpha\r\nbeta\r\n",
+                "alpha\nbeta",
+                "alpha\ngamma",
+                "\u{feff}alpha\r\ngamma\r\n",
+            ),
+            // Mixed: the lines kept at either end keep their own.
+            (
+                "a\nb\r\nc\n",
+                "a\nb\nc\n",
+                "a\nB\nB2\nc\n",
+                "a\nB\r\nB2\nc\n",
+            ),
+            ("a\r\nb\nc\n", "b\nc", "B\nc", "a\r\nB\nc\n"),
+            // A `\r` the model wrote is meant.
+            ("a\r\nb\r\n", "a\r\n", "a\n", "a\nb\r\n"),
+        ] {
+            let (failed, text, after) = edited(before, json!({ "old": old, "new": new })).await;
+            assert!(!failed, "{text}");
+            assert_eq!(after, expected, "{before:?} {old:?} {new:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn hunks_leave_context_lines_byte_for_byte() {
+        for (before, hunk, expected) in [
+            (
+                "first\r\nmid\ntail\n",
+                "@@\n first\n mid\n-tail\n+end",
+                "first\r\nmid\nend\n",
+            ),
+            // The last lines go: the context before keeps its ending.
+            ("a\r\nb\nc\n", "@@\n a\n-b", "a\r\nc\n"),
+            ("x\r\na\r\nb", "@@\n a\n-b", "x\r\na"),
+            ("a\nb", "@@\n-a\n+A\n@@\n-b", "A"),
+            ("a\r\nb", "@@\n b\n+c", "a\r\nb\r\nc"),
+            (
+                "\u{feff}a\r\nb\r\n",
+                "@@\n-a\n+A\n b",
+                "\u{feff}A\r\nb\r\n",
+            ),
+        ] {
+            let (failed, text, after) = edited(before, update(hunk)).await;
+            assert!(!failed, "{text}");
+            assert_eq!(after, expected, "{before:?} {hunk:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_blank_line_to_remove_must_be_there() {
+        let before = "alpha\nmiddle\n";
+        let (failed, text, after) = edited(before, update("@@\n-alpha\n-\n+beta")).await;
+        assert!(failed, "{text}");
+        assert_eq!(after, before);
+    }
+
+    #[tokio::test]
+    async fn a_call_that_leaves_the_file_as_it_is_fails() {
+        let cancel = json!({ "edits": [
+            { "old": "a", "new": "ab" },
+            { "old": "bc", "new": "c" },
+        ] });
+        let blocks = json!({ "patch": "f\n<<<<<<< SEARCH\na\n=======\nab\n>>>>>>> REPLACE\n<<<<<<< SEARCH\nbc\n=======\nc\n>>>>>>> REPLACE\n" });
+        for args in [cancel, blocks, update("@@\n abc")] {
+            let (failed, text, after) = edited("abc", args).await;
+            assert!(failed && text.contains("nothing to change"), "{text}");
+            assert_eq!(after, "abc");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_patch_cannot_write_a_file_and_one_inside_it() {
+        for patch in [
+            "*** Begin Patch\n*** Add File: p\n+one\n*** Add File: p/child\n+two\n*** End Patch",
+            "*** Begin Patch\n*** Add File: p/child\n+two\n*** Add File: p\n+one\n*** End Patch",
+            "p\n<<<<<<< SEARCH\n=======\none\n>>>>>>> REPLACE\np/child\n<<<<<<< SEARCH\n=======\ntwo\n>>>>>>> REPLACE\n",
+        ] {
+            let (_d, ctx) = fixture();
+            let out = run(&Edit::default(), &ctx, json!({ "patch": patch })).await;
+            assert!(
+                out.is_error && out.text.contains("inside it"),
+                "{}",
+                out.text
+            );
+            assert!(!ctx.cwd.join("p").exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn not_found_does_not_blame_crlf_line_endings() {
+        let (failed, text, _) = edited(
+            "one\r\ntwo\r\nthree\r\n",
+            json!({ "old": "one\ntwoo", "new": "x" }),
+        )
+        .await;
+        assert!(failed);
         assert!(
-            out.text.contains("line 1: the file has CRLF line endings"),
-            "{}",
-            out.text
+            text.contains("line 2: the file has") && !text.contains("CRLF"),
+            "{text}"
         );
     }
 
@@ -3377,7 +3665,7 @@ mod tests {
             out.text
         );
 
-        // A CRLF file: the block is put into CRLF before it is matched.
+        // A CRLF file: the block's lines match it, and are written with CRLF.
         write(
             &ctx,
             "w.py",
