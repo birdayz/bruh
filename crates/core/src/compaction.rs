@@ -871,7 +871,7 @@ pub(crate) fn request_bytes_of(
             let foreign = item
                 .opaque()
                 .filter(|opaque| opaque.model != model)
-                .map_or(0, |opaque| crate::item::json_bytes(opaque));
+                .map_or(0, crate::item::json_bytes);
             item_bytes(item).saturating_sub(foreign)
         })
         .sum();
@@ -1475,8 +1475,16 @@ fn item_bytes(item: &Item) -> usize {
         _ => 0,
     };
     let body_bytes = if let Item::ToolResult {
-        id, output, output_kind, metadata, elapsed, is_error, synthetic, ..
-    } = item {
+        id,
+        output,
+        output_kind,
+        metadata,
+        elapsed,
+        is_error,
+        synthetic,
+        ..
+    } = item
+    {
         // Serialize the same envelope, substituting only the cached text
         // length. Do not copy transient images or presentation to do so.
         let shell = Item::ToolResult {
@@ -2836,8 +2844,24 @@ mod tests {
             }],
         };
         let expected = serde_json::to_vec(&item).unwrap().len() + 4;
+        let Item::ToolResult { output, .. } = &item else {
+            unreachable!()
+        };
+        let copy = item.clone();
+        let Item::ToolResult {
+            output: copied_body,
+            ..
+        } = &copy
+        else {
+            unreachable!()
+        };
+        assert_eq!(output.cached_json_bytes(), None);
         assert_eq!(item_bytes(&item), expected);
-        assert_eq!(item_bytes(&item.clone()), expected);
+        assert_eq!(
+            copied_body.cached_json_bytes(),
+            Some(serde_json::to_vec(output).unwrap().len())
+        );
+        assert_eq!(item_bytes(&copy), expected);
     }
 
     #[tokio::test]

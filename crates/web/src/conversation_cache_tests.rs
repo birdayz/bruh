@@ -125,9 +125,26 @@ fn stale_epochs_revisions_and_invalid_or_overflowing_intervals_fall_back() {
 
 #[test]
 fn missing_suffix_must_fit_the_exact_encoded_byte_budget() {
-    let view = history();
+    let mut large = result("test", false);
+    if let Item::ToolResult { output, .. } = &mut large {
+        *output = "x".repeat(16_384).into();
+    }
+    let view = AgentView::with_history(
+        "root",
+        [
+            Item::user("start"),
+            Item::ToolCall {
+                id: "test".into(),
+                name: "bash".into(),
+                args: "{}".into(),
+                opaque: None,
+            },
+            large,
+            Item::assistant("done"),
+        ],
+    );
     let offered = cursor(&view, 0, 1);
-    let bytes: usize = view.transcript[1..]
+    let bytes: usize = proto(&view.transcript[1..])
         .iter()
         .map(|entry| entry.encoded_len() as usize)
         .sum();
@@ -138,6 +155,7 @@ fn missing_suffix_must_fit_the_exact_encoded_byte_budget() {
         view.snapshot_with_cache(bytes - 1, Some(&offered)),
         view.snapshot(bytes - 1)
     );
+    assert_eq!(view.snapshot(bytes - 1).transcript_start, 3);
     let complete = cursor(&view, 0, 4);
     assert!(
         view.snapshot_with_cache(0, Some(&complete))
@@ -271,7 +289,7 @@ fn agents_resume_independently_with_their_own_budgets_and_recovery_never_resumes
     let large = Item::assistant("x".repeat(crate::window::AGENT_BUDGET + 100));
     let offered = {
         let mut view = conversation.view.lock().unwrap();
-        view.agents[0].settle(entry(&large));
+        view.agents[0].settle(stored_entry(&large));
         view.agents.push(AgentView::with_history("helper", [large]));
         view.agents
             .iter()

@@ -263,25 +263,26 @@ pub(crate) async fn fitted_view(
             fitted.extend(made);
         }
     }
-    let fitted = FITTED.lock().unwrap();
-    if !keys
-        .iter()
-        .flatten()
-        .any(|key| matches!(fitted.get(key), Some(Some(_))))
-    {
-        return items;
-    }
-    for (item, keys) in items.to_mut().iter_mut().zip(&keys) {
-        let Item::ToolResult { images, output, .. } = item else {
-            continue;
-        };
-        let count = images.len();
-        for (n, (image, key)) in images.iter_mut().zip(keys).enumerate() {
-            if let Some(Some(copy)) = fitted.get(key) {
-                *image = copy.image.clone();
+    let replacements = {
+        let fitted = FITTED.lock().unwrap();
+        let mut replacements = Vec::new();
+        for (at, keys) in keys.iter().enumerate() {
+            for (n, key) in keys.iter().enumerate() {
+                if let Some(Some(copy)) = fitted.get(key) {
+                    replacements.push((at, n, Arc::clone(copy)));
+                }
+            }
+        }
+        replacements
+    };
+    if !replacements.is_empty() {
+        let items = items.to_mut();
+        for (at, n, copy) in replacements {
+            if let Item::ToolResult { images, output, .. } = &mut items[at] {
+                images[n] = copy.image.clone();
                 push_note(
                     output.make_mut(),
-                    format!("[image{}: {}]", which(n, count), copy.note),
+                    format!("[image{}: {}]", which(n, images.len()), copy.note),
                 );
             }
         }
@@ -652,12 +653,25 @@ mod tests {
         let bytes = jpeg(&sheet(3200, 1080, false), 90);
         let history = result(&[("image/jpeg", bytes)]);
 
-        let small = view(history.clone(), limits(Some(2000), Some(KB500))).await;
-        let large = view(history.clone(), limits(Some(4000), None)).await;
+        use std::borrow::Cow;
+        let no_images = result(&[]);
+        assert!(matches!(
+            fitted_view(Cow::Borrowed(&no_images), limits(Some(2000), None)).await,
+            Cow::Borrowed(_)
+        ));
+        let small = fitted_view(Cow::Borrowed(&history), limits(Some(2000), Some(KB500))).await;
+        assert!(matches!(small, Cow::Owned(_)));
+        let large = fitted_view(Cow::Borrowed(&history), limits(Some(4000), None)).await;
+        assert!(matches!(large, Cow::Borrowed(_)));
         let wide = view(history.clone(), limits(Some(3000), None)).await;
 
         assert_eq!(decoded(&sent(&small).1[0]).0.width(), 2000);
-        assert_eq!(large, history, "the original fits this provider as it is");
+        assert_eq!(
+            large.as_ref(),
+            history.as_slice(),
+            "the original fits this provider as it is"
+        );
+        assert_eq!(sent(&history).0, "result");
         assert_eq!(decoded(&sent(&wide).1[0]).0.width(), 3000);
         assert_eq!(
             view(history.clone(), RequestLimits::default()).await,

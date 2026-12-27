@@ -667,7 +667,7 @@ mod tests {
         else {
             unreachable!();
         };
-        assert_eq!(output, &expected.text);
+        assert_eq!(output.as_str(), expected.text);
         assert_eq!(*output_kind, expected.output_kind);
         assert_eq!(metadata, &expected.metadata);
     }

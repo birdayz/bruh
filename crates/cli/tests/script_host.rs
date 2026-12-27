@@ -634,7 +634,7 @@ async fn run_with_demo_mcp(
                 output,
                 is_error,
                 ..
-            } => Some((id.clone(), (output.clone(), *is_error))),
+            } => Some((id.clone(), (output.to_string(), *is_error))),
             _ => None,
         })
         .collect()

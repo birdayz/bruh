@@ -179,7 +179,7 @@ async fn a_call_cut_off_on_an_attached_computer_never_runs_on_the_controller() {
                 output,
                 is_error,
                 ..
-            }) => Some((id.clone(), *is_error, output.clone())),
+            }) => Some((id.clone(), *is_error, output.to_string())),
             _ => None,
         })
         .collect();

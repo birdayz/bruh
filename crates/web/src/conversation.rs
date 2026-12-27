@@ -277,13 +277,28 @@ impl AgentView {
     /// result shows the presentation journaled for it (what it did, which its
     /// call cannot rebuild) when it has none of its own.
     fn with_records(name: &str, records: &[SessionRecord]) -> Self {
+        Self::with_replayed(name, records, &[])
+    }
+
+    fn with_replayed(name: &str, records: &[SessionRecord], items: &[Item]) -> Self {
+        // What the agent rebuilt on resume, else what was journaled for a
+        // result compaction has since taken out of the agent's history.
+        let rebuilt: HashMap<_, _> = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::ToolResult {
+                    id,
+                    presentation: Some(p),
+                    ..
+                } => Some((id.as_str(), p)),
+                _ => None,
+            })
+            .collect();
         let saved = saved_presentations(records);
         Self::with_past(
             name,
             records.iter().enumerate().filter_map(|(at, record)| {
-                Past::of(record, |item| {
-                    presented(item, saved.get(&at), &HashMap::new())
-                })
+                Past::of(record, |item| presented(item, saved.get(&at), &rebuilt))
             }),
         )
     }
@@ -1077,6 +1092,91 @@ mod execution_tests {
             };
             assert_eq!(result.output, output.as_str());
         }
+    }
+
+    #[tokio::test]
+    async fn reopened_journal_shares_one_result_body_with_state_and_transcript() {
+        use bruh_core::mock::Mock;
+        let dir = tempfile::tempdir().unwrap();
+        let store = bruh_session_store::LocalStore::new(dir.path()).unwrap();
+        let path = dir.path().join("sessions/result.jsonl");
+        let mut writer = store
+            .create(
+                &path,
+                &Meta {
+                    provider: ProviderId::new("mock", "default"),
+                    model: "mock".into(),
+                    cwd: dir.path().display().to_string(),
+                },
+            )
+            .unwrap();
+        let body = "first line\n\"literal result\"";
+        let items = [
+            Item::user("start"),
+            Item::ToolCall {
+                id: "test".into(),
+                name: "bash".into(),
+                args: "{}".into(),
+                opaque: None,
+            },
+            Item::ToolResult {
+                id: "test".into(),
+                output: body.into(),
+                output_kind: Default::default(),
+                metadata: Default::default(),
+                elapsed: None,
+                is_error: false,
+                presentation: None,
+                synthetic: None,
+                images: Vec::new(),
+            },
+            Item::assistant("done"),
+        ];
+        for item in &items {
+            writer.append(item).unwrap();
+        }
+        drop(writer);
+        let (writer, loaded) = store.open_and_load(&path).unwrap();
+        let SessionRecord::Item(Item::ToolResult {
+            output: decoded, ..
+        }) = &loaded.records[2]
+        else {
+            unreachable!()
+        };
+        let decoded = decoded.clone();
+        let mut agent = bruh_core::Agent::new(
+            Arc::new(Mock::new(
+                serde_json::from_value(serde_json::json!({"steps": []})).unwrap(),
+            )),
+            bruh_core::tool::Registry::new(),
+            bruh_core::tool::ToolCtx {
+                cwd: dir.path().to_path_buf(),
+            },
+        )
+        .with_session(writer);
+        agent.recover(loaded.records).unwrap();
+        let Item::ToolResult {
+            output: history, ..
+        } = &agent.items()[2]
+        else {
+            unreachable!()
+        };
+        assert!(std::ptr::eq(decoded.as_str(), history.as_str()));
+        let view = AgentView::with_replayed("root", agent.records(), agent.items());
+        let result = &view.transcript[2];
+        assert!(std::ptr::eq(
+            decoded.as_str(),
+            result.body.as_ref().unwrap().as_str()
+        ));
+        let Some(Kind::ToolResult(shell)) = &result.proto.kind else {
+            unreachable!()
+        };
+        assert!(shell.output.is_empty());
+        let snapshot = view.snapshot(usize::MAX);
+        let Some(Kind::ToolResult(wire)) = &snapshot.transcript[2].kind else {
+            unreachable!()
+        };
+        assert_eq!(wire.output, body);
     }
 
     #[test]
@@ -2130,28 +2230,7 @@ impl Conversation {
                 ));
         }
 
-        // What the agent rebuilt on resume, else what was journaled for a
-        // result compaction has since taken out of the agent's history.
-        let rebuilt: HashMap<&str, &bruh_core::tool::ToolPresentation> = session
-            .agent
-            .items()
-            .iter()
-            .filter_map(|item| match item {
-                Item::ToolResult {
-                    id,
-                    presentation: Some(p),
-                    ..
-                } => Some((id.as_str(), p)),
-                _ => None,
-            })
-            .collect();
-        let saved = saved_presentations(&records);
-        let mut root = AgentView::with_past(
-            bruh_agents::ROOT,
-            records.iter().enumerate().filter_map(|(at, record)| {
-                Past::of(record, |item| presented(item, saved.get(&at), &rebuilt))
-            }),
-        );
+        let mut root = AgentView::with_replayed(bruh_agents::ROOT, &records, session.agent.items());
         root.cost = session.agent.cost();
         root.measured = session.agent.last_input_tokens().is_some();
         root.status.provider =

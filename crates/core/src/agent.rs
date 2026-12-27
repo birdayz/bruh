@@ -4972,7 +4972,7 @@ mod tests {
         let Item::ToolResult { output, .. } = &p.request(1)[2] else {
             panic!("{:?}", p.request(1));
         };
-        assert_eq!(output, &project.display().to_string());
+        assert_eq!(output.as_str(), project.display().to_string());
         let system = p.system(0);
         assert!(
             system.starts_with(&format!(
@@ -6500,7 +6500,7 @@ mod tests {
         let ends: Vec<String> = drain(rx)
             .into_iter()
             .filter_map(|e| match e {
-                Event::ToolEnd { output, .. } => Some(output),
+                Event::ToolEnd { output, .. } => Some(output.into()),
                 _ => None,
             })
             .collect();
@@ -7181,7 +7181,7 @@ mod tests {
             .elapsed(1)
             .expect("background duration was not recorded");
         assert_eq!(
-            second,
+            second.as_str(),
             format!(
                 "slept 30ms\n\nTask duration: {}",
                 crate::fmt::tool_duration(elapsed)
@@ -7291,7 +7291,7 @@ mod tests {
             };
             assert_eq!(id, wanted);
             assert!(!is_error);
-            assert_eq!(output, &format!("slept {duration}ms"));
+            assert_eq!(output.as_str(), format!("slept {duration}ms"));
         }
         assert_eq!(next[6], Item::user("queued1"));
         assert_eq!(next[7], Item::user("queued2"));
@@ -7498,7 +7498,7 @@ mod tests {
         assert_eq!(next[0], notification);
         assert!(matches!(
             &next[2], Item::ToolResult { output, is_error: true, elapsed: Some(elapsed), .. }
-                if output == &format!("exit 7\n\nTask duration: {}", crate::fmt::tool_duration(*elapsed))
+                if output.as_str() == format!("exit 7\n\nTask duration: {}", crate::fmt::tool_duration(*elapsed))
         ));
         assert!(!a.run_pending(&tx).await.unwrap(), "failure woke twice");
         assert_eq!(p.requests(), 2);

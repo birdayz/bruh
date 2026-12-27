@@ -119,6 +119,13 @@ impl ResultBody {
         &mut body.text
     }
 
+    #[cfg(test)]
+    pub(crate) fn cached_json_bytes(&self) -> Option<usize> {
+        self.0
+            .as_ref()
+            .and_then(|body| body.json_bytes.get().copied())
+    }
+
     /// JSON string size, including its quotes, computed once per payload.
     pub(crate) fn json_bytes(&self) -> usize {
         self.0
@@ -136,6 +143,8 @@ fn result_body_clones_share_bytes_until_changed_and_measure_their_current_text()
     let mut derived = body.clone();
     assert!(std::ptr::eq(derived.as_str(), body.as_str()));
     derived.push('\n');
+    assert_eq!(derived.cached_json_bytes(), None);
+    assert_eq!(body.cached_json_bytes(), Some(size));
     assert_eq!(derived.json_bytes(), size + 2);
     assert_eq!(body.json_bytes(), size);
     derived.clear();
