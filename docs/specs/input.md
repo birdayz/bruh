@@ -408,6 +408,10 @@ producer is putting; they follow ordinary enqueue order when the put returns.
 Envelopes that remain deliverable on reload keep their relative order and
 delivery IDs. Other envelopes, such as non-durable runtime notes of the
 previous generation, may be discarded.
+Plugin preflight may discard ordinary queued feedback. If it rejects a
+[staged awaited reply](agents.md#durable-agents), accept a visible refusal and
+the original reply key in one journal batch, or keep the original durable copy
+if that batch cannot be admitted or committed.
 A retained task marker can precede a restored note with no later durable anchor.
 The [failed-commit model](../../proofs/Bruh/Loop/Inbox.lean) preserves the
 unattempted tail in its original queue order, excluding reload and batching.

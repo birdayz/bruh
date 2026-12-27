@@ -1019,6 +1019,97 @@ async fn failed_or_vetoed_preflight_discard_never_unlinks_or_publishes_the_reque
 }
 
 #[tokio::test]
+async fn restored_awaited_reply_refusal_accepts_the_key_or_keeps_the_body_for_reopen() {
+    const KEY: &str = "agent-reply:worker-1:4";
+    const REPLY: &str = "[reply from worker to #4]\nThe exact awaited result.";
+    const REFUSAL: &str = "A saved awaited reply was rejected by a session plugin.";
+
+    struct RejectReply(bool);
+    impl crate::plugin::SessionPlugin for RejectReply {
+        fn on_record(
+            &mut self,
+            record: &SessionRecord,
+            _: &mut crate::plugin::SessionCx<'_>,
+        ) -> Result<()> {
+            if matches!(record, SessionRecord::Item(Item::Message { text, .. }) if text == REPLY || (self.0 && text == REFUSAL)) {
+                anyhow::bail!("plugin veto");
+            }
+            Ok(())
+        }
+    }
+
+    struct CheckRefusalBatch(WithInbox, bool);
+    impl SessionWriter for CheckRefusalBatch {
+        fn path(&self) -> &Path { self.0.path() }
+        fn sync(&mut self) -> Result<()> { self.0.sync() }
+        fn durable_inbox(&self) -> Option<Arc<dyn DurableInbox>> { self.0.durable_inbox() }
+        fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+            if records.iter().any(|r| matches!(r, SessionRecord::Item(Item::Message { text, .. }) if text == REFUSAL)) {
+                assert!(records.iter().any(|r| matches!(r, SessionRecord::Durable(Fact::InputAccepted { ids }) if ids == &[KEY])));
+                if self.1 { anyhow::bail!("injected refusal append failure"); }
+            }
+            self.0.append_records(records)
+        }
+    }
+
+    for (reject_refusal, fail_append) in [(false, false), (true, false), (false, true)] {
+        let store = Arc::new(MemoryInbox::default());
+        let producer = agent(Script::new(vec![])).with_session(Box::new(WithInbox(
+            RecordingSession::default(),
+            store.clone(),
+        )));
+        let inbox = producer.inbox();
+        inbox.stage_durable_reply(inbox.generation(), KEY, REPLY.into()).unwrap();
+        let staged = store.list().unwrap().pop().unwrap();
+        assert!(inbox.is_empty(), "the stage was never delivered live");
+        drop(producer);
+
+        let writer = RecordingSession::default();
+        let mut restored = agent(Script::new(vec![vec![Item::assistant("seen")]]))
+            .with_session(Box::new(CheckRefusalBatch(WithInbox(writer.clone(), store.clone()), fail_append)))
+            .with_plugin("reject-reply", move |host| host.on_record(move || RejectReply(reject_refusal)))
+            .unwrap();
+        restored.recover(vec![]).unwrap();
+        assert_eq!(restored.inbox().pending_users(), [REPLY]);
+        let (tx, _) = crate::event::channel();
+        let delivered = restored.run_pending(&tx).await;
+        let records = journal(&writer);
+        if reject_refusal || fail_append {
+            let error = delivered.unwrap_err();
+            assert!(format!("{error:#}").contains(if reject_refusal {
+                "saved awaited reply refusal could not be admitted"
+            } else {
+                "injected refusal append failure"
+            }));
+            assert!(records.is_empty());
+            assert_eq!(store.list().unwrap().len(), 1);
+        } else {
+            assert!(delivered.unwrap());
+            assert!(records.windows(2).any(|pair| matches!(pair,
+                [SessionRecord::Item(Item::Message { text, .. }), SessionRecord::Durable(Fact::InputAccepted { ids })]
+                    if text == REFUSAL && ids == &[KEY]
+            )));
+            assert!(!records.iter().any(|r| matches!(r, SessionRecord::Item(Item::Message { text, .. }) if text == REPLY)));
+            assert!(store.list().unwrap().is_empty());
+            // Simulate reopening after the batch committed but before unlink.
+            store.put(&staged).unwrap();
+        }
+        drop(restored);
+
+        let mut reopened = agent(Script::new(vec![])).with_session(Box::new(WithInbox(
+            RecordingSession::default(),
+            store,
+        )));
+        reopened.recover(records).unwrap();
+        if reject_refusal || fail_append {
+            assert_eq!(reopened.inbox().pending_users(), [REPLY]);
+        } else {
+            assert!(reopened.inbox().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_host_can_commit_a_fact_unless_suspended() {
     let session = RecordingSession::default();
     let mut agent = agent(Script::new(vec![])).with_session(Box::new(session.clone()));

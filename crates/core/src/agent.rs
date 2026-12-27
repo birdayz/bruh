@@ -3077,7 +3077,7 @@ impl Agent {
                         }
                         let mut next = self.state.clone();
                         let at = next.len();
-                        let has_text = input.text.is_some();
+                        let mut has_text = input.text.is_some();
                         let is_handoff = input.is_handoff;
                         if let Some(text) = input.text {
                             if input.answer_optional {
@@ -3094,32 +3094,47 @@ impl Agent {
                         records.extend(input.records.into_iter().map(SessionRecord::Plugin));
                         records.extend(acceptance_facts(envelope.stored.as_ref()));
                         if let Err(error) = self.plugins.preflight(&records) {
-                            if let Some(stored) = envelope.stored.as_ref()
-                                && let Some(request) = stored.request.as_ref()
-                            {
-                                let disposition = self.record_fact(crate::durable::Fact::RequestDiscarded {
-                                    input: stored.id.clone(), from: request.from.clone(), id: request.id.clone(),
-                                    reason: format!("request #{} was not delivered: {}", request.id, model_error(&error)),
-                                });
-                                if let Err(failure) = disposition {
-                                    if let Some(delivery) = envelope.input_id {
-                                        self.inbox.block_request_discard(delivery, stored.id.clone());
+                            if envelope.stored.as_ref().is_some_and(|stored| stored.id.starts_with("agent-reply:")) {
+                                // The sender already transferred ownership. Replace the
+                                // rejected payload only in the batch that accepts its key.
+                                next = self.state.clone();
+                                let at = next.accept_unowed_input(
+                                    "A saved awaited reply was rejected by a session plugin.",
+                                    Some(crate::item::MessageOrigin::Agent),
+                                )?;
+                                records = vec![SessionRecord::Item(next.items()[at].clone())];
+                                records.extend(acceptance_facts(envelope.stored.as_ref()));
+                                self.plugins.preflight(&records)
+                                    .context("saved awaited reply refusal could not be admitted; reply retained for reopen")?;
+                                has_text = true;
+                            } else {
+                                if let Some(stored) = envelope.stored.as_ref()
+                                    && let Some(request) = stored.request.as_ref()
+                                {
+                                    let disposition = self.record_fact(crate::durable::Fact::RequestDiscarded {
+                                        input: stored.id.clone(), from: request.from.clone(), id: request.id.clone(),
+                                        reason: format!("request #{} was not delivered: {}", request.id, model_error(&error)),
+                                    });
+                                    if let Err(failure) = disposition {
+                                        if let Some(delivery) = envelope.input_id {
+                                            self.inbox.block_request_discard(delivery, stored.id.clone());
+                                        }
+                                        // Do not requeue this attempted input or let settlement
+                                        // send a generic terminal outcome without its fence.
+                                        return Err(failure.context("request disposition did not commit"));
                                     }
-                                    // Do not requeue this attempted input or let settlement
-                                    // send a generic terminal outcome without its fence.
-                                    return Err(failure.context("request disposition did not commit"));
                                 }
+                                crate::inbox::Stored::forget(envelope.stored);
+                                self.inbox.discard_unaccepted(
+                                    &ids,
+                                    &format!("plugin input rejected: {}", diagnostic_error(&error)),
+                                );
+                                let _ = tx.send(Event::Error(format!(
+                                    "plugin input rejected: {}",
+                                    diagnostic_error(&error)
+                                )));
+                                return Ok(());
                             }
-                            crate::inbox::Stored::forget(envelope.stored);
-                            self.inbox.discard_unaccepted(
-                                &ids,
-                                &format!("plugin input rejected: {}", diagnostic_error(&error)),
-                            );
-                            let _ = tx.send(Event::Error(format!(
-                                "plugin input rejected: {}",
-                                diagnostic_error(&error)
-                            )));
-                            return Ok(());
                         }
                         let record = self.records().len();
                         self.commit_state(next, &records, tx)?;
