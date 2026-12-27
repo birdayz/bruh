@@ -54,6 +54,55 @@ fn implicit_extension_default_is_suppressed_by_an_explicit_empty_map() {
     assert!(extensions.settings(&config, &id).is_err());
 }
 
+#[tokio::test]
+async fn max_request_bytes_applies_to_every_kind_and_never_reaches_its_settings() {
+    let mut kinds = crate::Extensions::default().initialize().unwrap().providers;
+    kinds
+        .register_provider(ProviderKind::new("offline", |_, settings: Value| {
+            assert_eq!(settings, json!({"fixture": 1}));
+            let script = serde_json::from_value(json!({"present_as": "offline", "steps": []}))?;
+            Ok(Mock::new(script))
+        }))
+        .unwrap();
+    let config = |settings: Value| Config {
+        providers: serde_json::from_value(settings).unwrap(),
+        ..Config::default()
+    };
+    let limited = config(json!({
+        "offline": {"default": {"fixture": 1, "max_request_bytes": 9437184}},
+        "gemini": {"default": {"api_key": "k", "max_request_bytes": 9437184}},
+        "openai-compat": {"default": {"max_request_bytes": 9437184}},
+        "anthropic": {"default": {"api_key": "k", "max_request_bytes": 1000}},
+    }));
+    let providers = kinds.instances(&limited).unwrap();
+    for (kind, bytes) in [
+        ("offline", 9437184),
+        ("gemini", 9437184),
+        ("openai-compat", 9437184),
+        ("anthropic", 1000),
+    ] {
+        let id = ProviderId::default_instance(kind);
+        let limits = providers.get(&id).unwrap().request_limits("m").await;
+        assert_eq!(limits.bytes, Some(bytes), "{kind}");
+    }
+    let id = ProviderId::default_instance("offline");
+    assert_eq!(
+        kinds.settings(&limited, &id).unwrap(),
+        json!({"fixture": 1})
+    );
+
+    for bad in [
+        json!({"gemini": {"default": {"max_request_bytes": 0}}}),
+        json!({"gemini": {"default": {"max_request_byte": 1}}}),
+    ] {
+        let error = kinds.instances(&config(bad)).err().unwrap();
+        assert!(
+            format!("{error:#}").contains("max_request_byte"),
+            "{error:#}"
+        );
+    }
+}
+
 #[test]
 fn a_factory_cannot_supply_another_kinds_instance() {
     let mut extensions = crate::Extensions::default().initialize().unwrap().providers;

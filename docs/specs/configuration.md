@@ -74,8 +74,14 @@ of the prompt. A header that uses it is omitted on a request without one. Unknow
 variables, invalid names or values, and headers the provider sets itself for
 authentication or protocol fail startup (`bruh_core::headers::HeaderTemplates`).
 
-Instance settings are opaque to the shared configuration schema and decoded by
-the owning provider's typed schema during startup. Null instance settings mean
+Every instance of every kind also accepts `max_request_bytes`, a positive integer:
+the encoded request size that whatever stands in front of the provider, such as a
+gateway, accepts. It is written beside the kind's own settings and lowers the
+provider's own byte limit, never raises it; compaction and image fitting stay
+under the result.
+
+The remaining instance settings are opaque to the shared configuration schema and
+decoded by the owning provider's typed schema during startup. Null instance settings mean
 an empty settings object. Settings reject unknown keys, and explicitly selected
 credential/config paths must be absolute. Authentication, supported options,
 environment precedence and compatibility details belong in each provider crate's

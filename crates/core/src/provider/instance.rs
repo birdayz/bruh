@@ -1,5 +1,6 @@
 //! Named selection around a provider leaf, without changing its wire identity.
 
+use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -23,6 +24,7 @@ pub struct Instance {
     id: ProviderId,
     provider: Arc<dyn Provider>,
     require_ready: bool,
+    max_request_bytes: Option<NonZeroU64>,
 }
 
 impl Instance {
@@ -31,7 +33,15 @@ impl Instance {
             id: ProviderId::new(provider.kind(), name),
             provider,
             require_ready: false,
+            max_request_bytes: None,
         }
+    }
+
+    /// Lower the leaf's encoded request limit, for a gateway in front of it that
+    /// accepts less. It never raises a limit the leaf declares.
+    pub fn with_max_request_bytes(mut self, max: Option<NonZeroU64>) -> Self {
+        self.max_request_bytes = max;
+        self
     }
 
     /// Allow a frontend to open this instance for sign-in without allowing
@@ -93,7 +103,10 @@ impl Provider for Instance {
     }
 
     async fn request_limits(&self, model: &str) -> RequestLimits {
-        self.provider.request_limits(model).await
+        let mut limits = self.provider.request_limits(model).await;
+        let max = self.max_request_bytes.map(NonZeroU64::get);
+        limits.bytes = limits.bytes.into_iter().chain(max).min();
+        limits
     }
 
     async fn effort_options(&self, model: &str) -> EffortOptions {
