@@ -6,28 +6,6 @@ fn fact(f: Fact) -> SessionRecord {
 }
 
 #[test]
-fn a_terminal_payload_stays_owed_until_acknowledged() {
-    let payload = TerminalReply {
-        key: "reply-delivery".into(),
-        id: "41".into(),
-        requester: "root".into(),
-        requester_journal: "root.jsonl".into(),
-        outcome: Err("stopped after partial work".into()),
-    };
-    let mut records = vec![
-        fact(Fact::ReplyPrepared(payload.clone())),
-        fact(Fact::TurnEnded(Outcome::Done)),
-        SessionRecord::Item(Item::assistant("unrelated later final")),
-    ];
-    let restored = Durable::fold(&records);
-    assert_eq!(restored.owed["41"], "root");
-    assert_eq!(restored.replies["41"], payload);
-    records.push(fact(Fact::Replied { id: "41".into() }));
-    let restored = Durable::fold(&records);
-    assert!(restored.owed.is_empty() && restored.replies.is_empty());
-}
-
-#[test]
 fn a_journal_without_facts_is_not_working() {
     let records = vec![
         SessionRecord::Item(Item::user("hi")),

@@ -1361,38 +1361,27 @@ impl Agents {
                 held: None,
             });
         }
-        for payload in fold.replies.values() {
-            if let Some(id) = numeric(&payload.id) {
-                owed.highest = owed.highest.max(id);
-            }
-            let acknowledged = {
-                let table = self.shared.table.lock().unwrap();
-                inbox_of(&table, &payload.requester).is_some_and(|inbox| {
-                    if inbox.snapshot().session_path.as_ref() != Some(&payload.requester_journal) {
-                        return false;
-                    }
-                    inbox.has_taken_reply(&payload.key) || deliver_prepared_reply(
-                        &inbox, name, payload, if payload.requester == ROOT {
-                            table.root_generation
-                        } else {
-                            inbox.snapshot().generation
-                        },
-                    )
-                })
-            };
-            if acknowledged {
-                agent.record_fact(bruh_core::durable::Fact::Replied { id: payload.id.clone() })?;
-            }
-        }
-        let accepted: Vec<(u64, String)> = fold
+        let mut accepted: Vec<(u64, String)> = fold
             .owed
             .iter()
-            .filter(|(id, _)| !fold.replies.contains_key(*id))
             .filter_map(|(id, from)| Some((numeric(id)?, from.clone())))
             .collect();
         for (id, _) in &accepted {
             owed.highest = owed.highest.max(*id);
         }
+        // If the process exited between staging and Replied, the recipient
+        // already owns that exact reply; never infer another from last turn.
+        let staged: Vec<u64> = {
+            let table = self.shared.table.lock().unwrap();
+            accepted.iter().filter_map(|(id, from)| {
+                let key = durable_reply_key(agent, *id)?;
+                inbox_of(&table, from)?.has_taken_reply(&key).then_some(*id)
+            }).collect()
+        };
+        for id in &staged {
+            agent.record_fact(bruh_core::durable::Fact::Replied { id: id.to_string() })?;
+        }
+        accepted.retain(|(id, _)| !staged.contains(id));
         // A request held for a task its journal still has open, its notice
         // not delivered, keeps waiting for it: that task, restored, still
         // ends with a notice (lost, or its reattached completion) that wakes
@@ -2220,7 +2209,7 @@ impl Agents {
                 slot.spec.parent.clone(),
                 std::mem::take(&mut slot.pending),
                 slot.held_forward.take().is_some(),
-                slot.inbox.delivery().owner,
+
             ));
             let mut spec = slot.current_spec();
             spec.deleted = true;
@@ -2240,10 +2229,10 @@ impl Agents {
         retire_later(retired);
         let names = removed.iter().map(|spec| spec.name.clone()).collect();
         table.gone.extend(removed);
-        for (name, parent, requests, forward, owner) in replies {
+        for (name, parent, requests, forward) in replies {
             let text = format!("{name} was deleted");
             let parent_answered = requests.iter().any(|request| request.from == parent);
-            reply_retired(&table, &name, &owner, requests, &text);
+            reply_to(&table, &name, requests, Err(&text));
             if forward && !parent_answered {
                 reply_to_one(&table, &name, &parent, &[], &text);
             }
@@ -2628,33 +2617,6 @@ fn reply_to(table: &Table, name: &str, requests: Vec<Request>, outcome: Result<&
     }
 }
 
-/// Deletion has already detached the replying driver. Stage awaited deletion
-/// outcomes directly in the requester's durable inbox before offering them.
-fn reply_retired(table: &Table, name: &str, owner: &str, requests: Vec<Request>, text: &str) {
-    let mut ordinary = Vec::new();
-    for mut request in requests {
-        let Some(inbox) = inbox_of(table, &request.from)
-            .filter(|inbox| request.waiter.is_some() && inbox.snapshot().session_path.is_some())
-        else {
-            ordinary.push(request);
-            continue;
-        };
-        let generation = if request.from == ROOT { table.root_generation } else { inbox.snapshot().generation };
-        let key = format!("agent-reply:{owner}:{}", request.id);
-        let body = format!("{}\n{text}", reply_header(name, &[request.id]));
-        if !inbox.stage_durable_reply(generation, &key, body.clone()) {
-            continue;
-        }
-        if !request.waiter.as_mut().is_some_and(|waiter| waiter.offer_prepared(Err(text), Some(key.clone()))) {
-            let mut input = PluginInput::new(body, Vec::new());
-            input.origin = Some(MessageOrigin::Agent);
-            input.answer_optional = true;
-            inbox.push_durable_reply(generation, &key, input);
-        }
-    }
-    reply_to(table, name, ordinary, Err(text));
-}
-
 /// A reply's header: `[reply from NAME to #3]`, naming the requests it
 /// answers (`#3, #4` for several), or `[reply from NAME]` for one that
 /// answers none (a descendant's result passed uphill).
@@ -2693,11 +2655,17 @@ struct Owed {
     highest: u64,
 }
 
+/// The reply key uses the stable journal basename (unique within the agent
+/// tree) and its request number; the recipient's journal owns the staged body.
+fn durable_reply_key(agent: &Agent, id: u64) -> Option<String> {
+    let source = agent.session_path()?.file_stem()?.to_str()?;
+    Some(format!("agent-reply:{source}:{id}"))
+}
+
 fn settle_driver_requests(
     table: &Table,
-    agent: &mut Agent,
+    agent: &Agent,
     name: &str,
-    owner: &str,
     requests: Vec<Request>,
     result: Result<&str, &str>,
 ) -> Vec<u64> {
@@ -2705,48 +2673,34 @@ fn settle_driver_requests(
     let mut ordinary = Vec::new();
     for mut request in requests {
         let destination = inbox_of(table, &request.from);
-        let Some(requester_journal) = destination.as_ref().and_then(|inbox| inbox.snapshot().session_path)
-            .filter(|_| agent.session_path().is_some() && request.waiter.is_some()) else {
+        let Some((inbox, key)) = destination
+            .filter(|inbox| inbox.snapshot().session_path.is_some() && request.waiter.is_some())
+            .zip(durable_reply_key(agent, request.id))
+        else {
             acknowledged.push(request.id);
             ordinary.push(request);
             continue;
         };
-        let key = format!("agent-reply:{owner}:{}", request.id);
-        let prepared = bruh_core::durable::TerminalReply {
-            key: key.clone(),
-            id: request.id.to_string(),
-            requester: request.from.clone(),
-            requester_journal,
-            outcome: result.map(str::to_owned).map_err(str::to_owned),
-        };
-        if agent.record_fact(bruh_core::durable::Fact::ReplyPrepared(prepared.clone())).is_err() {
-            continue;
-        }
-        if request.waiter.as_mut().is_some_and(|waiter| waiter.offer_prepared(result, Some(key))) {
-            continue;
-        }
-        if let Some(inbox) = destination {
-            let target = if request.from == ROOT { table.root_generation } else { inbox.snapshot().generation };
-            if deliver_prepared_reply(&inbox, name, &prepared, target) {
-                acknowledged.push(request.id);
+        let text = match result { Ok(text) | Err(text) => text };
+        let body = format!("{}\n{text}", reply_header(name, &[request.id]));
+        let generation = if request.from == ROOT { table.root_generation } else { inbox.snapshot().generation };
+        if let Err(error) = inbox.stage_durable_reply(generation, &key, body.clone()) {
+            let reason = format!("{name} could not persist its reply: {}", model_error(&error));
+            if let Some(waiter) = &mut request.waiter {
+                waiter.offer(Err(&reason));
             }
+            continue;
+        }
+        acknowledged.push(request.id);
+        if !request.waiter.as_mut().is_some_and(|waiter| waiter.offer_prepared(result, Some(key.clone()))) {
+            let mut input = PluginInput::new(body, Vec::new());
+            input.origin = Some(MessageOrigin::Agent);
+            input.answer_optional = true;
+            inbox.push_durable_reply(generation, &key, input);
         }
     }
     reply_to(table, name, ordinary, result);
     acknowledged
-}
-
-fn deliver_prepared_reply(
-    inbox: &Inbox,
-    name: &str,
-    reply: &bruh_core::durable::TerminalReply,
-    generation: u64,
-) -> bool {
-    let text = match &reply.outcome { Ok(text) | Err(text) => text };
-    let mut input = PluginInput::new(format!("[reply from {name} to #{}]\n{text}", reply.id), Vec::new());
-    input.origin = Some(MessageOrigin::Agent);
-    input.answer_optional = true;
-    inbox.push_durable_reply(generation, &reply.key, input).is_some()
 }
 
 /// Only a request asks for an answer; replies and notes do not.
@@ -2816,7 +2770,7 @@ fn signal_stop(table: &mut Table, name: &str) -> bool {
 
 /// Settle stopped holds without stopping their independent task. A late stop
 /// during settlement must leave unserved queued requests for the next turn.
-fn stop_held_work(table: &mut Table, name: &str, through: Option<u64>, driver: Option<(&mut Agent, &str)>) -> Vec<u64> {
+fn stop_held_work(table: &mut Table, name: &str, through: Option<u64>, driver: Option<&Agent>) -> Vec<u64> {
     let Some(slot) = slot_mut(table, name) else {
         return Vec::new();
     };
@@ -2840,8 +2794,8 @@ fn stop_held_work(table: &mut Table, name: &str, through: Option<u64>, driver: O
     };
     let parent = slot.spec.parent.clone();
     let parent_answered = requests.iter().any(|request| request.from == parent);
-    let answered = if let Some((agent, owner)) = driver {
-        settle_driver_requests(table, agent, name, owner, requests, Err(&text))
+    let answered = if let Some(agent) = driver {
+        settle_driver_requests(table, agent, name, requests, Err(&text))
     } else {
         let answered = requests.iter().map(|request| request.id).collect();
         reply_to(table, name, requests, Err(&text));
@@ -2862,7 +2816,7 @@ fn publish_requests(slot: &Slot) {
 
 /// Stop running `name` until the human speaks, answering its requests and
 /// telling its creator. Called under the table lock.
-fn pause(table: &mut Table, name: &str, reason: String, agent: &mut Agent, owner: &str) -> Vec<u64> {
+fn pause(table: &mut Table, name: &str, reason: String, agent: &Agent) -> Vec<u64> {
     let Some(slot) = slot_mut(table, name) else {
         return Vec::new();
     };
@@ -2879,7 +2833,7 @@ fn pause(table: &mut Table, name: &str, reason: String, agent: &mut Agent, owner
     let requests = cancel_requests(slot, &text);
     let parent = slot.spec.parent.clone();
     let parent_answered = requests.iter().any(|request| request.from == parent);
-    let answered = settle_driver_requests(table, agent, name, owner, requests, Err(&text));
+    let answered = settle_driver_requests(table, agent, name, requests, Err(&text));
     if forward && !parent_answered {
         reply_to_one(table, name, &parent, &[], &text);
     }
@@ -3440,7 +3394,7 @@ async fn drive(
                             break 'stop Some(Vec::new());
                         }
                         let through = slot.idle_stop_through.take();
-                        Some(stop_held_work(&mut table, &name, through, Some((&mut agent, &owner))))
+                        Some(stop_held_work(&mut table, &name, through, Some(&agent)))
                     };
                     let Some(answered) = answered else {
                         retired().await
@@ -3480,8 +3434,7 @@ async fn drive(
                     &mut table,
                     &name,
                     format!("a failure: {}", model_error(&error)),
-                    &mut agent,
-                    &owner,
+                    &agent,
                 );
                 Some((true, false, 0))
             } else {
@@ -3869,7 +3822,7 @@ async fn drive(
             let stop_release = late_stop && waited_on.is_none();
             let stopped_forward = stop_release && slot.held_forward.is_some();
             let stopped_release = if stop_release {
-                stop_held_work(&mut table, &name, None, Some((&mut agent, &owner)))
+                stop_held_work(&mut table, &name, None, Some(&agent))
             } else {
                 Vec::new()
             };
@@ -4009,7 +3962,7 @@ async fn drive(
             });
             let mut answered = stopped_release;
             let mut deliver_group = |group, result| {
-                answered.extend(settle_driver_requests(&table, &mut agent, &name, &owner, group, result));
+                answered.extend(settle_driver_requests(&table, &agent, &name, group, result));
             };
             let answer = if let Some((said, ids)) = held_text {
                 let (prior, fresh) = answer.into_iter().partition(|request| ids.contains(&request.id));
@@ -4044,10 +3997,10 @@ async fn drive(
                 && !consumed
                 && retry
             {
-                answered.extend(pause(&mut table, &name, format!("a failure: {error}"), &mut agent, &owner));
+                answered.extend(pause(&mut table, &name, format!("a failure: {error}"), &agent));
             }
             if late_stop && (held.is_some() || still_waiting && forwards) {
-                answered.extend(stop_held_work(&mut table, &name, None, Some((&mut agent, &owner))));
+                answered.extend(stop_held_work(&mut table, &name, None, Some(&agent)));
                 held = None;
             }
             Some((answered, held))

@@ -63,11 +63,7 @@ pub enum Fact {
     InputAccepted { ids: Vec<String> },
     /// This agent accepted a request from agent `from` and owes it a reply.
     RequestAccepted { from: String, id: String },
-    /// Exact terminal reply committed before it is offered to a waiter or inbox.
-    ReplyPrepared(TerminalReply),
-    /// A requester durably committed the result of a provisional take.
-    ReplyTaken { key: String },
-    /// The reply to request `id` was durably acknowledged.
+    /// The reply to request `id` is in the requester's durable inbox.
     Replied { id: String },
     /// A history copy relinquishes the source's outstanding replies. It
     /// preserves their facts as history, but does not claim delivery.
@@ -85,17 +81,6 @@ pub enum Fact {
     /// Nothing more can be asked of these tasks: collected, cancelled, or
     /// reported lost. Their spools may go once this is journaled.
     TaskSettled { ids: Vec<String> },
-}
-
-/// The immutable reply to one request. The key identifies this delivery, not
-/// the display number (which older executors could reuse).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TerminalReply {
-    pub key: String,
-    pub id: String,
-    pub requester: String,
-    pub requester_journal: std::path::PathBuf,
-    pub outcome: Result<String, String>,
 }
 
 /// A background task as its journal records it: enough for a later executor
@@ -143,10 +128,6 @@ pub struct Durable {
     pub last: Option<Outcome>,
     /// Requests accepted and not yet replied to: id → requesting agent.
     pub owed: std::collections::BTreeMap<String, String>,
-    /// Unacknowledged terminal payloads by request number.
-    pub replies: std::collections::BTreeMap<String, TerminalReply>,
-    /// Terminal outcomes durably taken by this requester.
-    pub taken_replies: BTreeSet<String>,
     /// Owed requests held for a background task: id → the task's `future_id`.
     pub held: std::collections::BTreeMap<String, String>,
     /// Background tasks recorded and not settled, by `future_id`, oldest first.
@@ -199,24 +180,11 @@ impl Durable {
                 Fact::RequestAccepted { from, id } => {
                     self.owed.insert(id.clone(), from.clone());
                 }
-                Fact::ReplyPrepared(reply) => {
-                    self.owed.insert(reply.id.clone(), reply.requester.clone());
-                    self.held.remove(&reply.id);
-                    self.replies
-                        .entry(reply.id.clone())
-                        .or_insert_with(|| reply.clone());
-                }
-                Fact::ReplyTaken { key } => {
-                    self.taken_replies.insert(key.clone());
-                }
                 Fact::Replied { id } => {
-                    self.replies.remove(id);
                     self.owed.remove(id);
                     self.held.remove(id);
                 }
                 Fact::CopiedHistory => {
-                    self.replies.clear();
-                    self.taken_replies.clear();
                     self.owed.clear();
                     self.held.clear();
                 }

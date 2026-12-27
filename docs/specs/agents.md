@@ -585,20 +585,21 @@ says whether it is working and which requests it still owes: accepting a
 request records `RequestAccepted{from, id}` in the same batch as the input
 (requests are queued with `Inbox::push_request`, so they also wait in the
 child's durable inbox until accepted). The request `id` is the number in
-`[request #N from X]`. Before exposing an awaited terminal outcome, commit its exact
-success or failure text and destination to durable storage. A failed commit
-must not expose that outcome. Restore replays that immutable payload, not a
-newer turn's final or a guessed failure reason. Deletion stages an awaited
-terminal reply directly in the requester's durable inbox before offering it,
-because the deleted driver no longer owns an active turn.
+`[request #N from X]`. Before exposing an awaited terminal outcome, stage its exact
+reply in the original requester's durable inbox without waking the requester.
+The staging write must succeed before the reply can be observed. This durable
+transfer acknowledges the replying agent's obligation; it can record `Replied{id}`
+without waiting for a script result. The in-memory take itself does not consume
+the requester-owned copy. A successful requester result accepts the staged
+reply's key in the same journal batch as the result; accepting the inbox reply
+itself does the same. A restart before either acceptance queues the staged
+payload, not a reconstruction from a later turn. A native take without a
+journaled acceptance can therefore be replayed after restart.
 
-Delivering a reply to the requester's durable inbox or committing it as part of
-a durable result in the requester's journal acknowledges it. Resolving an
-in-memory waiter, observing a script value, or dropping a waiter does not by
-itself acknowledge it. Record `Replied{id}` only after durable acknowledgement;
-if the host exits first, restore sends the saved reply to the requester's inbox.
-Delivery is at least once; acknowledgement lost after durable delivery can
-produce a repeat. The reply never falls through to a replacement conversation.
+Deletion should make retirement durable before exposing its awaited outcome,
+without losing that outcome if the host exits between the two.
+Known gap: #241. Deletion still follows the legacy path; it does not stage
+awaited deletion replies ahead of the tombstone.
 
 - **Restore** uses `Agent::recover`, not `resume`: a child that was mid-turn
   continues on its own (its driver starts on the runtime note recovery queues),
@@ -609,9 +610,8 @@ produce a repeat. The reply never falls through to a replacement conversation.
   durable inbox run as usual. New request numbers continue past the restored
   request watermark, including numeric `Replied` IDs.
 - **Owed after the turn ended.** A child that is not working but still owes
-  replies (the host exited before acknowledging) delivers the persisted
-  terminal payloads on restore. Journals that predate payload recording use
-  the legacy last-turn fallback when no terminal payload was recorded. A requester
+  replies uses the legacy last-turn fallback only when no staged reply or
+  acceptance exists in the requester journal. A requester
   that could not be reopened keeps the reply owed for the next executor.
 - **Suspension.** `Agents::suspend(grace)` is the shutdown for a host whose
   agents another executor continues. It ends every child's driver with

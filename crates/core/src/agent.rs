@@ -985,15 +985,8 @@ impl Agent {
         else {
             return;
         };
-        let fold = crate::durable::Durable::fold(self.records());
-        let mut taken = fold.taken_replies;
-        taken.extend(fold.accepted.iter().filter(|id| id.starts_with("agent-reply:")).cloned());
-        self.inbox.replace_taken_replies(taken);
-        let mut accepted = fold.accepted;
-        accepted.extend(self.records().iter().filter_map(|record| match record {
-            SessionRecord::Durable(crate::durable::Fact::ReplyTaken { key }) => Some(key.clone()),
-            _ => None,
-        }));
+        let accepted = crate::durable::Durable::fold(self.records()).accepted;
+        self.inbox.replace_taken_replies(accepted.iter().filter(|id| id.starts_with("agent-reply:")).cloned().collect());
         if let Err(error) = self.inbox.restore_durable(store, &accepted) {
             self.durable_error = Some(format!(
                 "queued input from before the restart could not be restored: {}",
@@ -1054,7 +1047,7 @@ impl Agent {
         let (tx, _rx) = crate::event::channel();
         // Not through `commit_state`: this is no part of a turn and must never
         // start or end one.
-        if matches!(fact, crate::durable::Fact::RequestAccepted { .. } | crate::durable::Fact::ReplyPrepared(_)) {
+        if matches!(fact, crate::durable::Fact::RequestAccepted { .. }) {
             self.require_working_marker()?;
         }
         let records = [SessionRecord::Durable(fact)];
@@ -2390,9 +2383,9 @@ impl Agent {
             }));
         }
         records.extend(facts.iter().cloned().map(SessionRecord::Plugin));
-        records.extend(taken_reply_keys.into_iter().map(|key| {
-            SessionRecord::Durable(crate::durable::Fact::ReplyTaken { key })
-        }));
+        if !taken_reply_keys.is_empty() {
+            records.push(SessionRecord::Durable(crate::durable::Fact::InputAccepted { ids: taken_reply_keys }));
+        }
         if !facts.is_empty() {
             let admitted = owner
                 .as_deref()
@@ -3309,9 +3302,6 @@ impl Agent {
                 SessionRecord::Durable(Fact::RequestAccepted { id, .. }) => {
                     self.owed.insert(id.clone());
                 }
-                SessionRecord::Durable(Fact::ReplyPrepared(reply)) => {
-                    self.owed.insert(reply.id.clone());
-                }
                 SessionRecord::Durable(Fact::Replied { id }) => {
                     self.owed.remove(id);
                 }
@@ -3502,6 +3492,9 @@ impl Agent {
                 }
             },
         )?;
+        if let Some(writer) = &self.session {
+            self.inbox.set_durable_inbox(writer.durable_inbox());
+        }
         if attached.is_some() {
             self.journaled_computer = attached;
         }

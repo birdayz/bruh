@@ -157,8 +157,8 @@ async fn a_reply_observed_before_requester_commit_is_recovered_exactly() {
     assert_eq!(
         root.inbox().pending_users(),
         [
-            "[reply from worker to #2]\nA later unrelated answer.".to_owned(),
             format!("[reply from worker to #{id}]\nThe first terminal payload."),
+            "[reply from worker to #2]\nA later unrelated answer.".to_owned(),
         ]
     );
 }

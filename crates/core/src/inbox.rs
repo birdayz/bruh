@@ -796,7 +796,8 @@ impl Inbox {
     }
 
     /// Keep input in the durable inbox until it is accepted (RFC 0035).
-    /// Best effort: input that cannot be kept is still queued.
+    /// Ordinary input is best effort. A keyed reply is queued only after a
+    /// confirmed durable put for the specified conversation.
     fn push_input(
         &self,
         mut target: Option<u64>,
@@ -1050,19 +1051,19 @@ impl Inbox {
     }
 
     /// Save a reply before its waiter sees it, without also waking the recipient.
-    pub fn stage_durable_reply(&self, generation: u64, key: &str, text: String) -> bool {
+    pub fn stage_durable_reply(&self, generation: u64, key: &str, text: String) -> anyhow::Result<()> {
         let store = {
             let queue = self.inner.queue.lock().unwrap();
-            if queue.generation != generation { return false; }
-            queue.durable.clone()
+            anyhow::ensure!(queue.generation == generation, "the requester changed conversations");
+            queue.durable.clone().ok_or_else(|| anyhow::anyhow!("the requester has no durable inbox"))?
         };
-        store.is_some_and(|store| store.put(&crate::session::StoredInput {
+        store.put(&crate::session::StoredInput {
             id: key.to_owned(),
             seq: durable_seq(),
             input: crate::session::StoredInputKind::Message {
                 text, origin: Some(MessageOrigin::Agent), answer_optional: true, request: None,
             },
-        }).is_ok())
+        })
     }
 
     /// Admit a reply only after its recipient's store confirms the write.
@@ -1071,7 +1072,10 @@ impl Inbox {
     }
 
     pub fn has_taken_reply(&self, key: &str) -> bool {
-        self.inner.queue.lock().unwrap().taken_replies.contains(key)
+        let queue = self.inner.queue.lock().unwrap();
+        queue.taken_replies.contains(key) || queue.entries.iter().any(|entry| {
+            entry.stored.as_ref().is_some_and(|stored| stored.id == key)
+        })
     }
 
     pub(crate) fn replace_taken_replies(&self, keys: std::collections::BTreeSet<String>) {
@@ -1080,9 +1084,9 @@ impl Inbox {
 
     pub(crate) fn confirm_taken_replies(&self, records: &[crate::session::SessionRecord]) {
         let keys: Vec<String> = records.iter().filter_map(|record| match record {
-            crate::session::SessionRecord::Durable(crate::durable::Fact::ReplyTaken { key }) => Some(key.clone()),
+            crate::session::SessionRecord::Durable(crate::durable::Fact::InputAccepted { ids }) => Some(ids),
             _ => None,
-        }).collect();
+        }).flatten().filter(|id| id.starts_with("agent-reply:")).cloned().collect();
         if keys.is_empty() { return; }
         let store = {
             let mut queue = self.inner.queue.lock().unwrap();

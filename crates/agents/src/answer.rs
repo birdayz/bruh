@@ -135,8 +135,9 @@ impl Drop for Waiter {
 /// go: an answer that arrives afterwards, or that arrived and was never taken,
 /// enters the requester's inbox as an ordinary `[reply from NAME to #N]`, once, as if
 /// nothing had awaited it. Arrival and dropping are serialized, so an answer
-/// never reaches both places or neither. A native take completes delivery;
-/// a script take is provisional until the whole execution succeeds. Failure,
+/// goes to one destination in this process. A native take does not consume
+/// a durable staged reply. A script take is provisional until its result
+/// commits. Failure,
 /// timeout or cancellation routes the answer to the inbox, even if its logs
 /// or error show the answer.
 ///

@@ -235,6 +235,71 @@ async fn an_awaited_answer_resolves_the_script_once_and_never_reaches_the_inbox(
 }
 
 #[tokio::test]
+async fn nested_collection_acknowledges_the_staged_reply_only_when_its_result_commits() {
+    for commit in [false, true] {
+        let (provider, _) = Gated::new(
+            serde_json::json!([
+                run_script("s1", "return await agents.spawn({name: 'helper', wait: true, task: 'answer'});", true),
+                {"text": "waiting"},
+                {"agent": "helper", "text": "Durable answer."},
+                run_script("s2", "const all = await tools.call('tasks', {action: 'list'}); return await tasks.collect(all[0].id);", false),
+                {"text": "collected"},
+            ]),
+            &[],
+        );
+        let mut s = scripted(provider.clone(), bruh_script::Limits::default());
+        std::fs::create_dir_all(s.journal.parent().unwrap()).unwrap();
+        let store = Arc::new(bruh_session_store::JsonlStore::new(s._dir.path()).unwrap());
+        let meta = Meta {
+            provider: bruh_core::Provider::id(&*provider),
+            model: "mock-1".into(),
+            cwd: s._dir.path().display().to_string(),
+        };
+        let (writer, _) = bruh_core::session_store::deferred(store, s.journal.clone(), meta);
+        s.root = s.root.with_session(Box::new(writer));
+        s.agents.attach_root(s.root.inbox(), Some(&s.journal));
+        let (tx, _rx) = bruh_core::event::channel();
+        s.root.run("go", &tx).await.unwrap();
+        finished(&s, task_of(&s, "s1")).await;
+        idle(&s.agents).await;
+        let accepted = |root: &Agent| {
+            bruh_core::durable::Durable::fold(root.records())
+                .accepted
+                .iter()
+                .any(|id| id.starts_with("agent-reply:"))
+        };
+        assert!(
+            !accepted(&s.root),
+            "the task receipt cannot acknowledge a reply"
+        );
+        if commit {
+            s.root.run_pending(&tx).await.unwrap();
+            assert_eq!(script_value(&s.root, "s2"), "Durable answer.");
+            assert!(accepted(&s.root));
+        }
+        s.agents.suspend(Duration::from_secs(5)).await;
+        let journal = s.journal.clone();
+        drop(s.root);
+        let (writer, loaded) = bruh_session_store::open_unlisted(&journal).unwrap();
+        let mut root = Agent::new(
+            provider,
+            Registry::new(),
+            ToolCtx {
+                cwd: s._dir.path().into(),
+            },
+        )
+        .with_session(writer);
+        root.recover(loaded.records).unwrap();
+        let expected = if commit {
+            Vec::new()
+        } else {
+            vec!["[reply from helper to #1]\nDurable answer."]
+        };
+        assert_eq!(root.inbox().pending_users(), expected);
+    }
+}
+
+#[tokio::test]
 async fn a_spawned_task_settles_once_queued_and_its_answer_reaches_the_inbox() {
     let (provider, mut entered_rx) = Gated::new(
         serde_json::json!([

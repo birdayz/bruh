@@ -124,7 +124,7 @@ Each tool declares one, defaulting to effectful:
   that caused it.
 - Delivery inserts into the recipient's **durable inbox** keyed by message id
   (insert-if-absent), then acknowledges in the sender's journal. An exit in
-  between delivers again; the key makes it a no-op. Known gap: #110.
+  between can deliver again; a stable key reconciles a staged awaited reply.
 - Human input goes into the same durable inbox, so a message typed during a turn
   survives a crash.
 - Acceptance into history is `InputAccepted(id)` and happens once per id.
@@ -285,8 +285,11 @@ coarse, or out of date, to see what the code does:
 5. An `Ask` call stays started across exits and is answered by the reply,
    through an outbox and an acknowledgement. In the code a request to an
    agent is an effectful call, answered as lost after an exit, and its reply
-   arrives as input; there is no outbox record, only `RequestAccepted` and
-   `Replied` in the replying agent's journal. Known gap: #110.
+   arrives as input. For an awaited reply the destination inbox first stages
+   the exact payload without making it runnable. `Replied` follows durable
+   transfer. The requester accepts its key in the tool-result batch or on inbox
+   delivery, using the existing `InputAccepted` fact. This staged path is not
+   modelled by the original accepted/replied proof.
 6. Executors act on `NeedsWork`. In the code they act on the working index, a
    separate derived structure the model does not have. It conservatively
    lists journals that need work: see [the working index](#how-the-implementation-maps-to-the-model).
@@ -312,7 +315,7 @@ The journal facts are the ones that change what recovery may do
 | `Resumed { attempt }` | by `Agent::recover`, before anything else it writes | `Acquire` of a working agent |
 | `Suspended` | by `Agent::suspend`, the only record of a graceful shutdown; resets the attempt count | a daemon hand-off exit (the model's crash count counts only the others) |
 | `InputAccepted { ids }` | in the batch that accepts durable inbox entries | `Accept` |
-| `RequestAccepted { from, id }` / `Replied { id }` | with an accepted request / after its reply is in the requester's inbox. Known gap: #110. | the outbox of a reply |
+| `RequestAccepted { from, id }` / `Replied { id }` | with an accepted request / after its reply is in the requester's inbox. | the outbox of a reply |
 | `RequestHeld { id, task }` | after a turn that holds request `id` for background task `task` ends; cleared by `Replied` | the outbox of a reply (not modelled) |
 | `TaskStarted` / `TaskNotified` / `TaskSettled` | with or after the owning invocation's result / with its completion notice / with or after the collecting or cancelling result, or the notice of loss | a detached call that outlives its turn (not modelled) |
 
@@ -415,7 +418,7 @@ cannot tell that rest from a step still owed.
 - `spool::remove_all` has no caller: sessions cannot be deleted through the
   store yet.
 - Reply delivery after a restart is at least once: a crash between delivering a
-  reply and recording `Replied` can deliver it twice. Known gap: #110.
+  ordinary (non-keyed) reply and recording `Replied` can deliver it twice.
 - The TLA+ model has not followed the implementation:
   [Where the TLA+ model and the code differ](#where-the-tla-model-and-the-code-differ).
 - Scripts are effectful: making them durable means journaling their host calls
