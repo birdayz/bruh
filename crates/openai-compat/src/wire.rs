@@ -182,11 +182,8 @@ impl Accumulator {
 
     pub(crate) fn failure(&self, message: impl Into<String>) -> anyhow::Error {
         let message = message.into();
-        if self.measured_usage {
-            ResponseFailure::new(message, self.usage, self.ttft).into()
-        } else {
-            anyhow::anyhow!(message)
-        }
+        self.measured_interruption(&message)
+            .unwrap_or_else(|| anyhow::anyhow!(message))
     }
 
     fn stream_error(&self, error: &Value) -> anyhow::Error {
@@ -202,7 +199,7 @@ impl Accumulator {
             )
             .into();
         }
-        self.failure(message)
+        anyhow::anyhow!(message)
     }
 
     pub(crate) fn measured_interruption(&self, message: impl Into<String>) -> Option<anyhow::Error> {
