@@ -20,6 +20,11 @@ pub(crate) struct Panel {
     detail_lines: usize,
 }
 impl Panel {
+    /// How many skills it lists.
+    pub fn len(&self) -> usize {
+        self.table.rows.len()
+    }
+
     pub fn sync(&mut self, table: CommandTable) {
         if !table
             .rows

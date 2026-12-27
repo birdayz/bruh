@@ -24,7 +24,8 @@ pub trait BrowserProfile: Send + Sync {
 pub(crate) const AUTHORIZATION: &str =
     "Selecting authorizes fresh credential snapshots on every browser launch.";
 
-pub(crate) fn apply(control: &dyn BrowserProfile, selection: &str) -> Result<String> {
+/// Apply an explicit selection or an explicit `--unlink` command.
+pub fn apply(control: &dyn BrowserProfile, selection: &str) -> Result<String> {
     if selection == "--unlink" {
         control.unlink()
     } else {
@@ -134,6 +135,7 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::overlays::{BrowserProfiles, Overlay, Step, compact};
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -190,6 +192,59 @@ mod tests {
         assert_eq!(panel.key(KeyCode::Esc.into(), &entries), Outcome::Close);
         assert_eq!(panel.key(KeyCode::Enter.into(), &[]), Outcome::Stay);
         assert!(control.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn overlay_cancel_and_drop_do_not_touch_credentials() {
+        let control = Control::default();
+        for cancel in [
+            KeyCode::Esc.into(),
+            KeyCode::Char('q').into(),
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        ] {
+            let mut overlay = BrowserProfiles::open(&control).unwrap();
+            assert_eq!(overlay.key(KeyCode::Down.into()), Step::Stay);
+            assert_eq!(overlay.key(cancel), Step::Close);
+        }
+        // The host may also dismiss the overlay directly (e.g. outside click).
+        drop(BrowserProfiles::open(&control).unwrap());
+        assert!(control.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn overlay_keeps_authorization_visible_and_returns_the_exact_path() {
+        let control = Control::default();
+        let mut overlay = BrowserProfiles::open(&control).unwrap();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(30, 8)).unwrap();
+        terminal
+            .draw(|frame| compact(|| overlay.draw(frame)))
+            .unwrap();
+        let text = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(
+            text.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains(AUTHORIZATION)
+        );
+
+        assert_eq!(overlay.key(KeyCode::Char('j').into()), Step::Stay);
+        let Step::SelectBrowserProfile(path) = overlay.key(KeyCode::Enter.into()) else {
+            panic!("expected a browser profile selection");
+        };
+        assert_eq!(path, "/profiles/second profile");
+        assert!(control.0.lock().unwrap().is_empty());
+        assert_eq!(apply(&control, &path).unwrap(), "selected");
+        assert_eq!(
+            *control.0.lock().unwrap(),
+            ["select:/profiles/second profile"]
+        );
     }
 
     #[test]

@@ -204,7 +204,7 @@ impl Kind {
                 "panel.set",
                 format!(
                     "Publish a section to the session panel: a narrow column beside the \
-                     conversation in the web UI where the user follows progress (plans, counts, \
+                     conversation in the web or full-screen terminal UI where the user follows progress (plans, counts, \
                      findings). Use it whenever the user asks to be kept posted or to keep an \
                      eye on something, and for work of several steps: publish a checklist or \
                      progress section first, then patch it as each step finishes, rather than \
@@ -214,7 +214,7 @@ impl Kind {
                      {DEFAULT_WIDTH_PX} px wide, about 44 characters of text per line: titles \
                      under 30 characters, notes a few words, tables at most 3 short columns; \
                      put detail in the conversation, not the panel. The result's view says the \
-                     room the user's panel has now (null when no one has it open). {BLOCKS}"
+                     last reported web panel size (null until reported; terminals do not report). {BLOCKS}"
                 ),
                 object(
                     json!({"id": id(), "title": title(), "badge": badge(),

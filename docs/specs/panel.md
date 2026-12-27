@@ -1,8 +1,9 @@
 # Session panel
 
-**implemented (web).** The session panel is the web client's right-hand
-column: the conversation's agents as a live tree, then sections the agents
-publish to keep the human posted (plans, counts, findings). Agents publish
+**Implemented in the web client and the full-screen terminal.** Agents publish
+sections to keep the human posted (plans, counts, findings). The web client
+shows them below the live agents tree in the right-hand column. The full-screen
+terminal shows them separately from the agents view. Agents publish
 data in a closed block vocabulary, never markup. Each frontend decides how to
 draw it.
 
@@ -121,6 +122,19 @@ opening it closes the pane.
 
 ## Terminal
 
-**planned.** The TUI has no permanent side column. A `:panel` view in the
-style of the `Ctrl-T` agents panel, and a one-line summary in the live strip,
-are the intended shapes.
+**Full screen** (`bruh --fullscreen`, opt-in; inline stays the default).
+Ctrl-G or `:panel` toggles the session panel. Closed by default, it takes no
+space when hidden. Wide terminals show a right-hand column beside the
+conversation. On a narrow terminal it becomes a dismissible overlay instead
+of squeezing the transcript. The panel scrolls independently by mouse and
+keyboard. It does not take over a draft or make a scrolled transcript follow
+the tail. Ctrl-T still opens the agents tree, Ctrl-B the tasks view; inside
+the browser Ctrl-G still hands back control.
+
+The panel shows the published sections in order, with agent attribution,
+badges and notes. It draws all seven native block kinds, wraps long text and
+falls back to stacked table rows when columns would not fit. Widgets have a
+named web-only placeholder. The same typed snapshot and replacement updates
+as the web client drive the view, even when hidden. A new conversation or
+recovery replaces the old contents, including when the new panel is empty.
+The inline renderer has no session panel yet.

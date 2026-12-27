@@ -428,8 +428,13 @@ async fn snapshot_replaces_child_history_and_exposes_a_recovery_barrier() {
 async fn the_browser_view_shows_the_browsers_watch_lists() {
     use bruh_tui::BrowserView as _;
     let (link, _news, mut recoveries) = link();
-    let mut changes = link.changes();
-    assert!(link.agents().is_empty());
+    let browser = Arc::new(BrowserLink {
+        link: Arc::new(link),
+        conversation: None,
+    });
+    let pinned = browser.clone().pin();
+    let mut changes = browser.changes();
+    assert!(browser.agents().is_empty());
     let (tasks, _task_rx) = mpsc::unbounded_channel();
     let list = |browsers: Vec<pb::BrowserStatus>| pb::BrowserList {
         browsers,
@@ -456,7 +461,7 @@ async fn the_browser_view_shows_the_browsers_watch_lists() {
         control: pb::BrowserControl::BROWSER_CONTROL_AGENT.into(),
         ..Default::default()
     };
-    link.apply(
+    browser.link.apply(
         pb::WatchResponse {
             update: Some(Update::Browsers(Box::new(list(vec![
                 root.clone(),
@@ -468,11 +473,11 @@ async fn the_browser_view_shows_the_browsers_watch_lists() {
     );
     assert!(changes.has_changed().unwrap());
     changes.borrow_and_update();
-    assert_eq!(link.agents(), [bruh_agents::ROOT, "worker"]);
+    assert_eq!(browser.agents(), [bruh_agents::ROOT, "worker"]);
     // Each as `Watch` listed it.
-    assert_eq!(link.status(bruh_agents::ROOT).await.unwrap(), root);
-    assert_eq!(link.status("worker").await.unwrap(), worker);
-    assert!(link.status("nobody").await.is_none());
+    assert_eq!(browser.status(bruh_agents::ROOT).await.unwrap(), root);
+    assert_eq!(browser.status("worker").await.unwrap(), worker);
+    assert!(browser.status("nobody").await.is_none());
 
     // A replacement snapshot replaces the list with its own.
     let snapshot = pb::Snapshot {
@@ -487,7 +492,8 @@ async fn the_browser_view_shows_the_browsers_watch_lists() {
         browsers: list(vec![worker]).into(),
         ..Default::default()
     };
-    let applied = link
+    let applied = browser
+        .link
         .apply(
             pb::WatchResponse {
                 update: Some(Update::Snapshot(Box::new(snapshot))),
@@ -497,8 +503,8 @@ async fn the_browser_view_shows_the_browsers_watch_lists() {
         )
         .unwrap();
     assert!(changes.has_changed().unwrap());
-    assert_eq!(link.agents(), ["worker"]);
-    assert!(link.status(bruh_agents::ROOT).await.is_none());
+    assert_eq!(browser.agents(), ["worker"]);
+    assert!(browser.status(bruh_agents::ROOT).await.is_none());
     recoveries
         .try_recv()
         .unwrap()
@@ -508,6 +514,13 @@ async fn the_browser_view_shows_the_browsers_watch_lists() {
         .send(())
         .unwrap();
     applied.await.unwrap();
+
+    // The following handle sees the new route; the pinned modal does not
+    // see browsers from that conversation.
+    browser.link.state.lock().unwrap().id = "different-conversation".into();
+    assert_eq!(browser.agents(), ["worker"]);
+    assert!(pinned.agents().is_empty());
+    assert!(pinned.status("worker").await.is_none());
 }
 
 #[test]

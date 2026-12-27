@@ -21,6 +21,9 @@ mod tests;
 /// RPCs (RFC 0037). The human's recorded steps never come here: the host
 /// attaches them to the message they go with.
 pub trait BrowserView: Send + Sync {
+    /// Pin input and handback to the conversation shown at entry, even
+    /// when the terminal's connection navigates elsewhere.
+    fn pin(self: Arc<Self>) -> Arc<dyn BrowserView>;
     /// Agents with a browser, in the order they were created.
     fn agents(&self) -> Vec<String>;
     /// Bumped whenever a status may have changed.
@@ -732,28 +735,39 @@ mod send {
 /// SGR encoding, in pixels when the terminal can.
 struct Mouse {
     pixels: bool,
+    restore: bool,
 }
 
 impl Mouse {
-    fn capture(pixels: bool) -> Result<Self> {
+    fn capture(pixels: bool, restore: bool) -> Result<Self> {
+        let mouse = Mouse { pixels, restore };
         let mut out = std::io::stdout();
         out.write_all(b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h")?;
         if pixels {
             out.write_all(b"\x1b[?1016h")?;
         }
         out.flush()?;
-        Ok(Mouse { pixels })
+        Ok(mouse)
+    }
+
+    fn release(out: &mut impl std::io::Write, pixels: bool, restore: bool) {
+        if pixels {
+            let _ = out.write_all(b"\x1b[?1016l");
+            if restore {
+                // Pixel mode can reset cell SGR mode on entry (e.g. Foot).
+                let _ = out.write_all(b"\x1b[?1006h");
+            }
+        }
+        if !restore {
+            let _ = out.write_all(b"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l");
+        }
+        let _ = out.flush();
     }
 }
 
 impl Drop for Mouse {
     fn drop(&mut self) {
-        let mut out = std::io::stdout();
-        if self.pixels {
-            let _ = out.write_all(b"\x1b[?1016l");
-        }
-        let _ = out.write_all(b"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l");
-        let _ = out.flush();
+        Self::release(&mut std::io::stdout(), self.pixels, self.restore);
     }
 }
 
@@ -788,28 +802,22 @@ fn render(
     })
 }
 
-impl Ui {
-    /// The agent shown on screen, if it has a browser; else the root's.
-    fn browser_agent(&self, view: &dyn BrowserView) -> String {
-        let agents = view.agents();
-        let wanted = self
-            .viewing
-            .as_ref()
-            .map_or(crate::agents::ROOT, |v| v.name.as_str());
-        if agents.iter().any(|a| a == wanted) {
-            wanted.to_string()
-        } else {
-            agents
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| crate::agents::ROOT.to_string())
-        }
-    }
+/// What woke the browser view: a terminal event, or a redraw requested by
+/// the host renderer after folding background updates. `Input(None)` closes.
+pub enum BrowserWake {
+    Input(Option<std::io::Result<TermEvent>>),
+    Redraw,
+}
 
-    /// What this terminal can draw, asked once.
-    async fn graphics(&mut self, keys: &mut Keys) -> Caps {
-        if let Some(caps) = self.graphics {
-            return caps;
+/// The graphics capabilities of one terminal, asked once while its input
+/// reader is paused. Keep this for the lifetime of the renderer.
+#[derive(Default)]
+pub struct BrowserGraphics(Option<Caps>);
+
+impl BrowserGraphics {
+    pub async fn negotiate(&mut self, keys: &mut Keys) {
+        if self.0.is_some() {
+            return;
         }
         keys.pause().await;
         let replies = tokio::task::spawn_blocking(|| graphics::query(Duration::from_millis(500)))
@@ -824,15 +832,15 @@ impl Ui {
                 )
             })
         });
-        let caps = graphics::parse(
+        self.0 = Some(graphics::parse(
             &replies,
             std::env::var(graphics::OVERRIDE).ok().as_deref(),
             fallback,
-        );
-        self.graphics = Some(caps);
-        caps
+        ));
     }
+}
 
+impl Ui {
     pub(super) async fn show_browser(
         &mut self,
         screen: &mut dyn Screen,
@@ -842,73 +850,122 @@ impl Ui {
             self.message = Some("this session has no browser to show".into());
             return Ok(());
         };
-        let agent = self.browser_agent(view.as_ref());
+        let view = view.pin();
+        let wanted = self
+            .viewing
+            .as_ref()
+            .map_or(crate::agents::ROOT, |v| v.name.as_str())
+            .to_owned();
         let result = {
             let width = screen.width().max(1);
             let _alt = AltScreen::enter(screen)?;
-            // Asked on the alternate screen: a terminal that prints what it
-            // does not understand prints it where nothing is kept.
-            let caps = self.graphics(keys).await;
-            // Pixel reports are 0-based in some terminals; crossterm's
-            // parser subtracts one, which only an unoptimized build traps.
-            let pixels =
-                caps.pixel_mouse && caps.protocol != Protocol::Blocks && !cfg!(debug_assertions);
-            let caps = Caps {
-                pixel_mouse: pixels,
-                ..caps
-            };
-            let _mouse = Mouse::capture(pixels)?;
-            let mut term = Terminal::with_options(
-                CrosstermBackend::new(std::io::stdout()),
-                TerminalOptions {
-                    viewport: Viewport::Fullscreen,
-                },
-            )?;
-            let mut panel = Panel::new(agent, caps);
-            let outcome = self
-                .browser_loop(&mut term, &mut panel, view.as_ref(), keys, width)
-                .await;
-            if caps.protocol == Protocol::Kitty {
-                let mut out = std::io::stdout();
-                let _ = out.write_all(&graphics::kitty_delete());
-                let _ = out.flush();
-            }
-            // Leaving hands the browser back: a human who closed the view is
-            // not still driving a page they cannot see.
-            let mut said = None;
-            // Only control this view took: another viewer's is theirs.
-            if (panel.took || panel.mode != Mode::Watching)
-                && let Err(error) = view.release_control(&panel.agent).await
-            {
-                said = Some(format!("could not hand the browser back: {error:#}"));
-            }
-            if said.is_none()
-                && let Some(status) = view.status(&panel.agent).await
-                && status.recorded_steps > 0
-            {
-                let n = status.recorded_steps;
-                said = Some(format!(
-                    "{n} browser step{} will go to {} with your next message",
-                    if n == 1 { "" } else { "s" },
-                    panel.agent
-                ));
-            }
-            if let Some(said) = said {
-                self.message = Some(said);
-            }
-            outcome
+            // A terminal that prints a query it does not understand prints
+            // it where nothing is kept.
+            self.graphics.negotiate(keys).await;
+            let caps = self.graphics.0;
+            let generation = self.inbox.generation();
+            show_browser(view.as_ref(), &wanted, caps, false, async || {
+                let wake = self.panel_wake(keys, width).await?;
+                if generation != self.inbox.generation() {
+                    return Ok(BrowserWake::Input(None));
+                }
+                Ok(match wake {
+                    PanelWake::Terminal(event) => BrowserWake::Input(event),
+                    PanelWake::Turn => BrowserWake::Redraw,
+                })
+            })
+            .await
         };
         self.refit_with_keys(screen, keys).await?;
-        result
+        if let Some(message) = result? {
+            self.message = Some(message);
+        }
+        Ok(())
     }
+}
 
+/// Show the browser on the caller's alternate screen. The caller must pin
+/// its view to the current conversation and repaint its own terminal on
+/// return. `mouse` is the renderer's existing cell-mode mouse reporting.
+impl BrowserGraphics {
+    pub async fn show(
+        &self,
+        view: &dyn BrowserView,
+        wanted: &str,
+        mouse: bool,
+        wake: impl AsyncFnMut() -> Result<BrowserWake>,
+    ) -> Result<Option<String>> {
+        show_browser(view, wanted, self.0, mouse, wake).await
+    }
+}
+
+async fn show_browser(
+    view: &dyn BrowserView,
+    wanted: &str,
+    caps: Option<Caps>,
+    mouse: bool,
+    wake: impl AsyncFnMut() -> Result<BrowserWake>,
+) -> Result<Option<String>> {
+    let agents = view.agents();
+    let Some(agent) = agents
+        .iter()
+        .find(|agent| *agent == wanted)
+        .or(agents.first())
+    else {
+        return Ok(Some("this session has no browser to show".into()));
+    };
+    let caps = caps.unwrap_or(Caps {
+        protocol: Protocol::Blocks,
+        pixel_mouse: false,
+        cell: None,
+    });
+    // Pixel reports are 0-based in some terminals; crossterm's parser
+    // subtracts one, which only an unoptimized build traps.
+    let pixels = caps.pixel_mouse && caps.protocol != Protocol::Blocks && !cfg!(debug_assertions);
+    let caps = Caps {
+        pixel_mouse: pixels,
+        ..caps
+    };
+    let _mouse = Mouse::capture(pixels, mouse)?;
+    let mut term = Terminal::with_options(
+        CrosstermBackend::new(std::io::stdout()),
+        TerminalOptions {
+            viewport: Viewport::Fullscreen,
+        },
+    )?;
+    term.clear()?;
+    let mut panel = Panel::new(agent.clone(), caps);
+    let outcome = BrowserGraphics::browser_loop(&mut term, &mut panel, view, wake).await;
+    if caps.protocol == Protocol::Kitty {
+        let _ = write_picture(&graphics::kitty_delete());
+    }
+    // A human who closed the view is not still driving a page they cannot
+    // see. Release only this view's takeover, not another viewer's.
+    let message = if (panel.took || panel.mode != Mode::Watching)
+        && let Err(error) = view.release_control(&panel.agent).await
+    {
+        Some(format!("could not hand the browser back: {error:#}"))
+    } else if let Some(status) = view.status(&panel.agent).await
+        && status.recorded_steps > 0
+    {
+        let n = status.recorded_steps;
+        Some(format!(
+            "{n} browser step{} will go to {} with your next message",
+            if n == 1 { "" } else { "s" },
+            panel.agent
+        ))
+    } else {
+        None
+    };
+    outcome.map(|()| message)
+}
+
+impl BrowserGraphics {
     async fn browser_loop(
-        &mut self,
         term: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
         panel: &mut Panel,
         view: &dyn BrowserView,
-        keys: &mut Keys,
-        width: usize,
+        mut wake: impl AsyncFnMut() -> Result<BrowserWake>,
     ) -> Result<()> {
         let mut changes = view.changes();
         let status = |view: &dyn BrowserView, panel: &Panel| {
@@ -983,7 +1040,7 @@ impl Ui {
                 panel.pending.clear();
                 panel.pressed = false;
             }
-            self.paint_browser(term, panel)?;
+            Self::paint_browser(term, panel)?;
 
             // Only a fetch that could start is waited for; else this spins.
             let can_fetch = frame_job.is_none() && render_job.is_none() && panel.running();
@@ -991,10 +1048,10 @@ impl Ui {
                 .filter(|_| can_fetch)
                 .map(tokio::time::Instant::from_std);
             tokio::select! {
-                wake = self.panel_wake(keys, width) => {
-                    let event = match wake? {
-                        PanelWake::Terminal(event) => event,
-                        PanelWake::Turn => continue,
+                event = wake() => {
+                    let event = match event? {
+                        BrowserWake::Input(event) => event,
+                        BrowserWake::Redraw => continue,
                     };
                     let outcome = match event {
                         Some(Ok(TermEvent::Key(key))) if key.kind != KeyEventKind::Release => panel.key(key),
@@ -1073,7 +1130,7 @@ impl Ui {
                             }
                         }
                         Outcome::Do(command) if command_job.is_none() => {
-                            command_job = Some(self.browser_command(view, panel, command));
+                            command_job = Some(Self::browser_command(view, panel, command));
                         }
                         Outcome::Do(_) => panel.say("one moment…"),
                     }
@@ -1082,7 +1139,7 @@ impl Ui {
                         next_frame = Some(Instant::now() + INPUT_POLL);
                     }
                 }
-                _ = changes.changed() => {
+                Ok(()) = changes.changed() => {
                     if status_job.is_none() {
                         status_job = status(view, panel);
                     } else {
@@ -1147,7 +1204,7 @@ impl Ui {
                                 Picture::Blocks(image) => panel.blocks = Some((rendered.at, image)),
                             }
                             panel.shown = Some((rendered.etag, rendered.at));
-                            self.paint_browser(term, panel)?;
+                            Self::paint_browser(term, panel)?;
                             if let Some(bytes) = &panel.bytes {
                                 write_picture(bytes)?;
                             }
@@ -1221,7 +1278,6 @@ impl Ui {
     /// Start a command that may wait on the browser. Panel state that must
     /// change at once changes here; the rest when it is done.
     fn browser_command(
-        &self,
         view: &dyn BrowserView,
         panel: &mut Panel,
         command: Command,
@@ -1259,7 +1315,6 @@ impl Ui {
     }
 
     fn paint_browser(
-        &mut self,
         term: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
         panel: &mut Panel,
     ) -> Result<()> {

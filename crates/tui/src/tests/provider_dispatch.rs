@@ -880,7 +880,7 @@ async fn completed_sign_in_consumes_queued_and_late_pastes_before_releasing_inpu
     result.unwrap().unwrap().unwrap();
     press(&keyboard, KeyCode::Char('z'));
     assert_eq!(
-        keys.next().await.unwrap().unwrap(),
+        keys.read_event().await.unwrap().unwrap(),
         TermEvent::Key(KeyCode::Char('z').into())
     );
 }

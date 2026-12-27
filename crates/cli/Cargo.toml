@@ -36,6 +36,7 @@ bruh-browser.workspace = true
 bruh-desktop.workspace = true
 bruh-phone.workspace = true
 bruh-tui.workspace = true
+bruh-tui-fullscreen-tachyonfx.workspace = true
 bruh-speech.workspace = true
 bruh-secrets.workspace = true
 bruh-review.workspace = true

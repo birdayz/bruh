@@ -10,8 +10,9 @@ Status markers: **implemented** — the code does this and there is a test.
 
 ## The profile, and why it is a copy
 
-**implemented.** `:browser-profile` opens a profile chooser in the TUI; plain
-mode lists available profiles and exact selection commands without importing.
+**implemented.** `:browser-profile` opens the same profile chooser in the
+inline and tachyonfx terminal renderers; plain mode lists available profiles
+and exact selection commands without importing.
 The chooser shows names, paths and which profiles are in use, explains the
 ongoing credential-copy authorization, and does nothing on cancellation.
 `:browser-profile <source>` selects directly. Selection imports once and
@@ -1829,7 +1830,12 @@ is refused are restored ahead of any recorded since.
 **implemented.** (`crates/tui/src/browser_view.rs`, `crates/tui/src/graphics.rs`,
 [RFC 0034](../rfcs/0034-terminal-browser-view.md)). Ctrl-N or `:browser` opens
 the shown agent's browser full screen in the alternate screen (the root's when
-the shown agent has none). The terminal reaches browsers through
+the shown agent has none). The tachyonfx renderer uses the same browser view
+on its existing alternate screen; the transcript continues to receive updates
+behind it. Closing it restores the conversation, including its draft and mouse
+reporting setting. A change of conversation closes the view rather than
+redirecting its keyboard or mouse input to the new conversation's browser.
+The terminal reaches browsers through
 `bruh_tui::BrowserView`, implemented over the host's RPCs, attached or on an
 [embedded host](daemon.md#the-embedded-host) (default `bruh`;
 [daemon](daemon.md#the-attached-terminal)). An embedded host's catalogs are
@@ -1858,9 +1864,9 @@ diff). `BRUH_TERMINAL_GRAPHICS=kitty|sixel|blocks` overrides detection, for a
 multiplexer that hides the terminal. A moved picture clears the screen first,
 so no stale pixels remain beside the new one.
 
-**Pointer.** Mouse reporting (buttons, drags, motion, SGR) is on only while the
-view is open; in pixels when the terminal reports SGR-Pixels, else at cell
-centres. A point maps from the drawn picture to viewport CSS pixels. A press
+**Pointer.** The view enables mouse reporting (buttons, drags, motion, SGR)
+while open, in pixels when the terminal reports SGR-Pixels, else at cell
+centres. It restores the renderer's mouse reporting when closed. A point maps from the drawn picture to viewport CSS pixels. A press
 on the picture while the agent drives takes control first and then lands; a
 press that began on the page keeps reaching it, clamped, until released.
 Moves coalesce to the latest. Watching, the wheel scrolls nothing and says how

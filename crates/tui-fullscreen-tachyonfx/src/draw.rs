@@ -1,0 +1,712 @@
+//! Drawing a frame: only the transcript rows on screen are laid out and
+//! drawn; effects run over the drawn buffer last.
+
+use std::time::Instant;
+
+use bruh_proto::pb;
+use ratatui::Frame;
+use ratatui::buffer::{Buffer, CellWidth};
+use ratatui::layout::{Constraint, Layout as Split, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Scrollbar, ScrollbarOrientation, ScrollbarState, StatefulWidget};
+
+use crate::app::{App, Focus, GUTTER, Marker, Scroll, Target, layout_of};
+use crate::blocks::Row;
+use crate::theme;
+use crate::wrap;
+
+impl App {
+    pub fn draw(&mut self, frame: &mut Frame) {
+        let area = frame.area();
+        // A split can briefly collapse during a resize. Don't reflow the
+        // transcript or move its anchor until the minimum layout fits.
+        if area.width < 12 || area.height < 6 {
+            self.map = Default::default();
+            self.anims.clear();
+            self.dirty = false;
+            frame.buffer_mut().set_stringn(
+                area.x,
+                area.y,
+                "Enlarge terminal",
+                area.width as usize,
+                Style::default().fg(theme::DIM),
+            );
+            return;
+        }
+        self.resize(area.width);
+        let sidebar_width = self.panel_width(area.width);
+        let conversation_width = area.width - sidebar_width;
+        let composer_width = conversation_width.saturating_sub(5).max(1) as usize;
+        let composer_rows = self.composer.height(composer_width) as u16;
+        // The transcript, a blank row, the composer (a pad row above its text
+        // and one below, which says what a running turn is doing), the status bar.
+        let [transcript, _gap, composer, status] = Split::vertical([
+            Constraint::Min(1),
+            Constraint::Length(1),
+            Constraint::Length((composer_rows + 2).min(area.height - 3)),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+        let transcript = Rect {
+            width: conversation_width,
+            ..transcript
+        };
+        let composer = Rect {
+            width: conversation_width,
+            ..composer
+        };
+        self.panel_overlay = self.panel_open && sidebar_width == 0;
+        self.map.sidebar = if sidebar_width > 0 {
+            Rect::new(
+                area.x + conversation_width,
+                area.y,
+                sidebar_width,
+                status.y - area.y,
+            )
+        } else if self.panel_overlay {
+            // Overlay the transcript, not the composer or its status bar.
+            let width = transcript
+                .width
+                .saturating_sub(4)
+                .clamp(1, 48)
+                .min(transcript.width);
+            Rect::new(
+                transcript.right() - width,
+                transcript.y,
+                width,
+                transcript.height,
+            )
+        } else {
+            Rect::default()
+        };
+        self.step_scroll();
+        let buf = frame.buffer_mut();
+        if self.blocks.is_empty() {
+            self.draw_empty(buf, transcript);
+        } else {
+            self.draw_transcript(buf, transcript);
+        }
+        let caret = self.draw_composer(buf, composer, composer_width);
+        self.draw_status(buf, status);
+        if self.panel_open && !self.map.sidebar.is_empty() {
+            if self.panel_overlay {
+                let pane = self.map.sidebar;
+                // A wide transcript glyph cannot straddle the drawer seam.
+                for y in pane.top()..pane.bottom() {
+                    for x in pane.x.saturating_sub(2).max(area.x)..pane.x {
+                        let cell = &mut buf[(x, y)];
+                        if cell.symbol().cell_width() > pane.x - x {
+                            cell.set_symbol(" ");
+                        }
+                    }
+                }
+            }
+            if self.panel_overlay {
+                crate::overlay::dim(buf, transcript);
+            }
+            self.sidebar.draw(buf, self.map.sidebar);
+        }
+        if let Some(host) = &mut self.overlay {
+            host.draw(buf, area);
+        }
+        self.run_effects(buf);
+        if let Some(caret) = caret.filter(|_| self.overlay.is_none()) {
+            frame.set_cursor_position(caret);
+        }
+        self.dirty = false;
+    }
+
+    fn draw_transcript(&mut self, buf: &mut Buffer, area: Rect) {
+        self.height = area.height as usize;
+        self.map.transcript = area;
+        self.map.content_x = area.x + GUTTER;
+        self.map.markers.clear();
+        self.map.below = None;
+        let visible = self.visible(area.height as usize);
+        self.map.rows = visible.iter().map(|v| Some(*v)).collect();
+        self.map.rows.resize(area.height as usize, None);
+        let content_x = area.x + GUTTER;
+        let content_width = self.width as u16;
+        let fill_width = area.width.saturating_sub(1);
+        let selection = self.selection.map(|s| s.ordered());
+        let transcript_focus = self.focus == Focus::Transcript;
+
+        // The streaming block's new rows fade in.
+        if self.live
+            && let Some(&(b, _)) = visible.iter().rev().find(|(b, _)| {
+                matches!(
+                    &self.blocks[*b].kind,
+                    crate::blocks::Kind::Assistant {
+                        streaming: true,
+                        ..
+                    }
+                )
+            })
+        {
+            let rows = layout_of(&mut self.blocks, b, &self.look, self.width, self.frame)
+                .rows
+                .len();
+            if rows > self.stream_rows && self.stream_rows > 0 {
+                let id = self.blocks[b].id;
+                self.anims.push(crate::app::Anim {
+                    target: Target::Block {
+                        id,
+                        from: self.stream_rows,
+                        to: rows,
+                    },
+                    effect: tachyonfx::fx::fade_from_fg(
+                        theme::DIM,
+                        (180, tachyonfx::Interpolation::QuadOut),
+                    ),
+                });
+            }
+            self.stream_rows = rows;
+        }
+
+        let mut previous: Option<usize> = None;
+        for (i, &(b, r)) in visible.iter().enumerate() {
+            let y = area.y + i as u16;
+            let focused_block = transcript_focus && self.focused == Some(b);
+            let hovered = self.hover == Some(b);
+            let toggleable = self.blocks[b].toggleable();
+            let expanded = self.blocks[b].expanded;
+            let note = matches!(&self.blocks[b].kind, crate::blocks::Kind::Note { .. });
+            let layout = layout_of(&mut self.blocks, b, &self.look, self.width, self.frame);
+            let row: &Row = &layout.rows[r];
+            let heading = layout.heading == Some(r);
+            let run = layout.runs.iter().position(|run| run.row == r);
+            // The blank line between blocks is nobody's.
+            let spacer = row.fill.is_none() && row.bar.is_none() && row.line.spans.is_empty();
+            let first_row = !spacer && previous != Some(b);
+            if !spacer {
+                previous = Some(b);
+            }
+            let focused = focused_block && !spacer;
+
+            let fill = match (focused, row.fill) {
+                (true, Some(fill)) => Some(theme::mix(fill, theme::FOCUS, 0.7)),
+                (true, None) if row.logical != crate::blocks::NONE || row.bar.is_some() => {
+                    Some(theme::mix(theme::BG, theme::FOCUS, 0.5))
+                }
+                (_, fill) => fill,
+            };
+            if let Some(fill) = fill {
+                buf.set_style(
+                    Rect::new(area.x, y, fill_width, 1),
+                    Style::default().bg(fill),
+                );
+            }
+            if let Some(bg) = row.line.style.bg {
+                buf.set_style(
+                    Rect::new(content_x, y, content_width, 1),
+                    Style::default().bg(bg),
+                );
+            }
+            let bar = match (focused, row.bar) {
+                (true, _) if row.fill.is_some() || row.logical != crate::blocks::NONE => {
+                    Some(("▎", theme::ACCENT))
+                }
+                (_, bar) => bar,
+            };
+            if let Some((glyph, colour)) = bar {
+                buf.set_string(area.x, y, glyph, Style::default().fg(colour));
+            }
+            buf.set_line(content_x, y, &row.line, content_width);
+
+            // Markers at the right edge: expand, copy.
+            let right = content_x + content_width;
+            if let Some(aside) = &row.aside {
+                let w = wrap::width(aside) as u16;
+                if content_width > w + 30 {
+                    buf.set_string(right - 3 - w, y, aside, Style::default().fg(theme::DIM));
+                }
+            }
+            if toggleable && heading {
+                // The chevron at the row's start toggles it, as the row does.
+                self.map
+                    .markers
+                    .push((Rect::new(content_x, y, 2, 1), Marker::Toggle(b)));
+                let _ = expanded;
+            } else if let Some(run) = run {
+                let colour = if hovered { theme::ACCENT } else { theme::DIM };
+                let rect = Rect::new(right.saturating_sub(6), y, 6, 1);
+                buf.set_string(rect.x, y, "⧉ copy", Style::default().fg(colour));
+                self.map.markers.push((rect, Marker::CopyRun(b, run)));
+            } else if first_row
+                && (hovered || focused)
+                && row.logical != crate::blocks::NONE
+                && !note
+            {
+                let rect = Rect::new(right.saturating_sub(2), y, 2, 1);
+                buf.set_string(rect.x, y, "⧉", Style::default().fg(theme::ACCENT));
+                self.map.markers.push((rect, Marker::CopyBlock(b)));
+            }
+
+            // The selection, over the text it copies.
+            if let Some((a, z)) = selection
+                && (b, r) >= (a.block, a.row)
+                && (b, r) <= (z.block, z.row)
+                && row.logical != crate::blocks::NONE
+            {
+                let from = if (b, r) == (a.block, a.row) { a.col } else { 0 };
+                let to = if (b, r) == (z.block, z.row) {
+                    z.col.saturating_add(1)
+                } else {
+                    usize::MAX
+                };
+                let text_end = wrap::width(&wrap::text(&row.line));
+                let from = from.max(row.col as usize);
+                let to = to
+                    .min(text_end.max(row.col as usize + 1))
+                    .min(content_width as usize);
+                if from < to {
+                    buf.set_style(
+                        Rect::new(content_x + from as u16, y, (to - from) as u16, 1),
+                        Style::default().bg(theme::SELECT),
+                    );
+                }
+            }
+        }
+
+        // The scrollbar, over an estimate of rows not yet laid out.
+        let total: usize = self.blocks.iter().map(|b| b.estimate(self.width)).sum();
+        if total > area.height as usize {
+            let above: usize = self.blocks[..self.top.0.min(self.blocks.len())]
+                .iter()
+                .map(|b| b.estimate(self.width))
+                .sum::<usize>()
+                + self.top.1;
+            let position = if self.scroll == Scroll::Tail {
+                total.saturating_sub(area.height as usize)
+            } else {
+                above
+            };
+            let mut state = ScrollbarState::new(total.saturating_sub(area.height as usize))
+                .position(position)
+                .viewport_content_length(area.height as usize);
+            Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .begin_symbol(None)
+                .end_symbol(None)
+                .track_symbol(Some(" "))
+                .thumb_symbol("▐")
+                .thumb_style(Style::default().fg(theme::RULE))
+                .render(area, buf, &mut state);
+        }
+
+        if self.unseen && self.scroll != Scroll::Tail && area.height > 2 {
+            let text = " ↓ new output · Ctrl-End ";
+            let w = wrap::width(text) as u16;
+            let rect = Rect::new(
+                area.x + area.width.saturating_sub(w) / 2,
+                area.y + area.height - 1,
+                w.min(area.width),
+                1,
+            );
+            buf.set_string(
+                rect.x,
+                rect.y,
+                text,
+                Style::default()
+                    .fg(theme::INK)
+                    .bg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            );
+            self.map.below = Some(rect);
+        }
+    }
+
+    /// A session with nothing in it yet: what it is, and where the keys are.
+    fn draw_empty(&mut self, buf: &mut Buffer, area: Rect) {
+        self.height = area.height as usize;
+        self.map.transcript = area;
+        self.map.content_x = area.x + GUTTER;
+        self.map.markers.clear();
+        self.map.below = None;
+        self.map.rows = vec![None; area.height as usize];
+        let key = |k: &'static str| Span::styled(k, Style::default().fg(theme::ACCENT));
+        let what = |w: &'static str| Span::styled(w, Style::default().fg(theme::DIM));
+        let lines = [
+            Line::from(Span::styled(
+                "bruh",
+                Style::default()
+                    .fg(theme::TEXT)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::default(),
+            Line::from(vec![
+                key(":"),
+                what(" commands     "),
+                key("Ctrl-S"),
+                what(" sessions     "),
+                key("F1"),
+                what(" keys"),
+            ]),
+        ];
+        let opening = [
+            Line::from(Span::styled(
+                "bruh",
+                Style::default()
+                    .fg(theme::TEXT)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                "opening the session…",
+                Style::default().fg(theme::DIM),
+            )),
+        ];
+        let lines: &[Line] = if self.opening { &opening } else { &lines };
+        let top = area.y + area.height.saturating_sub(lines.len() as u16) / 2;
+        for (i, line) in lines.iter().take(area.height as usize).enumerate() {
+            let w = (line.width() as u16).min(area.width);
+            buf.set_line(
+                area.x + area.width.saturating_sub(w) / 2,
+                top + i as u16,
+                line,
+                w,
+            );
+        }
+    }
+
+    /// The composer: a card with a bar on its left. Its last row says what
+    /// a running turn is doing (and how to stop it), or which commands fit
+    /// what is typed after `:`; otherwise it is the card's padding.
+    fn draw_composer(&mut self, buf: &mut Buffer, area: Rect, width: usize) -> Option<(u16, u16)> {
+        self.map.composer = area;
+        let focused = self.focus == Focus::Composer && self.overlay.is_none();
+        let command = bruh_tui::kit::is_command(self.composer.text());
+        buf.set_style(
+            Rect::new(area.x, area.y, area.width.saturating_sub(1), area.height),
+            Style::default().bg(theme::PANEL),
+        );
+        let accent = match (focused, command) {
+            (false, _) => theme::RULE,
+            (true, true) => theme::WARN,
+            (true, false) => theme::ACCENT,
+        };
+        for y in area.y..area.y + area.height {
+            buf.set_string(area.x, y, "▎", Style::default().fg(accent).bg(theme::PANEL));
+        }
+        let rows = area.height.saturating_sub(2) as usize;
+        let (lines, (row, col)) = self.composer.view(width, rows.max(1));
+        let text_x = area.x + GUTTER;
+        if self.composer.is_empty() {
+            buf.set_string(
+                text_x,
+                area.y + 1,
+                "Message bruh",
+                Style::default().fg(theme::DIM),
+            );
+        }
+        for (i, line) in lines.iter().enumerate() {
+            buf.set_stringn(
+                text_x,
+                area.y + 1 + i as u16,
+                line,
+                width,
+                Style::default().fg(theme::TEXT),
+            );
+        }
+        let info = Rect::new(
+            text_x,
+            area.y + area.height - 1,
+            area.width.saturating_sub(GUTTER + 2),
+            1,
+        );
+        self.draw_activity(buf, info);
+        focused.then_some((text_x + col as u16, area.y + 1 + row as u16))
+    }
+
+    fn draw_activity(&mut self, buf: &mut Buffer, area: Rect) {
+        let mut spans: Vec<Span> = Vec::new();
+        let typed = self.composer.text();
+        if self.quit.prompt {
+            spans.push(Span::styled(
+                "A turn is still running: (b)ackground, the daemon continues it · (s)top · (c)ancel",
+                Style::default().fg(theme::WARN),
+            ));
+        } else if let Some(prefix) = typed.strip_prefix(':').filter(|t| !t.contains(' ')) {
+            let (base, selected) = match &self.completion {
+                Some((base, index)) => (base.as_str(), Some(*index)),
+                // Tab takes the first: say so before it is pressed.
+                None => (prefix, Some(0)),
+            };
+            let names = crate::commands::completions(base);
+            if names.is_empty() {
+                spans.push(Span::styled(
+                    "no such command",
+                    Style::default().fg(theme::DIM),
+                ));
+            } else {
+                // Whole commands, as many as fit, and how many did not.
+                let mut used = 0;
+                let budget = (area.width as usize).saturating_sub(18);
+                for (i, name) in names.iter().enumerate() {
+                    let w = name.len() + 3;
+                    if used + w > budget {
+                        spans.push(Span::styled(
+                            format!("+{} ", names.len() - i),
+                            Style::default().fg(theme::DIM),
+                        ));
+                        break;
+                    }
+                    used += w;
+                    let chosen = selected == Some(i);
+                    let style = if chosen {
+                        Style::default().fg(theme::BRIGHT).bg(theme::SELECT)
+                    } else {
+                        Style::default().fg(theme::MUTED)
+                    };
+                    spans.push(Span::styled(format!(" :{name} "), style));
+                    spans.push(Span::raw(" "));
+                }
+                spans.push(Span::styled(" Tab", Style::default().fg(theme::TEXT)));
+                spans.push(Span::styled(" complete", Style::default().fg(theme::DIM)));
+            }
+        } else if self.running_turn.is_some() {
+            // A pulse moving through blocks, as OpenCode's working indicator.
+            let head = (self.frame % 14) as f32;
+            let head = if head > 7.0 { 14.0 - head } else { head };
+            for i in 0..6 {
+                let d = (i as f32 * 1.4 - head).abs();
+                let t = (1.0 - d / 3.5).max(0.15);
+                spans.push(Span::styled(
+                    "▪",
+                    Style::default().fg(theme::mix(theme::PANEL, theme::ACCENT, t)),
+                ));
+            }
+            let doing = if self.quit.requested {
+                "stopping the turn before quitting".to_string()
+            } else if let Some(progress) = &self.progress {
+                progress.clone()
+            } else {
+                // The status bar's pill says the phase; only which tool is news.
+                match (&self.status.phase, &self.status.activity) {
+                    (pb::Phase::PHASE_RUNNING_TOOLS, Some(tool)) => tool.clone(),
+                    _ => String::new(),
+                }
+            };
+            if let Some(started) = self.turn_started {
+                spans.push(Span::styled(
+                    format!(
+                        "  {}",
+                        bruh_core::fmt::duration(std::time::Duration::from_secs(
+                            started.elapsed().as_secs()
+                        ))
+                    ),
+                    Style::default().fg(theme::MUTED),
+                ));
+            }
+            if !doing.is_empty() {
+                spans.push(Span::styled(
+                    format!("  {doing}"),
+                    Style::default().fg(theme::MUTED),
+                ));
+            }
+            spans.push(Span::styled("    Esc", Style::default().fg(theme::TEXT)));
+            spans.push(Span::styled(" interrupt", Style::default().fg(theme::DIM)));
+        }
+        buf.set_line(area.x, area.y, &Line::from(spans), area.width);
+    }
+
+    fn draw_status(&mut self, buf: &mut Buffer, area: Rect) {
+        let (label, colour) = match self.status.phase {
+            pb::Phase::PHASE_AWAITING_PROVIDER => ("thinking", theme::ACCENT),
+            pb::Phase::PHASE_RUNNING_TOOLS => ("tools", theme::WARN),
+            pb::Phase::PHASE_CHECKING_STOP => ("checking", theme::USER),
+            _ if self.opening => ("starting", theme::DIM),
+            _ if self.running_turn.is_some() => ("working", theme::ACCENT),
+            _ => ("idle", theme::mix(theme::BG, theme::OK, 0.75)),
+        };
+        let pill = format!(" {label} ");
+        let pill_width = wrap::width(&pill) as u16;
+        self.map.pill = Rect::new(area.x, area.y, pill_width, 1);
+        let abbrev = bruh_core::fmt::abbrev;
+        let input = bruh_tui::kit::input_tokens(&self.status.cost);
+        let mut right: Vec<Span> = Vec::new();
+        let toast_text = self.toast.as_ref().map(|(text, _)| text.clone());
+        if let Some(toast) = &toast_text {
+            right.push(Span::styled(
+                format!("✓ {toast}"),
+                Style::default().fg(theme::OK),
+            ));
+            right.push(Span::raw("   "));
+        } else if let Some(message) = &self.message {
+            right.push(Span::styled(
+                bruh_tui::clip_columns(message, (area.width / 2) as usize),
+                Style::default().fg(theme::WARN),
+            ));
+            right.push(Span::raw("   "));
+        }
+        if !self.mouse {
+            right.push(Span::styled(
+                "mouse off · Alt-M   ",
+                Style::default().fg(theme::WARN),
+            ));
+        }
+        right.push(Span::styled(
+            format!("{}↑ {}↓", abbrev(input), abbrev(self.status.cost.output)),
+            Style::default().fg(theme::MUTED),
+        ));
+        let context = self.status.context.unwrap_or(self.status.cost.context);
+        let (ctx_text, ctx_colour) = match self.status.window.filter(|w| *w > 0) {
+            Some(window) => {
+                let pct = context * 100 / window;
+                (
+                    format!("{}/{} {pct}%", abbrev(context), abbrev(window)),
+                    if pct >= 80 { theme::WARN } else { theme::MUTED },
+                )
+            }
+            None => (abbrev(context), theme::MUTED),
+        };
+        right.push(Span::styled("  ·  ", Style::default().fg(theme::DIM)));
+        right.push(Span::styled(ctx_text, Style::default().fg(ctx_colour)));
+        right.push(Span::raw(" "));
+        if self.opening {
+            right.clear();
+        }
+        let right_line = Line::from(right);
+        let right_width = right_line.width() as u16;
+        let sep = || Span::styled(" ❯ ", Style::default().fg(theme::DIM));
+        let mut left = vec![
+            Span::styled(
+                pill,
+                Style::default()
+                    .fg(theme::INK)
+                    .bg(colour)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" "),
+            Span::styled(
+                self.status.provider.label(),
+                Style::default().fg(theme::MUTED),
+            ),
+            Span::styled("/", Style::default().fg(theme::DIM)),
+            Span::styled(self.status.model.clone(), Style::default().fg(theme::TEXT)),
+        ];
+        if self.status.effort != "default" {
+            left.push(Span::styled(
+                format!(" · {}", self.status.effort),
+                Style::default().fg(theme::MUTED),
+            ));
+        }
+        if self.opening {
+            left.truncate(1);
+        }
+        // What is left goes to the directory, cut from its start, and the title.
+        let used = Line::from(left.clone()).width() as u16 + 3;
+        let room = area.width.saturating_sub(used + right_width + 2) as usize;
+        let title = self.title.clone().unwrap_or_default();
+        let title_room = if title.is_empty() {
+            0
+        } else {
+            (wrap::width(&title) + 3).min(room / 2)
+        };
+        let cwd_room = room.saturating_sub(title_room);
+        if cwd_room > 4 {
+            left.push(sep());
+            left.push(Span::styled(
+                clip_start(&self.status.cwd, cwd_room),
+                Style::default().fg(theme::MUTED),
+            ));
+        }
+        if title_room > 4 {
+            left.push(sep());
+            left.push(Span::styled(
+                bruh_tui::clip_columns(&title, title_room - 3),
+                Style::default().fg(theme::TEXT),
+            ));
+        }
+        let left_line = Line::from(left);
+        buf.set_line(
+            area.x,
+            area.y,
+            &left_line,
+            area.width.saturating_sub(right_width + 1),
+        );
+        let rx = area.x + area.width.saturating_sub(right_width);
+        buf.set_line(rx, area.y, &right_line, right_width);
+        self.map.toast = match toast_text {
+            Some(toast) => Rect::new(rx, area.y, wrap::width(&toast) as u16 + 2, 1),
+            None => Rect::default(),
+        };
+    }
+
+    /// Advance every effect by the time since the last frame, over where
+    /// its target is drawn now; drop the finished ones.
+    fn run_effects(&mut self, buf: &mut Buffer) {
+        let now = Instant::now();
+        let delta = now
+            .duration_since(self.fx_clock)
+            .min(std::time::Duration::from_millis(100));
+        self.fx_clock = now;
+        if self.anims.is_empty() {
+            return;
+        }
+        let area = self.map.transcript;
+        let ids: Vec<Option<(u64, usize)>> = self
+            .map
+            .rows
+            .iter()
+            .map(|v| v.map(|(b, r)| (self.blocks[b].id, r)))
+            .collect();
+        for anim in &mut self.anims {
+            let rect = match &anim.target {
+                Target::Block { id, from, to } => {
+                    let ys: Vec<u16> = ids
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, v)| v.is_some_and(|(i, r)| i == *id && r >= *from && r < *to))
+                        .map(|(y, _)| y as u16)
+                        .collect();
+                    match (ys.first(), ys.last()) {
+                        (Some(first), Some(last)) => Rect::new(
+                            area.x,
+                            area.y + first,
+                            if self.panel_overlay {
+                                self.map.sidebar.x.saturating_sub(area.x)
+                            } else {
+                                area.width.saturating_sub(1)
+                            },
+                            last - first + 1,
+                        ),
+                        _ => Rect::default(),
+                    }
+                }
+                Target::Pill => self.map.pill,
+                Target::Toast => self.map.toast,
+                Target::Overlay => self
+                    .overlay
+                    .as_ref()
+                    .map_or(Rect::default(), |host| host.rect),
+            };
+            anim.effect.process(delta.into(), buf, rect);
+        }
+        self.anims.retain(|anim| !anim.effect.done());
+    }
+}
+
+/// `text` in `width` columns, cut from its start: a path keeps its end.
+fn clip_start(text: &str, width: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    if wrap::width(text) <= width {
+        return text.to_string();
+    }
+    let mut kept: Vec<&str> = Vec::new();
+    let mut used = 1;
+    for g in text.graphemes(true).rev() {
+        let w = wrap::width(g);
+        if used + w > width {
+            break;
+        }
+        used += w;
+        kept.push(g);
+    }
+    kept.reverse();
+    format!("…{}", kept.concat())
+}
+
+/// A row as plain text with its colours, for writing to the normal screen.
+pub fn row_spans(row: &Row) -> (Option<(&'static str, Color)>, &Line<'static>) {
+    (row.bar, &row.line)
+}

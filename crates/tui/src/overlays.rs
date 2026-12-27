@@ -1,0 +1,1159 @@
+//! The inline terminal's panels as overlays another frontend draws where it
+//! likes: the same panel state, drawing and keys, and the same calls on the
+//! connection, without the inline terminal's alternate-screen loop. A
+//! full-screen renderer (`--fullscreen`) draws one into a part of its screen,
+//! routes keys to it, and waits on [`Overlay::changed`] beside its other
+//! events.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bruh_core::provider::ProviderId;
+use bruh_proto::pb;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use futures_util::StreamExt;
+use futures_util::future::BoxFuture;
+use futures_util::stream::FuturesUnordered;
+use ratatui::Frame;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+use tokio::sync::watch;
+
+use crate::command::Places;
+use crate::link::{self, ActionKind};
+use crate::{
+    BrowserProfile, CatalogLoad, McpControl, McpRuntime, agents, browser_profiles, listed,
+    load_catalog, mcp, panel, picker, provider_names, quota, sessions, skills, tasks,
+};
+
+/// What a key did to an overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    Stay,
+    Close,
+    /// Close, and say this where the human looks.
+    Said(String),
+    /// Show this agent's conversation.
+    View(String),
+    /// Open a saved session from the catalog generation the panel showed.
+    SelectSession {
+        generation: u64,
+        path: PathBuf,
+    },
+    /// Close and pass the authorized profile's canonical path to the frontend.
+    SelectBrowserProfile(String),
+}
+
+/// One panel, drawn into whatever frame it is given.
+pub trait Overlay: Send {
+    /// What it shows, for the frontend's own use (tests, titles).
+    fn name(&self) -> &'static str;
+    fn draw(&mut self, frame: &mut Frame);
+    fn key(&mut self, key: KeyEvent) -> Step;
+    /// Resolves once there is something new to draw: a catalog arrived, a
+    /// table changed, a clock ticked. Keys replayed once data arrives can
+    /// also return a step. Pending forever when nothing can.
+    fn changed(&mut self) -> BoxFuture<'_, Step>;
+    /// The size it wants, in cells: its width, and its height when its
+    /// content decides it (`None`: as tall as the frontend allows).
+    fn size(&self) -> (u16, Option<u16>) {
+        (120, None)
+    }
+    /// The root's status as the frontend knows it now, for panels that list
+    /// the root beside other agents.
+    fn root(&mut self, _status: &pb::AgentStatus) {}
+}
+
+fn ctrl(key: &KeyEvent, c: char) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(c)
+}
+
+fn select_action(provider: &ProviderId, model: String, effort: Option<String>) -> pb::ActionSpec {
+    link::action(ActionKind::Select(Box::new(pb::ActionSelect {
+        provider: pb::ProviderIdentity {
+            r#type: provider.kind.clone(),
+            name: provider.name.clone(),
+            ..Default::default()
+        }
+        .into(),
+        model,
+        effort,
+        ..Default::default()
+    })))
+}
+
+const CHANGED: &str = "session changed while the panel was open; reopen it to select";
+
+// ------------------------------------------------------------------ Ctrl-P
+
+/// The provider, model and effort picker (Ctrl-P), with its quota pane (u).
+pub struct Picker {
+    providers: Arc<dyn link::Providers>,
+    inbox: Arc<dyn link::Queue>,
+    generation: u64,
+    picker: picker::Picker,
+    names: Vec<ProviderId>,
+    refresh: Option<BoxFuture<'static, anyhow::Result<pb::ListProvidersResponse>>>,
+    fetch: FuturesUnordered<BoxFuture<'static, (ProviderId, CatalogLoad)>>,
+    quota: quota::Pane,
+}
+
+impl Picker {
+    /// `None` when the host has no providers to pick from.
+    pub fn open(
+        providers: Arc<dyn link::Providers>,
+        inbox: Arc<dyn link::Queue>,
+        current: &ProviderId,
+    ) -> Option<Self> {
+        let names = provider_names(&providers.list());
+        let snapshot = inbox.snapshot();
+        let provider = snapshot
+            .settings
+            .as_option()
+            .and_then(|settings| settings.provider.as_option())
+            .map_or_else(|| current.clone(), link::provider_id);
+        let picker = picker::Picker::new(names.clone(), &provider);
+        if picker.is_empty() {
+            return None;
+        }
+        // Readiness is as last listed: list again, underneath the picker.
+        let refresh = Some(providers.refresh());
+        Some(Picker {
+            providers,
+            inbox,
+            generation: snapshot.generation,
+            picker,
+            names,
+            refresh,
+            fetch: FuturesUnordered::new(),
+            quota: quota::Pane::default(),
+        })
+    }
+
+    fn catalog(&mut self, name: ProviderId, catalog: CatalogLoad) {
+        match catalog {
+            CatalogLoad::Ready(catalog, unavailable) => {
+                for choice in &catalog {
+                    self.inbox
+                        .observe_effort_options(pb::ObservedEffortOptions {
+                            provider: pb::ProviderIdentity {
+                                r#type: name.kind.clone(),
+                                name: name.name.clone(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            model: choice.id.clone(),
+                            levels: choice.info.efforts.clone(),
+                            default_effort: choice.info.default_effort.clone(),
+                            ..Default::default()
+                        });
+                }
+                self.picker.set_catalog(&name, catalog, unavailable);
+            }
+            CatalogLoad::Login => self.picker.set_login(&name, None),
+            CatalogLoad::Unavailable(error) => self.picker.set_unavailable(&name, error),
+        }
+    }
+}
+
+impl Overlay for Picker {
+    fn size(&self) -> (u16, Option<u16>) {
+        (84, Some(10 + self.picker.rows().len() as u16))
+    }
+
+    fn name(&self) -> &'static str {
+        "models"
+    }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        if self.quota.is_open() {
+            self.quota.draw(frame);
+        } else {
+            crate::view::picker_panel(frame, &self.picker);
+        }
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Step {
+        if ctrl(&key, 'c') || ctrl(&key, 'p') {
+            return Step::Close;
+        }
+        if self.quota.is_open() {
+            return match self.quota.key(key.code, &self.providers) {
+                quota::Outcome::ClosePicker => Step::Close,
+                quota::Outcome::Stay => Step::Stay,
+            };
+        }
+        if key.code == KeyCode::Char('u') {
+            if let Some((provider, _)) = self.picker.quota_focus() {
+                self.quota.open(&self.providers, provider);
+            }
+            return Step::Stay;
+        }
+        match self.picker.key(key.code) {
+            picker::Outcome::Stay => Step::Stay,
+            picker::Outcome::Close => Step::Close,
+            picker::Outcome::Pick {
+                provider,
+                model,
+                effort,
+            } => {
+                let action = select_action(&provider, model.clone(), effort);
+                match self.inbox.push_action_for(self.generation, action) {
+                    Some(_) => Step::Said(format!("model: {}/{model}", provider.label())),
+                    None => Step::Said(CHANGED.into()),
+                }
+            }
+            picker::Outcome::Login { provider } => {
+                self.picker.set_login(
+                    &provider,
+                    Some("sign in from the inline terminal for now (omit --fullscreen)".into()),
+                );
+                Step::Stay
+            }
+        }
+    }
+
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
+        Box::pin(async move {
+            tokio::select! {
+                result = async { self.refresh.as_mut().expect("refreshing").await }, if self.refresh.is_some() => {
+                    self.refresh = None;
+                    match result {
+                        Ok(list) => {
+                            let current = provider_names(&list);
+                            if current != self.names {
+                                self.picker.sync(current.clone());
+                                self.names = current;
+                            }
+                            for name in self.names.clone() {
+                                let entry = listed(&list, &name).cloned();
+                                self.fetch.push(Box::pin(load_catalog(self.providers.clone(), entry, name)));
+                            }
+                        }
+                        Err(error) => {
+                            for name in &self.names {
+                                self.picker.set_unavailable(name, error.to_string());
+                            }
+                        }
+                    }
+                }
+                Some((name, catalog)) = self.fetch.next(), if !self.fetch.is_empty() => {
+                    self.catalog(name, catalog);
+                }
+                completion = self.quota.next(), if self.quota.is_loading() => {
+                    self.quota.accept(completion);
+                }
+                // Quota ages advance while it is open.
+                _ = tokio::time::sleep(Duration::from_secs(1)), if self.quota.is_open() => {}
+                else => std::future::pending::<()>().await,
+            }
+            Step::Stay
+        })
+    }
+}
+
+// ------------------------------------------------------------------ Ctrl-S
+
+type Load = BoxFuture<'static, anyhow::Result<sessions::Pager>>;
+
+/// The saved sessions (Ctrl-S): page through them, search with `/`, resume one.
+pub struct Sessions {
+    generation: u64,
+    current: Option<PathBuf>,
+    pager: Option<sessions::Pager>,
+    loading: Option<Load>,
+    pending: VecDeque<KeyEvent>,
+    searching: bool,
+    error: Option<String>,
+}
+
+impl Sessions {
+    pub fn open(
+        store: Arc<dyn link::Sessions>,
+        snapshot: pb::InboxSnapshot,
+        written: impl Future<Output = ()> + Send + 'static,
+    ) -> Self {
+        let current = link::path(&snapshot.session_path);
+        let path = current.clone();
+        Sessions {
+            generation: snapshot.generation,
+            current,
+            pager: None,
+            loading: Some(Box::pin(async move {
+                written.await;
+                sessions::Pager::new(store, path.as_deref()).await
+            })),
+            pending: VecDeque::new(),
+            searching: false,
+            error: None,
+        }
+    }
+
+    fn select(&self, session: pb::ConversationSummary) -> Step {
+        Step::SelectSession {
+            generation: self.generation,
+            path: PathBuf::from(session.path.unwrap_or_default()),
+        }
+    }
+
+    fn page_key(&mut self, key: KeyEvent) -> Step {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        let Some(mut page) = self.pager.take() else {
+            self.pending.push_back(key);
+            return Step::Stay;
+        };
+        if let Some(search) = page.search.as_mut() {
+            match key.code {
+                KeyCode::Enter => {
+                    let chosen = search.selected().cloned();
+                    self.pager = Some(page);
+                    return chosen.map_or(Step::Stay, |s| self.select(s));
+                }
+                KeyCode::Esc => {
+                    page.search = None;
+                    self.searching = false;
+                }
+                KeyCode::Backspace => search.pop(),
+                KeyCode::Up => search.step(-1),
+                KeyCode::Down => search.step(1),
+                KeyCode::PageUp => search.step(-10),
+                KeyCode::PageDown => search.step(10),
+                KeyCode::Char(c) if !control => search.push(c),
+                _ => {}
+            }
+            self.pager = Some(page);
+            return Step::Stay;
+        }
+        if matches!(
+            key.code,
+            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')
+        ) {
+            let chosen = page.selected().cloned();
+            self.pager = Some(page);
+            return chosen.map_or(Step::Stay, |s| self.select(s));
+        }
+        if key.code == KeyCode::Char('/') {
+            self.searching = true;
+            self.loading = Some(Box::pin(async move {
+                page.start_search().await?;
+                Ok(page)
+            }));
+            return Step::Stay;
+        }
+        if matches!(
+            key.code,
+            KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::PageUp
+                | KeyCode::PageDown
+                | KeyCode::Char('j' | 'k' | 'r')
+        ) {
+            let path = self.current.clone();
+            self.loading = Some(Box::pin(async move {
+                match key.code {
+                    KeyCode::Up | KeyCode::Char('k') => page.up().await?,
+                    KeyCode::Down | KeyCode::Char('j') => page.down().await?,
+                    KeyCode::PageDown => page.next_page().await?,
+                    KeyCode::PageUp => page.previous_page().await?,
+                    _ => page.refresh(path.as_deref()).await?,
+                }
+                Ok(page)
+            }));
+        } else {
+            self.pager = Some(page);
+        }
+        Step::Stay
+    }
+}
+
+impl Overlay for Sessions {
+    fn size(&self) -> (u16, Option<u16>) {
+        (124, Some(24))
+    }
+
+    fn name(&self) -> &'static str {
+        "sessions"
+    }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        if let Some(pager) = &self.pager {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+                .min(i64::MAX as u128) as i64;
+            pager.draw(frame, self.current.as_deref(), now_ms);
+        } else {
+            let said = self
+                .error
+                .clone()
+                .unwrap_or_else(|| "Loading sessions…".into());
+            let area = panel::shell(
+                frame,
+                "Resume session",
+                said.clone(),
+                panel::hints(&[("Esc", "close")]),
+            );
+            frame.render_widget(Paragraph::new(Line::styled(said, panel::muted())), area);
+        }
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Step {
+        if ctrl(&key, 'c') || ctrl(&key, 's') {
+            return Step::Close;
+        }
+        if !self.searching
+            && matches!(
+                key.code,
+                KeyCode::Esc | KeyCode::Left | KeyCode::Char('h' | 'q')
+            )
+        {
+            return Step::Close;
+        }
+        self.page_key(key)
+    }
+
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
+        Box::pin(async move {
+            let Some(loading) = self.loading.as_mut() else {
+                return std::future::pending().await;
+            };
+            let result = loading.await;
+            self.loading = None;
+            match result {
+                Ok(pager) => {
+                    self.pager = Some(pager);
+                    // Keys typed while it loaded, in order.
+                    while self.loading.is_none()
+                        && self.pager.is_some()
+                        && let Some(key) = self.pending.pop_front()
+                    {
+                        let step = self.page_key(key);
+                        if step != Step::Stay {
+                            return step;
+                        }
+                    }
+                }
+                Err(error) => {
+                    self.error = Some(format!("session catalog: {error:#}"));
+                    self.searching = false;
+                    self.pending.clear();
+                }
+            }
+            Step::Stay
+        })
+    }
+}
+
+// ------------------------------------------------------------------ Ctrl-K
+
+/// Skills (Ctrl-K), as the skills plugin lists them.
+pub struct Skills {
+    commands: Arc<dyn link::CommandSource>,
+    updates: watch::Receiver<u64>,
+    panel: skills::Panel,
+    stale: bool,
+}
+
+impl Skills {
+    pub fn open(commands: Arc<dyn link::CommandSource>) -> Self {
+        let updates = commands.subscribe();
+        Skills {
+            commands,
+            updates,
+            panel: skills::Panel::default(),
+            stale: true,
+        }
+    }
+}
+
+impl Overlay for Skills {
+    fn size(&self) -> (u16, Option<u16>) {
+        (116, Some(12 + self.panel.len().max(1) as u16))
+    }
+
+    fn name(&self) -> &'static str {
+        "skills"
+    }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        if self.stale {
+            self.stale = false;
+            self.updates.borrow_and_update();
+            let notice = |notice: String| pb::CommandTableInfo {
+                title: "Skills".into(),
+                notice,
+                ..Default::default()
+            };
+            let table = match self.commands.prepare(":skills all") {
+                Ok(Some(output)) => match output.table.into_option() {
+                    Some(table) => table,
+                    None => notice(output.message.unwrap_or_default()),
+                },
+                Ok(None) => notice("The skills plugin is disabled.".into()),
+                Err(error) => notice(format!("Could not list skills: {error:#}")),
+            };
+            self.panel.sync(table);
+        }
+        self.panel.draw(frame);
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Step {
+        if self.panel.key(key) {
+            Step::Close
+        } else {
+            Step::Stay
+        }
+    }
+
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
+        Box::pin(async move {
+            if self.updates.changed().await.is_err() {
+                return std::future::pending().await;
+            }
+            self.stale = true;
+            Step::Stay
+        })
+    }
+}
+
+// ------------------------------------------------------------------ Ctrl-M
+
+const MCP_POLL: Duration = Duration::from_millis(250);
+
+/// MCP servers (Ctrl-M): their state, tools and actions.
+pub struct Mcp {
+    runtime: Arc<McpRuntime>,
+    control: Option<Arc<dyn McpControl>>,
+    panel: mcp::Panel,
+    pending: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
+    next_poll: tokio::time::Instant,
+}
+
+impl Mcp {
+    pub fn open(runtime: Arc<McpRuntime>, control: Option<Arc<dyn McpControl>>) -> Self {
+        Mcp {
+            runtime,
+            control,
+            panel: mcp::Panel::default(),
+            pending: None,
+            next_poll: tokio::time::Instant::now() + MCP_POLL,
+        }
+    }
+}
+
+impl Overlay for Mcp {
+    fn size(&self) -> (u16, Option<u16>) {
+        (104, Some(10 + (self.runtime)().len() as u16))
+    }
+
+    fn name(&self) -> &'static str {
+        "mcp"
+    }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        let entries = (self.runtime)();
+        self.panel.sync(&entries);
+        self.panel.draw(frame, &entries);
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Step {
+        let entries = (self.runtime)();
+        match self.panel.key(key, &entries) {
+            mcp::Outcome::Close => Step::Close,
+            mcp::Outcome::Stay => Step::Stay,
+            mcp::Outcome::Action(entry, choice) => {
+                if self.pending.is_none() {
+                    match self.control.clone() {
+                        Some(control) => {
+                            self.pending = Some(tokio::spawn(match choice {
+                                mcp::Choice::Run(action) => {
+                                    control.action(entry.id, entry.generation, action)
+                                }
+                                mcp::Choice::OpenLink(url) => {
+                                    control.open_authorization(entry.id, entry.generation, url)
+                                }
+                            }));
+                        }
+                        None => {
+                            self.panel.notice =
+                                Some("MCP management is unavailable in this build".into())
+                        }
+                    }
+                }
+                Step::Stay
+            }
+        }
+    }
+
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
+        Box::pin(async move {
+            // The runtime projection has no change signal. Keep the polling
+            // deadline across cancellations when another frontend event wins.
+            tokio::time::sleep_until(self.next_poll).await;
+            self.next_poll = tokio::time::Instant::now() + MCP_POLL;
+            if self.pending.as_ref().is_some_and(|task| task.is_finished())
+                && let Some(task) = self.pending.take()
+            {
+                self.panel.notice = match task.await {
+                    Ok(Ok(())) => None,
+                    Ok(Err(error)) => Some(error.to_string()),
+                    Err(_) => Some("MCP action stopped".into()),
+                };
+            }
+            Step::Stay
+        })
+    }
+}
+
+// ------------------------------------------------------------------ Ctrl-B
+
+/// The root's background tasks (Ctrl-B).
+pub struct Tasks {
+    tasks: Arc<dyn link::TaskView>,
+    changes: watch::Receiver<()>,
+    panel: tasks::Panel,
+    places: Places,
+    page: usize,
+    listed: Vec<pb::TaskInfo>,
+}
+
+impl Tasks {
+    pub fn open(tasks: Arc<dyn link::TaskView>, places: Places) -> Self {
+        let changes = tasks.subscribe_tally();
+        Tasks {
+            tasks,
+            changes,
+            panel: tasks::Panel::default(),
+            places,
+            page: 1,
+            listed: Vec::new(),
+        }
+    }
+}
+
+impl Overlay for Tasks {
+    fn size(&self) -> (u16, Option<u16>) {
+        (104, Some(12 + self.listed.len().max(1) as u16))
+    }
+
+    fn name(&self) -> &'static str {
+        "tasks"
+    }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        let list = self.tasks.list();
+        let mut tasks = list.tasks;
+        tasks.reverse();
+        let omitted = usize::try_from(list.omitted).unwrap_or(usize::MAX);
+        self.page = self.panel.draw(
+            frame,
+            &tasks,
+            omitted,
+            &self.places,
+            agents::spinner_frame(),
+        );
+        self.listed = tasks;
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Step {
+        match self.panel.key(key, &self.listed, self.page) {
+            tasks::Outcome::Close => Step::Close,
+            tasks::Outcome::Stay => Step::Stay,
+        }
+    }
+
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
+        let ticking = self.listed.iter().any(tasks::open);
+        Box::pin(async move {
+            tokio::select! {
+                Ok(()) = self.changes.changed() => {}
+                _ = tokio::time::sleep(crate::SPINNER_FRAME), if ticking => {}
+                else => std::future::pending::<()>().await,
+            }
+            Step::Stay
+        })
+    }
+}
+
+// ------------------------------------------------------------------ Ctrl-T
+
+/// The session's agents (Ctrl-T), the root first.
+pub struct Agents {
+    control: Arc<dyn link::AgentTable>,
+    changed: watch::Receiver<u64>,
+    panel: agents::Panel,
+    places: Places,
+    root: pb::AgentStatus,
+    listed: Vec<pb::AgentStatus>,
+}
+
+impl Agents {
+    pub fn open(control: Arc<dyn link::AgentTable>, root: pb::AgentStatus, places: Places) -> Self {
+        let listed: Vec<_> = std::iter::once(root.clone())
+            .chain(control.entries())
+            .collect();
+        Agents {
+            changed: control.subscribe(),
+            panel: agents::Panel::at(&listed, agents::ROOT),
+            control,
+            places,
+            root,
+            listed,
+        }
+    }
+}
+
+impl Overlay for Agents {
+    fn size(&self) -> (u16, Option<u16>) {
+        (104, Some(12 + self.listed.len() as u16))
+    }
+
+    fn name(&self) -> &'static str {
+        "agents"
+    }
+
+    fn root(&mut self, status: &pb::AgentStatus) {
+        self.root = status.clone();
+    }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        self.listed = std::iter::once(self.root.clone())
+            .chain(self.control.entries())
+            .collect();
+        let deleted = self.control.deleted();
+        self.panel.draw(frame, &self.listed, &deleted, &self.places);
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Step {
+        match self.panel.key(key, &self.listed) {
+            agents::Outcome::Close => Step::Close,
+            agents::Outcome::Stay => Step::Stay,
+            agents::Outcome::View(name) => Step::View(name),
+            agents::Outcome::Stop(name) => {
+                self.panel.notice = Some(match self.control.stop(&name) {
+                    Ok(()) => format!("stopped {name}'s turn"),
+                    Err(error) => format!("{error:#}"),
+                });
+                Step::Stay
+            }
+            agents::Outcome::Delete(name) => {
+                self.panel.notice = Some(match self.control.delete(&name) {
+                    Ok(names) => format!("deleted {}", names.join(", ")),
+                    Err(error) => format!("{error:#}"),
+                });
+                Step::Stay
+            }
+        }
+    }
+
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
+        let running = self.listed.iter().any(agents::running);
+        Box::pin(async move {
+            tokio::select! {
+                Ok(()) = self.changed.changed() => {}
+                _ = tokio::time::sleep(crate::SPINNER_FRAME), if running => {}
+                else => std::future::pending::<()>().await,
+            }
+            Step::Stay
+        })
+    }
+}
+
+// --------------------------------------------------------- :browser-profile
+
+/// The inline browser profile chooser, with discovery but no credential I/O.
+pub struct BrowserProfiles {
+    panel: browser_profiles::Panel,
+    entries: Vec<pb::BrowserProfile>,
+}
+
+impl BrowserProfiles {
+    pub fn open(control: &dyn BrowserProfile) -> anyhow::Result<Self> {
+        Ok(Self {
+            panel: browser_profiles::Panel::default(),
+            entries: control.list()?,
+        })
+    }
+}
+
+impl Overlay for BrowserProfiles {
+    fn size(&self) -> (u16, Option<u16>) {
+        let rows = u16::try_from(self.entries.len().max(1)).unwrap_or(u16::MAX);
+        // Compact shell (7), authorization (3), selected path (2), and
+        // a table tall enough to retain its column headings with one entry.
+        (120, Some(rows.saturating_add(14)))
+    }
+
+    fn name(&self) -> &'static str {
+        "browser-profile"
+    }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        self.panel.draw(frame, &self.entries);
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Step {
+        match self.panel.key(key, &self.entries) {
+            browser_profiles::Outcome::Stay => Step::Stay,
+            browser_profiles::Outcome::Close => Step::Close,
+            browser_profiles::Outcome::Select(path) => Step::SelectBrowserProfile(path),
+        }
+    }
+
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
+        Box::pin(std::future::pending())
+    }
+}
+
+// ------------------------------------------------------------------ Ctrl-R
+
+/// Finished tool calls' whole outputs (Ctrl-R), one at a time.
+pub struct Outputs {
+    viewer: crate::outputs::Viewer,
+    outputs: Vec<Arc<crate::outputs::Output>>,
+    page: usize,
+}
+
+impl Outputs {
+    /// Each finished call: its tool, its arguments and its result, oldest first.
+    pub fn open(calls: Vec<(String, String, pb::ToolResult)>) -> Self {
+        let outputs = calls
+            .iter()
+            .map(|(name, args, result)| crate::view::output(name, args, result))
+            .collect();
+        Outputs {
+            viewer: crate::outputs::Viewer::default(),
+            outputs,
+            page: 1,
+        }
+    }
+}
+
+impl Overlay for Outputs {
+    fn size(&self) -> (u16, Option<u16>) {
+        (132, None)
+    }
+
+    fn name(&self) -> &'static str {
+        "outputs"
+    }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        self.page = self.viewer.render(frame, &self.outputs);
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Step {
+        if self.viewer.key(key, self.page, self.outputs.len()) {
+            Step::Close
+        } else {
+            Step::Stay
+        }
+    }
+
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
+        Box::pin(std::future::pending())
+    }
+}
+
+// ------------------------------------------------------------------ F1
+
+/// Keys and commands (F1, `?`): sections of a key and what it does.
+pub struct Help {
+    sections: Vec<(String, Vec<(String, String)>)>,
+    offset: usize,
+    page: usize,
+}
+
+impl Help {
+    pub fn open(sections: Vec<(String, Vec<(String, String)>)>) -> Self {
+        Help {
+            sections,
+            offset: 0,
+            page: 1,
+        }
+    }
+}
+
+impl Overlay for Help {
+    fn size(&self) -> (u16, Option<u16>) {
+        (
+            92,
+            Some(
+                6 + self
+                    .sections
+                    .iter()
+                    .map(|(_, rows)| rows.len() as u16 + 2)
+                    .sum::<u16>(),
+            ),
+        )
+    }
+
+    fn name(&self) -> &'static str {
+        "help"
+    }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        let area = panel::shell(
+            frame,
+            "Keys",
+            "",
+            panel::hints(&[("↑↓ PgUp/PgDn", "scroll"), ("Esc", "close")]),
+        );
+        let key_width = self
+            .sections
+            .iter()
+            .flat_map(|(_, rows)| {
+                rows.iter()
+                    .map(|(key, _)| unicode_width::UnicodeWidthStr::width(key.as_str()))
+            })
+            .max()
+            .unwrap_or(0)
+            + 3;
+        let mut lines = Vec::new();
+        for (i, (title, rows)) in self.sections.iter().enumerate() {
+            if i > 0 {
+                lines.push(Line::default());
+            }
+            lines.push(Line::styled(title.clone(), panel::title()));
+            for (key, what) in rows {
+                let pad =
+                    key_width.saturating_sub(unicode_width::UnicodeWidthStr::width(key.as_str()));
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        format!("  {key}{}", " ".repeat(pad)),
+                        ratatui::style::Style::default().fg(panel::ACCENT),
+                    ),
+                    Span::raw(what.clone()),
+                ]));
+            }
+        }
+        let height = usize::from(area.height);
+        self.page = height.max(1);
+        self.offset = self.offset.min(lines.len().saturating_sub(height));
+        frame.render_widget(
+            Paragraph::new(
+                lines
+                    .into_iter()
+                    .skip(self.offset)
+                    .take(height)
+                    .collect::<Vec<_>>(),
+            ),
+            area,
+        );
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Step {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::F(1) | KeyCode::Char('?') => Step::Close,
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Step::Close,
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.offset = self.offset.saturating_sub(1);
+                Step::Stay
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.offset = self.offset.saturating_add(1);
+                Step::Stay
+            }
+            KeyCode::PageUp => {
+                self.offset = self.offset.saturating_sub(self.page);
+                Step::Stay
+            }
+            KeyCode::PageDown => {
+                self.offset = self.offset.saturating_add(self.page);
+                Step::Stay
+            }
+            _ => Step::Stay,
+        }
+    }
+
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// The `:` commands the inline terminal completes.
+pub fn commands() -> &'static [&'static str] {
+    crate::COLON_COMMANDS
+}
+
+/// Draw with `f` as a compact panel: its title and subtitle on one row.
+pub fn compact<R>(f: impl FnOnce() -> R) -> R {
+    panel::compact(f)
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Default)]
+    struct Catalog {
+        fail: AtomicBool,
+    }
+
+    impl link::Sessions for Catalog {
+        fn conversations(
+            &self,
+        ) -> BoxFuture<'static, anyhow::Result<pb::ListConversationsResponse>> {
+            let fail = self.fail.load(Ordering::Relaxed);
+            Box::pin(async move {
+                if fail {
+                    anyhow::bail!("catalog unavailable");
+                }
+                Ok(pb::ListConversationsResponse {
+                    conversations: vec![
+                        pb::ConversationSummary {
+                            id: "source".into(),
+                            path: Some("/sessions/source.jsonl".into()),
+                            activity: 1,
+                            ..Default::default()
+                        },
+                        pb::ConversationSummary {
+                            id: "fork".into(),
+                            path: Some("/sessions/fork.jsonl".into()),
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                })
+            })
+        }
+
+        fn shown(&self) -> Option<pb::ConversationSummary> {
+            None
+        }
+
+        fn rename(
+            &self,
+            _: pb::RenameConversationRequest,
+        ) -> BoxFuture<'static, anyhow::Result<pb::RenameConversationResponse>> {
+            unreachable!("the session picker only reads the catalog")
+        }
+    }
+
+    #[tokio::test]
+    async fn a_selection_queued_during_catalog_load_is_returned_to_the_frontend() {
+        let (saved, wait) = tokio::sync::oneshot::channel();
+        let mut panel = Sessions::open(
+            Arc::new(Catalog::default()),
+            pb::InboxSnapshot {
+                generation: 42,
+                ..Default::default()
+            },
+            async { wait.await.unwrap() },
+        );
+        assert!(futures_util::FutureExt::now_or_never(panel.changed()).is_none());
+        saved.send(()).unwrap();
+        for code in [KeyCode::Down, KeyCode::Enter] {
+            assert_eq!(
+                panel.key(KeyEvent::new(code, KeyModifiers::NONE)),
+                Step::Stay
+            );
+        }
+        assert_eq!(panel.changed().await, Step::Stay);
+        assert_eq!(
+            panel.changed().await,
+            Step::SelectSession {
+                generation: 42,
+                path: "/sessions/fork.jsonl".into()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn escape_closes_after_search_loading_fails() {
+        let catalog = Arc::new(Catalog::default());
+        let mut panel = Sessions::open(
+            catalog.clone(),
+            pb::InboxSnapshot::default(),
+            std::future::ready(()),
+        );
+        assert_eq!(panel.changed().await, Step::Stay);
+
+        catalog.fail.store(true, Ordering::Relaxed);
+        for code in [KeyCode::Char('/'), KeyCode::Char('x')] {
+            assert_eq!(
+                panel.key(KeyEvent::new(code, KeyModifiers::NONE)),
+                Step::Stay
+            );
+        }
+        assert_eq!(panel.changed().await, Step::Stay);
+        assert_eq!(
+            panel.error.as_deref(),
+            Some("session catalog: catalog unavailable")
+        );
+        assert!(panel.pending.is_empty());
+        assert_eq!(
+            panel.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            Step::Close
+        );
+    }
+}
+
+#[cfg(test)]
+mod mcp_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn action_completion_survives_frontend_ticks() {
+        let mut panel = Mcp::open(Arc::new(|| Arc::from([])), None);
+        panel.pending = Some(tokio::spawn(async { anyhow::bail!("action failed") }));
+
+        let tick = Duration::from_millis(80);
+        for _ in 0..3 {
+            assert!(tokio::time::timeout(tick, panel.changed()).await.is_err());
+        }
+        assert_eq!(
+            tokio::time::timeout(tick, panel.changed()).await.unwrap(),
+            Step::Stay
+        );
+        assert_eq!(panel.panel.notice.as_deref(), Some("action failed"));
+        assert!(panel.pending.is_none());
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn one_profile_fits_the_small_card_with_authorization_and_hints() {
+        let mut picker = BrowserProfiles {
+            panel: browser_profiles::Panel::default(),
+            entries: vec![pb::BrowserProfile {
+                name: "Fixture".into(),
+                path: "/profiles/source with spaces".into(),
+                ..Default::default()
+            }],
+        };
+        let (width, height) = picker.size();
+        assert_eq!((width, height), (120, Some(15)));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height.unwrap()))
+                .unwrap();
+        terminal
+            .draw(|frame| compact(|| picker.draw(frame)))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        for expected in [
+            "Selecting authorizes",
+            "PROFILE",
+            "Fixture",
+            "NOT IN USE",
+            "/profiles/source with spaces",
+            "authorize & select",
+            "cancel",
+        ] {
+            assert!(text.contains(expected), "missing {expected}: {text}");
+        }
+    }
+}

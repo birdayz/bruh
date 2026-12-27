@@ -114,7 +114,7 @@ preserve this section.
 
 ## Palette
 
-The TUI status bar has a configurable semantic palette. Every entry is optional;
+The inline TUI status bar has a configurable semantic palette. Every entry is optional;
 omitted entries use the built-in Tokyo Night palette. Colours are quoted
 six-digit RGB values:
 

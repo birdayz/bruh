@@ -560,8 +560,14 @@ any pasted callback and trailing keystrokes instead of passing them to chat.
 
 ## The attached terminal
 
-It is the one interactive terminal, on a daemon or on [the embedded
-host](#the-embedded-host). It talks through `bruh_tui::link` (`Queue`,
+The interactive terminal runs on a daemon or on [the embedded
+host](#the-embedded-host). Inline is the default. `--fullscreen` selects an
+alternate screen with its own scrollback, composer and [session panel](panel.md).
+The key, banner and display descriptions below describe inline unless noted;
+see the [full-screen guide](../../crates/tui-fullscreen-tachyonfx/README.md)
+for its controls and limitations. Both use the same host interface.
+
+The terminal talks through `bruh_tui::link` (`Queue`,
 `CommandSource`, `TaskView`, `AgentTable`) and a core `driver::Root` whose
 loop is elsewhere (`Root::elsewhere`), backed by cached typed stream state
 and RPCs. Provider and session-store proxies consult

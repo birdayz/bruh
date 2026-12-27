@@ -369,6 +369,23 @@ pub fn item_lines(item: &pb::Entry, show_reasoning: bool, width: usize) -> Vec<O
     item_lines_with_palette(item, show_reasoning, width, &MarkdownPalette::default())
 }
 
+/// Browser activity the host attached to a human message, without the
+/// model-facing repro data. The renderer adds its own styling and gutter.
+pub fn browser_activity_lines(activity: &pb::BrowserActivity) -> Vec<String> {
+    let steps = activity.total as usize;
+    let mut lines = vec![format!(
+        "⌁ {steps} browser step{} in {}'s browser",
+        if steps == 1 { "" } else { "s" },
+        activity.agent
+    )];
+    lines.extend(activity.steps.iter().map(|step| format!("  · {step}")));
+    let more = steps.saturating_sub(activity.steps.len());
+    if more > 0 {
+        lines.push(format!("  · … and {more} more"));
+    }
+    lines
+}
+
 pub fn item_lines_with_palette(
     item: &pb::Entry,
     show_reasoning: bool,
@@ -398,35 +415,10 @@ pub fn item_lines_with_palette(
                 ]));
             }
             if let Some(activity) = activity {
-                let steps = activity.total as usize;
-                out.push(Line::from(vec![
-                    Span::styled(" ".repeat(MARK.len()), Style::default()),
-                    Span::styled(
-                        clip_columns(
-                            &format!(
-                                "⌁ {steps} browser step{} in {}'s browser",
-                                if steps == 1 { "" } else { "s" },
-                                activity.agent
-                            ),
-                            width.saturating_sub(MARK.len()),
-                        ),
-                        dim(),
-                    ),
-                ]));
-                for step in &activity.steps {
+                for line in browser_activity_lines(activity) {
                     out.push(Line::from(vec![
                         Span::raw(" ".repeat(MARK.len())),
-                        Span::styled(
-                            clip_columns(&format!("  · {step}"), width.saturating_sub(MARK.len())),
-                            dim(),
-                        ),
-                    ]));
-                }
-                let more = steps.saturating_sub(activity.steps.len());
-                if more > 0 {
-                    out.push(Line::from(vec![
-                        Span::raw(" ".repeat(MARK.len())),
-                        Span::styled(format!("  · … and {more} more"), dim()),
+                        Span::styled(clip_columns(&line, width.saturating_sub(MARK.len())), dim()),
                     ]));
                 }
             }
@@ -1227,7 +1219,7 @@ pub(crate) fn tool_outputs(items: &[pb::Entry]) -> Vec<std::sync::Arc<crate::out
 
 /// What the outputs view (Ctrl-R) and the script detail (Ctrl-O) keep of a
 /// finished call.
-fn output(
+pub(crate) fn output(
     name: &str,
     args: &str,
     result: &pb::ToolResult,
@@ -2757,6 +2749,11 @@ pub(crate) fn summarize(name: &str, args: &str, places: &Places) -> String {
     if let Some(command) = shell_command(name, args, places) {
         return crate::command::preview(&command);
     }
+    if matches!(name, "panel.set" | "panel.patch")
+        && let Some(section) = v.get("title").or_else(|| v.get("id")).and_then(|s| s.as_str())
+    {
+        return clip(section, 60);
+    }
     if name == "tasks"
         && let Some(action) = v.get("action").and_then(|a| a.as_str())
     {
@@ -2902,6 +2899,14 @@ mod tests {
                 "  Attachment: notes & plan.txt (text/plain, 1 byte)",
             ]
         );
+    }
+
+    #[test]
+    fn panel_activity_names_the_section_instead_of_dumping_its_blocks() {
+        let places = Places::default();
+        let set = r#"{"id":"qa","title":"Checks","blocks":[{"type":"text","text":"Ready"}]}"#;
+        assert_eq!(summarize("panel.set", set, &places), "Checks");
+        assert_eq!(summarize("panel.patch", r#"{"id":"qa"}"#, &places), "qa");
     }
 
     #[test]

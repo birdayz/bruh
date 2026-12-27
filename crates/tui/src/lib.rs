@@ -35,10 +35,11 @@ pub mod link;
 pub use link::SecretControl;
 mod mcp;
 mod metadata;
-mod names;
+pub mod names;
 mod output;
 pub use output::{LinkRange, OutputRow};
 mod outputs;
+pub mod overlays;
 mod panel;
 mod picker;
 mod quota;
@@ -46,7 +47,7 @@ mod resize;
 pub mod result;
 mod scripts;
 mod secrets;
-mod selection;
+pub mod selection;
 mod sessions;
 mod skills;
 mod sys;
@@ -63,6 +64,107 @@ pub use view::{
     AgentPalette, MarkdownPalette, Palette, StatePalette, StateStylePalette, StatusPalette,
     SyntaxPalette, TurnPalette, clip_columns,
 };
+
+/// The rows this terminal draws, for other terminal frontends to draw the
+/// same: the full-screen renderer (`--fullscreen`) lays these out in a
+/// viewport of their own instead of native scrollback.
+pub mod kit {
+    use bruh_proto::pb;
+    use ratatui::text::Line;
+
+    pub use crate::command::Places;
+    pub use crate::input::is_command;
+    pub use crate::output::OutputRow;
+    pub use crate::view::{
+        browser_activity_lines, md_lines_with_palette, phase, pwd, step_usage, tool_exchange_lines,
+        turn_footer,
+    };
+
+    /// A terminal task update, with the same result fallback as inline.
+    pub fn task_completion(update: &pb::TaskUpdate) -> Option<(String, Option<pb::ToolResult>)> {
+        let state = crate::tasks::state_kind(update.state.as_known());
+        if matches!(state, pb::TaskStateKind::Queued | pb::TaskStateKind::Running) {
+            return None;
+        }
+        let label = format!(
+            "task {} · {} {}",
+            update.id,
+            update.tool,
+            crate::view::task_state_word(state)
+        );
+        Some((label, crate::tasks::result(update)))
+    }
+
+    /// Resolve editor shorthands only. The host resolves relative paths.
+    pub fn directory(
+        typed: Option<&str>,
+        places: &Places,
+        previous: Option<&std::path::Path>,
+    ) -> Option<std::path::PathBuf> {
+        match typed {
+            None | Some("~") => places.home.clone(),
+            Some("-") => previous.map(ToOwned::to_owned),
+            Some(path) => match (path.strip_prefix("~/"), &places.home) {
+                (Some(rest), Some(home)) => Some(home.join(rest)),
+                _ => Some(path.into()),
+            },
+        }
+    }
+
+    /// A call's heading as the transcript names it: `Explored …`, `Read …`.
+    pub fn tool_heading(name: &str, args: &str, places: &Places) -> Line<'static> {
+        crate::view::tool_heading(name, args, places)
+    }
+
+    /// A script call's source, from its arguments.
+    pub fn script_source(name: &str, args: &str) -> Option<String> {
+        crate::execution::source_from_args(name, args)
+    }
+
+    /// Source code, highlighted as the file `path` names would be: its
+    /// lines' spans, unclipped and without a gutter.
+    pub fn highlighted(
+        path: &str,
+        source: &str,
+        syntax: &crate::SyntaxPalette,
+    ) -> Vec<Vec<ratatui::text::Span<'static>>> {
+        crate::highlight::lines(path, source, syntax).unwrap_or_else(|| {
+            source
+                .lines()
+                .map(|line| vec![ratatui::text::Span::raw(line.to_string())])
+                .collect()
+        })
+    }
+
+    /// A script's calls, every one, repeats folded into runs as the
+    /// transcript folds them.
+    pub fn call_rows(
+        calls: &[bruh_core::tool::ExecutionCall],
+        places: &Places,
+    ) -> Vec<Line<'static>> {
+        crate::view::call_runs(calls, places)
+            .into_iter()
+            .flat_map(|(start, len)| {
+                crate::view::call_run_lines(&calls[start..start + len], places)
+            })
+            .collect()
+    }
+
+    /// What `now` added to `base`: a turn's cost.
+    pub fn turn_cost(now: &pb::Cost, base: &pb::Cost) -> pb::Cost {
+        crate::tokens::since(now, base)
+    }
+
+    /// Whole-prompt input across the session, as the status bar counts it.
+    pub fn input_tokens(cost: &pb::Cost) -> u64 {
+        crate::tokens::input(cost)
+    }
+
+    /// The running-call spinner's glyph for `frame`.
+    pub fn spinner(frame: usize) -> &'static str {
+        crate::view::SPINNER[frame % crate::view::SPINNER.len()]
+    }
+}
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -101,7 +203,7 @@ use view::Status;
 
 use diagnostics::Severity;
 use input::Input;
-use keys::Keys;
+pub use keys::Keys;
 
 /// Rows the idle live region occupies: the prompt, status bar, and Vim's mostly
 /// empty command/message line. Output only takes rows while there is something
@@ -966,8 +1068,8 @@ impl ProviderPanel for TerminalProviderPanel {
 
 pub type SaveSelection = dyn Fn(&ProviderId, &str, Option<&str>) -> Result<()> + Send + Sync;
 
-pub use browser_profiles::BrowserProfile;
-pub use browser_view::BrowserView;
+pub use browser_profiles::{BrowserProfile, apply as apply_browser_profile};
+pub use browser_view::{BrowserGraphics, BrowserView, BrowserWake};
 
 /// Ctrl-M's actions on the conversation's MCP servers.
 pub trait McpControl: Send + Sync {
@@ -1294,7 +1396,7 @@ async fn terminal(
     let mut screen = TermScreen::new(BASE_LIVE as u16)?;
     let mut ui = Ui::new(start, opts, screen.width().max(1)).await?;
     ui.root = Some(root);
-    let mut keys = Keys::new();
+    let mut keys = Keys::start();
     let result = ui.interact(&mut screen, &mut keys, location).await;
     // A failing terminal is not the human asking to stop: leave the turns for
     // whoever continues the journal, rather than stopping them.
@@ -1427,7 +1529,7 @@ impl Ui {
             suspended: false,
             suspend_requested: false,
             viewing: None,
-            graphics: None,
+            graphics: BrowserGraphics::default(),
             root: None,
             running_turn: None,
             sign_in_due: false,
@@ -1617,7 +1719,7 @@ impl Ui {
                     self.draw_now(screen)?;
                     continue;
                 }
-                k = keys.next() => match k {
+                k = keys.read_event() => match k {
                     Some(Ok(ev)) => ev,
                     // Terminal loss detaches from a remote root. A local root
                     // belongs to this terminal's teardown, but the human did
@@ -2396,7 +2498,7 @@ impl Ui {
     async fn panel_wake(&mut self, keys: &mut Keys, width: usize) -> Result<PanelWake> {
         let news = tokio::select! {
             biased;
-            ev = keys.next() => return Ok(PanelWake::Terminal(ev)),
+            ev = keys.read_event() => return Ok(PanelWake::Terminal(ev)),
             Some(recovery) = next_recovery(&mut self.recoveries) => {
                 self.recover(recovery, width)?;
                 return Ok(PanelWake::Turn);
@@ -2611,7 +2713,7 @@ async fn sign_in(
                 url_pending = false;
                 authorization_url = url.ok();
             }
-            event = keys.next() => match event {
+            event = keys.read_event() => match event {
                 Some(Ok(TermEvent::Key(key))) if key.kind == KeyEventKind::Press => {
                     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                     match key.code {
@@ -2688,7 +2790,7 @@ async fn sign_in(
                     area,
                 );
             })?;
-            match keys.next().await {
+            match keys.read_event().await {
                 Some(Ok(TermEvent::Key(key))) if dismiss(key) => break,
                 Some(Ok(_)) => {}
                 Some(Err(_)) | None => break,
@@ -2749,7 +2851,7 @@ async fn load_catalog(
 /// Canonical names offered by command-line completion. Aliases remain accepted
 /// by the parser, but cycling through aliases would hide the commands that do
 /// distinct work.
-const COLON_COMMANDS: &[&str] = &[
+pub(crate) const COLON_COMMANDS: &[&str] = &[
     "agents",
     "agent",
     "root",
@@ -3013,7 +3115,7 @@ struct Ui {
     /// Another agent's conversation, when that is what the main view shows.
     viewing: Option<viewing::Viewing>,
     /// What the terminal can draw, once the browser view has asked it.
-    graphics: Option<graphics::Caps>,
+    graphics: BrowserGraphics,
     recoveries: Option<tokio::sync::mpsc::UnboundedReceiver<link::Recovery>>,
     /// The conversation's connection; `None` only in tests.
     connection: Option<Arc<dyn link::Connection>>,
@@ -3047,17 +3149,12 @@ impl Ui {
                     |name| format!("session name: {name}"),
                 ));
             };
-            let name = if name == "-" {
-                None
-            } else {
-                Some(bruh_core::session_store::validate_name(&name)?.to_owned())
-            };
-            if let Some(root) = &self.root {
-                root.cancel_maintenance();
-            }
-            self.name_saves
-                .push(path, name.clone(), self.session_name.clone())?;
-            self.session_name = name;
+            self.session_name = self.name_saves.rename(
+                path,
+                &name,
+                self.session_name.clone(),
+                self.root.as_ref(),
+            )?;
             Ok(self.session_name.as_ref().map_or_else(
                 || "session name cleared".into(),
                 |name| format!("session named: {name}"),
@@ -3258,16 +3355,7 @@ impl Ui {
     /// nothing is home, `-` is where the last move came from, `~` is home.
     /// A relative path stays relative; core resolves it when the move applies.
     fn directory(&self, typed: Option<&str>) -> Option<std::path::PathBuf> {
-        let home = self.places.home.clone();
-        match typed {
-            None => home,
-            Some("-") => self.previous_dir.clone(),
-            Some("~") => home,
-            Some(path) => match (path.strip_prefix("~/"), home) {
-                (Some(rest), Some(home)) => Some(home.join(rest)),
-                _ => Some(path.into()),
-            },
-        }
+        kit::directory(typed, &self.places, self.previous_dir.as_deref())
     }
 
     /// The root as a row of the agents panel, from what the status bar knows.
@@ -6179,6 +6267,7 @@ mod tests {
             inbox,
             commands: Arc::new(link::FixedCommands::default()),
             tasks: Arc::new(link::NoTasks::default()),
+            panel: tokio::sync::watch::channel(Arc::default()).1,
             task_news: tokio::sync::mpsc::unbounded_channel().1,
             recoveries: None,
             connection: None,
@@ -6598,7 +6687,7 @@ mod tests {
             suspended: false,
             suspend_requested: false,
             viewing: None,
-            graphics: None,
+            graphics: BrowserGraphics::default(),
             root: None,
             running_turn: None,
             sign_in_due: false,

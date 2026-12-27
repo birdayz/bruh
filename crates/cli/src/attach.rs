@@ -233,6 +233,12 @@ async fn run_on(
     channel: Channel,
     host: Host<'_>,
 ) -> Result<Option<bruh_tui::FinalSession>> {
+    // Both hosts now have signal handlers. Paint before opening the conversation;
+    // dropping the screen on any error or cancelled attach restores the terminal.
+    let screen = opts
+        .fullscreen
+        .then(bruh_tui_fullscreen_tachyonfx::early_frame)
+        .transpose()?;
     bruh_tui::prewarm_highlighting();
     let client = channel.client();
     let account = client
@@ -349,14 +355,22 @@ async fn run_on(
         // detaches.
         options.daemon = Some(embedded.daemon);
         options.exit = Some(embedded.exit);
-        let ended = bruh_tui::run_embedded(start, root, options).await;
+        let ended = if let Some(screen) = screen {
+            screen.run_embedded(start, root, options).await
+        } else {
+            bruh_tui::run_embedded(start, root, options).await
+        };
         let _ = tokio::time::timeout(Duration::from_secs(2), pump).await;
         // Freeing a long conversation's cache is not worth waiting for on exit.
         let state = std::mem::take(&mut *link.state.lock().unwrap());
         std::thread::spawn(move || drop(state));
         return ended.map(Some);
     }
-    let result = bruh_tui::run_attached(start, root, options).await;
+    let result = if let Some(screen) = screen {
+        screen.run_attached(start, root, options).await
+    } else {
+        bruh_tui::run_attached(start, root, options).await
+    };
     let _ = tokio::time::timeout(Duration::from_secs(2), pump).await;
     let me = std::env::args().next().unwrap_or_else(|| "bruh".into());
     let socket = opts
@@ -493,6 +507,8 @@ impl Startup {
                 link.replace_snapshot_for(snapshot.clone(), Replace::Resync, earlier),
             )
         } else {
+            link.panel
+                .send_replace(Arc::new(snapshot.panel.into_option().unwrap_or_default()));
             (earlier, None)
         };
         if let Some(backfill) = backfill {
@@ -532,6 +548,7 @@ impl Startup {
             inbox: link.clone(),
             commands: link.clone(),
             tasks: link.clone(),
+            panel: link.panel.subscribe(),
             task_news,
             recoveries: Some(recovery_rx),
             connection: Some(link.clone()),
@@ -567,7 +584,10 @@ impl Startup {
             }),
             mcp_control: Some(link.clone()),
             browser_profile: Some(Arc::new(BrowserProfiles(link.clone()))),
-            browser: Some(link.clone()),
+            browser: Some(Arc::new(BrowserLink {
+                link: link.clone(),
+                conversation: None,
+            })),
             agents: Some(link.clone()),
             secrets: Some(link.clone()),
             speech: Some(Arc::new(DaemonDictation {
@@ -1312,6 +1332,7 @@ struct Link {
     secrets: watch::Sender<u64>,
     /// Bumped when the cached browser list changes.
     browsers: watch::Sender<u64>,
+    panel: watch::Sender<Arc<pb::Panel>>,
     /// Bumped when the cached task tally changes.
     tasks: watch::Sender<()>,
     /// Bumped after each Watch update is applied.
@@ -1389,6 +1410,7 @@ impl Link {
             agents: watch::channel(0).0,
             secrets: watch::channel(0).0,
             browsers: watch::channel(0).0,
+            panel: watch::channel(Arc::default()).0,
             tasks: watch::channel(()).0,
             applied: watch::channel(()).0,
             hold: Mutex::new(Hold::Free),
@@ -1864,8 +1886,10 @@ impl Link {
                 self.state.lock().unwrap().browsers = list.browsers;
                 self.browsers.send_modify(|v| *v += 1);
             }
-            // The terminal does not show the session panel yet (docs/specs/panel.md).
-            Update::Heartbeat(_) | Update::Panel(_) => {}
+            Update::Panel(panel) => {
+                self.panel.send_replace(Arc::from(panel));
+            }
+            Update::Heartbeat(_) => {}
         }
         None
     }
@@ -1961,6 +1985,8 @@ impl Link {
         self.commands.send_modify(|v| *v += 1);
         self.secrets.send_modify(|v| *v += 1);
         self.browsers.send_modify(|v| *v += 1);
+        self.panel
+            .send_replace(Arc::new(snapshot.panel.into_option().unwrap_or_default()));
         self.recoveries.send(recovery).ok()?;
         Some(ready)
     }
@@ -3143,7 +3169,20 @@ impl bruh_tui::link::AgentTable for Link {
 /// stays crisp, a frame stays small on a socket that is a memory copy away.
 const FRAME_QUALITY: u32 = 85;
 
-impl Link {
+/// Browser requests normally follow the terminal route, but an open browser
+/// view pins them so closing after a route change releases its own takeover.
+struct BrowserLink {
+    link: Arc<Link>,
+    conversation: Option<String>,
+}
+
+impl BrowserLink {
+    fn id(&self) -> String {
+        self.conversation.clone().unwrap_or_else(|| self.link.id())
+    }
+}
+
+impl BrowserLink {
     /// `ControlBrowser` for `agent` in the shown conversation.
     fn control_browser(
         &self,
@@ -3151,7 +3190,7 @@ impl Link {
         action: pb::BrowserControlAction,
         note: String,
     ) -> BoxFuture<'static, Result<()>> {
-        let client = self.client.clone();
+        let client = self.link.client.clone();
         let request = pb::ControlBrowserRequest {
             conversation_id: self.id(),
             agent: agent.to_string(),
@@ -3159,7 +3198,8 @@ impl Link {
             note,
             ..Default::default()
         };
-        self.later(async move { client.control_browser(request).await.map(|_| ()) })
+        self.link
+            .later(async move { client.control_browser(request).await.map(|_| ()) })
     }
 }
 
@@ -3169,32 +3209,47 @@ impl Link {
 /// human's recorded steps never come here: the daemon's `Send` takes them
 /// for whichever agent a message goes to, the root's or a viewed child's, and
 /// keeps a refused message's steps itself.
-impl bruh_tui::BrowserView for Link {
+impl bruh_tui::BrowserView for BrowserLink {
+    fn pin(self: Arc<Self>) -> Arc<dyn bruh_tui::BrowserView> {
+        Arc::new(Self {
+            link: self.link.clone(),
+            conversation: Some(self.id()),
+        })
+    }
+
     fn agents(&self) -> Vec<String> {
-        let state = self.state.lock().unwrap();
+        let state = self.link.state.lock().unwrap();
+        if self.conversation.as_ref().is_some_and(|id| id != &state.id) {
+            return Vec::new();
+        }
         state.browsers.iter().map(|b| b.agent.clone()).collect()
     }
 
     fn changes(&self) -> watch::Receiver<u64> {
-        self.browsers.subscribe()
+        self.link.browsers.subscribe()
     }
 
     fn status(&self, agent: &str) -> BoxFuture<'static, Option<pb::BrowserStatus>> {
         let status = {
-            let state = self.state.lock().unwrap();
-            state.browsers.iter().find(|b| b.agent == agent).cloned()
+            let state = self.link.state.lock().unwrap();
+            if self.conversation.as_ref().is_some_and(|id| id != &state.id) {
+                None
+            } else {
+                state.browsers.iter().find(|b| b.agent == agent).cloned()
+            }
         };
         Box::pin(async move { status })
     }
 
     fn open(&self, agent: &str) -> BoxFuture<'static, Result<()>> {
-        let client = self.client.clone();
+        let client = self.link.client.clone();
         let request = pb::OpenBrowserRequest {
             conversation_id: self.id(),
             agent: agent.to_string(),
             ..Default::default()
         };
-        self.later(async move { client.open_browser(request).await.map(|_| ()) })
+        self.link
+            .later(async move { client.open_browser(request).await.map(|_| ()) })
     }
 
     fn frame(
@@ -3202,7 +3257,7 @@ impl bruh_tui::BrowserView for Link {
         agent: &str,
         since: Option<String>,
     ) -> BoxFuture<'static, Result<pb::GetBrowserFrameResponse>> {
-        let client = self.client.clone();
+        let client = self.link.client.clone();
         let request = pb::GetBrowserFrameRequest {
             conversation_id: self.id(),
             agent: agent.to_string(),
@@ -3210,7 +3265,8 @@ impl bruh_tui::BrowserView for Link {
             since: since.unwrap_or_default(),
             ..Default::default()
         };
-        self.later(async move { Ok(client.get_browser_frame(request).await?.into_owned()) })
+        self.link
+            .later(async move { Ok(client.get_browser_frame(request).await?.into_owned()) })
     }
 
     fn take_control(&self, agent: &str) -> BoxFuture<'static, Result<()>> {
@@ -3232,15 +3288,15 @@ impl bruh_tui::BrowserView for Link {
     /// Asked for, not waited on: the terminal thread calls this. `Watch`
     /// shows private mode once it is on; a refusal arrives as a notice.
     fn set_private(&self, agent: &str, on: bool) -> Result<()> {
-        self.online()?;
+        self.link.online()?;
         let action = if on {
             pb::BrowserControlAction::BROWSER_CONTROL_ACTION_PRIVATE_ON
         } else {
             pb::BrowserControlAction::BROWSER_CONTROL_ACTION_PRIVATE_OFF
         };
         let request = self.control_browser(agent, action, String::new());
-        let news = self.news.clone();
-        self.handle.spawn(async move {
+        let news = self.link.news.clone();
+        self.link.handle.spawn(async move {
             if let Err(error) = request.await {
                 let _ = news.send(notice(
                     bruh_tui::link::CONNECTION,
@@ -3264,14 +3320,15 @@ impl bruh_tui::BrowserView for Link {
         agent: &str,
         events: Vec<pb::BrowserInputEvent>,
     ) -> BoxFuture<'static, Result<()>> {
-        let client = self.client.clone();
+        let client = self.link.client.clone();
         let request = pb::BrowserInputRequest {
             conversation_id: self.id(),
             agent: agent.to_string(),
             events,
             ..Default::default()
         };
-        self.later(async move { client.browser_input(request).await.map(|_| ()) })
+        self.link
+            .later(async move { client.browser_input(request).await.map(|_| ()) })
     }
 }
 
@@ -3700,10 +3757,7 @@ impl ConnectionWatch {
 
     /// The next state set that is `wanted`. Before any state is set at all,
     /// the one the link started in, if wanted.
-    async fn next(
-        &mut self,
-        mut wanted: impl FnMut(&ConnectionState) -> bool,
-    ) -> ConnectionState {
+    async fn next(&mut self, mut wanted: impl FnMut(&ConnectionState) -> bool) -> ConnectionState {
         loop {
             // Marked seen before the log is read: a state logged after the
             // read is sent after this, so `changed` wakes for it.

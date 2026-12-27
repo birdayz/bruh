@@ -5,7 +5,8 @@ use std::sync::Arc;
 use bruh_core::action::Settings;
 use tokio::sync::mpsc;
 
-pub(crate) struct Saves {
+/// Ordered persistence of the terminal's provider, model and effort choices.
+pub struct Saves {
     tx: mpsc::UnboundedSender<Settings>,
     pub rx: mpsc::UnboundedReceiver<Result<(), String>>,
     worker: Option<tokio::task::JoinHandle<()>>,
