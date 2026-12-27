@@ -20,8 +20,15 @@ and reports the generation as degraded.
 
 The CLI starts the config hub and MCP reconciler for every frontend: one-shot,
 plain REPL, and TUI. A command-line one-shot waits for the initially configured
-generations' bounded first setup attempt before its model step.
-Known gap: #184 (authorization preflight runs before the connection timeout).
+generations' bounded first setup attempt before its model step. Before either
+initialization or interactive authorization, the reconciler allows up to five
+seconds for the connector to snapshot local authorization state. A timeout
+reports the generation as degraded and schedules a retry without starting the
+connection or sign-in. Cancelling an attempt also stops waiting for that
+snapshot. A blocking credential read may outlive its wait. Retries wait for
+any outstanding read of that same file rather than starting a duplicate. The
+transport's own initialization or sign-in deadline applies after preflight.
+
 If a connector panics, its attempt reports the generation as degraded and
 schedules a retry, so the panic does not leave the one-shot waiting on that
 attempt. Interactive frontends start immediately and show generations as applying while setup runs;
@@ -492,9 +499,11 @@ listener. Tokens and the public DCR client identity are stored atomically with p
 permissions beneath `~/.bruh/mcp/auth/`, keyed by the exact resource URL, never in
 config or runtime status. Expiring tokens refresh automatically; invalid grants
 return to AUTHORIZATION_REQUIRED. While authorization is required, watch the
-shared credential file for the exact resource URL using a bounded local content
-check once per second. Snapshot it before each connection/login attempt so a
-concurrent login cannot be missed between failure and watching. A changed file
+shared credential file for the exact resource URL using a size-bounded local
+content check, waiting one second between completed checks. Watch checks and
+preflight snapshots share a process limit on blocking reads, with at most one
+outstanding read per file. Snapshot the file before each connection or login
+attempt so a concurrent login cannot be missed between failure and watching. A changed file
 triggers one silent connection attempt (including discovery and tool publication),
 not a browser login or an optimistic READY status. Unchanged/rejected credentials
 do not trigger repeated network attempts; unrelated files and identical rewrites

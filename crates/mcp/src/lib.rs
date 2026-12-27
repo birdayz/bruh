@@ -23,6 +23,8 @@ use tokio::time::Instant;
 
 /// How long a model step waits for one server's TTL rediscovery.
 const TTL_REFRESH_BOUND: Duration = Duration::from_secs(5);
+/// Bound the initial authorization snapshot independently of transport setup.
+const AUTH_PREFLIGHT_BOUND: Duration = Duration::from_secs(5);
 
 mod catalog;
 #[cfg(test)]
@@ -220,8 +222,10 @@ pub type RetrySignal = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// Implementations must honor cancellation only after reclaiming resources.
 #[async_trait]
 pub trait Connector: Send + Sync + 'static {
-    /// Snapshot local authorization state before an attempt. Only poll the
-    /// returned signal if that attempt requires authorization, never when ready.
+    /// Snapshot local authorization state before an attempt. The reconciler
+    /// drops this future on timeout or cancellation, before connection
+    /// resources are acquired. It polls the returned signal only if the
+    /// attempt requires authorization, never when ready.
     async fn authorization_change(&self, _config: &McpServer) -> Option<RetrySignal> {
         None
     }
@@ -820,9 +824,13 @@ async fn drive(
                             let router = Arc::clone(&elicitation);
                             setups.spawn(elicitation::scope(router, async move {
                                 let (result, authorization_change) = setup_result(async {
-                                    let authorization_change = connector.authorization_change(&server).await;
+                                    let mut cancellation = Cancellation::from_receiver(cancellation);
+                                    let authorization_change = match authorization_preflight(connector.as_ref(), &server, &mut cancellation).await {
+                                        Ok(changed) => changed,
+                                        Err(error) => return (Err(error), None),
+                                    };
                                     let (url_tx, url_rx) = oneshot::channel();
-                                    let flow = connector.authorize(&id, &server, generation, Cancellation::from_receiver(cancellation), url_tx);
+                                    let flow = connector.authorize(&id, &server, generation, cancellation, url_tx);
                                     tokio::pin!(flow);
                                     let result = tokio::select! {
                                         result = &mut flow => result,
@@ -1088,6 +1096,23 @@ async fn setup_result(setup: impl Future<Output = SetupResult>) -> SetupResult {
         .unwrap_or_else(|_| (Err(ConnectError::new("MCP setup panicked")), None))
 }
 
+/// Preflight acquires no connection resources, so it can be dropped on a
+/// timeout or removal. Leave the transport in charge of cancelling its own
+/// initialization and reclaiming any resources it acquired.
+async fn authorization_preflight(
+    connector: &dyn Connector,
+    server: &McpServer,
+    cancellation: &mut Cancellation,
+) -> Result<Option<RetrySignal>, ConnectError> {
+    tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => Err(ConnectError::new("MCP authorization preflight cancelled")),
+        result = tokio::time::timeout(AUTH_PREFLIGHT_BOUND, connector.authorization_change(server)) => {
+            result.map_err(|_| ConnectError::new("MCP authorization preflight timed out"))
+        }
+    }
+}
+
 fn start_setup(
     id: &str,
     entry: &mut Running,
@@ -1104,8 +1129,12 @@ fn start_setup(
     let (cancel_setup, cancellation) = oneshot::channel();
     setups.spawn(elicitation::scope(elicitation, async move {
         let (result, authorization_change) = setup_result(async {
-            let authorization_change = connector.authorization_change(&server).await;
-            let cancellation = Cancellation::from_receiver(cancellation);
+            let mut cancellation = Cancellation::from_receiver(cancellation);
+            let authorization_change =
+                match authorization_preflight(connector.as_ref(), &server, &mut cancellation).await {
+                    Ok(changed) => changed,
+                    Err(error) => return (Err(error), None),
+                };
             let result = connector
                 .connect(&id, &server, generation, cancellation)
                 .await;
@@ -4096,6 +4125,131 @@ wait
         reconciler.close().await;
         owner.close().await;
         config_hub.close().await;
+    }
+
+    /// Models a credential snapshot whose asynchronous wait never resolves.
+    #[derive(Default)]
+    struct StalledPreflight {
+        stall: AtomicBool,
+        entered: tokio::sync::Notify,
+    }
+
+    #[async_trait]
+    impl Connector for StalledPreflight {
+        async fn authorization_change(&self, _: &McpServer) -> Option<RetrySignal> {
+            if self.stall.load(Ordering::SeqCst) {
+                self.entered.notify_one();
+                std::future::pending().await
+            } else {
+                None
+            }
+        }
+
+        async fn connect(
+            &self,
+            _: &str,
+            _: &McpServer,
+            _: u64,
+            _: Cancellation,
+        ) -> Result<Connected, ConnectError> {
+            assert!(
+                !self.stall.load(Ordering::SeqCst),
+                "a timed-out preflight must not start a connection"
+            );
+            Err(ConnectError::authorization("login required"))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_authorization_preflight_does_not_block_settle() {
+        let loader = MemoryLoader::new(configured(&[("docs", "fake")]));
+        let hub = ConfigHub::start(loader).await.unwrap();
+        let registry = Registry::new();
+        let connector = Arc::new(StalledPreflight::default());
+        connector.stall.store(true, Ordering::SeqCst);
+        let reconciler = Reconciler::start(hub.handle(), registry.clone(), connector.clone()).await;
+        let first = reconciler.runtime().current();
+        assert_eq!(first.servers[0].state, ApplyState::Applying);
+        let started = tokio::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(10), reconciler.settle())
+            .await
+            .expect("one-shot startup settles even when credential preflight stalls");
+        assert_eq!(started.elapsed(), Duration::from_secs(5));
+        let settled = reconciler.runtime().current();
+        assert_eq!(settled.servers[0].generation, first.servers[0].generation);
+        assert_eq!(
+            settled.servers[0].state,
+            ApplyState::Degraded {
+                summary: "MCP authorization preflight timed out".into(),
+            }
+        );
+        assert!(registry.is_empty());
+        let mut statuses = reconciler.statuses();
+        connector.stall.store(false, Ordering::SeqCst);
+        let retried = next_state(&mut statuses, "docs", |state| {
+            matches!(state, ApplyState::AuthorizationRequired { .. })
+        })
+        .await;
+        assert_eq!(retried.generation, first.servers[0].generation);
+        reconciler.close().await;
+        hub.close().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_a_stalled_authorization_preflight_does_not_wait_for_its_timeout() {
+        let loader = MemoryLoader::new(configured(&[("docs", "fake")]));
+        let hub = ConfigHub::start(loader).await.unwrap();
+        let connector = Arc::new(StalledPreflight::default());
+        connector.stall.store(true, Ordering::SeqCst);
+        let reconciler = Reconciler::start(hub.handle(), Registry::new(), connector.clone()).await;
+        wait_for_catalog_test_event("preflight starts", connector.entered.notified()).await;
+        wait_for_catalog_test_event("close cancels preflight", reconciler.close()).await;
+        hub.close().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_interactive_preflight_degrades_without_starting_sign_in() {
+        let loader = MemoryLoader::new(configured(&[("docs", "fake")]));
+        let hub = ConfigHub::start(loader).await.unwrap();
+        let connector = Arc::new(StalledPreflight::default());
+        let registry = Registry::new();
+        let reconciler = Reconciler::start(hub.handle(), registry.clone(), connector.clone()).await;
+        wait_for_catalog_test_event("initial setup", reconciler.settle()).await;
+        let runtime = reconciler.runtime();
+        let first = runtime.current().servers[0].clone();
+        assert!(matches!(
+            first.state,
+            ApplyState::AuthorizationRequired { .. }
+        ));
+        connector.stall.store(true, Ordering::SeqCst);
+        let mut statuses = reconciler.statuses();
+        runtime
+            .request("docs", first.generation, Action::Authenticate)
+            .unwrap();
+        let active = next_state(&mut statuses, "docs", |state| {
+            matches!(state, ApplyState::Authorizing { url: None })
+        })
+        .await;
+        let failed = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let update = statuses.recv().await.unwrap();
+                if matches!(update.state, ApplyState::Degraded { .. }) {
+                    return update;
+                }
+            }
+        })
+        .await
+        .expect("interactive preflight has a deadline");
+        assert_eq!(failed.generation, active.generation);
+        assert_eq!(
+            failed.state,
+            ApplyState::Degraded {
+                summary: "MCP authorization preflight timed out".into(),
+            }
+        );
+        assert!(registry.is_empty());
+        reconciler.close().await;
+        hub.close().await;
     }
 
     /// The preflight hook can fail before the connector is even polled.
