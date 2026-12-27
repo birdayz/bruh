@@ -422,44 +422,20 @@ async fn deletion_before_suspend_close_retains_the_untaken_reply() {
     tokio::time::timeout(Duration::from_secs(10), entered.notified())
         .await
         .unwrap();
-    let mut requested = agents.shared.table.lock().unwrap().slots[0]
-        .suspension
-        .requested
-        .subscribe();
-
-    let (ending, deleting) = tokio::task::spawn_blocking(move || {
-        let _saving = agents.shared.save.lock().unwrap();
-        let ending = tokio::spawn({
-            let agents = agents.clone();
-            async move { agents.suspend(Duration::from_millis(100)).await }
-        });
-        let runtime = tokio::runtime::Handle::current();
-        runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(10), requested.wait_for(|r| *r))
-                .await
-                .expect("suspension never reached the worker")
-                .unwrap();
-        });
-        let deleting = tokio::task::spawn_blocking({
-            let agents = agents.clone();
-            move || agents.delete(Some(ROOT), "worker")
-        });
-        runtime.block_on(async {
-            // Delete removes the slot and settles the Answer under the table
-            // lock, then waits for the manifest lock that still blocks close.
-            tokio::time::timeout(Duration::from_secs(10), async {
-                while !agents.shared.table.lock().unwrap().slots.is_empty() {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("deletion did not take the slot before close");
-        });
-        (ending, deleting)
-    })
-    .await
-    .unwrap();
-    assert_eq!(deleting.await.unwrap().unwrap(), ["worker"]);
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    *agents.shared.before_suspend_close_gate.lock().unwrap() = Some(SettlementGate {
+        name: ROOT.into(),
+        entered: entered.clone(),
+        release: release.clone(),
+    });
+    let ending = tokio::spawn({
+        let agents = agents.clone();
+        async move { agents.suspend(Duration::from_millis(100)).await }
+    });
+    tokio::time::timeout(Duration::from_secs(10), entered.notified()).await.unwrap();
+    assert_eq!(agents.delete(Some(ROOT), "worker").unwrap(), ["worker"]);
+    release.notify_one();
     ending.await.unwrap();
     drop(answer);
     assert_eq!(root.inbox().pending_users(), ["[reply from worker to #1]\nworker was deleted"]);
@@ -716,6 +692,132 @@ async fn stopping_an_agent_still_answers_its_requester_and_records_it() {
         fold(&entry).last,
         Some(bruh_core::durable::Outcome::Stopped)
     );
+}
+
+/// The temp path is unwritable, so a crash here can only see the old manifest.
+/// Deletion must leave the request live, with no contradictory reply in either
+/// the waiter's cell or the requester's durable inbox.
+#[tokio::test]
+async fn failed_tombstone_does_not_publish_an_awaited_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("root.jsonl");
+    let provider = script(serde_json::json!([{ "agent": "worker", "text": "The unread request ran." }]));
+    let meta = Meta {
+        provider: bruh_core::Provider::id(&*provider),
+        model: "mock-1".into(),
+        cwd: dir.path().display().to_string(),
+    };
+    let root = root_agent().with_session(bruh_session_store::create_unlisted(&journal, &meta).unwrap());
+    let first = life(provider.clone(), root.inbox(), &journal);
+    first.agents.create(ROOT, create_request("worker")).await.unwrap();
+    let answer = hold_unread_request(&first.agents).await;
+    let id = answer.request();
+    let worker = first.agents.entry("worker").unwrap().journal.unwrap();
+    let tmp = agents_dir(&journal).join(".agents.json.tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    let deletion = first.agents.delete(None, "worker");
+    drop(answer);
+    // Dropping the owner deliberately cannot save over the injected error.
+    drop(first);
+    drop(root);
+    std::fs::remove_dir(&tmp).unwrap();
+    until("the old worker closes its journal", || {
+        bruh_session_store::open_unlisted(&worker).is_ok()
+    })
+    .await;
+
+    let (writer, loaded) = bruh_session_store::open_unlisted(&journal).unwrap();
+    let mut root = root_agent().with_session(writer);
+    root.recover(loaded.records).unwrap();
+    let second = life(provider, root.inbox(), &journal);
+    assert_eq!(second.agents.restore().await.0, ["worker"]);
+    idle(&second.agents).await;
+    assert_eq!(
+        root.inbox().pending_users(),
+        [format!("[reply from worker to #{id}]\nThe unread request ran.")],
+        "the old manifest allowed the request to run; deletion must not have published a reply"
+    );
+    assert!(deletion.is_err(), "delete succeeded despite the failed tombstone write");
+}
+
+#[tokio::test]
+async fn committed_tombstone_recovers_a_reply_whose_recipient_put_failed() {
+    reopen_after_awaited_deletion(true).await;
+}
+
+#[tokio::test]
+async fn observed_awaited_deletion_replays_until_accepted() {
+    reopen_after_awaited_deletion(false).await;
+}
+
+async fn reopen_after_awaited_deletion(fail_put: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("root.jsonl");
+    let provider = script(serde_json::json!([{ "text": "Deletion noted." }]));
+    let meta = Meta {
+        provider: bruh_core::Provider::id(&*provider),
+        model: "mock-1".into(),
+        cwd: dir.path().display().to_string(),
+    };
+    let writer = bruh_session_store::create_unlisted(&journal, &meta).unwrap();
+    let root = root_agent().with_session(Box::new(DiscardWriter(writer, false, fail_put)));
+    let first = life(provider.clone(), root.inbox(), &journal);
+    first.agents.create(ROOT, create_request("worker")).await.unwrap();
+    let answer = hold_unread_request(&first.agents).await;
+    let id = answer.request();
+    let worker = first.agents.entry("worker").unwrap().journal.unwrap();
+    assert_eq!(first.agents.delete(None, "worker").unwrap(), ["worker"]);
+    let outcome = tokio::time::timeout(Duration::from_secs(30), answer)
+        .await.unwrap().unwrap_err().0;
+    if fail_put {
+        assert!(outcome.contains("for recovery on reopen"), "{outcome}");
+    } else {
+        assert_eq!(outcome, "worker was deleted");
+    }
+    assert!(root.inbox().is_empty());
+    assert!(!fold_at(&worker).working, "the worker never read the request");
+
+    // Preserve the on-disk cut, including the reply intent, even on Drop.
+    let tmp = agents_dir(&journal).join(".agents.json.tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    drop(first);
+    drop(root);
+    let body = format!("[reply from worker to #{id}]\nworker was deleted");
+    for accepted in [false, true] {
+        let (writer, loaded) = bruh_session_store::open_unlisted(&journal).unwrap();
+        let mut root = Agent::new(provider.clone(), Registry::new(), ToolCtx { cwd: dir.path().into() })
+            .with_session(writer);
+        root.recover(loaded.records).unwrap();
+        if !accepted && fail_put {
+            assert!(root.inbox().is_empty(), "the failed put created no recipient copy");
+        }
+        let start = life(provider.clone(), root.inbox(), &journal);
+        for _ in 0..2 {
+            assert_eq!(start.agents.restore().await, (Vec::new(), Vec::new()));
+            assert_eq!(start.agents.deleted().len(), 1);
+            if accepted {
+                assert!(root.inbox().is_empty(), "the journal already accepted the stable key");
+            } else {
+                assert_eq!(root.inbox().pending_users(), [body.clone()]);
+            }
+        }
+        if !accepted {
+            let (tx, _rx) = bruh_core::event::channel();
+            assert!(root.run_pending(&tx).await.unwrap());
+        }
+    }
+}
+
+async fn hold_unread_request(agents: &Agents) -> Answer {
+    let entered = Arc::new(Notify::new());
+    *agents.shared.before_running_gate.lock().unwrap() = Some(SettlementGate {
+        name: "worker".into(),
+        entered: entered.clone(),
+        release: Arc::new(Notify::new()),
+    });
+    let answer = agents.ask(ROOT, "worker", "question").unwrap();
+    tokio::time::timeout(Duration::from_secs(30), entered.notified()).await.unwrap();
+    answer
 }
 
 #[tokio::test]

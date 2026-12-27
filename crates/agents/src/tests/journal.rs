@@ -125,18 +125,18 @@ fn an_agents_journal_is_the_live_one_by_its_name_else_the_latest_deleted() {
         deleted,
         created,
     };
-    write_manifest(
-        &agents_dir(&root),
-        &[
-            spec("helper", 1, true),
-            spec("helper", 2, false),
-            spec("helper", 3, true),
-            spec("gone", 5, true),
-            spec("gone", 9, true),
-            spec("gone", 7, true),
-        ],
-    )
-    .unwrap();
+    let agents = agents_dir(&root);
+    std::fs::create_dir_all(&agents).unwrap();
+    // Legacy manifests contain plain specs, without deletion reply intents.
+    let legacy = serde_json::to_vec(&[
+        spec("helper", 1, true),
+        spec("helper", 2, false),
+        spec("helper", 3, true),
+        spec("gone", 5, true),
+        spec("gone", 9, true),
+        spec("gone", 7, true),
+    ]).unwrap();
+    std::fs::write(agents.join(MANIFEST), legacy).unwrap();
     let journal = |name: &str| journal_of(&root, name).unwrap();
     assert_eq!(journal("helper"), Some(dir.path().join("helper-2.jsonl")));
     assert_eq!(journal("gone"), Some(dir.path().join("gone-9.jsonl")));
