@@ -31,13 +31,13 @@ inductive Outcome where
 
 /-- What a tool result item says about its call.
 
-* `real`: the tool returned it (`Agent::commit_result`, `crates/core/src/agent.rs:2368`).
+* `real`: the tool returned it (`Agent::commit_result`, `crates/core/src/agent.rs:2371`).
 * `lost`: recovery answered a call that may have run (`durable::LOST`,
-  `crates/core/src/agent.rs:1286-1292`, `Synthetic::MayHaveRun`).
+  `crates/core/src/agent.rs:1287-1293`, `Synthetic::MayHaveRun`).
 * `interrupted`: a repair invented for a turn that was ended, not continued
   (`State::repair_with`, `crates/core/src/state.rs:488-510`).
 * `cutOff`: a supervised command's own report that it started and never
-  finished (`crates/core/src/tools/bash.rs:942-950`).
+  finished (`crates/core/src/tools/bash.rs:947-955`).
 * `refused`: the router's report that the call did not run, because the
   computer the agent is attached to is not connected (`Routed::target`,
   `crates/computers/src/lib.rs:1414`). -/
@@ -160,7 +160,7 @@ progress. `Suspended` resets it too (`crates/core/src/durable.rs:175-176`): only
 exits that are not a graceful hand-off count toward the bound.
 
 Compaction is taken to change no unanswered call: it is only committed over
-complete history (`commit_projection`, `crates/core/src/agent.rs:3718-3752`, refuses malformed
+complete history (`commit_projection`, `crates/core/src/agent.rs:3727-3761`, refuses malformed
 history; `State::replace_history`, `crates/core/src/state.rs:279-289`, refuses while tools
 run), so the calls it drops are answered ones. -/
 def D.apply (d : D) : Rec → D

@@ -3,10 +3,10 @@ import Bruh.Config.Basic
 /-!
 # The tool registry: sources, catalog snapshots, exposure
 
-Model of `crates/core/src/tool.rs:2428-2926` (`Inner`, `Definitions`,
+Model of `crates/core/src/tool.rs:2472-2970` (`Inner`, `Definitions`,
 `Registry`, `rebuild`, `advertisement`) and of the request boundary in
-`crates/core/src/agent.rs:1992-2008, 2261` and
-`crates/core/src/execution.rs:242, 660-668`.
+`crates/core/src/agent.rs:1994-2010, 2263` and
+`crates/core/src/execution.rs:242, 666-674`.
 
 Three parts:
 
@@ -16,11 +16,11 @@ Three parts:
 * `Loop`: one snapshot per model step.
 
 Not modelled: executors themselves (`Arc<dyn Tool>`), schemas, the lazily
-computed advertisement text (`advertised: OnceLock`, core/src/tool.rs:2249), built-in
-reconfiguration (including the read cap, `BuiltinSettings`, core/src/tool.rs:2061-2073;
-`Tool::configure`, core/src/tool.rs:2791-2811; assumed to keep names),
+computed advertisement text (`advertised: OnceLock`, core/src/tool.rs:2293), built-in
+reconfiguration (including the read cap, `BuiltinSettings`, core/src/tool.rs:2105-2117;
+`Tool::configure`, core/src/tool.rs:2835-2855; assumed to keep names),
 and the producers a child agent's registry mounts instead of copying their
-tools (`inherited`, core/src/tool.rs:2433-2434, 2628-2646): for the one there is, see
+tools (`inherited`, core/src/tool.rs:2477-2478, 2672-2690): for the one there is, see
 `Bruh.Config.Mcp.Mounts`.
 -/
 
@@ -30,50 +30,50 @@ open Bruh.Config (upd upd_same upd_other)
 
 /-! ## Exposure -/
 
-/-- One catalog entry as `rebuild` sees it (core/src/tool.rs:2849-2872). -/
+/-- One catalog entry as `rebuild` sees it (core/src/tool.rs:2893-2916). -/
 structure Entry where
-  /-- `Tool::coordinator().is_some()` (core/src/tool.rs:1927): it can carry nested tools. -/
+  /-- `Tool::coordinator().is_some()` (core/src/tool.rs:1971): it can carry nested tools. -/
   coord : Bool
-  /-- `Tool::supports_nested()` (core/src/tool.rs:1933). -/
+  /-- `Tool::supports_nested()` (core/src/tool.rs:1977). -/
   nestable : Bool
-  /-- The publishing source asked for `Exposure::Nested` (core/src/tool.rs:2854, 2858). -/
+  /-- The publishing source asked for `Exposure::Nested` (core/src/tool.rs:2898, 2902). -/
   srcNested : Bool
   /-- The application policy is `DirectOnly(names)` and `names` does not list
-  this tool (core/src/tool.rs:2864). -/
+  this tool (core/src/tool.rs:2908). -/
   policyNested : Bool
 
-/-- Effective nested exposure (core/src/tool.rs:2863-2869). -/
+/-- Effective nested exposure (core/src/tool.rs:2907-2913). -/
 def Entry.nested (e : Entry) : Bool :=
   (e.srcNested || e.policyNested) && !e.coord && e.nestable
 
 /-- A coordinator that carries the nested tools: not nested itself
-(core/src/tool.rs:2873-2877). -/
+(core/src/tool.rs:2917-2921). -/
 def Entry.carrier (e : Entry) : Bool := !e.nested && e.coord
 
 /-- A snapshot's tools: named entries. Models `CatalogSnapshot.tools`
-(core/src/tool.rs:2239). -/
+(core/src/tool.rs:2283). -/
 abbrev Catalog := List (Nat × Entry)
 
-/-- `!coordinators.is_empty()` (core/src/tool.rs:2245, 2309, 2345). -/
+/-- `!coordinators.is_empty()` (core/src/tool.rs:2289, 2353, 2389). -/
 def carried (c : Catalog) : Bool := c.any (fun p => p.2.carrier)
 
-/-- Whether the provider advertisement lists the entry (core/src/tool.rs:2890-2926):
+/-- Whether the provider advertisement lists the entry (core/src/tool.rs:2934-2970):
 `advertisement` returns every tool when nothing is carried or nothing is nested,
 and otherwise the tools that are not nested. That is: an entry is left out
 exactly when it is nested and some coordinator carries it. -/
 def advertised (c : Catalog) (e : Entry) : Bool := !(carried c && e.nested)
 
 /-- Whether a direct call reaches the entry. `Invocation::admit` refuses a
-direct call exactly when `nested_only` answers (core/src/execution.rs:668; core/src/tool.rs:2344-2347:
+direct call exactly when `nested_only` answers (core/src/execution.rs:674; core/src/tool.rs:2388-2391:
 `nested.contains(name) && !coordinators.is_empty()`). -/
 def directCallable (c : Catalog) (e : Entry) : Bool := !(e.nested && carried c)
 
 /-- **A coordinator is never nested**, whatever its source or the application
-policy asks for (core/src/tool.rs:2861-2866). -/
+policy asks for (core/src/tool.rs:2905-2910). -/
 theorem coordinator_never_nested (e : Entry) (h : e.coord = true) : e.nested = false := by
   simp [Entry.nested, h]
 
-/-- **An executor that refuses nesting stays direct** (core/src/tool.rs:2866). -/
+/-- **An executor that refuses nesting stays direct** (core/src/tool.rs:2910). -/
 theorem non_nestable_never_nested (e : Entry) (h : e.nestable = false) : e.nested = false := by
   simp [Entry.nested, h]
 
@@ -119,57 +119,57 @@ theorem no_stranded_tool (c : Catalog) (p : Nat × Entry) (_hp : p ∈ c) :
 
 /-! ## Sources -/
 
-/-- The registry's sources. Models `Inner` (core/src/tool.rs:2429-2444) without
+/-- The registry's sources. Models `Inner` (core/src/tool.rs:2473-2488) without
 exposure, which the previous section covers. A source's set is a set of names:
 a `ToolSet` that repeats a name is refused before anything else
-(`entries`, core/src/tool.rs:2746-2755), so it never reaches this state. -/
+(`entries`, core/src/tool.rs:2790-2799), so it never reaches this state. -/
 structure Reg where
-  /-- `next_source` (core/src/tool.rs:2430). -/
+  /-- `next_source` (core/src/tool.rs:2474). -/
   next : Nat
-  /-- `sources` (core/src/tool.rs:2435): a live source and the names it publishes. -/
+  /-- `sources` (core/src/tool.rs:2479): a live source and the names it publishes. -/
   src : Nat → Option (Nat → Bool)
-  /-- `keep` (core/src/tool.rs:2438): the selection installed by `retain`. -/
+  /-- `keep` (core/src/tool.rs:2482): the selection installed by `retain`. -/
   keep : Option (Nat → Bool)
-  /-- `catalog.revision` (core/src/tool.rs:2238, 2879). -/
+  /-- `catalog.revision` (core/src/tool.rs:2282, 2923). -/
   revision : Nat
 
 /-- Source `i` currently publishes name `n`: an entry of `sources`
-(`core/src/tool.rs:2435`). -/
+(`core/src/tool.rs:2479`). -/
 def Owns (r : Reg) (i n : Nat) : Prop := ∃ U, r.src i = some U ∧ U n = true
 
-/-- `reject_collisions` passes (core/src/tool.rs:2813-2828): no source other than
+/-- `reject_collisions` passes (core/src/tool.rs:2857-2872): no source other than
 `replacing` publishes a name of `T`. -/
 def NoCollision (r : Reg) (replacing : Option Nat) (T : Nat → Bool) : Prop :=
   ∀ n, T n = true → ∀ j, replacing ≠ some j → ¬ Owns r j n
 
-/-- The name is in the catalog `rebuild` produces (core/src/tool.rs:2849-2857): some
+/-- The name is in the catalog `rebuild` produces (core/src/tool.rs:2893-2901): some
 source publishes it and the selection, if any, keeps it. -/
 def InCatalog (r : Reg) (n : Nat) : Prop :=
   (∃ i, Owns r i n) ∧ ∀ K, r.keep = some K → K n = true
 
 /-- Registry operations that are accepted. A rejected operation
-(`Rejected::DuplicateName`, `SourceClosed`, core/src/tool.rs:2000-2008) is the absence of
-a transition: every check precedes the first mutation (core/src/tool.rs:2499-2509,
-2559-2562). -/
+(`Rejected::DuplicateName`, `SourceClosed`, core/src/tool.rs:2044-2052) is the absence of
+a transition: every check precedes the first mutation (core/src/tool.rs:2543-2553,
+2603-2606). -/
 inductive Step : Reg → Reg → Prop where
-  /-- `Registry::register_set` (core/src/tool.rs:2558-2573). -/
+  /-- `Registry::register_set` (core/src/tool.rs:2602-2617). -/
   | register {r : Reg} (T : Nat → Bool) (h : NoCollision r none T) :
       Step r { r with next := r.next + 1, src := upd r.src r.next (some T), revision := r.revision + 1 }
-  /-- `Definitions::set` (core/src/tool.rs:2498-2514). -/
+  /-- `Definitions::set` (core/src/tool.rs:2542-2558). -/
   | set {r : Reg} (i : Nat) (T : Nat → Bool) {U : Nat → Bool} (hl : r.src i = some U)
       (h : NoCollision r (some i) T) :
       Step r { r with src := upd r.src i (some T), revision := r.revision + 1 }
-  /-- `Definitions::close` on a live source (core/src/tool.rs:2465-2474). -/
+  /-- `Definitions::close` on a live source (core/src/tool.rs:2509-2518). -/
   | close {r : Reg} (i : Nat) {U : Nat → Bool} (hl : r.src i = some U) :
       Step r { r with src := upd r.src i none, revision := r.revision + 1 }
-  /-- `Registry::retain` (core/src/tool.rs:2695-2710). -/
+  /-- `Registry::retain` (core/src/tool.rs:2739-2754). -/
   | retain {r : Reg} (K : Nat → Bool) :
       Step r { r with keep := some K, revision := r.revision + 1 }
-  /-- `Registry::include_in_retain` (core/src/tool.rs:2717-2723). -/
+  /-- `Registry::include_in_retain` (core/src/tool.rs:2761-2767). -/
   | includeName {r : Reg} (n : Nat) {K : Nat → Bool} (hk : r.keep = some K) :
       Step r { r with keep := some (fun x => K x || decide (x = n)), revision := r.revision + 1 }
 
-/-- `Registry::new()` (core/src/tool.rs:2544-2546). -/
+/-- `Registry::new()` (core/src/tool.rs:2588-2590). -/
 def empty : Reg := { next := 0, src := fun _ => none, keep := none, revision := 0 }
 
 /-- Proof-side: states reachable from `empty`. -/
@@ -285,15 +285,15 @@ theorem inv_of_reachable {r : Reg} (h : Reachable r) : Inv r := by
 
 /-- **A model-visible name has exactly one owner.** However sources publish,
 republish and close, no two live sources publish the same name, so a snapshot
-maps each name to one definition and one executor (core/src/tool.rs:2813-2828). -/
+maps each name to one definition and one executor (core/src/tool.rs:2857-2872). -/
 theorem name_has_one_owner {r : Reg} (h : Reachable r) {i j n : Nat} (hi : Owns r i n)
     (hj : Owns r j n) : i = j :=
   (inv_of_reachable h).unique i j n hi hj
 
 /-- **A closed source stays closed.** Once a source identifier that was handed
 out has no set, no operation gives it one again: `set` on it is refused
-(`SourceClosed`, core/src/tool.rs:2506-2508) and identifiers are never reused
-(core/src/tool.rs:2561-2563). A stale `Definitions` clone cannot resurrect it. -/
+(`SourceClosed`, core/src/tool.rs:2550-2552) and identifiers are never reused
+(core/src/tool.rs:2605-2607). A stale `Definitions` clone cannot resurrect it. -/
 theorem closed_source_stays_closed {r r' : Reg} (hs : Step r r') {i : Nat} (hlt : i < r.next)
     (hc : r.src i = none) : r'.src i = none := by
   cases hs with
@@ -324,7 +324,7 @@ theorem next_mono {r r' : Reg} (hs : Step r r') : r.next ≤ r'.next := by
 
 /-- **Selection is persistent policy.** A name that the selection does not keep
 is in no catalog, whatever is published afterwards: only `retain` and
-`include_in_retain` change what is kept (core/src/tool.rs:2693-2694, 2856). -/
+`include_in_retain` change what is kept (core/src/tool.rs:2737-2738, 2900). -/
 theorem selection_filters_every_publication {r : Reg} {K : Nat → Bool} (hk : r.keep = some K)
     {n : Nat} (hn : K n = false) : ¬ InCatalog r n := by
   intro h
@@ -344,35 +344,35 @@ theorem publication_keeps_selection {r r' : Reg} (hs : Step r r')
 /-! ## One snapshot per model step -/
 
 /-- The agent loop's view of the registry during one model step. `C` is a whole
-`CatalogSnapshot` value (core/src/tool.rs:2236-2250), which is immutable: `Arc`s of maps
-that `rebuild` replaces rather than mutates (core/src/tool.rs:2878-2885). -/
+`CatalogSnapshot` value (core/src/tool.rs:2280-2294), which is immutable: `Arc`s of maps
+that `rebuild` replaces rather than mutates (core/src/tool.rs:2922-2929). -/
 structure Loop (C : Type) where
-  /-- The registry's current catalog (`inner.catalog`, core/src/tool.rs:2443). -/
+  /-- The registry's current catalog (`inner.catalog`, core/src/tool.rs:2487). -/
   live : C
   /-- The snapshot of the step in progress (`let catalog = self.tools.snapshot()`,
-  core/src/agent.rs:1995), kept until its calls are settled (core/src/agent.rs:2261). -/
+  core/src/agent.rs:1997), kept until its calls are settled (core/src/agent.rs:2263). -/
   pinned : Option C
   /-- Ghost: the catalog whose `specs()` went into the provider request
-  (core/src/agent.rs:2005-2007). -/
+  (core/src/agent.rs:2007-2009). -/
   advertised : Option C
   /-- Ghost: the catalog the most recent call was routed through
-  (`Invocation.catalog`, core/src/agent.rs:2645; core/src/execution.rs:660). -/
+  (`Invocation.catalog`, core/src/agent.rs:2651; core/src/execution.rs:666). -/
   routed : Option C
 
-/-- Steps of the loop (`core/src/agent.rs:1995-2008`, `core/src/agent.rs:2261`)
+/-- Steps of the loop (`core/src/agent.rs:1997-2010`, `core/src/agent.rs:2263`)
 and of everything that publishes concurrently. -/
 inductive LStep {C : Type} : Loop C → Loop C → Prop where
-  /-- Any source publishes, or the policy changes, at any time (core/src/tool.rs:2498, 2830). -/
+  /-- Any source publishes, or the policy changes, at any time (core/src/tool.rs:2542, 2874). -/
   | publish {l : Loop C} (c : C) : LStep l { l with live := c }
-  /-- The step takes its snapshot and builds the request from it (core/src/agent.rs:1995-2008). -/
+  /-- The step takes its snapshot and builds the request from it (core/src/agent.rs:1997-2010). -/
   | begin {l : Loop C} (h : l.pinned = none) :
       LStep l { l with pinned := some l.live, advertised := some l.live, routed := none }
-  /-- A call of the response, direct or nested, is routed (core/src/agent.rs:2316-2323, 2645). -/
+  /-- A call of the response, direct or nested, is routed (core/src/agent.rs:2318-2325, 2651). -/
   | call {l : Loop C} {c : C} (h : l.pinned = some c) : LStep l { l with routed := some c }
-  /-- Every call is settled; the snapshot is dropped (core/src/agent.rs:2261-2262). -/
+  /-- Every call is settled; the snapshot is dropped (core/src/agent.rs:2263-2264). -/
   | finish {l : Loop C} : LStep l { l with pinned := none, advertised := none, routed := none }
 
-/-- Between steps, before `core/src/agent.rs:1995`: nothing pinned. -/
+/-- Between steps, before `core/src/agent.rs:1997`: nothing pinned. -/
 def LInit {C : Type} (l : Loop C) : Prop :=
   l.pinned = none ∧ l.advertised = none ∧ l.routed = none
 

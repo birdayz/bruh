@@ -47,8 +47,10 @@ agent's executor with its exits, hand-offs and recoveries: the calls and turns
 of RFC 0035's TLA+ model (`docs/rfcs/0035-durable-execution/DurableExecution.tla`),
 with the transitions the code takes. `Safety` is its
 invariant and `Guarantees` what follows from it; `Target` is where calls run;
-`Replay`, `CrashLoop`, `Phase`, `Inbox`, `Tasks` and `Liveness` are the rest. The model is one journal with one executor
-at a time (the lease is assumed), unique call ids, and a call as an id with an
+`Replay`, `CrashLoop`, `Phase`, `Inbox`, `Tasks` and `Liveness` are the rest of
+the single-journal development. `Awaited` follows a staged reply between two
+agents, from its inbox write to acceptance or replay. The executor model is one
+journal with one executor at a time (the lease is assumed), unique call ids, and a call as an id with an
 effect class; the provider and the working index are outside. The machine
 commits a result when its call returns, also while a sibling of its group
 still runs: the step is enabled then

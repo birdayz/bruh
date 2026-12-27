@@ -510,7 +510,7 @@ theorem foreground_recheck_starts (s : State) (i : Nat) (t : Task)
   simp [hc, ht, hq, apply, getElem?_modAt_eq,
     hi, Task.start, hw, hp, hv, hasPermit, poolOf, room, show (Pool.fg != Pool.coord) = true by decide]
 
-/-- A script awaits one more call (crates/core/src/execution.rs:1536-1553). Try the
+/-- A script awaits one more call (crates/core/src/execution.rs:1546-1563). Try the
     foreground permit, then the background one if the handoff won. -/
 def nestedCall (j i : Nat) : List Act :=
   [.spawnNested j, .install i, .start i, .requeue i, .start i]

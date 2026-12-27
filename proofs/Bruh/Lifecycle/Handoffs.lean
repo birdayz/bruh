@@ -7,12 +7,12 @@
   and the worker can still return it through `Settle::lost` (#136).
 
   `close_for_result` ends the table and releases its holds but leaves those
-  replies for the worker (`Ending`, crates/core/src/execution.rs:775-797, task.rs:1268-1273).
+  replies for the worker (`Ending`, crates/core/src/execution.rs:781-803, task.rs:1268-1273).
   Failure resolves them before result publication, success after storage;
   an early return drops the guard (task.rs:1378-1394, 1406-1440).
 
   Each step is a lock section, counting the cleanup it assigns, not when
-  each destructor or callback runs outside the lock (handoffs.rs:263-307).
+  each destructor or callback runs outside the lock (handoffs.rs:279-323).
   Readiness, whether a take exceeds the budget and the worker's outcome are
   inputs. We do not model bytes, the presentation cache (`watched`), the
   effect of a callback on an inbox, or the task table's result race here.
@@ -24,39 +24,39 @@ namespace Bruh.Lifecycle.Handoffs
 open Bruh.Lifecycle
 
 /-- How a value leaves the waiting set (`insert`, `poll`, `end`;
-    handoffs.rs:110-125, 143-176, 236-250). -/
+    handoffs.rs:116-131, 149-182, 252-266). -/
 inductive Fate where
   | waiting | taken | overflow | dropped | givenBack
   deriving DecidableEq, Repr
 
-/-- One ticket (`values`, `settles` and `taken`, handoffs.rs:58-68).
+/-- One ticket (`values`, `settles` and `taken`, handoffs.rs:64-74).
     Keep a ghost entry even after removal, including for a refused offer. -/
 structure Value where
   fate : Fate := .waiting
   ready : Bool := false
-  /-- Put with a `Settle` (handoffs.rs:99-108). -/
+  /-- Put with a `Settle` (handoffs.rs:105-114). -/
   provisional : Bool := false
   /-- Ghost: exits from the waiting set, or rejection on arrival. -/
   exits : Nat := 0
-  /-- `some true`: kept; `some false`: `Settle::lost` (handoffs.rs:38-43). -/
+  /-- `some true`: kept; `some false`: `Settle::lost` (handoffs.rs:38-49). -/
   decision : Option Bool := none
   /-- Ghost: how often a take was kept or recovered. -/
   decisions : Nat := 0
   deriving DecidableEq, Repr
 
-/-- What became of a hold (`Release`, handoffs.rs:31-36, 280-288). -/
+/-- What became of a hold (`Release`, handoffs.rs:31-36, 296-304). -/
 inductive HoldFate where
   | held | released | dropped | givenBack
   deriving DecidableEq, Repr
 
-/-- What closed the table *first* (`end`, handoffs.rs:202-227, 236-250).
+/-- What closed the table *first* (`end`, handoffs.rs:218-243, 252-266).
     Failure, like a successful return, releases rather than drops holds. -/
 inductive End where
   | running | finished | cancelled
   deriving DecidableEq, Repr
 
-/-- The table (`State`, handoffs.rs:58-75). `verdict` records the first
-    non-preserving `end` and whether it keeps takes (`Ending`, handoffs.rs:309-336). -/
+/-- The table (`State`, handoffs.rs:64-81). `verdict` records the first
+    non-preserving `end` and whether it keeps takes (`Ending`, handoffs.rs:325-352). -/
 structure State where
   ended : End := .running
   values : List Value := []
@@ -66,7 +66,7 @@ structure State where
   deriving DecidableEq, Repr
 
 /-- Table operations (`put`, `put_settled`, `hold`, `poll` and the four
-    endings, handoffs.rs:93-136, 143-176, 202-227). -/
+    endings, handoffs.rs:99-142, 149-182, 218-243). -/
 inductive Act where
   | put (provisional : Bool)
   | arrive (i : Nat)
@@ -79,11 +79,11 @@ inductive Act where
   deriving DecidableEq, Repr
 
 /-- The ready reply that exceeds the budget goes straight to `lost`,
-    without being observed (`poll`, handoffs.rs:151-169). -/
+    without being observed (`poll`, handoffs.rs:157-175). -/
 def Value.overflows (overBudget : Bool) (v : Value) : Bool :=
   v.fate == .waiting && v.ready && v.provisional && overBudget
 
-/-- The live table polls one ticket (handoffs.rs:143-176). -/
+/-- The live table polls one ticket (handoffs.rs:149-182). -/
 def Value.poll (overBudget : Bool) (v : Value) : Value :=
   if v.overflows overBudget then
     { v with fate := .overflow, exits := v.exits + 1, decision := some false,
@@ -92,7 +92,7 @@ def Value.poll (overBudget : Bool) (v : Value) : Value :=
   else v
 
 /-- `end` drops waiting values and optionally drains provisional takes
-    for `Ended::cleanup` (handoffs.rs:236-250, 277-300). `none` is
+    for `Ended::cleanup` (handoffs.rs:252-266, 293-316). `none` is
     `preserve_taken`: only the worker will decide them. -/
 def Value.cleanup (verdict : Option Bool) (v : Value) : Value :=
   if v.fate == .waiting then { v with fate := .dropped, exits := v.exits + 1 }
@@ -100,11 +100,11 @@ def Value.cleanup (verdict : Option Bool) (v : Value) : Value :=
     { v with decision := verdict, decisions := v.decisions + 1 }
   else v
 
-/-- `Handoffs::ended` (handoffs.rs:230-232). -/
+/-- `Handoffs::ended` (handoffs.rs:246-248). -/
 def isEnded (s : State) : Bool := s.ended != .running
 
-/-- `end` and the disposition its caller chooses (handoffs.rs:202-227,
-    236-250, 280-297). After the first non-preserving end the lists are
+/-- `end` and the disposition its caller chooses (handoffs.rs:218-243,
+    252-266, 296-313). After the first non-preserving end the lists are
     empty. A repeated cleanup then has nothing to do. -/
 def close (s : State) (cancelled : Bool) (verdict : Option Bool) : State :=
   if s.verdict.isSome then s
@@ -115,8 +115,8 @@ def close (s : State) (cancelled : Bool) (verdict : Option Bool) : State :=
       if h == .held then (if cancelled then .dropped else .released) else h)
     verdict := verdict }
 
-/-- One step under the table lock (handoffs.rs:110-125, 129-136, 143-176,
-    202-227). `finish` can be called without `close_for_result` by other
+/-- One step under the table lock (handoffs.rs:116-131, 135-142, 149-182,
+    218-243). `finish` can be called without `close_for_result` by other
     users of the table. The budget forces recovery even then. -/
 def apply (s : State) : Act → State
   | .put p =>

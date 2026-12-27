@@ -327,8 +327,8 @@ inductive Party where
   /-- A leaf operation waiting for a permit of its pool (task.rs:1279-1306, 1331-1354). -/
   | queuedLeaf
   /-- A nested call's admission step, or a script's process or filesystem
-      runner: tracked, but without a permit (crates/core/src/execution.rs:929-1024,
-      1056-1071, 1264-1278). -/
+      runner: tracked, but without a permit (crates/core/src/execution.rs:939-1034,
+      1066-1081, 1274-1288). -/
   | trackedCall
   /-- An interpreter running guest code (holds an admission). -/
   | interpreterRunning
@@ -347,14 +347,14 @@ inductive WaitsFor : Party → Party → Prop where
   /-- A queued operation waits for a permit a running one holds
       (`acquire_owned`, task.rs:1279-1306, 1331-1354). -/
   | queued_holder : WaitsFor .queuedLeaf .permitHolder
-  /-- Gates and the tool's own I/O (crates/core/src/execution.rs:714-726, 933, 1265-1268). -/
+  /-- Gates and the tool's own I/O (crates/core/src/execution.rs:720-732, 943, 1275-1278). -/
   | tracked_external : WaitsFor .trackedCall .external
   /-- Guest code runs until it yields, is interrupted, or meets its wall
       deadline (interrupt handler, crates/script/src/lib.rs:1135-1137). -/
   | running_external : WaitsFor .interpreterRunning .external
   /-- `wait_sync` waits for the answer to its `Process`/`Fs` request
       (crates/script/src/lib.rs:1904-1943 →
-      crates/core/src/execution.rs:1663-1682, 1035-1072). -/
+      crates/core/src/execution.rs:1673-1692, 1045-1082). -/
   | sync_tracked : WaitsFor .interpreterSync .trackedCall
   /-- `reacquire` and the first `acquire_owned` wait for an admission held by
       an interpreter that runs or is in `execSync` (lib.rs:643-648, 1055-1069). -/

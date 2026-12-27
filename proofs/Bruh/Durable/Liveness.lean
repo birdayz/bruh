@@ -211,7 +211,7 @@ theorem internal_decreases {s s' : St} (hi : Inv T s) (l : List Id)
 
 /-- **A result is committed beside a running sibling.** When a call of a
 group has returned and another call of the group is still running, the result
-can be committed at once (`run_calls`, `crates/core/src/agent.rs:2339-2341`):
+can be committed at once (`run_calls`, `crates/core/src/agent.rs:2341-2343`):
 the sibling is still flying afterwards, with no result. -/
 theorem result_commits_beside_a_running_sibling {s : St} (c d : Id) (k : Res)
     (ha : s.v.alive = true) (hf : s.v.flying c = true) (hr : s.v.ret c = some k)
