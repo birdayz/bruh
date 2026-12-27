@@ -358,6 +358,11 @@ async fn unreadable_manifest_is_not_overwritten_and_save_failures_emit_events() 
             && matches!(ev.as_ref(), Event::Error(msg) if msg.contains("unreadable manifest"))),
         "{seen:?}"
     );
+    assert_eq!(agents.delete(None, "fresh").unwrap(), ["fresh"]);
+    assert!(agents.entry("fresh").is_none());
+    assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|(who, ev)| {
+        who == ROOT && matches!(ev.as_ref(), Event::Error(msg) if msg.contains("unreadable manifest"))
+    }));
     agents.shutdown(bruh_core::process::GRACE).await;
     assert_eq!(std::fs::read(&manifest_path).unwrap(), corrupt);
 
@@ -580,6 +585,25 @@ async fn restore_leaves_an_agent_a_message_is_reviving_to_that_revive() {
     assert_eq!(names(&agents), ["first", "second"]);
     assert!(agents.unopened().is_empty());
     assert_eq!(factory.opened("second"), 1);
+}
+
+#[tokio::test]
+async fn deleting_during_a_restore_cannot_resurrect_the_agent() {
+    let (s, providers) = setup();
+    saved(&s, &["worker"]).await;
+    let factory = Arc::new(Gated::new(providers, &["worker"]));
+    let agents = agents_with(factory.clone(), &s);
+    let restoring = tokio::spawn({
+        let agents = agents.clone();
+        async move { agents.restore().await }
+    });
+    factory.building("worker").await;
+    assert_eq!(agents.delete(None, "worker").unwrap(), ["worker"]);
+    factory.release("worker");
+    assert!(finished(restoring).await.0.is_empty());
+    assert!(agents.entry("worker").is_none());
+    assert!(agents.unopened().is_empty());
+    assert!(manifest(&s)[0].deleted);
 }
 
 #[tokio::test]

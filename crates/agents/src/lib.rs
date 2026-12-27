@@ -74,6 +74,33 @@ pub struct Spec {
     pub created: u64,
 }
 
+/// Keep the manifest's existing flat agent records. A deleted record can also
+/// carry replies until the recipient journal or its inbox owns their keys.
+#[derive(Clone, Serialize, Deserialize)]
+struct ManifestEntry {
+    #[serde(flatten)]
+    spec: Spec,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    deletion_replies: Vec<DeletionReply>,
+}
+
+impl From<Spec> for ManifestEntry {
+    fn from(spec: Spec) -> Self {
+        Self {
+            spec,
+            deletion_replies: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct DeletionReply {
+    /// A grouped reply uses its lowest request number; a forward has none.
+    request: Option<u64>,
+    journal: PathBuf,
+    body: String,
+}
+
 /// An execution location, distinct from controller-side storage and context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Location {
@@ -454,6 +481,8 @@ struct Shared {
     send_order_waiting: Mutex<Option<Arc<Notify>>>,
     #[cfg(test)]
     before_message_admission: Mutex<Option<MessageAdmissionGate>>,
+    #[cfg(test)]
+    before_suspend_close_gate: Mutex<Option<SettlementGate>>,
 }
 
 #[cfg(test)]
@@ -591,6 +620,8 @@ struct Table {
     generation: u64,
     root: Option<Inbox>,
     root_generation: u64,
+    /// Exact requester identity for this incarnation of the root inbox.
+    root_journal: Option<PathBuf>,
     /// Where this session's agents keep their journals and manifest.
     dir: Option<PathBuf>,
     /// A suspension has taken its snapshot: no more agents may be installed.
@@ -607,7 +638,7 @@ struct Table {
     /// the reserving token: no other creation may take one meanwhile.
     building: Vec<(String, u64)>,
     /// Deleted this session, for the record and the panel.
-    gone: Vec<Spec>,
+    gone: Vec<ManifestEntry>,
     /// True when `read_manifest` failed on restore; later saves refuse to
     /// overwrite the unreadable manifest on disk.
     manifest_unreadable: bool,
@@ -882,6 +913,8 @@ impl Agents {
             send_order_waiting: Mutex::new(None),
             #[cfg(test)]
             before_message_admission: Mutex::new(None),
+            #[cfg(test)]
+            before_suspend_close_gate: Mutex::new(None),
         });
         Agents {
             _owner: Some(Arc::new(Owner(shared.clone()))),
@@ -949,6 +982,8 @@ impl Agents {
         for suspension in &suspensions {
             suspension.requested.send_replace(true);
         }
+        #[cfg(test)]
+        wait_at_gate(&self.shared.before_suspend_close_gate, ROOT).await;
         let slots = self.shared.close();
         // A driver acknowledges once its agent no longer commits anything, so
         // no journal write races the processes' retirement below.
@@ -1087,7 +1122,9 @@ impl Agents {
         table.prefetched.clear();
         table.building.clear();
         table.gone.clear();
-        table.root_generation = inbox.snapshot().generation;
+        let root = inbox.snapshot();
+        table.root_generation = root.generation;
+        table.root_journal = root.session_path;
         table.root = Some(inbox);
         table.dir = journal.map(agents_dir);
         table.next_colour = 0;
@@ -1136,17 +1173,10 @@ impl Agents {
         let Some(dir) = dir else {
             return (Vec::new(), Vec::new());
         };
-        let specs = match read_manifest(&dir) {
-            Ok(specs) => specs,
-            Err(error) => {
-                let mut table = self.shared.table.lock().unwrap();
-                if table.generation == generation {
-                    table.manifest_unreadable = true;
-                }
-                return (Vec::new(), vec![diagnostic_error(&error)]);
-            }
-        };
-        {
+        let specs = {
+            // Install the manifest snapshot before a concurrent delete can
+            // commit a newer one. A stale restore must not resurrect its agents.
+            let _saving = self.shared.save.lock().unwrap();
             let mut table = self.shared.table.lock().unwrap();
             if table.generation != generation {
                 return (
@@ -1154,23 +1184,31 @@ impl Agents {
                     vec!["the session changed while agents were being restored".into()],
                 );
             }
-            table.unopened = specs
-                .iter()
-                .filter(|spec| {
-                    !spec.deleted && !table.slots.iter().any(|slot| slot.spec.name == spec.name)
-                })
-                .cloned()
-                .collect();
-        }
+            let entries = match read_manifest_entries(&dir) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    table.manifest_unreadable = true;
+                    return (Vec::new(), vec![diagnostic_error(&error)]);
+                }
+            };
+            table.gone = entries.iter().filter(|entry| entry.spec.deleted).cloned().collect();
+            let specs: Vec<_> = entries.into_iter().filter_map(|entry| {
+                (!entry.spec.deleted).then_some(entry.spec)
+            }).collect();
+            table.unopened = specs.iter().filter(|spec| {
+                !table.slots.iter().any(|slot| slot.spec.name == spec.name)
+            }).cloned().collect();
+            if let Some(inbox) = table.root.clone() {
+                let root_generation = table.root_generation;
+                self.replay_deleted_replies(&mut table, &inbox, root_generation);
+            }
+            specs
+        };
         let mut restored = Vec::new();
         let mut failed = Vec::new();
         let mut journals = Prefetch::new(&self.shared, generation, &specs);
         // Parents first: the manifest is in creation order.
         for spec in specs {
-            if spec.deleted {
-                self.shared.table.lock().unwrap().gone.push(spec);
-                continue;
-            }
             // A message may have revived it meanwhile, or be reviving it,
             // with the journal opened for it here.
             let (open, reviving) = {
@@ -1785,8 +1823,16 @@ impl Agents {
             bail!("an agent called `{}` already exists", spec.name);
         }
         // Builders run concurrently; admission before the await is not enough.
-        if matches!(origin, Origin::Created { .. }) {
-            limits.check_capacity(table.slots.len())?;
+        match origin {
+            Origin::Created { .. } => limits.check_capacity(table.slots.len())?,
+            Origin::Restored { .. } => {
+                anyhow::ensure!(table.unopened.iter().any(|saved| {
+                    saved.name == spec.name && saved.created == spec.created && saved.journal == spec.journal
+                }), "`{}` is no longer saved as a live agent", spec.name);
+                let inbox = agent.inbox();
+                let generation = inbox.snapshot().generation;
+                self.replay_deleted_replies(&mut table, &inbox, generation);
+            }
         }
         let colour = table.next_colour;
         table.next_colour += 1;
@@ -2299,6 +2345,7 @@ impl Agents {
         life: Option<Life>,
         name: &str,
     ) -> Result<Vec<String>> {
+        let _saving = self.shared.save.lock().unwrap();
         let mut table = self.shared.table.lock().unwrap();
         if self
             .shared
@@ -2328,51 +2375,145 @@ impl Agents {
             .chain(table.unopened.iter().map(|spec| spec.name.clone()))
             .filter(|candidate| candidate == name || is_descendant(&table, candidate, name))
             .collect();
-        let mut removed = Vec::new();
-        let mut replies = Vec::new();
-        let (retired, kept): (Vec<Slot>, Vec<Slot>) = std::mem::take(&mut table.slots)
+        let durable_dir = table.dir.as_ref().filter(|_| !table.manifest_unreadable);
+        if table.manifest_unreadable && let Some(dir) = &table.dir {
+            // As with creation in an unreadable attachment, retire in memory
+            // without replacing the preserved manifest.
+            refused_manifest_save(&self.shared.events, ROOT, dir);
+        }
+        let (mut removed, mut kept): (Vec<_>, Vec<_>) = manifest_entries(&table)
+            .into_iter()
+            .partition(|entry| !entry.spec.deleted && doomed.contains(&entry.spec.name));
+        let mut transfers = BTreeMap::new();
+        for entry in &mut removed {
+            entry.spec.deleted = true;
+            if durable_dir.is_none() || entry.spec.journal.is_none() {
+                continue;
+            }
+            let Some(slot) = table.slots.iter().find(|slot| slot.spec.name == entry.spec.name) else {
+                continue;
+            };
+            let plan = deletion_transfers(&table, slot, &doomed);
+            entry.deletion_replies = plan.iter().map(|transfer| transfer.reply.clone()).collect();
+            transfers.insert(entry.spec.name.clone(), plan);
+        }
+        let synced = if let Some(dir) = durable_dir {
+            kept.extend(removed.iter().cloned());
+            kept.sort_by_key(|entry| entry.spec.created);
+            // Fail before removing any live state or publishing any outcome.
+            // Rename commits retirement and its complete reply backlog together.
+            let directory = replace_manifest(dir, &kept).inspect_err(|error| {
+                manifest_save_error(&self.shared.events, ROOT, dir, error);
+            }).context("could not commit agent deletion")?;
+            directory.sync_all().inspect_err(|error| {
+                manifest_save_error(&self.shared.events, ROOT, dir, error);
+            })
+        } else {
+            Ok(())
+        };
+        let (mut retired, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut table.slots)
             .into_iter()
             .partition(|slot| doomed.contains(&slot.spec.name));
         table.slots = kept;
-        let mut retired = retired;
-        for slot in &mut retired {
-            replies.push((
-                slot.spec.name.clone(),
-                slot.spec.parent.clone(),
-                std::mem::take(&mut slot.pending),
-                slot.held_forward.take().is_some(),
-
-            ));
-            let mut spec = slot.current_spec();
-            spec.deleted = true;
-            removed.push(spec);
+        let mut names: Vec<_> = retired.iter().map(|slot| slot.spec.name.clone()).collect();
+        table.unopened.retain(|spec| {
+            if doomed.contains(&spec.name) {
+                names.push(spec.name.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for name in &names {
+            table.unopened_errors.remove(name);
         }
-        let (unopened, kept): (Vec<Spec>, Vec<Spec>) = std::mem::take(&mut table.unopened)
-            .into_iter()
-            .partition(|spec| doomed.contains(&spec.name));
-        table.unopened = kept;
-        for mut spec in unopened {
-            table.unopened_errors.remove(&spec.name);
-            spec.deleted = true;
-            removed.push(spec);
-        }
+        let replies: Vec<_> = retired.iter_mut().map(|slot| (
+            slot.spec.name.clone(),
+            slot.spec.parent.clone(),
+            std::mem::take(&mut slot.pending),
+            slot.held_forward.take().is_some(),
+        )).collect();
         // Gone from the table now; their processes get their grace, then
         // their drivers end. Unopened agents own no running resources.
         retire_later(retired);
-        let names = removed.iter().map(|spec| spec.name.clone()).collect();
-        table.gone.extend(removed);
-        for (name, parent, requests, forward) in replies {
+        for (name, parent, pending, mut forward) in replies {
+            let entry = removed.iter_mut().find(|entry| entry.spec.name == name)
+                .expect("a retired slot has a tombstone");
             let text = format!("{name} was deleted");
-            let parent_answered = requests.iter().any(|request| request.from == parent);
-            reply_to(&table, &name, requests, Err(&text));
+            let parent_answered = pending.iter().any(|request| request.from == parent);
+            let mut pending: Vec<_> = pending.into_iter().map(Some).collect();
+            entry.deletion_replies.clear();
+            for transfer in transfers.remove(&name).unwrap_or_default() {
+                if transfer.positions.is_empty() {
+                    forward = false;
+                }
+                let mut first = transfer.positions.first().and_then(|index| pending[*index].take());
+                let waiter = first.as_mut().and_then(|request| request.waiter.as_mut())
+                    .map(|waiter| (waiter, text.as_str()));
+                let sent = synced.is_ok() && match publish_deletion_reply(
+                    &entry.spec, &transfer.reply, &transfer.inbox, transfer.generation, waiter,
+                ) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        self.deletion_reply_error(&name, &error);
+                        false
+                    }
+                };
+                if !sent {
+                    entry.deletion_replies.push(transfer.reply);
+                    // The manifest owns this reply. A local failure must not
+                    // route a substitute to the requester inbox.
+                    drop(first.map(Request::park_for_reopen));
+                }
+                // The rest of a grouped transfer have no open waiters.
+                for index in transfer.positions.into_iter().skip(1) {
+                    pending[index] = None;
+                }
+            }
+            reply_to(&table, &name, pending.into_iter().flatten().collect(), Err(&text));
             if forward && !parent_answered {
                 reply_to_one(&table, &name, &parent, &[], &text);
             }
         }
+        table.gone.extend(removed);
         drop(table);
-        self.save();
         self.touch();
+        synced.context("agents retired, but could not sync their tombstones")?;
         Ok(names)
+    }
+
+    fn deletion_reply_error(&self, name: &str, error: &anyhow::Error) {
+        let _ = self.shared.events.send((
+            ROOT.to_owned(),
+            Arc::new(Event::Error(format!("agents: deletion reply for {name} is still owed: {error:#}"))),
+        ));
+    }
+
+    fn replay_deleted_replies(&self, table: &mut Table, inbox: &Inbox, generation: u64) {
+        let Some(journal) = inbox.durable_journal_path() else { return };
+        if !table.gone.iter().any(|entry| entry.deletion_replies.iter().any(|reply| reply.journal == journal)) {
+            return;
+        }
+        let dir = table.dir.as_ref().expect("saved replies have a manifest");
+        // This may be a restart after a rename whose directory sync failed.
+        if let Err(error) = std::fs::File::open(dir).and_then(|dir| dir.sync_all()) {
+            self.deletion_reply_error("the saved agents", &error.into());
+            return;
+        }
+        for entry in &mut table.gone {
+            entry.deletion_replies.retain(|reply| {
+                if reply.journal != journal {
+                    return true;
+                }
+                match publish_deletion_reply(&entry.spec, reply, inbox, generation, None) {
+                    Ok(()) => false,
+                    Err(error) => {
+                        self.deletion_reply_error(&entry.spec.name, &error);
+                        true
+                    }
+                }
+            });
+        }
     }
 
     /// The human spoke: every paused agent may run again.
@@ -2581,7 +2722,7 @@ impl Agents {
 
     /// Agents deleted this session, oldest first.
     pub fn deleted(&self) -> Vec<Spec> {
-        self.shared.table.lock().unwrap().gone.clone()
+        self.shared.table.lock().unwrap().gone.iter().map(|entry| entry.spec.clone()).collect()
     }
 
     pub fn entry(&self, name: &str) -> Option<Entry> {
@@ -2621,13 +2762,7 @@ impl Agents {
         drop(table);
         let who = incarnation.map_or(ROOT, |(name, _)| name);
         if let Some(dir) = unreadable {
-            let _ = self.shared.events.send((
-                who.to_string(),
-                Arc::new(Event::Error(format!(
-                    "agents: refused to overwrite unreadable manifest in {}",
-                    dir.display()
-                ))),
-            ));
+            refused_manifest_save(&self.shared.events, who, &dir);
             return;
         }
         save_manifest(&self.shared.events, who, manifest);
@@ -2646,37 +2781,62 @@ pub struct Create {
     pub tools: Option<Vec<String>>,
 }
 
-fn snapshot_manifest(table: &Table) -> Option<(PathBuf, Vec<Spec>)> {
+fn manifest_entries(table: &Table) -> Vec<ManifestEntry> {
+    let mut entries = table.gone.clone();
+    entries.extend(table.unopened.iter().cloned().map(ManifestEntry::from));
+    entries.extend(table.slots.iter().map(|slot| ManifestEntry::from(slot.current_spec())));
+    entries
+}
+
+fn snapshot_manifest(table: &Table) -> Option<(PathBuf, Vec<ManifestEntry>)> {
     if table.manifest_unreadable {
         return None;
     }
     let dir = table.dir.clone()?;
-    if table.slots.is_empty() && table.gone.is_empty() && table.unopened.is_empty() {
+    let mut entries = manifest_entries(table);
+    if entries.is_empty() {
         return None;
     }
-    let mut specs = table.gone.clone();
-    specs.extend(table.unopened.iter().cloned());
-    specs.extend(table.slots.iter().map(Slot::current_spec));
-    specs.sort_by_key(|spec| spec.created);
-    Some((dir, specs))
+    entries.sort_by_key(|entry| entry.spec.created);
+    Some((dir, entries))
 }
 
 fn save_manifest(
     events: &tokio::sync::broadcast::Sender<(String, Arc<Event>)>,
     who: &str,
-    manifest: Option<(PathBuf, Vec<Spec>)>,
+    manifest: Option<(PathBuf, Vec<ManifestEntry>)>,
 ) {
     if let Some((dir, specs)) = manifest
         && let Err(error) = write_manifest(&dir, &specs)
     {
-        let _ = events.send((
-            who.to_string(),
-            Arc::new(Event::Error(format!(
-                "agents: could not save {}: {error:#}",
-                dir.display()
-            ))),
-        ));
+        manifest_save_error(events, who, &dir, &error);
     }
+}
+
+fn refused_manifest_save(
+    events: &tokio::sync::broadcast::Sender<(String, Arc<Event>)>,
+    who: &str,
+    dir: &Path,
+) {
+    let _ = events.send((
+        who.to_string(),
+        Arc::new(Event::Error(format!(
+            "agents: refused to overwrite unreadable manifest in {}",
+            dir.display()
+        ))),
+    ));
+}
+
+fn manifest_save_error(
+    events: &tokio::sync::broadcast::Sender<(String, Arc<Event>)>,
+    who: &str,
+    dir: &Path,
+    error: &dyn std::fmt::Display,
+) {
+    let _ = events.send((
+        who.to_string(),
+        Arc::new(Event::Error(format!("agents: could not save {}: {error:#}", dir.display()))),
+    ));
 }
 
 fn entry(slot: &Slot) -> Entry {
@@ -2790,12 +2950,95 @@ struct Owed {
 /// The reply key uses the stable journal basename (unique within the agent
 /// tree) and its request number; the recipient's journal owns the staged body.
 fn durable_reply_prefix(agent: &Agent) -> Option<String> {
-    let source = agent.session_path()?.file_stem()?.to_str()?;
+    reply_prefix_for(agent.session_path()?)
+}
+
+fn reply_prefix_for(journal: &Path) -> Option<String> {
+    let source = journal.file_stem()?.to_str()?;
     Some(format!("agent-reply:{source}:"))
 }
 
 fn durable_reply_key(agent: &Agent, id: u64) -> Option<String> {
     Some(format!("{}{id}", durable_reply_prefix(agent)?))
+}
+
+struct DeletionTransfer {
+    positions: Vec<usize>,
+    inbox: Inbox,
+    generation: u64,
+    reply: DeletionReply,
+}
+
+/// Snapshot routing before touching live requests. Group ordinary requests
+/// and those whose waiter was already released, as `reply_to` does. An open
+/// waiter needs its own key even if it is dropped before we can offer to it.
+fn deletion_transfers(table: &Table, slot: &Slot, doomed: &[String]) -> Vec<DeletionTransfer> {
+    let mut groups = BTreeMap::<&str, Vec<usize>>::new();
+    let mut routes = Vec::new();
+    for (index, request) in slot.pending.iter().enumerate() {
+        if request.waiter.as_ref().is_some_and(answer::Waiter::is_open) {
+            routes.push((request.from.as_str(), vec![index]));
+        } else {
+            groups.entry(&request.from).or_default().push(index);
+        }
+    }
+    routes.extend(groups);
+    if slot.held_forward.is_some() && !slot.pending.iter().any(|request| request.from == slot.spec.parent) {
+        routes.push((&slot.spec.parent, Vec::new()));
+    }
+    routes.into_iter().filter_map(|(requester, positions)| {
+        if doomed.iter().any(|name| name == requester) {
+            return None;
+        }
+        let inbox = inbox_of(table, requester)?;
+        let journal = inbox.durable_journal_path()?;
+        let generation = if requester == ROOT {
+            if table.root_journal.as_ref() != Some(&journal) { return None; }
+            table.root_generation
+        } else {
+            inbox.snapshot().generation
+        };
+        let name = &slot.spec.name;
+        let ids: Vec<_> = positions.iter().map(|index| slot.pending[*index].id).collect();
+        let header = reply_header(name, &ids);
+        let reply = DeletionReply {
+            request: ids.iter().copied().min(),
+            journal,
+            body: format!("{header}\n{name} was deleted"),
+        };
+        Some(DeletionTransfer { positions, inbox, generation, reply })
+    }).collect()
+}
+
+/// Transfer a committed tombstone reply through the same key and take/ack
+/// protocol as a driver reply. A replay has no live waiter to offer it to.
+fn publish_deletion_reply(
+    spec: &Spec,
+    reply: &DeletionReply,
+    inbox: &Inbox,
+    generation: u64,
+    waiter: Option<(&mut answer::Waiter, &str)>,
+) -> Result<()> {
+    anyhow::ensure!(
+        inbox.durable_journal_path().as_ref() == Some(&reply.journal),
+        "the requester no longer has the original durable inbox"
+    );
+    let prefix = spec.journal.as_deref().and_then(reply_prefix_for)
+        .context("the deleted agent has no durable reply key")?;
+    let suffix = reply.request.map_or_else(|| "forward".to_owned(), |id| id.to_string());
+    let key = format!("{prefix}{suffix}");
+    if waiter.is_none() && inbox.has_taken_reply(&key) {
+        return Ok(());
+    }
+    anyhow::ensure!(inbox.reply_inventory_known(), "the requester's durable inbox could not be read");
+    inbox.stage_durable_reply(generation, &key, reply.body.clone())?;
+    if !waiter.is_some_and(|(waiter, text)| waiter.offer_prepared(Err(text), Some(key.clone()))) {
+        let mut input = PluginInput::new(reply.body.clone(), Vec::new());
+        input.origin = Some(MessageOrigin::Agent);
+        input.answer_optional = true;
+        inbox.push_durable_reply(generation, &key, input);
+    }
+    Ok(())
 }
 
 fn settle_driver_requests(
@@ -3084,7 +3327,7 @@ fn was_descendant(table: &Table, name: &str, ancestor: &str) -> bool {
             .slots
             .iter()
             .map(|slot| (&slot.spec.name, &slot.spec.parent))
-            .chain(table.gone.iter().map(|spec| (&spec.name, &spec.parent)))
+            .chain(table.gone.iter().map(|entry| (&entry.spec.name, &entry.spec.parent)))
         {
             if *candidate == name {
                 if parent == ancestor {
@@ -3281,6 +3524,10 @@ const MANIFEST: &str = "agents.json";
 /// The agents a root journal has had, from `agents.json` in its
 /// [`agents_dir`]; none when there is no manifest.
 pub fn read_manifest(dir: &Path) -> Result<Vec<Spec>> {
+    Ok(read_manifest_entries(dir)?.into_iter().map(|entry| entry.spec).collect())
+}
+
+fn read_manifest_entries(dir: &Path) -> Result<Vec<ManifestEntry>> {
     let path = dir.join(MANIFEST);
     match std::fs::read(&path) {
         Ok(bytes) => {
@@ -3291,26 +3538,31 @@ pub fn read_manifest(dir: &Path) -> Result<Vec<Spec>> {
     }
 }
 
-/// Replace the manifest atomically: a crash leaves the old one or the new one.
-fn write_manifest(dir: &Path, specs: &[Spec]) -> Result<()> {
+fn write_manifest(dir: &Path, entries: &[ManifestEntry]) -> Result<()> {
+    replace_manifest(dir, entries)?
+        .sync_all()
+        .context("sync agents manifest directory")
+}
+
+/// Returning the open directory distinguishes a failed replacement from a
+/// failed sync after rename, when this process must treat the tombstones as live.
+fn replace_manifest(dir: &Path, entries: &[ManifestEntry]) -> Result<std::fs::File> {
     std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
+    let directory = std::fs::File::open(dir)?;
     let tmp = dir.join(format!(".{MANIFEST}.tmp"));
-    let data = serde_json::to_vec_pretty(specs)?;
+    let data = serde_json::to_vec_pretty(entries)?;
     let mut file = std::fs::File::create(&tmp)?;
     use std::io::Write as _;
     file.write_all(&data)?;
     file.sync_all()?;
     drop(file);
     std::fs::rename(&tmp, dir.join(MANIFEST))?;
-    if let Ok(dir_file) = std::fs::File::open(dir) {
-        let _ = dir_file.sync_all();
-    }
-    Ok(())
+    Ok(directory)
 }
 
 fn now_ms() -> u64 {

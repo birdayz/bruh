@@ -260,12 +260,38 @@ struct DiscardFactory {
     fail_append: bool,
 }
 
-struct DiscardWriter(Box<dyn SessionWriter>, bool, bool);
-struct DiscardInbox(Arc<dyn bruh_core::session::DurableInbox>, PathBuf, bool);
+#[derive(Clone, Copy)]
+enum PutFault {
+    None,
+    FailReply,
+    FreezeManifest,
+    NoInbox,
+}
+
+const FIRST_PUT_MANIFEST: &str = "manifest-at-first-put.json";
+
+struct DiscardWriter(Box<dyn SessionWriter>, bool, PutFault);
+struct DiscardInbox(Arc<dyn bruh_core::session::DurableInbox>, PathBuf, PutFault);
 
 impl bruh_core::session::DurableInbox for DiscardInbox {
     fn put(&self, input: &bruh_core::session::StoredInput) -> Result<()> {
-        if self.2 && input.id.starts_with("agent-reply:") { anyhow::bail!("injected recipient put failure"); }
+        match self.2 {
+            PutFault::FailReply if input.id.starts_with("agent-reply:") => {
+                anyhow::bail!("injected recipient put failure");
+            }
+            PutFault::FreezeManifest => {
+                // No later manifest save can repair a partial commit. This
+                // freezes the real on-disk manifest at the first transfer attempt.
+                let dir = agents_dir(&self.1);
+                let frozen = dir.join(FIRST_PUT_MANIFEST);
+                if !frozen.exists() {
+                    std::fs::copy(dir.join(MANIFEST), frozen).unwrap();
+                }
+                std::fs::create_dir_all(dir.join(".agents.json.tmp")).unwrap();
+                anyhow::bail!("injected crash before recipient put");
+            }
+            _ => {}
+        }
         self.0.put(input)
     }
     fn list(&self) -> Result<Vec<bruh_core::session::StoredInput>> { self.0.list() }
@@ -290,6 +316,9 @@ impl SessionWriter for DiscardWriter {
         self.0.append_records(records)
     }
     fn durable_inbox(&self) -> Option<Arc<dyn bruh_core::session::DurableInbox>> {
+        if matches!(self.2, PutFault::NoInbox) {
+            return None;
+        }
         Some(Arc::new(DiscardInbox(self.0.durable_inbox()?, self.0.path().into(), self.2)))
     }
 }
@@ -310,7 +339,7 @@ impl Factory for DiscardFactory {
         if self.reject_input { agent.with_plugin("reject-request", |host| host.on_record(|| Reject)) } else { Ok(agent) }
     }
     fn create_journal(&self, path: &Path, meta: &Meta) -> Result<Box<dyn SessionWriter>> {
-        Ok(Box::new(DiscardWriter(self.base.create_journal(path, meta)?, self.fail_append, false)))
+        Ok(Box::new(DiscardWriter(self.base.create_journal(path, meta)?, self.fail_append, PutFault::None)))
     }
     fn open_journal(&self, path: &Path) -> Result<(Box<dyn SessionWriter>, Vec<SessionRecord>)> {
         self.base.open_journal(path)
@@ -422,44 +451,20 @@ async fn deletion_before_suspend_close_retains_the_untaken_reply() {
     tokio::time::timeout(Duration::from_secs(10), entered.notified())
         .await
         .unwrap();
-    let mut requested = agents.shared.table.lock().unwrap().slots[0]
-        .suspension
-        .requested
-        .subscribe();
-
-    let (ending, deleting) = tokio::task::spawn_blocking(move || {
-        let _saving = agents.shared.save.lock().unwrap();
-        let ending = tokio::spawn({
-            let agents = agents.clone();
-            async move { agents.suspend(Duration::from_millis(100)).await }
-        });
-        let runtime = tokio::runtime::Handle::current();
-        runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(10), requested.wait_for(|r| *r))
-                .await
-                .expect("suspension never reached the worker")
-                .unwrap();
-        });
-        let deleting = tokio::task::spawn_blocking({
-            let agents = agents.clone();
-            move || agents.delete(Some(ROOT), "worker")
-        });
-        runtime.block_on(async {
-            // Delete removes the slot and settles the Answer under the table
-            // lock, then waits for the manifest lock that still blocks close.
-            tokio::time::timeout(Duration::from_secs(10), async {
-                while !agents.shared.table.lock().unwrap().slots.is_empty() {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("deletion did not take the slot before close");
-        });
-        (ending, deleting)
-    })
-    .await
-    .unwrap();
-    assert_eq!(deleting.await.unwrap().unwrap(), ["worker"]);
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    *agents.shared.before_suspend_close_gate.lock().unwrap() = Some(SettlementGate {
+        name: ROOT.into(),
+        entered: entered.clone(),
+        release: release.clone(),
+    });
+    let ending = tokio::spawn({
+        let agents = agents.clone();
+        async move { agents.suspend(Duration::from_millis(100)).await }
+    });
+    tokio::time::timeout(Duration::from_secs(10), entered.notified()).await.unwrap();
+    assert_eq!(agents.delete(Some(ROOT), "worker").unwrap(), ["worker"]);
+    release.notify_one();
     ending.await.unwrap();
     drop(answer);
     assert_eq!(root.inbox().pending_users(), ["[reply from worker to #1]\nworker was deleted"]);
@@ -471,7 +476,7 @@ async fn recipient_put_failure_leaves_the_exact_rejection_owed_for_the_next_reop
     let journal = dir.path().join("root.jsonl");
     let provider = script(serde_json::json!([]));
     let meta = Meta { provider: bruh_core::Provider::id(&*provider), model: "mock-1".into(), cwd: dir.path().display().to_string() };
-    let root = root_agent().with_session(Box::new(DiscardWriter(bruh_session_store::create_unlisted(&journal, &meta).unwrap(), false, true)));
+    let root = root_agent().with_session(Box::new(DiscardWriter(bruh_session_store::create_unlisted(&journal, &meta).unwrap(), false, PutFault::FailReply)));
     let first = Agents::new(Arc::new(DiscardFactory {
         base: Fixture { provider: provider.clone() }, reject_input: true, fail_append: false,
     }), Registry::new(), Vec::new(), Limits::default());
@@ -716,6 +721,242 @@ async fn stopping_an_agent_still_answers_its_requester_and_records_it() {
         fold(&entry).last,
         Some(bruh_core::durable::Outcome::Stopped)
     );
+}
+
+/// The temp path is unwritable, so a crash here can only see the old manifest.
+/// Deletion must leave the request live, with no contradictory reply in either
+/// the waiter's cell or the requester's durable inbox.
+#[tokio::test]
+async fn failed_tombstone_does_not_publish_an_awaited_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("root.jsonl");
+    let provider = script(serde_json::json!([{ "agent": "worker", "text": "The unread request ran." }]));
+    let meta = Meta {
+        provider: bruh_core::Provider::id(&*provider),
+        model: "mock-1".into(),
+        cwd: dir.path().display().to_string(),
+    };
+    let root = root_agent().with_session(bruh_session_store::create_unlisted(&journal, &meta).unwrap());
+    let first = life(provider.clone(), root.inbox(), &journal);
+    first.agents.create(ROOT, create_request("worker")).await.unwrap();
+    let answer = hold_unread_request(&first.agents, ROOT, "worker").await;
+    let id = answer.request();
+    let worker = first.agents.entry("worker").unwrap().journal.unwrap();
+    let tmp = agents_dir(&journal).join(".agents.json.tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    let deletion = first.agents.delete(None, "worker");
+    let still_waiting = first.agents.entry("worker").is_some_and(|entry| entry.waiting == [ROOT]);
+    drop(answer);
+    // Dropping the owner deliberately cannot save over the injected error.
+    drop(first);
+    drop(root);
+    std::fs::remove_dir(&tmp).unwrap();
+    until("the old worker closes its journal", || {
+        bruh_session_store::open_unlisted(&worker).is_ok()
+    })
+    .await;
+
+    let (writer, loaded) = bruh_session_store::open_unlisted(&journal).unwrap();
+    let mut root = root_agent().with_session(writer);
+    root.recover(loaded.records).unwrap();
+    let second = life(provider, root.inbox(), &journal);
+    assert_eq!(second.agents.restore().await.0, ["worker"]);
+    idle(&second.agents).await;
+    assert_eq!(
+        root.inbox().pending_users(),
+        [format!("[reply from worker to #{id}]\nThe unread request ran.")],
+        "the old manifest allowed the request to run; deletion must not have published a reply"
+    );
+    assert!(deletion.is_err(), "delete succeeded despite the failed tombstone write");
+    assert!(still_waiting, "a failed delete must leave the live worker and request intact");
+}
+
+#[tokio::test]
+async fn committed_tombstone_recovers_a_reply_whose_recipient_put_failed() {
+    reopen_after_awaited_deletion(true).await;
+}
+
+#[tokio::test]
+async fn observed_awaited_deletion_replays_until_accepted() {
+    reopen_after_awaited_deletion(false).await;
+}
+
+async fn reopen_after_awaited_deletion(fail_put: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("root.jsonl");
+    let provider = script(serde_json::json!([{ "text": "Deletion noted." }]));
+    let meta = Meta {
+        provider: bruh_core::Provider::id(&*provider),
+        model: "mock-1".into(),
+        cwd: dir.path().display().to_string(),
+    };
+    let writer = bruh_session_store::create_unlisted(&journal, &meta).unwrap();
+    let fault = if fail_put { PutFault::FreezeManifest } else { PutFault::None };
+    let root = root_agent().with_session(Box::new(DiscardWriter(writer, false, fault)));
+    let first = life(provider.clone(), root.inbox(), &journal);
+    first.agents.create(ROOT, create_request("worker")).await.unwrap();
+    let answer = hold_unread_request(&first.agents, ROOT, "worker").await;
+    let settle = answer.settle();
+    let id = answer.request();
+    let worker = first.agents.entry("worker").unwrap().journal.unwrap();
+    let mut names = vec!["worker"];
+    let mut bodies = vec![format!("[reply from worker to #{id}]\nworker was deleted")];
+    if fail_put {
+        // The first put must already see the whole subtree retired with all
+        // replies saved, including requests nobody is waiting on.
+        first.agents.create("worker", create_request("leaf")).await.unwrap();
+        let released = hold_unread_request(&first.agents, ROOT, "leaf").await;
+        let released_id = released.request();
+        drop(released);
+        let Sent::Request { id } = first.agents.send(ROOT, "leaf", "ordinary").unwrap() else {
+            panic!("a message down the tree is a request");
+        };
+        bodies.push(format!("[reply from leaf to #{released_id}, #{id}]\nleaf was deleted"));
+        names.push("leaf");
+    }
+    assert_eq!(first.agents.delete(None, "worker").unwrap(), names);
+    let outcome = tokio::time::timeout(Duration::from_secs(30), answer)
+        .await.unwrap().unwrap_err().0;
+    if fail_put {
+        assert!(outcome.contains("for recovery on reopen"), "{outcome}");
+    } else {
+        assert_eq!(outcome, "worker was deleted");
+        let stem = worker.file_stem().unwrap().to_str().unwrap();
+        assert_eq!(bruh_core::execution::Settle::durable_reply_key(&settle),
+            Some(format!("agent-reply:{stem}:{id}")));
+    }
+    assert!(root.inbox().is_empty(), "the live waiter has no duplicate inbox reply");
+    assert!(!fold_at(&worker).working, "the worker never read the request");
+
+    bodies.sort();
+    let agents_dir = agents_dir(&journal);
+    let tmp = agents_dir.join(".agents.json.tmp");
+    if fail_put {
+        assert!(tmp.is_dir(), "the first recipient put froze the manifest");
+        let saved: Vec<ManifestEntry> = serde_json::from_slice(
+            &std::fs::read(agents_dir.join(FIRST_PUT_MANIFEST)).unwrap(),
+        ).unwrap();
+        assert_eq!(saved.iter().filter(|entry| entry.spec.deleted).count(), names.len());
+        let mut saved_bodies: Vec<_> = saved.iter().flat_map(|entry| {
+            entry.deletion_replies.iter().map(|reply| reply.body.clone())
+        }).collect();
+        saved_bodies.sort();
+        assert_eq!(saved_bodies, bodies, "the first rename already owns every reply");
+    } else {
+        // Preserve the saved intent across restarts even after accepting its key.
+        std::fs::create_dir(&tmp).unwrap();
+    }
+    drop(first);
+    drop(root);
+    for accepted in [false, true] {
+        let (writer, loaded) = bruh_session_store::open_unlisted(&journal).unwrap();
+        let mut root = Agent::new(provider.clone(), Registry::new(), ToolCtx { cwd: dir.path().into() })
+            .with_session(writer);
+        root.recover(loaded.records).unwrap();
+        if !accepted && fail_put {
+            assert!(root.inbox().is_empty(), "the failed put created no recipient copy");
+        }
+        let start = life(provider.clone(), root.inbox(), &journal);
+        for _ in 0..2 {
+            assert_eq!(start.agents.restore().await, (Vec::new(), Vec::new()));
+            assert_eq!(start.agents.deleted().len(), names.len());
+            if accepted {
+                assert!(root.inbox().is_empty(), "the journal already accepted the stable keys");
+            } else {
+                let mut pending = root.inbox().pending_users();
+                pending.sort();
+                assert_eq!(pending, bodies);
+            }
+        }
+        if !accepted {
+            let (tx, _rx) = bruh_core::event::channel();
+            assert!(root.run_pending(&tx).await.unwrap());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_requester_with_a_journal_but_no_durable_inbox_gets_the_live_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("root.jsonl");
+    let provider = script(serde_json::json!([]));
+    let meta = Meta {
+        provider: bruh_core::Provider::id(&*provider),
+        model: "mock-1".into(),
+        cwd: dir.path().display().to_string(),
+    };
+    let writer = bruh_session_store::create_unlisted(&journal, &meta).unwrap();
+    let root = root_agent().with_session(Box::new(DiscardWriter(writer, false, PutFault::NoInbox)));
+    let first = life(provider, root.inbox(), &journal);
+    first.agents.create(ROOT, create_request("worker")).await.unwrap();
+    let answer = hold_unread_request(&first.agents, ROOT, "worker").await;
+    assert_eq!(first.agents.delete(None, "worker").unwrap(), ["worker"]);
+    let outcome = tokio::time::timeout(Duration::from_secs(30), answer)
+        .await.unwrap().unwrap_err().0;
+    assert_eq!(outcome, "worker was deleted");
+    assert!(root.inbox().is_empty());
+}
+
+#[tokio::test]
+async fn a_deletion_reply_waits_for_its_original_requester_to_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("root.jsonl");
+    let provider = script(serde_json::json!([]));
+    let root = root_agent();
+    let first = life(provider.clone(), root.inbox(), &journal);
+    first.agents.create(ROOT, create_request("lead")).await.unwrap();
+    first.agents.create("lead", create_request("worker")).await.unwrap();
+    let answer = hold_unread_request(&first.agents, "lead", "worker").await;
+    let id = answer.request();
+    let lead = first.agents.entry("lead").unwrap().journal.unwrap();
+    let inbox_dir = lead.with_extension("jsonl.inbox");
+    if inbox_dir.is_dir() {
+        std::fs::remove_dir(&inbox_dir).unwrap();
+    }
+    std::fs::write(&inbox_dir, b"block the requester inbox directory").unwrap();
+    first.agents.delete(None, "worker").unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(30), answer)
+        .await.unwrap().unwrap_err().0;
+    assert!(outcome.contains("for recovery on reopen"), "{outcome}");
+    std::fs::remove_file(inbox_dir).unwrap();
+    first.agents.suspend(bruh_core::process::GRACE).await;
+    drop(first);
+
+    // Keep the original requester unavailable just for the initial restore,
+    // then save the manifest while that reply still has nowhere to go.
+    let lease = bruh_session_store::open_unlisted(&lead).unwrap();
+    let second = life(provider, root.inbox(), &journal);
+    let (restored, failed) = second.agents.restore().await;
+    assert!(restored.is_empty());
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(failed[0].starts_with("lead:"), "{failed:?}");
+    second.agents.save();
+    drop(lease);
+
+    let entered = Arc::new(Notify::new());
+    *second.agents.shared.before_running_gate.lock().unwrap() = Some(SettlementGate {
+        name: "lead".into(),
+        entered: entered.clone(),
+        release: Arc::new(Notify::new()),
+    });
+    second.agents.revive("lead").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), entered.notified()).await.unwrap();
+    let table = second.agents.shared.table.lock().unwrap();
+    let inbox = inbox_of(&table, "lead").unwrap();
+    assert_eq!(inbox.pending_users(), [format!("[reply from worker to #{id}]\nworker was deleted")]);
+    assert!(root.inbox().is_empty(), "the root is not the requester");
+}
+
+async fn hold_unread_request(agents: &Agents, requester: &str, name: &str) -> Answer {
+    let entered = Arc::new(Notify::new());
+    *agents.shared.before_running_gate.lock().unwrap() = Some(SettlementGate {
+        name: name.into(),
+        entered: entered.clone(),
+        release: Arc::new(Notify::new()),
+    });
+    let answer = agents.ask(requester, name, "question").unwrap();
+    tokio::time::timeout(Duration::from_secs(30), entered.notified()).await.unwrap();
+    answer
 }
 
 #[tokio::test]

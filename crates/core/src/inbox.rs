@@ -1177,6 +1177,15 @@ impl Inbox {
         self.push_plugin_at(Some(generation), input, false)
     }
 
+    /// Journal identity only when there is a backing durable inbox.
+    pub fn durable_journal_path(&self) -> Option<std::path::PathBuf> {
+        let (path, store) = {
+            let queue = self.inner.queue.lock().unwrap();
+            (queue.session_path.clone()?, queue.durable.clone()?)
+        };
+        store.available().then_some(path)
+    }
+
     /// Save a reply before its waiter sees it, without also waking the recipient.
     pub fn stage_durable_reply(&self, generation: u64, key: &str, text: String) -> anyhow::Result<()> {
         let store = {

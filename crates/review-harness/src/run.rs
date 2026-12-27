@@ -207,10 +207,10 @@ fn repo_root_of(run_dir: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(run.repo_root))
 }
 
-/// The agents one review started: their answers awaited here, deleted when the
-/// review ends, however it ends. Cancelled, it deletes them first and then takes
-/// the rejections deletion gave their answers, so nothing reaches the caller's
-/// inbox.
+/// The agents one review started: their answers are awaited here, with
+/// best-effort deletion when the review ends, even on cancellation. A failed
+/// delete may leave a reviewer in the table; dropping its ownership still
+/// stops the turn. Unaccepted deletion replies can replay on reopen.
 struct Crew {
     caller: Caller,
     agents: Mutex<Vec<String>>,
@@ -402,8 +402,8 @@ impl Drop for Crew {
         for name in self.agents.get_mut().unwrap().drain(..) {
             let _ = self.caller.delete(&name);
         }
-        // Deletion rejected every answer still awaited; take those rejections
-        // rather than letting them reach the caller's inbox.
+        // Take any ready rejections before dropping their live waiters. A
+        // native take does not acknowledge the durable reply for recovery.
         let waker = std::task::Waker::noop();
         let mut cx = std::task::Context::from_waker(waker);
         for answer in self.answers.get_mut().unwrap().iter_mut().flatten() {

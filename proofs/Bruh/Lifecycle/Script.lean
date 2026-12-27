@@ -5,9 +5,9 @@
 
   * the script's own host-call window: at most `max_pending_calls` (16) calls
     in flight, the rest queued in submission order (`Submitter`,
-    crates/script/src/lib.rs:1717-1798);
+    crates/script/src/lib.rs:1719-1800);
   * the interpreter admissions: at most four interpreters execute at once,
-    process-wide (crates/script/src/lib.rs:642-648, `Admission` lib.rs:1027-1074);
+    process-wide (crates/script/src/lib.rs:644-650, `Admission` lib.rs:1029-1076);
   * the execution permits of the agent's operation table
     (`Bruh.Lifecycle.Tasks.slots_bounded`).
 
@@ -31,7 +31,7 @@ open Bruh.Lifecycle
 
 namespace Submitter
 
-/-- `Submitter` (crates/script/src/lib.rs:1717-1731). -/
+/-- `Submitter` (crates/script/src/lib.rs:1719-1733). -/
 structure S where
   /-- `max_pending` (`Limits::max_pending_calls`, lib.rs:47, default 16). -/
   maxPending : Nat
@@ -46,21 +46,21 @@ structure S where
   /-- `queued.len()`: admitted, not sent yet. -/
   queued : Nat := 0
   /-- Results received from the host and not yet delivered to the guest
-      (the response channel and the stash, lib.rs:541-579). -/
+      (the response channel and the stash, lib.rs:543-581). -/
   stashed : Nat := 0
   deriving DecidableEq, Repr
 
-/-- What happens to the window (`Submitter`, crates/script/src/lib.rs:1717-1798). -/
+/-- What happens to the window (`Submitter`, crates/script/src/lib.rs:1719-1800). -/
 inductive Act where
-  /-- `Submitter::submit` (lib.rs:1733-1780). -/
+  /-- `Submitter::submit` (lib.rs:1735-1782). -/
   | submit
-  /-- A result arrived: `Submitter::received` (lib.rs:1784-1797). -/
+  /-- A result arrived: `Submitter::received` (lib.rs:1786-1799). -/
   | received
-  /-- The result is delivered to the guest (lib.rs:1537-1576). -/
+  /-- The result is delivered to the guest (lib.rs:1539-1578). -/
   | delivered
   deriving DecidableEq, Repr
 
-/-- `received`'s loop (crates/script/src/lib.rs:1784-1797): send queued
+/-- `received`'s loop (crates/script/src/lib.rs:1786-1799): send queued
     requests while there is room. -/
 def refill (maxPending : Nat) : Nat → Nat → Nat → Nat × Nat
   | 0, inFlight, queued => (inFlight, queued)
@@ -68,8 +68,8 @@ def refill (maxPending : Nat) : Nat → Nat → Nat → Nat × Nat
     if inFlight < maxPending ∧ 0 < queued then refill maxPending fuel (inFlight + 1) (queued - 1)
     else (inFlight, queued)
 
-/-- The window's step function: `submit` (crates/script/src/lib.rs:1733-1780),
-    `received` (lib.rs:1784-1797), delivery to the guest (lib.rs:1537-1576). -/
+/-- The window's step function: `submit` (crates/script/src/lib.rs:1735-1782),
+    `received` (lib.rs:1786-1799), delivery to the guest (lib.rs:1539-1578). -/
 def apply (s : S) : Act → S
   | .submit =>
     if s.count ≥ s.maxCalls then s
@@ -186,38 +186,38 @@ end Submitter
 namespace Admission
 
 /-- Where a script's interpreter is with respect to its admission
-    (`Admission`, crates/script/src/lib.rs:1027-1074). -/
+    (`Admission`, crates/script/src/lib.rs:1029-1076). -/
 inductive Phase where
-  /-- Waiting for its first admission (`acquire_owned().await`, lib.rs:643-648). -/
+  /-- Waiting for its first admission (`acquire_owned().await`, lib.rs:645-650). -/
   | queued
   /-- Running guest code or delivering results: holds an admission. -/
   | running
   /-- Only waiting for host calls or answers: gave its admission up
-      (`Admission::release`, lib.rs:1514). -/
+      (`Admission::release`, lib.rs:1516). -/
   | idle
-  /-- Has work again, waiting to take an admission (`reacquire`, lib.rs:1039-1073). -/
+  /-- Has work again, waiting to take an admission (`reacquire`, lib.rs:1041-1075). -/
   | reacquiring
-  /-- Blocked in `execSync`/`execFileSync` (`wait_sync`, lib.rs:1904-1943):
+  /-- Blocked in `execSync`/`execFileSync` (`wait_sync`, lib.rs:1906-1945):
       keeps its admission, as scripting.md says. -/
   | syncWait
   | done
   deriving DecidableEq, Repr
 
 /-- The phases in which an interpreter holds an admission (`Admission`,
-    crates/script/src/lib.rs:1027-1035). -/
+    crates/script/src/lib.rs:1029-1037). -/
 def Phase.holds : Phase → Bool
   | .running | .syncWait => true
   | _ => false
 
-/-- The process-wide admissions (lib.rs:644). -/
+/-- The process-wide admissions (lib.rs:646). -/
 def admissions : Nat := 4
 
-/-- Admissions held (the semaphore of crates/script/src/lib.rs:642-648). -/
+/-- Admissions held (the semaphore of crates/script/src/lib.rs:644-650). -/
 def used (s : List Phase) : Nat := s.countP Phase.holds
 
 /-- The steps of an interpreter: the first admission
-    (crates/script/src/lib.rs:643-648), the yield (lib.rs:1514), `reacquire`
-    (lib.rs:1039-1073), `wait_sync` (lib.rs:1904-1943). -/
+    (crates/script/src/lib.rs:645-650), the yield (lib.rs:1516), `reacquire`
+    (lib.rs:1041-1075), `wait_sync` (lib.rs:1906-1945). -/
 inductive Act where
   | start
   | admit (i : Nat)
@@ -227,15 +227,15 @@ inductive Act where
   | execSync (i : Nat)
   | syncDone (i : Nat)
   /-- The script returns, fails, hits its wall deadline or is cancelled: every
-      wait above checks cancellation and the deadline (lib.rs:1063-1068,
-      1368-1373, 1906-1911). -/
+      wait above checks cancellation and the deadline (lib.rs:1065-1070,
+      1370-1375, 1908-1913). -/
   | finish (i : Nat)
   deriving DecidableEq, Repr
 
 /-- The admissions' step function: the first admission
-    (crates/script/src/lib.rs:643-648), `Admission::release` once the script
-    only waits (lib.rs:1033-1035, called at lib.rs:1514), `reacquire`
-    (lib.rs:1039-1073), `wait_sync` (lib.rs:1904-1943). -/
+    (crates/script/src/lib.rs:645-650), `Admission::release` once the script
+    only waits (lib.rs:1035-1037, called at lib.rs:1516), `reacquire`
+    (lib.rs:1041-1075), `wait_sync` (lib.rs:1906-1945). -/
 def apply (s : List Phase) : Act → List Phase
   | .start => s ++ [.queued]
   | .admit i =>
@@ -317,7 +317,7 @@ theorem ranked_acyclic {α : Type} (r : α → α → Prop) (rank : α → Nat)
     was handed off while it runs, once its worker has given its permit back
     (`Tasks.handed_off_work_gives_its_foreground_permit_back`), so nothing can
     wait for them through a resource. The permits are task.rs:1279-1306, 1331-1354, the
-    admissions crates/script/src/lib.rs:642-648. -/
+    admissions crates/script/src/lib.rs:644-650. -/
 inductive Party where
   /-- The outside world: a process exits, a provider, an MCP server or a
       computer answers, the kernel, a timer. Waits for nothing in bruh. -/
@@ -350,14 +350,14 @@ inductive WaitsFor : Party → Party → Prop where
   /-- Gates and the tool's own I/O (crates/core/src/execution.rs:720-732, 943, 1275-1278). -/
   | tracked_external : WaitsFor .trackedCall .external
   /-- Guest code runs until it yields, is interrupted, or meets its wall
-      deadline (interrupt handler, crates/script/src/lib.rs:1135-1137). -/
+      deadline (interrupt handler, crates/script/src/lib.rs:1137-1139). -/
   | running_external : WaitsFor .interpreterRunning .external
   /-- `wait_sync` waits for the answer to its `Process`/`Fs` request
-      (crates/script/src/lib.rs:1904-1943 →
+      (crates/script/src/lib.rs:1906-1945 →
       crates/core/src/execution.rs:1673-1692, 1045-1082). -/
   | sync_tracked : WaitsFor .interpreterSync .trackedCall
   /-- `reacquire` and the first `acquire_owned` wait for an admission held by
-      an interpreter that runs or is in `execSync` (lib.rs:643-648, 1055-1069). -/
+      an interpreter that runs or is in `execSync` (lib.rs:645-650, 1057-1071). -/
   | waiting_running : WaitsFor .interpreterWaiting .interpreterRunning
   | waiting_sync : WaitsFor .interpreterWaiting .interpreterSync
 
