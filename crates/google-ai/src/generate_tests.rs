@@ -500,6 +500,7 @@ async fn generate_content_silence_preserves_separate_measurements() {
     let stop_with_empty_metadata = chunk(json!({"candidates":[{"finishReason":"STOP"}],"usageMetadata":{}}));
     for reply in [
         stop.clone() + &measurement,
+        stop_with_empty_metadata.clone() + &measurement,
         measurement.clone() + &stop + &empty_metadata,
         measurement.clone() + &stop_with_empty_metadata,
     ] {

@@ -168,8 +168,9 @@ maps `promptTokenCount` (including cached), `cachedContentTokenCount`, and
 `candidatesTokenCount` plus `thoughtsTokenCount`. Refusals are classified as
 for Interactions. An empty `finishReason` is not terminal. A nonempty reason
 freezes the response items. It ends the stream immediately when the event also
-carries usage; otherwise the next event may supply usage alone, with an absolute
-one-second read limit. EOF, timeout, or other trailing data cannot change the
+carries measured token counts. Otherwise, including when its usage metadata is
+empty, the next event may supply usage alone, with an absolute one-second read
+limit. EOF, timeout, or other trailing data cannot change the
 stop reason or make the response retryable. On either API, only an ordinary
 completed turn with measured usage and no answer or tool call is classified
 as silent.
