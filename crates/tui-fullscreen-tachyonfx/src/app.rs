@@ -640,7 +640,10 @@ impl App {
             ));
         }
         self.switching = false;
-        if self.running_turn != recovery.running_turn || recovery.switch_from.is_some() {
+        let same_turn = self.running_turn.is_some()
+            && self.running_turn == recovery.running_turn
+            && recovery.switch_from.is_none();
+        if !same_turn {
             self.turn_started = recovery.running_turn.map(|_| Instant::now());
         }
         self.running_turn = recovery.running_turn;
@@ -659,8 +662,10 @@ impl App {
         self.status.context = None;
         self.status.window = None;
         self.status_update(&recovery.status, false);
-        self.turn_base = self.status.cost.clone();
-        self.turn_tools = 0;
+        if !same_turn {
+            self.turn_base = self.status.cost.clone();
+            self.turn_tools = 0;
+        }
         if !recovery.streaming_reasoning.is_empty() {
             self.think_delta(&recovery.streaming_reasoning);
         }
@@ -1235,26 +1240,42 @@ impl App {
         } else if failed {
             ("Failed", theme::ERR)
         } else {
-            ("Done", theme::mix(theme::BG, theme::OK, 0.7))
+            ("", theme::mix(theme::BG, theme::OK, 0.7))
         };
         let elapsed = self
             .turn_started
             .take()
             .map_or(Duration::ZERO, |at| at.elapsed());
-        // A receipt: how it ended, how long, how many calls. Tokens are the
-        // status bar's.
-        let mut text = format!("{label} · {}", bruh_core::fmt::duration(elapsed));
-        if self.turn_tools > 0 {
-            text.push_str(&format!(
-                " · {} tool{}",
-                self.turn_tools,
-                if self.turn_tools == 1 { "" } else { "s" }
-            ));
+        let cost = kit::turn_cost(&self.status.cost, &self.turn_base);
+        let number = Style::default().fg(theme::MUTED);
+        let dim = Style::default().fg(theme::DIM);
+        let mut spans = vec![Span::styled("◆  ", Style::default().fg(colour))];
+        if !label.is_empty() {
+            spans.push(Span::styled(format!("{label} · "), dim));
         }
-        let footer = Line::from(vec![
-            Span::styled("◆  ", Style::default().fg(colour)),
-            Span::styled(text, Style::default().fg(theme::DIM)),
-        ]);
+        spans.push(Span::styled(bruh_core::fmt::duration(elapsed), number));
+        for (value, unit) in [
+            (
+                cost.steps.to_string(),
+                if cost.steps == 1 { "step" } else { "steps" },
+            ),
+            (
+                self.turn_tools.to_string(),
+                if self.turn_tools == 1 {
+                    "tool"
+                } else {
+                    "tools"
+                },
+            ),
+            (bruh_core::fmt::abbrev(kit::input_tokens(&cost)), "in"),
+            (bruh_core::fmt::abbrev(cost.cached_input), "cached"),
+            (bruh_core::fmt::abbrev(cost.output), "out"),
+        ] {
+            spans.push(Span::styled(" · ", dim));
+            spans.push(Span::styled(value, number));
+            spans.push(Span::styled(format!(" {unit}"), dim));
+        }
+        let footer = Line::from(spans);
         self.push(Kind::Note {
             rows: vec![footer],
             gap: true,

@@ -218,7 +218,7 @@ rather than inventing measurements for calls that never recorded them.
 - `new` is `fresh_input`; the `cached` and `written` terms are omitted when
   zero, which is the common case on a provider without prompt caching.
 - Counts above 1000 abbreviate to `k` / `M`, one decimal below ten units.
-- The TUI appends a muted `step · …` line after each main-provider response,
+- The inline TUI appends a muted `step · …` line after each main-provider response,
   using `fmt::step`: whole prompt and cache counts, output and thinking tokens,
   request elapsed time, TTFT when available, and overall request throughput,
   labelled `tok/s overall`: total output (including reasoning) divided by the
@@ -237,7 +237,7 @@ rather than inventing measurements for calls that never recorded them.
   buffered. Generation speed requires separate provider-qualified measurements.
   The line follows all text/reasoning from that response, precedes its tools,
   and shares the turn's Bruh background.
-- The TUI also aggregates usage over the work answering a human input, including
+- The inline TUI also aggregates usage over the work answering a human input, including
   auxiliary usage. One muted footer shows completion/interruption, tool count,
   wall-clock elapsed time and `fmt::turn`'s accumulated spend. Queued human input
   closes the preceding work segment before starting a new one; a runtime
@@ -245,6 +245,12 @@ rather than inventing measurements for calls that never recorded them.
   The display ledger retains step lines across resize/redraw. Reopening a session
   does not invent timing measurements absent from the journal. Raw usage events,
   journal samples and the stdout renderer's per-step reporting are unchanged.
+- Fullscreen shows one footer per observed turn, not per response. A green
+  diamond marks success without a label; interruptions and failures are named.
+  Elapsed time, steps, tools, whole-prompt input (including cache reads and
+  writes), cached input and output always appear in that order, including zeros.
+  Counts are for the turn, not the session. Attaching mid-turn starts measurement
+  at attachment. The footer wraps to the transcript width.
 - The TUI status bar shows cumulative whole-prompt input and output immediately
   right of the working directory: `53M↑|5M↓` (input up, output down). Input is the
   sum of every `Usage::input`, including cached and cache-write portions; it is spend, not
