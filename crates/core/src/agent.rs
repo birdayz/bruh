@@ -986,6 +986,7 @@ impl Agent {
             return;
         };
         let accepted = crate::durable::Durable::fold(self.records()).accepted;
+        self.inbox.replace_taken_replies(accepted.iter().filter(|id| id.starts_with("agent-reply:")).cloned().collect());
         if let Err(error) = self.inbox.restore_durable(store, &accepted) {
             self.durable_error = Some(format!(
                 "queued input from before the restart could not be restored: {}",
@@ -1400,6 +1401,7 @@ impl Agent {
                         metadata: metadata.clone(),
                         records: Vec::new(),
                         records_owner: None,
+                        taken_reply_keys: Vec::new(),
                         protocol_error: None,
                         execution_trace,
                         execution_omitted,
@@ -2364,6 +2366,7 @@ impl Agent {
         let omitted = std::mem::take(&mut out.execution_omitted);
         let facts = std::mem::take(&mut out.records);
         let owner = out.records_owner.take();
+        let taken_reply_keys = std::mem::take(&mut out.taken_reply_keys);
         let mut next = self.state.clone();
         let at = next.tool_finished(c.id.clone(), out)?;
         let mut records: Vec<_> = next.items()[at..]
@@ -2380,6 +2383,9 @@ impl Agent {
             }));
         }
         records.extend(facts.iter().cloned().map(SessionRecord::Plugin));
+        if !taken_reply_keys.is_empty() {
+            records.push(SessionRecord::Durable(crate::durable::Fact::InputAccepted { ids: taken_reply_keys }));
+        }
         if !facts.is_empty() {
             let admitted = owner
                 .as_deref()
@@ -3471,6 +3477,9 @@ impl Agent {
             tx,
             |journal| {
                 task_table.confirm_facts(&tasks);
+                if journal.is_some() {
+                    self.inbox.confirm_taken_replies(records);
+                }
                 // Settled tasks are journaled now: their spools have nothing left
                 // to tell a later executor, even if the projection fails below.
                 if !tasks.spools.is_empty()

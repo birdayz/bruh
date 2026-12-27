@@ -37,6 +37,12 @@ pub trait Release: Send {
 
 /// Fallback for a ready value that the execution cannot keep.
 pub trait Settle: Send {
+    /// A reply observed provisionally by this result, to acknowledge only in
+    /// the same journal batch as the successful result itself.
+    fn durable_reply_key(&self) -> Option<String> {
+        None
+    }
+
     /// Invoked after an unsuccessful provisional take, or immediately from
     /// polling a ready value that overflowed the budget (never observed).
     fn lost(self: Box<Self>, value: Result<Value, String>);
@@ -197,6 +203,16 @@ impl Handoffs {
     /// remembered. Readable after the execution has ended.
     pub fn take_outcome(&self, ticket: u64) -> Option<crate::tool::MessageOutcome> {
         self.0.lock().unwrap().watched.remove(&ticket).flatten()
+    }
+
+    pub(crate) fn durable_reply_keys(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .taken
+            .iter()
+            .filter_map(|(settle, _)| settle.durable_reply_key())
+            .collect()
     }
 
     /// Close the coordinator's table where it returns. Only provisional

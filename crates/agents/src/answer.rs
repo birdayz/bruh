@@ -23,6 +23,8 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
+use bruh_core::plugin::PluginInput;
+
 use crate::{Agents, Entry, Life, ROOT, check_life, deliver, inbox_of};
 
 /// Why an awaited request has no answer: the text its inbox reply would have
@@ -42,7 +44,7 @@ impl std::error::Error for Unanswered {}
 /// Where one awaited request's outcome is decided: shared by the [`Answer`]
 /// and the request it answers.
 #[derive(Default)]
-pub(crate) struct Cell(Mutex<State>);
+pub(crate) struct Cell(Mutex<State>, Mutex<Option<String>>);
 
 #[derive(Default)]
 enum State {
@@ -93,10 +95,25 @@ impl Waiter {
         }
     }
 
+    pub(crate) fn is_open(&self) -> bool {
+        self.cell.as_ref().is_some_and(|cell| !matches!(*cell.0.lock().unwrap(), State::Closed))
+    }
+
     /// Resolve the answer with this outcome. `false` when nothing holds it any
     /// more, and the outcome belongs in the requester's inbox.
     pub(crate) fn offer(&mut self, outcome: Result<&str, &str>) -> bool {
-        self.cell.take().is_some_and(|cell| cell.offer(outcome))
+        self.offer_prepared(outcome, None)
+    }
+
+    pub(crate) fn offer_prepared(
+        &mut self,
+        outcome: Result<&str, &str>,
+        key: Option<String>,
+    ) -> bool {
+        self.cell.take().is_some_and(|cell| {
+            *cell.1.lock().unwrap() = key;
+            cell.offer(outcome)
+        })
     }
 }
 
@@ -122,10 +139,11 @@ impl Drop for Waiter {
 /// go: an answer that arrives afterwards, or that arrived and was never taken,
 /// enters the requester's inbox as an ordinary `[reply from NAME to #N]`, once, as if
 /// nothing had awaited it. Arrival and dropping are serialized, so an answer
-/// never reaches both places or neither. A native take completes delivery;
-/// a script take is provisional until the whole execution succeeds. Failure,
-/// timeout or cancellation routes the answer to the inbox, even if its logs
-/// or error show the answer.
+/// goes to one destination in this process. A native take does not consume
+/// a durable staged reply. Failure, timeout or cancellation before the
+/// operation manager accepts a successful result routes the answer to the
+/// live inbox. After manager acceptance, a missing journal commit leaves
+/// the staged reply for recovery.
 ///
 /// Holding an `Answer` keeps no turn alive and no agent running: the agent
 /// works on whatever it is; this only decides where its answer goes.
@@ -163,6 +181,7 @@ impl Answer {
     /// Where an answer taken by a script goes if that script cannot return it.
     pub(crate) fn settle(&self) -> Settle {
         Settle {
+            cell: self.cell.clone(),
             agents: self.agents.clone(),
             generation: self.generation,
             agent: self.agent.clone(),
@@ -210,12 +229,13 @@ impl Drop for Answer {
             let text = match &outcome {
                 Ok(text) | Err(text) => text,
             };
+            let key = self.cell.1.lock().unwrap().clone();
             self.agents.late_reply(
                 self.generation,
                 &self.requester,
                 self.requester_life,
                 &self.agent,
-                self.request,
+                (self.request, key.as_deref()),
                 text,
             );
         }
@@ -224,6 +244,7 @@ impl Drop for Answer {
 
 /// Fallback delivery for the answer a failed script already took.
 pub(crate) struct Settle {
+    cell: Arc<Cell>,
     agents: Agents,
     generation: u64,
     agent: String,
@@ -233,17 +254,22 @@ pub(crate) struct Settle {
 }
 
 impl bruh_core::execution::Settle for Settle {
+    fn durable_reply_key(&self) -> Option<String> {
+        self.cell.1.lock().unwrap().clone()
+    }
+
     fn lost(self: Box<Self>, value: Result<serde_json::Value, String>) {
         let text = match value {
             Ok(serde_json::Value::String(text)) | Err(text) => text,
             Ok(other) => other.to_string(),
         };
+        let key = self.cell.1.lock().unwrap().clone();
         self.agents.late_reply(
             self.generation,
             &self.requester,
             self.requester_life,
             &self.agent,
-            self.request,
+            (self.request, key.as_deref()),
             &text,
         );
     }
@@ -316,15 +342,31 @@ impl Agents {
         requester: &str,
         requester_life: Option<Life>,
         agent: &str,
-        request: u64,
+        identity: (u64, Option<&str>),
         text: &str,
     ) {
+        let (request, key) = identity;
         let table = self.shared.table.lock().unwrap();
         if table.generation != generation || check_life(&table, requester, requester_life).is_err()
         {
             return;
         }
         if let Some(inbox) = inbox_of(&table, requester) {
+            if let Some(key) = key {
+                let mut input = PluginInput::new(
+                    format!("{}\n{text}", crate::reply_header(agent, &[request])),
+                    Vec::new(),
+                );
+                input.origin = Some(bruh_core::item::MessageOrigin::Agent);
+                input.answer_optional = true;
+                let target = if requester == ROOT {
+                    table.root_generation
+                } else {
+                    inbox.snapshot().generation
+                };
+                inbox.push_durable_reply(target, key, input);
+                return;
+            }
             deliver(
                 &inbox,
                 format!("{}\n{text}", crate::reply_header(agent, &[request])),

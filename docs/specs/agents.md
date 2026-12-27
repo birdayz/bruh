@@ -166,7 +166,7 @@ a polling turn or an explicit forwarding send. Ordinary notes or human messages
 cannot create a forward, but their turn can release one already held
 ([below](#a-request-waits-for-the-task-its-turn-waits-on)). Routing moves up the tree.
 
-Every accepted request gets exactly one reply, and a request that has been
+Within a live executor, every accepted request gets exactly one reply, and a request that has been
 answered never runs. A failed turn answers every request the agent holds. A
 Stop answers requests already owed when the driver published the turn as
 Running, plus later requests the turn accepted. If Stop precedes publication,
@@ -404,7 +404,7 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   it its first request in one step. A note has no answer, so `ask` refuses a
   recipient that is not a descendant; a paused recipient is refused as `send`
   refuses it.
-- **One final delivery.** A native take or a successful script keeps its answer
+- **Live delivery.** A native take or a successful script keeps its answer
   instead of queuing an inbox reply. A script's observation is provisional
   until the whole execution succeeds, including work after its module settles. While its `Answer` is held and unresolved, the answer resolves it and is
   not queued to the requester's inbox. Dropping an unresolved `Answer` releases
@@ -413,6 +413,8 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   awaited it. Arrival and release are serialized on the answer, so there is no
   window in which an answer reaches both places or neither. Unawaited requests
   with the same requester and outcome are still grouped into one inbox reply.
+  This is live routing, not [durable acceptance](#durable-agents). A release
+  concurrent with a successful stage can enqueue that keyed reply separately.
 - **Provisional script take.** Failure, timeout or cancellation does not make
   a script's take final, even if its logs, error or presentation show the answer.
   The answer goes to the same live requester's inbox as if its `Answer` had been released,
@@ -584,15 +586,26 @@ A session with no journal (`--no-session`) runs agents in memory only.
 says whether it is working and which requests it still owes: accepting a
 request records `RequestAccepted{from, id}` in the same batch as the input
 (requests are queued with `Inbox::push_request`, so they also wait in the
-child's durable inbox until accepted); delivering its reply records
-`Replied{id}`, after the delivery. The request `id` is the number in
-`[request #N from X]`. Notes and replies are ordinary agent-origin input, kept
-in the recipient's durable inbox, the root's included (`Inbox::push_plugin_for`
-keeps one for the root's current conversation, not one for a conversation the
-root has since replaced, which is never delivered), so a restart while the
-recipient is mid-turn does not lose them. Delivery is at least once: an exit between the
-reply and `Replied` delivers it again on restore.
-Known gap: #110.
+child's durable inbox until accepted). The request `id` is the number in
+`[request #N from X]`. Before exposing an awaited terminal outcome, stage its exact
+reply in the original requester's durable inbox without waking the requester.
+Ordinary notes and replies are kept in the recipient’s durable inbox as before.
+An ordinary reply can repeat after restart if the host exits between queuing it
+and recording `Replied`.
+
+The staging write must succeed before the awaited reply can be observed. This durable
+transfer acknowledges the replying agent's obligation; it can record `Replied{id}`
+without waiting for a script result. The in-memory take itself does not consume
+the requester-owned copy. A successful requester result accepts the staged
+reply's key in the same journal batch as the result; accepting the inbox reply
+itself does the same. A restart before either acceptance queues the staged
+payload, not a reconstruction from a later turn. A native take without a
+journaled acceptance can therefore be replayed after restart.
+
+Deletion should make retirement durable before exposing its awaited outcome,
+without losing that outcome if the host exits between the two.
+Known gap: #241. Deletion still follows the legacy path; it does not stage
+awaited deletion replies ahead of the tombstone.
 
 - **Restore** uses `Agent::recover`, not `resume`: a child that was mid-turn
   continues on its own (its driver starts on the runtime note recovery queues),
@@ -603,10 +616,11 @@ Known gap: #110.
   durable inbox run as usual. New request numbers continue past the restored
   request watermark, including numeric `Replied` IDs.
 - **Owed after the turn ended.** A child that is not working but still owes
-  replies (the host exited before delivering) delivers one reply per requester
-  on restore, from its last turn: its final response (`(no reply)` if blank),
-  `NAME was stopped`, or `NAME failed: …`, then records `Replied`. A requester
-  that could not be reopened keeps the reply owed for the next executor.
+  replies uses the legacy last-turn fallback only when no staged reply or
+  acceptance exists in the requester journal. A requester
+  that could not be reopened keeps the reply owed for the next executor. An
+  unreadable ancestor inbox defers worker reopening, including continued turns
+  and the request-number allocator, until the inventory can be reconciled.
 - **Suspension.** `Agents::suspend(grace)` is the shutdown for a host whose
   agents another executor continues. It ends every child's driver with
   `Agent::suspend`: a running turn is dropped, only `Suspended` is recorded (a
@@ -618,7 +632,7 @@ Known gap: #110.
   versions could reuse that number for a different request. An already answered
   request whose durable input was not removed can replay. Known gap: #174.
 - Awaiting an `Answer` is in-process only. After a restart an owed reply goes to
-  the requester's inbox, as if its `Answer` had been released. Known gap: #110.
+  the requester's inbox, as if its `Answer` had been released.
 - **Held requests** ([above](#a-request-waits-for-the-task-its-turn-waits-on))
   record `RequestHeld{id, task}` after the turn that holds them ends. On
   restore, a child that is not working keeps an owed request held for a task

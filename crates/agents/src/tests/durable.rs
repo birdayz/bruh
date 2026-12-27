@@ -118,6 +118,143 @@ async fn replies_and_notes_to_a_busy_root_survive_reopening_it_from_its_journal(
 }
 
 #[tokio::test]
+async fn a_reply_observed_before_requester_commit_is_recovered_exactly() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("root.jsonl");
+    let provider = script(serde_json::json!([
+        { "agent": "worker", "text": "The first terminal payload." },
+        { "agent": "worker", "text": "A later unrelated answer." },
+    ]));
+    let meta = Meta {
+        provider: bruh_core::Provider::id(&*provider),
+        model: "mock-1".into(),
+        cwd: dir.path().display().to_string(),
+    };
+    let mut root =
+        root_agent().with_session(bruh_session_store::create_unlisted(&journal, &meta).unwrap());
+    let first = life(provider, root.inbox(), &journal);
+    first
+        .agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
+    let answer = first.agents.ask(ROOT, "worker", "first").unwrap();
+    let id = answer.request();
+    idle(&first.agents).await;
+    first.agents.send(ROOT, "worker", "later").unwrap();
+    idle(&first.agents).await;
+    root.resume(root.records().to_vec()).unwrap();
+    assert_eq!(root.inbox().pending_users(), ["[reply from worker to #2]\nA later unrelated answer."]);
+    let observed = tokio::time::timeout(Duration::from_secs(30), answer)
+        .await.expect("worker did not deliver the awaited payload").unwrap();
+    assert_eq!(observed, "The first terminal payload.");
+    first.agents.suspend(Duration::from_secs(5)).await;
+    drop(first);
+    drop(root);
+
+    let (writer, loaded) = bruh_session_store::open_unlisted(&journal).unwrap();
+    let mut root = root_agent().with_session(writer);
+    root.recover(loaded.records).unwrap();
+    let second = life(script(serde_json::json!([])), root.inbox(), &journal);
+    let (reopened, failed) = second.agents.restore().await;
+    assert_eq!(reopened, ["worker"], "{failed:?}");
+    assert_eq!(
+        root.inbox().pending_users(),
+        [
+            format!("[reply from worker to #{id}]\nThe first terminal payload."),
+            "[reply from worker to #2]\nA later unrelated answer.".to_owned(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_stage_without_a_sender_fact_still_advances_its_request_watermark() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("root.jsonl");
+    let provider = script(serde_json::json!([{ "agent": "worker", "text": "Handled next." }]));
+    let meta = Meta {
+        provider: bruh_core::Provider::id(&*provider), model: "mock-1".into(),
+        cwd: dir.path().display().to_string(),
+    };
+    let root = root_agent().with_session(bruh_session_store::create_unlisted(&journal, &meta).unwrap());
+    let first = life(provider.clone(), root.inbox(), &journal);
+    first.agents.create(ROOT, create_request("worker")).await.unwrap();
+    let worker = first.agents.entry("worker").unwrap().journal.unwrap();
+    let stem = worker.file_stem().unwrap().to_str().unwrap();
+    // Stop can withdraw an unread request, then stage its reply before the
+    // sender appends Replied. There is deliberately no #41 in its journal.
+    let inbox = root.inbox();
+    inbox.stage_durable_reply(inbox.snapshot().generation, &format!("agent-reply:{stem}:41"),
+        "[reply from worker to #41]\nworker was stopped".into()).unwrap();
+    first.agents.suspend(Duration::from_secs(5)).await;
+    drop(first);
+    drop(root);
+    let (mut child, _) = bruh_session_store::open_unlisted(&worker).unwrap();
+    use bruh_core::durable::{Fact, Outcome};
+    child.append_records(&[
+        SessionRecord::Durable(Fact::TurnStarted),
+        SessionRecord::Durable(Fact::RequestAccepted { from: ROOT.into(), id: "40".into() }),
+        SessionRecord::Item(Item::user("[request #40 from root]\nunfinished")),
+    ]).unwrap();
+    drop(child);
+    let broken = journal.with_extension("jsonl.inbox").join("broken.json");
+    std::fs::write(&broken, b"not json").unwrap();
+    let (writer, loaded) = bruh_session_store::open_unlisted(&journal).unwrap();
+    let mut root = root_agent().with_session(writer);
+    root.recover(loaded.records).unwrap();
+    let second = life(provider, root.inbox(), &journal);
+    for _ in 0..3 {
+        let (reopened, failed) = second.agents.restore().await;
+        assert!(reopened.is_empty(), "{reopened:?}");
+        assert!(format!("{failed:?}").contains("durable inbox could not be read"));
+        assert!(second.agents.send(ROOT, "worker", "too soon").is_err());
+        let fold = fold_at(&worker);
+        assert!(fold.working);
+        assert_eq!(fold.attempts, 0, "deferral is not a continuation attempt");
+    }
+    // Also model a finished reply that needs delivery after repair, without
+    // completing or changing the sender through a live driver.
+    let (mut child, _) = bruh_session_store::open_unlisted(&worker).unwrap();
+    child.append_records(&[
+        SessionRecord::Item(Item::assistant("The old finished reply.")),
+        SessionRecord::Usage(bruh_core::Usage::default().into()),
+        SessionRecord::Durable(Fact::TurnEnded(Outcome::Done)),
+    ]).unwrap();
+    drop(child);
+    std::fs::remove_file(broken).unwrap();
+    root.resume(root.records().to_vec()).unwrap();
+    let (reopened, failed) = second.agents.restore().await;
+    assert_eq!(reopened, ["worker"], "{failed:?}");
+    assert!(root.inbox().pending_users().iter().any(|text| text == "[reply from worker to #40]\nThe old finished reply."));
+    assert!(matches!(second.agents.send(ROOT, "worker", "new").unwrap(), Sent::Request { id: 42 }));
+    idle(&second.agents).await;
+}
+
+#[tokio::test]
+async fn an_answer_still_pending_at_requester_reload_can_stage_in_the_same_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("root.jsonl");
+    let (provider, mut entered) = super::awaits::Gated::new(
+        serde_json::json!([{ "agent": "worker", "text": "Exact after reload." }]),
+        &["worker"],
+    );
+    let meta = Meta {
+        provider: bruh_core::Provider::id(&*provider), model: "mock-1".into(),
+        cwd: dir.path().display().to_string(),
+    };
+    let mut root = root_agent().with_session(bruh_session_store::create_unlisted(&journal, &meta).unwrap());
+    let first = life(provider.clone(), root.inbox(), &journal);
+    first.agents.create(ROOT, create_request("worker")).await.unwrap();
+    let answer = first.agents.ask(ROOT, "worker", "work").unwrap();
+    super::awaits::entered(&mut entered, "worker").await;
+    root.resume(root.records().to_vec()).unwrap();
+    provider.open("worker");
+    let text = tokio::time::timeout(Duration::from_secs(30), answer).await.unwrap().unwrap();
+    assert_eq!(text, "Exact after reload.");
+    assert!(root.inbox().is_empty());
+}
+
+#[tokio::test]
 async fn a_suspended_child_continues_after_restart_and_replies_once() {
     let dir = tempfile::tempdir().unwrap();
     let journal = dir.path().join("sessions").join("root.jsonl");

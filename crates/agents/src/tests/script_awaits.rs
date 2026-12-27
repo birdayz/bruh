@@ -235,6 +235,107 @@ async fn an_awaited_answer_resolves_the_script_once_and_never_reaches_the_inbox(
 }
 
 #[tokio::test]
+async fn nested_collection_acknowledges_the_staged_reply_only_when_its_result_commits() {
+    struct CheckingWriter {
+        writer: bruh_core::session_store::DeferredWriter,
+        key: Arc<Mutex<Option<String>>>,
+        reject: bool,
+    }
+    impl SessionWriter for CheckingWriter {
+        fn path(&self) -> &Path { self.writer.path() }
+        fn sync(&mut self) -> Result<()> { self.writer.sync() }
+        fn durable_inbox(&self) -> Option<Arc<dyn bruh_core::session::DurableInbox>> { self.writer.durable_inbox() }
+        fn set_working(&mut self, working: bool) -> Result<()> { self.writer.set_working(working) }
+        fn prepare_working(&mut self) -> Result<()> { self.writer.prepare_working() }
+        fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+            if records.iter().any(|r| matches!(r, SessionRecord::Item(Item::ToolResult{ id, is_error: false, .. }) if id == "s2")) {
+                let expected = self.key.lock().unwrap();
+                let expected = expected.as_ref().expect("the staged key was recorded before collection");
+                assert!(records.iter().any(|r| matches!(r,
+                    SessionRecord::Durable(bruh_core::durable::Fact::InputAccepted { ids }) if ids.contains(expected)
+                )), "nested collection must commit its exact staged reply key in the result batch");
+                if self.reject { anyhow::bail!("injected collection append failure"); }
+            }
+            self.writer.append_records(records)
+        }
+    }
+    for (collect, commit) in [(false, false), (true, false), (true, true)] {
+        let (provider, _) = Gated::new(
+            serde_json::json!([
+                run_script("s1", "return await agents.spawn({name: 'helper', wait: true, task: 'answer'});", true),
+                {"text": "waiting"},
+                {"agent": "helper", "text": "Durable answer."},
+                run_script("s2", "const all = await tools.call('tasks', {action: 'list'}); return await tasks.collect(all[0].id);", false),
+                {"text": "collected"},
+            ]),
+            &[],
+        );
+        let mut s = scripted(provider.clone(), bruh_script::Limits::default());
+        std::fs::create_dir_all(s.journal.parent().unwrap()).unwrap();
+        let store = Arc::new(bruh_session_store::JsonlStore::new(s._dir.path()).unwrap());
+        let meta = Meta {
+            provider: bruh_core::Provider::id(&*provider),
+            model: "mock-1".into(),
+            cwd: s._dir.path().display().to_string(),
+        };
+        let (writer, _) = bruh_core::session_store::deferred(store, s.journal.clone(), meta);
+        let inbox = writer.durable_inbox().unwrap();
+        let key = Arc::new(Mutex::new(None));
+        s.root = s.root.with_session(Box::new(CheckingWriter { writer, key: key.clone(), reject: !commit }));
+        s.agents.attach_root(s.root.inbox(), Some(&s.journal));
+        let (tx, _rx) = bruh_core::event::channel();
+        s.root.run("go", &tx).await.unwrap();
+        finished(&s, task_of(&s, "s1")).await;
+        idle(&s.agents).await;
+        let accepted = |root: &Agent| {
+            bruh_core::durable::Durable::fold(root.records())
+                .accepted
+                .iter()
+                .any(|id| id.starts_with("agent-reply:"))
+        };
+        assert!(
+            !accepted(&s.root),
+            "the task receipt cannot acknowledge a reply"
+        );
+        let staged = inbox.list().unwrap();
+        assert_eq!(staged.len(), 1);
+        *key.lock().unwrap() = Some(staged[0].id.clone());
+        if collect {
+            let result = s.root.run_pending(&tx).await;
+            if commit {
+                result.unwrap();
+                assert_eq!(script_value(&s.root, "s2"), "Durable answer.");
+                assert!(accepted(&s.root));
+            } else {
+                assert!(format!("{:#}", result.unwrap_err()).contains("injected collection append failure"));
+                assert!(!accepted(&s.root));
+            }
+        }
+        s.agents.suspend(Duration::from_secs(5)).await;
+        let journal = s.journal.clone();
+        drop(s.root);
+        let (writer, loaded) = bruh_session_store::open_unlisted(&journal).unwrap();
+        let mut root = Agent::new(
+            provider,
+            Registry::new(),
+            ToolCtx {
+                cwd: s._dir.path().into(),
+            },
+        )
+        .with_session(writer);
+        root.recover(loaded.records).unwrap();
+        let expected = if commit {
+            Vec::new()
+        } else {
+            vec!["[reply from helper to #1]\nDurable answer."]
+        };
+        let replies: Vec<_> = root.inbox().pending_users().into_iter()
+            .filter(|text| text.starts_with("[reply from helper")).collect();
+        assert_eq!(replies, expected);
+    }
+}
+
+#[tokio::test]
 async fn a_spawned_task_settles_once_queued_and_its_answer_reaches_the_inbox() {
     let (provider, mut entered_rx) = Gated::new(
         serde_json::json!([

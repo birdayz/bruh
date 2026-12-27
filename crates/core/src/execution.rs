@@ -292,6 +292,8 @@ struct Collected {
     /// Settled children that still carry attachments or notes for the result,
     /// with the trace index of the itemized call that produced each.
     done: Vec<(Option<usize>, Done)>,
+    /// Provisional takes carried by nested results, independently of attachments.
+    taken_reply_keys: std::collections::BTreeSet<String>,
     /// Per-call diffs from non-local edit/write calls not covered by local Changes.
     remote_diffs: Vec<crate::tool::Diff>,
     trace: Vec<crate::tool::ExecutionCall>,
@@ -378,6 +380,7 @@ impl Default for Collected {
     fn default() -> Self {
         Self {
             done: Vec::new(),
+            taken_reply_keys: Default::default(),
             remote_diffs: Vec::new(),
             trace: Vec::new(),
             trace_bytes: 0,
@@ -396,6 +399,9 @@ impl Default for Collected {
 impl Collected {
     /// Keeps what a settled call reported, by its place in the audit's order.
     fn keep_effects(&mut self, ordinal: u64, done: &mut Done) {
+        if !done.is_error {
+            self.taken_reply_keys.extend(std::mem::take(&mut done.taken_reply_keys));
+        }
         let (schedules, schedules_omitted) = done.take_schedules();
         self.schedules.keep(ordinal, schedules, schedules_omitted);
         let (skills, skills_omitted) = done.take_skills();
@@ -862,6 +868,10 @@ impl Invocation {
                     .with_activity(activity);
                 collected.done.clear();
                 let mut done = validate_done(done, &catalog, &name);
+                if !done.is_error {
+                    collected.taken_reply_keys.extend(handoffs.durable_reply_keys());
+                    done.taken_reply_keys = std::mem::take(&mut collected.taken_reply_keys).into_iter().collect();
+                }
                 let mut diffs = host.changes.lock().unwrap().diffs(&host.invocation.cwd);
                 for diff in collected.remote_diffs.drain(..) {
                     if diffs.len() >= 64 {
