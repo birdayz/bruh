@@ -77,7 +77,9 @@ pub(crate) fn withheld() -> bool {
 }
 
 /// Run `fut` with nothing it reads written to any live output, the current
-/// operation's or a parent's, including operations it admits.
+/// operation's or a parent's, including operations it admits. `bash` also keeps
+/// no command spool for such work, which a later process could not check, so it
+/// does not outlive a restart.
 pub fn withhold<F: std::future::Future>(fut: F) -> impl std::future::Future<Output = F::Output> {
     WITHHELD.scope((), fut)
 }

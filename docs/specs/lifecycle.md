@@ -182,6 +182,10 @@ a later bruh how far it got: a command that finished before the crash is
 answered with its recorded result instead of being run again, and one that was
 killed reads as cut off.
 
+A `bash` call with secrets in its command is not one: it has no supervisor and
+no spool ([secrets](secrets.md)), so a suspend stops it and recovery answers it
+as lost.
+
 One thing differs, so that a planned hand-off can leave it running for the next
 executor to reattach by call id: `process::suspend_detached()` sets a
 process-wide, one-way flag and withdraws detached groups from the reaper.
