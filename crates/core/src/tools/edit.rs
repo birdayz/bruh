@@ -3193,11 +3193,7 @@ mod tests {
             ("x\r\na\r\nb", "@@\n a\n-b", "x\r\na"),
             ("a\nb", "@@\n-a\n+A\n@@\n-b", "A"),
             ("a\r\nb", "@@\n b\n+c", "a\r\nb\r\nc"),
-            (
-                "\u{feff}a\r\nb\r\n",
-                "@@\n-a\n+A\n b",
-                "\u{feff}A\r\nb\r\n",
-            ),
+            ("\u{feff}a\r\nb\r\n", "@@\n-a\n+A\n b", "\u{feff}A\r\nb\r\n"),
         ] {
             let (failed, text, after) = edited(before, update(hunk)).await;
             assert!(!failed, "{text}");
