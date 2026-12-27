@@ -125,6 +125,128 @@ fn esc_in_the_idle_composer_cancels_maintenance() {
 }
 
 #[test]
+fn streamed_reasoning_text_and_tool_settle_in_place() {
+    use bruh_tui::link::{Change, News};
+
+    let mut app = app();
+    let root = |app: &mut App, change| app.news(News::Root(change), Default::default);
+    let entry = |kind| {
+        Change::Entry(Box::new(pb::Entry {
+            kind: Some(kind),
+            ..Default::default()
+        }))
+    };
+    app.think_delta("Thinking");
+    app.text_delta("The ");
+    assert!(!app.blocks[0].volatile());
+
+    root(
+        &mut app,
+        Change::Notice(Box::new(pb::Notice {
+            text: "A notice".into(),
+            ..Default::default()
+        })),
+    );
+    app.text_delta("answer");
+    assert_eq!(app.blocks[1].copy_all(), "The answer");
+
+    root(
+        &mut app,
+        Change::Status(Box::new(pb::AgentStatus {
+            activity: pb::Call {
+                id: Some("call-1".into()),
+                tool: "bash".into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        })),
+    );
+    assert_eq!(app.blocks.len(), 4);
+    assert!(app.blocks[3].volatile());
+
+    root(
+        &mut app,
+        entry(
+            pb::ToolCall {
+                id: "call-1".into(),
+                name: "bash".into(),
+                args: "echo done".into(),
+                ..Default::default()
+            }
+            .into(),
+        ),
+    );
+    root(
+        &mut app,
+        entry(
+            pb::Reasoning {
+                text: "Thinking, settled".into(),
+                ..Default::default()
+            }
+            .into(),
+        ),
+    );
+    root(
+        &mut app,
+        Change::Entry(Box::new(assistant("The answer, settled"))),
+    );
+    root(
+        &mut app,
+        entry(
+            pb::ToolResult {
+                id: "call-1".into(),
+                output: "done".into(),
+                ..Default::default()
+            }
+            .into(),
+        ),
+    );
+    assert_eq!(app.blocks.len(), 4);
+    assert_eq!(app.blocks[0].copy_all(), "Thinking, settled");
+    assert_eq!(app.blocks[1].copy_all(), "The answer, settled");
+    assert!(app.blocks[2].copy_all().ends_with("A notice"));
+    assert_eq!(app.blocks[3].copy_all(), "done");
+    assert_eq!(app.tool_calls()[0].1, "echo done");
+}
+
+#[test]
+fn a_completed_background_task_reaches_the_transcript_and_outputs() {
+    let mut app = app();
+    let mut task = pb::TaskUpdate {
+        id: 8,
+        state: pb::TaskStateKind::Running.into(),
+        tool: "bash".into(),
+        ..Default::default()
+    };
+    app.task_update(task.clone());
+    assert!(app.blocks.is_empty());
+    task.state = pb::TaskStateKind::Finished.into();
+    task.result = pb::ToolResult {
+        output: "built".into(),
+        ..Default::default()
+    }
+    .into();
+    app.task_update(task);
+    let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("task 8 · bash finished"), "{shown}");
+    assert_eq!(app.tool_calls()[0].2.output, "built");
+}
+
+#[test]
+fn a_colon_in_a_multiline_paste_is_not_a_command() {
+    for draft in [":quit\nexample", " :quit", ":quit\n"] {
+        let mut app = app();
+        app.composer.paste(draft);
+        assert_eq!(
+            app.event(key(crossterm::event::KeyCode::Enter)),
+            Action::Submit(draft.into())
+        );
+    }
+}
+
+#[test]
 fn collapsed_splits_preserve_the_draft_until_the_terminal_grows() {
     let mut app = app();
     app.load(&[user("hello")], 1);
@@ -794,11 +916,81 @@ fn recovery_replaces_the_panel_before_acknowledging_an_empty_snapshot() {
         earlier: None,
     };
     tx.send_replace(Default::default());
-    crate::apply_recovery(&mut app, &mut None, &mut None, recovery, None, &mut rx);
+    crate::apply_recovery(
+        &mut app, &mut None, &mut None, recovery, None, &mut rx, &mut None,
+    );
     assert_eq!(done.try_recv(), Ok(()));
     assert!(!rx.has_changed().unwrap());
     assert!(app.panel_open && app.dirty);
     assert!(!draw(&mut app, &mut terminal).contains("Old source panel"));
+}
+
+#[tokio::test]
+async fn live_provider_model_and_effort_changes_are_saved_once() {
+    use std::sync::{Arc, Mutex};
+
+    use bruh_core::action::Settings;
+    use bruh_tui::link::{Change, News};
+
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let mut preferences = crate::Preferences {
+        current: Some(Settings {
+            provider: ProviderId::new("mock", "personal"),
+            model: "model-1".into(),
+            effort: None,
+        }),
+        saves: bruh_tui::selection::Saves::new(Some(Arc::new({
+            let records = records.clone();
+            move |provider, model, effort| {
+                records.lock().unwrap().push(Settings {
+                    provider: provider.clone(),
+                    model: model.to_owned(),
+                    effort: effort.map(str::to_owned),
+                });
+                Ok(())
+            }
+        }))),
+    };
+    let mut app = app();
+    for (provider, model, effort) in [
+        ("personal", "model-1", ""),
+        ("work", "model-2", ""),
+        ("work", "model-2", "high"),
+        ("work", "model-2", "high"),
+    ] {
+        let status = pb::AgentStatus {
+            provider: pb::ProviderIdentity {
+                r#type: "mock".into(),
+                name: provider.into(),
+                ..Default::default()
+            }
+            .into(),
+            model: model.into(),
+            effort: effort.into(),
+            ..Default::default()
+        };
+        preferences.news(
+            &mut app,
+            News::Root(Change::Status(Box::new(status))),
+            Default::default,
+        );
+    }
+    assert!(preferences.saves.finish().await.is_empty());
+    assert_eq!(
+        *records.lock().unwrap(),
+        [
+            Settings {
+                provider: ProviderId::new("mock", "work"),
+                model: "model-2".into(),
+                effort: None,
+            },
+            Settings {
+                provider: ProviderId::new("mock", "work"),
+                model: "model-2".into(),
+                effort: Some("high".into()),
+            },
+        ]
+    );
 }
 
 #[test]
@@ -899,4 +1091,76 @@ fn dragging_below_the_tail_schedules_a_frame_on_each_tick() {
     app.autoscroll_tick();
     assert_eq!(app.scroll, Scroll::Tail);
     assert!(app.dirty, "the next paint must advance the tick deadline");
+}
+
+#[test]
+fn dragging_to_the_first_screen_row_scrolls_up_and_extends_the_selection() {
+    use crossterm::event::Event;
+
+    let mut app = app();
+    let items: Vec<_> = (0..40).map(|i| assistant(&format!("line {i}"))).collect();
+    app.load(&items, 0);
+    let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
+    draw(&mut app, &mut terminal);
+    let old_top = app.top;
+    let top = app.map.transcript.y;
+    assert_eq!(top, 0);
+    let column = app.map.content_x;
+    app.event(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row: top + 3,
+        modifiers: KeyModifiers::NONE,
+    }));
+    app.event(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Drag(MouseButton::Left),
+        column,
+        row: top,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(app.autoscroll, -1);
+    app.autoscroll_tick();
+    assert!(app.top < old_top);
+    let head = app.selection.unwrap().head;
+    assert_eq!((head.block, head.row), app.top);
+}
+
+#[test]
+fn transcript_big_g_keeps_following_the_tail_of_a_tall_last_block() {
+    use crossterm::event::KeyCode;
+
+    let mut app = app();
+    let last = format!("tail start\n\n{}tail finish", "middle\n\n".repeat(20));
+    app.load(&[assistant("first block"), assistant(&last)], 0);
+    let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
+    draw(&mut app, &mut terminal);
+    app.event(key(KeyCode::Tab));
+    app.event(key(KeyCode::Char('g')));
+    assert!(draw(&mut app, &mut terminal).contains("first block"));
+
+    app.event(key(KeyCode::Char('G')));
+    assert_eq!(app.focused, Some(1));
+    assert_eq!(app.scroll, Scroll::Tail);
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("tail finish") && !shown.contains("tail start"));
+    app.text_delta("new tail output");
+    assert!(draw(&mut app, &mut terminal).contains("new tail output"));
+}
+
+#[test]
+fn focusing_the_last_block_from_an_empty_composer_shows_the_full_tail() {
+    use crossterm::event::KeyCode;
+
+    let mut app = app();
+    let items: Vec<_> = (0..40).map(|i| assistant(&format!("line {i}"))).collect();
+    app.load(&items, 0);
+    app.jump_top();
+    let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
+    draw(&mut app, &mut terminal);
+
+    app.event(key(KeyCode::Up));
+    assert_eq!(app.focused, Some(39));
+    assert_eq!(app.scroll, Scroll::Tail);
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("line 38") && shown.contains("line 39"));
 }

@@ -47,7 +47,7 @@ mod resize;
 pub mod result;
 mod scripts;
 mod secrets;
-mod selection;
+pub mod selection;
 mod sessions;
 mod skills;
 mod sys;
@@ -73,11 +73,27 @@ pub mod kit {
     use ratatui::text::Line;
 
     pub use crate::command::Places;
+    pub use crate::input::is_command;
     pub use crate::output::OutputRow;
     pub use crate::view::{
         browser_activity_lines, md_lines_with_palette, phase, pwd, step_usage, tool_exchange_lines,
         turn_footer,
     };
+
+    /// A terminal task update, with the same result fallback as inline.
+    pub fn task_completion(update: &pb::TaskUpdate) -> Option<(String, Option<pb::ToolResult>)> {
+        let state = crate::tasks::state_kind(update.state.as_known());
+        if matches!(state, pb::TaskStateKind::Queued | pb::TaskStateKind::Running) {
+            return None;
+        }
+        let label = format!(
+            "task {} · {} {}",
+            update.id,
+            update.tool,
+            crate::view::task_state_word(state)
+        );
+        Some((label, crate::tasks::result(update)))
+    }
 
     /// Resolve editor shorthands only. The host resolves relative paths.
     pub fn directory(

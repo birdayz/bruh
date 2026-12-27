@@ -203,6 +203,33 @@ fn sigterm_suspends_the_turn_and_sigint_stops_it() {
 }
 
 #[test]
+fn embedded_fullscreen_quit_stops_but_sigterm_suspends() {
+    for suspend in [false, true] {
+        let dir = scratch();
+        let mut pty = Session::new(&hanging()).session().start_fullscreen();
+        pty.type_text("go");
+        pty.send(key::ENTER);
+        pty.until_volatile_within(Duration::from_secs(60), |vt| {
+            started(&dir) && vt.screen().contains("interrupt")
+        });
+        if suspend {
+            assert_eq!(unsafe { libc::kill(pty.pid() as i32, libc::SIGTERM) }, 0);
+        } else {
+            pty.send(key::CTRL_D);
+        }
+        let status = pty.wait_for_exit(Duration::from_secs(30));
+        assert!(pty.vt.styled_document().2.is_none());
+        if suspend {
+            assert_eq!(status.code(), Some(128 + libc::SIGTERM));
+            assert_left_running(&dir, &journal(&dir));
+        } else {
+            assert!(status.success(), "{status:?}");
+            assert_stopped(&dir, &journal(&dir));
+        }
+    }
+}
+
+#[test]
 fn quitting_mid_turn_without_a_daemon_stops_it_as_before() {
     let dir = scratch();
     let mut pty = tui(&hanging());

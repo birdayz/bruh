@@ -295,7 +295,7 @@ impl App {
         }
 
         if self.unseen && self.scroll != Scroll::Tail && area.height > 2 {
-            let text = " ↓ new output · End ";
+            let text = " ↓ new output · Ctrl-End ";
             let w = wrap::width(text) as u16;
             let rect = Rect::new(
                 area.x + area.width.saturating_sub(w) / 2,
@@ -374,7 +374,7 @@ impl App {
     fn draw_composer(&mut self, buf: &mut Buffer, area: Rect, width: usize) -> Option<(u16, u16)> {
         self.map.composer = area;
         let focused = self.focus == Focus::Composer && self.overlay.is_none();
-        let command = self.composer.text().starts_with(':');
+        let command = bruh_tui::kit::is_command(self.composer.text());
         buf.set_style(
             Rect::new(area.x, area.y, area.width.saturating_sub(1), area.height),
             Style::default().bg(theme::PANEL),

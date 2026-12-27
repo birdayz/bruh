@@ -900,7 +900,7 @@ impl Vt {
                                 self.restore_screen(primary);
                             }
                         }
-                        1000..=1006 | 2004 => {}
+                        1000..=1006 | 1015 | 2004 => {}
                         other => panic!("unhandled DEC private mode {other}"),
                     }
                     if on {

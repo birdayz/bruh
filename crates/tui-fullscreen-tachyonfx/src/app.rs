@@ -205,9 +205,9 @@ pub struct App {
     next_id: u64,
     /// Tool calls' blocks, by call id.
     tools: HashMap<String, usize>,
-    /// The assistant text streaming now.
+    /// The draft assistant block, until its settled entry arrives.
     streaming: Option<usize>,
-    /// The reasoning streaming now.
+    /// The draft reasoning block, until its settled entry arrives.
     thinking: Option<usize>,
     /// Its row count as last drawn: new rows fade in.
     pub stream_rows: usize,
@@ -556,6 +556,8 @@ impl App {
         self.window_turn = human_turns.saturating_sub(shown);
         let (blocks, tools, turn) =
             self.build(items, self.window_turn, self.running_turn.is_some());
+        self.map = FrameMap::default();
+        self.focus = Focus::Composer;
         self.blocks = blocks;
         self.tools = tools;
         self.turn = turn;
@@ -597,6 +599,7 @@ impl App {
         self.bottom.0 += shift;
         self.selection = None;
         self.press = None;
+        self.map = FrameMap::default();
         blocks.append(&mut self.blocks);
         self.blocks = blocks;
         self.dirty = true;
@@ -816,12 +819,21 @@ impl App {
             && let Some(id) = call.id.as_ref().filter(|id| !id.is_empty())
             && !self.tools.contains_key(id)
         {
-            self.close_stream();
+            self.pause_stream();
             let at = self.push(Kind::Tool(Box::new(Tool::new(
                 call.tool.clone(),
                 call.args.clone(),
             ))));
             self.tools.insert(id.clone(), at);
+        }
+        // Main step usage follows the settled entries for that response.
+        if live
+            && status
+                .last_step_usage
+                .as_option()
+                .is_some_and(|usage| !usage.auxiliary)
+        {
+            self.close_stream();
         }
         if live && let Some(finished) = status.action_finished.as_option() {
             self.action_finished(finished);
@@ -922,29 +934,50 @@ impl App {
             .collect()
     }
 
-    /// The streamed text and reasoning are done with: what comes next is
-    /// another block.
-    fn close_stream(&mut self) {
-        for at in [self.streaming.take(), self.thinking.take()]
-            .into_iter()
-            .flatten()
+    pub fn task_update(&mut self, update: pb::TaskUpdate) {
+        let Some((label, result)) = kit::task_completion(&update) else {
+            return;
+        };
+        if let Some(result) = result {
+            // Expandable and available in Ctrl-R, but never a pending call.
+            let mut task = Tool::new(label, String::new());
+            task.result = Some(result);
+            self.push(Kind::Tool(Box::new(task)));
+        } else {
+            self.push(Kind::Note {
+                rows: vec![Line::from(label)],
+                gap: false,
+            });
+        }
+        self.dirty = true;
+    }
+
+    fn pause_block(&mut self, at: usize) {
+        if let Kind::Assistant { streaming, .. } | Kind::Reasoning { streaming, .. } =
+            &mut self.blocks[at].kind
+            && *streaming
         {
-            match &mut self.blocks[at].kind {
-                Kind::Assistant { streaming, .. } | Kind::Reasoning { streaming, .. } => {
-                    *streaming = false
-                }
-                _ => {}
-            }
+            *streaming = false;
             self.blocks[at].invalidate();
         }
     }
 
+    /// Stop animating the draft without forgetting where to settle it.
+    fn pause_stream(&mut self) {
+        for at in [self.streaming, self.thinking].into_iter().flatten() {
+            self.pause_block(at);
+        }
+    }
+
+    fn close_stream(&mut self) {
+        self.pause_stream();
+        self.streaming = None;
+        self.thinking = None;
+    }
+
     pub fn text_delta(&mut self, text: &str) {
-        if let Some(at) = self.thinking.take() {
-            if let Kind::Reasoning { streaming, .. } = &mut self.blocks[at].kind {
-                *streaming = false;
-            }
-            self.blocks[at].invalidate();
+        if let Some(at) = self.thinking {
+            self.pause_block(at);
         }
         let at = match self.streaming {
             Some(at) => at,
@@ -958,8 +991,9 @@ impl App {
                 at
             }
         };
-        if let Kind::Assistant { text: t, .. } = &mut self.blocks[at].kind {
+        if let Kind::Assistant { text: t, streaming } = &mut self.blocks[at].kind {
             t.push_str(text);
+            *streaming = true;
         }
         self.blocks[at].invalidate();
         if matches!(self.scroll, Scroll::At(..)) {
@@ -980,8 +1014,12 @@ impl App {
                 at
             }
         };
-        if let Kind::Reasoning { text: t, .. } = &mut self.blocks[at].kind {
+        if let Kind::Reasoning {
+            text: t, streaming, ..
+        } = &mut self.blocks[at].kind
+        {
             t.push_str(text);
+            *streaming = true;
         }
         self.blocks[at].invalidate();
     }
@@ -1051,7 +1089,7 @@ impl App {
                 }
             }
             Some(link_kind::ToolCall(call)) => {
-                self.close_stream();
+                self.pause_stream();
                 if let Some(&at) = self.tools.get(&call.id) {
                     if let Kind::Tool(tool) = &mut self.blocks[at].kind {
                         tool.name = call.name.clone();
@@ -1101,7 +1139,11 @@ impl App {
         if notice.text.trim().is_empty() {
             return;
         }
-        self.close_stream();
+        if notice.level.as_known() == Some(Level::LEVEL_RETRY) {
+            self.close_stream();
+        } else {
+            self.pause_stream();
+        }
         self.push(Kind::Note {
             rows: notice
                 .text
@@ -1518,7 +1560,16 @@ impl App {
             || b > self.bottom.0
             || (b == self.bottom.0 && self.bottom.1 + 1 < self.rows_of(b))
         {
-            self.scroll = Scroll::At(b, 0);
+            let mut remaining = self.height;
+            for i in b..self.blocks.len() {
+                let rows = self.rows_of(i);
+                if rows > remaining {
+                    self.scroll = Scroll::At(b, 0);
+                    return;
+                }
+                remaining -= rows;
+            }
+            self.follow_tail();
         }
     }
 
@@ -1610,7 +1661,10 @@ impl App {
 
     /// Select the word under `pos`.
     fn select_word(&mut self, pos: Pos) {
-        let text = wrap::text(&self.layout(pos.block).rows[pos.row].line);
+        let Some(row) = self.layout(pos.block).rows.get(pos.row) else {
+            return;
+        };
+        let text = wrap::text(&row.line);
         let mut col = 0;
         let mut words: Vec<(usize, usize, bool)> = Vec::new();
         for g in text.graphemes(true) {
@@ -1642,7 +1696,10 @@ impl App {
     /// Select the whole logical line under `pos`: every row it wraps to.
     fn select_line(&mut self, pos: Pos) {
         let layout = self.layout(pos.block);
-        let logical = layout.rows[pos.row].logical;
+        let Some(row) = layout.rows.get(pos.row) else {
+            return;
+        };
+        let logical = row.logical;
         let (mut first, mut last) = (pos.row, pos.row);
         if logical != crate::blocks::NONE {
             while first > 0 && layout.rows[first - 1].logical == logical {
@@ -1966,9 +2023,9 @@ impl App {
                         Action::None
                     };
                 }
-                if let Some(line) = text.trim().strip_prefix(':') {
+                if kit::is_command(&text) {
                     self.composer.clear();
-                    return match commands::parse(line) {
+                    return match commands::parse(&text) {
                         Command::Quit => Action::Quit,
                         Command::Fork => Action::Fork,
                         Command::TogglePanel => {
@@ -2015,7 +2072,7 @@ impl App {
                     self.scroll_by(NOTCH);
                 }
             }
-            KeyCode::Tab if self.composer.text().starts_with(':') => self.complete(),
+            KeyCode::Tab if kit::is_command(self.composer.text()) => self.complete(),
             KeyCode::Tab if !self.blocks.is_empty() => {
                 self.focus = Focus::Transcript;
                 let b = self
@@ -2062,18 +2119,21 @@ impl App {
     }
 
     fn transcript_key(&mut self, key: KeyEvent) -> Action {
-        let last = self.blocks.len().saturating_sub(1);
+        if self.blocks.is_empty() || key.modifiers.contains(KeyModifiers::CONTROL) {
+            return Action::None;
+        }
+        let last = self.blocks.len() - 1;
         let focused = self.focused.unwrap_or(last).min(last);
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => self.focus_block((focused + 1).min(last)),
             KeyCode::Char('k') | KeyCode::Up => self.focus_block(focused.saturating_sub(1)),
             KeyCode::Char('g') | KeyCode::Home => {
-                self.jump_top();
                 self.focus_block(0);
+                self.jump_top();
             }
             KeyCode::Char('G') | KeyCode::End => {
-                self.follow_tail();
                 self.focus_block(last);
+                self.follow_tail();
             }
             KeyCode::Enter | KeyCode::Char(' ') => self.toggle(focused),
             KeyCode::Char('y') => {
@@ -2196,7 +2256,8 @@ impl App {
                     return Action::None;
                 };
                 let area = self.map.transcript;
-                self.autoscroll = if y < area.y {
+                // Mouse reports stop at the first screen row.
+                self.autoscroll = if y <= area.y {
                     -1
                 } else if y >= area.y + area.height {
                     1

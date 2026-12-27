@@ -1,5 +1,11 @@
 # Terminal panels
 
+The descriptions below cover the default inline terminal. With `--fullscreen`,
+[the supported panels](../../crates/tui-fullscreen-tachyonfx/README.md) open
+as overlays above the transcript. F1 and `:help` show key bindings followed by
+the command catalog generated from full-screen completion. The session panel
+is separate: see [session panel](panel.md#terminal).
+
 Ctrl-P (provider/model/effort), Ctrl-S (sessions), Ctrl-K (available and loaded skills), Ctrl-M (MCP management), Ctrl-W (diagnostics), Ctrl-R (tool outputs), Ctrl-O (script detail), Ctrl-B (background tasks), and Ctrl-N (the live browser view, see [browser](browser.md#in-the-terminal))
 share one frontend-owned visual language. Their colon-command equivalents use
 the same views. None of this presentation belongs in core.

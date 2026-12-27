@@ -25,9 +25,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use bruh_core::action::Settings;
 use bruh_proto::pb;
 use bruh_tui::{BrowserGraphics, BrowserWake, ExitRequest, FinalSession, Keys, Options};
-use bruh_tui::{link, names};
+use bruh_tui::{link, names, selection};
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::future::BoxFuture;
 use ratatui::Terminal;
@@ -101,11 +102,14 @@ fn apply_recovery(
     recovery: link::Recovery,
     path: Option<&Path>,
     panel: &mut tokio::sync::watch::Receiver<Arc<pb::Panel>>,
+    settings: &mut Option<Settings>,
 ) {
     // Queued news and earlier history belong to the old projection.
     if let Some(root) = root {
         while root.news.try_recv().is_ok() {}
     }
+    // A replacement snapshot describes that session, not a new preference.
+    *settings = Preferences::settings(&recovery.status);
     app.recover(&recovery, path);
     // The adapter publishes the replacement before enqueueing recovery and
     // holds later updates until applied. Read even an empty panel here.
@@ -175,6 +179,37 @@ enum BrowserDeparture {
     Recovery(Box<link::Recovery>),
     Exit(ExitRequest),
     TerminalGone,
+}
+
+struct Preferences {
+    current: Option<Settings>,
+    saves: selection::Saves,
+}
+
+impl Preferences {
+    fn settings(status: &pb::AgentStatus) -> Option<Settings> {
+        Some(Settings {
+            provider: link::provider_id(status.provider.as_option()?),
+            model: status.model.clone(),
+            effort: (!status.effort.is_empty()).then(|| status.effort.clone()),
+        })
+    }
+
+    fn news(
+        &mut self,
+        app: &mut App,
+        news: link::News,
+        selected: impl FnOnce() -> pb::InboxSnapshot,
+    ) {
+        if let link::News::Root(link::Change::Status(status)) = &news
+            && let Some(settings) = Self::settings(status)
+            && self.current.as_ref() != Some(&settings)
+        {
+            self.current = Some(settings.clone());
+            self.saves.push(settings);
+        }
+        app.news(news, selected);
+    }
 }
 
 /// The connection's handles the panels and `:` commands use.
@@ -387,6 +422,14 @@ async fn run(
         ..
     } = start;
     let palette = opts.palette.borrow().clone();
+    let mut preferences = Preferences {
+        current: Some(Settings {
+            provider: provider.clone(),
+            model: model.clone(),
+            effort: effort.clone(),
+        }),
+        saves: selection::Saves::new(opts.save_selection.take()),
+    };
     let mut app = App::new(Seed {
         provider,
         model,
@@ -471,6 +514,7 @@ async fn run(
                 recovery,
                 inbox.session_path().as_deref(),
                 &mut panel,
+                &mut preferences.current,
             );
         }
         if app.exit_ready(offline()) {
@@ -517,11 +561,11 @@ async fn run(
             },
             news = next_news(&mut root) => match news {
                 Some(news) => {
-                    app.news(news, || inbox.snapshot());
+                    preferences.news(&mut app, news, || inbox.snapshot());
                     // Everything already waiting goes into the same frame.
                     if let Some(root) = &mut root {
-                        while let Ok(news) = root.news.try_recv() {
-                            app.news(news, || inbox.snapshot());
+                        while !app.exit_ready(offline()) && let Ok(news) = root.news.try_recv() {
+                            preferences.news(&mut app, news, || inbox.snapshot());
                         }
                     }
                 }
@@ -529,7 +573,13 @@ async fn run(
             },
             Some(recovery) = next_recovery(&mut recoveries) => {
                 apply_recovery(
-                    &mut app, &mut root, &mut earlier, recovery, inbox.session_path().as_deref(), &mut panel,
+                    &mut app,
+                    &mut root,
+                    &mut earlier,
+                    recovery,
+                    inbox.session_path().as_deref(),
+                    &mut panel,
+                    &mut preferences.current,
                 );
             }
             Some(state) = next_connection(&mut connection_watch) => {
@@ -553,6 +603,11 @@ async fn run(
                     Err(error) => app.message = Some(format!("Fork: {error:#}")),
                 }
                 app.dirty = true;
+            }
+            Some(result) = preferences.saves.rx.recv() => {
+                if let Err(error) = result {
+                    app.diagnostic(format!("selection not saved: {error}"));
+                }
             }
             Some(saved) = app.name_saves.rx.recv() => {
                 app.name_saved(saved, inbox.session_path().as_deref());
@@ -585,7 +640,7 @@ async fn run(
                 }
                 app.dirty = true;
             }
-            Some(_) = task_news.recv() => {}
+            Some(update) = task_news.recv() => app.task_update(update),
             _ = tokio::time::sleep_until(wake.unwrap_or(now).into()), if wake.is_some() => {
                 app.autoscroll_tick();
                 if app.running_turn.is_some() && painted.elapsed() >= TICK {
@@ -682,7 +737,7 @@ async fn run(
                         }
                         news = next_news(&mut root) => {
                             if let Some(news) = news {
-                                app.news(news, || inbox.snapshot());
+                                preferences.news(&mut app, news, || inbox.snapshot());
                                 BrowserWake::Redraw
                             } else {
                                 departure = BrowserDeparture::TerminalGone;
@@ -713,6 +768,7 @@ async fn run(
                             *recovery,
                             inbox.session_path().as_deref(),
                             &mut panel,
+                            &mut preferences.current,
                         );
                     }
                     BrowserDeparture::Exit(ExitRequest::Stop) => {
@@ -805,7 +861,8 @@ async fn run(
 
     drop(pending_fork);
     let name_saves = std::mem::replace(&mut app.name_saves, names::Saves::new(None));
-    let name_errors = name_saves.finish().await;
+    let (name_errors, selection_errors) =
+        tokio::join!(name_saves.finish(), preferences.saves.finish());
     let snapshot = inbox.snapshot();
     let effort = (app.status.effort != "default").then(|| app.status.effort.clone());
     let final_session = FinalSession {
@@ -820,7 +877,15 @@ async fn run(
     let columns = terminal.size().map(|size| size.width).unwrap_or(100);
     drop(terminal);
     drop(guard);
-    write_scrollback(&mut app, columns, name_errors);
+    let errors = name_errors
+        .into_iter()
+        .map(|error| format!("session name not saved: {error}"))
+        .chain(
+            selection_errors
+                .into_iter()
+                .map(|error| format!("selection not saved: {error}")),
+        );
+    write_scrollback(&mut app, columns, errors);
     Ok(final_session)
 }
 
@@ -836,7 +901,7 @@ fn stop_root(root: &Option<link::Root>, app: &App) {
 
 /// The transcript's last rows to the normal screen, where they join native
 /// scrollback as the inline terminal's do, and a line saying what happened.
-fn write_scrollback(app: &mut App, columns: u16, name_errors: Vec<String>) {
+fn write_scrollback(app: &mut App, columns: u16, errors: impl IntoIterator<Item = String>) {
     let rows = match std::env::var("BRUH_FULLSCREEN_SCROLLBACK").ok().as_deref() {
         Some("all") => usize::MAX,
         Some(n) => n.parse().unwrap_or(EXIT_ROWS),
@@ -865,8 +930,8 @@ fn write_scrollback(app: &mut App, columns: u16, name_errors: Vec<String>) {
             let _ = term::write_row(&mut out, bar, line);
         }
     }
-    for error in name_errors {
-        let line = ratatui::text::Line::raw(format!("session name not saved: {error}"));
+    for error in errors {
+        let line = ratatui::text::Line::raw(error);
         let _ = term::write_row(&mut out, None, &line);
     }
     // The resume hint follows from the caller; the run's numbers are the

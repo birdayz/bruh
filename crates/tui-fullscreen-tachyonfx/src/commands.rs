@@ -64,20 +64,27 @@ pub fn parse(line: &str) -> Command {
         "pwd" if bare => Command::Pwd,
         "q" | "quit" | "exit" => Command::Quit,
         "redraw" | "" => Command::Say(String::new()),
-        "root" | "agent" | "secrets" | "delivery" | "diagnostics" | "scripts" => Command::Say(
-            format!(":{name} is not in the full-screen renderer yet (omit --fullscreen to use it)"),
-        ),
+        name if inline_only(name) => Command::Say(format!(
+            ":{name} is not in the full-screen renderer yet (omit --fullscreen to use it)"
+        )),
         _ => Command::Say(format!("E492: Not an editor command: {command}")),
     }
 }
 
-/// The commands Tab completes, the inline terminal's.
+fn inline_only(name: &str) -> bool {
+    matches!(
+        name,
+        "root" | "agent" | "secrets" | "delivery" | "diagnostics" | "scripts"
+    )
+}
+
+/// The commands Tab completes and help lists.
 pub fn completions(prefix: &str) -> Vec<&'static str> {
     bruh_tui::overlays::commands()
         .iter()
         .chain(["models", "panel"].iter())
         .copied()
-        .filter(|name| name.starts_with(prefix))
+        .filter(|name| name.starts_with(prefix) && !inline_only(name))
         .collect()
 }
 
@@ -139,6 +146,13 @@ pub fn help() -> Vec<(String, Vec<(String, String)>)> {
                 ("Alt-M", "mouse reporting off and on"),
             ],
         ),
+        (
+            "Commands".into(),
+            completions("")
+                .into_iter()
+                .map(|name| (format!(":{name}"), String::new()))
+                .collect(),
+        ),
     ]
 }
 
@@ -158,6 +172,6 @@ mod tests {
         assert!(matches!(parse(":live"), Command::Say(s) if s.contains("E492")));
         assert!(completions("liv").is_empty());
         assert!(matches!(parse(":nope"), Command::Say(s) if s.contains("E492")));
-        assert_eq!(completions("se"), vec!["secrets", "sessions"]);
+        assert_eq!(completions("se"), vec!["sessions"]);
     }
 }
