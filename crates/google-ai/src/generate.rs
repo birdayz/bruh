@@ -299,10 +299,7 @@ impl Fold {
         }
         if chunk["usageMetadata"].is_object() {
             let usage = &chunk["usageMetadata"];
-            self.usage = map_usage(usage);
-            self.measured_usage = ["totalTokenCount", "promptTokenCount", "candidatesTokenCount"]
-                .iter()
-                .any(|key| usage[key].is_u64());
+            self.record_usage(usage);
         }
         if let Some(reason) = chunk["promptFeedback"]["blockReason"].as_str() {
             self.blocked = Some(reason.into());

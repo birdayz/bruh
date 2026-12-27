@@ -492,19 +492,21 @@ async fn completed_finishes_before_late_events_or_transport_idle() {
 async fn interactions_only_classifies_measured_empty_normal_completion_as_silent() {
     let (tx, _rx) = bruh_core::event::channel();
     let provider = GoogleAi::api_key_for_test("test", "http://unused");
-    for (status, usage, silent) in [
-        ("completed", Value::Null, false),
-        ("completed", json!({"total_input_tokens":13,"total_output_tokens":5}), true),
-        ("requires_action", json!({"total_input_tokens":13,"total_output_tokens":5}), false),
+    for (status, usage, expected, silent) in [
+        ("completed", Value::Null, None, false),
+        ("completed", json!({}), None, false),
+        ("completed", json!({"total_input_tokens":0}), Some((0, 0)), true),
+        ("completed", json!({"total_thought_tokens":12}), Some((0, 12)), true),
+        ("completed", json!({"total_input_tokens":13,"total_output_tokens":5}), Some((13, 0)), true),
+        ("requires_action", json!({"total_input_tokens":13,"total_output_tokens":5}), Some((13, 0)), false),
     ] {
-        let measured = usage.is_object();
         let body = futures_util::stream::iter([Ok(bytes::Bytes::from(completed(status, usage)))]);
         let error = provider
             .interaction(&request(HYDROGEN, &[], &[], None), std::time::Instant::now(), body, &tx)
             .await.unwrap_err();
         let failure = error.downcast_ref::<ResponseFailure>();
         assert_eq!(failure.is_some_and(ResponseFailure::is_silent), silent, "{status}");
-        assert_eq!(failure.map(|f| f.usage().input), measured.then_some(13));
+        assert_eq!(failure.map(|f| (f.usage().input, f.usage().reasoning)), expected);
     }
 }
 

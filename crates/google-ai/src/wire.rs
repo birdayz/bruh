@@ -753,7 +753,7 @@ impl Fold {
                 let usage = &interaction["usage"];
                 if usage.is_object() {
                     self.usage = map_usage(usage);
-                    self.measured_usage = ["total_tokens", "total_input_tokens", "total_output_tokens"]
+                    self.measured_usage = ["total_tokens", "total_input_tokens", "total_output_tokens", "total_thought_tokens"]
                         .iter()
                         .any(|key| usage[key].is_u64());
                 }
