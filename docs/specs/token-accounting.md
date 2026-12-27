@@ -42,6 +42,10 @@ pub struct Usage {
 ```
 
 `fresh_input()` is `input - (cached_input + cache_write)`, saturating.
+A provider that receives cumulative counts in separate updates for one response
+merges the reported fields, not the whole `Usage` value. An omitted field does
+not replace an earlier measurement; an explicit count, including zero, does.
+These updates are measurements of one round trip, not amounts to add.
 
 ### The `input` contract
 

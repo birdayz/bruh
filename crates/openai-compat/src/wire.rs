@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use bruh_chat_completions::{ToolCallAccumulator, ToolResultImages};
+use bruh_chat_completions::{ToolCallAccumulator, ToolResultImages, UsageAccumulator, bounded_usage};
 use bruh_core::event::{Event, EventTx};
 use bruh_core::item::{Item, Role, Usage};
 use bruh_core::provider::{
@@ -126,6 +126,7 @@ pub struct Accumulator {
     tools: ToolCallAccumulator,
     tool_names: BTreeMap<String, String>,
     pub usage: Usage,
+    usage_counts: UsageAccumulator,
     measured_usage: bool,
     finish_reason: Option<String>,
     done: bool,
@@ -155,6 +156,7 @@ impl Accumulator {
             tools: ToolCallAccumulator::new(),
             tool_names: BTreeMap::new(),
             usage: Usage::default(),
+            usage_counts: UsageAccumulator::default(),
             measured_usage: false,
             finish_reason: None,
             done: false,
@@ -200,6 +202,8 @@ impl Accumulator {
         self.failure(message)
     }
 
+    /// Fold a wire event. Unpaired usage details stay buffered until their
+    /// totals arrive; published success and failure usage obey the same bounds.
     pub fn event(&mut self, value: &Value, tx: &EventTx) -> Result<()> {
         if let Some(error) = value.get("error").filter(|v| !v.is_null()) {
             return Err(self.stream_error(error));
@@ -212,28 +216,15 @@ impl Accumulator {
             let obj = usage
                 .as_object()
                 .context("openai-compat: malformed usage: expected object")?;
-            let read_opt_u64 = |key: &str| -> Result<Option<u64>> {
-                match obj.get(key).filter(|v| !v.is_null()) {
-                    None => Ok(None),
-                    Some(v) => v
+            for key in ["prompt_tokens", "completion_tokens"] {
+                if let Some(count) = obj.get(key).filter(|v| !v.is_null()) {
+                    count
                         .as_u64()
-                        .with_context(|| format!("openai-compat: malformed usage {key}"))
-                        .map(Some),
+                        .with_context(|| format!("openai-compat: malformed usage {key}"))?;
                 }
-            };
-            let input = read_opt_u64("prompt_tokens")?;
-            let output = read_opt_u64("completion_tokens")?;
-            if input.is_some() || output.is_some() {
-                self.usage.input = input.unwrap_or(0);
-                self.usage.output = output.unwrap_or(0);
-                self.usage.cached_input = usage["prompt_tokens_details"]["cached_tokens"]
-                    .as_u64()
-                    .unwrap_or(0);
-                self.usage.reasoning = usage["completion_tokens_details"]["reasoning_tokens"]
-                    .as_u64()
-                    .unwrap_or(0);
-                self.measured_usage = true;
             }
+            self.measured_usage |= usage["prompt_tokens"].is_u64() || usage["completion_tokens"].is_u64();
+            self.usage = bounded_usage(self.usage_counts.push(usage, None));
         }
         let Some(choice) = value["choices"].as_array().and_then(|c| c.first()) else {
             return Ok(());
@@ -374,6 +365,46 @@ mod tests {
     }
 
 
+
+    #[test]
+    fn published_usage_omits_details_without_corresponding_totals() {
+        let (tx, _rx) = bruh_core::event::channel();
+        for reason in ["stop", "length"] {
+            let mut acc = Accumulator::new("fixture", Instant::now());
+            for chunk in [
+                json!({"choices":[{"delta":{"content":"ok"},"finish_reason":reason}],"usage":{"completion_tokens":5}}),
+                json!({"usage":{"prompt_tokens_details":{"cached_tokens":9}}}),
+            ] {
+                acc.event(&chunk, &tx).unwrap();
+            }
+            acc.mark_done();
+            let usage = match acc.finish() {
+                Ok(response) if reason == "stop" => response.usage,
+                Err(error) if reason == "length" => error.downcast_ref::<ResponseFailure>().unwrap().usage(),
+                _ => panic!("unexpected outcome for finish_reason {reason}"),
+            };
+            assert_eq!(usage, Usage { output: 5, ..Usage::default() });
+        }
+    }
+
+    #[test]
+    fn split_usage_preserves_earlier_counts() {
+        let (tx, _rx) = bruh_core::event::channel();
+        let mut acc = Accumulator::new("fixture", Instant::now());
+        for chunk in [
+            json!({"usage":{"prompt_tokens_details":{"cached_tokens":9},"completion_tokens_details":{"reasoning_tokens":2}}}),
+            json!({"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":13,"completion_tokens":8}}),
+            json!({"choices":[],"usage":{"completion_tokens":5}}),
+        ] {
+            acc.event(&chunk, &tx).unwrap();
+        }
+        acc.mark_done();
+        let usage = acc.finish().unwrap().usage;
+        assert_eq!(
+            (usage.input, usage.cached_input, usage.output, usage.reasoning),
+            (13, 9, 5, 2)
+        );
+    }
 
     /// A `tool` message is text-only across the servers implementing this API,
     /// and those that take an array disagree about its shape. So the image goes

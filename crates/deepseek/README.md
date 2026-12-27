@@ -119,7 +119,9 @@ is false.
 Usage comes from top-level `usage` (or `choices[0].usage`): `prompt_tokens`
 (the whole prompt), `completion_tokens`, `prompt_cache_hit_tokens` (falling
 back to `prompt_tokens_details.cached_tokens`) and
-`completion_tokens_details.reasoning_tokens`.
+`completion_tokens_details.reasoning_tokens`. Each present count replaces its
+previous value for the same response; later chunks with omitted fields leave
+earlier measurements intact. Published usage bounds the details by the reported totals, including on failure.
 
 Connect timeout 30 s, catalog timeout 30 s, per-chunk SSE idle timeout 600 s;
 `: keep-alive` comments sent while a request is queued are not events. The

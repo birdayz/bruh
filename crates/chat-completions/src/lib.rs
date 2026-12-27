@@ -4,8 +4,49 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
-use bruh_core::item::Image;
+use bruh_core::item::{Image, Usage};
 use serde_json::{Value, json};
+
+/// Cumulative counts from sparse chunks of one Chat Completions response.
+#[derive(Debug, Default)]
+pub struct UsageAccumulator {
+    input: Option<u64>,
+    output: Option<u64>,
+    cached: u64,
+    reasoning: u64,
+}
+
+impl UsageAccumulator {
+    pub fn push(&mut self, chunk: &Value, cached_override: Option<u64>) -> Usage {
+        self.input = chunk["prompt_tokens"].as_u64().or(self.input);
+        self.output = chunk["completion_tokens"].as_u64().or(self.output);
+        if let Some(cached) = cached_override
+            .or_else(|| chunk["prompt_tokens_details"]["cached_tokens"].as_u64())
+        {
+            self.cached = cached;
+        }
+        if let Some(reasoning) = chunk["completion_tokens_details"]["reasoning_tokens"].as_u64() {
+            self.reasoning = reasoning;
+        }
+        Usage {
+            input: self.input.unwrap_or_default(),
+            cached_input: self.input.map_or(self.cached, |input| self.cached.min(input)),
+            cache_write: 0,
+            output: self.output.unwrap_or_default(),
+            reasoning: self.output.map_or(self.reasoning, |output| self.reasoning.min(output)),
+        }
+    }
+}
+
+/// Bound published usage details by their totals, taking unreported totals as
+/// zero. The raw accumulator continues to retain details for later totals.
+pub fn bounded_usage(usage: Usage) -> Usage {
+    Usage {
+        cached_input: usage.cached_input.min(usage.input),
+        reasoning: usage.reasoning.min(usage.output),
+        ..usage
+    }
+}
 
 /// Buffered images from consecutive `Item::ToolResult` items, emitted as one
 /// `user` turn once the tool-result run ends.
@@ -202,6 +243,20 @@ impl ToolCallAccumulator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_details_are_bounded_by_reported_totals_not_unknown_ones() {
+        let mut acc = UsageAccumulator::default();
+        let details = acc.push(&json!({"prompt_tokens_details":{"cached_tokens":9},"completion_tokens_details":{"reasoning_tokens":6}}), None);
+        assert_eq!((details.cached_input, details.reasoning), (9, 6));
+        assert_eq!(bounded_usage(details), Usage::default());
+        let totals = acc.push(&json!({"prompt_tokens":8,"completion_tokens":5}), None);
+        assert_eq!((totals.cached_input, totals.reasoning), (8, 5));
+        let corrected = acc.push(&json!({"prompt_tokens":12,"completion_tokens":0}), None);
+        assert_eq!((corrected.cached_input, corrected.reasoning), (9, 0));
+        let reset = acc.push(&json!({"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}}), None);
+        assert_eq!((reset.cached_input, reset.reasoning), (0, 0));
+    }
 
     #[test]
     fn tool_call_accumulator_isolates_indexed_and_unkeyed_slots() {

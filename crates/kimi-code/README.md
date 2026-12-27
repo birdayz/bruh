@@ -99,7 +99,9 @@ buffered with `bruh_chat_completions::ToolResultImages`
 
 ## Usage, retries, and wire limits
 
-Usage is read from top-level `usage` or `choices[0].usage`: `prompt_tokens`,
+Usage is read from top-level `usage` or `choices[0].usage`. Present counts
+replace earlier values for the same response; omitted fields leave previous
+measurements intact. Published usage bounds the details by the reported totals, including on failure. The counts are `prompt_tokens`,
 `completion_tokens`, `prompt_tokens_details.cached_tokens`, and
 `completion_tokens_details.reasoning_tokens`.
 
