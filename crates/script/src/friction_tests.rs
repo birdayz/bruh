@@ -224,6 +224,13 @@ E`, 'unusual heredoc'],
 <EOF
 ${v}
 EOF`, 'unusual heredoc'],
+            [() => bash`cat <<EO\\
+F
+EO
+${v}
+EOF`, 'unusual heredoc'],
+            [() => bash`[[ $l =~ (^|x)#(.*) ]] && echo '
+id: ${v}'`, 'regex'],
             [() => bash`echo "$(case a in a) echo "${v}";; esac)"`, '"case"'],
             [() => bash`echo $((1 + ${v}))`, 'arithmetic'],
             [() => bash`((n = ${v}))`, 'arithmetic'],
@@ -279,7 +286,7 @@ echo ${x}`,
     "#)
     .await;
     let refused = value["refused"].as_array().unwrap();
-    assert_eq!(refused.len(), 37);
+    assert_eq!(refused.len(), 39);
     for (n, outcome) in refused.iter().enumerate() {
         assert_eq!(outcome, "", "case {n}");
     }

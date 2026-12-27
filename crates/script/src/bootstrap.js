@@ -769,6 +769,7 @@
       let heredocs = [];
       let line = '';
       let opaque = false;
+      let regex = false;
       const wordStart = () => prev === '' || ' \t\n;&|()<>'.includes(prev);
       for (let n = 0; n + 1 < segments.length; n++) {
         const s = String(segments[n]);
@@ -833,6 +834,8 @@
             else if (c === top.close && --top.depth === 0) { stack.pop(); prev = top.command ? ')' : 'a'; }
             i++;
           } else if (c === '#' && wordStart()) {
+            // In a "=~" regex, ")#" and "|#" are its text, not a comment.
+            if (regex && (prev === ')' || prev === '|')) opaque = true;
             stack.push({ k: 'comment' });
             i++;
           } else if (c === '(' && d === '(') {
@@ -877,6 +880,7 @@
           } else {
             // A "case" pattern's ")" would be taken for the end of "$(".
             if (c === 'c' && wordStart() && /^case(?!\w)/.test(s.slice(i)) && stack.some(f => f.sub)) opaque = true;
+            if (c === '~' && prev === '=') regex = true;
             prev = c;
             i++;
           }
@@ -887,7 +891,7 @@
           : dollar ? 'right after "$" (for a literal dollar sign write \\\\$ in the template)'
           : escape ? 'right after a backslash'
           : delimiter ? 'in a heredoc delimiter'
-          : opaque ? 'after a "case" inside $(…) or an unusual heredoc operator'
+          : opaque ? 'after a "case" inside $(…), a "#" in a regex or an unusual heredoc operator'
           : null;
         if (where) return { index: n + 1, where };
         prev = 'a';
