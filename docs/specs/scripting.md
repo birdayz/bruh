@@ -1206,8 +1206,9 @@ lock, so taking an answer and ending or cancelling the script are strictly
 ordered: an answer not
 taken is dropped with the table, and dropping an `Answer` sends it to the inbox.
 Module settlement prevents further observations. A provisional observation
-becomes final only when the operation manager accepts a successful result,
-including after result preparation. Failure, timeout or cancellation that wins
+ends for live routing only when the operation manager accepts a successful
+result, including after result preparation. A detached result is not
+[durably accepted](agents.md#durable-agents) until its collection commits. Failure, timeout or cancellation that wins
 before that point routes the answer to the same live requester's inbox, even if
 logs or the error also show it. Already-ready untaken answers and fallback owed
 by a failed result are routed before publication. An untaken pending answer is

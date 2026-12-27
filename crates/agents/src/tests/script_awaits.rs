@@ -236,7 +236,30 @@ async fn an_awaited_answer_resolves_the_script_once_and_never_reaches_the_inbox(
 
 #[tokio::test]
 async fn nested_collection_acknowledges_the_staged_reply_only_when_its_result_commits() {
-    for commit in [false, true] {
+    struct CheckingWriter {
+        writer: bruh_core::session_store::DeferredWriter,
+        key: Arc<Mutex<Option<String>>>,
+        reject: bool,
+    }
+    impl SessionWriter for CheckingWriter {
+        fn path(&self) -> &Path { self.writer.path() }
+        fn sync(&mut self) -> Result<()> { self.writer.sync() }
+        fn durable_inbox(&self) -> Option<Arc<dyn bruh_core::session::DurableInbox>> { self.writer.durable_inbox() }
+        fn set_working(&mut self, working: bool) -> Result<()> { self.writer.set_working(working) }
+        fn prepare_working(&mut self) -> Result<()> { self.writer.prepare_working() }
+        fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+            if records.iter().any(|r| matches!(r, SessionRecord::Item(Item::ToolResult{ id, is_error: false, .. }) if id == "s2")) {
+                let expected = self.key.lock().unwrap();
+                let expected = expected.as_ref().expect("the staged key was recorded before collection");
+                assert!(records.iter().any(|r| matches!(r,
+                    SessionRecord::Durable(bruh_core::durable::Fact::InputAccepted { ids }) if ids.contains(expected)
+                )), "nested collection must commit its exact staged reply key in the result batch");
+                if self.reject { anyhow::bail!("injected collection append failure"); }
+            }
+            self.writer.append_records(records)
+        }
+    }
+    for (collect, commit) in [(false, false), (true, false), (true, true)] {
         let (provider, _) = Gated::new(
             serde_json::json!([
                 run_script("s1", "return await agents.spawn({name: 'helper', wait: true, task: 'answer'});", true),
@@ -256,7 +279,9 @@ async fn nested_collection_acknowledges_the_staged_reply_only_when_its_result_co
             cwd: s._dir.path().display().to_string(),
         };
         let (writer, _) = bruh_core::session_store::deferred(store, s.journal.clone(), meta);
-        s.root = s.root.with_session(Box::new(writer));
+        let inbox = writer.durable_inbox().unwrap();
+        let key = Arc::new(Mutex::new(None));
+        s.root = s.root.with_session(Box::new(CheckingWriter { writer, key: key.clone(), reject: !commit }));
         s.agents.attach_root(s.root.inbox(), Some(&s.journal));
         let (tx, _rx) = bruh_core::event::channel();
         s.root.run("go", &tx).await.unwrap();
@@ -272,10 +297,19 @@ async fn nested_collection_acknowledges_the_staged_reply_only_when_its_result_co
             !accepted(&s.root),
             "the task receipt cannot acknowledge a reply"
         );
-        if commit {
-            s.root.run_pending(&tx).await.unwrap();
-            assert_eq!(script_value(&s.root, "s2"), "Durable answer.");
-            assert!(accepted(&s.root));
+        let staged = inbox.list().unwrap();
+        assert_eq!(staged.len(), 1);
+        *key.lock().unwrap() = Some(staged[0].id.clone());
+        if collect {
+            let result = s.root.run_pending(&tx).await;
+            if commit {
+                result.unwrap();
+                assert_eq!(script_value(&s.root, "s2"), "Durable answer.");
+                assert!(accepted(&s.root));
+            } else {
+                assert!(format!("{:#}", result.unwrap_err()).contains("injected collection append failure"));
+                assert!(!accepted(&s.root));
+            }
         }
         s.agents.suspend(Duration::from_secs(5)).await;
         let journal = s.journal.clone();
@@ -295,7 +329,9 @@ async fn nested_collection_acknowledges_the_staged_reply_only_when_its_result_co
         } else {
             vec!["[reply from helper to #1]\nDurable answer."]
         };
-        assert_eq!(root.inbox().pending_users(), expected);
+        let replies: Vec<_> = root.inbox().pending_users().into_iter()
+            .filter(|text| text.starts_with("[reply from helper")).collect();
+        assert_eq!(replies, expected);
     }
 }
 

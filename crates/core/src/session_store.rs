@@ -303,10 +303,7 @@ impl SessionWriter for DeferredWriter {
     }
 
     fn durable_inbox(&self) -> Option<Arc<dyn crate::session::DurableInbox>> {
-        lock(&self.state)
-            .inner
-            .as_ref()
-            .and_then(|inner| inner.durable_inbox())
+        Some(Arc::new(DeferredInbox(Arc::downgrade(&self.state))))
     }
 
     fn set_working(&mut self, working: bool) -> Result<()> {
@@ -341,6 +338,33 @@ impl SessionWriter for DeferredWriter {
     /// once, when the journal may not exist yet.
     fn call_log(&self) -> Option<Arc<dyn crate::call_log::CallLog>> {
         Some(Arc::new(DeferredCallLog(Arc::downgrade(&self.state))))
+    }
+}
+
+/// A live handle resolves the real inbox without reacquiring the agent's
+/// queue lock when the lazy writer materializes during a commit.
+struct DeferredInbox(Weak<Mutex<Deferred>>);
+
+impl DeferredInbox {
+    fn inner(&self) -> Option<Arc<dyn crate::session::DurableInbox>> {
+        let state = self.0.upgrade()?;
+        let state = lock(&state);
+        state.inner.as_ref()?.durable_inbox()
+    }
+}
+
+impl crate::session::DurableInbox for DeferredInbox {
+    fn put(&self, input: &crate::session::StoredInput) -> Result<()> {
+        self.inner().context("the deferred journal has no durable inbox yet")?.put(input)
+    }
+
+    fn remove(&self, ids: &[String]) -> Result<()> {
+        if let Some(inbox) = self.inner() { inbox.remove(ids)?; }
+        Ok(())
+    }
+
+    fn list(&self) -> Result<Vec<crate::session::StoredInput>> {
+        self.inner().map_or_else(|| Ok(Vec::new()), |inbox| inbox.list())
     }
 }
 
@@ -686,7 +710,8 @@ mod tests {
     #[test]
     fn durable_hooks_wait_for_the_journal_and_then_forward() {
         let (memory, mut writer, _, _) = setup();
-        assert!(writer.durable_inbox().is_none());
+        let inbox = writer.durable_inbox().unwrap();
+        assert!(inbox.list().unwrap().is_empty());
         // Remembered, not lost: the journal does not exist yet.
         writer.set_working(true).unwrap();
         assert!(memory.2.lock().unwrap().is_empty());

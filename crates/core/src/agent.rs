@@ -3492,9 +3492,6 @@ impl Agent {
                 }
             },
         )?;
-        if let Some(writer) = &self.session {
-            self.inbox.set_durable_inbox(writer.durable_inbox());
-        }
         if attached.is_some() {
             self.journaled_computer = attached;
         }

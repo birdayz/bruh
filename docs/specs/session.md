@@ -136,7 +136,9 @@ input only if no durable inbox id was assigned for that journal.
 On the journal's side an id is accepted exactly when an `InputAccepted` fact
 names it, and nothing undoes that
 ([`Bruh.Durable.fold_accepted`](../../proofs/Bruh/Durable/Fold.lean)).
-The model has one executor at a time, whose queue every put goes through, takes
+These claims cover ordinary input. An [awaited agent reply](agents.md#durable-agents)
+can be staged without a live queue entry and accepted in a tool-result batch.
+The model has one executor at a time, whose queue every ordinary put goes through, takes
 an input and its `InputAccepted` as one batch, and restores into an empty queue
 as a new process does, or beside what is queued on a reload. It takes a put as
 one step. A separate proof splits the put into reservation, file publication

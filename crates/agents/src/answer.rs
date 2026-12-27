@@ -95,6 +95,10 @@ impl Waiter {
         }
     }
 
+    pub(crate) fn is_open(&self) -> bool {
+        self.cell.as_ref().is_some_and(|cell| !matches!(*cell.0.lock().unwrap(), State::Closed))
+    }
+
     /// Resolve the answer with this outcome. `false` when nothing holds it any
     /// more, and the outcome belongs in the requester's inbox.
     pub(crate) fn offer(&mut self, outcome: Result<&str, &str>) -> bool {

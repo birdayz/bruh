@@ -1346,6 +1346,12 @@ impl Agents {
             _ => None,
         }).collect();
         owed.highest = replied.last().copied().unwrap_or(0);
+        if let Some(prefix) = durable_reply_prefix(agent) {
+            let table = self.shared.table.lock().unwrap();
+            for inbox in table.root.iter().chain(table.slots.iter().map(|slot| &slot.inbox)) {
+                owed.highest = owed.highest.max(inbox.reply_watermark(&prefix));
+            }
+        }
         let inbox = agent.inbox();
         for (input, request) in inbox.stored_requests() {
             let Some(id) = numeric(&request.id) else {
@@ -2657,9 +2663,13 @@ struct Owed {
 
 /// The reply key uses the stable journal basename (unique within the agent
 /// tree) and its request number; the recipient's journal owns the staged body.
-fn durable_reply_key(agent: &Agent, id: u64) -> Option<String> {
+fn durable_reply_prefix(agent: &Agent) -> Option<String> {
     let source = agent.session_path()?.file_stem()?.to_str()?;
-    Some(format!("agent-reply:{source}:{id}"))
+    Some(format!("agent-reply:{source}:"))
+}
+
+fn durable_reply_key(agent: &Agent, id: u64) -> Option<String> {
+    Some(format!("{}{id}", durable_reply_prefix(agent)?))
 }
 
 fn settle_driver_requests(
@@ -2674,7 +2684,8 @@ fn settle_driver_requests(
     for mut request in requests {
         let destination = inbox_of(table, &request.from);
         let Some((inbox, key)) = destination
-            .filter(|inbox| inbox.snapshot().session_path.is_some() && request.waiter.is_some())
+            .filter(|inbox| inbox.snapshot().session_path.is_some()
+                && request.waiter.as_ref().is_some_and(answer::Waiter::is_open))
             .zip(durable_reply_key(agent, request.id))
         else {
             acknowledged.push(request.id);
@@ -2686,8 +2697,9 @@ fn settle_driver_requests(
         let generation = if request.from == ROOT { table.root_generation } else { inbox.snapshot().generation };
         if let Err(error) = inbox.stage_durable_reply(generation, &key, body.clone()) {
             let reason = format!("{name} could not persist its reply: {}", model_error(&error));
-            if let Some(waiter) = &mut request.waiter {
-                waiter.offer(Err(&reason));
+            if !request.waiter.as_mut().is_some_and(|waiter| waiter.offer(Err(&reason))) {
+                deliver(&inbox, format!("{}\n{reason}", reply_header(name, &[request.id])),
+                    Some(generation), true, None);
             }
             continue;
         }

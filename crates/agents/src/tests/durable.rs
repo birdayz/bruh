@@ -140,7 +140,9 @@ async fn a_reply_observed_before_requester_commit_is_recovered_exactly() {
         .unwrap();
     let answer = first.agents.ask(ROOT, "worker", "first").unwrap();
     let id = answer.request();
-    assert_eq!(answer.await.unwrap(), "The first terminal payload.");
+    let observed = tokio::time::timeout(Duration::from_secs(30), answer)
+        .await.expect("worker did not deliver the awaited payload").unwrap();
+    assert_eq!(observed, "The first terminal payload.");
     first.agents.send(ROOT, "worker", "later").unwrap();
     idle(&first.agents).await;
     assert_eq!(root.inbox().pending_users().len(), 1);
@@ -161,6 +163,38 @@ async fn a_reply_observed_before_requester_commit_is_recovered_exactly() {
             "[reply from worker to #2]\nA later unrelated answer.".to_owned(),
         ]
     );
+}
+
+#[tokio::test]
+async fn a_stage_without_a_sender_fact_still_advances_its_request_watermark() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("root.jsonl");
+    let provider = script(serde_json::json!([{ "agent": "worker", "text": "Handled next." }]));
+    let meta = Meta {
+        provider: bruh_core::Provider::id(&*provider), model: "mock-1".into(),
+        cwd: dir.path().display().to_string(),
+    };
+    let root = root_agent().with_session(bruh_session_store::create_unlisted(&journal, &meta).unwrap());
+    let first = life(provider.clone(), root.inbox(), &journal);
+    first.agents.create(ROOT, create_request("worker")).await.unwrap();
+    let worker = first.agents.entry("worker").unwrap().journal.unwrap();
+    let stem = worker.file_stem().unwrap().to_str().unwrap();
+    // Stop can withdraw an unread request, then stage its reply before the
+    // sender appends Replied. There is deliberately no #41 in its journal.
+    let inbox = root.inbox();
+    inbox.stage_durable_reply(inbox.snapshot().generation, &format!("agent-reply:{stem}:41"),
+        "[reply from worker to #41]\nworker was stopped".into()).unwrap();
+    first.agents.suspend(Duration::from_secs(5)).await;
+    drop(first);
+    drop(root);
+    let (writer, loaded) = bruh_session_store::open_unlisted(&journal).unwrap();
+    let mut root = root_agent().with_session(writer);
+    root.recover(loaded.records).unwrap();
+    let second = life(provider, root.inbox(), &journal);
+    let (reopened, failed) = second.agents.restore().await;
+    assert_eq!(reopened, ["worker"], "{failed:?}");
+    assert!(matches!(second.agents.send(ROOT, "worker", "new").unwrap(), Sent::Request { id: 42 }));
+    idle(&second.agents).await;
 }
 
 #[tokio::test]

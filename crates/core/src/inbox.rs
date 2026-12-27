@@ -134,7 +134,8 @@ struct Queue {
     /// The current journal's durable inbox, when it has one.
     durable: Option<Arc<dyn crate::session::DurableInbox>>,
     putting: HashMap<String, Putting>,
-    taken_replies: std::collections::BTreeSet<String>,
+    owned_replies: std::collections::BTreeSet<String>,
+    staged_replies: HashMap<String, Stored>,
     delivery: crate::delivery::Ledger,
     messages: crate::messaging::Ledger,
     controls: VecDeque<PluginControl>,
@@ -792,32 +793,24 @@ impl Inbox {
     pub fn push_user(&self, text: impl Into<String>) {
         let text = text.into();
         let persisted = crate::session::StoredInputKind::User { text: text.clone() };
-        self.push_input(None, |_| Entry::User(text), Some(persisted), None);
+        self.push_input(None, |_| Entry::User(text), Some(persisted));
     }
 
     /// Keep input in the durable inbox until it is accepted (RFC 0035).
-    /// Ordinary input is best effort. A keyed reply is queued only after a
-    /// confirmed durable put for the specified conversation.
+    /// Best effort: input that cannot be kept is still queued.
     fn push_input(
         &self,
         mut target: Option<u64>,
         entry: impl FnOnce(u64) -> Entry,
         persist: Option<crate::session::StoredInputKind>,
-        durable_reply: Option<&str>,
     ) -> Option<u64> {
-        let require_durable = durable_reply.is_some();
         let mut queue = self.inner.queue.lock().unwrap();
         let stored = if let Some(input) = persist
             && target.is_none_or(|generation| generation == queue.generation)
             && let Some(store) = queue.durable.clone()
         {
-            let id = durable_reply.map(str::to_owned).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let id = uuid::Uuid::new_v4().to_string();
             let generation = queue.generation;
-            if require_durable && let Some(entry) = queue.entries.iter().find(|entry| {
-                entry.stored.as_ref().is_some_and(|stored| stored.id == id)
-            }) {
-                return entry.input_id;
-            }
             queue.putting.insert(
                 id.clone(),
                 Putting {
@@ -834,12 +827,9 @@ impl Inbox {
             // File I/O doesn't hold the queue lock. The reservation prevents
             // replay from claiming the put even if it is already on disk.
             drop(queue);
-            let persisted = store.put(&input).is_ok();
+            let _ = store.put(&input);
             queue = self.inner.queue.lock().unwrap();
             let putting = queue.putting.remove(&id).expect("put was reserved");
-            if require_durable && !persisted {
-                return None;
-            }
             if putting.restored_input.is_some() {
                 return putting.restored_input;
             }
@@ -852,7 +842,6 @@ impl Inbox {
             // id even on error so the accepted input cannot replay later.
             Some(Stored { id, request, store })
         } else {
-            if require_durable { return None; }
             None
         };
         let generation = target.unwrap_or(queue.generation);
@@ -890,7 +879,6 @@ impl Inbox {
             input.generation,
             |generation| Entry::Plugin { input, generation },
             persist,
-            None,
         )
     }
 
@@ -947,6 +935,9 @@ impl Inbox {
         });
         let mut missing = Vec::new();
         for (rank, entry) in entries.into_iter().enumerate() {
+            if entry.id.starts_with("agent-reply:") {
+                queue.owned_replies.insert(entry.id.clone());
+            }
             if accepted.contains(&entry.id) {
                 done.push(entry.id);
                 continue;
@@ -1038,7 +1029,7 @@ impl Inbox {
     /// Queue prepared native input, not a string interpreted as plugin data.
     /// Returns the queued message's delivery ID; record-only input has none.
     pub fn push_plugin(&self, input: PluginInput) -> Option<u64> {
-        self.push_plugin_at(None, input, None)
+        self.push_plugin_at(None, input)
     }
 
     /// Queue feedback for the conversation its producer belongs to, rather than
@@ -1047,7 +1038,7 @@ impl Inbox {
     /// still the current one: a reply or note to the root is owed to it as
     /// much as to any child (agents.md "Durable agents").
     pub fn push_plugin_for(&self, generation: u64, input: PluginInput) -> Option<u64> {
-        self.push_plugin_at(Some(generation), input, None)
+        self.push_plugin_at(Some(generation), input)
     }
 
     /// Save a reply before its waiter sees it, without also waking the recipient.
@@ -1063,23 +1054,44 @@ impl Inbox {
             input: crate::session::StoredInputKind::Message {
                 text, origin: Some(MessageOrigin::Agent), answer_optional: true, request: None,
             },
-        })
+        })?;
+        let mut queue = self.inner.queue.lock().unwrap();
+        if queue.generation == generation {
+            queue.owned_replies.insert(key.to_owned());
+            queue.staged_replies.insert(key.to_owned(), Stored {
+                id: key.to_owned(), request: None, store,
+            });
+        }
+        Ok(())
     }
 
-    /// Admit a reply only after its recipient's store confirms the write.
+    /// Wake the recipient with its existing stage. Do not write it again.
     pub fn push_durable_reply(&self, generation: u64, key: &str, input: PluginInput) -> Option<u64> {
-        self.push_plugin_at(Some(generation), input, Some(key))
+        let mut queue = self.inner.queue.lock().unwrap();
+        if queue.generation != generation { return None; }
+        let stored = queue.staged_replies.remove(key)?;
+        queue.revision += 1;
+        let id = queue.enqueue_stored(Entry::Plugin { input, generation }, Some(stored));
+        drop(queue);
+        self.notify_changed();
+        self.inner.wake.notify_one();
+        id
+    }
+
+    pub fn reply_watermark(&self, prefix: &str) -> u64 {
+        self.inner.queue.lock().unwrap().owned_replies.iter()
+            .filter_map(|key| key.strip_prefix(prefix)?.parse().ok()).max().unwrap_or(0)
     }
 
     pub fn has_taken_reply(&self, key: &str) -> bool {
         let queue = self.inner.queue.lock().unwrap();
-        queue.taken_replies.contains(key) || queue.entries.iter().any(|entry| {
+        queue.owned_replies.contains(key) || queue.entries.iter().any(|entry| {
             entry.stored.as_ref().is_some_and(|stored| stored.id == key)
         })
     }
 
     pub(crate) fn replace_taken_replies(&self, keys: std::collections::BTreeSet<String>) {
-        self.inner.queue.lock().unwrap().taken_replies = keys;
+        self.inner.queue.lock().unwrap().owned_replies = keys;
     }
 
     pub(crate) fn confirm_taken_replies(&self, records: &[crate::session::SessionRecord]) {
@@ -1090,7 +1102,8 @@ impl Inbox {
         if keys.is_empty() { return; }
         let store = {
             let mut queue = self.inner.queue.lock().unwrap();
-            queue.taken_replies.extend(keys.iter().cloned());
+            queue.owned_replies.extend(keys.iter().cloned());
+            for key in &keys { queue.staged_replies.remove(key); }
             queue.durable.clone()
         };
         if let Some(store) = store {
@@ -1098,7 +1111,7 @@ impl Inbox {
         }
     }
 
-    fn push_plugin_at(&self, producer: Option<u64>, input: PluginInput, durable_reply: Option<&str>) -> Option<u64> {
+    fn push_plugin_at(&self, producer: Option<u64>, input: PluginInput) -> Option<u64> {
         let target = producer.or(input.generation);
         // Another agent's message is kept until accepted; runtime notes are
         // regenerated by whoever resumes, and record-carrying input belongs
@@ -1120,7 +1133,6 @@ impl Inbox {
             target,
             |generation| Entry::Plugin { input, generation },
             persist,
-            durable_reply,
         )
     }
 
@@ -1312,7 +1324,8 @@ impl Inbox {
         );
         let previous_generation = queue.generation;
         queue.generation += 1;
-        queue.taken_replies.clear();
+        queue.owned_replies.clear();
+        queue.staged_replies.clear();
         queue.messages.live = true;
         queue.revision += 1;
         queue.boundary_compaction = None;
@@ -2050,6 +2063,32 @@ fn durable_seq() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restored_stage_stays_owned_while_drained_before_acceptance() {
+        use crate::session::{DurableInbox, StoredInput, StoredInputKind};
+        struct Store(StoredInput);
+        impl DurableInbox for Store {
+            fn put(&self, _: &StoredInput) -> anyhow::Result<()> { unreachable!("replay does not put") }
+            fn remove(&self, _: &[String]) -> anyhow::Result<()> { Ok(()) }
+            fn list(&self) -> anyhow::Result<Vec<StoredInput>> { Ok(vec![self.0.clone()]) }
+        }
+        let key = "agent-reply:worker-1:41";
+        let inbox = Inbox::new();
+        let store = Arc::new(Store(StoredInput {
+            id: key.into(), seq: 1,
+            input: StoredInputKind::Message {
+                text: "[reply from worker to #41]\nexact".into(),
+                origin: Some(MessageOrigin::Agent), answer_optional: true, request: None,
+            },
+        }));
+        assert_eq!(inbox.restore_durable(store, &Default::default()).unwrap(), 1);
+        let mut drained = inbox.drain_tracked();
+        assert!(drained.next().is_some());
+        assert!(inbox.is_empty());
+        assert!(inbox.has_taken_reply(key));
+        assert_eq!(inbox.reply_watermark("agent-reply:worker-1:"), 41);
+    }
 
     mod context_compaction;
 

@@ -404,7 +404,7 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   it its first request in one step. A note has no answer, so `ask` refuses a
   recipient that is not a descendant; a paused recipient is refused as `send`
   refuses it.
-- **One final delivery.** A native take or a successful script keeps its answer
+- **Live delivery.** A native take or a successful script keeps its answer
   instead of queuing an inbox reply. A script's observation is provisional
   until the whole execution succeeds, including work after its module settles. While its `Answer` is held and unresolved, the answer resolves it and is
   not queued to the requester's inbox. Dropping an unresolved `Answer` releases
@@ -413,6 +413,8 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   awaited it. Arrival and release are serialized on the answer, so there is no
   window in which an answer reaches both places or neither. Unawaited requests
   with the same requester and outcome are still grouped into one inbox reply.
+  This is live routing, not [durable acceptance](#durable-agents). A release
+  concurrent with a successful stage can enqueue that keyed reply separately.
 - **Provisional script take.** Failure, timeout or cancellation does not make
   a script's take final, even if its logs, error or presentation show the answer.
   The answer goes to the same live requester's inbox as if its `Answer` had been released,
