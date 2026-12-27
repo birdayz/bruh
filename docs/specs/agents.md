@@ -617,8 +617,9 @@ journaled acceptance can therefore be replayed after restart.
 If plugin preflight rejects a queued staged reply, journal an identified,
 visible refusal instead, together with `InputAccepted` for that reply’s key.
 Preflight both the original and the refusal against their complete batches
-before appending either. If the refusal itself cannot be admitted or committed,
-leave the durable copy for recovery.
+before appending either. If the refusal itself is vetoed, report the veto and
+continue draining other input; keep the original durable copy for recovery.
+A failed commit also leaves the copy for recovery.
 
 **Proved for one successfully staged key:** on a fresh restore the requester
 queues the original body until the journal accepts the key, then nothing, even

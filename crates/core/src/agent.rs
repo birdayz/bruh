@@ -3097,26 +3097,25 @@ impl Agent {
                         if let Some(reply) = envelope.stored.as_ref()
                             .and_then(|stored| stored.id.strip_prefix("agent-reply:"))
                         {
-                            let mut rejected = false;
-                            let proposal = self.commit_state_inner(next, &records, tx, |plugins, batch| {
-                                plugins.preflight(batch).inspect_err(|_| rejected = true)
-                            });
-                            match proposal {
-                                Err(_) if rejected => {
-                                    // The sender already transferred ownership. Replace the
-                                    // rejected payload only in the batch that accepts its key.
-                                    let mut refusal = self.state.clone();
-                                    let at = refusal.accept_unowed_input(
-                                        format!("Saved reply {reply} was rejected by a session plugin."),
-                                        Some(crate::item::MessageOrigin::Agent),
-                                    )?;
-                                    let mut records = vec![SessionRecord::Item(refusal.items()[at].clone())];
-                                    records.extend(acceptance_facts(envelope.stored.as_ref()));
-                                    self.commit_state_inner(refusal, &records, tx, PluginRuntime::preflight)
-                                        .context("could not commit saved reply refusal")?;
-                                    has_text = true;
+                            if self.try_commit_preflighted_state(next, &records, tx)?.is_some() {
+                                // The sender already transferred ownership. Replace the
+                                // rejected payload only in the batch that accepts its key.
+                                let mut refusal = self.state.clone();
+                                let at = refusal.accept_unowed_input(
+                                    format!("Saved reply {reply} was rejected by a session plugin."),
+                                    Some(crate::item::MessageOrigin::Agent),
+                                )?;
+                                let mut records = vec![SessionRecord::Item(refusal.items()[at].clone())];
+                                records.extend(acceptance_facts(envelope.stored.as_ref()));
+                                if let Some(error) = self.try_commit_preflighted_state(refusal, &records, tx)
+                                    .context("could not commit saved reply refusal")?
+                                {
+                                    let message = format!("Saved reply {reply} retained for reopen; refusal rejected: {}", diagnostic_error(&error));
+                                    self.inbox.discard_unaccepted(&ids, &message);
+                                    let _ = tx.send(Event::Error(message));
+                                    return Ok(());
                                 }
-                                result => result?,
+                                has_text = true;
                             }
                         } else {
                             if let Err(error) = self.plugins.preflight(&records) {
@@ -3461,6 +3460,22 @@ impl Agent {
     /// The proposed phase/history change is private until its facts are durable.
     fn commit_state(&mut self, next: State, records: &[SessionRecord], tx: &EventTx) -> Result<()> {
         self.commit_state_inner(next, records, tx, |_, _| Ok(()))
+    }
+
+    /// A veto did not attempt an append; its caller may keep draining input.
+    fn try_commit_preflighted_state(
+        &mut self,
+        next: State,
+        records: &[SessionRecord],
+        tx: &EventTx,
+    ) -> Result<Option<anyhow::Error>> {
+        let mut vetoed = false;
+        match self.commit_state_inner(next, records, tx, |plugins, batch| {
+            plugins.preflight(batch).inspect_err(|_| vetoed = true)
+        }) {
+            Err(error) if vetoed => Ok(Some(error)),
+            result => result.map(|()| None),
+        }
     }
 
     fn commit_state_inner(

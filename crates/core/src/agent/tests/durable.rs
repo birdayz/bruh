@@ -1072,16 +1072,24 @@ async fn restored_awaited_reply_refusal_accepts_the_key_or_keeps_the_body_for_re
             .unwrap();
         restored.recover(vec![]).unwrap();
         assert_eq!(restored.inbox().pending_users(), [REPLY]);
+        if reject_refusal {
+            restored.inbox().push_request(
+                crate::plugin::PluginInput::new("[request #5 from root]\nOther work", Vec::new()),
+                crate::session::StoredRequest { from: "root".into(), id: "5".into() },
+            ).unwrap();
+        }
         let (tx, _) = crate::event::channel();
         let delivered = restored.run_pending(&tx).await;
         let records = journal(&writer);
-        if reject_refusal || fail_append {
+        if reject_refusal {
+            assert!(delivered.unwrap(), "veto must not prevent the following request from running");
+            let committed = facts(&records);
+            assert!(committed.iter().any(|f| matches!(f, Fact::RequestAccepted { id, .. } if id == "5")));
+            assert!(!committed.iter().any(|f| matches!(f, Fact::InputAccepted { ids } if ids.iter().any(|id| id == KEY))));
+            assert_eq!(store.list().unwrap().iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), [KEY]);
+        } else if fail_append {
             let error = delivered.unwrap_err();
-            assert!(format!("{error:#}").contains(if reject_refusal {
-                "could not commit saved reply refusal"
-            } else {
-                "injected refusal append failure"
-            }));
+            assert!(format!("{error:#}").contains("injected refusal append failure"));
             assert!(records.is_empty());
             assert_eq!(store.list().unwrap().len(), 1);
         } else {

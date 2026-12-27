@@ -411,7 +411,8 @@ previous generation, may be discarded.
 Plugin preflight may discard ordinary queued feedback. If it rejects a
 [staged awaited reply](agents.md#durable-agents), accept a visible refusal and
 the original reply key in one journal batch, or keep the original durable copy
-if that batch cannot be admitted or committed.
+if that batch cannot be admitted or committed. A preflight veto is reported
+without stopping the rest of the drain; actual commit failures still stop it.
 A retained task marker can precede a restored note with no later durable anchor.
 The [failed-commit model](../../proofs/Bruh/Loop/Inbox.lean) preserves the
 unattempted tail in its original queue order, excluding reload and batching.
