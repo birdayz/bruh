@@ -157,9 +157,9 @@ fn interpolated_undefined(first: &str, source: &str) -> Option<String> {
 /// Says what stopped the script and how to run work that takes longer.
 fn wall_time_exceeded(limit: Duration) -> String {
     format!(
-        "script wall time limit exceeded: a script may run {} (script.wall_time_ms) and was stopped while waiting; \
-         anything it logged is above. For longer work, call the script tool with background: true \
-         (it reports back when done), or start the command with bash.bg(cmd) and collect it later.",
+        "script wall time limit exceeded ({}); anything it logged is above. \
+         The deadline comes from script.wall_time_ms, script.background_wall_time_ms, or timeout_ms. \
+         For a longer command, use bash.bg(cmd) and collect it later.",
         bruh_core::fmt::duration(limit)
     )
 }
@@ -315,7 +315,7 @@ impl bruh_core::execution::Coordinator for TypeScriptEngine {
             == Some(true)
             || args.get("timeout_ms").is_none()
         {
-            limits.wall_time = limits.wall_time.max(limits.background_wall_time);
+            limits.wall_time = limits.background_wall_time;
         }
         if let Some(timeout_ms) = args.get("timeout_ms").and_then(Value::as_u64) {
             if timeout_ms == 0 {

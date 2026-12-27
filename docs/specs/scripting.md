@@ -696,8 +696,8 @@ that is not shell syntax, on an invalid escape in an imported module (the
 inline script keeps it as text), or an unterminated string; a ReferenceError
 for a `${NAME}` interpolation nothing defines; `self` used as a global;
 `node:crypto` and `node:zlib`, which the runtime does not have. A script stopped by its wall time
-says the limit, that its logs are above, and to use `background: true` or
-`bash.bg` for longer work.
+says the effective limit, that its logs are above, and to use `bash.bg` for a
+longer command. It does not imply a background call always has more time.
 
 An imported module whose quoted string or regular expression a line break ends
 was usually written by a script whose own string or template literal cooked an

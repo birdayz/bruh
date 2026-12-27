@@ -1665,6 +1665,37 @@ async fn timeout_ms_can_narrow_wall_time_but_cannot_extend_configured_deadline()
 }
 
 #[tokio::test]
+async fn shorter_background_deadline_replaces_the_default_wall_time() {
+    use bruh_core::execution::Coordinator as _;
+
+    let engine = TypeScriptEngine {
+        limits: bruh_core::managed::Managed::fixed(Limits {
+            wall_time: Duration::from_millis(240),
+            background_wall_time: Duration::from_millis(120),
+            ..Limits::default()
+        }),
+        secret_guard: None,
+        text: false,
+    };
+    let source = "while (true) {}";
+    let background = bruh_core::tool::BACKGROUND_ARG;
+    for (args, deadline_ms) in [
+        (json!({"source": source, (background): true}), 120),
+        (json!({"source": source, (background): true, "timeout_ms": 1000}), 120),
+        (json!({"source": source}), 120),
+        (json!({"source": source, "timeout_ms": 1000}), 240),
+        (json!({"source": source, (background): true, "timeout_ms": 60}), 60),
+    ] {
+        let err = engine.execute(args, host()).await.unwrap_err();
+        let failure: Value = serde_json::from_str(&err).unwrap();
+        assert_eq!(
+            failure["error"],
+            wall_time_exceeded(Duration::from_millis(deadline_ms))
+        );
+    }
+}
+
+#[tokio::test]
 async fn unsettled_top_level_await_exits_promptly_instead_of_waiting_for_wall_time() {
     for source in [
         "await new Promise(() => {});",
