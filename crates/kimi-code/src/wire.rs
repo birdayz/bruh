@@ -357,7 +357,7 @@ mod tests {
                 .unwrap();
             acc
         };
-        let error = run(None).finish().err().expect("missing arguments must fail");
+        let error = run(None).finish().expect_err("missing arguments must fail");
         assert!(format!("{error:#}").contains("arguments"));
         let acc = run(Some(""));
         let items = acc.finish().unwrap();
