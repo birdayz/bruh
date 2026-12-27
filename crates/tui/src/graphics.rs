@@ -4,7 +4,7 @@
 //! Kitty's graphics protocol (kitty, Ghostty, WezTerm) is preferred: lossless
 //! RGB, placed at a pixel offset inside a cell, replaced in place by id.
 //! Sixel (foot, WezTerm, xterm, mlterm, Windows Terminal, tmux 3.4) is next:
-//! a 256-colour palette, placed at a cell. Anything else gets half blocks
+//! adaptive bands on Foot, a fixed palette elsewhere. Anything else gets half blocks
 //! (▀ with a foreground and background colour), two pixels per cell.
 
 use std::fmt::Write as _;
@@ -24,6 +24,8 @@ pub enum Protocol {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Caps {
     pub protocol: Protocol,
+    /// Foot can reuse all 1024 registers without recolouring previous bands.
+    pub sixel_foot: bool,
     /// Mouse reports in pixels (SGR-Pixels, mode 1016), not cells.
     pub pixel_mouse: bool,
     /// One cell, in pixels, as the terminal reported it (CSI 16 t).
@@ -37,9 +39,10 @@ pub const OVERRIDE: &str = "BRUH_TERMINAL_GRAPHICS";
 
 /// The queries, in the order they are answered: kitty's graphics query
 /// (only a kitty-protocol terminal replies), SGR-Pixels mode (DECRQM), the
-/// cell size, and primary device attributes last, which every terminal
-/// answers — its reply ends the wait.
-pub const QUERY: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[?1016$p\x1b[16t\x1b[c";
+/// cell size, XTVERSION, XTSMGRAPHICS and primary device attributes last.
+/// The final reply ends the wait.
+pub const QUERY: &[u8] =
+    b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[?1016$p\x1b[16t\x1b[>q\x1b[?1;1;0S\x1b[c";
 
 /// Whether `replies` holds the primary device attributes, the last reply.
 pub fn answered(replies: &[u8]) -> bool {
@@ -89,8 +92,18 @@ pub fn parse(replies: &[u8], override_: Option<&str>, cell_fallback: Option<(u32
     if cell.is_none() {
         protocol = Protocol::Blocks;
     }
+    // XTSMGRAPHICS reports register count, not whether redefining a register
+    // changes pixels already painted. Only use band-local palettes on Foot.
+    let sixel_foot = protocol == Protocol::Sixel
+        && text.contains("\x1bP>|foot(")
+        && text.split("\x1b[?1;0;").skip(1).any(|s| {
+            s.split_once('S')
+                .and_then(|(n, _)| n.parse::<u32>().ok())
+                .is_some_and(|n| n >= 1024)
+        });
     Caps {
         protocol,
+        sixel_foot,
         pixel_mouse: pixel_mouse && cell.is_some(),
         cell,
     }
@@ -305,8 +318,228 @@ fn quantize(r: u8, g: u8, b: u8, x: u32, y: u32) -> u8 {
     (level(r) * 36 + level(g) * 6 + level(b)) as u8
 }
 
+const REGISTERS: usize = 1024;
+
+#[derive(Default)]
+struct Colour {
+    sum: [u32; 3],
+    count: u32,
+}
+
+impl Colour {
+    fn percent(&self) -> [u64; 3] {
+        let scale = u64::from(self.count) * 255;
+        self.sum
+            .map(|sum| (u64::from(sum) * 100 + scale / 2) / scale)
+    }
+}
+
+/// Start with exact sixel percentages. If a band overflows, merge nearby
+/// colours into successively larger RGB bins, using their actual mean rather
+/// than a fixed cube corner. Eight bins per channel always fit.
+struct BandPalette {
+    slots: Vec<u16>,
+    touched: Vec<usize>,
+    colours: Vec<Colour>,
+}
+
+impl BandPalette {
+    fn new() -> Self {
+        Self {
+            // Zero means unoccupied, so untouched pages need not be faulted in.
+            slots: vec![0; 101 * 101 * 101],
+            touched: Vec::with_capacity(REGISTERS),
+            colours: Vec::with_capacity(REGISTERS),
+        }
+    }
+
+    fn map(&mut self, band: &[u8], index: &mut [u16], max_levels: usize) {
+        'precision: for levels in [101, 48, 24, 16, 12, 8] {
+            if levels > max_levels.max(8) {
+                continue;
+            }
+            for key in self.touched.drain(..) {
+                self.slots[key] = 0;
+            }
+            self.colours.clear();
+            for (rgb, dest) in band.as_chunks::<3>().0.iter().zip(index.iter_mut()) {
+                let bin = |v: u8| (usize::from(v) * (levels - 1) + 127) / 255;
+                let key = (bin(rgb[0]) * levels + bin(rgb[1])) * levels + bin(rgb[2]);
+                let slot = &mut self.slots[key];
+                if *slot == 0 {
+                    if self.colours.len() == REGISTERS {
+                        continue 'precision;
+                    }
+                    *slot = self.colours.len() as u16 + 1;
+                    self.touched.push(key);
+                    self.colours.push(Colour::default());
+                }
+                *dest = *slot - 1;
+                let colour = &mut self.colours[usize::from(*dest)];
+                colour.count += 1;
+                for (sum, &v) in colour.sum.iter_mut().zip(rgb) {
+                    *sum += u32::from(v);
+                }
+            }
+            return;
+        }
+    }
+}
+
 /// `image` as a sixel at `at`'s cell.
-pub fn sixel(image: &RgbImage, at: &Placement) -> Vec<u8> {
+pub fn sixel(image: &RgbImage, at: &Placement, channel_levels: Option<usize>) -> Vec<u8> {
+    sixel_rows(image, at, channel_levels, 0..image.height() as usize)
+}
+
+/// Foot can replace a slice of a sixel. Keep the original band boundaries
+/// (each palette depends on the entire band) and start on a terminal cell.
+pub fn foot_update(
+    image: &RgbImage,
+    at: &Placement,
+    levels: usize,
+    old: &RgbImage,
+    cell_height: u32,
+) -> Vec<u8> {
+    if old.dimensions() != image.dimensions() || cell_height == 0 || image.width() == 0 {
+        return sixel(image, at, Some(levels));
+    }
+    let cell = cell_height as usize;
+    let step = (1..=6).map(|i| i * cell).find(|n| n % 6 == 0).unwrap();
+    let bytes = step * image.width() as usize * 3;
+    let mut groups = image
+        .as_raw()
+        .chunks(bytes)
+        .zip(old.as_raw().chunks(bytes))
+        .enumerate()
+        .filter(|(_, (a, b))| a != b);
+    let Some((first, _)) = groups.next() else {
+        return Vec::new();
+    };
+    let last = groups.next_back().map_or(first, |(i, _)| i);
+    let mut start = *at;
+    start.row += (first * step / cell) as u16;
+    sixel_rows(
+        image,
+        &start,
+        Some(levels),
+        first * step..((last + 1) * step).min(image.height() as usize),
+    )
+}
+
+fn sixel_rows(
+    image: &RgbImage,
+    at: &Placement,
+    channel_levels: Option<usize>,
+    rows: std::ops::Range<usize>,
+) -> Vec<u8> {
+    let (w, h) = (image.width() as usize, rows.len());
+    let mut out = String::with_capacity(w * h / 2);
+    out.push_str(&cursor_to(at.col, at.row));
+    // P2=1: pixels left unset keep what is under them (none are).
+    let _ = write!(out, "\x1bP0;1;0q\"1;1;{w};{h}");
+    if let Some(levels) = channel_levels
+        && w > 0
+    {
+        let pixels = &image.as_raw()[rows.start * w * 3..rows.end * w * 3];
+        encode_foot(&mut out, pixels, w, levels);
+    } else {
+        fixed_bands(&mut out, image);
+    }
+    out.push_str("\x1b\\");
+    out.into_bytes()
+}
+
+/// Each band defines all its own registers. Encode large updates in parallel,
+/// then join in row order; small updates stay on the rendering thread.
+fn encode_foot(out: &mut String, pixels: &[u8], w: usize, levels: usize) {
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let threads = (*THREADS
+        .get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(4))))
+    .min(pixels.len() / (3 * 180_000));
+    if threads < 2 {
+        return adaptive_bands(out, pixels, w, levels);
+    }
+    let band = 6 * w * 3;
+    let mut pieces = pixels.chunks(pixels.len().div_ceil(band * threads) * band);
+    std::thread::scope(|scope| {
+        let first = pieces.next().unwrap();
+        let jobs: Vec<_> = pieces
+            .map(|part| {
+                scope.spawn(move || {
+                    let mut chunk = String::with_capacity(part.len() / 6);
+                    adaptive_bands(&mut chunk, part, w, levels);
+                    chunk
+                })
+            })
+            .collect();
+        adaptive_bands(out, first, w, levels);
+        for job in jobs {
+            out.push('-');
+            out.push_str(&job.join().unwrap());
+        }
+    });
+}
+
+/// Returning to column zero for every colour makes Foot walk thousands of
+/// transparent pixels per column. Pack the masks into at most six left-to-right
+/// passes instead: one per distinct colour in the busiest column of the band.
+fn adaptive_bands(out: &mut String, pixels: &[u8], w: usize, levels: usize) {
+    let mut palette = BandPalette::new();
+    let mut index = vec![0u16; w * 6];
+    let mut lanes = [const { Vec::new() }; 6];
+    for (band_no, band) in pixels.chunks(6 * w * 3).enumerate() {
+        if band_no > 0 {
+            out.push('-');
+        }
+        palette.map(band, &mut index, levels);
+        for (id, colour) in palette.colours.iter().enumerate() {
+            let [r, g, b] = colour.percent();
+            let _ = write!(out, "#{id};2;{r};{g};{b}");
+        }
+        let rows = band.len() / (w * 3);
+        for x in 0..w {
+            let mut ids = [0; 6];
+            let mut masks = [0u8; 6];
+            let mut count = 0;
+            for dy in 0..rows {
+                let c = index[dy * w + x];
+                let i = ids[..count].iter().position(|&id| id == c).unwrap_or(count);
+                if i == count {
+                    ids[i] = c;
+                    count += 1;
+                }
+                masks[i] |= 1 << dy;
+            }
+            for i in 0..count {
+                lanes[i].push((x, ids[i], masks[i]));
+            }
+        }
+        for (i, lane) in lanes.iter_mut().enumerate() {
+            if lane.is_empty() {
+                break;
+            }
+            if i > 0 {
+                out.push('$');
+            }
+            let mut run = Run::default();
+            let mut next = 0;
+            let mut previous = u16::MAX;
+            for (x, id, mask) in lane.drain(..) {
+                if id != previous {
+                    run.flush(out);
+                    let _ = write!(out, "#{id}");
+                    previous = id;
+                }
+                run.push(out, b'?', x - next);
+                run.push(out, 63 + mask, 1);
+                next = x + 1;
+            }
+            run.flush(out);
+        }
+    }
+}
+
+fn fixed_bands(out: &mut String, image: &RgbImage) {
     let (w, h) = (image.width() as usize, image.height() as usize);
     let raw = image.as_raw();
     let mut index = vec![0u8; w * h];
@@ -316,10 +549,6 @@ pub fn sixel(image: &RgbImage, at: &Placement) -> Vec<u8> {
             index[y * w + x] = quantize(raw[p], raw[p + 1], raw[p + 2], x as u32, y as u32);
         }
     }
-    let mut out = String::with_capacity(w * h / 2);
-    out.push_str(&cursor_to(at.col, at.row));
-    // P2=1: pixels left unset keep what is under them (none are).
-    let _ = write!(out, "\x1bP0;1;0q\"1;1;{w};{h}");
     let percent = |v: u8| (u32::from(v) * 100 + 127) / 255;
     for (i, &r) in CUBE.iter().enumerate() {
         for (j, &g) in CUBE.iter().enumerate() {
@@ -362,11 +591,11 @@ pub fn sixel(image: &RgbImage, at: &Placement) -> Vec<u8> {
             let mut run = Run::default();
             let mut next = 0u16;
             for &(x, mask) in &runs[usize::from(c)] {
-                run.push(&mut out, b'?', usize::from(x - next));
-                run.push(&mut out, 63 + mask, 1);
+                run.push(out, b'?', usize::from(x - next));
+                run.push(out, 63 + mask, 1);
                 next = x + 1;
             }
-            run.flush(&mut out);
+            run.flush(out);
             runs[usize::from(c)].clear();
         }
         used.clear();
@@ -375,8 +604,6 @@ pub fn sixel(image: &RgbImage, at: &Placement) -> Vec<u8> {
             out.push('-');
         }
     }
-    out.push_str("\x1b\\");
-    out.into_bytes()
 }
 
 /// Run-length encoding of sixel characters: `!n` before a repeated one.
@@ -439,6 +666,7 @@ mod tests {
             parse(foot, None, None),
             Caps {
                 protocol: Protocol::Sixel,
+                sixel_foot: false,
                 pixel_mouse: true,
                 cell: Some((10, 20)),
             }
@@ -489,6 +717,110 @@ mod tests {
     }
 
     #[test]
+    fn only_foot_with_enough_registers_gets_band_palettes() {
+        let detect = |version: &str, registers: &str| {
+            let replies = format!("\x1b[6;20;10t\x1bP>|{version}\x1b\\{registers}\x1b[?62;4c");
+            parse(replies.as_bytes(), None, None).sixel_foot
+        };
+        assert!(detect("foot(1.28.0)", "\x1b[?1;0;1024S"));
+        assert!(!detect("foot(1.28.0)", "\x1b[?1;0;256S"));
+        assert!(!detect("foot(1.28.0)", ""));
+        assert!(!detect("other", "\x1b[?1;0;1024S"));
+    }
+
+    #[test]
+    fn foot_reuses_registers_without_dithering_flat_tints() {
+        let image = RgbImage::from_fn(12, 12, |_, y| {
+            if y < 6 {
+                image::Rgb([26, 27, 38])
+            } else {
+                image::Rgb([122, 162, 247])
+            }
+        });
+        let at = place((0, 0, 12, 12), (1, 1), (12, 12), Protocol::Sixel).unwrap();
+        let out = String::from_utf8(sixel(&image, &at, Some(101))).unwrap();
+        assert!(
+            out.contains("#0;2;10;11;15#0!12~-#0;2;48;64;97#0!12~"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn foot_updates_cover_changed_whole_bands_from_a_cell_edge() {
+        let at = place((2, 1, 10, 5), (1, 21), (10, 102), Protocol::Sixel).unwrap();
+        let old = RgbImage::new(10, 102);
+        assert!(foot_update(&old, &at, 101, &old, 21).is_empty());
+        let mut next = old.clone();
+        next.put_pixel(4, 45, image::Rgb([17, 26, 142]));
+        let patch = foot_update(&next, &at, 101, &old, 21);
+        let mut start = at;
+        start.row += 2;
+        let slice = image::imageops::crop_imm(&next, 0, 42, 10, 42).to_image();
+        assert_eq!(patch, sixel(&slice, &start, Some(101)));
+        // The last group need not fill a whole cell. Two distant changes
+        // must include both ends, including the final partial cell.
+        next.put_pixel(3, 101, image::Rgb([10, 50, 210]));
+        next.put_pixel(1, 0, image::Rgb([10, 19, 210]));
+        assert_eq!(
+            foot_update(&next, &at, 101, &old, 21),
+            sixel(&next, &at, Some(101))
+        );
+    }
+
+    #[test]
+    fn parallel_bands_match_serial_encoding_even_with_a_short_last_slice() {
+        let image = RgbImage::from_fn(1024, 719, |x, y| {
+            image::Rgb([(x / 8) as u8, y as u8, (y / 6) as u8])
+        });
+        let mut serial = String::new();
+        let mut encoded = String::new();
+        adaptive_bands(&mut serial, image.as_raw(), 1024, 101);
+        encode_foot(&mut encoded, image.as_raw(), 1024, 101);
+        assert_eq!(encoded.len(), serial.len());
+        assert!(encoded == serial);
+    }
+
+    #[test]
+    fn sixel_packs_disjoint_masks_and_skips_empty_columns_in_a_partial_band() {
+        let image = RgbImage::from_fn(3, 3, |x, y| {
+            if x != 1 && y == 1 {
+                image::Rgb([255; 3])
+            } else {
+                image::Rgb([0; 3])
+            }
+        });
+        let mut out = String::new();
+        adaptive_bands(&mut out, image.as_raw(), 3, 101);
+        // Black masks 101, 111, 101; white masks 010, 000, 010.
+        assert_eq!(out, "#0;2;0;0;0#1;2;100;100;100#0DFD$#1A?A");
+    }
+
+    #[test]
+    fn band_palette_preserves_over_256_colours_and_bounds_noisy_bands() {
+        let mut palette = BandPalette::new();
+        let rgb: Vec<u8> = (0..4096)
+            .flat_map(|i| {
+                [
+                    (i % 16 * 16) as u8,
+                    (i / 16 % 16 * 16) as u8,
+                    (i / 256 * 16) as u8,
+                ]
+            })
+            .collect();
+        let mut index = vec![u16::MAX; 4096];
+        palette.map(&rgb[..1024 * 3], &mut index, 101);
+        assert_eq!(palette.colours.len(), 1024);
+        palette.map(&rgb, &mut index, 101);
+        assert!(palette.colours.len() <= REGISTERS);
+        assert!(
+            index
+                .iter()
+                .all(|&i| usize::from(i) < palette.colours.len())
+        );
+        assert_eq!(palette.colours.iter().map(|c| c.count).sum::<u32>(), 4096);
+    }
+
+    #[test]
     fn sixel_encodes_bands_runs_and_greys() {
         let mut image = RgbImage::new(12, 7);
         for (x, _, p) in image.enumerate_pixels_mut() {
@@ -507,7 +839,7 @@ mod tests {
             height: 7,
             origin: (20, 60),
         };
-        let out = String::from_utf8(sixel(&image, &at)).unwrap();
+        let out = String::from_utf8(sixel(&image, &at, None)).unwrap();
         assert!(out.starts_with("\x1b[4;3H\x1bP0;1;0q\"1;1;12;7"));
         assert!(out.ends_with("\x1b\\"));
         assert_eq!(out.matches('-').count(), 1, "one band boundary for 7 rows");

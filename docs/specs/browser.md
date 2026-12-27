@@ -1846,19 +1846,30 @@ prompt or plain run registers none: it has nobody to watch. Attached, the browse
 streaming catalog, since the web UI may watch the same conversation; the
 terminal asks only for frames, over `GetBrowserFrame`.
 
-**Pictures.** Frames are `frame(None, 85, since)` JPEGs, decoded and scaled
+**Pictures.** The terminal requests quality 100 JPEGs by default. Repeated slow
+frames (two taking at least 250 ms each, from request through terminal write)
+step down to 92 then 85 and use coarser bins for adaptive palettes. Four fast
+frames (at most 100 ms each) recover one step. Two unchanged polls restore
+full quality, so a still page sharpens even on a slow link. Unchanged replies
+are not timing samples. Frames are decoded and scaled
 off the UI thread to the exact pixels they will fill, aspect kept, centred
 between the headline (and a tab row when there are several) and the footer.
 One frame is asked for at a time, and the next only once the last is drawn;
 an unchanged page backs off to four looks a second, and input looks again at
 once. The terminal is asked once what it can draw, with its input paused:
 kitty's graphics query, DECRQM for SGR-Pixels mouse (1016), the cell size
-(CSI 16 t), and primary device attributes, whose reply ends the wait (at most
+(CSI 16 t), terminal version (XTVERSION), sixel register count (XTSMGRAPHICS),
+and primary device attributes, whose reply ends the wait (at most
 half a second). Kitty graphics wins (RGB, zlib, placed at a pixel offset,
 replaced in place under one id, quiet so no reply arrives as input); sixel
-comes next (foot, WezTerm, xterm, tmux with sixel): a 6×6×6 cube with ordered
-dither plus 40 undithered greys, so text and page chrome stay clean, and a
-height of whole six-pixel bands. Anything else, or a terminal whose cell size
+comes next, with a height of whole six-pixel bands. On Foot reporting at least
+1024 registers, each band gets its own palette of up to 1024 colours chosen
+from its pixels, without ordered dithering. Foot retains earlier bands when
+registers change. With the same placement and palette precision, Foot may
+receive only the changed vertical span, rounded out to whole cells and bands.
+Clearing or moving the picture invalidates this baseline. Other or unidentified
+sixel terminals keep the fixed 6×6×6
+cube with ordered dither plus 40 undithered greys. Anything else, or a terminal whose cell size
 is unknown, gets half blocks (`▀`, two pixels a cell, through ratatui's own
 diff). `BRUH_TERMINAL_GRAPHICS=kitty|sixel|blocks` overrides detection, for a
 multiplexer that hides the terminal. A moved picture clears the screen first,

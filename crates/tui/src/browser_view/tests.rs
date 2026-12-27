@@ -2,6 +2,64 @@ use super::*;
 use pb::browser_input_event::Kind;
 use pb::browser_pointer::Type as Pointer;
 
+#[test]
+fn frame_quality_ignores_isolated_delays_and_requires_stable_recovery() {
+    let mut quality = FrameQuality::default();
+    let slow = Duration::from_millis(250);
+    let fast = Duration::from_millis(100);
+    let middle = Duration::from_millis(150);
+    for elapsed in [slow, fast, slow, middle, slow] {
+        quality.observe(elapsed);
+        assert_eq!(quality.jpeg(), 100);
+    }
+    quality.observe(slow);
+    assert_eq!(quality.jpeg(), 92);
+    assert_eq!(quality.channel_levels(), 24);
+    for elapsed in [fast, fast, fast, middle, fast, fast, fast] {
+        quality.observe(elapsed);
+        assert_eq!(quality.jpeg(), 92);
+    }
+    quality.observe(fast);
+    assert_eq!(quality.jpeg(), 100);
+}
+
+#[test]
+fn frame_quality_steps_between_full_and_the_previous_fixed_quality() {
+    let mut quality = FrameQuality::default();
+    for expected in [92, 85, 85] {
+        for _ in 0..2 {
+            quality.observe(Duration::from_secs(1));
+        }
+        assert_eq!(quality.jpeg(), expected);
+    }
+    for expected in [92, 100, 100] {
+        for _ in 0..4 {
+            quality.observe(Duration::from_millis(20));
+        }
+        assert_eq!(quality.jpeg(), expected);
+    }
+}
+
+#[test]
+fn a_still_page_sharpens_once_even_when_the_refresh_is_slow() {
+    let mut quality = FrameQuality::default();
+    let slow = Duration::from_secs(1);
+    quality.observe(slow);
+    quality.observe(slow);
+    quality.unchanged();
+    quality.observe(slow);
+    quality.unchanged();
+    assert_eq!(quality.jpeg(), 92);
+    quality.unchanged();
+    assert_eq!(quality.jpeg(), 100);
+    quality.observe(slow);
+    assert_eq!(quality.jpeg(), 100);
+    for _ in 0..10 {
+        quality.unchanged();
+        assert_eq!(quality.jpeg(), 100);
+    }
+}
+
 /// A pointer event's type, point and button.
 fn pointer(event: &pb::BrowserInputEvent) -> (Option<Pointer>, f64, f64, u32) {
     let Some(Kind::Pointer(p)) = &event.kind else {
@@ -13,6 +71,7 @@ fn pointer(event: &pb::BrowserInputEvent) -> (Option<Pointer>, f64, f64, u32) {
 fn caps(protocol: Protocol, pixel_mouse: bool) -> Caps {
     Caps {
         protocol,
+        sixel_foot: false,
         pixel_mouse,
         cell: Some((10, 20)),
     }

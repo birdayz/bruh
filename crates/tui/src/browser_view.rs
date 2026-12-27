@@ -30,11 +30,12 @@ pub trait BrowserView: Send + Sync {
     fn changes(&self) -> tokio::sync::watch::Receiver<u64>;
     fn status(&self, agent: &str) -> BoxFuture<'static, Option<pb::BrowserStatus>>;
     fn open(&self, agent: &str) -> BoxFuture<'static, Result<()>>;
-    /// The page now, or `unchanged` when it still shows the frame `since`.
+    /// JPEG at `quality` (1–100), or `unchanged` if its bytes match `since`.
     fn frame(
         &self,
         agent: &str,
         since: Option<String>,
+        quality: u32,
     ) -> BoxFuture<'static, Result<pb::GetBrowserFrameResponse>>;
     fn take_control(&self, agent: &str) -> BoxFuture<'static, Result<()>>;
     fn release_control(&self, agent: &str) -> BoxFuture<'static, Result<()>>;
@@ -45,6 +46,63 @@ pub trait BrowserView: Send + Sync {
         agent: &str,
         events: Vec<pb::BrowserInputEvent>,
     ) -> BoxFuture<'static, Result<()>>;
+}
+
+/// Prefer crisp text, reducing frame traffic under sustained backpressure.
+#[derive(Default)]
+struct FrameQuality {
+    level: usize,
+    slow: u8,
+    fast: u8,
+    was_unchanged: bool,
+}
+
+impl FrameQuality {
+    // JPEG quality and maximum channel levels. The latter also reduces
+    // sixel traffic when the slow link is the terminal itself (e.g. SSH).
+    const LEVELS: [(u32, usize); 3] = [(100, 101), (92, 24), (85, 12)];
+
+    fn jpeg(&self) -> u32 {
+        Self::LEVELS[self.level].0
+    }
+
+    fn channel_levels(&self) -> usize {
+        Self::LEVELS[self.level].1
+    }
+
+    /// After two unchanged polls, let a still page sharpen. The etag hashes
+    /// the JPEG, so this may fetch one more frame. Clear the slow streak so
+    /// that frame alone cannot lower the quality and change the etag again.
+    fn unchanged(&mut self) {
+        if self.was_unchanged {
+            *self = Self::default();
+        } else {
+            self.was_unchanged = true;
+        }
+    }
+
+    /// Count capture, encoding and terminal backpressure, not idle polls.
+    fn observe(&mut self, elapsed: Duration) {
+        self.was_unchanged = false;
+        if elapsed >= Duration::from_millis(250) {
+            self.fast = 0;
+            self.slow += 1;
+            if self.slow == 2 {
+                self.level = (self.level + 1).min(Self::LEVELS.len() - 1);
+                self.slow = 0;
+            }
+        } else if elapsed <= Duration::from_millis(100) {
+            self.slow = 0;
+            self.fast += 1;
+            if self.fast == 4 {
+                self.level = self.level.saturating_sub(1);
+                self.fast = 0;
+            }
+        } else {
+            self.fast = 0;
+            self.slow = 0;
+        }
+    }
 }
 
 /// Polling an unchanged page backs off to this.
@@ -96,7 +154,14 @@ enum Picture {
     Blocks(RgbImage),
 }
 
+struct FootFrame {
+    image: RgbImage,
+    levels: usize,
+}
+
 struct Rendered {
+    foot: Option<Arc<FootFrame>>,
+    needs_base: bool,
     etag: String,
     at: Placement,
     picture: Picture,
@@ -118,8 +183,8 @@ struct Panel {
     target: Option<Placement>,
     /// What is on screen now.
     shown: Option<(String, Placement)>,
-    /// The bytes on screen, to repaint after the screen was cleared.
-    bytes: Option<Arc<Vec<u8>>>,
+    /// Scaled RGB backing the last successful Foot paint, for partial updates.
+    foot: Option<Arc<FootFrame>>,
     blocks: Option<(Placement, RgbImage)>,
     /// The screen must be cleared before the next paint: the picture moved.
     clear: bool,
@@ -155,7 +220,7 @@ impl Panel {
             frame: None,
             target: None,
             shown: None,
-            bytes: None,
+            foot: None,
             blocks: None,
             clear: true,
             pending: Vec::new(),
@@ -227,10 +292,10 @@ impl Panel {
 
     /// The picture on screen is no longer right: clear it away.
     fn forget_picture(&mut self) {
-        if self.shown.take().is_some() || self.bytes.is_some() {
+        if self.shown.take().is_some() {
             self.clear = true;
         }
-        self.bytes = None;
+        self.foot = None;
         self.blocks = None;
     }
 
@@ -787,15 +852,34 @@ async fn job<T>(slot: &mut Option<BoxFuture<'static, T>>) -> T {
 fn render(
     frame: Arc<pb::GetBrowserFrameResponse>,
     at: Placement,
-    protocol: Protocol,
+    caps: Caps,
+    channel_levels: usize,
+    previous: Option<Arc<FootFrame>>,
+    cell_height: u32,
 ) -> Result<Rendered> {
     let image = graphics::decode_scaled(&frame.jpeg, at.width, at.height)?;
-    let picture = match protocol {
+    let mut foot = None;
+    let picture = match caps.protocol {
         Protocol::Kitty => Picture::Bytes(graphics::kitty(&image, &at)),
-        Protocol::Sixel => Picture::Bytes(graphics::sixel(&image, &at)),
+        Protocol::Sixel if caps.sixel_foot => {
+            let bytes = match &previous {
+                Some(base) => {
+                    graphics::foot_update(&image, &at, channel_levels, &base.image, cell_height)
+                }
+                None => graphics::sixel(&image, &at, Some(channel_levels)),
+            };
+            foot = Some(Arc::new(FootFrame {
+                image,
+                levels: channel_levels,
+            }));
+            Picture::Bytes(bytes)
+        }
+        Protocol::Sixel => Picture::Bytes(graphics::sixel(&image, &at, None)),
         Protocol::Blocks => Picture::Blocks(image),
     };
     Ok(Rendered {
+        foot,
+        needs_base: previous.is_some(),
         etag: frame.etag.clone(),
         at,
         picture,
@@ -916,6 +1000,7 @@ async fn show_browser(
     };
     let caps = caps.unwrap_or(Caps {
         protocol: Protocol::Blocks,
+        sixel_foot: false,
         pixel_mouse: false,
         cell: None,
     });
@@ -977,7 +1062,9 @@ impl BrowserGraphics {
         let mut status_job = status(view, panel);
         // A change arrived while a status was being asked for.
         let mut status_again = false;
+        let mut quality = FrameQuality::default();
         let mut frame_job: Option<BoxFuture<'static, Result<pb::GetBrowserFrameResponse>>> = None;
+        let mut frame_started: Option<Instant> = None;
         let mut render_job: Option<BoxFuture<'static, (String, Result<Rendered>)>> = None;
         let mut input_job: Option<BoxFuture<'static, Result<()>>> = None;
         let mut command_job: Option<BoxFuture<'static, (Command, Result<()>)>> = None;
@@ -1007,13 +1094,18 @@ impl BrowserGraphics {
                         .is_none_or(|(etag, shown)| *etag != frame.etag || *shown != at))
             {
                 rerender = false;
-                let protocol = panel.caps.protocol;
+                let caps = panel.caps;
+                let levels = quality.channel_levels();
+                let previous = panel.foot.as_ref().filter(|f| f.levels == levels).cloned();
+                let cell_height = panel.cell.1;
                 let etag = frame.etag.clone();
                 render_job = Some(Box::pin(async move {
-                    let rendered = tokio::task::spawn_blocking(move || render(frame, at, protocol))
-                        .await
-                        .map_err(anyhow::Error::from)
-                        .and_then(|r| r);
+                    let rendered = tokio::task::spawn_blocking(move || {
+                        render(frame, at, caps, levels, previous, cell_height)
+                    })
+                    .await
+                    .map_err(anyhow::Error::from)
+                    .and_then(|r| r);
                     (etag, rendered)
                 }));
             }
@@ -1028,7 +1120,8 @@ impl BrowserGraphics {
                     .filter(|(_, at)| Some(*at) == panel.target)
                     .map(|(etag, _)| etag.clone())
                     .or_else(|| panel.failed.clone());
-                frame_job = Some(view.frame(&panel.agent, since));
+                frame_started = Some(Instant::now());
+                frame_job = Some(view.frame(&panel.agent, since, quality.jpeg()));
                 next_frame = None;
             }
             if input_job.is_none() && panel.mode == Mode::Driving && !panel.pending.is_empty() {
@@ -1121,6 +1214,8 @@ impl BrowserGraphics {
                                 Ok(()) => {
                                     status_job = status(view, panel);
                                     frame_job = None;
+                                    frame_started = None;
+                                    quality = FrameQuality::default();
                                     render_job = None;
                                     input_job = None;
                                     command_job = None;
@@ -1179,6 +1274,8 @@ impl BrowserGraphics {
                     match frame {
                         // The pixels of `since`, still on screen.
                         Ok(frame) if frame.unchanged => {
+                            frame_started = None;
+                            quality.unchanged();
                             idle = (idle * 2).min(IDLE_POLL);
                             next_frame = Some(Instant::now() + idle);
                         }
@@ -1187,6 +1284,7 @@ impl BrowserGraphics {
                             panel.frame = Some(Arc::new(frame));
                         }
                         Err(_) => {
+                            frame_started = None;
                             // Usually the browser closing: the status says.
                             next_frame = Some(Instant::now() + IDLE_POLL);
                             if status_job.is_none() {
@@ -1197,16 +1295,26 @@ impl BrowserGraphics {
                 }
                 (etag, rendered) = job(&mut render_job) => {
                     match rendered {
-                        Ok(rendered) if Some(rendered.at) == panel.target => {
+                        // A resize can clear the screen and return to the same
+                        // dimensions while a partial update is being encoded.
+                        Ok(rendered) if Some(rendered.at) == panel.target
+                            && (!rendered.needs_base || panel.foot.is_some()) => {
                             panel.failed = None;
-                            match rendered.picture {
-                                Picture::Bytes(bytes) => panel.bytes = Some(Arc::new(bytes)),
-                                Picture::Blocks(image) => panel.blocks = Some((rendered.at, image)),
-                            }
+                            let bytes = match rendered.picture {
+                                Picture::Bytes(bytes) => Some(bytes),
+                                Picture::Blocks(image) => {
+                                    panel.blocks = Some((rendered.at, image));
+                                    None
+                                }
+                            };
                             panel.shown = Some((rendered.etag, rendered.at));
                             Self::paint_browser(term, panel)?;
-                            if let Some(bytes) = &panel.bytes {
-                                write_picture(bytes)?;
+                            if let Some(bytes) = bytes.filter(|b| !b.is_empty()) {
+                                write_picture(&bytes)?;
+                            }
+                            panel.foot = rendered.foot;
+                            if let Some(start) = frame_started.take() {
+                                quality.observe(start.elapsed());
                             }
                         }
                         Ok(_) => rerender = true,
