@@ -13,19 +13,19 @@ What is modelled
 * Admission (`Inbox::admit_message`, inbox.rs:469-527): identity check and enqueue in one
   critical section of the queue lock; the entry carries the generation (inbox.rs:517-519).
 * Acceptance in two steps, as in the code: the agent drains the entry (`drain_tracked`,
-  inbox.rs:2008-2060) and later commits it and publishes acceptance (`Agent::accept_inbox`,
+  inbox.rs:2012-2064) and later commits it and publishes acceptance (`Agent::accept_inbox`,
   crates/core/src/agent.rs:3067-3134; `Inbox::accepted_delivery`, inbox.rs:684-700;
   `Ledger::accept`, messaging.rs:204-229). An entry of another generation is discarded instead
   (agent.rs:3068-3077; `Ledger::discard`, messaging.rs:248-268). A drained entry whose commit
   was not attempted goes back to the queue (`Drained::retry`, `Drained::drop`,
-  inbox.rs:2087-2118).
+  inbox.rs:2091-2122).
 * The turn's end (`Inbox::finish_message_turn`, inbox.rs:545-551; `Ledger::settle`,
   messaging.rs:270-317): a completed turn settles accepted requests; a failed or stopped one also
   settles and withdraws unread requests; notes stay queued.
 * Revocation by an owner handle (`Recipient::revoke`, messaging.rs:111-113; `revoke_messages`,
   inbox.rs:553-560, with the identity check at inbox.rs:621-623), the end of the agent
   (`close_messages`, inbox.rs:562-575), and replacement of the conversation
-  (`replace_session_identity`, inbox.rs:1374-1476).
+  (`replace_session_identity`, inbox.rs:1378-1480).
 
 What the model hides
 * The transport, its durable receipt/outcome ledger and waiters (`crates/web/src/session_messaging.rs`):
@@ -47,7 +47,7 @@ inductive Kind where
   deriving DecidableEq, Repr
 
 /-- Where a message's inbox entry is: in `Queue::entries` (crates/core/src/inbox.rs:132), taken
-by `drain_tracked` (inbox.rs:2041), or gone. -/
+by `drain_tracked` (inbox.rs:2045), or gone. -/
 inductive Loc where
   /-- In `Queue::entries`. -/
   | queued
@@ -134,11 +134,11 @@ and `close_messages_with` from `Agent::close_conversation` (agent.rs:1578-1594).
 outcomes; it does not distinguish an idle close from a stopped turn or a failed repair. -/
 def close (s : Sys) : Sys := { s with live := false, msg := fun i => (s.msg i).map settleAll }
 
-/-- Models `Inbox::replace_session_identity` (inbox.rs:1374-1476), for a replacement and for a
-reload of the same journal alike: everything pending is settled `Discarded` (inbox.rs:1388-1393),
+/-- Models `Inbox::replace_session_identity` (inbox.rs:1378-1480), for a replacement and for a
+reload of the same journal alike: everything pending is settled `Discarded` (inbox.rs:1392-1397),
 the generation advances, the new incarnation is live. Queued plugin entries stay, now stale
-(inbox.rs:1450-1455). The entries a reload keeps and tags with the new generation
-(inbox.rs:1435-1449) are those with an id in this durable inbox, and a session message's entry has
+(inbox.rs:1454-1459). The entries a reload keeps and tags with the new generation
+(inbox.rs:1439-1453) are those with an id in this durable inbox, and a session message's entry has
 none (`admit_message` queues it without one, inbox.rs:517-520). -/
 def replace (s : Sys) : Sys :=
   { gen := s.gen + 1, live := true,
@@ -163,14 +163,14 @@ def commitOne (gen : Nat) (m : Msg) : Msg :=
 are critical sections of the queue lock (crates/core/src/inbox.rs:374). -/
 inductive Step : Sys → Sys → Prop
   | admit (s : Sys) (g id : Nat) (kind : Kind) : Step s (admit s g id kind)
-  /-- `drain_tracked` takes the entry (inbox.rs:2041). -/
+  /-- `drain_tracked` takes the entry (inbox.rs:2045). -/
   | drain (s : Sys) (id : Nat) (m : Msg) : s.msg id = some m → m.entry = .queued →
       Step s { s with msg := set s.msg id { m with entry := .inflight } }
   | commit (s : Sys) (id : Nat) (m : Msg) : s.msg id = some m → m.entry = .inflight →
       Step s { s with msg := set s.msg id (commitOne s.gen m) }
   /-- A drained entry goes back to the queue as it was: an earlier entry of its slice failed, or
-  its own commit was refused before it wrote (`Drained::retry`, inbox.rs:2087-2096, from
-  agent.rs:3024-3035, 3163-3169; `Drained::drop`, inbox.rs:2098-2118). -/
+  its own commit was refused before it wrote (`Drained::retry`, inbox.rs:2091-2100, from
+  agent.rs:3024-3035, 3163-3169; `Drained::drop`, inbox.rs:2102-2122). -/
   | retry (s : Sys) (id : Nat) (m : Msg) : s.msg id = some m → m.entry = .inflight →
       Step s { s with msg := set s.msg id { m with entry := .queued } }
   /-- `finish_message_turn(Completed)` (agent.rs:1866-1868). -/

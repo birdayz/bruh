@@ -122,7 +122,7 @@ structure Task where
   starts : Nat := 0
   /-- Ghost: `TaskSettled` facts produced (`Inner::settle`, task.rs:293-319). -/
   settles : Nat := 0
-  /-- `TaskFinished(id)` markers in the inbox (crates/core/src/inbox.rs:1989-1991). -/
+  /-- `TaskFinished(id)` markers in the inbox (crates/core/src/inbox.rs:1993-1995). -/
   markers : Nat := 0
   /-- `Task::marker_owed` (task.rs:92): one of its markers was drained while
       something observed it, and its notice is still owed. -/

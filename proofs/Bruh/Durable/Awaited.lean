@@ -3,9 +3,9 @@
 
 One fresh reply key, projected out of two journals. Start at the successful
 inbox write, before the waiter sees anything (`settle_driver_requests`,
-crates/agents/src/lib.rs:2701-2751). A failed stage skips acknowledgement; for
-a discarded request its rejection remains owed instead of reporting a different
-error. Unkeyed replies and deletion do not take this path.
+crates/agents/src/lib.rs:2701-2757). A failed stage skips acknowledgement; for
+a discarded request the driver parks any waiter and keeps the rejection owed
+instead of reporting a different error. Unkeyed replies and deletion do not take this path.
 
 Assume the same journals, no key reuse (`durable_reply_key`, lib.rs:2690-2699),
 a complete inventory on fresh restore (lib.rs:1329-1341), and no input discard.
@@ -35,7 +35,7 @@ inductive Live where
   deriving DecidableEq
 
 /-- The requester's inbox file and journal, and whether the worker recorded
-`Replied` (`crates/agents/src/lib.rs:2921-2925`, `crates/core/src/agent.rs:981-1000`). -/
+`Replied` (`crates/agents/src/lib.rs:2931-2935`, `crates/core/src/agent.rs:981-1000`). -/
 structure State where
   file : Option String
   journal : List Rec := []
@@ -60,7 +60,7 @@ def needsFallback (key : Id) (s : State) : Bool :=
 def commit (key : Id) (item : Rec) (s : State) : State :=
   { s with live := .done, journal := s.journal ++ [item, .fact (.inputAccepted [key])] }
 
-/-- Steps for one staged reply (`crates/agents/src/lib.rs:2727-2751, 4091`). -/
+/-- Steps for one staged reply (`crates/agents/src/lib.rs:2731-2756, 4103`). -/
 inductive Reach (key : Id) (body : String) : State → Prop where
   | stage : Reach key body { file := some body }
   | offer {s} : Reach key body s → s.live = .staged → Reach key body { s with live := .ready }

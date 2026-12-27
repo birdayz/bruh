@@ -6,10 +6,10 @@ Models `crates/core/src/inbox.rs` (the one core-owned input authority, `docs/spe
 
 What is modelled
 * `Entry` and its two predicates `is_feedback` / `is_stale` (inbox.rs:24-49).
-* `Inbox::drain_tracked` (inbox.rs:2008-2060): one bounded slice per boundary.
-* The queue as a system: producers enqueue at the back (inbox.rs:166-193, 842-862, 1993-2001),
+* `Inbox::drain_tracked` (inbox.rs:2012-2064): one bounded slice per boundary.
+* The queue as a system: producers enqueue at the back (inbox.rs:166-193, 842-862, 1997-2005),
   the agent drains at a boundary (agent.rs:1967 -> agent.rs:3019-3174), an idle agent claims the
-  next command (inbox.rs:228-252, 1772-1782) and finishes it (inbox.rs:1803-1815).
+  next command (inbox.rs:228-252, 1776-1786) and finishes it (inbox.rs:1807-1819).
 
 What the model hides (abstractions)
 * Text, origins and plugin payloads: an entry is an id, a kind and its byte count.
@@ -41,22 +41,22 @@ inductive Kind where
   | action
   /-- `Entry::Action` holding `Action::Compact`: an idle-only command that
   `Inbox::request_compaction_for` may make eligible at the next complete-history boundary
-  (inbox.rs:1644-1646, 1672-1680, 1787-1801), out of command order. -/
+  (inbox.rs:1648-1650, 1676-1684, 1791-1805), out of command order. -/
   | compact
   deriving DecidableEq, Repr
 
-/-- `matches!(next.entry, Entry::Action(_))` (inbox.rs:2021). -/
+/-- `matches!(next.entry, Entry::Action(_))` (inbox.rs:2025). -/
 def Kind.isAction : Kind → Bool
   | .action | .compact => true
   | _ => false
 
-/-- `next.is_feedback() || stale` (inbox.rs:2026-2027): not subject to the user-intent barrier. -/
+/-- `next.is_feedback() || stale` (inbox.rs:2030-2031): not subject to the user-intent barrier. -/
 def Kind.passes : Kind → Bool
   | .feedback | .marker | .stale => true
   | _ => false
 
 /-- One queued `Envelope` (inbox.rs:52-58). `id` is the enqueue sequence (`order`, inbox.rs:53); `bytes` is `next_bytes`
-(inbox.rs:2031-2036). -/
+(inbox.rs:2035-2040). -/
 structure Entry where
   id : Nat
   kind : Kind
@@ -64,15 +64,15 @@ structure Entry where
   deriving DecidableEq, Repr
 
 /-- The user-intent ordering class: human input and idle-only commands
-(docs/specs/scheduling.md:267; the complement of crates/core/src/inbox.rs:2026-2027). -/
+(docs/specs/scheduling.md:267; the complement of crates/core/src/inbox.rs:2030-2031). -/
 def Entry.intent (e : Entry) : Bool := !e.kind.passes
 
 /-- The current-work-feedback class plus stale entries (docs/specs/scheduling.md:271;
-crates/core/src/inbox.rs:2026-2027). -/
+crates/core/src/inbox.rs:2030-2031). -/
 def Entry.passes (e : Entry) : Bool := e.kind.passes
 
 /--
-Models the loop of `Inbox::drain_tracked` (crates/core/src/inbox.rs:2017-2042).
+Models the loop of `Inbox::drain_tracked` (crates/core/src/inbox.rs:2021-2046).
 
 `M` = `MAX_DRAIN_ENTRIES` (inbox.rs:19), `B` = `MAX_DRAIN_BYTES` (inbox.rs:21),
 `blocked` = `user_blocked`, `n` = `out.len()`, `bytes` = the running byte count.
@@ -82,18 +82,18 @@ def drainAux (M B : Nat) : Bool → Nat → Nat → List Entry → List Entry ×
   | _, _, _, [] => ([], [])
   | blocked, n, bytes, e :: rest =>
     if M ≤ n then ([], e :: rest)                              -- `while out.len() < MAX_DRAIN_ENTRIES`
-    else if e.kind.isAction then                               -- inbox.rs:2021-2025
+    else if e.kind.isAction then                               -- inbox.rs:2025-2029
       let r := drainAux M B true n bytes rest
       (r.1, e :: r.2)
-    else if blocked && !e.kind.passes then                     -- inbox.rs:2027-2030
+    else if blocked && !e.kind.passes then                     -- inbox.rs:2031-2034
       let r := drainAux M B blocked n bytes rest
       (r.1, e :: r.2)
-    else if n ≠ 0 ∧ B < bytes + e.bytes then ([], e :: rest)   -- inbox.rs:2037-2039
+    else if n ≠ 0 ∧ B < bytes + e.bytes then ([], e :: rest)   -- inbox.rs:2041-2043
     else
       let r := drainAux M B blocked (n + 1) (bytes + e.bytes) rest
-      (e :: r.1, r.2)                                          -- inbox.rs:2040-2041
+      (e :: r.1, r.2)                                          -- inbox.rs:2044-2045
 
-/-- `Inbox::drain_tracked` from its initial loop state (inbox.rs:2010-2015): `blocked` is
+/-- `Inbox::drain_tracked` from its initial loop state (inbox.rs:2014-2019): `blocked` is
 `Queue::user_intents_blocked` (inbox.rs:254-258), a running command of this generation. -/
 def drain (M B : Nat) (blocked : Bool) (q : List Entry) : List Entry × List Entry :=
   drainAux M B blocked 0 0 q
@@ -265,7 +265,7 @@ theorem drainAux_filter_intent (M B : Nat) (b : Bool) (n by_ : Nat) (q : List En
             · simp [hi, ih b (n + 1) (by_ + e.bytes)]
             · simp [hi, ih b (n + 1) (by_ + e.bytes)]
 
-/-- The entry bound of one boundary (`MAX_DRAIN_ENTRIES`, inbox.rs:19, 2017). -/
+/-- The entry bound of one boundary (`MAX_DRAIN_ENTRIES`, inbox.rs:19, 2021). -/
 theorem drainAux_length (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Entry) :
     n + (drainAux M B b n by_ q).1.length ≤ max M n := by
   induction q generalizing b n by_ with
@@ -287,7 +287,7 @@ theorem drainAux_length (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Entry) :
 /-- Proof-side: sum of the byte counts of a slice. -/
 def bytesOf (l : List Entry) : Nat := (l.map Entry.bytes).sum
 
-/-- The byte bound of one boundary (`MAX_DRAIN_BYTES`, inbox.rs:21, 2037): once the slice is
+/-- The byte bound of one boundary (`MAX_DRAIN_BYTES`, inbox.rs:21, 2041): once the slice is
 nonempty it never grows past the budget. -/
 theorem drainAux_bytes (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Entry) (hn : n ≠ 0)
     (h : by_ ≤ B) : by_ + bytesOf (drainAux M B b n by_ q).1 ≤ B := by
@@ -320,7 +320,7 @@ def hasEligible : Bool → List Entry → Bool
     else true
 
 /-- Progress: an eligible entry is drained even when it alone exceeds the byte budget
-(inbox.rs:2037 `!out.is_empty() &&`), so an oversized head cannot wedge the queue. -/
+(inbox.rs:2041 `!out.is_empty() &&`), so an oversized head cannot wedge the queue. -/
 theorem drainAux_progress (M B : Nat) (b : Bool) (by_ : Nat) (q : List Entry) (hM : 0 < M)
     (h : hasEligible b q = true) : (drainAux M B b 0 by_ q).1 ≠ [] := by
   induction q generalizing b with
@@ -434,7 +434,7 @@ theorem drainAux_position_lt (M B : Nat) (b : Bool) (by_ : Nat) (pre post : List
 /-! ## The queue as a system -/
 
 /-- The strict FIFO part of the user-intent class: human input and every command except a
-compaction, which `context.compact` may expedite (crates/core/src/inbox.rs:1787-1801). -/
+compaction, which `context.compact` may expedite (crates/core/src/inbox.rs:1791-1805). -/
 def Entry.fifo (e : Entry) : Bool := e.intent && e.kind != .compact
 
 /-- Authoritative queue state (`Queue`, crates/core/src/inbox.rs:131-163) with ghost history. -/
@@ -447,7 +447,7 @@ structure Sys where
   /-- Ghost: everything producers enqueued, in enqueue order. -/
   sent : List Entry := []
   /-- Ghost: entries a producer or owner removed before the agent took them (`Inbox::withdraw`,
-  inbox.rs:1211-1242; `settle_messages`, inbox.rs:633-635), each with an explicit disposition. -/
+  inbox.rs:1215-1246; `settle_messages`, inbox.rs:633-635), each with an explicit disposition. -/
   withdrawn : List Entry := []
   /-- Ghost: entries of a drained slice dropped by a failed commit (`FStep.drainFail`). -/
   dropped : List Entry := []
@@ -472,7 +472,7 @@ inductive Step (M B : Nat) : Sys → Label → Sys → Prop
   | drain (s : Sys) :
       Step M B s .drain { s with
         queue := (drain M B s.running s.queue).2, log := s.log ++ (drain M B s.running s.queue).1 }
-  /-- An idle agent claims the next command (`Inbox::start_action`, inbox.rs:1772-1782): no
+  /-- An idle agent claims the next command (`Inbox::start_action`, inbox.rs:1776-1786): no
   command is running and the first entry that is neither feedback nor stale is a command
   (`Queue::next_action_index`, inbox.rs:228-235). -/
   | startAction (s : Sys) (pre post : List Entry) (a : Entry) :
@@ -480,13 +480,13 @@ inductive Step (M B : Nat) : Sys → Label → Sys → Prop
       (∀ e ∈ pre, e.passes = true) →
       Step M B s .startAction { s with queue := pre ++ post, log := s.log ++ [a], running := true }
   /-- A requested compaction is claimed at a complete-history boundary wherever it is queued
-  (`Inbox::start_context_compaction`, inbox.rs:1787-1801). -/
+  (`Inbox::start_context_compaction`, inbox.rs:1791-1805). -/
   | startCompaction (s : Sys) (pre post : List Entry) (c : Entry) :
       s.running = false → s.queue = pre ++ c :: post → c.kind = .compact →
       Step M B s .startCompaction { s with queue := pre ++ post, log := s.log ++ [c], running := true }
-  /-- `Inbox::finish_action` (inbox.rs:1803-1815). -/
+  /-- `Inbox::finish_action` (inbox.rs:1807-1819). -/
   | finishAction (s : Sys) : Step M B s .finishAction { s with running := false }
-  /-- A producer or owner removes a still-queued entry (`Inbox::withdraw`, inbox.rs:1211-1242). -/
+  /-- A producer or owner removes a still-queued entry (`Inbox::withdraw`, inbox.rs:1215-1246). -/
   | withdraw (s : Sys) (pre post : List Entry) (e : Entry) :
       s.queue = pre ++ e :: post →
       Step M B s .withdraw { s with queue := pre ++ post, withdrawn := s.withdrawn ++ [e] }

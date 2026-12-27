@@ -53,7 +53,7 @@ inductive Ending where
   deriving DecidableEq, Repr
 
 /-- One agent and the endings of its table (`retire`,
-    crates/agents/src/lib.rs:511-535; `drive`, lib.rs:3386-4099). -/
+    crates/agents/src/lib.rs:511-535; `drive`, lib.rs:3396-4111). -/
 structure S where
   /-- Its slot is, or was, in the table (`install`, lib.rs:1717-1815). -/
   installed : Bool := false
@@ -82,7 +82,7 @@ structure S where
 
 /-- The steps of the endings (`delete_as`, crates/agents/src/lib.rs:2196-2276;
     `shutdown`, lib.rs:886-891; `suspend`, lib.rs:900-922), of the agent's
-    creation and of its driver (lib.rs:3788-3819). -/
+    creation and of its driver (lib.rs:3798-3829). -/
 inductive Act where
   /-- `install` puts the slot in the table, under the table's lock, unless
       the table is closed or a suspension has read it (lib.rs:1727-1735, 1780-1811). -/
@@ -120,13 +120,13 @@ inductive Act where
   | suspendSignal
   /-- One driver poll that reaches the turn branch. The biased select
       checks suspension and stop before polling the turn
-      (lib.rs:3788-3799); stopped with its slot gone, it holds the turn
-      unpolled until it is aborted (lib.rs:3805-3817, `retired`,
-      lib.rs:3380-3383). A retirement stop between turns leaves a permit
-      for the idle wait (lib.rs:3431-3472) or the next turn's select,
+      (lib.rs:3798-3809); stopped with its slot gone, it holds the turn
+      unpolled until it is aborted (lib.rs:3815-3827, `retired`,
+      lib.rs:3390-3393). A retirement stop between turns leaves a permit
+      for the idle wait (lib.rs:3441-3482) or the next turn's select,
       whose waiter is registered before the turn exists
-      (lib.rs:3478-3480); a suspension requested between turns parks the
-      driver (lib.rs:3401-3403). -/
+      (lib.rs:3488-3490); a suspension requested between turns parks the
+      driver (lib.rs:3411-3413). -/
   | step
   deriving DecidableEq, Repr
 
