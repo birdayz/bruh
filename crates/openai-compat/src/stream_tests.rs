@@ -96,22 +96,35 @@ async fn truncated_or_filtered_responses_fail_with_measured_usage_and_are_not_si
 async fn incomplete_streams_preserve_measured_usage() {
     let (tx, _rx) = bruh_core::event::channel();
     const USAGE: &str = "data: {\"usage\":{\"prompt_tokens\":13,\"completion_tokens\":5}}\n\n";
-    for (payload, reason, output) in [
+    for (payload, reason, expected) in [
         (
             "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n".to_owned() + USAGE,
-            "stream ended before [DONE]", 5,
+            "stream ended before [DONE]", (13, 5),
         ),
         (
             "data: {\"error\":{\"code\":503,\"message\":\"same-frame error\"},\"usage\":{\"prompt_tokens\":13,\"completion_tokens\":5}}\n\n".into(),
-            "same-frame error", 5,
+            "same-frame error", (13, 5),
         ),
         (
             USAGE.to_owned() + "data: {\"error\":{\"code\":503,\"message\":\"sparse error\"},\"usage\":{\"completion_tokens\":6}}\n\n",
-            "sparse error", 6,
+            "sparse error", (13, 6),
         ),
         (
             USAGE.to_owned() + "data: {\"error\":{\"code\":503,\"message\":\"invalid usage error\"},\"usage\":[]}\n\n",
-            "invalid usage error", 5,
+            "invalid usage error", (13, 5),
+        ),
+
+        (
+            "data: {\"error\":{\"code\":503,\"message\":\"mixed usage error\"},\"usage\":{\"prompt_tokens\":13,\"completion_tokens\":\"unknown\"}}\n\n".into(),
+            "mixed usage error", (13, 0),
+        ),
+        (
+            "data: {\"error\":{\"code\":503,\"message\":\"detail-only error\"},\"usage\":{\"completion_tokens_details\":{\"reasoning_tokens\":2}}}\n\n".into(),
+            "detail-only error", (0, 0),
+        ),
+        (
+            "data: {\"usage\":{\"prompt_tokens_details\":{\"cached_tokens\":9}}}\n\n".into(),
+            "stream ended before [DONE]", (0, 0),
         ),
     ] {
         let error = read_stream(
@@ -123,7 +136,7 @@ async fn incomplete_streams_preserve_measured_usage() {
         .err()
         .expect("a missing terminal marker or SSE error cannot succeed");
         let failure = error.downcast_ref::<bruh_core::provider::ResponseFailure>().unwrap();
-        assert_eq!((failure.usage().input, failure.usage().output), (13, output));
+        assert_eq!((failure.usage().input, failure.usage().output), expected);
         assert!(error.to_string().contains(reason));
         assert!(!failure.is_silent());
         assert!(!is_retryable_interrupted(&error));
