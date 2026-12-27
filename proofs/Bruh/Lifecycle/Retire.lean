@@ -2,7 +2,7 @@
   Bruh.Lifecycle.Retire — what an agent that is being ended still does.
 
   An agent ends when it is deleted (`Agents::delete_as`,
-  crates/agents/src/lib.rs:2151-2230), when its table is given another root
+  crates/agents/src/lib.rs:2180-2260), when its table is given another root
   (`attach_root`, lib.rs:1029-1068), shut down (`Agents::shutdown`,
   lib.rs:884-889; `shutdown_observed`, lib.rs:926-971) or suspended for the
   next executor (`Agents::suspend`, lib.rs:898-920). Each takes the slot out
@@ -46,16 +46,16 @@ namespace Bruh.Lifecycle.Retire
 open Bruh.Lifecycle
 
 /-- Which ending took the agent's slot out of the table: `delete_as` or
-    `attach_root` (crates/agents/src/lib.rs:2188-2191, 1041), `shutdown` or
+    `attach_root` (crates/agents/src/lib.rs:2217-2220, 1041), `shutdown` or
     `shutdown_observed` (lib.rs:886, 935), `suspend` (lib.rs:911). -/
 inductive Ending where
   | delete | shutdown | suspend
   deriving DecidableEq, Repr
 
 /-- One agent and the endings of its table (`retire`,
-    crates/agents/src/lib.rs:511-535; `drive`, lib.rs:3255-3954). -/
+    crates/agents/src/lib.rs:511-535; `drive`, lib.rs:3343-4041). -/
 structure S where
-  /-- Its slot is, or was, in the table (`install`, lib.rs:1673-1770). -/
+  /-- Its slot is, or was, in the table (`install`, lib.rs:1702-1799). -/
   installed : Bool := false
   /-- `Shared::closed` (lib.rs:480-492): nothing more is installed. -/
   closed : Bool := false
@@ -72,7 +72,7 @@ structure S where
   /-- Its process groups were signalled (`retire`, lib.rs:515-520;
       `shutdown_observed`, lib.rs:945-957). -/
   signalled : Bool := false
-  /-- `delete_as` returned to its caller (lib.rs:2226-2229). -/
+  /-- `delete_as` returned to its caller (lib.rs:2256-2259). -/
   returned : Bool := false
   /-- Ghost: steps the turn took after its processes were signalled. -/
   duringGrace : Nat := 0
@@ -80,14 +80,14 @@ structure S where
   afterReturn : Nat := 0
   deriving DecidableEq, Repr
 
-/-- The steps of the endings (`delete_as`, crates/agents/src/lib.rs:2151-2230;
+/-- The steps of the endings (`delete_as`, crates/agents/src/lib.rs:2180-2260;
     `shutdown`, lib.rs:884-889; `suspend`, lib.rs:898-920), of the agent's
-    creation and of its driver (lib.rs:3655-3686). -/
+    creation and of its driver (lib.rs:3744-3775). -/
 inductive Act where
   /-- `install` puts the slot in the table, under the table's lock, unless
-      the table is closed or a suspension has read it (lib.rs:1683-1691, 1736-1766). -/
+      the table is closed or a suspension has read it (lib.rs:1712-1720, 1765-1795). -/
   | install
-  /-- `delete_as` (lib.rs:2188-2191) or `attach_root` (lib.rs:1041) takes the
+  /-- `delete_as` (lib.rs:2217-2220) or `attach_root` (lib.rs:1041) takes the
       slot out of the table. -/
   | deleteRemove
   /-- `retire_later` stops the turn (lib.rs:554), still under the table's
@@ -96,7 +96,7 @@ inductive Act where
   /-- The `retire` that `retire_later` spawned after the stop (lib.rs:557)
       signals the groups (lib.rs:515-520). -/
   | deleteSignal
-  /-- `delete_as` returns, after `retire_later` (lib.rs:2215-2230). -/
+  /-- `delete_as` returns, after `retire_later` (lib.rs:2245-2260). -/
   | deleteReturn
   /-- `Shared::close` for `shutdown` (lib.rs:886) or `shutdown_observed`
       (lib.rs:935): the table is closed and every slot taken. A table already
@@ -120,13 +120,13 @@ inductive Act where
   | suspendSignal
   /-- One driver poll that reaches the turn branch. The biased select
       checks suspension and stop before polling the turn
-      (lib.rs:3655-3666); stopped with its slot gone, it holds the turn
-      unpolled until it is aborted (lib.rs:3672-3684, `retired`,
-      lib.rs:3249-3252). A retirement stop between turns leaves a permit
-      for the idle wait (lib.rs:3300-3341) or the next turn's select,
+      (lib.rs:3744-3755); stopped with its slot gone, it holds the turn
+      unpolled until it is aborted (lib.rs:3761-3773, `retired`,
+      lib.rs:3337-3340). A retirement stop between turns leaves a permit
+      for the idle wait (lib.rs:3388-3429) or the next turn's select,
       whose waiter is registered before the turn exists
-      (lib.rs:3347-3349); a suspension requested between turns parks the
-      driver (lib.rs:3270-3272). -/
+      (lib.rs:3435-3437); a suspension requested between turns parks the
+      driver (lib.rs:3358-3360). -/
   | step
   deriving DecidableEq, Repr
 

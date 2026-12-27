@@ -602,6 +602,17 @@ itself does the same. A restart before either acceptance queues the staged
 payload, not a reconstruction from a later turn. A native take without a
 journaled acceptance can therefore be replayed after restart.
 
+**Proved for one successfully staged key:** on a fresh restore the requester
+queues the original body until the journal accepts the key, then nothing, even
+if the inbox file remains. The worker does not need its last-turn fallback,
+even if it did not commit `Replied`. A live take alone can replay
+([`Bruh.Durable.Awaited.recovery_exact`](../../proofs/Bruh/Durable/Awaited.lean),
+[`Bruh.Durable.Awaited.no_last_turn_fallback`](../../proofs/Bruh/Durable/Awaited.lean),
+[`Bruh.Durable.Awaited.take_can_replay`](../../proofs/Bruh/Durable/Awaited.lean)).
+The model assumes a unique key, the same two journals and a complete inventory.
+It checks committed batches, not transport of the key through a script, concurrent
+reloads, or recovery before the stage succeeds.
+
 Deletion should make retirement durable before exposing its awaited outcome,
 without losing that outcome if the host exits between the two.
 Known gap: #241. Deletion still follows the legacy path; it does not stage

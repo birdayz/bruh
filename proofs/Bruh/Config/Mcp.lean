@@ -190,7 +190,7 @@ inductive Step : State → State → Prop where
       (hf : s.fenced c = false) :
       Step s { s with published := some c }
   /-- A connection fences itself: its process exited, a call failed or timed
-  out, a refresh failed (mcp/src/stdio.rs:221-246, 497, 268). -/
+  out, a refresh failed (mcp/src/stdio.rs:222-247, 498, 269). -/
   | selfFence {s : State} (c : Nat) (h : c < s.nextConn) :
       Step s { s with fenced := upd s.fenced c true }
 
@@ -716,7 +716,7 @@ theorem inv_of_reachable {s : State} (h : Reachable s) : Inv s := by
 ever handed back is the entry's current connection, or a `connection.close()`
 job has been spawned for it. This is the reconciler's half of "no orphaned
 subprocess"; the other half is what `close()` itself does
-(`crates/mcp/src/stdio.rs:552-562, 676-707`), which is *not* modelled here. -/
+(`crates/mcp/src/stdio.rs:553-563, 677-708`), which is *not* modelled here. -/
 theorem connection_owned_or_closing {s : State} (h : Reachable s) {c : Nat} (hc : c < s.nextConn) :
     (∃ e, s.running = some e ∧ e.conn = some c) ∨ s.cleanup c = true :=
   (inv_of_reachable h).owned c hc
@@ -865,7 +865,7 @@ theorem stays_stopped {s s' : State} (hs : Step s s') (hc : s.closing = true)
 Every host publishes through a hub (`crates/mcp/src/shared.rs`) and mounts the
 registries that follow it: its own, on the daemon every conversation's, and
 each child agent's (`Inheritance::mount_for_agent`, mcp/src/shared.rs:403-415, from
-`child_tools`, crates/agents/src/lib.rs:1929-1932).
+`child_tools`, crates/agents/src/lib.rs:1958-1961).
 `Source::set` (mcp/src/shared.rs:282-300) stores the new catalog in the hub and has
 every mount follow it (`publish_all`, mcp/src/shared.rs:347-372). A registry in which
 another source owns one of the names the mount brings refuses them all;
@@ -880,7 +880,7 @@ child (`publish`, mcp/src/shared.rs:142-149). What `follow` does with them is th
 same, so the model does not tell the two apart. A child's registry has MCP
 tools through its mount only: deriving its catalog skips every binding of an
 MCP origin (`Inheritance::publishes`, mcp/src/shared.rs:399-401, asked at
-crates/agents/src/lib.rs:1870-1875). That skip is not modelled. With it,
+crates/agents/src/lib.rs:1899-1904). That skip is not modelled. With it,
 `held_catalog_is_current` says of a child's registry too that the MCP tools it
 has are bound to the entry's connection, not to an earlier one (#104).
 
@@ -905,10 +905,10 @@ states between iterations.
 Assumption `A-own`: only the hub closes a mount's sources. The `Definitions` in
 `Mounted.sources` are never cloned out of it (mcp/src/shared.rs:150-159, 163-167,
 338-343) and core removes a source only through its handle
-(core/src/tool.rs:2465-2474), so `Gone::Source` (mcp/src/shared.rs:112, 362-364) does not
+(core/src/tool.rs:2509-2518), so `Gone::Source` (mcp/src/shared.rs:112, 362-364) does not
 arise. `Gone::Registry` is `Step.unmount`.
 
-The code's own tests of this: mcp/src/lib.rs:1899-1959, 1965-2022, 2028-2143, and
+The code's own tests of this: mcp/src/lib.rs:1899-1959, 1965-2022, 2028-2146, and
 for a child agent's mount mcp/src/shared.rs:480-573 and
 mcp/src/child_agent_tests.rs:201-384, 388-472.
 -/
@@ -949,7 +949,7 @@ structure Mount where
   rejection : Option Rejection
   /-- Another source of the registry owns a name this mount would bring with
   the server's next catalog: the name `register_set` / `set` answer
-  `DuplicateName` with (core/src/tool.rs:2813-2828). The registry's state, not the
+  `DuplicateName` with (core/src/tool.rs:2857-2872). The registry's state, not the
   hub's. -/
   taken : Option Nat
 
@@ -1015,7 +1015,7 @@ inductive Step : State → State → Prop where
   through `mount_with` (mcp/src/shared.rs:230-268): the registry is mounted and follows
   what the hub holds. The outcome is not looked at (mcp/src/shared.rs:247-251). A
   child's registry is mounted after its own tools are in it
-  (crates/agents/src/lib.rs:1925-1932), so `taken` may be one of their names. -/
+  (crates/agents/src/lib.rs:1954-1961), so `taken` may be one of their names. -/
   | mount {s : State} (m : Nat) (taken : Option Nat) (h : s.mounts m = none) :
       Step s { s with mounts := upd s.mounts m (some (follow s.hub ⟨none, none, taken⟩)) }
   /-- `Mount::drop` (mcp/src/shared.rs:418-425), when the conversation closes or the
@@ -1024,7 +1024,7 @@ inductive Step : State → State → Prop where
   | unmount {s : State} (m : Nat) : Step s { s with mounts := upd s.mounts m none }
   /-- Another source of registry `m` takes a name of the server's next catalog,
   or gives it up. The model lets this happen at any time. A registry in fact
-  gives no source a name another of its sources holds (core/src/tool.rs:2813-2828),
+  gives no source a name another of its sources holds (core/src/tool.rs:2857-2872),
   so it cannot come to refuse the very catalog it holds; the theorems are
   about the larger set of runs. -/
   | retake {s : State} {mt : Mount} (m : Nat) (taken : Option Nat) (h : s.mounts m = some mt) :
@@ -1078,7 +1078,7 @@ inductive Step : State → State → Prop where
   /-- The same for an entry without a connection. -/
   | withdrawIdle {s : State} (h : s.conn = none) :
       Step s { s with hub := none, mounts := followAll none s.mounts }
-  /-- A connection fences itself (mcp/src/stdio.rs:221-246, 497, 268). -/
+  /-- A connection fences itself (mcp/src/stdio.rs:222-247, 498, 269). -/
   | selfFence {s : State} (c : Nat) (h : c < s.nextConn) :
       Step s { s with fenced := upd s.fenced c true }
 
@@ -1487,39 +1487,39 @@ end Mounts
 
 /-! ## The boundary of "a revoked server serves no call"
 
-`StdioConnection::call` (mcp/src/stdio.rs:449-506) checks `closed`, then hands the
-request to the SDK peer; `revoke` (mcp/src/stdio.rs:529-550) sets `closed`. The check and
+`StdioConnection::call` (mcp/src/stdio.rs:450-507) checks `closed`, then hands the
+request to the SDK peer; `revoke` (mcp/src/stdio.rs:530-551) sets `closed`. The check and
 the hand-over are two steps.
 -/
 
 namespace Call
 
-/-- One stdio connection as its callers see it (`mcp/src/stdio.rs:419-430`). -/
+/-- One stdio connection as its callers see it (`mcp/src/stdio.rs:420-431`). -/
 structure State where
-  /-- `StdioConnection.closed` (mcp/src/stdio.rs:420, 531). -/
+  /-- `StdioConnection.closed` (mcp/src/stdio.rs:421, 532). -/
   closed : Bool
-  /-- Calls past the check at mcp/src/stdio.rs:464 that have not reached mcp/src/stdio.rs:474. -/
+  /-- Calls past the check at mcp/src/stdio.rs:465 that have not reached mcp/src/stdio.rs:475. -/
   admitted : Nat
   /-- Ghost: `admitted` at the moment of the first `revoke`. -/
   atRevoke : Nat
   /-- Ghost: requests handed to the peer while `closed` was set. -/
   sentAfter : Nat
 
-/-- The steps of `StdioConnection::call` (`mcp/src/stdio.rs:449-506`) and of
-`revoke` (`mcp/src/stdio.rs:529-550`). -/
+/-- The steps of `StdioConnection::call` (`mcp/src/stdio.rs:450-507`) and of
+`revoke` (`mcp/src/stdio.rs:530-551`). -/
 inductive Step : State → State → Prop where
-  /-- The check passes (mcp/src/stdio.rs:450-466). -/
+  /-- The check passes (mcp/src/stdio.rs:451-467). -/
   | admit {s : State} (h : s.closed = false) : Step s { s with admitted := s.admitted + 1 }
-  /-- The request is handed to the peer (mcp/src/stdio.rs:470-475). -/
+  /-- The request is handed to the peer (mcp/src/stdio.rs:471-476). -/
   | send {s : State} (h : 0 < s.admitted) :
       Step s { s with
         admitted := s.admitted - 1
         sentAfter := s.sentAfter + (if s.closed = true then 1 else 0) }
-  /-- `Connection::revoke` (mcp/src/stdio.rs:529-550). -/
+  /-- `Connection::revoke` (mcp/src/stdio.rs:530-551). -/
   | revoke {s : State} :
       Step s { s with closed := true, atRevoke := if s.closed = true then s.atRevoke else s.admitted }
 
-/-- A connection as `connect` returns it (`mcp/src/stdio.rs:179-190`): open, no
+/-- A connection as `connect` returns it (`mcp/src/stdio.rs:180-191`): open, no
 call in flight. -/
 def init : State := { closed := false, admitted := 0, atRevoke := 0, sentAfter := 0 }
 
