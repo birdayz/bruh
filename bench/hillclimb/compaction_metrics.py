@@ -117,11 +117,14 @@ def trial(d):
              reread=0, rerun=0, refail=0, reads_after=0, cmds_after=0,
              rewrite=0, transcript=0)
     compacted = False
+    summary_completed = False
+    last_checkpoint = None
     read_before, cmds_before, failed_before = set(), set(), set()
     written_before = set()
     for o in records(j):
         k, data = o.get('kind'), o.get('data')
         if k == 'usage' and isinstance(data, dict):
+            summary_completed = False
             t['steps'] += 1
             t['peak'] = max(t['peak'], int(data.get('input') or 0))
             if compacted:
@@ -134,6 +137,7 @@ def trial(d):
         elif k == 'auxiliary' and isinstance(data, dict) and data.get('purpose') == 'compaction':
             out = data.get('outcome') or {}
             u = out.get('usage')
+            summary_completed |= out.get('status') == 'completed'
             if u:
                 inp = int(u.get('input') or 0)
                 t['aux_input'].append(inp)
@@ -149,8 +153,13 @@ def trial(d):
             for it in items:
                 if isinstance(it, dict) and (it.get('origin') == 'compaction' or
                                               str(it.get('text', '')).startswith('Conversation checkpoint')):
-                    t['summary_chars'].append(len(it.get('text', '')))
+                    text = it.get('text', '')
+                    # Masking can retain the previous checkpoint verbatim.
+                    if summary_completed or text != last_checkpoint:
+                        t['summary_chars'].append(len(text))
+                    last_checkpoint = text
                     break
+            summary_completed = False
         elif k == 'execution' and isinstance(data, dict):
             for call in data.get('calls') or []:
                 paths = reads(call)

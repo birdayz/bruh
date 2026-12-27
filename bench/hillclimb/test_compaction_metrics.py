@@ -30,6 +30,7 @@ class CompactionMetricsTest(unittest.TestCase):
                 record('compacted', [{'origin': 'compaction', 'text': 'checkpoint'}]),
             ]),
             record('usage', usage),
+            record('compacted', [{'origin': 'compaction', 'text': 'checkpoint'}]),  # mask kept prior checkpoint
         ]
         with tempfile.TemporaryDirectory() as root:
             trial = Path(root)
@@ -42,7 +43,7 @@ class CompactionMetricsTest(unittest.TestCase):
             row = metrics.trial(trial)
 
         self.assertEqual(row['arm'], 'tail')
-        self.assertEqual(row['compactions'], 2)
+        self.assertEqual(row['compactions'], 3)
         self.assertEqual(row['reread'], 1)
         self.assertEqual(row['rewrite'], 1)
         self.assertEqual(row['summary_chars'], [10])
