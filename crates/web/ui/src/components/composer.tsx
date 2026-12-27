@@ -36,6 +36,14 @@ import type { AgentStatus } from "@/gen/bruh/web/v1/web_pb";
  */
 let refocusUntil = 0;
 const REFOCUS_MS = 3000;
+/**
+ * Focus requests, numbered here rather than by the caller so that a number is
+ * never reused; the last one answered, so a remount does not answer it again.
+ */
+let focusRequested = 0;
+let focusAnswered = 0;
+/** A new `focusRequest` for the composer, for opening a conversation. */
+export const nextFocusRequest = () => ++focusRequested;
 
 export type ComposerProps = {
   /** Where the draft is kept: the conversation, and the agent if not the root. */
@@ -64,6 +72,8 @@ export type ComposerProps = {
   onInteract?: () => void;
   /** The messaged agent's browser, when the human has recorded steps in it. */
   browser?: BrowserSteps;
+  /** Raised each time a conversation is opened: the box takes the focus, once. */
+  focusRequest?: number;
 };
 /** Memoized: the conversation streaming above it is none of its business. */
 export const Composer = memo(function Composer(props: ComposerProps) {
@@ -102,6 +112,7 @@ function ComposerInner({
   settingsRef,
   onInteract,
   browser,
+  focusRequest = 0,
 }: ComposerProps) {
   const steps = browser?.steps ?? 0;
   const controller = usePromptInputController();
@@ -130,6 +141,13 @@ function ComposerInner({
     const lost = !document.activeElement || document.activeElement === document.body;
     if (Date.now() < refocusUntil && lost) textarea.current?.focus();
   }, []);
+  // A conversation just opened, from the sidebar or elsewhere: ready to type.
+  // Not on a phone, where the keyboard would cover what was opened.
+  useEffect(() => {
+    if (focusRequest <= focusAnswered) return;
+    focusAnswered = focusRequest;
+    if (window.matchMedia?.("(pointer: fine)").matches) textarea.current?.focus();
+  }, [focusRequest]);
   useEffect(() => {
     if (suggestion.sequence) {
       controller.textInput.setInput(suggestion.text);

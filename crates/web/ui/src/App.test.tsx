@@ -2327,6 +2327,36 @@ it("hides the pane while another conversation opens, and asks nothing of it with
   }
 });
 
+it("puts the caret in the composer of a conversation opened from the sidebar", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: fine)" }));
+  vi.mocked(client.listConversations).mockResolvedValue({
+    conversations: [
+      { id: "saved", title: "First", model: "m", activity: 2n, revision: 1n, cwd: "/fixture" },
+      { id: "other", title: "Second", model: "m", activity: 1n, revision: 1n, cwd: "/fixture" },
+    ],
+  } as never);
+  try {
+    window.history.replaceState(null, "", "/c/saved");
+    await act(async () => root.render(<App />));
+    await settle();
+    await snapshot([{ status: status("root"), transcript: [cachedMessage("Earlier reply")] }] as never);
+    const row = [...container.querySelectorAll<HTMLButtonElement>(".chat-list .chat-select")].find((b) => b.textContent?.includes("Second"))!;
+    await act(async () => {
+      row.focus();
+      row.click();
+    });
+    await settle();
+    expect(document.activeElement).toBe(container.querySelector(".composer-textarea"));
+
+    // Again on the one already open, after the focus went elsewhere.
+    await act(async () => row.focus());
+    await act(async () => row.click());
+    expect(document.activeElement).toBe(container.querySelector(".composer-textarea"));
+  } finally {
+    vi.mocked(client.listConversations).mockResolvedValue({ conversations: [] } as never);
+  }
+});
+
 it("keeps what is typed for the page out of the chat when the phone's sheet opens and control is taken", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })));
   vi.mocked(binaryClient.browserInput).mockClear();
