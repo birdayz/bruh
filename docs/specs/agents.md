@@ -198,10 +198,10 @@ or its session replaced, every action through it is refused, even if a new agent
 has taken the same name. The check and the action share one critical section.
 
 **Proved** for one agent’s requests within one process lifetime, assuming
-successful discard fences and rejection transfers, excluding core drops of
-unaccepted requests, provisional script observations and their inbox fallback:
-a request is answered
-at most once and in one place, an inbox reply to its requester or its `Answer`
+successful discard fences, rejection transfers and deletion settlement,
+excluding core drops of unaccepted requests, provisional script observations
+and their inbox fallback: a request is answered at most once and in one place,
+an inbox reply to its requester or its `Answer`
 ([`Bruh.Loop.Requests.at_most_once`](../../proofs/Bruh/Loop/Requests.lean));
 at every moment it is still owed, answered, resolved in its `Answer`, or dropped
 because its requester has no inbox any more or the session ended
@@ -454,8 +454,9 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   for recovery on reopen. When suspension closes the table, it marks pending
   waiters of journalled agents for local-only retirement under the same lock
   that removes their slots, even before a committed discard is settled. If
-  deletion took a slot first, its ordinary reply fallback still applies.
-  This retirement error is not a reply. Neither
+  deletion took a slot first, suspension does not mark its waiters. Deletion
+  itself retires the waiter locally if it cannot confirm the tombstone sync
+  or transfer the saved reply. A local retirement error is not a reply. Neither
   dropping the `Answer` nor losing a provisional script take routes it to the inbox.
 - **Ownership.** `Owned` (from `create_with_task`, or `own` for an agent created
   otherwise) holds one incarnation of an agent for its creator: dropping it stops
@@ -671,6 +672,18 @@ released and unawaited requests to the same requester stay grouped. Without a
 durable inbox, live routing still works. When there is no writable manifest
 because the session is in memory or its manifest was unreadable on restore,
 deletion still works in memory as described above.
+
+**Proved for one fresh awaited deletion key:** a failed replacement before rename
+changes nothing. A live deletion offer requires a synced tombstone and a
+requester copy or acceptance. After sync, replay needs a transfer exactly
+when the requester lacks both, with at most one durable transfer
+([`Bruh.Durable.Deletion.before_rename`](../../proofs/Bruh/Durable/Deletion.lean),
+[`Bruh.Durable.Deletion.offer_is_durable`](../../proofs/Bruh/Durable/Deletion.lean),
+[`Bruh.Durable.Deletion.retry_exact`](../../proofs/Bruh/Durable/Deletion.lean),
+[`Bruh.Durable.Deletion.transfer_once`](../../proofs/Bruh/Durable/Deletion.lean)). This assumes
+a readable manifest, serialized atomic replacement, durable synced writes, the same
+surviving requester journal, a complete inventory and no discard. It does
+not prove eventual delivery or live routing.
 
 - **Restore** uses `Agent::recover`, not `resume`: a child that was mid-turn
   continues on its own (its driver starts on the runtime note recovery queues),

@@ -3,12 +3,14 @@
 
 One fresh reply key, projected out of two journals. Start at the successful
 inbox write, before the waiter sees anything (`settle_driver_requests`,
-crates/agents/src/lib.rs:2800-2856). A failed stage skips acknowledgement; for
+crates/agents/src/lib.rs:3044-3100). A failed stage skips acknowledgement; for
 a discarded request the driver parks any waiter and keeps the rejection owed
-instead of reporting a different error. Unkeyed replies and deletion do not take this path.
+instead of reporting a different error. Unkeyed replies do not take this path.
+Deletion uses a manifest intent instead of worker acknowledgement; see
+`Bruh.Durable.Deletion` for ownership through staging.
 
-Assume the same journals, no key reuse (`durable_reply_key`, lib.rs:2789-2798),
-a complete inventory on fresh restore (lib.rs:1368-1380), and no input discard.
+Assume the same journals, no key reuse (`durable_reply_key`, lib.rs:2952-2964),
+a complete inventory on fresh restore (lib.rs:1406-1418), and no input discard.
 Withdrawal and plugin preflight refusal of a queued reply are outside the
 proof. On refusal the runtime proposes a replacement message accepting the
 same key, not an ordinary inbox discard. Both proposals preflight their final
@@ -32,13 +34,13 @@ import Bruh.Durable.Fold
 namespace Bruh.Durable.Awaited
 
 /-- The volatile destination of this key (`crates/agents/src/answer.rs:66-82,
-224-261`, `crates/core/src/inbox.rs:1161-1207`). A restart loses the waiter. -/
+224-261`, `crates/core/src/inbox.rs:1190-1236`). A restart loses the waiter. -/
 inductive Live where
   | staged | ready | taken | queued (body : String) | done
   deriving DecidableEq
 
 /-- The requester's inbox file and journal, and whether the worker recorded
-`Replied` (`crates/agents/src/lib.rs:3030-3034`, `crates/core/src/agent.rs:981-1000`). -/
+`Replied` (`crates/agents/src/lib.rs:3274-3278`, `crates/core/src/agent.rs:981-1000`). -/
 structure State where
   file : Option String
   journal : List Rec := []
@@ -47,14 +49,14 @@ structure State where
 
 /-- With no discards, fresh restore folds the requester journal, skips accepted
 ids, and queues each remaining message from disk (`crates/core/src/agent.rs:990-994`,
-`crates/core/src/inbox.rs:1032-1087, 1139-1141`). Cleanup is separate. -/
+`crates/core/src/inbox.rs:1052-1107, 1159-1161`). Cleanup is separate. -/
 def restart (key : Id) (s : State) : State :=
   { s with live := if (fold s.journal).accepted key then .done
                    else (s.file.map Live.queued).getD .done }
 
 /-- The worker can reconstruct an outstanding reply only when the requester
-has neither the file nor the acceptance (`crates/agents/src/lib.rs:1429-1441`,
-`crates/core/src/inbox.rs:1051-1059, 1218-1229`). -/
+has neither the file nor the acceptance (`crates/agents/src/lib.rs:1467-1479`,
+`crates/core/src/inbox.rs:1071-1079, 1247-1258`). -/
 def needsFallback (key : Id) (s : State) : Bool :=
   !s.replied && !(s.file.isSome || (fold s.journal).accepted key)
 
@@ -63,13 +65,13 @@ def needsFallback (key : Id) (s : State) : Bool :=
 def commit (key : Id) (item : Rec) (s : State) : State :=
   { s with live := .done, journal := s.journal ++ [item, .fact (.inputAccepted [key])] }
 
-/-- Steps for one staged reply (`crates/agents/src/lib.rs:2830-2855, 4201`). -/
+/-- Steps for one staged reply (`crates/agents/src/lib.rs:3074-3099, 4454`). -/
 inductive Reach (key : Id) (body : String) : State → Prop where
   | stage : Reach key body { file := some body }
   | offer {s} : Reach key body s → s.live = .staged → Reach key body { s with live := .ready }
   | take {s} : Reach key body s → s.live = .ready → Reach key body { s with live := .taken }
   /-- Dropped waiter, failed handoff or a lost race to offer (`crates/agents/src/answer.rs:240-261,
-  279-295, 358-397`, `crates/core/src/inbox.rs:1192-1207`). -/
+  279-295, 358-397`, `crates/core/src/inbox.rs:1221-1236`). -/
   | fallback {s} : Reach key body s → (s.live = .staged ∨ s.live = .ready ∨ s.live = .taken) →
       Reach key body { s with live := .queued body }
   /-- Live acknowledgement or reconciliation after restart. -/
@@ -79,7 +81,7 @@ inductive Reach (key : Id) (body : String) : State → Prop where
       Reach key body (commit key (.results [call] .real) s)
   | input {s} : Reach key body s → s.live = .queued body → Reach key body (commit key .user s)
   /-- Best-effort removal only after acceptance (`crates/core/src/agent.rs:3551-3560`,
-  `crates/core/src/inbox.rs:1231-1246`). -/
+  `crates/core/src/inbox.rs:1260-1275`). -/
   | remove {s} : Reach key body s → (fold s.journal).accepted key = true →
       Reach key body { s with file := none }
   | crash {s} : Reach key body s → Reach key body (restart key s)
