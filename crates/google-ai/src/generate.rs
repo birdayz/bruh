@@ -446,13 +446,8 @@ impl Fold {
         )
     }
 
-    /// Items from a completed fold. Invalid call replays produce no items;
-    /// use [`Self::try_finish`] to inspect protocol failures.
-    pub fn finish(self) -> Vec<Item> {
-        self.try_finish().unwrap_or_default()
-    }
-
-    pub fn try_finish(mut self) -> Result<Vec<Item>> {
+    /// Finalize the fold, rejecting conflicting wire call IDs.
+    pub fn finish(mut self) -> Result<Vec<Item>> {
         self.deduplicate_calls()?;
         let opaque = |signature: Option<String>| {
             signature.map(|signature| {

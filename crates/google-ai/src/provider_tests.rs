@@ -1307,7 +1307,7 @@ async fn a_refused_api_key_catalog_reports_why_until_a_load_succeeds() {
 #[tokio::test]
 async fn interactions_deduplicates_a_replayed_call_after_all_its_argument_deltas() {
     for conflict in [false, true] {
-        let start = json!({"index":0,"step":{"type":"function_call","id":"stable","name":"read_file","arguments":{"key":"value"},"signature":"x"}});
+        let start = json!({"index":0,"step":{"type":"function_call","id":"stable","name":"read_file","arguments":{"key":"value"},"signature":"===="}});
         let mut replay = start.clone();
         replay["step"]["arguments"] = json!({});
         replay["step"]["signature"] = json!(SIG_CALL);
@@ -1353,6 +1353,7 @@ fn two_interactions_for_the_same_request_mint_distinct_call_ids() {
             fold.event(&event, &tx).unwrap();
         }
         fold.finish()
+            .unwrap()
             .into_iter()
             .find_map(|item| match item {
                 Item::ToolCall { id, .. } => Some(id),

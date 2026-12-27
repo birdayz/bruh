@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bruh_core::event::{Event, EventTx};
 use bruh_core::item::{Item, Opaque, Role, Usage, short_hash};
 use bruh_core::provider::{
@@ -25,11 +26,7 @@ pub const SKIP_THOUGHT_SIGNATURE: &str = "skip_thought_signature_validator";
 
 /// Whether `signature` is well-formed base64, the only form Google accepts back.
 pub fn valid_signature(signature: &str) -> bool {
-    !signature.is_empty()
-        && signature.len().is_multiple_of(4)
-        && signature
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+    !signature.is_empty() && STANDARD.decode(signature).is_ok()
 }
 
 pub(crate) fn wire_id(id: &str) -> String {
@@ -1021,13 +1018,8 @@ impl Fold {
         self.steps.iter().any(|s| matches!(s, Step::Call { .. }))
     }
 
-    /// Items from a completed fold. Invalid call replays produce no items;
-    /// use [`Self::try_finish`] to inspect protocol failures.
-    pub fn finish(self) -> Vec<Item> {
-        self.try_finish().unwrap_or_default()
-    }
-
-    pub fn try_finish(mut self) -> Result<Vec<Item>> {
+    /// Finalize the fold, rejecting conflicting wire call IDs.
+    pub fn finish(mut self) -> Result<Vec<Item>> {
         self.deduplicate_calls()?;
         let opaque = |signature: Option<String>| {
             signature.map(|signature| {
