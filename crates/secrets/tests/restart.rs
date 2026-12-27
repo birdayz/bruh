@@ -102,13 +102,19 @@ async fn a_call_with_a_secret_leaves_no_spool_to_reattach() {
 struct Noting {
     bash: Bash,
     files: Arc<Mutex<Vec<PathBuf>>>,
+    /// Remove one recorded file, so that the guard cannot read it back.
+    lose_one: bool,
 }
 
 #[async_trait]
 impl Tool for Noting {
     async fn run(&self, args: Value, ctx: &ToolCtx) -> ToolOut {
         let done = finish(self.bash.run(args, ctx).await).await;
-        *self.files.lock().unwrap() = done.spill_files().to_vec();
+        let files = done.spill_files().to_vec();
+        if self.lose_one {
+            std::fs::remove_file(&files[0]).unwrap();
+        }
+        *self.files.lock().unwrap() = files;
         ToolOut::Done(done)
     }
 }
@@ -120,6 +126,7 @@ async fn blocked_files(command: impl Fn(&str) -> String) -> Vec<PathBuf> {
     let noting = Noting {
         bash: Bash::default(),
         files: Arc::clone(&files),
+        lose_one: false,
     };
     let tool = wrap(&broker, Arc::new(noting));
     let done = approved(&broker, &tool, json!({ "command": command(&handle) })).await;
@@ -147,6 +154,24 @@ async fn a_blocked_result_deletes_every_overflow_file() {
     .await;
     assert_eq!(files.len(), 1, "{files:?}");
     assert!(!files[0].exists(), "{files:?}");
+}
+
+#[tokio::test]
+async fn a_result_whose_overflow_file_cannot_be_read_is_blocked() {
+    let (broker, handle) = broker().await;
+    let files = Arc::<Mutex<Vec<PathBuf>>>::default();
+    let noting = Noting {
+        bash: Bash::default(),
+        files: Arc::clone(&files),
+        lose_one: true,
+    };
+    let tool = wrap(&broker, Arc::new(noting));
+    // Nothing printed holds the value.
+    let command = format!("test -n {handle}; head -c 100000 /dev/zero | tr '\\0' x");
+    let done = approved(&broker, &tool, json!({ "command": command })).await;
+    assert!(done.is_error && done.text.contains("blocked"), "{}", done.text);
+    let files = files.lock().unwrap().clone();
+    assert!(files.iter().all(|file| !file.exists()), "{files:?}");
 }
 
 /// A note after the truncation marker must not hide the file from the guard.

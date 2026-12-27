@@ -148,12 +148,13 @@ impl SecretOutputGuard for DeterministicLeakGuard {
         // A file the tool recorded but that cannot be read back unchecked is
         // refused; one only named by a marker in the text is read if trusted.
         if !matched {
-            matched = output.spill_files().iter().any(|path| {
-                !is_trusted_spill_path(path) || spill_file_contains_leak(path, &needles, &raws)
-            });
+            matched = output
+                .spill_files()
+                .iter()
+                .any(|path| spill_file_contains_leak(path, &needles, &raws) != Some(false));
         }
         if !matched && let Some(path) = extract_spill_path(&output.text) {
-            matched = spill_file_contains_leak(&path, &needles, &raws);
+            matched = spill_file_contains_leak(&path, &needles, &raws) == Some(true);
         }
 
         if matched {
@@ -395,16 +396,13 @@ fn open_trusted_spill_file(path: &Path) -> Option<std::fs::File> {
     Some(file)
 }
 
-fn spill_file_contains_leak(path: &Path, needles: &[Zeroizing<String>], raws: &[&[u8]]) -> bool {
-    let Some(mut file) = open_trusted_spill_file(path) else {
-        return false;
-    };
-    let Ok(meta) = file.metadata() else {
-        return false;
-    };
+/// Whether the file holds a leak; `None` when it could not be read to the end.
+fn spill_file_contains_leak(path: &Path, needles: &[Zeroizing<String>], raws: &[&[u8]]) -> Option<bool> {
+    let mut file = open_trusted_spill_file(path)?;
+    let meta = file.metadata().ok()?;
     if meta.len() > MAX_SPILL_SCAN_BYTES {
         // Fail closed on unexpectedly oversized trusted spill files without loading into memory.
-        return true;
+        return Some(true);
     }
 
     let max_needle = needles.iter().map(|n| n.len()).max().unwrap_or(0);
@@ -420,20 +418,20 @@ fn spill_file_contains_leak(path: &Path, needles: &[Zeroizing<String>], raws: &[
         let n = match file.read(&mut read_buf) {
             Ok(0) => break,
             Ok(n) => n,
-            Err(_) => return false,
+            Err(_) => return None,
         };
         total_read = total_read.saturating_add(n as u64);
         if total_read > MAX_SPILL_SCAN_BYTES {
-            return true;
+            return Some(true);
         }
         window.extend_from_slice(&read_buf[..n]);
 
         if bytes_contain_any(&window, raws) {
-            return true;
+            return Some(true);
         }
         let lossy = Zeroizing::new(String::from_utf8_lossy(&window).into_owned());
         if text_contains_leak(&lossy, needles, raws) {
-            return true;
+            return Some(true);
         }
 
         if overlap == 0 {
@@ -444,7 +442,7 @@ fn spill_file_contains_leak(path: &Path, needles: &[Zeroizing<String>], raws: &[
         }
     }
 
-    false
+    Some(false)
 }
 
 fn delete_spill_file(path: &Path) {

@@ -141,7 +141,9 @@ bypass `Tool::run`.
 - **Overflow files:** output past the inline cap is written to overflow files
   while the command runs. A blocked result deletes every file it names, for the
   whole output and for each stream. A crash of bruh while such a command runs
-  can leave its files behind in the scratchpad; no result ever names them.
+  can leave its files behind in the scratchpad (the system temporary directory
+  for a session without one); no result ever names them. A recorded file that
+  cannot be read back blocks the result.
 - **Extensible `SecretOutputGuard`:** runs before `Done` reaches `script`,
   LLM context, or spill files.
   - V1 `DeterministicLeakGuard` checks exact substring (for secrets ≥ 6 bytes),

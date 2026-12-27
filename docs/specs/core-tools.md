@@ -1018,13 +1018,16 @@ login shell's `PATH` rather than trusting user-writable directories as root.
   its own code. The count is the cgroup's, so a concurrent kill elsewhere in
   it reads the same; hence "likely". A command's processes are the OOM
   killer's first choice over bruh ([lifecycle](lifecycle.md#out-of-memory-the-command-dies-not-bruh)).
+- A call with secrets in its command is the exception to what follows: it has
+  no supervisor and no spool ([secrets](secrets.md)). It runs on pipes, is
+  stopped by a suspend, and after a restart is answered as lost, a background
+  one too.
 - A local command is *detached* ([RFC 0035](../rfcs/0035-durable-execution.md),
   effect class `Detached`): it runs under a small `sh` supervisor that leads
   its process group and writes into a spool, `<journal>.calls/<call id>/`
   (`stdout`, `stderr`, `pid`, and `exit` when it ends; see
   `bruh_core::spool`). The directory exists before the process does, so a call
-  with no spool never started (except a call whose output is withheld, run with
-  secrets in its command: it keeps none, see [secrets](secrets.md)): when a durable spool cannot be created, the
+  with no spool never started: when a durable spool cannot be created, the
   command is not run and the call fails saying so. (A temporary spool, below,
   only saves output: without one the command runs on pipes.) The supervisor
   sets up the spool and then
