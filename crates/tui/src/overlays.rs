@@ -24,8 +24,8 @@ use tokio::sync::watch;
 use crate::command::Places;
 use crate::link::{self, ActionKind};
 use crate::{
-    CatalogLoad, McpControl, McpRuntime, agents, listed, load_catalog, mcp, panel, picker,
-    provider_names, quota, sessions, skills, tasks,
+    BrowserProfile, CatalogLoad, McpControl, McpRuntime, agents, browser_profiles, listed,
+    load_catalog, mcp, panel, picker, provider_names, quota, sessions, skills, tasks,
 };
 
 /// What a key did to an overlay.
@@ -42,6 +42,8 @@ pub enum Step {
         generation: u64,
         path: PathBuf,
     },
+    /// Close and pass the authorized profile's canonical path to the frontend.
+    SelectBrowserProfile(String),
 }
 
 /// One panel, drawn into whatever frame it is given.
@@ -746,6 +748,52 @@ impl Overlay for Agents {
     }
 }
 
+// --------------------------------------------------------- :browser-profile
+
+/// The inline browser profile chooser, with discovery but no credential I/O.
+pub struct BrowserProfiles {
+    panel: browser_profiles::Panel,
+    entries: Vec<pb::BrowserProfile>,
+}
+
+impl BrowserProfiles {
+    pub fn open(control: &dyn BrowserProfile) -> anyhow::Result<Self> {
+        Ok(Self {
+            panel: browser_profiles::Panel::default(),
+            entries: control.list()?,
+        })
+    }
+}
+
+impl Overlay for BrowserProfiles {
+    fn size(&self) -> (u16, Option<u16>) {
+        let rows = u16::try_from(self.entries.len().max(1)).unwrap_or(u16::MAX);
+        // Compact shell (7), authorization (3), selected path (2), and
+        // a table tall enough to retain its column headings with one entry.
+        (120, Some(rows.saturating_add(14)))
+    }
+
+    fn name(&self) -> &'static str {
+        "browser-profile"
+    }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        self.panel.draw(frame, &self.entries);
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Step {
+        match self.panel.key(key, &self.entries) {
+            browser_profiles::Outcome::Stay => Step::Stay,
+            browser_profiles::Outcome::Close => Step::Close,
+            browser_profiles::Outcome::Select(path) => Step::SelectBrowserProfile(path),
+        }
+    }
+
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
+        Box::pin(std::future::pending())
+    }
+}
+
 // ------------------------------------------------------------------ Ctrl-R
 
 /// Finished tool calls' whole outputs (Ctrl-R), one at a time.
@@ -987,5 +1035,48 @@ mod session_tests {
                 path: "/sessions/fork.jsonl".into()
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn one_profile_fits_the_small_card_with_authorization_and_hints() {
+        let mut picker = BrowserProfiles {
+            panel: browser_profiles::Panel::default(),
+            entries: vec![pb::BrowserProfile {
+                name: "Fixture".into(),
+                path: "/profiles/source with spaces".into(),
+                ..Default::default()
+            }],
+        };
+        let (width, height) = picker.size();
+        assert_eq!((width, height), (120, Some(15)));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height.unwrap()))
+                .unwrap();
+        terminal
+            .draw(|frame| compact(|| picker.draw(frame)))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        for expected in [
+            "Selecting authorizes",
+            "PROFILE",
+            "Fixture",
+            "NOT IN USE",
+            "/profiles/source with spaces",
+            "authorize & select",
+            "cancel",
+        ] {
+            assert!(text.contains(expected), "missing {expected}: {text}");
+        }
     }
 }

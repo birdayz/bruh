@@ -64,6 +64,18 @@ Ctrl-F or `:fork` saves a new conversation with the current history and
 opens it. The original conversation can keep running. When you return
 to it with Ctrl-S, its unsent draft is restored.
 
+## Browser
+
+Ctrl-N or `:browser` opens the conversation’s browser. Press `o` to start
+Firefox if needed. Click the page or press `c` to take control. Ctrl-G
+hands control back; Ctrl-N closes the view and restores the composer.
+
+`:browser-profile` lists Firefox profiles. Selecting one, or running
+`:browser-profile <name-or-path>`, authorizes fresh private copies for
+future Firefox launches. `:browser-profile --unlink` revokes future
+access to the source while keeping the imported copy. These commands do
+not change an already-open browser.
+
 ## Chrome
 
 Every row earns its place: the transcript, one blank row, the composer card
@@ -104,7 +116,7 @@ names a file to log every input event and what it did.
 ## Not here
 
 Provider sign-in from the picker, viewing another agent's conversation,
-secrets, the browser view, dictation,
+secrets, dictation,
 `:delivery`, `:diagnostics`, `:scripts`, plugin commands, queued-message
 previews, images, the script call log past what a result itemized
 (`ListExecutionCalls`).

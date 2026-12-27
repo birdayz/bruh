@@ -37,7 +37,8 @@ trait ReadyWait: Send + 'static {
     fn wait(&mut self) -> std::io::Result<Wait>;
 }
 
-pub(super) struct Keys {
+/// Shared terminal input reader; one owner per terminal.
+pub struct Keys {
     events: mpsc::UnboundedReceiver<std::io::Result<Event>>,
     commands: std::sync::mpsc::Sender<Command>,
     wake: Wake,
@@ -47,7 +48,8 @@ pub(super) struct Keys {
 }
 
 impl Keys {
-    pub fn new() -> Self {
+    /// Start the one reader for the active terminal.
+    pub fn start() -> Self {
         let (send, events) = mpsc::unbounded_channel();
         let (commands, receive) = std::sync::mpsc::channel();
         let (wake, ready) = Wake::new();
@@ -97,7 +99,8 @@ impl Keys {
         (keys, send)
     }
 
-    pub fn next(&mut self) -> impl Future<Output = Option<std::io::Result<Event>>> + '_ {
+    /// Await one event without starting or replacing the reader.
+    pub fn read_event(&mut self) -> impl Future<Output = Option<std::io::Result<Event>>> + '_ {
         #[cfg(test)]
         if let Some(check) = &mut self.before_next {
             check();

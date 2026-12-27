@@ -598,7 +598,10 @@ impl Startup {
             }),
             mcp_control: Some(link.clone()),
             browser_profile: Some(Arc::new(BrowserProfiles(link.clone()))),
-            browser: Some(link.clone()),
+            browser: Some(Arc::new(BrowserLink {
+                link: link.clone(),
+                conversation: None,
+            })),
             agents: Some(link.clone()),
             secrets: Some(link.clone()),
             speech: Some(Arc::new(DaemonDictation {
@@ -3174,7 +3177,20 @@ impl bruh_tui::link::AgentTable for Link {
 /// stays crisp, a frame stays small on a socket that is a memory copy away.
 const FRAME_QUALITY: u32 = 85;
 
-impl Link {
+/// Browser requests normally follow the terminal route, but an open browser
+/// view pins them so closing after a route change releases its own takeover.
+struct BrowserLink {
+    link: Arc<Link>,
+    conversation: Option<String>,
+}
+
+impl BrowserLink {
+    fn id(&self) -> String {
+        self.conversation.clone().unwrap_or_else(|| self.link.id())
+    }
+}
+
+impl BrowserLink {
     /// `ControlBrowser` for `agent` in the shown conversation.
     fn control_browser(
         &self,
@@ -3182,7 +3198,7 @@ impl Link {
         action: pb::BrowserControlAction,
         note: String,
     ) -> BoxFuture<'static, Result<()>> {
-        let client = self.client.clone();
+        let client = self.link.client.clone();
         let request = pb::ControlBrowserRequest {
             conversation_id: self.id(),
             agent: agent.to_string(),
@@ -3190,7 +3206,8 @@ impl Link {
             note,
             ..Default::default()
         };
-        self.later(async move { client.control_browser(request).await.map(|_| ()) })
+        self.link
+            .later(async move { client.control_browser(request).await.map(|_| ()) })
     }
 }
 
@@ -3200,32 +3217,47 @@ impl Link {
 /// human's recorded steps never come here: the daemon's `Send` takes them
 /// for whichever agent a message goes to, the root's or a viewed child's, and
 /// keeps a refused message's steps itself.
-impl bruh_tui::BrowserView for Link {
+impl bruh_tui::BrowserView for BrowserLink {
+    fn pin(self: Arc<Self>) -> Arc<dyn bruh_tui::BrowserView> {
+        Arc::new(Self {
+            link: self.link.clone(),
+            conversation: Some(self.id()),
+        })
+    }
+
     fn agents(&self) -> Vec<String> {
-        let state = self.state.lock().unwrap();
+        let state = self.link.state.lock().unwrap();
+        if self.conversation.as_ref().is_some_and(|id| id != &state.id) {
+            return Vec::new();
+        }
         state.browsers.iter().map(|b| b.agent.clone()).collect()
     }
 
     fn changes(&self) -> watch::Receiver<u64> {
-        self.browsers.subscribe()
+        self.link.browsers.subscribe()
     }
 
     fn status(&self, agent: &str) -> BoxFuture<'static, Option<pb::BrowserStatus>> {
         let status = {
-            let state = self.state.lock().unwrap();
-            state.browsers.iter().find(|b| b.agent == agent).cloned()
+            let state = self.link.state.lock().unwrap();
+            if self.conversation.as_ref().is_some_and(|id| id != &state.id) {
+                None
+            } else {
+                state.browsers.iter().find(|b| b.agent == agent).cloned()
+            }
         };
         Box::pin(async move { status })
     }
 
     fn open(&self, agent: &str) -> BoxFuture<'static, Result<()>> {
-        let client = self.client.clone();
+        let client = self.link.client.clone();
         let request = pb::OpenBrowserRequest {
             conversation_id: self.id(),
             agent: agent.to_string(),
             ..Default::default()
         };
-        self.later(async move { client.open_browser(request).await.map(|_| ()) })
+        self.link
+            .later(async move { client.open_browser(request).await.map(|_| ()) })
     }
 
     fn frame(
@@ -3233,7 +3265,7 @@ impl bruh_tui::BrowserView for Link {
         agent: &str,
         since: Option<String>,
     ) -> BoxFuture<'static, Result<pb::GetBrowserFrameResponse>> {
-        let client = self.client.clone();
+        let client = self.link.client.clone();
         let request = pb::GetBrowserFrameRequest {
             conversation_id: self.id(),
             agent: agent.to_string(),
@@ -3241,7 +3273,8 @@ impl bruh_tui::BrowserView for Link {
             since: since.unwrap_or_default(),
             ..Default::default()
         };
-        self.later(async move { Ok(client.get_browser_frame(request).await?.into_owned()) })
+        self.link
+            .later(async move { Ok(client.get_browser_frame(request).await?.into_owned()) })
     }
 
     fn take_control(&self, agent: &str) -> BoxFuture<'static, Result<()>> {
@@ -3263,15 +3296,15 @@ impl bruh_tui::BrowserView for Link {
     /// Asked for, not waited on: the terminal thread calls this. `Watch`
     /// shows private mode once it is on; a refusal arrives as a notice.
     fn set_private(&self, agent: &str, on: bool) -> Result<()> {
-        self.online()?;
+        self.link.online()?;
         let action = if on {
             pb::BrowserControlAction::BROWSER_CONTROL_ACTION_PRIVATE_ON
         } else {
             pb::BrowserControlAction::BROWSER_CONTROL_ACTION_PRIVATE_OFF
         };
         let request = self.control_browser(agent, action, String::new());
-        let news = self.news.clone();
-        self.handle.spawn(async move {
+        let news = self.link.news.clone();
+        self.link.handle.spawn(async move {
             if let Err(error) = request.await {
                 let _ = news.send(notice(
                     bruh_tui::link::CONNECTION,
@@ -3295,14 +3328,15 @@ impl bruh_tui::BrowserView for Link {
         agent: &str,
         events: Vec<pb::BrowserInputEvent>,
     ) -> BoxFuture<'static, Result<()>> {
-        let client = self.client.clone();
+        let client = self.link.client.clone();
         let request = pb::BrowserInputRequest {
             conversation_id: self.id(),
             agent: agent.to_string(),
             events,
             ..Default::default()
         };
-        self.later(async move { client.browser_input(request).await.map(|_| ()) })
+        self.link
+            .later(async move { client.browser_input(request).await.map(|_| ()) })
     }
 }
 
@@ -3731,10 +3765,7 @@ impl ConnectionWatch {
 
     /// The next state set that is `wanted`. Before any state is set at all,
     /// the one the link started in, if wanted.
-    async fn next(
-        &mut self,
-        mut wanted: impl FnMut(&ConnectionState) -> bool,
-    ) -> ConnectionState {
+    async fn next(&mut self, mut wanted: impl FnMut(&ConnectionState) -> bool) -> ConnectionState {
         loop {
             // Marked seen before the log is read: a state logged after the
             // read is sent after this, so `changed` wakes for it.

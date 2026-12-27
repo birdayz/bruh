@@ -75,7 +75,8 @@ pub mod kit {
     pub use crate::command::Places;
     pub use crate::output::OutputRow;
     pub use crate::view::{
-        md_lines_with_palette, phase, pwd, step_usage, tool_exchange_lines, turn_footer,
+        browser_activity_lines, md_lines_with_palette, phase, pwd, step_usage, tool_exchange_lines,
+        turn_footer,
     };
 
     /// A call's heading as the transcript names it: `Explored …`, `Read …`.
@@ -187,7 +188,7 @@ use view::Status;
 
 use diagnostics::Severity;
 use input::Input;
-use keys::Keys;
+pub use keys::Keys;
 
 /// Rows the idle live region occupies: the prompt, status bar, and Vim's mostly
 /// empty command/message line. Output only takes rows while there is something
@@ -1052,8 +1053,8 @@ impl ProviderPanel for TerminalProviderPanel {
 
 pub type SaveSelection = dyn Fn(&ProviderId, &str, Option<&str>) -> Result<()> + Send + Sync;
 
-pub use browser_profiles::BrowserProfile;
-pub use browser_view::BrowserView;
+pub use browser_profiles::{BrowserProfile, apply as apply_browser_profile};
+pub use browser_view::{BrowserGraphics, BrowserView, BrowserWake};
 
 /// Ctrl-M's actions on the conversation's MCP servers.
 pub trait McpControl: Send + Sync {
@@ -1382,7 +1383,7 @@ async fn terminal(
     let mut ui = Ui::new(start, opts, screen.width().max(1)).await?;
     bruh_core::startup::mark("terminal: ui built");
     ui.root = Some(root);
-    let mut keys = Keys::new();
+    let mut keys = Keys::start();
     let result = ui.interact(&mut screen, &mut keys, location).await;
     // A failing terminal is not the human asking to stop: leave the turns for
     // whoever continues the journal, rather than stopping them.
@@ -1515,7 +1516,7 @@ impl Ui {
             suspended: false,
             suspend_requested: false,
             viewing: None,
-            graphics: None,
+            graphics: BrowserGraphics::default(),
             root: None,
             running_turn: None,
             sign_in_due: false,
@@ -1705,7 +1706,7 @@ impl Ui {
                     self.draw_now(screen)?;
                     continue;
                 }
-                k = keys.next() => match k {
+                k = keys.read_event() => match k {
                     Some(Ok(ev)) => ev,
                     // Terminal loss detaches from a remote root. A local root
                     // belongs to this terminal's teardown, but the human did
@@ -2484,7 +2485,7 @@ impl Ui {
     async fn panel_wake(&mut self, keys: &mut Keys, width: usize) -> Result<PanelWake> {
         let news = tokio::select! {
             biased;
-            ev = keys.next() => return Ok(PanelWake::Terminal(ev)),
+            ev = keys.read_event() => return Ok(PanelWake::Terminal(ev)),
             Some(recovery) = next_recovery(&mut self.recoveries) => {
                 self.recover(recovery, width)?;
                 return Ok(PanelWake::Turn);
@@ -2699,7 +2700,7 @@ async fn sign_in(
                 url_pending = false;
                 authorization_url = url.ok();
             }
-            event = keys.next() => match event {
+            event = keys.read_event() => match event {
                 Some(Ok(TermEvent::Key(key))) if key.kind == KeyEventKind::Press => {
                     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                     match key.code {
@@ -2776,7 +2777,7 @@ async fn sign_in(
                     area,
                 );
             })?;
-            match keys.next().await {
+            match keys.read_event().await {
                 Some(Ok(TermEvent::Key(key))) if dismiss(key) => break,
                 Some(Ok(_)) => {}
                 Some(Err(_)) | None => break,
@@ -3101,7 +3102,7 @@ struct Ui {
     /// Another agent's conversation, when that is what the main view shows.
     viewing: Option<viewing::Viewing>,
     /// What the terminal can draw, once the browser view has asked it.
-    graphics: Option<graphics::Caps>,
+    graphics: BrowserGraphics,
     recoveries: Option<tokio::sync::mpsc::UnboundedReceiver<link::Recovery>>,
     /// The conversation's connection; `None` only in tests.
     connection: Option<Arc<dyn link::Connection>>,
@@ -6687,7 +6688,7 @@ mod tests {
             suspended: false,
             suspend_requested: false,
             viewing: None,
-            graphics: None,
+            graphics: BrowserGraphics::default(),
             root: None,
             running_turn: None,
             sign_in_due: false,

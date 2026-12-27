@@ -19,6 +19,8 @@ pub enum Panel {
 pub enum Command {
     Open(Panel),
     Compact,
+    Browser,
+    BrowserProfile(Option<String>),
     Fork,
     /// Show (empty) or select an effort.
     Effort(String),
@@ -46,6 +48,8 @@ pub fn parse(line: &str) -> Command {
         "mcp" | "mcps" if bare => Command::Open(Panel::Mcp),
         "sessions" if bare => Command::Open(Panel::Sessions),
         "fork" if bare => Command::Fork,
+        "browser" if bare => Command::Browser,
+        "browser-profile" => Command::BrowserProfile((!bare).then(|| args.to_string())),
         "skills" if bare => Command::Open(Panel::Skills),
         "outputs" if bare => Command::Open(Panel::Outputs),
         "tasks" if bare => Command::Open(Panel::Tasks),
@@ -58,10 +62,9 @@ pub fn parse(line: &str) -> Command {
         "pwd" if bare => Command::Pwd,
         "q" | "quit" | "exit" => Command::Quit,
         "redraw" | "" => Command::Say(String::new()),
-        "root" | "agent" | "browser" | "browser-profile" | "secrets" | "delivery"
-        | "diagnostics" | "scripts" => Command::Say(format!(
-            ":{name} is not in the full-screen renderer yet (--renderer inline has it)"
-        )),
+        "root" | "agent" | "secrets" | "delivery" | "diagnostics" | "scripts" => Command::Say(
+            format!(":{name} is not in the full-screen renderer yet (--renderer inline has it)"),
+        ),
         _ => Command::Say(format!("E492: Not an editor command: {command}")),
     }
 }
@@ -103,6 +106,8 @@ pub fn help() -> Vec<(String, Vec<(String, String)>)> {
             "Panels",
             &[
                 ("Ctrl-F  (:fork)", "fork the conversation and open the fork"),
+                ("Ctrl-N  (:browser)", "view the browser"),
+                (":browser-profile", "choose a Firefox profile"),
                 ("Ctrl-P", "provider, model and effort"),
                 ("Ctrl-S", "saved sessions"),
                 ("Ctrl-K", "skills"),

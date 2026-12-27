@@ -132,6 +132,7 @@ pub enum Kind {
         text: String,
         turn: usize,
         origin: Option<Origin>,
+        activity: Option<pb::BrowserActivity>,
     },
     Assistant {
         text: String,
@@ -355,7 +356,12 @@ fn build(block: &Block, ctx: &Ctx) -> Layout {
     };
     let mut heading = None;
     match &block.kind {
-        Kind::User { text, turn, origin } => user(&mut b, text, *turn, *origin),
+        Kind::User {
+            text,
+            turn,
+            origin,
+            activity,
+        } => user(&mut b, text, *turn, *origin, activity.as_ref()),
         Kind::Assistant { text, streaming } => {
             b.spacer();
             if text.trim().is_empty() {
@@ -402,7 +408,13 @@ fn build(block: &Block, ctx: &Ctx) -> Layout {
     }
 }
 
-fn user(b: &mut Builder, text: &str, turn: usize, origin: Option<Origin>) {
+fn user(
+    b: &mut Builder,
+    text: &str,
+    turn: usize,
+    origin: Option<Origin>,
+    activity: Option<&pb::BrowserActivity>,
+) {
     b.spacer();
     let (label, accent, ink) = match origin {
         None => (format!("you · {turn}"), theme::USER, theme::TEXT),
@@ -425,6 +437,11 @@ fn user(b: &mut Builder, text: &str, turn: usize, origin: Option<Origin>) {
             0,
             width,
         );
+    }
+    if let Some(activity) = activity {
+        for line in kit::browser_activity_lines(activity) {
+            b.deco(Line::styled(bruh_tui::clip_columns(&line, width), dim()));
+        }
     }
     b.fill = None;
     b.bar = None;
@@ -1111,6 +1128,7 @@ mod tests {
                 text: "one two three four five six seven".into(),
                 turn: 3,
                 origin: None,
+                activity: None,
             },
         );
         let layout = block.layout(&ctx(&places, &palette, 16));

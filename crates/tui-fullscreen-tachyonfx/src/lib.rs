@@ -26,10 +26,8 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use bruh_proto::pb;
 use bruh_tui::link;
-use bruh_tui::{ExitRequest, FinalSession, Options};
-use crossterm::event::EventStream;
+use bruh_tui::{BrowserGraphics, BrowserWake, ExitRequest, FinalSession, Keys, Options};
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
-use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -149,6 +147,15 @@ async fn overlay_changed(overlay: &mut Option<overlay::Host>) -> bruh_tui::overl
     }
 }
 
+/// The browser takes the screen, not the conversation or the input reader.
+/// A route change or exit leaves the panel first, so it can hand back control.
+enum BrowserDeparture {
+    Back,
+    Recovery(Box<link::Recovery>),
+    Exit(ExitRequest),
+    TerminalGone,
+}
+
 /// The connection's handles the panels and `:` commands use.
 struct Handles {
     inbox: std::sync::Arc<dyn link::Queue>,
@@ -156,6 +163,7 @@ struct Handles {
     tasks: std::sync::Arc<dyn link::TaskView>,
     providers: Option<std::sync::Arc<dyn link::Providers>>,
     sessions: Option<std::sync::Arc<dyn link::Sessions>>,
+    browser_profile: Option<std::sync::Arc<dyn bruh_tui::BrowserProfile>>,
     agents: Option<link::Agents>,
     mcp_runtime: Option<std::sync::Arc<bruh_tui::McpRuntime>>,
     mcp_control: Option<std::sync::Arc<dyn bruh_tui::McpControl>>,
@@ -196,6 +204,33 @@ impl Handles {
             Panel::Help => Box::new(o::Help::open(commands::help())),
         };
         app.open_overlay(panel);
+    }
+
+    fn browser_profile(&self, app: &mut App, source: Option<String>) {
+        if app.running_turn.is_some() || app.switching {
+            app.message = Some("finish or cancel the current activity first".into());
+            return;
+        }
+        let Some(control) = &self.browser_profile else {
+            app.message = Some("this build has no browser to give a profile to".into());
+            return;
+        };
+        if let Some(source) = source {
+            // Deliberately synchronous: another selection must not overtake
+            // an import or unlink that is already underway.
+            app.message = Some(
+                match bruh_tui::apply_browser_profile(control.as_ref(), &source) {
+                    Ok(message) => message,
+                    Err(error) => format!("{error:#}"),
+                },
+            );
+        } else {
+            match bruh_tui::overlays::BrowserProfiles::open(control.as_ref()) {
+                Ok(panel) => app.open_overlay(Box::new(panel)),
+                Err(error) => app.message = Some(format!("{error:#}")),
+            }
+        }
+        app.dirty = true;
     }
 
     /// A `:` command for the root's queue or the session.
@@ -250,7 +285,12 @@ impl Handles {
                     format!("session named: {title}")
                 });
             }
-            Command::Open(_) | Command::Fork | Command::Quit | Command::Say(_) => {}
+            Command::Open(_)
+            | Command::Fork
+            | Command::Browser
+            | Command::BrowserProfile(_)
+            | Command::Quit
+            | Command::Say(_) => {}
         }
     }
 }
@@ -361,6 +401,7 @@ async fn run(
         tasks: start_tasks,
         providers: opts.providers.clone(),
         sessions: opts.sessions.clone(),
+        browser_profile: opts.browser_profile.take(),
         agents: opts.agents.clone(),
         mcp_runtime: opts.mcp_runtime.clone(),
         mcp_control: opts.mcp_control.clone(),
@@ -384,7 +425,8 @@ async fn run(
         crossterm::queue!(std::io::stdout(), BeginSynchronizedUpdate)?;
     }
     terminal.clear()?;
-    let mut events = EventStream::new();
+    let mut keys = Keys::start();
+    let mut browser_graphics = BrowserGraphics::default();
     let mut root = Some(root);
     // `BRUH_FULLSCREEN_TRACE=path`: every input event and what it did.
     let mut trace = std::env::var_os("BRUH_FULLSCREEN_TRACE").and_then(|path| {
@@ -443,7 +485,7 @@ async fn run(
         let mut input = false;
         let mut action = Action::None;
         tokio::select! {
-            event = events.next() => match event {
+            event = keys.read_event() => match event {
                 Some(Ok(event)) => {
                     input = true;
                     let traced = trace.is_some().then(|| format!("{event:?}"));
@@ -569,6 +611,98 @@ async fn run(
                     }
                     link::Selected::Said(message) => app.message = Some(message),
                 }
+            }
+            Action::BrowserProfile(source) => handles.browser_profile(&mut app, source),
+            Action::Browser => {
+                let Some(view) = opts.browser.clone().map(|view| view.pin()) else {
+                    app.message = Some("this session has no browser to show".into());
+                    continue;
+                };
+                if view.agents().is_empty() {
+                    app.message = Some("this session has no browser to show".into());
+                    continue;
+                }
+                browser_graphics.negotiate(&mut keys).await;
+                let mut departure = BrowserDeparture::Back;
+                let result = browser_graphics.show(view.as_ref(), "root", app.mouse, async || {
+                    inbox.frame_boundary();
+                    let wake = tokio::select! {
+                        biased;
+                        Some(recovery) = next_recovery(&mut recoveries) => {
+                            departure = BrowserDeparture::Recovery(Box::new(recovery));
+                            BrowserWake::Input(None)
+                        }
+                        Some(request) = next_exit(&mut exit) => {
+                            departure = BrowserDeparture::Exit(request);
+                            BrowserWake::Input(None)
+                        }
+                        event = keys.read_event() => {
+                            match &event {
+                                Some(Ok(crossterm::event::Event::Resize(width, _))) => app.resize(*width),
+                                Some(Ok(_)) => {},
+                                _ => departure = BrowserDeparture::TerminalGone,
+                            }
+                            BrowserWake::Input(event)
+                        }
+                        news = next_news(&mut root) => {
+                            if let Some(news) = news {
+                                app.news(news);
+                                BrowserWake::Redraw
+                            } else {
+                                departure = BrowserDeparture::TerminalGone;
+                                BrowserWake::Input(None)
+                            }
+                        }
+                        Some(items) = next_earlier(&mut earlier) => {
+                            app.prepend(&items);
+                            BrowserWake::Redraw
+                        }
+                        Some(notice) = next_notice(&mut notices) => {
+                            app.diagnostic(notice);
+                            BrowserWake::Redraw
+                        }
+                    };
+                    Ok(wake)
+                }).await;
+                match departure {
+                    BrowserDeparture::Back => match result {
+                        Ok(message) => app.message = message,
+                        Err(error) => app.message = Some(format!("Browser: {error:#}")),
+                    },
+                    BrowserDeparture::Recovery(recovery) => {
+                        apply_recovery(
+                            &mut app,
+                            &mut root,
+                            &mut earlier,
+                            *recovery,
+                            inbox.session_path().as_deref(),
+                        );
+                    }
+                    BrowserDeparture::Exit(ExitRequest::Stop) => {
+                        exit = None;
+                        pending_fork = None;
+                        app.quit.requested = true;
+                        stop(&root, &app);
+                    }
+                    BrowserDeparture::Exit(ExitRequest::Suspend)
+                    | BrowserDeparture::TerminalGone => {
+                        if owned || matches!(departure, BrowserDeparture::Exit(_)) {
+                            suspend_requested = true;
+                            suspended = app.running_turn.is_some();
+                            if let Some(root) = root.take() {
+                                root.suspend();
+                            }
+                        }
+                        break;
+                    }
+                }
+                // The modal wrote through its own terminal buffers. Restore
+                // size and reset the conversation's buffers before painting.
+                let size = terminal.size()?;
+                app.resize(size.width);
+                queue_sync(&mut terminal, true)?;
+                terminal.clear()?;
+                app.dirty = true;
             }
             Action::Stop => stop(&root, &app),
             Action::Quit => {

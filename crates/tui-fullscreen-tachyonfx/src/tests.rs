@@ -420,6 +420,83 @@ fn a_fork_opens_with_its_own_composer_and_restores_each_draft() {
 }
 
 #[test]
+fn browser_shortcut_opens_the_view_without_changing_the_draft() {
+    use crossterm::event::{Event, KeyCode, KeyEvent};
+    let mut app = app();
+    app.composer.paste("keep this draft");
+    app.mouse = false;
+    assert_eq!(
+        app.event(Event::Key(KeyEvent::new(
+            KeyCode::Char('n'),
+            KeyModifiers::CONTROL,
+        ))),
+        Action::Browser
+    );
+    assert_eq!(app.composer.text(), "keep this draft");
+    assert!(!app.mouse);
+    for (command, action) in [
+        (":browser", Action::Browser),
+        (":browser-profile", Action::BrowserProfile(None)),
+        (
+            ":browser-profile /profiles/a b",
+            Action::BrowserProfile(Some("/profiles/a b".into())),
+        ),
+        (
+            ":browser-profile --unlink",
+            Action::BrowserProfile(Some("--unlink".into())),
+        ),
+    ] {
+        app.composer.clear();
+        app.composer.paste(command);
+        assert_eq!(app.event(key(KeyCode::Enter)), action);
+        assert!(app.composer.is_empty());
+    }
+}
+
+#[test]
+fn a_browser_handoff_is_summarized_in_history_and_live_messages() {
+    use bruh_tui::link::{Change, News};
+    let mut app = app();
+    let entry = pb::Entry {
+        kind: Some(
+            pb::Message {
+                role: pb::message::Role::ROLE_USER.into(),
+                text: "Use the page I opened".into(),
+                browser_activity: pb::BrowserActivity {
+                    total: 3,
+                    agent: "root".into(),
+                    steps: vec!["opened a local page".into()],
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+        ),
+        ..Default::default()
+    };
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    for live in [false, true] {
+        app.load(&[], 0);
+        if live {
+            app.news(News::Root(Change::Entry(Box::new(entry.clone()))));
+        } else {
+            app.load(std::slice::from_ref(&entry), 1);
+        }
+        let shown = draw(&mut app, &mut terminal);
+        for expected in [
+            "Use the page I opened",
+            "3 browser steps in root's browser",
+            "opened a local page",
+            "and 2 more",
+        ] {
+            assert!(shown.contains(expected), "{shown}");
+        }
+        assert_eq!(app.blocks[0].copy_all(), "Use the page I opened");
+    }
+}
+
+#[test]
 fn an_empty_session_says_where_the_keys_are() {
     let mut app = app();
     app.load(&[], 0);

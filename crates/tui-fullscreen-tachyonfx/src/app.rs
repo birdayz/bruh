@@ -126,6 +126,8 @@ pub enum Action {
     None,
     Submit(String),
     Fork,
+    Browser,
+    BrowserProfile(Option<String>),
     SelectSession {
         generation: u64,
         path: PathBuf,
@@ -441,6 +443,10 @@ impl App {
                         text: m.text.clone(),
                         turn,
                         origin,
+                        activity: origin
+                            .is_none()
+                            .then(|| m.browser_activity.as_option().cloned())
+                            .flatten(),
                     }
                 }
                 Some(link_kind::Reasoning(r)) => {
@@ -954,10 +960,15 @@ impl App {
                 if origin.is_none() {
                     self.turn += 1;
                 }
+                let activity = origin
+                    .is_none()
+                    .then(|| m.browser_activity.as_option().cloned())
+                    .flatten();
                 self.push(Kind::User {
                     text: m.text,
                     turn: self.turn,
                     origin,
+                    activity,
                 });
                 // What the human sent is where they look next.
                 if origin.is_none() {
@@ -1599,6 +1610,10 @@ impl App {
                 self.close_overlay();
                 return Action::SelectSession { generation, path };
             }
+            Step::SelectBrowserProfile(source) => {
+                self.close_overlay();
+                return Action::BrowserProfile(Some(source));
+            }
             Step::View(name) => {
                 self.close_overlay();
                 self.message = Some(format!(
@@ -1680,6 +1695,7 @@ impl App {
             KeyCode::Char('t') if ctrl => return Action::Open(Panel::Agents),
             KeyCode::Char('r') if ctrl => return Action::Open(Panel::Outputs),
             KeyCode::Char('f') if ctrl => return Action::Fork,
+            KeyCode::Char('n') if ctrl => return Action::Browser,
             KeyCode::F(1) => return Action::Open(Panel::Help),
             KeyCode::Char('?') if self.composer.is_empty() || self.focus == Focus::Transcript => {
                 return Action::Open(Panel::Help);
@@ -1745,6 +1761,8 @@ impl App {
                     return match commands::parse(line) {
                         Command::Quit => Action::Quit,
                         Command::Fork => Action::Fork,
+                        Command::Browser => Action::Browser,
+                        Command::BrowserProfile(source) => Action::BrowserProfile(source),
                         Command::Open(panel) => Action::Open(panel),
                         Command::Say(said) => {
                             self.message = (!said.is_empty()).then_some(said);
