@@ -149,7 +149,9 @@ CI runs it as the job `proofs` on every pull request.
 
 The citations are pinned to the commit in `cited-at`, so they stay right
 whatever happens on `main`: `git show "$(cat proofs/cited-at)":crates/core/src/inbox.rs`
-is the file a citation of `inbox.rs` means.
+is the file a citation of `inbox.rs` means. If a pull request pins `cited-at`
+to one of its own commits, merge it with a merge commit, not a squash or
+rebase, so a fresh clone of `main` contains that commit.
 
 A change to cited lines is a change to something a model describes. CI reports
 it on the pull request that makes it, as annotations and in the job's summary;

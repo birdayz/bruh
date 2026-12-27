@@ -3,8 +3,8 @@
 
   A background task is recorded in its agent's journal by three facts
   (crates/core/src/durable.rs:78-83): `TaskStarted`, `TaskNotified`,
-  `TaskSettled`. The operation table queues them (`promote`, task.rs:1687-1739;
-  `take_notification`, task.rs:1780-1812; `Inner::settle`, task.rs:293-319)
+  `TaskSettled`. The operation table queues them (`promote`, task.rs:1690-1742;
+  `take_notification`, task.rs:1783-1815; `Inner::settle`, task.rs:293-319)
   and the agent takes them for its next batch (`Tasks::prepare_facts`,
   task.rs:1008-1047; `Agent::commit_state`, agent.rs:3404-3485). The model
   describes one task: `prepare_facts` decides fact by fact and blocks a task's
@@ -33,7 +33,7 @@
   one step here: concurrent producers append after the snapshot (the queues
   are append-only until confirmation removes the selected indices, task.rs:191-204,
   1049-1079). We order those producers after this step. A concurrent promote
-  may actually store a gate the write then releases (task.rs:1722-1730);
+  may actually store a gate the write then releases (task.rs:1725-1733);
   like a promote just after confirmation it now waits for nothing, represented
   by `none`. We model the first offer of a spool for cleanup, not whether
   removal succeeds or needs a retry (agent.rs:3474-3483; task.rs:984-988).
@@ -87,17 +87,17 @@ structure Q where
   gate : Option Nat := none
   deriving DecidableEq, Repr
 
-/-- What produces a task's facts (task.rs:1687-1739, 1780-1812, 293-319) and
+/-- What produces a task's facts (task.rs:1690-1742, 1783-1815, 293-319) and
     what commits them (`Agent::commit_state`, agent.rs:3404-3485). -/
 inductive Act where
   /-- `promote` queues `TaskStarted` behind the gate of the invocation that
-      holds the receipt (task.rs:1709-1730). -/
+      holds the receipt (task.rs:1712-1733). -/
   | promote (key : Option Nat)
   /-- A task taken back from the journal after a restart is open in it from
       the start (`Tasks::reattach`, task.rs:866-886): its `TaskStarted` is
       there already. -/
   | reattach
-  /-- `take_notification` queues `TaskNotified` (task.rs:1801-1809). -/
+  /-- `take_notification` queues `TaskNotified` (task.rs:1804-1812). -/
   | notify
   /-- `Inner::settle` queues `TaskSettled` (task.rs:293-319); `by_` is the
       gate of the invocation that collected or cancelled it, when one did
@@ -161,7 +161,7 @@ def take (q : Q) (rs : List Nat) :
     if blocked then q.held else remaining calls q.held)
 
 /-- The queue and the agent's commits, one case per step of `Act`:
-    `promote` (task.rs:1687-1739), `take_notification` (task.rs:1780-1812),
+    `promote` (task.rs:1690-1742), `take_notification` (task.rs:1783-1815),
     `Inner::settle` (task.rs:293-319), `prepare_facts` (task.rs:1008-1047) inside
     `commit_state` (agent.rs:3404-3485). The batch is the results, then the
     `TaskStarted` facts, then the others in queue order (agent.rs:3445-3461);

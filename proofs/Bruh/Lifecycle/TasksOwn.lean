@@ -293,7 +293,7 @@ theorem hard_stable (s : State) (a : Act) (h : s.hard = true) : (apply s a).hard
   cases a <;> simp [apply, h]
 
 /-- **`wait_resolves_after_close`.** After `close_inner`, `result_or_state`
-    (task.rs:1553-1584) no longer answers "pending" for any id: every
+    (task.rs:1556-1587) no longer answers "pending" for any id: every
     `wait_result` (a foreground call's wait, a blocking `tasks collect`) is
     enabled to return, now and after any further actions. -/
 theorem wait_resolves_after_close (acts more : List Act)

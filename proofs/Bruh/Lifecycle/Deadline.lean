@@ -211,7 +211,7 @@ def RUNTIME_SHUTDOWN : Nat := 2000
 def EXIT_LIMIT : Nat := 15000
 /-- `RESOURCES_DEADLINE` (crates/web/src/runtime.rs:51-52): twice the grace. -/
 def RESOURCES_DEADLINE : Nat := 2 * GRACE
-/-- `TASKS_DEADLINE` (crates/web/src/conversation.rs:3637-3639). -/
+/-- `TASKS_DEADLINE` (crates/web/src/conversation.rs:3834-3836). -/
 def TASKS_DEADLINE : Nat := GRACE
 
 /-! ## The code's teardown paths -/
@@ -220,14 +220,14 @@ def TASKS_DEADLINE : Nat := GRACE
     bounded by `Bruh.Lifecycle.Process.GraceLoop.grace_loop_bound`. -/
 def terminate : D := .within (GRACE + POLL)
 
-/-- `Tasks::settled` under `tokio::time::timeout(grace, …)` (task.rs:1923, 1936). -/
+/-- `Tasks::settled` under `tokio::time::timeout(grace, …)` (task.rs:1926, 1939). -/
 def settle : D := .timeout GRACE .unbounded
 
-/-- `Tasks::shutdown` (task.rs:1933-1937): terminate the scope, `cancel_all`,
+/-- `Tasks::shutdown` (task.rs:1936-1940): terminate the scope, `cancel_all`,
     wait for the workers. -/
 def tasksShutdown : D := .seq terminate (.seq .instant settle)
 
-/-- `Tasks::interrupt_and_shutdown` (task.rs:1942-1946). -/
+/-- `Tasks::interrupt_and_shutdown` (task.rs:1945-1949). -/
 def interruptAndShutdown : D := .seq .instant (.seq terminate (.seq .instant settle))
 
 /-- `retire` (crates/agents/src/lib.rs:511-535) for `n` agents: their scopes
@@ -251,27 +251,27 @@ def agentsSuspend (n : Nat) : D := .seq (.timeout GRACE (.each n .unbounded)) (r
 def sessionClose : D :=
   .seq tasksShutdown (.seq .instant (.timeout RESOURCES_DEADLINE .unbounded))
 
-/-- The shared end of `Conversation::close_as` (conversation.rs:3581-3627).
-    The root closes the session (conversation.rs:2200-2206) alongside the
+/-- The shared end of `Conversation::close_as` (conversation.rs:3778-3824).
+    The root closes the session (conversation.rs:2394-2400) alongside the
     watchers, which share one absolute deadline (`join_or_abort`,
-    conversation.rs:3649-3661). Then revoke the scope and close the messaging
+    conversation.rs:3846-3858). Then revoke the scope and close the messaging
     under a fresh deadline (`Registration::close_within` and `Drop`,
     crates/web/src/session_messaging.rs:1420-1434, 1465-1472). Neither abort
     waits for the task it stops. An absent watcher or messaging server costs
     nothing, which the timeouts allow.
 
     We still assume the root reaches `session.close()` immediately once
-    told to end (conversation.rs:2178-2206). Its join has no outer timeout. -/
+    told to end (conversation.rs:2372-2400). Its join has no outer timeout. -/
 def conversationEnd : D :=
   .seq (.par sessionClose (.timeout TASKS_DEADLINE .unbounded))
     (.seq .instant (.timeout TASKS_DEADLINE .unbounded))
 
-/-- `Conversation::close_as(true)` (conversation.rs:3555-3572, 3704-3708):
+/-- `Conversation::close_as(true)` (conversation.rs:3752-3769, 3901-3905):
     suspend the agents before closing the session. -/
 def conversationSuspend (n : Nat) : D :=
   .seq (agentsSuspend n) (.seq .instant conversationEnd)
 
-/-- `Conversation::close_as(false)` (conversation.rs:3555-3565, 3573-3582):
+/-- `Conversation::close_as(false)` (conversation.rs:3752-3762, 3770-3779):
     the root's processes and the agents at once, then the same ending. -/
 def conversationClose (n : Nat) : D :=
   .seq (.par terminate (agentsShutdown n)) (.seq .instant conversationEnd)
@@ -281,8 +281,8 @@ def joinAll : List D → D
   | [] => .instant
   | c :: cs => .par c (joinAll cs)
 
-/-- `Hub::end_all` (crates/web/src/conversation.rs:4374-4393): every
-    conversation is closed at once (conversation.rs:4388-4392). -/
+/-- `Hub::end_all` (crates/web/src/conversation.rs:4571-4590): every
+    conversation is closed at once (conversation.rs:4585-4589). -/
 def endAll (cs : List D) : D := joinAll cs
 
 /-- The teardown of the frontends that own their work, under its deadline
