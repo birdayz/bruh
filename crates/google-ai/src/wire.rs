@@ -716,6 +716,7 @@ pub struct Fold {
     pub completed: Option<String>,
     pub usage: Usage,
     pub(crate) measured_usage: bool,
+    pub(crate) malformed_call: Option<anyhow::Error>,
     pub ttft: Option<Duration>,
 }
 
@@ -733,6 +734,7 @@ impl Fold {
             completed: None,
             usage: Usage::default(),
             measured_usage: false,
+            malformed_call: None,
             ttft: None,
         }
     }
@@ -742,21 +744,31 @@ impl Fold {
     }
 
     pub fn event(&mut self, event: &Value, tx: &EventTx) -> Result<()> {
+        self.event_for_accounting(event, tx)?;
+        self.malformed_call.take().map_or(Ok(()), Err)
+    }
+
+    /// After a malformed call, keep reading only for final accounting.
+    pub(crate) fn event_for_accounting(&mut self, event: &Value, tx: &EventTx) -> Result<()> {
         let index = event["index"].as_i64();
         match event["event_type"].as_str() {
-            Some("step.start") => {
-                if let Some(index) = index {
-                    self.start(index, &event["step"], tx)?;
+            Some("step.start") if self.malformed_call.is_none() => {
+                self.malformed_call = if let Some(index) = index {
+                    self.start(index, &event["step"], tx).err()
                 } else if event["step"]["type"] == "function_call" {
-                    bail!("{}: malformed function_call: missing step index", self.provider);
-                }
+                    Some(anyhow::anyhow!("{}: malformed function_call: missing step index", self.provider))
+                } else {
+                    None
+                };
             }
-            Some("step.delta") => {
-                if let Some(index) = index {
-                    self.delta(index, &event["delta"], tx)?;
+            Some("step.delta") if self.malformed_call.is_none() => {
+                self.malformed_call = if let Some(index) = index {
+                    self.delta(index, &event["delta"], tx).err()
                 } else if event["delta"]["type"] == "arguments_delta" {
-                    bail!("{}: malformed function_call: missing delta index", self.provider);
-                }
+                    Some(anyhow::anyhow!("{}: malformed function_call: missing delta index", self.provider))
+                } else {
+                    None
+                };
             }
             Some("step.stop") => {
                 if let Some(index) = index {

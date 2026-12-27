@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use bruh_core::event::{Event, EventTx};
 use bruh_core::item::{Item, Opaque, Role, Usage, short_hash};
-use bruh_core::provider::{Request, ResponseFailure, ToolChoice, tool_names, wire_tool_name};
+use bruh_core::provider::{Request, ToolChoice, tool_names, wire_tool_name};
 use serde_json::{Value, json};
 
 use crate::wire::{self, SKIP_THOUGHT_SIGNATURE, parameters, signature_of, stream_error, wire_id};
@@ -248,6 +248,7 @@ pub struct Fold {
     pub blocked: Option<String>,
     pub usage: Usage,
     pub(crate) measured_usage: bool,
+    pub(crate) malformed_call: Option<anyhow::Error>,
     pub ttft: Option<Duration>,
 }
 
@@ -266,6 +267,7 @@ impl Fold {
             blocked: None,
             usage: Usage::default(),
             measured_usage: false,
+            malformed_call: None,
             ttft: None,
         }
     }
@@ -296,6 +298,12 @@ impl Fold {
     }
 
     pub fn event(&mut self, chunk: &Value, tx: &EventTx) -> Result<()> {
+        self.event_for_accounting(chunk, tx)?;
+        self.malformed_call.take().map_or(Ok(()), Err)
+    }
+
+    /// After a malformed call, keep reading only for final accounting.
+    pub(crate) fn event_for_accounting(&mut self, chunk: &Value, tx: &EventTx) -> Result<()> {
         if self.ended() {
             // Some gateways send the final counts in the next event. A late
             // candidate (even one with usage) cannot modify the response.
@@ -318,18 +326,13 @@ impl Fold {
             self.blocked = Some(reason.into());
         }
         let candidate = &chunk["candidates"][0];
-        for part in candidate["content"]["parts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            self.part(part, tx).map_err(|error| {
-                if self.measured_usage {
-                    ResponseFailure::new(error.to_string(), self.usage, self.ttft).into()
-                } else {
-                    error
+        if self.malformed_call.is_none() {
+            for part in candidate["content"]["parts"].as_array().into_iter().flatten() {
+                if let Err(error) = self.part(part, tx) {
+                    self.malformed_call = Some(error);
+                    break;
                 }
-            })?;
+            }
         }
         if let Some(reason) = candidate["finishReason"].as_str().filter(|s| !s.is_empty()) {
             self.finish_reason = Some(reason.into());

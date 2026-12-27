@@ -535,6 +535,8 @@ async fn malformed_interactions_calls_fail_beside_valid_text() {
         let error = provider
             .interaction(&request(HYDROGEN, &[], &[], None), std::time::Instant::now(), body, &tx)
             .await.unwrap_err();
+        let failure = error.downcast_ref::<ResponseFailure>().unwrap();
+        assert_eq!((failure.usage().input, failure.usage().output), (13, 5));
         assert!(format!("{error:#}").contains("malformed function_call"));
         assert!(!is_retryable_interrupted(&error));
     }
