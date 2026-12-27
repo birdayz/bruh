@@ -31,7 +31,7 @@ standalone `agents` tool is retired. Operations:
 | `list` | every live agent in tree order: state, model, turns, who it is answering (and the task a held request waits for, [below](#a-request-waits-for-the-task-its-turn-waits-on)), the first line of its last reply; then names still being created and saved agents that could not be reopened, with why. |
 | `models` | what agents can run on: every provider (ready, or why not), its default model, and each model's context window and effort levels, marking the caller's own; optional `provider` narrows it to one and lists all its models (otherwise 40 per provider). |
 | `stop` | cancels the current turn and attached calls, or settles idle held replies as stopped. It keeps the conversation and independent background tasks. |
-| `delete` | removes the agent and every agent below it at once, then ends them gracefully: their turns are stopped first, so none takes another step once `delete` has returned, their processes get `SIGTERM` and a grace, then `SIGKILL`, then their drivers stop ([lifecycle](lifecycle.md)); their journals stay. |
+| `delete` | unless it fails before [committing the tombstones](#durable-agents), removes the agent and every agent below it at once, then ends them gracefully: their turns are stopped first, so none takes another step once `delete` has returned, their processes get `SIGTERM` and a grace, then `SIGKILL`, then their drivers stop ([lifecycle](lifecycle.md)); their journals stay. |
 
 Every selectable provider is the structured pair `{type, name}`. `spawn` inputs,
 `models` filters/results, manifests, journal metadata and restored agent specs
@@ -585,8 +585,8 @@ reserved from the moment `spawn` admits it until its agent is installed or the
 build fails or is abandoned; meanwhile `spawn`, `send`, `stop` and `delete` of
 it report that it is still being created, and `list` shows it.
 
-**Proved:** after `delete`, neither the agent nor any agent below it is in
-the table
+**Proved:** once deletion reaches slot removal, neither the agent nor any
+agent below it is in the table
 ([`Bruh.Lifecycle.Tree.delete_removes_subtree`](../../proofs/Bruh/Lifecycle/Tree.lean));
 a closed table holds no agent and admits none
 ([`Bruh.Lifecycle.Tree.closed_table_is_empty`](../../proofs/Bruh/Lifecycle/Tree.lean));
@@ -651,9 +651,9 @@ and no input discard (including plugin preflight rejection). The model checks
 committed batches, not transport of the key through a script, concurrent
 reloads, or recovery before the stage succeeds.
 
-With a readable manifest, deletion commits the subtree's tombstones and the
-awaited deletion replies it owes to surviving durable requesters in the same
-manifest replacement. Before that replacement, a failed delete leaves the
+With a readable manifest, deletion commits the subtree's tombstones and its
+replies to surviving requesters with durable inboxes in one replacement. This
+includes numbered requests without live waiters and held forwards. Before that replacement, a failed delete leaves the
 agents and their requests in place and publishes no deletion outcome. If the
 rename succeeds but syncing its directory fails, report that retirement was
 not confirmed durable; do not offer the saved replies in this case.
@@ -663,9 +663,12 @@ live waiter. Reopening never runs a tombstoned child, and retries any
 outstanding transfer when its requester opens. An inbox copy or journal
 acceptance of the key suppresses a repeat transfer. If the transfer fails,
 keep it owed on disk; a retired waiter may fail locally without publishing a
-substitute reply. Ordinary replies keep their usual live routing. When there
-is no writable manifest because the session is in memory or its manifest was
-unreadable on restore, deletion still works in memory as described above.
+substitute reply. A waiter open when deletion is planned gets its own key; if
+it is released during deletion, that reply may arrive separately. Previously
+released and unawaited requests to the same requester stay grouped. Without a
+durable inbox, live routing still works. When there is no writable manifest
+because the session is in memory or its manifest was unreadable on restore,
+deletion still works in memory as described above.
 
 - **Restore** uses `Agent::recover`, not `resume`: a child that was mid-turn
   continues on its own (its driver starts on the runtime note recovery queues),

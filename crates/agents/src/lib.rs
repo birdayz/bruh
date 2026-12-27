@@ -80,21 +80,23 @@ pub struct Spec {
 struct ManifestEntry {
     #[serde(flatten)]
     spec: Spec,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    deletion_replies: BTreeMap<u64, DeletionReply>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    deletion_replies: Vec<DeletionReply>,
 }
 
 impl From<Spec> for ManifestEntry {
     fn from(spec: Spec) -> Self {
         Self {
             spec,
-            deletion_replies: BTreeMap::new(),
+            deletion_replies: Vec::new(),
         }
     }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 struct DeletionReply {
+    /// A grouped reply uses its lowest request number; a forward has none.
+    request: Option<u64>,
     journal: PathBuf,
     body: String,
 }
@@ -2382,6 +2384,7 @@ impl Agents {
         let (mut removed, mut kept): (Vec<_>, Vec<_>) = manifest_entries(&table)
             .into_iter()
             .partition(|entry| !entry.spec.deleted && doomed.contains(&entry.spec.name));
+        let mut transfers = BTreeMap::new();
         for entry in &mut removed {
             entry.spec.deleted = true;
             if durable_dir.is_none() || entry.spec.journal.is_none() {
@@ -2390,22 +2393,9 @@ impl Agents {
             let Some(slot) = table.slots.iter().find(|slot| slot.spec.name == entry.spec.name) else {
                 continue;
             };
-            for request in &slot.pending {
-                if request.waiter.is_none() || doomed.contains(&request.from) {
-                    continue;
-                }
-                let Some(journal) = inbox_of(&table, &request.from)
-                    .and_then(|inbox| inbox.snapshot().session_path)
-                else {
-                    continue;
-                };
-                if request.from == ROOT && table.root_journal.as_ref() != Some(&journal) {
-                    continue;
-                }
-                let header = reply_header(&entry.spec.name, &[request.id]);
-                let body = format!("{header}\n{} was deleted", entry.spec.name);
-                entry.deletion_replies.insert(request.id, DeletionReply { journal, body });
-            }
+            let plan = deletion_transfers(&table, slot, &doomed);
+            entry.deletion_replies = plan.iter().map(|transfer| transfer.reply.clone()).collect();
+            transfers.insert(entry.spec.name.clone(), plan);
         }
         let synced = if let Some(dir) = durable_dir {
             kept.extend(removed.iter().cloned());
@@ -2446,39 +2436,41 @@ impl Agents {
         // Gone from the table now; their processes get their grace, then
         // their drivers end. Unopened agents own no running resources.
         retire_later(retired);
-        for (name, parent, pending, forward) in replies {
+        for (name, parent, pending, mut forward) in replies {
             let entry = removed.iter_mut().find(|entry| entry.spec.name == name)
                 .expect("a retired slot has a tombstone");
             let text = format!("{name} was deleted");
-            let mut ordinary = Vec::new();
-            let mut parent_answered = false;
-            for mut request in pending {
-                parent_answered |= request.from == parent;
-                let Some(reply) = entry.deletion_replies.get(&request.id) else {
-                    ordinary.push(request);
-                    continue;
-                };
-                if synced.is_ok() {
-                    let inbox = inbox_of(&table, &request.from).expect("surviving requester");
-                    let generation = if request.from == ROOT {
-                        table.root_generation
-                    } else {
-                        inbox.snapshot().generation
-                    };
-                    let waiter = request.waiter.as_mut().map(|waiter| (waiter, text.as_str()));
-                    match publish_deletion_reply(&entry.spec, request.id, reply, &inbox, generation, waiter) {
-                        Ok(()) => {
-                            entry.deletion_replies.remove(&request.id);
-                            continue;
-                        }
-                        Err(error) => self.deletion_reply_error(&name, &error),
-                    }
+            let parent_answered = pending.iter().any(|request| request.from == parent);
+            let mut pending: Vec<_> = pending.into_iter().map(Some).collect();
+            entry.deletion_replies.clear();
+            for transfer in transfers.remove(&name).unwrap_or_default() {
+                if transfer.positions.is_empty() {
+                    forward = false;
                 }
-                // The committed manifest, not an unkeyed inbox fallback, now
-                // owns this reply. End this process's waiter without replacing it.
-                drop(request.park_for_reopen());
+                let mut first = transfer.positions.first().and_then(|index| pending[*index].take());
+                let waiter = first.as_mut().and_then(|request| request.waiter.as_mut())
+                    .map(|waiter| (waiter, text.as_str()));
+                let sent = synced.is_ok() && match publish_deletion_reply(
+                    &entry.spec, &transfer.reply, &transfer.inbox, transfer.generation, waiter,
+                ) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        self.deletion_reply_error(&name, &error);
+                        false
+                    }
+                };
+                if !sent {
+                    entry.deletion_replies.push(transfer.reply);
+                    // The manifest owns this reply. A local failure must not
+                    // route a substitute to the requester inbox.
+                    drop(first.map(Request::park_for_reopen));
+                }
+                // The rest of a grouped transfer have no open waiters.
+                for index in transfer.positions.into_iter().skip(1) {
+                    pending[index] = None;
+                }
             }
-            reply_to(&table, &name, ordinary, Err(&text));
+            reply_to(&table, &name, pending.into_iter().flatten().collect(), Err(&text));
             if forward && !parent_answered {
                 reply_to_one(&table, &name, &parent, &[], &text);
             }
@@ -2498,8 +2490,8 @@ impl Agents {
     }
 
     fn replay_deleted_replies(&self, table: &mut Table, inbox: &Inbox, generation: u64) {
-        let Some(journal) = inbox.snapshot().session_path else { return };
-        if !table.gone.iter().any(|entry| entry.deletion_replies.values().any(|reply| reply.journal == journal)) {
+        let Some(journal) = inbox.durable_journal_path() else { return };
+        if !table.gone.iter().any(|entry| entry.deletion_replies.iter().any(|reply| reply.journal == journal)) {
             return;
         }
         let dir = table.dir.as_ref().expect("saved replies have a manifest");
@@ -2509,11 +2501,11 @@ impl Agents {
             return;
         }
         for entry in &mut table.gone {
-            entry.deletion_replies.retain(|id, reply| {
+            entry.deletion_replies.retain(|reply| {
                 if reply.journal != journal {
                     return true;
                 }
-                match publish_deletion_reply(&entry.spec, *id, reply, inbox, generation, None) {
+                match publish_deletion_reply(&entry.spec, reply, inbox, generation, None) {
                     Ok(()) => false,
                     Err(error) => {
                         self.deletion_reply_error(&entry.spec.name, &error);
@@ -2970,21 +2962,71 @@ fn durable_reply_key(agent: &Agent, id: u64) -> Option<String> {
     Some(format!("{}{id}", durable_reply_prefix(agent)?))
 }
 
+struct DeletionTransfer {
+    positions: Vec<usize>,
+    inbox: Inbox,
+    generation: u64,
+    reply: DeletionReply,
+}
+
+/// Snapshot routing before touching live requests. Group ordinary requests
+/// and those whose waiter was already released, as `reply_to` does. An open
+/// waiter needs its own key even if it is dropped before we can offer to it.
+fn deletion_transfers(table: &Table, slot: &Slot, doomed: &[String]) -> Vec<DeletionTransfer> {
+    let mut groups = BTreeMap::<&str, Vec<usize>>::new();
+    let mut routes = Vec::new();
+    for (index, request) in slot.pending.iter().enumerate() {
+        if request.waiter.as_ref().is_some_and(answer::Waiter::is_open) {
+            routes.push((request.from.as_str(), vec![index]));
+        } else {
+            groups.entry(&request.from).or_default().push(index);
+        }
+    }
+    routes.extend(groups);
+    if slot.held_forward.is_some() && !slot.pending.iter().any(|request| request.from == slot.spec.parent) {
+        routes.push((&slot.spec.parent, Vec::new()));
+    }
+    routes.into_iter().filter_map(|(requester, positions)| {
+        if doomed.iter().any(|name| name == requester) {
+            return None;
+        }
+        let inbox = inbox_of(table, requester)?;
+        let journal = inbox.durable_journal_path()?;
+        let generation = if requester == ROOT {
+            if table.root_journal.as_ref() != Some(&journal) { return None; }
+            table.root_generation
+        } else {
+            inbox.snapshot().generation
+        };
+        let name = &slot.spec.name;
+        let ids: Vec<_> = positions.iter().map(|index| slot.pending[*index].id).collect();
+        let header = reply_header(name, &ids);
+        let reply = DeletionReply {
+            request: ids.iter().copied().min(),
+            journal,
+            body: format!("{header}\n{name} was deleted"),
+        };
+        Some(DeletionTransfer { positions, inbox, generation, reply })
+    }).collect()
+}
+
 /// Transfer a committed tombstone reply through the same key and take/ack
 /// protocol as a driver reply. A replay has no live waiter to offer it to.
 fn publish_deletion_reply(
     spec: &Spec,
-    id: u64,
     reply: &DeletionReply,
     inbox: &Inbox,
     generation: u64,
     waiter: Option<(&mut answer::Waiter, &str)>,
 ) -> Result<()> {
-    anyhow::ensure!(inbox.snapshot().session_path.as_ref() == Some(&reply.journal),
-        "the requester changed conversations");
+    anyhow::ensure!(
+        inbox.durable_journal_path().as_ref() == Some(&reply.journal),
+        "the requester no longer has the original durable inbox"
+    );
     let prefix = spec.journal.as_deref().and_then(reply_prefix_for)
         .context("the deleted agent has no durable reply key")?;
-    let key = format!("{prefix}{id}");
+    let suffix = reply.request.map_or_else(|| "forward".to_owned(), |id| id.to_string());
+    let key = format!("{prefix}{suffix}");
     if waiter.is_none() && inbox.has_taken_reply(&key) {
         return Ok(());
     }

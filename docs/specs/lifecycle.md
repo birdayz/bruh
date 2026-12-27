@@ -83,7 +83,7 @@ mid-grace lets go of its groups, so the next stop signals them again
 a delete, a change of root, a shutdown and a suspension are in the model in
 the order of their code, with the agent's driver and its creation. In every
 interleaving, a turn is told to end before its agent's processes are
-signalled and before `delete` returns
+signalled and before a `delete` that [reaches slot removal](agents.md#durable-agents) returns
 ([`Bruh.Lifecycle.Retire.turn_stopped_before_signal`](../../proofs/Bruh/Lifecycle/Retire.lean)),
 and it takes no step after either
 ([`Bruh.Lifecycle.Retire.retired_agent_is_silent`](../../proofs/Bruh/Lifecycle/Retire.lean)).

@@ -588,6 +588,25 @@ async fn restore_leaves_an_agent_a_message_is_reviving_to_that_revive() {
 }
 
 #[tokio::test]
+async fn deleting_during_a_restore_cannot_resurrect_the_agent() {
+    let (s, providers) = setup();
+    saved(&s, &["worker"]).await;
+    let factory = Arc::new(Gated::new(providers, &["worker"]));
+    let agents = agents_with(factory.clone(), &s);
+    let restoring = tokio::spawn({
+        let agents = agents.clone();
+        async move { agents.restore().await }
+    });
+    factory.building("worker").await;
+    assert_eq!(agents.delete(None, "worker").unwrap(), ["worker"]);
+    factory.release("worker");
+    assert!(finished(restoring).await.0.is_empty());
+    assert!(agents.entry("worker").is_none());
+    assert!(agents.unopened().is_empty());
+    assert!(manifest(&s)[0].deleted);
+}
+
+#[tokio::test]
 async fn a_cancelled_restore_lets_go_of_the_journals_it_opened_ahead() {
     let (s, providers) = setup();
     let journals = saved(&s, &["first", "second"]).await;
