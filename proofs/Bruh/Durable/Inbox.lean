@@ -92,12 +92,12 @@ inductive Step : St → St → Prop
       Step s { s with accepted := upd s.accepted i true, count := upd s.count i (s.count i + 1),
                       queued := upd s.queued i false }
   /-- Commit the exact discard before attempting unlink (`crates/core/src/agent.rs:3096-3114`,
-  `crates/agents/src/lib.rs:2789-2813`). This step includes removing the live envelope,
+  `crates/agents/src/lib.rs:2796-2820`). This step includes removing the live envelope,
   not publishing the rejection. A crash before unlink leaves the same file. -/
   | fence (s : St) (i : Id) (hq : s.queued i = true) :
       Step s { s with discarded := upd s.discarded i true, queued := upd s.queued i false }
   /-- Parking removes the live entry but not its file (`crates/core/src/inbox.rs:1180-1191`,
-  `crates/agents/src/lib.rs:2791-2808`). `survives` picks whether an uncertain write
+  `crates/agents/src/lib.rs:2798-2815`). `survives` picks whether an uncertain write
   is present on reopen; pre-write rejection uses false. No unlink while parked. The delivery
   ledger notification is outside this queue model. -/
   | park (s : St) (i : Id) (hq : s.queued i = true) (survives : Bool) :

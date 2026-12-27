@@ -4,7 +4,7 @@
 One settlement under the agents table lock, with the same exclusions as `Requests`
 (no separate preflight rejections, parking or failed rejection transfers). `Requests` counts deliveries but not text;
 `Reply` supplies the watcher's candidate. Outcomes here precede the staging attempt
-(`crates/agents/src/lib.rs:2701-2757`); a persistence error may replace one.
+(`crates/agents/src/lib.rs:2708-2764`); a persistence error may replace one.
 Here we distinguish stopped, held and released numbered requests and the optional unnumbered forward. No journal replay or delivery proof
 for the forward: routing means attempting to send, not that the creator still has an inbox.
 
@@ -20,7 +20,7 @@ namespace Bruh.Loop.Settlement
 open Requests
 
 /-- `Slot`'s in-memory fallbacks (crates/agents/src/lib.rs:709-718). A reopened slot starts
-empty even if it recovers held requests (lib.rs:1807-1810). -/
+empty even if it recovers held requests (lib.rs:1814-1817). -/
 structure Saved where
   said : Option (Nat × List Nat) := none
   last : Option Nat := none
@@ -28,7 +28,7 @@ structure Saved where
   deriving DecidableEq, Repr
 
 /-- Candidate for a successful turn, initialized from the requests owed at start
-(crates/agents/src/lib.rs:3530-3535, 3556-3559, 3573-3576). -/
+(crates/agents/src/lib.rs:3537-3542, 3563-3566, 3580-3583). -/
 def candidate (pending : List Req) (events : List Reply.Ev) : Option Nat :=
   (events.foldl Reply.watch (Reply.watch_start (pending.any fun r => r.carried || r.held))).final
 
@@ -41,13 +41,13 @@ theorem inherited_candidate {pending : List Req} {r : Req} (hr : r ∈ pending)
   exact Reply.watcher_inherited_answer_is_answer events
 
 /-- Re-holding served ids saves a new eligible final with its coverage or preserves the old
-pair intact (crates/agents/src/lib.rs:3939-3950, 3964-3969). -/
+pair intact (crates/agents/src/lib.rs:3946-3957, 3971-3976). -/
 def remember (old : Saved) (servedIds : List Nat) (final : Option Nat) : Option (Nat × List Nat) :=
   match final with
   | some text => some (text, servedIds)
   | none => old.said
 
-/-- Successful release of a numbered request (crates/agents/src/lib.rs:3999-4005, 4049-4073).
+/-- Successful release of a numbered request (crates/agents/src/lib.rs:4006-4012, 4056-4080).
 A saved text equal to the default outcome needs no separate delivery. -/
 def release (said : Option (Nat × List Nat)) (final : Option Nat) (id : Nat) : Nat :=
   match final, said with
@@ -63,8 +63,8 @@ theorem quiet_rehold (old : Saved) (text : Nat) (covered joined : List Nat)
 
 /-- For a successful execution, the numbered ledger ignores outcome text and reply order.
 Late Stop without a wait stops the old holds before fresh success; with a wait it stops the
-newly formed holds. Either way all and only served requests settle (crates/agents/src/lib.rs:3892-3911,
-3933-3963, 4094-4097). -/
+newly formed holds. Either way all and only served requests settle (crates/agents/src/lib.rs:3899-3918,
+3940-3970, 4101-4104). -/
 def ledger (gone : Nat → Bool) (s : Slot) (waited late : Bool) : Slot :=
   endOk gone s (waited && !late)
 
@@ -83,8 +83,8 @@ theorem late_stop_keeps_unread (gone : Nat → Bool) (s : Slot) (waited : Bool) 
   simp only [Bool.false_eq_true, and_false, ite_false]
   exact (replyAll_frame gone _ _).2.2.2.2.1
 
-/-- Outcome of an individual pending request (crates/agents/src/lib.rs:2847-2871, 3933-3971,
-4049-4073, 4094-4097). `stopped` carries the optional diagnostic, not the saved final. -/
+/-- Outcome of an individual pending request (crates/agents/src/lib.rs:2854-2878, 3940-3978,
+4056-4080, 4101-4104). `stopped` carries the optional diagnostic, not the saved final. -/
 inductive Outcome where
   | unread
   | held
@@ -93,7 +93,7 @@ inductive Outcome where
   deriving DecidableEq, Repr
 
 /-- Successful execution, including a late Stop; `last` is `TurnReply::last`, not `final_reply`
-(crates/agents/src/lib.rs:3283-3292, 3892-3911, 3964-3972, 4094-4097). -/
+(crates/agents/src/lib.rs:3290-3299, 3899-3918, 3971-3979, 4101-4104). -/
 def numbered (s : Slot) (old : Saved) (waited late : Bool) (final last : Option Nat)
     (r : Req) : Outcome :=
   if !served s r then .unread
@@ -117,7 +117,7 @@ theorem late_stop_waiting (s : Slot) (old : Saved) (final last : Option Nat)
   simp [numbered, h]
 
 /-- The extra message to the creator, distinct from numbered replies
-(crates/agents/src/lib.rs:4008-4085, 2847-2879). -/
+(crates/agents/src/lib.rs:4015-4092, 2854-2886). -/
 inductive Forward where
   | none
   | hold (text : Nat)
@@ -126,15 +126,15 @@ inductive Forward where
   deriving DecidableEq, Repr
 
 /-- Route a failure, idle Stop, pause or deletion. The diagnostic is opaque. A numbered
-answer to the creator already carries that failure (crates/agents/src/lib.rs:2264-2270,
-2865-2879, 2906-2914, 4013-4047, 4074-4084). For an active failure only, a descendant reply
+answer to the creator already carries that failure (crates/agents/src/lib.rs:2271-2277,
+2872-2886, 2913-2921, 4020-4054, 4081-4091). For an active failure only, a descendant reply
 can also start a forward when nothing was answered. -/
 def failForward (prior : Option Nat) (creator : Nat) (answered : List Req)
     (descendant : Bool := false) : Forward :=
   if (prior.isSome || (descendant && answered.isEmpty)) &&
       !(answered.any fun r => r.sender == creator) then .error else .none
 
-/-- The idle, unpaused branch of `signal_stop` (crates/agents/src/lib.rs:2824-2837).
+/-- The idle, unpaused branch of `signal_stop` (crates/agents/src/lib.rs:2831-2844).
 Returns the immediate forward action and whether to leave a permit for the driver. This
 path uses the table only; the independent task is outside the model. -/
 def idleStop (pending : List Req) (inboxEmpty : Bool) (creator : Nat) (old : Saved) :
@@ -153,7 +153,7 @@ theorem failure_not_duplicated (prior : Option Nat) (creator : Nat) (answered : 
     List.any_eq_true.mpr ⟨r, hr, by simp [hc]⟩
   simp [failForward, ha]
 
-/-- Forward path on success (crates/agents/src/lib.rs:3905-3911, 4008-4085, 4094-4097).
+/-- Forward path on success (crates/agents/src/lib.rs:3912-3918, 4015-4092, 4101-4104).
 On release, first stop any old hold if requested. While waiting, create or update the
 hold before applying late Stop. A quiet turn cannot create a forward. -/
 def uphill (s : Slot) (old : Saved) (creator : Nat) (waited late descendant : Bool)
@@ -189,8 +189,8 @@ theorem stopped_forward_not_recreated (s : Slot) (old : Saved) (creator text : N
       failForward old.forward creator (s.pending.filter Req.held) := by
   simp [uphill, h]
 
-/-- State retained for the next turn after successful execution (crates/agents/src/lib.rs:3964-3972,
-4074-4084, 4094-4097). The three fields have different replacement rules. -/
+/-- State retained for the next turn after successful execution (crates/agents/src/lib.rs:3971-3979,
+4081-4091, 4101-4104). The three fields have different replacement rules. -/
 def save (s : Slot) (old : Saved) (creator : Nat) (waited late descendant : Bool)
     (final last : Option Nat) : Saved :=
   let covered := ids (s.pending.filter (served s))
@@ -251,8 +251,8 @@ theorem served_still_owed (s : Slot) (inv : Inv s) (gone : Nat → Bool) (old : 
 
 /-- When a running turn is stopped without assistant text, its old forward has a saved
 stop diagnostic. Only a creator answer carrying that same diagnostic suppresses it.
-`none` on a fresh request means the bare stop reason (crates/agents/src/lib.rs:3922-3929,
-3958-3960, 4025-4048, 4064-4084). The common stop prefix is implicit. -/
+`none` on a fresh request means the bare stop reason (crates/agents/src/lib.rs:3929-3936,
+3965-3967, 4032-4055, 4071-4091). The common stop prefix is implicit. -/
 def quietStopForward (s : Slot) (creator saved : Nat) (last : Option Nat) : Option Nat :=
   let diagnostic := last.getD saved
   let covered := s.pending.filter (stopped s)

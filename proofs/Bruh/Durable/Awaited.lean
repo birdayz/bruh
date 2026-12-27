@@ -3,12 +3,12 @@
 
 One fresh reply key, projected out of two journals. Start at the successful
 inbox write, before the waiter sees anything (`settle_driver_requests`,
-crates/agents/src/lib.rs:2701-2757). A failed stage skips acknowledgement; for
+crates/agents/src/lib.rs:2708-2764). A failed stage skips acknowledgement; for
 a discarded request the driver parks any waiter and keeps the rejection owed
 instead of reporting a different error. Unkeyed replies and deletion do not take this path.
 
-Assume the same journals, no key reuse (`durable_reply_key`, lib.rs:2690-2699),
-a complete inventory on fresh restore (lib.rs:1329-1341), and no input discard.
+Assume the same journals, no key reuse (`durable_reply_key`, lib.rs:2697-2706),
+a complete inventory on fresh restore (lib.rs:1336-1348), and no input discard.
 This excludes withdrawal and plugin preflight refusal of a queued reply: the
 latter can remove the file without acceptance (`crates/core/src/agent.rs:3095-3126`,
 `crates/core/src/inbox.rs:96-110`, modelled as `discard` in `Bruh.Durable.Inbox`).
@@ -28,14 +28,14 @@ import Bruh.Durable.Fold
 
 namespace Bruh.Durable.Awaited
 
-/-- The volatile destination of this key (`crates/agents/src/answer.rs:63-79,
-208-242`, `crates/core/src/inbox.rs:1062-1108`). A restart loses the waiter. -/
+/-- The volatile destination of this key (`crates/agents/src/answer.rs:64-80,
+219-256`, `crates/core/src/inbox.rs:1062-1108`). A restart loses the waiter. -/
 inductive Live where
   | staged | ready | taken | queued (body : String) | done
   deriving DecidableEq
 
 /-- The requester's inbox file and journal, and whether the worker recorded
-`Replied` (`crates/agents/src/lib.rs:2931-2935`, `crates/core/src/agent.rs:981-1000`). -/
+`Replied` (`crates/agents/src/lib.rs:2938-2942`, `crates/core/src/agent.rs:981-1000`). -/
 structure State where
   file : Option String
   journal : List Rec := []
@@ -50,7 +50,7 @@ def restart (key : Id) (s : State) : State :=
                    else (s.file.map Live.queued).getD .done }
 
 /-- The worker can reconstruct an outstanding reply only when the requester
-has neither the file nor the acceptance (`crates/agents/src/lib.rs:1390-1402`,
+has neither the file nor the acceptance (`crates/agents/src/lib.rs:1397-1409`,
 `crates/core/src/inbox.rs:952-960, 1119-1130`). -/
 def needsFallback (key : Id) (s : State) : Bool :=
   !s.replied && !(s.file.isSome || (fold s.journal).accepted key)
@@ -60,13 +60,13 @@ def needsFallback (key : Id) (s : State) : Bool :=
 def commit (key : Id) (item : Rec) (s : State) : State :=
   { s with live := .done, journal := s.journal ++ [item, .fact (.inputAccepted [key])] }
 
-/-- Steps for one staged reply (`crates/agents/src/lib.rs:2731-2756, 4103`). -/
+/-- Steps for one staged reply (`crates/agents/src/lib.rs:2738-2763, 4110`). -/
 inductive Reach (key : Id) (body : String) : State → Prop where
   | stage : Reach key body { file := some body }
   | offer {s} : Reach key body s → s.live = .staged → Reach key body { s with live := .ready }
   | take {s} : Reach key body s → s.live = .ready → Reach key body { s with live := .taken }
-  /-- Dropped waiter, failed handoff or a lost race to offer (`crates/agents/src/answer.rs:224-243,
-  261-276, 339-378`, `crates/core/src/inbox.rs:1093-1108`). -/
+  /-- Dropped waiter, failed handoff or a lost race to offer (`crates/agents/src/answer.rs:235-256,
+  274-290, 353-392`, `crates/core/src/inbox.rs:1093-1108`). -/
   | fallback {s} : Reach key body s → (s.live = .staged ∨ s.live = .ready ∨ s.live = .taken) →
       Reach key body { s with live := .queued body }
   /-- Live acknowledgement or reconciliation after restart. -/
