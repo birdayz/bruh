@@ -378,7 +378,10 @@ pub fn early_frame() -> Result<Screen> {
 /// One frame, synchronized: the terminal shows it whole or not yet.
 fn paint(terminal: &mut Term, app: &mut App) -> Result<()> {
     queue_sync(terminal, true)?;
-    terminal.draw(|frame| app.draw(frame))?;
+    terminal.draw(|frame| {
+        app.draw(frame);
+        app.encode_links(frame.buffer_mut());
+    })?;
     queue_sync(terminal, false)?;
     terminal.backend_mut().flush()?;
     Ok(())
@@ -926,8 +929,15 @@ fn write_scrollback(app: &mut App, columns: u16, errors: impl IntoIterator<Item 
         picked.reverse();
         for (b, r) in picked {
             let row = &app.layout(b).rows[r];
-            let (bar, line) = draw::row_spans(row);
-            let _ = term::write_row(&mut out, bar, line);
+            if row.line.links.is_empty() {
+                let _ = term::write_row(&mut out, row.bar, &row.line);
+            } else if let Ok(bytes) =
+                bruh_tui::kit::encode_row(row.line.clone(), columns.saturating_sub(2))
+            {
+                let _ = term::write_gutter(&mut out, row.bar);
+                let _ = out.write_all(&bytes);
+                let _ = writeln!(out);
+            }
         }
     }
     for error in errors {

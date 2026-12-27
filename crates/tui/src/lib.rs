@@ -72,6 +72,7 @@ pub mod kit {
     use bruh_proto::pb;
     use ratatui::text::Line;
 
+    pub use crate::backend::{link_columns, row as encode_row};
     pub use crate::command::Places;
     pub use crate::input::is_command;
     pub use crate::output::OutputRow;

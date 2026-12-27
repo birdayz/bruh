@@ -29,9 +29,28 @@ pub(crate) struct Page {
     next: Option<Cursor>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Direction {
+    Up,
+    Down,
+}
+
+/// Keep drawing the current page while a catalog request owns the pager.
+pub(crate) struct PageView {
+    page: Arc<Page>,
+    cursor: usize,
+    number: usize,
+}
+
+impl PageView {
+    pub fn draw(&self, frame: &mut ratatui::Frame, current: Option<&Path>, now_ms: i64) {
+        render(frame, &self.page, self.cursor, self.number, current, now_ms);
+    }
+}
+
 pub(crate) struct Pager {
     catalog: Arc<dyn Sessions>,
-    pub page: Page,
+    page: Arc<Page>,
     pub cursor: usize,
     after: Option<Cursor>,
     previous: Vec<Option<Cursor>>,
@@ -168,7 +187,7 @@ impl Pager {
             .unwrap_or(0);
         Ok(Self {
             catalog,
-            page,
+            page: Arc::new(page),
             cursor,
             after: None,
             previous: Vec::new(),
@@ -252,19 +271,41 @@ impl Pager {
         Ok(())
     }
 
+    pub fn page_view(&self) -> PageView {
+        PageView {
+            page: Arc::clone(&self.page),
+            cursor: self.cursor,
+            number: self.previous.len() + 1,
+        }
+    }
+
+    pub fn can_turn(&self, direction: Direction) -> bool {
+        match direction {
+            Direction::Up => !self.previous.is_empty(),
+            Direction::Down => self.page.next.is_some(),
+        }
+    }
+
+    /// Handle a row step immediately, including a no-op at either end of the
+    /// catalog. Return false only if stepping requires a different page.
+    pub fn step_locally(&mut self, direction: Direction) -> bool {
+        match direction {
+            Direction::Up if self.cursor > 0 => self.cursor -= 1,
+            Direction::Down if self.cursor + 1 < self.page.sessions.len() => self.cursor += 1,
+            _ => return !self.can_turn(direction),
+        }
+        true
+    }
+
     pub async fn down(&mut self) -> Result<()> {
-        if self.cursor + 1 < self.page.sessions.len() {
-            self.cursor += 1;
-        } else {
+        if !self.step_locally(Direction::Down) {
             self.next_page().await?;
         }
         Ok(())
     }
 
     pub async fn up(&mut self) -> Result<()> {
-        if self.cursor > 0 {
-            self.cursor -= 1;
-        } else {
+        if !self.step_locally(Direction::Up) {
             self.previous_page().await?;
         }
         Ok(())
@@ -276,7 +317,7 @@ impl Pager {
             if !page.sessions.is_empty() {
                 self.previous.push(self.after.take());
                 self.after = Some(next);
-                self.page = page;
+                self.page = Arc::new(page);
                 self.cursor = 0;
             }
         }
@@ -289,7 +330,7 @@ impl Pager {
             self.previous.pop();
             self.after = before;
             self.cursor = page.sessions.len().saturating_sub(1);
-            self.page = page;
+            self.page = Arc::new(page);
         }
         Ok(())
     }

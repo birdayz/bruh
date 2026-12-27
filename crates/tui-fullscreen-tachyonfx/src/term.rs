@@ -121,13 +121,7 @@ fn colour(colour: Color) -> Option<CColor> {
     })
 }
 
-/// One row, styled, to `out` as escape sequences: for the normal screen,
-/// where it becomes native scrollback.
-pub fn write_row(
-    out: &mut impl Write,
-    bar: Option<(&str, Color)>,
-    line: &Line,
-) -> std::io::Result<()> {
+pub fn write_gutter(out: &mut impl Write, bar: Option<(&str, Color)>) -> std::io::Result<()> {
     match bar {
         Some((glyph, c)) => {
             if let Some(c) = colour(c) {
@@ -137,6 +131,17 @@ pub fn write_row(
         }
         None => queue!(out, Print("  "))?,
     }
+    Ok(())
+}
+
+/// One row, styled, to `out` as escape sequences: for the normal screen,
+/// where it becomes native scrollback.
+pub fn write_row(
+    out: &mut impl Write,
+    bar: Option<(&str, Color)>,
+    line: &Line,
+) -> std::io::Result<()> {
+    write_gutter(out, bar)?;
     for (i, span) in line.spans.iter().enumerate() {
         // The code tint and the disclosure chevrons belong to the live view.
         let style = Style {

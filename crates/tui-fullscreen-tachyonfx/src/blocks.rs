@@ -33,7 +33,7 @@ const EXPANDED_OUTPUT: usize = 4_000;
 
 #[derive(Clone, Debug)]
 pub struct Row {
-    pub line: Line<'static>,
+    pub line: kit::OutputRow,
     /// Which of the block's logical lines this row shows, or [`NONE`].
     pub logical: u32,
     /// The bytes of that logical line shown here.
@@ -290,7 +290,7 @@ impl Builder {
     fn spacer(&mut self) {
         let logical = self.new_logical(String::new());
         self.rows.push(Row {
-            line: Line::default(),
+            line: kit::OutputRow::default(),
             logical,
             src: (0, 0),
             col: 0,
@@ -303,7 +303,7 @@ impl Builder {
     /// A row that copies nothing.
     fn deco(&mut self, line: Line<'static>) {
         self.rows.push(Row {
-            line,
+            line: line.into(),
             logical: NONE,
             src: (0, 0),
             col: 0,
@@ -313,7 +313,7 @@ impl Builder {
         });
     }
 
-    fn mapped(&mut self, line: Line<'static>, logical: u32, src: (usize, usize), col: usize) {
+    fn mapped(&mut self, line: kit::OutputRow, logical: u32, src: (usize, usize), col: usize) {
         self.rows.push(Row {
             line,
             logical,
@@ -336,7 +336,7 @@ impl Builder {
         let col = wrap::width(&flat[..decor]);
         let logical = self.new_logical(flat[decor..].trim_end().to_string());
         for (row, from, to) in rows {
-            self.mapped(row, logical, (from, to), col);
+            self.mapped(row.into(), logical, (from, to), col);
         }
     }
 }
@@ -514,7 +514,7 @@ fn markdown(b: &mut Builder, text: &str, ctx: &Ctx) {
     let code = markdown_settled(b, text, narrow, width);
     for (i, code) in code.into_iter().enumerate() {
         if code && let Some(row) = b.rows.get_mut(first + i) {
-            row.line.style = row.line.style.bg(theme::CODE);
+            row.line.line.style = row.line.style.bg(theme::CODE);
         }
     }
 }
@@ -557,8 +557,7 @@ fn markdown_settled(
     let mut row_logical: Vec<Option<usize>> = Vec::new();
     let mut next = 0usize;
     let mut current: Option<(usize, usize)> = None;
-    for row in narrow {
-        let line = row.line;
+    for line in narrow {
         let flat = wrap::text(&line);
         let n = flat.trim_end();
         if let Some((l, off)) = current.take() {

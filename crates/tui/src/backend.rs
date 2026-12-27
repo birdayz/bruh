@@ -82,7 +82,8 @@ impl Known {
 /// through wide glyphs itself: a queued row can be consumed at a different
 /// width after Foot resumes its PTY reader. Coordinates here are synthetic and
 /// consecutive within each link run, so we remove each run's initial CUP.
-/// OSC8 is added only here, after layout, outside Ratatui's cells and styles.
+/// Inline and exit scrollback add OSC 8 here. Live fullscreen uses the same
+/// link_columns mapping in a post-draw pass before diffing cells.
 pub fn row(line: impl Into<OutputRow>, width: u16) -> io::Result<Vec<u8>> {
     let line = line.into();
     let targets = link_columns(&line, width as usize);
@@ -165,7 +166,8 @@ fn safe_target(target: &str) -> bool {
         })
 }
 
-fn link_columns(row: &OutputRow, width: usize) -> Vec<Option<&str>> {
+/// Validated OSC 8 destinations by display column, including clipping and padding.
+pub fn link_columns(row: &OutputRow, width: usize) -> Vec<Option<&str>> {
     use ratatui::layout::Alignment;
     use unicode_segmentation::UnicodeSegmentation;
     use unicode_width::UnicodeWidthStr;

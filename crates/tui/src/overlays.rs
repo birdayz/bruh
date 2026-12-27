@@ -263,6 +263,7 @@ pub struct Sessions {
     generation: u64,
     current: Option<PathBuf>,
     pager: Option<sessions::Pager>,
+    visible_page: Option<sessions::PageView>,
     loading: Option<Load>,
     pending: VecDeque<KeyEvent>,
     searching: bool,
@@ -281,6 +282,7 @@ impl Sessions {
             generation: snapshot.generation,
             current,
             pager: None,
+            visible_page: None,
             loading: Some(Box::pin(async move {
                 written.await;
                 sessions::Pager::new(store, path.as_deref()).await
@@ -298,10 +300,20 @@ impl Sessions {
         }
     }
 
+    fn dismisses(&self, key: KeyEvent) -> bool {
+        !self.searching
+            && matches!(
+                key.code,
+                KeyCode::Esc | KeyCode::Left | KeyCode::Char('h' | 'q')
+            )
+    }
+
     fn page_key(&mut self, key: KeyEvent) -> Step {
+        if self.dismisses(key) {
+            return Step::Close;
+        }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let Some(mut page) = self.pager.take() else {
-            self.pending.push_back(key);
             return Step::Stay;
         };
         if let Some(search) = page.search.as_mut() {
@@ -334,29 +346,28 @@ impl Sessions {
             self.pager = Some(page);
             return chosen.map_or(Step::Stay, |s| self.select(s));
         }
-        if key.code == KeyCode::Char('/') {
-            self.searching = true;
-            self.loading = Some(Box::pin(async move {
-                page.start_search().await?;
-                Ok(page)
-            }));
-            return Step::Stay;
-        }
-        if matches!(
-            key.code,
-            KeyCode::Up
-                | KeyCode::Down
-                | KeyCode::PageUp
-                | KeyCode::PageDown
-                | KeyCode::Char('j' | 'k' | 'r')
-        ) {
+        use sessions::Direction::{Down, Up};
+        let needs_load = match key.code {
+            KeyCode::Up | KeyCode::Char('k') => !page.step_locally(Up),
+            KeyCode::Down | KeyCode::Char('j') => !page.step_locally(Down),
+            KeyCode::PageUp => page.can_turn(Up),
+            KeyCode::PageDown => page.can_turn(Down),
+            KeyCode::Char('/' | 'r') => true,
+            _ => false,
+        };
+        if needs_load {
+            self.searching = key.code == KeyCode::Char('/');
+            self.visible_page = (!self.searching).then(|| page.page_view());
             let path = self.current.clone();
             self.loading = Some(Box::pin(async move {
                 match key.code {
-                    KeyCode::Up | KeyCode::Char('k') => page.up().await?,
-                    KeyCode::Down | KeyCode::Char('j') => page.down().await?,
-                    KeyCode::PageDown => page.next_page().await?,
-                    KeyCode::PageUp => page.previous_page().await?,
+                    KeyCode::Up | KeyCode::PageUp | KeyCode::Char('k') => {
+                        page.previous_page().await?
+                    }
+                    KeyCode::Down | KeyCode::PageDown | KeyCode::Char('j') => {
+                        page.next_page().await?
+                    }
+                    KeyCode::Char('/') => page.start_search().await?,
                     _ => page.refresh(path.as_deref()).await?,
                 }
                 Ok(page)
@@ -378,13 +389,15 @@ impl Overlay for Sessions {
     }
 
     fn draw(&mut self, frame: &mut Frame) {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .min(i64::MAX as u128) as i64;
         if let Some(pager) = &self.pager {
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis()
-                .min(i64::MAX as u128) as i64;
             pager.draw(frame, self.current.as_deref(), now_ms);
+        } else if let Some(page) = &self.visible_page {
+            page.draw(frame, self.current.as_deref(), now_ms);
         } else {
             let said = self
                 .error
@@ -404,13 +417,12 @@ impl Overlay for Sessions {
         if ctrl(&key, 'c') || ctrl(&key, 's') {
             return Step::Close;
         }
-        if !self.searching
-            && matches!(
-                key.code,
-                KeyCode::Esc | KeyCode::Left | KeyCode::Char('h' | 'q')
-            )
+        // A queued '/' turns subsequent dismissal keys into search input.
+        if self.loading.is_some()
+            && (!self.dismisses(key) || self.pending.iter().any(|k| k.code == KeyCode::Char('/')))
         {
-            return Step::Close;
+            self.pending.push_back(key);
+            return Step::Stay;
         }
         self.page_key(key)
     }
@@ -422,6 +434,7 @@ impl Overlay for Sessions {
             };
             let result = loading.await;
             self.loading = None;
+            self.visible_page = None;
             match result {
                 Ok(pager) => {
                     self.pager = Some(pager);
@@ -987,36 +1000,57 @@ pub fn compact<R>(f: impl FnOnce() -> R) -> R {
 #[cfg(test)]
 mod session_tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use futures_util::FutureExt;
+    use ratatui::{Terminal, backend::TestBackend};
+    use tokio::sync::oneshot;
 
     #[derive(Default)]
     struct Catalog {
         fail: AtomicBool,
+        calls: AtomicUsize,
+        extra: usize,
+        wait: Mutex<Option<oneshot::Receiver<()>>>,
     }
 
     impl link::Sessions for Catalog {
         fn conversations(
             &self,
         ) -> BoxFuture<'static, anyhow::Result<pb::ListConversationsResponse>> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
             let fail = self.fail.load(Ordering::Relaxed);
+            let extra = self.extra;
+            let wait = self.wait.lock().unwrap().take();
             Box::pin(async move {
+                if let Some(wait) = wait {
+                    wait.await.unwrap();
+                }
                 if fail {
                     anyhow::bail!("catalog unavailable");
                 }
+                let mut conversations = vec![
+                    pb::ConversationSummary {
+                        id: "source".into(),
+                        path: Some("/sessions/source.jsonl".into()),
+                        activity: 1,
+                        ..Default::default()
+                    },
+                    pb::ConversationSummary {
+                        id: "fork".into(),
+                        path: Some("/sessions/fork.jsonl".into()),
+                        ..Default::default()
+                    },
+                ];
+                conversations.extend((0..extra).map(|i| pb::ConversationSummary {
+                    id: format!("session-{i}"),
+                    path: Some(format!("/sessions/session-{i}.jsonl")),
+                    activity: -1 - i as i64,
+                    ..Default::default()
+                }));
                 Ok(pb::ListConversationsResponse {
-                    conversations: vec![
-                        pb::ConversationSummary {
-                            id: "source".into(),
-                            path: Some("/sessions/source.jsonl".into()),
-                            activity: 1,
-                            ..Default::default()
-                        },
-                        pb::ConversationSummary {
-                            id: "fork".into(),
-                            path: Some("/sessions/fork.jsonl".into()),
-                            ..Default::default()
-                        },
-                    ],
+                    conversations,
                     ..Default::default()
                 })
             })
@@ -1034,9 +1068,120 @@ mod session_tests {
         }
     }
 
+    fn press(panel: &mut Sessions, code: KeyCode) -> Step {
+        panel.key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn screen(panel: &mut Sessions) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(124, 24)).unwrap();
+        terminal
+            .draw(|frame| compact(|| panel.draw(frame)))
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn row_keys_draw_the_new_selection_immediately_without_a_catalog_call() {
+        let catalog = Arc::new(Catalog::default());
+        let mut panel = Sessions::open(
+            catalog.clone(),
+            pb::InboxSnapshot::default(),
+            std::future::ready(()),
+        );
+        assert_eq!(panel.changed().await, Step::Stay);
+        for (code, selected) in [
+            (KeyCode::Char('k'), "source"),
+            (KeyCode::PageUp, "source"),
+            (KeyCode::Char('j'), "fork"),
+            (KeyCode::Char('j'), "fork"),
+            (KeyCode::PageDown, "fork"),
+            (KeyCode::Up, "source"),
+            (KeyCode::Down, "fork"),
+            (KeyCode::Char('k'), "source"),
+        ] {
+            assert_eq!(press(&mut panel, code), Step::Stay);
+            let text = screen(&mut panel);
+            assert!(text.contains(&format!("❯ {selected}.jsonl")), "{text}");
+            assert!(!text.contains("Loading sessions"));
+            assert!(panel.changed().now_or_never().is_none());
+        }
+        assert_eq!(catalog.calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn page_crossings_keep_the_old_page_visible_and_replay_keys_in_order() {
+        let catalog = Arc::new(Catalog {
+            extra: 50,
+            ..Default::default()
+        });
+        let mut panel = Sessions::open(
+            catalog.clone(),
+            pb::InboxSnapshot {
+                generation: 42,
+                session_path: "/sessions/session-47.jsonl".into(),
+                ..Default::default()
+            },
+            std::future::ready(()),
+        );
+        assert_eq!(panel.changed().await, Step::Stay);
+
+        let (ready, wait) = oneshot::channel();
+        *catalog.wait.lock().unwrap() = Some(wait);
+        assert_eq!(press(&mut panel, KeyCode::Char('j')), Step::Stay);
+        assert!(panel.changed().now_or_never().is_none());
+        let text = screen(&mut panel);
+        assert!(text.contains("❯ ● session-47.jsonl"), "{text}");
+        assert!(text.contains("page 1 · 50/50+"), "{text}");
+        assert!(!text.contains("Loading sessions"));
+
+        // Move to the last row, back twice (across the boundary), then up
+        // one more row before selecting. A load must not overtake any key.
+        for code in [
+            KeyCode::Char('j'),
+            KeyCode::Char('k'),
+            KeyCode::Char('k'),
+            KeyCode::Char('k'),
+            KeyCode::Enter,
+        ] {
+            assert_eq!(press(&mut panel, code), Step::Stay);
+        }
+        ready.send(()).unwrap();
+        assert_eq!(panel.changed().await, Step::Stay);
+        let text = screen(&mut panel);
+        assert!(text.contains("❯ session-48.jsonl"), "{text}");
+        assert!(text.contains("page 2 · 1/2"), "{text}");
+        assert!(!text.contains("Loading sessions"));
+        assert_eq!(
+            panel.changed().await,
+            Step::SelectSession {
+                generation: 42,
+                path: "/sessions/session-46.jsonl".into(),
+            }
+        );
+        assert_eq!(catalog.calls.load(Ordering::Relaxed), 3);
+    }
+
+    #[tokio::test]
+    async fn escape_dismisses_a_loading_picker_even_after_queued_navigation() {
+        let mut panel = Sessions::open(
+            Arc::new(Catalog::default()),
+            pb::InboxSnapshot::default(),
+            std::future::pending(),
+        );
+        assert!(panel.changed().now_or_never().is_none());
+        assert_eq!(press(&mut panel, KeyCode::Char('j')), Step::Stay);
+        assert_eq!(press(&mut panel, KeyCode::Esc), Step::Close);
+    }
+
     #[tokio::test]
     async fn a_selection_queued_during_catalog_load_is_returned_to_the_frontend() {
-        let (saved, wait) = tokio::sync::oneshot::channel();
+        let (saved, wait) = oneshot::channel();
         let mut panel = Sessions::open(
             Arc::new(Catalog::default()),
             pb::InboxSnapshot {
@@ -1045,14 +1190,16 @@ mod session_tests {
             },
             async { wait.await.unwrap() },
         );
-        assert!(futures_util::FutureExt::now_or_never(panel.changed()).is_none());
-        saved.send(()).unwrap();
-        for code in [KeyCode::Down, KeyCode::Enter] {
-            assert_eq!(
-                panel.key(KeyEvent::new(code, KeyModifiers::NONE)),
-                Step::Stay
-            );
+        assert!(panel.changed().now_or_never().is_none());
+        for code in [
+            KeyCode::Char('/'),
+            KeyCode::Esc,
+            KeyCode::Down,
+            KeyCode::Enter,
+        ] {
+            assert_eq!(press(&mut panel, code), Step::Stay);
         }
+        saved.send(()).unwrap();
         assert_eq!(panel.changed().await, Step::Stay);
         assert_eq!(
             panel.changed().await,
@@ -1085,6 +1232,7 @@ mod session_tests {
             panel.error.as_deref(),
             Some("session catalog: catalog unavailable")
         );
+        assert!(screen(&mut panel).contains("catalog unavailable"));
         assert!(panel.pending.is_empty());
         assert_eq!(
             panel.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
