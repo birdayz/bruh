@@ -911,9 +911,9 @@ impl Inbox {
             .collect()
     }
 
-    /// Re-queue durable entries a previous executor left unaccepted, in
-    /// their original order. Entries the journal already accepted are
-    /// forgotten instead: acceptance is keyed by id.
+    /// Restore eligible durable entries in order. The caller includes both
+    /// accepted and discarded IDs in `accepted`; skip those even if removing
+    /// their files fails. Locally blocked requests and live stages stay put.
     pub(crate) fn restore_durable(
         &self,
         store: Arc<dyn crate::session::DurableInbox>,
@@ -1354,8 +1354,8 @@ impl Inbox {
     }
 
     /// Reload the same journal (`Agent::resume` or `Agent::recover`).
-    /// Keep its unaccepted durable entries and their delivery IDs. Entries
-    /// left behind by a previous executor are queued by `restore_durable`.
+    /// Keep queued durable entries and delivery IDs unless accepted or
+    /// discarded. `restore_durable` adds any other eligible entries.
     pub(crate) fn reload_session(&self, accepted: &std::collections::BTreeSet<String>) {
         self.replace_session_identity(None, Some(accepted));
     }

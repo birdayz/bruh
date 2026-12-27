@@ -296,8 +296,8 @@ theorem background_task_accounted (acts : List Act) (t : Task)
 
     No scheduling discipline is assumed: a marker may be drained while its
     task is observed (`Act.drainObserved`). `accept_inbox` runs only between
-    model steps (agent.rs:1959), after every call of the previous response has
-    settled (`run_calls`, agent.rs:2276-2347), and an `Observation` lives only
+    model steps (agent.rs:1967), after every call of the previous response has
+    settled (`run_calls`, agent.rs:2284-2355), and an `Observation` lives only
     inside such a call (crates/core/src/scheduling.rs:101;
     crates/core/src/execution.rs:1560, on a hidden task), so the code does not
     do that today, and the table no longer relies on it. -/

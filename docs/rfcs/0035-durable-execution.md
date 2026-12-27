@@ -258,7 +258,7 @@ for recovery. TLC's properties and the Lean theorems:
 | `LostOnlyEffectful` | `Bruh.Durable.lost_only_when_unsafe`, `Bruh.Durable.cut_off_only_detached`, `Bruh.Durable.refused_only_routed` |
 | `AcceptedOnce` | `Bruh.Durable.Inbox.accepted_once` |
 | `AttemptsBounded` | `Bruh.Durable.attempts_bounded` for the counter, `Bruh.Durable.crash_loop_bounded` and `Bruh.Durable.exhausted_recovery_fails` for the restarts that are not graceful hand-offs |
-| `ParentNotStranded` | `Bruh.Durable.fold_owed`, the journal's half |
+| `ParentNotStranded` | `Bruh.Durable.fold_owed` and `Bruh.Durable.discard_exact`, the journal's half |
 | `TerminalStable` | `Bruh.Durable.terminal_stable` |
 | `CallsAnswered` | `Bruh.Durable.calls_answered` |
 | `LeaseLive`, `SentOnce`, `Settles`, `InputsAccepted`, `RequestAnswered` | none |
@@ -289,7 +289,12 @@ coarse, or out of date, to see what the code does:
    the exact payload without making it runnable. `Replied` follows durable
    transfer. The requester accepts its key in the tool-result batch or on inbox
    delivery, using the existing `InputAccepted` fact. This staged path is not
-   modelled by the original accepted/replied proof.
+   modelled by the original accepted/replied proof. TLA+ also has no
+   `RequestDiscarded` transition: the implementation can fence a specific
+   durable input without accepting it, owe the rejection until `Replied`,
+   and park a request in the current executor if the fence cannot be
+   confirmed. Lean models the journal and inbox sides separately (`Fold`,
+   `Inbox`), not end-to-end delivery of the rejection.
 6. Executors act on `NeedsWork`. In the code they act on the working index, a
    separate derived structure the model does not have. It conservatively
    lists journals that need work: see [the working index](#how-the-implementation-maps-to-the-model).

@@ -851,8 +851,8 @@ impl Agent {
         let fold = self.adopt_fold();
         self.restore_attachment(&fold, false);
         // Keep pending durable input already queued for this journal. The
-        // restore below adds the unaccepted entries that are neither queued
-        // nor owned by a producer still putting them for this conversation.
+        // restore skips accepted and discarded IDs, locally blocked requests,
+        // live stages and entries already queued or owned by a producer.
         let mut suppressed = fold.accepted.clone();
         suppressed.extend(fold.discarded_inputs.iter().cloned());
         self.inbox.reload_session(&suppressed);
