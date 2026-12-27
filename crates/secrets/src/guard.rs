@@ -32,9 +32,11 @@ pub trait SecretOutputGuard: Send + Sync {
 }
 
 /// Deterministic output leak detector checking exact substring, percent-encoded,
-/// Base64 (standard & URL-safe, padded & unpadded), and Hex (lower & upper)
-/// encodings across `Done::text`, `Done::value`, `Done::metadata.notes`, and any
-/// referenced spill files.
+/// JSON-escaped, Base64 (standard & URL-safe, at any offset inside a longer
+/// encoded string) and Hex (lower & upper) encodings across `Done::text`,
+/// `Done::value`, `Done::metadata.notes`, `Done::extras_json` and any referenced
+/// spill files. Base64 and hex are also matched across line breaks and spaces.
+/// Images are not inspected.
 #[derive(Debug, Clone)]
 pub struct DeterministicLeakGuard {
     pub min_bytes: usize,
@@ -88,15 +90,36 @@ impl DeterministicLeakGuard {
             // Exact substring
             push_needle(raw.to_string());
 
-            // Base64 (standard & URL-safe, padded & unpadded)
-            push_needle(base64::engine::general_purpose::STANDARD.encode(bytes));
-            push_needle(base64::engine::general_purpose::STANDARD_NO_PAD.encode(bytes));
-            push_needle(base64::engine::general_purpose::URL_SAFE.encode(bytes));
-            push_needle(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes));
+            // Base64 (standard & URL-safe) at each of the three places the
+            // secret can start inside a longer encoded string: only the
+            // characters its own bytes decide, so padding, a prefix (Basic
+            // auth's "user:") and a trailing newline do not matter.
+            for shift in 0..3 {
+                let mut shifted = Zeroizing::new(vec![0u8; shift]);
+                shifted.extend_from_slice(bytes);
+                let start = (shift * 8).div_ceil(6);
+                let end = shifted.len() * 8 / 6;
+                for engine in [
+                    &base64::engine::general_purpose::STANDARD_NO_PAD,
+                    &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                ] {
+                    let encoded = Zeroizing::new(engine.encode(shifted.as_slice()));
+                    push_needle(encoded[start..end].to_string());
+                }
+            }
 
             // Hex (lowercase & uppercase)
             push_needle(hex::encode(bytes));
             push_needle(hex::encode_upper(bytes));
+
+            // As a JSON string holds it, with non-ASCII kept or escaped.
+            if let Ok(quoted) = serde_json::to_string(raw) {
+                let quoted = Zeroizing::new(quoted);
+                let inner = &quoted[1..quoted.len() - 1];
+                push_needle(inner.to_string());
+                push_needle(inner.replace('/', "\\/"));
+                push_needle(ascii_escaped(inner));
+            }
 
             // Percent-encoded variants (RFC 3986 and form-urlencoded, upper & lower)
             push_needle(percent_encode(bytes, false, true));
@@ -143,6 +166,10 @@ impl SecretOutputGuard for DeterministicLeakGuard {
 
         if !matched && let Ok(value) = output.code_value(false) {
             matched = json_contains_leak(&value, &needles, &raws);
+        }
+
+        if !matched {
+            matched = json_contains_leak(&output.extras_json(), &needles, &raws);
         }
 
         // A file the tool recorded but that cannot be read back unchecked is
@@ -233,6 +260,16 @@ fn text_contains_leak(haystack: &str, needles: &[Zeroizing<String>], raws: &[&[u
             return true;
         }
     }
+    // Encodings get wrapped and spaced (`base64`, `od -tx1`): match them again
+    // with the layout taken out.
+    if haystack.contains(|c: char| c.is_ascii_whitespace() || c == ':') {
+        let joined = Zeroizing::new(without_layout(haystack));
+        if needles.iter().any(|needle| {
+            is_encoded(needle) && joined.contains(needle.as_str())
+        }) {
+            return true;
+        }
+    }
     // Also percent-decode the haystack (handling mixed dialects like encodeURIComponent
     // or partial encoding) and scan for raw secret byte slices.
     if haystack.contains('%') || haystack.contains('+') {
@@ -242,6 +279,52 @@ fn text_contains_leak(haystack: &str, needles: &[Zeroizing<String>], raws: &[&[u
         }
     }
     false
+}
+
+/// Whether a needle is all letters and digits of a base64 or hex alphabet, the
+/// forms that survive having their layout removed.
+fn is_encoded(needle: &str) -> bool {
+    needle
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'-' | b'_'))
+}
+
+/// `text` without whitespace and `:` separators, and without the offset column
+/// `od` starts its lines with.
+fn without_layout(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let mut words = line
+            .split(|c: char| c.is_ascii_whitespace() || c == ':')
+            .filter(|word| !word.is_empty())
+            .peekable();
+        if let Some(first) = words.peek()
+            && first.len() >= 7
+            && first.bytes().all(|b| b.is_ascii_digit())
+            && line.starts_with(first)
+            && line[first.len()..].starts_with(' ')
+        {
+            words.next();
+        }
+        out.extend(words);
+    }
+    out
+}
+
+/// A JSON string body with what is not ASCII written as `\uXXXX`.
+fn ascii_escaped(body: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(body.len());
+    for c in body.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                let _ = write!(out, "\\u{unit:04x}");
+            }
+        }
+    }
+    out
 }
 
 fn bytes_contain_any(haystack: &[u8], needles: &[&[u8]]) -> bool {
@@ -407,7 +490,8 @@ fn spill_file_contains_leak(path: &Path, needles: &[Zeroizing<String>], raws: &[
 
     let max_needle = needles.iter().map(|n| n.len()).max().unwrap_or(0);
     let max_raw = raws.iter().map(|r| r.len()).max().unwrap_or(0);
-    let overlap = max_needle.max(max_raw.saturating_mul(3));
+    // Spaced and wrapped forms are longer than their needle.
+    let overlap = max_needle.saturating_mul(2).max(max_raw.saturating_mul(3)) + 64;
     let chunk_size = SPILL_CHUNK_BYTES.max(overlap);
 
     let mut window: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(overlap + chunk_size));
@@ -554,6 +638,53 @@ mod tests {
             guard.inspect(&ctx, &Done::ok("HTTP 200 OK")).await,
             GuardVerdict::Allow
         );
+    }
+
+    /// Marker values only.
+    #[tokio::test]
+    async fn encoded_wrapped_and_attached_forms_are_blocked() {
+        let secret = "BENIGN\"quoted\\marker\u{e9}";
+        let secrets = vec![resolved("password", FieldKind::Password, secret)];
+        let ctx = GuardContext {
+            agent: "a",
+            tool_name: "bash",
+            secrets: &secrets,
+        };
+        let b64 = |s: String| base64::engine::general_purpose::STANDARD.encode(s);
+        let long = b64(format!("{}{secret}", "p".repeat(48)));
+        let spaced: String = secret.bytes().map(|b| format!(" {b:02x}")).collect();
+        let (head, tail) = spaced.split_at(16 * 3);
+        let commit = bruh_core::tool::Commit {
+            branch: None,
+            hash: "abc1234".into(),
+            subject: format!("x {secret}"),
+            body: String::new(),
+            author: "a".into(),
+            email: String::new(),
+            date: String::new(),
+            files: Vec::new(),
+            files_omitted: 0,
+            added: 0,
+            removed: 0,
+        };
+        for done in [
+            Done::ok(format!("Basic {}", b64(format!("user:{secret}")))),
+            Done::ok(b64(format!("u:{secret}"))),
+            Done::ok(b64(format!("ab{secret}\n"))),
+            Done::ok(format!("{}\n{}", &long[..76], &long[76..])),
+            Done::ok(format!("log: {}", serde_json::to_string(secret).unwrap())),
+            Done::ok(r#"log: "BENIGN\"quoted\\marker\u00e9""#),
+            Done::ok(format!("0000000{head}\n0000020{tail}\n")),
+            Done::ok("(no output)").with_commits(vec![commit]),
+        ] {
+            let text = done.text.clone();
+            let verdict = DeterministicLeakGuard::default().inspect(&ctx, &done).await;
+            assert_ne!(verdict, GuardVerdict::Allow, "{text}");
+        }
+        let verdict = DeterministicLeakGuard::default()
+            .inspect(&ctx, &Done::ok(b64("nothing to see here at all".into())))
+            .await;
+        assert_eq!(verdict, GuardVerdict::Allow);
     }
 
     #[tokio::test]
