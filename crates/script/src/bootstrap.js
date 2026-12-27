@@ -742,7 +742,140 @@
     const op = findPrimary('bash');
     const shQuote = v => {
       const s = String(v);
+      if (v instanceof Uint8Array && s.includes('\ufffd')) {
+        // Only as many replacement characters as the bytes themselves spell.
+        let spelt = 0;
+        for (let i = 0; i + 2 < v.length; i++) if (v[i] === 0xef && v[i + 1] === 0xbf && v[i + 2] === 0xbd) spelt++;
+        if (s.split('\ufffd').length - 1 !== spelt) {
+          throw new TypeError('bash: an interpolated Buffer is not UTF-8 text; pass it on stdin or through a file');
+        }
+      }
       return s === '' ? "''" : "'" + s.replace(/'/g, "'\\''") + "'";
+    };
+
+    // A quoted value is one shell word only where a word may start or go on.
+    // Reads the template's own text and returns the first interpolation that
+    // lands elsewhere, as {index (from 1), where}, or null. Anything it cannot
+    // follow is refused rather than guessed at.
+    const misplacedValue = segments => {
+      const names = {
+        sq: "inside '…' quotes", dq: 'inside "…" quotes', ansi: "inside $'…' quotes",
+        backtick: 'inside backticks', comment: 'inside a comment', heredoc: 'inside a heredoc',
+        arith: 'inside shell arithmetic', param: 'inside a shell ${…} expansion',
+      };
+      const stack = [{ k: 'code', depth: 0 }];
+      // The character before this one in code; '' where a word may start.
+      let prev = '';
+      let heredocs = [];
+      let line = '';
+      let opaque = false;
+      const wordStart = () => prev === '' || ' \t\n;&|()<>'.includes(prev);
+      for (let n = 0; n + 1 < segments.length; n++) {
+        const s = String(segments[n]);
+        let dollar = false;
+        let escape = false;
+        let delimiter = false;
+        let i = 0;
+        while (i < s.length) {
+          const top = stack[stack.length - 1];
+          const c = s[i];
+          const d = s[i + 1];
+          if (top.k === 'sq') {
+            if (c === "'") stack.pop();
+            i++;
+          } else if (top.k === 'comment') {
+            if (c === '\n') stack.pop();
+            else i++;
+          } else if (top.k === 'heredoc') {
+            if (c === '\n') {
+              const { word, tabs } = heredocs[0];
+              if ((tabs ? line.replace(/^\t+/, '') : line) === word) heredocs.shift();
+              line = '';
+              if (!heredocs.length) { stack.pop(); prev = '\n'; }
+            } else line += c;
+            i++;
+          } else if (c === '\\') {
+            if (d === undefined) escape = true;
+            else if (d !== '\n') prev = 'a';
+            i += 2;
+          } else if (top.k === 'ansi' || top.k === 'backtick') {
+            if (c === (top.k === 'ansi' ? "'" : '`')) stack.pop();
+            i++;
+          } else if (c === '$') {
+            // A line continuation may stand between "$" and what it opens.
+            let j = i + 1;
+            while (s[j] === '\\' && s[j + 1] === '\n') j += 2;
+            const next = s[j];
+            prev = 'a';
+            if (next === undefined) { dollar = true; i = j; }
+            else if (next === '(' && s[j + 1] === '(') { stack.push({ k: 'arith', depth: 2, open: '(', close: ')' }); i = j + 2; }
+            else if (next === '(') { stack.push({ k: 'code', depth: 1, sub: true }); prev = ''; i = j + 1; }
+            else if (next === '{') { stack.push({ k: 'param', depth: 1, open: '{', close: '}' }); i = j + 1; }
+            else if (next === '[') { stack.push({ k: 'arith', depth: 1, open: '[', close: ']' }); i = j + 1; }
+            else if (next === "'" && top.k !== 'dq') { stack.push({ k: 'ansi' }); i = j + 1; }
+            else if ('$#?!*@-'.includes(next)) i = j + 1;
+            else i = j;
+          } else if (c === '`') {
+            stack.push({ k: 'backtick' });
+            i++;
+          } else if (top.k === 'dq') {
+            if (c === '"') stack.pop();
+            i++;
+          } else if (c === "'" || c === '"') {
+            stack.push({ k: c === "'" ? 'sq' : 'dq' });
+            prev = 'a';
+            i++;
+          } else if (top.k === 'arith' || top.k === 'param') {
+            if (c === top.open) top.depth++;
+            else if (c === top.close && --top.depth === 0) { stack.pop(); prev = 'a'; }
+            i++;
+          } else if (c === '#' && wordStart()) {
+            stack.push({ k: 'comment' });
+            i++;
+          } else if (c === '(' && d === '(' && wordStart()) {
+            stack.push({ k: 'arith', depth: 2, open: '(', close: ')' });
+            i += 2;
+          } else if (c === '(') {
+            top.depth++;
+            prev = c;
+            i++;
+          } else if (c === ')') {
+            prev = c;
+            if (--top.depth === 0 && top.sub) { stack.pop(); prev = 'a'; }
+            i++;
+          } else if (c === '<' && d === '<' && s[i + 2] === '<') {
+            prev = '<';
+            i += 3;
+          } else if (c === '<' && d === '<') {
+            const found = /^<<(-?)[ \t]*((?:'[^']*'|"[^"]*"|\\.|[^\s;&|()<>'"\\])*)/.exec(s.slice(i));
+            // The template's text ends before the delimiter word does.
+            if (i + found[0].length === s.length) delimiter = true;
+            heredocs.push({ tabs: found[1] === '-', word: found[2].replace(/\\(.)|['"]/g, '$1') });
+            prev = 'a';
+            i += found[0].length;
+          } else if (c === '\n' && heredocs.length) {
+            stack.push({ k: 'heredoc' });
+            line = '';
+            i++;
+          } else {
+            // A "case" pattern's ")" would be taken for the end of "$(".
+            if (c === 'c' && wordStart() && /^case(?!\w)/.test(s.slice(i)) && stack.some(f => f.sub)) opaque = true;
+            prev = c;
+            i++;
+          }
+        }
+        const top = stack[stack.length - 1];
+        const where = top.k !== 'code' ? names[top.k]
+          : stack.some(f => f.k === 'arith') ? names.arith
+          : dollar ? 'right after "$" (for a literal dollar sign write \\\\$ in the template)'
+          : escape ? 'right after a backslash'
+          : delimiter ? 'in a heredoc delimiter'
+          : opaque ? 'after a "case" inside $(…)'
+          : null;
+        if (where) return { index: n + 1, where };
+        prev = 'a';
+      }
+      return null;
     };
     const buildBashPayload = (command, opts) => {
       const payload = { command };
@@ -779,8 +912,16 @@
     const bashFn = (cmdOrStrings, ...rest) => {
       if (Array.isArray(cmdOrStrings) && Array.isArray(cmdOrStrings.raw)) {
         let command = cmdOrStrings[0];
-        for (let i = 0; i < rest.length; i++) {
-          command += shQuote(rest[i]) + cmdOrStrings[i + 1];
+        try {
+          const misplaced = rest.length ? misplacedValue(cmdOrStrings.slice(0, rest.length + 1)) : null;
+          if (misplaced) {
+            throw new TypeError('bash: interpolation ' + misplaced.index + ' of the template is ' + misplaced.where + ', where quoting cannot keep the value from running as shell code. Interpolate a whole argument (--name=${v} and dir/${v} are fine); inside quoted text close the quotes around it, or assign it first (v=${v}; echo "$v").');
+          }
+          for (let i = 0; i < rest.length; i++) {
+            command += shQuote(rest[i]) + cmdOrStrings[i + 1];
+          }
+        } catch (err) {
+          return Promise.reject(err);
         }
         return run({ command });
       }

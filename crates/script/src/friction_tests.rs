@@ -175,6 +175,67 @@ async fn shell_commands_keep_the_backslashes_javascript_would_drop() {
 }
 
 #[tokio::test]
+async fn a_template_value_goes_only_where_quoting_keeps_it_data() {
+    let value = run(r#"
+        const v = '; echo marker';
+        const refused = [];
+        for (const call of [
+            () => bash`echo $${v}`,
+            () => bash`echo \\${v}`,
+            () => bash`echo 'v=${v}'`,
+            () => bash`echo "v=${v}"`,
+            () => bash`echo "a $(date) ${v}"`,
+            () => bash`echo $'a ${v}'`,
+            () => bash`echo \`cat ${v}\``,
+            () => bash`true # ${v}`,
+            () => bash`cat <<EOF
+${v}
+EOF`,
+            () => bash`cat <<'EOF'
+x
+${v}
+EOF`,
+            () => bash`cat <<${v}
+EOF`,
+            () => bash`echo $((1 + ${v}))`,
+            () => bash`((n = ${v}))`,
+            () => bash`echo \${x:-${v}}`,
+            () => bash`echo "$(case a in a) echo "${v}";; esac)"`,
+            () => bash`printf %s ${Buffer.from([0xff, 0x41])}`,
+        ]) {
+            try { await call(); refused.push('ran'); } catch (e) { refused.push(e.name); }
+        }
+        const x = 'X';
+        const ran = [];
+        for (const call of [
+            () => bash`ls ${x} --name=${x} dir/${x}${x} >${x}`,
+            () => bash`echo "$(cat ${x})" '#' "a\"b" $HOME $$ $# ${x}`,
+            () => bash`cat <<EOF >${x}
+body $(date) '
+EOF
+echo a#b ${x} # tail`,
+            () => bash`cat <<-"END"
+	text "
+	END
+echo \\$${x} \\\\${x} <<<${x}`,
+            () => bash`(cd /tmp && ls ${x}); echo \${HOME} $((1+2)) ${x}`,
+            () => bash`printf %s ${Buffer.from('\ufffd ok')}`,
+        ]) {
+            ran.push((await call()).args.command);
+        }
+        return { refused, ran };
+    "#)
+    .await;
+    let refused = value["refused"].as_array().unwrap();
+    for (n, outcome) in refused.iter().enumerate() {
+        assert_eq!(outcome, "TypeError", "case {n}");
+    }
+    assert_eq!(refused.len(), 16);
+    assert_eq!(value["ran"].as_array().unwrap().len(), 6);
+    assert_eq!(value["ran"][0], "ls 'X' --name='X' dir/'X''X' >'X'");
+}
+
+#[tokio::test]
 async fn guessed_argument_shapes_reach_the_tool_as_the_schema_says() {
     let value = run(r#"
         const byString = await sessions.search('tasks panel');
