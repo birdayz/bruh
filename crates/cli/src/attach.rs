@@ -3165,10 +3165,6 @@ impl bruh_tui::link::AgentTable for Link {
     }
 }
 
-/// JPEG quality of a frame the terminal asks for: text
-/// stays crisp, a frame stays small on a socket that is a memory copy away.
-const FRAME_QUALITY: u32 = 85;
-
 /// Browser requests normally follow the terminal route, but an open browser
 /// view pins them so closing after a route change releases its own takeover.
 struct BrowserLink {
@@ -3256,12 +3252,13 @@ impl bruh_tui::BrowserView for BrowserLink {
         &self,
         agent: &str,
         since: Option<String>,
+        quality: u32,
     ) -> BoxFuture<'static, Result<pb::GetBrowserFrameResponse>> {
         let client = self.link.client.clone();
         let request = pb::GetBrowserFrameRequest {
             conversation_id: self.id(),
             agent: agent.to_string(),
-            quality: Some(FRAME_QUALITY),
+            quality: Some(quality),
             since: since.unwrap_or_default(),
             ..Default::default()
         };

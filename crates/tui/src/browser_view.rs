@@ -35,6 +35,7 @@ pub trait BrowserView: Send + Sync {
         &self,
         agent: &str,
         since: Option<String>,
+        quality: u32,
     ) -> BoxFuture<'static, Result<pb::GetBrowserFrameResponse>>;
     fn take_control(&self, agent: &str) -> BoxFuture<'static, Result<()>>;
     fn release_control(&self, agent: &str) -> BoxFuture<'static, Result<()>>;
@@ -45,6 +46,63 @@ pub trait BrowserView: Send + Sync {
         agent: &str,
         events: Vec<pb::BrowserInputEvent>,
     ) -> BoxFuture<'static, Result<()>>;
+}
+
+/// Prefer crisp text, falling back only as far as the old fixed quality.
+#[derive(Default)]
+struct FrameQuality {
+    level: usize,
+    slow: u8,
+    fast: u8,
+    was_unchanged: bool,
+}
+
+impl FrameQuality {
+    // JPEG quality and maximum channel levels. The latter also reduces
+    // sixel traffic when the slow link is the terminal itself (e.g. SSH).
+    const LEVELS: [(u32, usize); 3] = [(100, 101), (92, 24), (85, 12)];
+
+    fn jpeg(&self) -> u32 {
+        Self::LEVELS[self.level].0
+    }
+
+    fn channel_levels(&self) -> usize {
+        Self::LEVELS[self.level].1
+    }
+
+    /// After two unchanged polls, let a still page sharpen. The etag hashes
+    /// the JPEG, so this may fetch one more frame. Clear the slow streak so
+    /// that frame alone cannot lower the quality and change the etag again.
+    fn unchanged(&mut self) {
+        if self.was_unchanged {
+            *self = Self::default();
+        } else {
+            self.was_unchanged = true;
+        }
+    }
+
+    /// Count capture, encoding and terminal backpressure, not idle polls.
+    fn observe(&mut self, elapsed: Duration) {
+        self.was_unchanged = false;
+        if elapsed >= Duration::from_millis(250) {
+            self.fast = 0;
+            self.slow += 1;
+            if self.slow == 2 {
+                self.level = (self.level + 1).min(Self::LEVELS.len() - 1);
+                self.slow = 0;
+            }
+        } else if elapsed <= Duration::from_millis(100) {
+            self.slow = 0;
+            self.fast += 1;
+            if self.fast == 4 {
+                self.level = self.level.saturating_sub(1);
+                self.fast = 0;
+            }
+        } else {
+            self.fast = 0;
+            self.slow = 0;
+        }
+    }
 }
 
 /// Polling an unchanged page backs off to this.
@@ -787,12 +845,17 @@ async fn job<T>(slot: &mut Option<BoxFuture<'static, T>>) -> T {
 fn render(
     frame: Arc<pb::GetBrowserFrameResponse>,
     at: Placement,
-    protocol: Protocol,
+    caps: Caps,
+    channel_levels: usize,
 ) -> Result<Rendered> {
     let image = graphics::decode_scaled(&frame.jpeg, at.width, at.height)?;
-    let picture = match protocol {
+    let picture = match caps.protocol {
         Protocol::Kitty => Picture::Bytes(graphics::kitty(&image, &at)),
-        Protocol::Sixel => Picture::Bytes(graphics::sixel(&image, &at)),
+        Protocol::Sixel => Picture::Bytes(graphics::sixel(
+            &image,
+            &at,
+            caps.sixel_foot.then_some(channel_levels),
+        )),
         Protocol::Blocks => Picture::Blocks(image),
     };
     Ok(Rendered {
@@ -916,6 +979,7 @@ async fn show_browser(
     };
     let caps = caps.unwrap_or(Caps {
         protocol: Protocol::Blocks,
+        sixel_foot: false,
         pixel_mouse: false,
         cell: None,
     });
@@ -977,7 +1041,9 @@ impl BrowserGraphics {
         let mut status_job = status(view, panel);
         // A change arrived while a status was being asked for.
         let mut status_again = false;
+        let mut quality = FrameQuality::default();
         let mut frame_job: Option<BoxFuture<'static, Result<pb::GetBrowserFrameResponse>>> = None;
+        let mut frame_started: Option<Instant> = None;
         let mut render_job: Option<BoxFuture<'static, (String, Result<Rendered>)>> = None;
         let mut input_job: Option<BoxFuture<'static, Result<()>>> = None;
         let mut command_job: Option<BoxFuture<'static, (Command, Result<()>)>> = None;
@@ -1007,13 +1073,15 @@ impl BrowserGraphics {
                         .is_none_or(|(etag, shown)| *etag != frame.etag || *shown != at))
             {
                 rerender = false;
-                let protocol = panel.caps.protocol;
+                let caps = panel.caps;
+                let levels = quality.channel_levels();
                 let etag = frame.etag.clone();
                 render_job = Some(Box::pin(async move {
-                    let rendered = tokio::task::spawn_blocking(move || render(frame, at, protocol))
-                        .await
-                        .map_err(anyhow::Error::from)
-                        .and_then(|r| r);
+                    let rendered =
+                        tokio::task::spawn_blocking(move || render(frame, at, caps, levels))
+                            .await
+                            .map_err(anyhow::Error::from)
+                            .and_then(|r| r);
                     (etag, rendered)
                 }));
             }
@@ -1028,7 +1096,8 @@ impl BrowserGraphics {
                     .filter(|(_, at)| Some(*at) == panel.target)
                     .map(|(etag, _)| etag.clone())
                     .or_else(|| panel.failed.clone());
-                frame_job = Some(view.frame(&panel.agent, since));
+                frame_started = Some(Instant::now());
+                frame_job = Some(view.frame(&panel.agent, since, quality.jpeg()));
                 next_frame = None;
             }
             if input_job.is_none() && panel.mode == Mode::Driving && !panel.pending.is_empty() {
@@ -1121,6 +1190,8 @@ impl BrowserGraphics {
                                 Ok(()) => {
                                     status_job = status(view, panel);
                                     frame_job = None;
+                                    frame_started = None;
+                                    quality = FrameQuality::default();
                                     render_job = None;
                                     input_job = None;
                                     command_job = None;
@@ -1179,6 +1250,8 @@ impl BrowserGraphics {
                     match frame {
                         // The pixels of `since`, still on screen.
                         Ok(frame) if frame.unchanged => {
+                            frame_started = None;
+                            quality.unchanged();
                             idle = (idle * 2).min(IDLE_POLL);
                             next_frame = Some(Instant::now() + idle);
                         }
@@ -1187,6 +1260,7 @@ impl BrowserGraphics {
                             panel.frame = Some(Arc::new(frame));
                         }
                         Err(_) => {
+                            frame_started = None;
                             // Usually the browser closing: the status says.
                             next_frame = Some(Instant::now() + IDLE_POLL);
                             if status_job.is_none() {
@@ -1207,6 +1281,9 @@ impl BrowserGraphics {
                             Self::paint_browser(term, panel)?;
                             if let Some(bytes) = &panel.bytes {
                                 write_picture(bytes)?;
+                            }
+                            if let Some(start) = frame_started.take() {
+                                quality.observe(start.elapsed());
                             }
                         }
                         Ok(_) => rerender = true,
