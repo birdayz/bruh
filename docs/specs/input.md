@@ -404,7 +404,9 @@ its place in the live queue with the rest of the tail.
 Replay restores unaccepted entries from the [durable inbox](session.md). A
 missing durable entry goes before the first live entry with a later durable
 store rank, or at the end if none exists. Replay skips entries that a current
-producer is putting; they follow ordinary enqueue order when the put returns.
+producer is putting. Ordinary pushes enqueue when their put returns; local
+agent sends still need [final admission](agents.md#requests-notes-and-replies)
+and may instead roll back their prepared copy.
 Envelopes that remain deliverable on reload keep their relative order and
 delivery IDs. Other envelopes, such as non-durable runtime notes of the
 previous generation, may be discarded.

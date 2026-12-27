@@ -114,8 +114,10 @@ producers write without holding its lease.
   remembered and applied when it is created.
 
 **Proved** for one journal’s inbox, `InputAccepted` and `RequestDiscarded` at model
-step boundaries, over successful puts, acceptances, discards, failed fences,
-exits, restores and reloads: an entry
+step boundaries, over successful ordinary or admitted local puts, acceptances,
+discards, failed fences, exits, restores and reloads. The proof does not cover
+[local preparations before final admission or after uncertain rollback](agents.md#requests-notes-and-replies).
+Within that scope, an entry
 enters history at most once
 ([`Bruh.Durable.Inbox.accepted_once`](../../proofs/Bruh/Durable/Inbox.lean));
 an entry that was put has been accepted, was dropped on purpose (withdrawn,
@@ -139,9 +141,10 @@ otherwise suppress the input
 The model treats other intentional discards as successful removal. Its inbox
 steps do not model publishing the rejection or resolving the waiting agent.
 Input queued without a copy, because the journal has no durable inbox or the
-write failed before publishing, is not in the model. A failed put still
-queues the live input with its assigned id; a reload drops pending human
-input only if no durable inbox id was assigned for that journal.
+write failed before publishing, is not in the model. For an ordinary push or
+a local message that passes final admission, a failed put still queues the
+live input with its assigned id. A reload drops pending human input only if
+no durable inbox id was assigned for that journal.
 On the journal's side an id is accepted exactly when a decoded `InputAccepted`
 fact names it. A wire `InputAccepted` carrying discard metadata decodes as
 `RequestDiscarded` instead. Nothing undoes acceptance
@@ -165,7 +168,10 @@ putting an entry for that conversation owns enqueueing that id, even if the
 write has made it visible but has not reported success. A reload keeps that
 ownership with the producer, including for generation-scoped input. Replacing
 the conversation invalidates that ownership: a subsequent restore may claim
-the stored entry, in which case the original producer does not enqueue it.
+the stored entry, in which case the original producer does not enqueue it. A
+prepared local agent send additionally requires final admission after the put;
+its temporary ownership keeps same-inbox reload from claiming the copy while
+admission or rollback is still pending.
 
 A history-only copy or fork keeps the source records, but not responsibility
 for its unanswered agent requests. When the source still owes replies, the

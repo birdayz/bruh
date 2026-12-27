@@ -133,6 +133,7 @@ struct Queue {
     next_entry: u64,
     /// The current journal's durable inbox, when it has one.
     durable: Option<Arc<dyn crate::session::DurableInbox>>,
+    durable_epoch: u64,
     putting: HashMap<String, Putting>,
     owned_replies: std::collections::BTreeSet<String>,
     reply_inventory_unknown: bool,
@@ -373,6 +374,11 @@ pub(crate) enum MessageSettlement {
 struct Inner {
     queue: Mutex<Queue>,
     message_settlement: Mutex<()>,
+    agent_message_order: Mutex<()>,
+    // Serialize a restore snapshot through enqueue with deleting a prepared file.
+    prepared_restore: Mutex<()>,
+    #[cfg(test)]
+    prepared_cancel_waiting: Mutex<Option<Arc<Notify>>>,
     #[cfg(test)]
     message_settlement_observer: Mutex<Option<std::sync::mpsc::Sender<MessageSettlement>>>,
     wake: Notify,
@@ -385,6 +391,10 @@ impl Default for Inner {
         Self {
             queue: Mutex::new(Queue::default()),
             message_settlement: Mutex::new(()),
+            agent_message_order: Mutex::new(()),
+            prepared_restore: Mutex::new(()),
+            #[cfg(test)]
+            prepared_cancel_waiting: Mutex::new(None),
             #[cfg(test)]
             message_settlement_observer: Mutex::new(None),
             wake: Notify::new(),
@@ -409,6 +419,60 @@ pub enum PendingInput {
 #[derive(Clone, Default)]
 pub struct Inbox {
     inner: Arc<Inner>,
+}
+
+/// A local agent message prepared for one inbox generation but not runnable yet.
+#[must_use = "publish the prepared input or cancel its durable copy"]
+pub struct PreparedAgentMessage {
+    inbox: Inbox,
+    generation: u64,
+    durable_epoch: u64,
+    input: Option<PluginInput>,
+    stored: Option<Stored>,
+}
+
+impl PreparedAgentMessage {
+    /// Publish without storage I/O. The caller serializes this with installing
+    /// the request obligation. A generation change leaves the copy for cancel.
+    pub fn enqueue(&mut self) -> Option<u64> {
+        let mut queue = self.inbox.inner.queue.lock().unwrap();
+        if queue.generation != self.generation || queue.durable_epoch != self.durable_epoch {
+            return None;
+        }
+        let input = self.input.take().expect("prepared message already admitted");
+        if let Some(stored) = &self.stored {
+            queue.putting.remove(&stored.id);
+        }
+        queue.revision += 1;
+        let id = queue.enqueue_stored(
+            Entry::Plugin { input, generation: self.generation },
+            self.stored.take(),
+        );
+        drop(queue);
+        self.inbox.wake_observers();
+        Some(id.expect("local agent text has a delivery id"))
+    }
+
+    pub fn may_have_durable_copy(&self) -> bool {
+        self.stored.is_some()
+    }
+
+    /// Withdraw before releasing the put reservation. On failure it remains
+    /// hidden from this inbox's reloads; a fresh executor may recover the file.
+    pub fn cancel(self) -> anyhow::Result<()> {
+        if let Some(stored) = self.stored {
+            #[cfg(not(test))]
+            let _restore = self.inbox.inner.prepared_restore.lock().unwrap();
+            #[cfg(test)]
+            let _restore = self.inbox.lock_prepared_cancel();
+            stored.store.cancel_prepared(&stored.id)?;
+            let mut queue = self.inbox.inner.queue.lock().unwrap();
+            queue.putting.remove(&stored.id);
+            anyhow::ensure!(queue.durable_epoch == self.durable_epoch,
+                "the inbox backing changed; a fresh executor may already have read the input");
+        }
+        Ok(())
+    }
 }
 
 impl Inbox {
@@ -861,7 +925,67 @@ impl Inbox {
 
     /// Use `store` as this conversation's durable inbox.
     pub fn set_durable_inbox(&self, store: Option<Arc<dyn crate::session::DurableInbox>>) {
-        self.inner.queue.lock().unwrap().durable = store;
+        let mut queue = self.inner.queue.lock().unwrap();
+        queue.durable_epoch += 1;
+        queue.durable = store;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observe_prepared_cancel(&self, waiting: Arc<Notify>) {
+        *self.inner.prepared_cancel_waiting.lock().unwrap() = Some(waiting);
+    }
+
+    #[cfg(test)]
+    fn lock_prepared_cancel(&self) -> std::sync::MutexGuard<'_, ()> {
+        match self.inner.prepared_restore.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if let Some(waiting) = self.inner.prepared_cancel_waiting.lock().unwrap().as_ref() {
+                    waiting.notify_one();
+                }
+                self.inner.prepared_restore.lock().unwrap()
+            }
+            Err(error) => panic!("prepared input restore lock: {error}"),
+        }
+    }
+
+    /// Serialize only local agent sends to this inbox, not its driver or other targets.
+    pub fn agent_message_order(&self) -> &Mutex<()> {
+        &self.inner.agent_message_order
+    }
+
+    /// Prepare a local send/ask, leaving the put reserved but not queued.
+    /// The caller holds the per-inbox order lock, not the agents table.
+    pub fn prepare_agent_message(
+        &self,
+        generation: u64,
+        text: String,
+        request: Option<crate::session::StoredRequest>,
+    ) -> Option<PreparedAgentMessage> {
+        let mut input = PluginInput::new(text.clone(), Vec::new());
+        input.origin = Some(MessageOrigin::Agent);
+        input.answer_optional = request.is_none();
+        let mut queue = self.inner.queue.lock().unwrap();
+        if queue.generation != generation { return None; }
+        let durable_epoch = queue.durable_epoch;
+        let stored = queue.durable.clone().map(|store| {
+            let id = uuid::Uuid::new_v4().to_string();
+            queue.putting.insert(id.clone(), Putting { store: store.clone(), generation, restored_input: None });
+            Stored { id, request: request.clone(), store }
+        });
+        drop(queue);
+        if let Some(stored) = &stored {
+            // As for other inputs, a put may report failure after publishing
+            // the file. Keep the assigned id through enqueue or cancellation.
+            let _ = stored.store.put(&crate::session::StoredInput {
+                id: stored.id.clone(),
+                seq: durable_seq(),
+                input: crate::session::StoredInputKind::Message {
+                    text, origin: input.origin, answer_optional: input.answer_optional, request,
+                },
+            });
+        }
+        Some(PreparedAgentMessage { inbox: self.clone(), generation, durable_epoch, input: Some(input), stored })
     }
 
     /// Queue a request from another agent that owes `request.from` a reply.
@@ -913,6 +1037,7 @@ impl Inbox {
         store: Arc<dyn crate::session::DurableInbox>,
         accepted: &std::collections::BTreeSet<String>,
     ) -> anyhow::Result<usize> {
+        let _restore = self.inner.prepared_restore.lock().unwrap();
         let mut restored = 0;
         let mut done = Vec::new();
         // Use the handle already shared by producers if one was installed.
@@ -1379,6 +1504,7 @@ impl Inbox {
         let mut queue = self.inner.queue.lock().unwrap();
         if let Some((path, durable)) = session {
             queue.session_path = path;
+            queue.durable_epoch += 1;
             queue.durable = durable;
         }
         let (_, notices) = queue.messages.settle(

@@ -230,17 +230,17 @@ def tasksShutdown : D := .seq terminate (.seq .instant settle)
 /-- `Tasks::interrupt_and_shutdown` (task.rs:1945-1949). -/
 def interruptAndShutdown : D := .seq .instant (.seq terminate (.seq .instant settle))
 
-/-- `retire` (crates/agents/src/lib.rs:524-548) for `n` agents: their scopes
-    terminated at once (lib.rs:528-533), then closed and aborted, then one shared
-    deadline for every driver and worker (lib.rs:540-547). -/
+/-- `retire` (crates/agents/src/lib.rs:535-559) for `n` agents: their scopes
+    terminated at once (lib.rs:539-544), then closed and aborted, then one shared
+    deadline for every driver and worker (lib.rs:551-558). -/
 def retire (n : Nat) : D :=
   .seq (.all n terminate) (.seq .instant (.timeout GRACE (.each n (.seq .unbounded .unbounded))))
 
-/-- `Agents::shutdown` (crates/agents/src/lib.rs:906-911): the slots leave the
+/-- `Agents::shutdown` (crates/agents/src/lib.rs:925-930): the slots leave the
     table and their turns are stopped, neither an await, then `retire`. -/
 def agentsShutdown (n : Nat) : D := retire n
 
-/-- `Agents::suspend` (crates/agents/src/lib.rs:920-942): wait for every
+/-- `Agents::suspend` (crates/agents/src/lib.rs:939-961): wait for every
     driver's acknowledgement under one deadline, then retire. -/
 def agentsSuspend (n : Nat) : D := .seq (.timeout GRACE (.each n .unbounded)) (retire n)
 
@@ -256,7 +256,7 @@ def sessionClose : D :=
     watchers, which share one absolute deadline (`join_or_abort`,
     conversation.rs:3950-3962). Then revoke the scope and close the messaging
     under a fresh deadline (`Registration::close_within` and `Drop`,
-    crates/web/src/session_messaging.rs:1420-1434, 1465-1472). Neither abort
+    crates/web/src/session_messaging.rs:1454-1468, 1499-1506). Neither abort
     waits for the task it stops. An absent watcher or messaging server costs
     nothing, which the timeouts allow.
 

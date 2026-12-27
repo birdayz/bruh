@@ -450,6 +450,10 @@ struct Shared {
     running_gate: Mutex<Option<SettlementGate>>,
     #[cfg(test)]
     before_running_gate: Mutex<Option<SettlementGate>>,
+    #[cfg(test)]
+    send_order_waiting: Mutex<Option<Arc<Notify>>>,
+    #[cfg(test)]
+    before_message_admission: Mutex<Option<MessageAdmissionGate>>,
 }
 
 #[cfg(test)]
@@ -457,6 +461,13 @@ struct SettlementGate {
     name: String,
     entered: Arc<Notify>,
     release: Arc<Notify>,
+}
+
+#[cfg(test)]
+struct MessageAdmissionGate {
+    name: String,
+    entered: Arc<Notify>,
+    release: std::sync::mpsc::Receiver<()>,
 }
 
 #[cfg(test)]
@@ -732,6 +743,10 @@ struct Slot {
 }
 
 impl Slot {
+    fn request_watermark(&self) -> u64 {
+        self.pending.iter().map(|request| request.id).max().unwrap_or(0)
+    }
+
     fn current_spec(&self) -> Spec {
         let settings = self
             .inbox
@@ -863,6 +878,10 @@ impl Agents {
             running_gate: Mutex::new(None),
             #[cfg(test)]
             before_running_gate: Mutex::new(None),
+            #[cfg(test)]
+            send_order_waiting: Mutex::new(None),
+            #[cfg(test)]
+            before_message_admission: Mutex::new(None),
         });
         Agents {
             _owner: Some(Arc::new(Owner(shared.clone()))),
@@ -2025,8 +2044,9 @@ impl Agents {
     /// request whose answer is awaited rather than queued to `from`'s inbox:
     /// see [`Answer`] for where the answer goes and when it rejects. The
     /// request is queued, exactly as [`Self::send`] queues one, before this
-    /// returns. Refused, with nothing queued, when `to` is not a descendant (a
-    /// note has no answer) or is paused.
+    /// returns successfully. A non-descendant or already-paused target is
+    /// refused before preparation. A later refusal may instead report
+    /// uncertainty if durable rollback cannot exclude delivery.
     pub fn ask(&self, from: &str, to: &str, message: &str) -> Result<Answer> {
         self.ask_at(from, to, message, None)
     }
@@ -2069,73 +2089,133 @@ impl Agents {
         if from == to {
             bail!("an agent cannot send to itself");
         }
-        let mut table = self.shared.table.lock().unwrap();
-        check_life(&table, from, life).context("message not queued")?;
-        let Some(inbox) = inbox_of(&table, to) else {
-            return Err(missing(&table, to));
+        let reject_paused = |table: &Table| -> Result<()> {
+            if let Some(slot) = table.slots.iter().find(|slot| slot.spec.name == to)
+                && let State::Paused(reason) = &slot.state
+            {
+                bail!("request not queued: {to} paused after {reason}; it resumes when the user speaks");
+            }
+            Ok(())
         };
-        let request = is_descendant(&table, to, from);
+        let (inbox, generation, target_generation, target_life, requester_life, request) = {
+            let table = self.shared.table.lock().unwrap();
+            check_life(&table, from, life).context("message not queued")?;
+            let inbox = inbox_of(&table, to).ok_or_else(|| missing(&table, to))?;
+            let incarnation = |name| {
+                table.slots.iter().find(|slot| slot.spec.name == name).map(|slot| Life {
+                    generation: table.generation, serial: slot.life,
+                })
+            };
+            let target_generation = if to == ROOT { table.root_generation } else { inbox.snapshot().generation };
+            let request = is_descendant(&table, to, from);
+            if request { reject_paused(&table)?; }
+            (inbox, table.generation, target_generation, incarnation(to), incarnation(from), request)
+        };
         if awaited.is_some() && !request {
             bail!(
                 "only an agent below `{from}` answers; `{to}` is not, so a message to it is a \
                  note, which nothing answers"
             );
         }
-        let sent = if request {
-            if let Some(slot) = table.slots.iter().find(|slot| slot.spec.name == to)
-                && let State::Paused(reason) = &slot.state
-            {
-                bail!(
-                    "request not queued: {to} paused after {reason}; it resumes when the user speaks"
-                );
+        // Never wait on another send (or do storage I/O) under the table lock.
+        let order = inbox.agent_message_order();
+        #[cfg(not(test))]
+        let _ordered = order.lock().unwrap();
+        #[cfg(test)]
+        let _ordered = match order.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if let Some(waiting) = self.shared.send_order_waiting.lock().unwrap().as_ref() {
+                    waiting.notify_one();
+                }
+                order.lock().unwrap()
             }
-            table.next_request += 1;
-            let id = table.next_request;
-            // Under the table lock: a turn cannot settle between these two.
-            // Kept in the target's durable inbox as a request: its acceptance
-            // records that the reply is owed, whoever executes the agent then.
-            let owed = bruh_core::session::StoredRequest {
-                from: from.to_string(),
-                id: id.to_string(),
-            };
-            let input = deliver(
-                &inbox,
-                format!("[request #{id} from {from}]\n{text}"),
-                None,
-                false,
-                Some(owed),
-            );
-            let slot = slot_mut(&mut table, to).expect("a descendant has a slot");
-            slot.pending.push(Request {
-                id,
-                from: from.to_string(),
-                input,
-                waiter: awaited.map(|cell| answer::Waiter::new(cell, to)),
-                carried: false,
-                held: None,
-            });
-            publish_requests(slot);
-            Sent::Request { id }
-        } else {
-            deliver(
-                &inbox,
-                format!("[note from {from}]\n{text}"),
-                (to == ROOT).then_some(table.root_generation),
-                true,
-                None,
-            );
-            Sent::Note
+            Err(error) => panic!("agent message order lock: {error}"),
         };
-        let generation = table.generation;
-        let requester_life = table
-            .slots
-            .iter()
-            .find(|slot| slot.spec.name == from)
-            .map(|slot| Life {
-                generation,
-                serial: slot.life,
-            });
-        drop(table);
+        let validate = |table: &Table| -> Result<()> {
+            anyhow::ensure!(
+                !self.shared.closed.load(std::sync::atomic::Ordering::Acquire) && !table.suspending,
+                "message not queued: the session's agents have been shut down"
+            );
+            anyhow::ensure!(table.generation == generation, "message not queued: conversation changed");
+            check_life(table, from, requester_life.or(life)).context("message not queued")?;
+            if let Some(target_life) = target_life {
+                check_life(table, to, Some(target_life)).context("message not queued: target changed")?;
+            }
+            if request { reject_paused(table)?; }
+            Ok(())
+        };
+        let id = {
+            let mut table = self.shared.table.lock().unwrap();
+            validate(&table)?;
+            request.then(|| {
+                table.next_request += 1;
+                table.next_request
+            })
+        };
+        let (body, owed) = match id {
+            Some(id) => (
+                format!("[request #{id} from {from}]\n{text}"),
+                Some(bruh_core::session::StoredRequest { from: from.to_owned(), id: id.to_string() }),
+            ),
+            None => (format!("[note from {from}]\n{text}"), None),
+        };
+        let mut prepared = inbox.prepare_agent_message(target_generation, body, owed)
+            .context("message not queued: target conversation changed")?;
+        #[cfg(test)]
+        {
+            let gate = {
+                let mut gate = self.shared.before_message_admission.lock().unwrap();
+                if gate.as_ref().is_some_and(|gate| gate.name == to) { gate.take() } else { None }
+            };
+            if let Some(gate) = gate {
+                gate.entered.notify_one();
+                gate.release.recv_timeout(Duration::from_secs(15)).expect("message admission not released");
+            }
+        }
+        let admitting = (|| -> Result<Sent> {
+            let mut table = self.shared.table.lock().unwrap();
+            validate(&table)?;
+            let input = prepared.enqueue().context("message not queued: target conversation changed")?;
+            if let Some(id) = id {
+                let slot = slot_mut(&mut table, to).expect("validated request target");
+                slot.pending.push(Request {
+                    id,
+                    from: from.to_owned(),
+                    input: Some(input),
+                    waiter: awaited.map(|cell| answer::Waiter::new(cell, to)),
+                    carried: false,
+                    held: None,
+                });
+                publish_requests(slot);
+                Ok(Sent::Request { id })
+            } else {
+                Ok(Sent::Note)
+            }
+        })();
+        let sent = match admitting {
+            Ok(sent) => sent,
+            Err(refusal) => {
+                let durable = prepared.may_have_durable_copy();
+                if let Err(cleanup) = prepared.cancel() {
+                    return Err(bruh_core::diagnostics::attach(
+                        cleanup,
+                        "message admission is uncertain: durable cleanup failed to confirm nondelivery; the target may recover the message after reopening",
+                        format!("Admission refused after prepare: {refusal:#}"),
+                    ));
+                }
+                if durable {
+                    let table = self.shared.table.lock().unwrap();
+                    let retired = table.generation != generation || table.suspending
+                        || self.shared.closed.load(std::sync::atomic::Ordering::Acquire)
+                        || target_life.is_some_and(|life| check_life(&table, to, Some(life)).is_err());
+                    if retired {
+                        bail!("message admission is uncertain: the target retired during durable preparation and may already have recovered it ({refusal})");
+                    }
+                }
+                return Err(refusal);
+            }
+        };
         self.touch();
         Ok((sent, generation, requester_life))
     }
@@ -2835,10 +2915,10 @@ fn cancel_matching_requests(
 
 // True when the stop settled idle work without involving a driver turn.
 fn signal_stop(table: &mut Table, name: &str) -> bool {
-    let through = table.next_request;
     let Some(slot) = slot_mut(table, name) else {
         return false;
     };
+    let through = slot.request_watermark();
     if slot.state == State::Running {
         slot.stop.notify_waiters();
     } else if !matches!(slot.state, State::Paused(_)) {
@@ -3517,7 +3597,6 @@ async fn drive(
             if table.generation != generation {
                 break 'start None;
             }
-            let published_through = table.next_request;
             let Some(slot) = slot_mut(&mut table, &name) else {
                 break 'start None;
             };
@@ -3551,7 +3630,7 @@ async fn drive(
                     .pending
                     .iter()
                     .any(|request| request.carried || request.held.is_some());
-                let stop_through = slot.idle_stop_through.take().unwrap_or(published_through);
+                let stop_through = slot.idle_stop_through.take().unwrap_or_else(|| slot.request_watermark());
                 Some((false, inherited_request, stop_through))
             }
         };

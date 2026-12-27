@@ -1,6 +1,8 @@
 //! Durable execution (RFC 0035): what a turn writes ahead, what a host
 //! shutdown leaves, and how a cut-off turn continues.
 
+use std::time::Duration;
+
 use super::*;
 use crate::durable::{Durable, Fact, LOST, MAX_ATTEMPTS, Outcome};
 use crate::session::{DurableInbox, StoredInput, StoredInputKind};
@@ -936,6 +938,57 @@ fn input_left_behind_is_restored_once() {
         ["waiting"],
         "the accepted entry is forgotten, the waiting one kept until accepted"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reload_snapshot_cannot_enqueue_a_preparation_cancelled_after_listing() {
+    struct GatedList {
+        disk: MemoryInbox,
+        listed: tokio::sync::Notify,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+    impl DurableInbox for GatedList {
+        fn put(&self, input: &StoredInput) -> Result<()> { self.disk.put(input) }
+        fn remove(&self, ids: &[String]) -> Result<()> { self.disk.remove(ids) }
+        fn list(&self) -> Result<Vec<StoredInput>> {
+            let snapshot = self.disk.list()?;
+            if !snapshot.is_empty() {
+                self.listed.notify_one();
+                self.release.lock().unwrap().recv_timeout(Duration::from_secs(10))?;
+            }
+            Ok(snapshot)
+        }
+    }
+
+    let (release, receiving) = std::sync::mpsc::channel();
+    let store = Arc::new(GatedList {
+        disk: MemoryInbox::default(), listed: tokio::sync::Notify::new(), release: Mutex::new(receiving),
+    });
+    let agent = agent(Script::new(vec![])).with_session(Box::new(WithInbox(
+        RecordingSession::default(), store.clone(),
+    )));
+    let inbox = agent.inbox();
+    let mut prepared = inbox.prepare_agent_message(inbox.generation(), "prepared note".into(), None).unwrap();
+    assert!(inbox.is_empty());
+    let reload = tokio::task::spawn_blocking(move || {
+        let mut agent = agent;
+        agent.resume(Vec::new()).unwrap();
+    });
+    tokio::time::timeout(Duration::from_secs(5), store.listed.notified()).await.unwrap();
+    assert!(prepared.enqueue().is_none(), "generation changed before the snapshot");
+    let contended = Arc::new(tokio::sync::Notify::new());
+    inbox.observe_prepared_cancel(contended.clone());
+    let mut rollback = tokio::task::spawn_blocking(move || prepared.cancel());
+    tokio::select! {
+        biased;
+        result = &mut rollback => panic!("rollback bypassed the restore snapshot: {result:?}"),
+        waiting = tokio::time::timeout(Duration::from_secs(5), contended.notified()) => waiting.unwrap(),
+    }
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), reload).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), rollback).await.unwrap().unwrap().unwrap();
+    assert!(inbox.is_empty(), "the stale snapshot never publishes the prepared note");
+    assert!(store.disk.list().unwrap().is_empty());
 }
 
 #[tokio::test]

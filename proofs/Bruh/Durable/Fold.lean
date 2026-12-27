@@ -165,7 +165,7 @@ progress. `Suspended` resets it too (`crates/core/src/durable.rs:182-183`): only
 exits that are not a graceful hand-off count toward the bound.
 
 Compaction is taken to change no unanswered call: it is only committed over
-complete history (`commit_projection`, `crates/core/src/agent.rs:3790-3824`, refuses malformed
+complete history (`commit_projection`, `crates/core/src/agent.rs:3805-3839`, refuses malformed
 history; `State::replace_history`, `crates/core/src/state.rs:279-289`, refuses while tools
 run), so the calls it drops are answered ones. -/
 def D.apply (d : D) : Rec → D

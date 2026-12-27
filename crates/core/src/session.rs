@@ -266,6 +266,11 @@ pub trait DurableInbox: Send + Sync {
     fn put(&self, input: &StoredInput) -> Result<()>;
     /// Forget accepted entries. Missing ids are not an error.
     fn remove(&self, ids: &[String]) -> Result<()>;
+    /// Roll back an unaccepted prepare. A handle that cannot verify absence
+    /// (for example after its backing writer retires) must return an error.
+    fn cancel_prepared(&self, id: &str) -> Result<()> {
+        self.remove(&[id.to_owned()])
+    }
     /// Every entry, in enqueue order.
     fn list(&self) -> Result<Vec<StoredInput>>;
 }

@@ -363,6 +363,17 @@ impl crate::session::DurableInbox for DeferredInbox {
         Ok(())
     }
 
+    fn cancel_prepared(&self, id: &str) -> Result<()> {
+        let state = self.0.upgrade()
+            .context("cannot verify prepared inbox cleanup after deferred writer retirement")?;
+        let backing = {
+            let state = lock(&state);
+            let Some(inner) = &state.inner else { return Ok(()) };
+            inner.durable_inbox().context("cannot verify prepared inbox cleanup without a backing inbox")?
+        };
+        backing.cancel_prepared(id)
+    }
+
     fn list(&self) -> Result<Vec<crate::session::StoredInput>> {
         self.inner().map_or_else(|| Ok(Vec::new()), |inbox| inbox.list())
     }
@@ -543,6 +554,7 @@ mod tests {
         /// The number of committed groups at each attempted mark.
         Mutex<Vec<usize>>,
         std::sync::atomic::AtomicBool,
+        Mutex<Option<Arc<dyn crate::session::DurableInbox>>>,
     );
 
     struct EmptyInbox;
@@ -581,7 +593,7 @@ mod tests {
             Ok(())
         }
         fn durable_inbox(&self) -> Option<Arc<dyn crate::session::DurableInbox>> {
-            Some(Arc::new(EmptyInbox))
+            Some(self.0.5.lock().unwrap().clone().unwrap_or_else(|| Arc::new(EmptyInbox)))
         }
         fn set_working(&mut self, working: bool) -> Result<()> {
             let groups = self.0.0.lock().unwrap()[&self.1].0.len();
@@ -705,6 +717,48 @@ mod tests {
             groups[0].as_slice(),
             [SessionRecord::Usage(_), SessionRecord::Item(_)]
         ));
+    }
+
+    #[test]
+    fn prepared_cleanup_cannot_succeed_after_a_deferred_writer_retires_during_put() {
+        use crate::session::{DurableInbox, StoredInput, StoredInputKind};
+        struct GatedInbox {
+            saved: Mutex<Vec<StoredInput>>,
+            entered: std::sync::mpsc::Sender<()>,
+            release: Mutex<std::sync::mpsc::Receiver<()>>,
+        }
+        impl DurableInbox for GatedInbox {
+            fn put(&self, input: &StoredInput) -> Result<()> {
+                self.entered.send(())?;
+                self.release.lock().unwrap().recv_timeout(std::time::Duration::from_secs(5))?;
+                self.saved.lock().unwrap().push(input.clone());
+                Ok(())
+            }
+            fn remove(&self, ids: &[String]) -> Result<()> {
+                self.saved.lock().unwrap().retain(|input| !ids.contains(&input.id));
+                Ok(())
+            }
+            fn list(&self) -> Result<Vec<StoredInput>> { Ok(self.saved.lock().unwrap().clone()) }
+        }
+        let (memory, mut writer, _, _) = setup();
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let (release, receiving) = std::sync::mpsc::channel();
+        let backing = Arc::new(GatedInbox { saved: Mutex::default(), entered, release: Mutex::new(receiving) });
+        *memory.5.lock().unwrap() = Some(backing.clone());
+        writer.prepare_working().unwrap();
+        let handle = writer.durable_inbox().unwrap();
+        let sending = std::thread::spawn({
+            let handle = handle.clone();
+            move || handle.put(&StoredInput {
+                id: "send".into(), seq: 1, input: StoredInputKind::User { text: "prepared".into() },
+            })
+        });
+        waiting.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        drop(writer);
+        release.send(()).unwrap();
+        sending.join().unwrap().unwrap();
+        assert!(handle.cancel_prepared("send").is_err());
+        assert_eq!(backing.list().unwrap().len(), 1);
     }
 
     #[test]

@@ -2,6 +2,7 @@ use super::*;
 use bruh_core::mock::{Mock, Script};
 use bruh_core::tool::ToolCtx;
 
+mod admission;
 mod awaits;
 mod diagnostics;
 mod durable;

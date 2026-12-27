@@ -136,6 +136,19 @@ and compaction look past them for the human's request. If a child's base history
 has no human input, compaction preserves its latest non-checkpoint user-role
 input instead, allowing agent-only conversations to checkpoint long tool loops.
 
+Local `send` and `ask` serialize preparation and enqueue per target inbox. A
+durable put prepares the message without holding the agents table or waking the
+recipient. Admission rechecks the sender and target incarnations and pause state
+under the table lock, then publishes the input and its request obligation
+together. Stop cutoffs use admitted requests, not numbers reserved by puts still
+in flight. A refused admission withdraws its prepared durable copy outside the
+table; if that cleanup fails, the caller gets an uncertain admission error, not
+a definitive refusal, because reopening may recover the copy. A target handoff
+that may have exposed a prepared file to a fresh executor is also uncertain,
+even when unlink succeeds. Within one inbox, restore and rollback exclude each
+other so a stale directory snapshot cannot publish a cancelled preparation. If
+final admission succeeds, an earlier put failure retains best-effort queue semantics.
+
 Delivery uses the target's inbox ([input](input.md)): at its next safe step
 boundary if running, as a new turn if idle. Queue acceptance is not model
 delivery; acknowledgements say queued. Foreground tools and blocking collection
@@ -208,7 +221,12 @@ and an owed request is held for a task, carried by a continued turn, still
 queued, or being served by the running turn
 ([`Bruh.Loop.Requests.owed_request_reachable`](../../proofs/Bruh/Loop/Requests.lean)).
 The model is the agent's slot in the table, each step one critical section of
-the table's lock. It hides message text and what a turn does. If plugin preflight refuses a
+the table's lock. It counts admissions to that slot, not global request numbers.
+A send enters the model at enqueue, not reservation: per-inbox serialization
+keeps later sends from overtaking it. Gaps from other slots or failed sends
+therefore do not affect the Stop comparison. The proof does not cover recovery
+of an uncertain admission. It hides message text and what a turn does.
+If plugin preflight refuses a
 durable request in the current conversation, commit its exact input identity
 and rejection before removing it. The requester is owed the rejection, not the
 turn’s final. The slot proof excludes this path and requests parked after a
