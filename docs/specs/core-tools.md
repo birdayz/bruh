@@ -675,9 +675,14 @@ excerpt and the errors are those of `edits`.
   is an error listing the lines; an `@@ <line>` (itself required to match
   once) is how the format disambiguates, so a hunk after one takes the first
   match after it. Context lines keep the file's text, so a whitespace-tolerant
-  match does not rewrite them; new lines take the file's line ending. A hunk
+  match does not rewrite them. They keep their line endings too; an added line
+  takes the ending of the line it replaces, or else of the line before it,
+  whether the file ends in a newline is unchanged, and a BOM is not part of
+  the first line. A hunk
   with no old lines inserts after its `@@` line, or at the end of the file.
-  A trailing blank context line that does not match is dropped, as Codex does.
+  A trailing blank context line that does not match is dropped, as Codex does
+  (a blank line to remove must be there). A patch that would write a file and
+  another one inside it is refused.
   `Add File` and `Move to` refuse destinations already present during planning.
 - **SEARCH/REPLACE blocks** (aider): an optional file name line and fence,
   `<<<<<<< SEARCH`, the exact lines, `=======`, the new lines,
@@ -685,7 +690,7 @@ excerpt and the errors are those of `edits`.
   is an exact substring that must occur once in the file as it was read (not
   in the result of the previous block, unlike aider), or, found nowhere
   exactly, may match once with its indentation shifted, as `old` may
-  ([matching](#matching)); a LF block matches a CRLF file with CRLF. An empty
+  ([matching](#matching)); line endings follow [encoding](#encoding). An empty
   SEARCH appends to an existing text file, or creates one only if the read
   reports that it is missing and nothing, not even a dangling symlink, is at
   its path. Other read errors, including invalid UTF-8 and
@@ -712,7 +717,8 @@ summary (`… from 2 hunks, at lines 4, 17`) with its excerpt, `created …`, or
 
 Layered. Each layer only runs if the one above found nothing.
 
-1. **Exact.** Byte-for-byte substring of the file. **implemented**
+1. **Exact.** Substring of the file, byte for byte but for line breaks
+   ([encoding](#encoding)). **implemented**
 2. **Indentation shifted** (`exact-feedback` only, not with `replace_all`).
    **implemented.** `old` matches a run of whole file lines once their common
    leading whitespace is removed from both: every non-blank line differs from
@@ -733,9 +739,8 @@ Layered. Each layer only runs if the one above found nothing.
    applied, and the miss is reported as usual, its first sentence adding that
    the shifted match exists and that `new` has a line shallower than old's
    indentation (for a SEARCH/REPLACE block: the REPLACE text has a line
-   shallower than the SEARCH text's indentation). There is no special rule for column 0. Lines compare without their line endings, so a
-   SEARCH block put into a CRLF file's endings matches too, and a CRLF file
-   gets CRLF lines. The offset is reported in spaces only when both
+   shallower than the SEARCH text's indentation). There is no special rule for column 0. Lines compare without their line endings, so an
+   `old` written with `\r\n` matches too, and a CRLF file gets CRLF lines. The offset is reported in spaces only when both
    indentations are all spaces; otherwise the note names both.
    Exactly one such region is applied, and the result says so on the line
    after the summary: `` `old` matched with its indentation shifted by -2
@@ -758,7 +763,7 @@ Layered. Each layer only runs if the one above found nothing.
 
 Exact matching (layer 1) is substring, not line-anchored: `old` need not start
 at a line boundary, and a partial indent matches the tail of a deeper one. This
-surprises people; it is `str::replace` with a uniqueness check, and the test named
+surprises people; it is a substring replace with a uniqueness check, and the test named
 `matching_is_substring_not_line_anchored` pins it.
 
 If layer 2 or 3 matched, say so in the result — `matched with its indentation
@@ -773,13 +778,17 @@ punctuation of the whole file.
 ### Rules
 
 - `old` must be **unique** unless `replace_all` is set. Two matches is an
-  error naming the count, not a guess. **implemented**
+  error naming the count, not a guess; overlapping matches count (`ana` is
+  twice in `banana`). `replace_all` replaces the non-overlapping matches from
+  the start. **implemented**
 - `old` must not be empty. `"".matches(s)` hits between every character, so an
   empty `old` would splice `new` through the entire file. The model wanted
   `write`. **implemented**
 - `old == new` is an error. **implemented**
 - A result identical to the original is an error, even when a match was found —
-  it means the edit did not do what the model thought. **intended**
+  it means the edit did not do what the model thought. That includes a batch or
+  a patch whose changes cancel out; a `Move to` may leave the text as it is.
+  **implemented**
 
 ### Batching
 
@@ -823,12 +832,19 @@ computer's buffered stream rewrite and unwritable-directory exception, see
 
 ### Encoding
 
-**intended.** Read → strip BOM, normalize CRLF to LF. Write → restore the
-original line ending and BOM.
+**implemented.** Bytes a call does not replace never change: the file is not
+normalized, so mixed line endings and a BOM stay as they are.
 
-Without this, a model's LF `old` never matches a CRLF file for any fragment
+Without some help a model's LF `old` never matches a CRLF file for any fragment
 spanning a newline, and the tool reports "not found" on text the model can
-plainly see. Line ending is detected from the file, not the platform.
+plainly see. So a line break in an `old` (or SEARCH text) written without `\r`
+also matches `\r\n`, and the line breaks of `new` then take the endings of the
+text it replaces: lines `new` keeps at the start or end of `old` keep their own,
+others take them in order, and where nothing replaced has a line break, that of
+the line. An `old` containing `\r` is matched byte for byte, and when either
+side contains `\r`, `new` is written as it is. These two rules are the exact
+match's: an indentation-shifted one ignores line endings and writes the file's.
+Line endings are read from the file, not the platform.
 
 ### Result
 
