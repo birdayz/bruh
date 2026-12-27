@@ -10,16 +10,16 @@ What is modelled
   cannot end its turn or answer its own requesters before the answer comes: a foreground script
   awaits it (`agents.ask`, `agents.spawn` with `wait: true`: crates/agents/src/script.rs:383-424,
   crates/agents/src/answer.rs), or the requester's requests are held for the background script
-  that awaits it (crates/agents/src/lib.rs:3921, 3950-3973).
+  that awaits it (crates/agents/src/lib.rs:3924, 3953-3976).
 * An agent is *active* while its turn runs or it holds requests for a task.
 * `ask`: only with the guard. In one session the guard is "the target is below the requester in
-  the tree" (`Agents::queue`, crates/agents/src/lib.rs:2074-2080, `is_descendant`,
-  lib.rs:3034-3047), which makes the target strictly deeper (`depth_of`, lib.rs:2980-2989;
-  creation sets `depth = depth_of(creator) + 1`, lib.rs:1607). Across sessions the only guard is
+  the tree" (`Agents::queue`, crates/agents/src/lib.rs:2077-2083, `is_descendant`,
+  lib.rs:3037-3050), which makes the target strictly deeper (`depth_of`, lib.rs:2983-2992;
+  creation sets `depth = depth_of(creator) + 1`, lib.rs:1610). Across sessions the only guard is
   "not itself" (`Inbox::admit_message`, crates/core/src/inbox.rs:490-492).
 * `start` / `accept`: the target's turn takes queued requests at a boundary (at least one).
 * `finish`: an agent with no blocking wait of its own releases every consumed request
-  (crates/agents/src/lib.rs:3950-3980, 4066-4090). A task hold spans turns. Keeping it is not
+  (crates/agents/src/lib.rs:3953-3983, 4069-4093). A task hold spans turns. Keeping it is not
   a graph step; accepting another request while held is `accept`, not `start`.
 * `timeout`: a wait stops blocking its requester because its script reached a deadline or was
   handed to the background without holding the requester’s replies (`FOREGROUND_WAIT` = 120 s, crates/core/src/tool.rs:1137,
@@ -33,7 +33,7 @@ What the model hides, and the assumptions the theorems rest on
 * Task termination and the wake to release held work are assumed, not timed. No bound on
   repeated holds is proved. A held forward is not a numbered request or a blocking wait.
 * Failure, pause and deletion can remove waits. A late Stop leaves unread requests queued
-  (crates/agents/src/lib.rs:3909-3928, 4111-4114). The graph does not model cancellation or
+  (crates/agents/src/lib.rs:3912-3931, 4114-4117). The graph does not model cancellation or
   loss of wakeups; a surviving dependency must separately cease blocking before `finish`.
 * A blocking `tasks collect` and a held request have no deadline of their own
   (crates/core/src/tool.rs:1472-1490): they are `blocking` waits without `timeout` unless the
@@ -43,7 +43,7 @@ What the model hides, and the assumptions the theorems rest on
 namespace Bruh.Loop.Deadlock
 
 /-- One awaited request: a `Request` whose `Waiter` an `Answer` holds
-(crates/agents/src/lib.rs:752-767, crates/agents/src/answer.rs:88-127). -/
+(crates/agents/src/lib.rs:765-780, crates/agents/src/answer.rs:88-127). -/
 structure Wait where
   requester : Nat
   target : Nat
@@ -53,7 +53,7 @@ structure Wait where
   consumed : Bool
   deriving DecidableEq, Repr
 
-/-- The agents table as far as waiting goes (crates/agents/src/lib.rs:564-596, 677-719). -/
+/-- The agents table as far as waiting goes (crates/agents/src/lib.rs:577-609, 690-732). -/
 structure Sys where
   /-- Requests agents can still send. -/
   fuel : Nat
@@ -65,13 +65,13 @@ structure Sys where
 def Sys.quiescent (s : Sys) : Prop := s.active = [] ∧ s.waits = []
 
 /-- The target's turn consumes the selected queued requests addressed to it
-(crates/core/src/agent.rs:3067-3134; recorded at crates/agents/src/lib.rs:3267-3277). -/
+(crates/core/src/agent.rs:3067-3134; recorded at crates/agents/src/lib.rs:3270-3280). -/
 def consume (b : Nat) (sel : Wait → Bool) (w : Wait) : Wait :=
   if w.target = b ∧ w.consumed = false ∧ sel w = true then { w with consumed := true } else w
 
 /-- The transitions. `guard a b`: `a` may await `b`. `deadlines`: waits can time out.
-`ask`: crates/agents/src/lib.rs:2058-2138; `start`, `accept`: lib.rs:3512-3554 and
-crates/core/src/agent.rs:3019-3174; `finish`: lib.rs:3950-3980, 4066-4090; `timeout`:
+`ask`: crates/agents/src/lib.rs:2061-2141; `start`, `accept`: lib.rs:3515-3557 and
+crates/core/src/agent.rs:3019-3174; `finish`: lib.rs:3953-3983, 4069-4093; `timeout`:
 crates/core/src/scheduling.rs:113-125. -/
 inductive Step (guard : Nat → Nat → Prop) (deadlines : Bool) : Sys → Sys → Prop
   | ask (s : Sys) (a b : Nat) (blocking : Bool) (f : Nat) :
@@ -92,8 +92,8 @@ inductive Step (guard : Nat → Nat → Prop) (deadlines : Bool) : Sys → Sys �
       deadlines = true → s.waits = pre ++ w :: post → w.blocking = true →
       Step guard deadlines s { s with waits := pre ++ { w with blocking := false } :: post }
 
-/-- Project one successful settlement onto the wait graph (crates/agents/src/lib.rs:3919-3922,
-3950-3980, 4111-4114). A hold is not a `finish`: active includes held agents. A late Stop
+/-- Project one successful settlement onto the wait graph (crates/agents/src/lib.rs:3922-3925,
+3953-3983, 4114-4117). A hold is not a `finish`: active includes held agents. A late Stop
 settles the served requests instead. Unnumbered forwards have no requester waiting here. -/
 def settle (s : Sys) (b : Nat) (waited late : Bool) : Sys :=
   if waited && !late then s else

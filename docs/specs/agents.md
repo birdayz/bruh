@@ -433,9 +433,11 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   included (`lead was stopped`, `lead failed: …`, `lead was deleted`).
 - **Parked waiter exception.** After a failed discard fence or a failed transfer
   of a durable rejection, retiring the parked waiter rejects the local `Answer`
-  for recovery on reopen. Suspension also marks all pending waiters of agents
-  with journals for local-only retirement, even if the driver has not yet
-  settled a committed discard. This retirement error is not a reply. Neither
+  for recovery on reopen. When suspension closes the table, it marks pending
+  waiters of journalled agents for local-only retirement under the same lock
+  that removes their slots, even before a committed discard is settled. If
+  deletion took a slot first, its ordinary reply fallback still applies.
+  This retirement error is not a reply. Neither
   dropping the `Answer` nor losing a provisional script take routes it to the inbox.
 - **Ownership.** `Owned` (from `create_with_task`, or `own` for an agent created
   otherwise) holds one incarnation of an agent for its creator: dropping it stops
