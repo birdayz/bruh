@@ -509,7 +509,7 @@ mod tests {
             }
             async fn open(
                 &mut self,
-                _: u32,
+                id: u32,
                 name: String,
                 flags: OpenFlags,
                 _: FileAttributes,
@@ -529,10 +529,7 @@ mod tests {
                             flags.bits(),
                             (OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE).bits()
                         );
-                        return Ok(Handle {
-                            id: 0,
-                            handle: name,
-                        });
+                        return Ok(Handle { id, handle: name });
                     }
                     _ => panic!("unexpected path: {name}"),
                 };
