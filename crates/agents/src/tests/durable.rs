@@ -189,20 +189,42 @@ async fn a_stage_without_a_sender_fact_still_advances_its_request_watermark() {
     first.agents.suspend(Duration::from_secs(5)).await;
     drop(first);
     drop(root);
+    let (mut child, _) = bruh_session_store::open_unlisted(&worker).unwrap();
+    use bruh_core::durable::{Fact, Outcome};
+    child.append_records(&[
+        SessionRecord::Durable(Fact::TurnStarted),
+        SessionRecord::Durable(Fact::RequestAccepted { from: ROOT.into(), id: "40".into() }),
+        SessionRecord::Item(Item::user("[request #40 from root]\nunfinished")),
+    ]).unwrap();
+    drop(child);
     let broken = journal.with_extension("jsonl.inbox").join("broken.json");
     std::fs::write(&broken, b"not json").unwrap();
     let (writer, loaded) = bruh_session_store::open_unlisted(&journal).unwrap();
     let mut root = root_agent().with_session(writer);
     root.recover(loaded.records).unwrap();
     let second = life(provider, root.inbox(), &journal);
-    let (reopened, failed) = second.agents.restore().await;
-    assert!(reopened.is_empty(), "{reopened:?}");
-    assert!(format!("{failed:?}").contains("durable inbox could not be read"));
-    assert!(second.agents.send(ROOT, "worker", "too soon").is_err());
+    for _ in 0..3 {
+        let (reopened, failed) = second.agents.restore().await;
+        assert!(reopened.is_empty(), "{reopened:?}");
+        assert!(format!("{failed:?}").contains("durable inbox could not be read"));
+        assert!(second.agents.send(ROOT, "worker", "too soon").is_err());
+        let fold = fold_at(&worker);
+        assert!(fold.working);
+        assert_eq!(fold.attempts, 0, "deferral is not a continuation attempt");
+    }
+    // Also model a finished reply that needs delivery after repair, without
+    // completing or changing the sender through a live driver.
+    let (mut child, _) = bruh_session_store::open_unlisted(&worker).unwrap();
+    child.append_records(&[
+        SessionRecord::Item(Item::assistant("The old finished reply.")),
+        SessionRecord::Durable(Fact::TurnEnded(Outcome::Done)),
+    ]).unwrap();
+    drop(child);
     std::fs::remove_file(broken).unwrap();
     root.resume(root.records().to_vec()).unwrap();
     let (reopened, failed) = second.agents.restore().await;
     assert_eq!(reopened, ["worker"], "{failed:?}");
+    assert!(root.inbox().pending_users().iter().any(|text| text == "[reply from worker to #40]\nThe old finished reply."));
     assert!(matches!(second.agents.send(ROOT, "worker", "new").unwrap(), Sent::Request { id: 42 }));
     idle(&second.agents).await;
 }

@@ -1287,10 +1287,12 @@ impl Agents {
             let (writer, records) = opening.await??;
             agent = agent.with_session(writer);
             let fold = bruh_core::durable::Durable::fold(&records);
+            let watermark = self.reply_inventory_watermark(&spec.name, &agent)?;
             // Not `resume`: a turn this agent was in the middle of continues
             // on its own, and what it owed its requesters is still owed.
             let recovery = agent.recover(records)?;
             owed = self.recovered_requests(&spec.name, &mut agent, &fold, &recovery)?;
+            owed.highest = owed.highest.max(watermark);
         }
         // Request numbers continue from the highest this agent has seen, so
         // a new request can never be mistaken for one answered in a past life.
@@ -1322,6 +1324,18 @@ impl Agents {
         Ok(())
     }
 
+    fn reply_inventory_watermark(&self, name: &str, agent: &Agent) -> Result<u64> {
+        let Some(prefix) = durable_reply_prefix(agent) else { return Ok(0); };
+        let table = self.shared.table.lock().unwrap();
+        let ancestors = table.slots.iter().filter(|slot| is_descendant(&table, name, &slot.spec.name));
+        let mut highest = 0;
+        for inbox in table.root.iter().chain(ancestors.map(|slot| &slot.inbox)) {
+            anyhow::ensure!(inbox.reply_inventory_known(), "cannot restore {name}: a requester’s durable inbox could not be read");
+            highest = highest.max(inbox.reply_watermark(&prefix));
+        }
+        Ok(highest)
+    }
+
     /// What a reopened agent still owes its requesters (RFC 0035), after
     /// `recovery` of its journal.
     ///
@@ -1348,14 +1362,6 @@ impl Agents {
             _ => None,
         }).collect();
         owed.highest = replied.last().copied().unwrap_or(0);
-        if let Some(prefix) = durable_reply_prefix(agent) {
-            let table = self.shared.table.lock().unwrap();
-            let ancestors = table.slots.iter().filter(|slot| is_descendant(&table, name, &slot.spec.name));
-            for inbox in table.root.iter().chain(ancestors.map(|slot| &slot.inbox)) {
-                anyhow::ensure!(inbox.reply_inventory_known(), "cannot restore {name}: a requester’s durable inbox could not be read");
-                owed.highest = owed.highest.max(inbox.reply_watermark(&prefix));
-            }
-        }
         let inbox = agent.inbox();
         for (input, request) in inbox.stored_requests() {
             let Some(id) = numeric(&request.id) else {
@@ -2647,14 +2653,14 @@ fn reply_to_one(table: &Table, name: &str, requester: &str, ids: &[u64], text: &
     let Some(inbox) = inbox_of(table, requester) else {
         return false;
     };
-    deliver(
-        &inbox,
-        format!("{}\n{text}", reply_header(name, ids)),
-        (requester == ROOT).then_some(table.root_generation),
-        true,
-        None,
-    );
-    true
+    let mut input = PluginInput::new(format!("{}\n{text}", reply_header(name, ids)), Vec::new());
+    input.origin = Some(MessageOrigin::Agent);
+    input.answer_optional = true;
+    if requester == ROOT {
+        inbox.push_agent_reply_for(table.root_generation, input).is_some()
+    } else {
+        inbox.push_plugin(input).is_some()
+    }
 }
 
 /// What a reopened agent still has to answer.
