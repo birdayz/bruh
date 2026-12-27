@@ -310,23 +310,83 @@ fn active_turn_keeps_each_journal_barrier_but_observes_catalog_once() {
     store.db().unwrap().execute_batch(
         "CREATE TABLE observations (bytes INTEGER);\n         CREATE TRIGGER count_observations AFTER UPDATE OF bytes ON sessions BEGIN\n           INSERT INTO observations VALUES (NEW.bytes);\n         END;",
     ).unwrap();
-    let observations = || store.db().unwrap().query_row(
-        "SELECT COUNT(*) FROM observations", [], |row| row.get::<_, usize>(0),
-    ).unwrap();
+    let observations = || {
+        store
+            .db()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM observations", [], |row| {
+                row.get::<_, usize>(0)
+            })
+            .unwrap()
+    };
     writer.set_working(true).unwrap();
     let input = Item::user("once");
-    writer.append_records(&[SessionRecord::Durable(Fact::TurnStarted), SessionRecord::Item(input.clone())]).unwrap();
+    writer
+        .append_records(&[
+            SessionRecord::Durable(Fact::TurnStarted),
+            SessionRecord::Item(input.clone()),
+        ])
+        .unwrap();
     assert_eq!(load(&path).unwrap().items, [input]);
     assert_eq!(observations(), 0);
     writer.append(&Item::assistant("settled")).unwrap();
     assert_eq!(load(&path).unwrap().items.len(), 2);
     assert_eq!(observations(), 0);
-    writer.append_records(&[SessionRecord::Durable(Fact::TurnEnded(Outcome::Done))]).unwrap();
+    writer
+        .append_records(&[SessionRecord::Durable(Fact::TurnEnded(Outcome::Done))])
+        .unwrap();
     assert_eq!(observations(), 1);
     writer.set_working(false).unwrap();
     drop(writer);
     assert_eq!(observations(), 1);
-    assert_eq!(store.metadata(&path).unwrap().name.as_deref(), Some("durable name"));
+    assert_eq!(
+        store.metadata(&path).unwrap().name.as_deref(),
+        Some("durable name")
+    );
+}
+
+#[test]
+fn reopen_reconciles_activity_if_no_deferred_observation_made_it_to_sqlite() {
+    use bruh_core::durable::Fact;
+    use bruh_core::session::SessionRecord;
+    let (_dir, store, path) = setup();
+    let mut writer = store.create(&path, &meta("project")).unwrap();
+    store.rename(&path, 0, Some("kept name")).unwrap();
+    assert!(store.working().unwrap().is_empty());
+    writer.set_working(true).unwrap();
+    let read_bytes = || {
+        store
+            .db()
+            .unwrap()
+            .query_row("SELECT bytes FROM sessions", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = read_bytes();
+    let input = Item::user("must survive");
+    writer
+        .append_records(&[
+            SessionRecord::Durable(Fact::TurnStarted),
+            SessionRecord::Item(input.clone()),
+        ])
+        .unwrap();
+    assert_eq!(read_bytes(), before);
+    // Force the best-effort close update to fail, leaving the same derived
+    // catalog state as a crash without letting this test leak a live lease.
+    store.db().unwrap().execute_batch("CREATE TRIGGER missed_batch BEFORE UPDATE OF bytes ON sessions BEGIN SELECT RAISE(ABORT,'not committed'); END;").unwrap();
+    drop(writer);
+    assert_eq!(read_bytes(), before);
+    assert_eq!(store.working().unwrap(), [path.clone()]);
+    store
+        .db()
+        .unwrap()
+        .execute_batch("DROP TRIGGER missed_batch;")
+        .unwrap();
+    assert!(store.reconcile().unwrap().is_empty());
+    assert!(read_bytes() > before);
+    let saved = store.metadata(&path).unwrap();
+    assert_eq!(saved.name.as_deref(), Some("kept name"));
+    assert_eq!(saved.revision, 1);
+    assert_eq!(store.load(&path).unwrap().items, [input]);
 }
 
 #[test]

@@ -72,7 +72,12 @@ async fn one_shot_leaves_the_session_eligible_without_requesting_a_title() {
     let state = store.automatic_name_state(&saved.path).unwrap().unwrap();
     assert_eq!(state.attempted_through_human_turn, 0);
     let loaded = store.load(&saved.path).unwrap();
-    assert!(loaded.auxiliary.iter().all(|call| call.purpose != "session_name"));
+    assert!(
+        loaded
+            .auxiliary
+            .iter()
+            .all(|call| call.purpose != "session_name")
+    );
 }
 
 #[tokio::test]

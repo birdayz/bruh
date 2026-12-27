@@ -595,20 +595,33 @@ impl LocalWriter {
         }
         update.map_err(|error| bruh_core::session::PostCommitError(format!("{error:#}")).into())
     }
+
+    fn try_observe_pending(&mut self) {
+        if !self.pending_observation {
+            return;
+        }
+        // Only while the lease is ours. Clearing the working marker and
+        // teardown do not wait for a busy catalog; reconciliation can retry.
+        let updated = self.store.automatic_db(|db| {
+            let fp = self.inner.current_fingerprint()?;
+            observe_db(
+                db,
+                &self.inner.path,
+                &self.inner.meta,
+                &fp,
+                Observation::Writer,
+            )?;
+            Ok(Some(()))
+        });
+        if matches!(updated, Ok(Some(()))) {
+            self.pending_observation = false;
+        }
+    }
 }
 
 impl Drop for LocalWriter {
     fn drop(&mut self) {
-        if !self.pending_observation {
-            return;
-        }
-        // Flush only while the journal lease is ours, and don't block teardown
-        // on a catalog writer. A later reconciliation can repair this cache.
-        let _ = self.store.automatic_db(|db| {
-            let fp = self.inner.current_fingerprint()?;
-            observe_db(db, &self.inner.path, &self.inner.meta, &fp, Observation::Writer)?;
-            Ok(Some(()))
-        });
+        self.try_observe_pending();
     }
 }
 
@@ -631,10 +644,16 @@ impl SessionWriter for LocalWriter {
         // rebuildable catalog observations share a turn boundary.
         self.inner.append_records(records)?;
         self.pending_observation = true;
-        if !self.working || records.iter().any(|record| matches!(
-            record,
-            bruh_core::session::SessionRecord::Durable(bruh_core::durable::Fact::TurnEnded(_)),
-        )) {
+        if !self.working
+            || records.iter().any(|record| {
+                matches!(
+                    record,
+                    bruh_core::session::SessionRecord::Durable(
+                        bruh_core::durable::Fact::TurnEnded(_)
+                    ),
+                )
+            })
+        {
             self.committed()?;
         }
         Ok(())
@@ -645,6 +664,9 @@ impl SessionWriter for LocalWriter {
     fn set_working(&mut self, working: bool) -> Result<()> {
         self.inner.set_working(working)?;
         self.working = working;
+        if !working {
+            self.try_observe_pending();
+        }
         Ok(())
     }
     fn call_log(&self) -> Option<Arc<dyn bruh_core::call_log::CallLog>> {
