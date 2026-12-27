@@ -11,21 +11,76 @@ use rmcp::transport::auth::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
-    sync::{Semaphore, oneshot},
+    sync::{Notify, oneshot},
 };
 
 // A timed-out caller drops its wait, but a blocking filesystem operation can
-// still be running. Hold a slot in the worker itself so retries cannot fill
-// Tokio's blocking pool with abandoned credential snapshots.
-static REVISION_READS: Semaphore = Semaphore::const_new(16);
+// still be running. Hold the path reservation in the worker itself, with no
+// duplicates, so retrying one stalled file cannot exhaust the whole budget.
+const MAX_REVISION_READS: usize = 16;
+static REVISION_READS: RevisionReads = RevisionReads::new();
+
+struct RevisionReads {
+    paths: Mutex<BTreeSet<PathBuf>>,
+    released: Notify,
+}
+
+impl RevisionReads {
+    const fn new() -> Self {
+        Self {
+            paths: Mutex::new(BTreeSet::new()),
+            released: Notify::const_new(),
+        }
+    }
+
+    async fn reserve(&'static self, path: PathBuf) -> RevisionRead {
+        loop {
+            let released = self.released.notified();
+            {
+                let mut paths = self.paths.lock().unwrap();
+                if paths.len() < MAX_REVISION_READS && paths.insert(path.clone()) {
+                    return RevisionRead { owner: self, path };
+                }
+            }
+            released.await;
+        }
+    }
+
+    async fn read<T: Send + 'static>(
+        &'static self,
+        path: PathBuf,
+        read: impl FnOnce(&Path) -> Result<T, AuthError> + Send + 'static,
+    ) -> Result<T, AuthError> {
+        let slot = self.reserve(path).await;
+        tokio::task::spawn_blocking(move || {
+            let slot = slot;
+            read(&slot.path)
+        })
+        .await
+        .map_err(|_| store_error())?
+    }
+}
+
+struct RevisionRead {
+    owner: &'static RevisionReads,
+    path: PathBuf,
+}
+
+impl Drop for RevisionRead {
+    fn drop(&mut self) {
+        self.owner.paths.lock().unwrap().remove(&self.path);
+        self.owner.released.notify_waiters();
+    }
+}
 
 pub(crate) fn diagnostic(error: AuthError) -> ConnectError {
     diagnostic_ref(&error)
@@ -115,28 +170,25 @@ impl Store {
     /// A private content fingerprint, never runtime status or diagnostics. Read
     /// the opened file with a bound so atomic replacement is a coherent version.
     async fn revision(&self) -> Result<[u8; 32], AuthError> {
-        let slot = REVISION_READS.acquire().await.map_err(|_| store_error())?;
-        let path = self.path.clone();
-        tokio::task::spawn_blocking(move || {
-            let _slot = slot;
-            let file = match std::fs::File::open(path) {
-                Ok(file) => file,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    return Ok(Sha256::digest([0]).into());
+        REVISION_READS
+            .read(self.path.clone(), |path| {
+                let file = match std::fs::File::open(path) {
+                    Ok(file) => file,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok(Sha256::digest([0]).into());
+                    }
+                    Err(_) => return Err(store_error()),
+                };
+                let mut bytes = vec![1];
+                file.take(1024 * 1024 + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| store_error())?;
+                if bytes.len() > 1024 * 1024 + 1 {
+                    return Err(store_error());
                 }
-                Err(_) => return Err(store_error()),
-            };
-            let mut bytes = vec![1];
-            file.take(1024 * 1024 + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|_| store_error())?;
-            if bytes.len() > 1024 * 1024 + 1 {
-                return Err(store_error());
-            }
-            Ok(Sha256::digest(bytes).into())
-        })
-        .await
-        .map_err(|_| store_error())?
+                Ok(Sha256::digest(bytes).into())
+            })
+            .await
     }
 
     pub async fn changed(&self) -> Option<crate::RetrySignal> {
@@ -593,6 +645,41 @@ pub(crate) mod tests {
             assert!(!error.authorization_required);
         }
     }
+    #[tokio::test]
+    async fn retrying_a_stalled_snapshot_does_not_block_another_file() {
+        static READS: RevisionReads = RevisionReads::new();
+        let stalled = PathBuf::from("stalled.json");
+        let (entered, entered_rx) = oneshot::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let attempt = tokio::spawn(READS.read(stalled.clone(), move |_| {
+            entered.send(()).unwrap();
+            // Dropping the sender also lets this worker exit if the test fails.
+            let _ = release_rx.recv();
+            Ok(())
+        }));
+        let bound = Duration::from_secs(5);
+        tokio::time::timeout(bound, entered_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        attempt.abort(); // As when the preflight deadline drops its wait.
+        assert!(attempt.await.unwrap_err().is_cancelled());
+
+        let mut retry = Box::pin(READS.reserve(stalled));
+        assert!(futures_util::poll!(&mut retry).is_pending());
+        let other = READS.read(PathBuf::from("other.json"), |_| Ok(9));
+        assert_eq!(
+            tokio::time::timeout(bound, other).await.unwrap().unwrap(),
+            9
+        );
+        assert!(futures_util::poll!(&mut retry).is_pending());
+
+        release.send(()).unwrap();
+        tokio::time::timeout(bound, retry)
+            .await
+            .expect("read slot is released");
+    }
+
     #[tokio::test]
     async fn credential_signal_detects_atomic_cross_instance_login_before_waiting() {
         let temp = tempfile::tempdir().unwrap();
