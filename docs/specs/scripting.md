@@ -446,8 +446,20 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
     rule below are the only places source text means something other than
     JavaScript. It exists because models write shell text between the
     backticks, and a rule to double backslashes is one
-    they forget. In a tagged template, interpolated values are already
-    shell-quoted; do not put `${value}` inside shell quotes.
+    they forget.
+  - **Interpolation only where quoting holds.** A tagged template shell-quotes
+    each value as one single-quoted word, which is that value and nothing else
+    only where the shell reads a word. So the template's own text is read first
+    and the call is rejected, before any command runs, when a `${value}` falls
+    inside `'…'`, `"…"`, `$'…'` or backticks, in a comment, in a heredoc's
+    body or delimiter, in shell arithmetic or a shell `${…}` expansion, right
+    after a `$` or an unpaired backslash, or after a `case` inside `$(…)` or a heredoc operator or delimiter written
+    in an unusual way,
+    which the reader does not follow. A `$(…)` starts afresh, also inside
+    double quotes. A `Buffer` that is not UTF-8 is rejected too, rather than
+    altered. What a command does with its argument is its own matter: `eval`
+    and `bash -c` run it, and `let`, the numeric tests of `[[ … ]]` and array
+    subscripts evaluate it as arithmetic, where a value can run commands.
   - **Template text that cannot be JavaScript stays text.** In the inline
     script, a template literal's `${…}` that only shell syntax gives a
     meaning, where parsing fails inside it (`${#x}`, `${!x}`, `${x[@]}`,

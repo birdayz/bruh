@@ -175,6 +175,126 @@ async fn shell_commands_keep_the_backslashes_javascript_would_drop() {
 }
 
 #[tokio::test]
+async fn a_template_value_goes_only_where_quoting_keeps_it_data() {
+    let value = run(r#"
+        const v = '; echo marker';
+        const refused = [];
+        for (const [call, where] of [
+            [() => bash`echo $${v}`, 'after "$"'],
+            [() => bash`echo \\${v}`, 'after a backslash'],
+            [() => bash`echo 'v=${v}'`, "'…' quotes"],
+            [() => bash`echo "v=${v}"`, '"…" quotes'],
+            [() => bash`echo "a $(date) ${v}"`, '"…" quotes'],
+            [() => bash`echo $'a\' ${v}'`, "$'…' quotes"],
+            [() => bash`echo \`a \\\` ${v}\``, 'backticks'],
+            [() => bash`true # ${v}`, 'a comment'],
+            [() => bash`true \\
+# ${v}`, 'a comment'],
+            [() => bash`cat <<A
+x
+A
+# ${v}`, 'a comment'],
+            [() => bash`cat <<EOF
+${v}
+EOF`, 'a heredoc'],
+            [() => bash`cat <<'EOF'
+x
+${v}
+EOF`, 'a heredoc'],
+            [() => bash`cat <<A
+	A
+${v}
+A`, 'a heredoc'],
+            [() => bash`cat <<A
+x\\
+A
+${v}
+A`, 'a heredoc'],
+            [() => bash`cat <<A <<B
+A
+${v}
+B`, 'a heredoc'],
+            [() => bash`cat <<${v}
+EOF`, 'heredoc delimiter'],
+            [() => bash`cat <<$'E'
+$E
+${v}
+E`, 'unusual heredoc'],
+            [() => bash`cat <\\
+<EOF
+${v}
+EOF`, 'unusual heredoc'],
+            [() => bash`cat <<EO\\
+F
+EO
+${v}
+EOF`, 'unusual heredoc'],
+            [() => bash`[[ $l =~ (^|x)#(.*) ]] && echo '
+id: ${v}'`, 'regex'],
+            [() => bash`echo "$(case a in a) echo "${v}";; esac)"`, '"case"'],
+            [() => bash`echo $((1 + ${v}))`, 'arithmetic'],
+            [() => bash`((n = ${v}))`, 'arithmetic'],
+            [() => bash`for((i=0;i<${v};i++)); do :; done`, 'arithmetic'],
+            [() => bash`if((${v})); then :; fi`, 'arithmetic'],
+            [() => bash`echo $((1+(2)+(3)+ ${v}))`, 'arithmetic'],
+            [() => bash`echo $(( $(echo ${v}) ))`, 'arithmetic'],
+            [() => bash`echo $[ ${v} ]`, 'arithmetic'],
+            [() => bash`echo \${x:-${v}}`, 'expansion'],
+            [() => bash`echo \${x:-'}' ${v}}`, 'expansion'],
+            [() => bash`echo $\\
+{x:-${v}}`, 'expansion'],
+            [() => bash`echo \${x:-{} # }'
+echo ' ${v}`, "'…' quotes"],
+            [() => bash`((1))#'
+echo ' ${v}`, "'…' quotes"],
+            [() => bash`echo \`x\`#' ${v}`, "'…' quotes"],
+            [() => bash`echo $(x)#' ${v}`, "'…' quotes"],
+            [() => bash`echo ${v}#' ${v}`, "'…' quotes"],
+            [() => bash`cat <(x)#'
+${v}`, "'…' quotes"],
+            [() => bash`echo "$( (a); echo "b ${v}")"`, '"…" quotes'],
+            [() => bash`printf %s ${Buffer.from([0xff, 0x41])}`, 'not UTF-8'],
+        ]) {
+            try { await call(); refused.push(`ran, not ${where}`); }
+            catch (e) { refused.push(e.name === 'TypeError' && e.message.includes(where) ? '' : `${where}: ${e.message}`); }
+        }
+        const x = 'X';
+        const ran = [];
+        for (const call of [
+            () => bash`ls ${x} --name=${x} dir/${x}${x} >${x}`,
+            () => bash`echo "$(cat ${x})" '#' "a\"b" $HOME $$ $# ${x}`,
+            () => bash`cat <<EOF >${x}
+body $(date) '
+EOF
+echo a#b ${x} # tail`,
+            () => bash`cat <<-"END"
+	text "
+	END
+echo \\$${x} \\\\${x} <<<${x}`,
+            () => bash`(cd /tmp && ls ${x}); echo \${HOME} $((1+2)) ${x}`,
+            () => bash`printf %s ${Buffer.from('\ufffd ok')}`,
+            () => bash`cat <<<a
+echo ${x}`,
+            () => bash`case a in a) echo ${x};; esac`,
+            () => bash`# c
+echo ${x}`,
+            () => bash`echo $(lowercase ${x})`,
+        ]) {
+            ran.push((await call()).args.command);
+        }
+        return { refused, ran };
+    "#)
+    .await;
+    let refused = value["refused"].as_array().unwrap();
+    assert_eq!(refused.len(), 39);
+    for (n, outcome) in refused.iter().enumerate() {
+        assert_eq!(outcome, "", "case {n}");
+    }
+    assert_eq!(value["ran"].as_array().unwrap().len(), 10);
+    assert_eq!(value["ran"][0], "ls 'X' --name='X' dir/'X''X' >'X'");
+}
+
+#[tokio::test]
 async fn guessed_argument_shapes_reach_the_tool_as_the_schema_says() {
     let value = run(r#"
         const byString = await sessions.search('tasks panel');
