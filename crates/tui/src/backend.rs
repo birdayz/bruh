@@ -165,7 +165,8 @@ fn safe_target(target: &str) -> bool {
         })
 }
 
-fn link_columns(row: &OutputRow, width: usize) -> Vec<Option<&str>> {
+/// Validated OSC 8 destinations by display column, including clipping and padding.
+pub fn link_columns(row: &OutputRow, width: usize) -> Vec<Option<&str>> {
     use ratatui::layout::Alignment;
     use unicode_segmentation::UnicodeSegmentation;
     use unicode_width::UnicodeWidthStr;

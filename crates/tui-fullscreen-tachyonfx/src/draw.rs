@@ -7,7 +7,7 @@ use bruh_proto::pb;
 use ratatui::Frame;
 use ratatui::buffer::{Buffer, CellWidth};
 use ratatui::layout::{Constraint, Layout as Split, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Scrollbar, ScrollbarOrientation, ScrollbarState, StatefulWidget};
 
@@ -706,7 +706,77 @@ fn clip_start(text: &str, width: usize) -> String {
     format!("…{}", kept.concat())
 }
 
-/// A row as plain text with its colours, for writing to the normal screen.
-pub fn row_spans(row: &Row) -> (Option<(&'static str, Color)>, &Line<'static>) {
-    (row.bar, &row.line)
+impl App {
+    /// Terminal-only pass, after selection and effects. The diff sees target
+    /// changes even when the visible label stays the same.
+    pub fn encode_links(&mut self, buf: &mut Buffer) {
+        if self.overlay.is_some() || self.panel_overlay {
+            return;
+        }
+        let x = self.map.content_x;
+        for (i, pos) in self.map.rows.iter().enumerate() {
+            let Some((b, r)) = *pos else { continue };
+            let layout = layout_of(&mut self.blocks, b, &self.look, self.width, self.frame);
+            let row = &layout.rows[r].line;
+            if row.links.is_empty() {
+                continue;
+            }
+            let y = self.map.transcript.y + i as u16;
+            let mut targets = bruh_tui::kit::link_columns(row, self.width);
+            for rect in self
+                .map
+                .markers
+                .iter()
+                .map(|(rect, _)| rect)
+                .chain(self.map.below.iter())
+            {
+                if rect.top() <= y && y < rect.bottom() {
+                    let start = usize::from(rect.left().saturating_sub(x)).min(self.width);
+                    let end = usize::from(rect.right().saturating_sub(x)).min(self.width);
+                    targets[start..end].fill(None);
+                }
+            }
+            encode_runs(buf, x, y, &targets);
+        }
+    }
+}
+
+/// One self-contained OSC 8 per contiguous, equally styled fragment. Ratatui
+/// treats the encoded symbol as a single wide cell; mark its tail too so that
+/// removing a link repaints every column even if the text is unchanged.
+fn encode_runs(buf: &mut Buffer, x: u16, y: u16, targets: &[Option<&str>]) {
+    use ratatui::buffer::CellDiffOption;
+    let mut i = 0;
+    while i < targets.len() {
+        let start = i;
+        let first = &buf[(x + i as u16, y)];
+        let Some(target) = targets[i] else {
+            i += 1;
+            continue;
+        };
+        let mut encoded = format!("\x1b]8;;{target}\x1b\\");
+        while i < targets.len() && targets[i] == Some(target) {
+            let cell = &buf[(x + i as u16, y)];
+            let end = i + usize::from(cell.symbol().cell_width().max(1));
+            if cell.style() != first.style()
+                || end > targets.len()
+                || targets[i..end].contains(&None)
+            {
+                break;
+            }
+            encoded.push_str(cell.symbol());
+            i = end;
+        }
+        let Some(width) = std::num::NonZeroU16::new((i - start) as u16) else {
+            i += 1;
+            continue;
+        };
+        encoded.push_str("\x1b]8;;\x1b\\");
+        buf[(x + start as u16, y)]
+            .set_symbol(&encoded)
+            .set_diff_option(CellDiffOption::ForcedWidth(width));
+        for col in start + 1..i {
+            buf[(x + col as u16, y)].set_diff_option(CellDiffOption::Skip);
+        }
+    }
 }

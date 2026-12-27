@@ -47,6 +47,49 @@ fn assistant(text: &str) -> pb::Entry {
     message(pb::message::Role::ROLE_ASSISTANT, text)
 }
 
+#[test]
+fn fullscreen_links_survive_wrapping_and_diff_by_destination() {
+    use ratatui::backend::{Backend, CrosstermBackend};
+    use ratatui::buffer::Buffer;
+    let render = |text: &str, width| {
+        let mut app = app();
+        app.load(&[assistant(text)], 0);
+        let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        draw(&mut app, &mut terminal);
+        let mut buf = terminal.backend().buffer().clone();
+        app.encode_links(&mut buf);
+        assert!(
+            app.layout(0)
+                .logical
+                .iter()
+                .all(|l| !l.contains('\x1b') && !l.contains("https://"))
+        );
+        buf
+    };
+    let diff = |a: &Buffer, b: &Buffer| {
+        let mut out = Vec::new();
+        CrosstermBackend::new(&mut out)
+            .draw(a.diff_iter(b))
+            .unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    let a = render("[see 界](https://one.test)", 60);
+    let b = render("[see 界](https://two.test)", 60);
+    assert_eq!(a.diff_iter(&a).count(), 0);
+    assert!(diff(&a, &b).contains("\x1b]8;;https://two.test\x1b\\see 界\x1b]8;;\x1b\\"));
+    let plain = render("see 界", 60);
+    let removed = diff(&b, &plain);
+    assert!(removed.contains("see 界") && !removed.contains("]8;;"));
+    let wrapped = render(
+        "[one two three four five six seven eight nine ten](https://wide.test)",
+        22,
+    );
+    let bytes = diff(&Buffer::empty(wrapped.area), &wrapped);
+    let opens = bytes.matches("\x1b]8;;https://wide.test\x1b\\").count();
+    assert!(opens > 1);
+    assert_eq!(opens, bytes.matches("\x1b]8;;\x1b\\").count());
+}
+
 fn screen(terminal: &Terminal<TestBackend>) -> String {
     let buffer = terminal.backend().buffer();
     let mut out = String::new();
