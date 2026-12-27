@@ -34,6 +34,17 @@ async fn eval(source: &str) -> Result<Execution, ScriptError> {
     execute(source, host(), Limits::default()).await
 }
 #[tokio::test]
+async fn repeated_entry_source_still_runs_in_fresh_realms() {
+    for _ in 0..2 {
+        assert_eq!(
+            eval(transform::CACHE_TEST_SOURCE).await.unwrap().value,
+            json!(1)
+        );
+    }
+    assert_eq!(transform::CACHE_TEST_TRANSPILES.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn task_handles_remain_owner_checked_through_typescript_calls() {
     use bruh_core::task::{State, Tasks};
     use bruh_core::tool::{Tool, ToolCtx, ToolOut};

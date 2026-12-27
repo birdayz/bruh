@@ -202,9 +202,15 @@ the next writer. These leases are
 cooperative; older binaries and external editors do not participate. Writers check
 file identity before and after appends and reject a detected path replacement
 rather than silently recording into an unlinked journal. Creation refuses
-to overwrite an existing journal. Records are flushed and synced before updating
-catalog activity. A catalog failure after a journal write reports that partial
-success explicitly; it never undoes or repeats a committed record. Startup
+to overwrite an existing journal. Each journal group is flushed and synced at its own recovery boundary. This
+does not wait for, or depend on, a catalog update. Within an active turn the
+writer coalesces derived activity and fingerprint observations, publishing the
+latest at turn settlement or an explicit writer sync. Registration, names and
+revisions, and the separate working index are not deferred. If a synchronous
+observation fails after a journal write, the partial success is reported
+explicitly; it never undoes or repeats a committed record. Closing tries a
+best-effort flush without waiting for a busy database; if it fails, reconciliation
+repairs the stale observation. Startup
 reconciliation repairs derived catalog facts, discovers current-format journals
 without rewriting them, and marks missing or unsupported files unavailable without
 discarding names. Historical files are never automatically converted.
@@ -413,10 +419,9 @@ late result cannot replace a newer manual name or a newer automatic attempt.
 Unsupported backends, JSONL-only, sessionless, and empty sessions issue no naming
 model requests and
 automatic maintenance never creates an otherwise empty deferred journal.
-One-shot runs name their persistent session like any other root, after the
-prompt's work and concurrently with task shutdown: the session list, resume
-picker and web sidebar show the name later, and a bounded request costs the same
-at any context size.
+One-shot runs do not issue an automatic naming request or claim the attempt
+cursor. The session remains eligible when next driven interactively; the usual
+conditions still govern when it names itself.
 
 New input/actions, Stop, and shutdown cancel a naming request immediately. Its
 private deltas never become assistant output; auxiliary diagnostics and measurable

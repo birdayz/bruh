@@ -523,17 +523,14 @@ async fn sqlite_catalog_directory_aliases_join_one_live_root_without_changing_it
 }
 
 #[tokio::test]
-async fn finite_prompt_runs_are_never_advertised_even_during_post_turn_naming() {
+async fn finite_prompt_runs_are_not_advertised_and_skip_automatic_naming() {
     let home = tempfile::Builder::new().prefix("bm-").tempdir().unwrap();
     let script = home.path().join("provider.json");
     std::fs::write(
         &script,
         json!({
             "steps": [{"calls":[held_call("finite-turn", "turn")]}, {"text":"finite final"}],
-            "auto_names": [{"name":"Finite title", "gate":{
-                "entered":home.path().join("naming.entered"),
-                "release":home.path().join("naming.release")
-            }}]
+            "auto_names": [{"name":"Finite title"}]
         })
         .to_string(),
     )
@@ -578,26 +575,6 @@ async fn finite_prompt_runs_are_never_advertised_even_during_post_turn_naming() 
         "held main turn advertised an endpoint"
     );
     std::fs::write(home.path().join("turn.release"), "release").unwrap();
-    marker(&home.path().join("naming.entered")).await;
-    assert!(child.try_wait().unwrap().is_none());
-    assert!(
-        std::fs::read_to_string(&journal)
-            .unwrap()
-            .contains("finite final")
-    );
-    let listed = session(home.path(), &["list", "--json"]).await;
-    let entries = json_output(&listed);
-    let entry = entries
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["id"] == "finite")
-        .unwrap();
-    assert_eq!(
-        entry["online"], false,
-        "held post-turn naming advertised an endpoint"
-    );
-    std::fs::write(home.path().join("naming.release"), "release").unwrap();
     let output = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
         .await
         .unwrap()
@@ -607,11 +584,13 @@ async fn finite_prompt_runs_are_never_advertised_even_during_post_turn_naming() 
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let store = LocalStore::new(&home.path().join(".bruh")).unwrap();
-    assert_eq!(
-        store.metadata(&journal).unwrap().name.as_deref(),
-        Some("Finite title")
+    assert!(
+        std::fs::read_to_string(&journal)
+            .unwrap()
+            .contains("finite final")
     );
+    let store = LocalStore::new(&home.path().join(".bruh")).unwrap();
+    assert_eq!(store.metadata(&journal).unwrap().name, None);
 }
 
 #[tokio::test]

@@ -1,5 +1,5 @@
-//! Finite/plain roots use the same naming policy without adding title JSON to
-//! piped assistant output. Unsupported storage must never dispatch title work.
+//! One-shot roots defer automatic naming; the plain REPL runs it at idle.
+//! Neither adds title JSON to piped assistant output.
 use bruh_core::session_store::{SessionQuery, SessionStore};
 use std::{path::Path, process::Stdio, time::Duration};
 
@@ -59,7 +59,7 @@ async fn run(home: &Path, flags: &[&str]) -> std::process::Output {
 }
 
 #[tokio::test]
-async fn one_shot_names_its_persistent_session_without_polluting_the_answer() {
+async fn one_shot_leaves_the_session_eligible_without_requesting_a_title() {
     let home = tempfile::tempdir().unwrap();
     run(home.path(), &[]).await;
     let store = bruh_session_store::LocalStore::new(&home.path().join(".bruh")).unwrap();
@@ -68,23 +68,16 @@ async fn one_shot_names_its_persistent_session_without_polluting_the_answer() {
         .unwrap()
         .sessions
         .remove(0);
-    assert_eq!(saved.name.as_deref(), Some("One-shot session title"));
+    assert_eq!(saved.name, None);
     let state = store.automatic_name_state(&saved.path).unwrap().unwrap();
-    assert_eq!(state.attempted_through_human_turn, 1);
+    assert_eq!(state.attempted_through_human_turn, 0);
     let loaded = store.load(&saved.path).unwrap();
-    let naming: Vec<_> = loaded
-        .auxiliary
-        .iter()
-        .filter(|call| call.purpose == "session_name")
-        .collect();
-    assert_eq!(naming.len(), 1);
-    // The bounded request: one message under the naming system prompt, not
-    // the conversation's prefix.
-    assert_eq!(naming[0].request.items, 1);
-    assert!(naming[0].system_bytes < 512, "{}", naming[0].system_bytes);
-    assert!(loaded.items.iter().all(|item| {
-        !matches!(item, bruh_core::Item::Message { text, .. } if text.contains("One-shot session title"))
-    }));
+    assert!(
+        loaded
+            .auxiliary
+            .iter()
+            .all(|call| call.purpose != "session_name")
+    );
 }
 
 #[tokio::test]
@@ -188,7 +181,7 @@ async fn plain_repl_accepts_input_while_idle_naming_is_pending() {
 }
 
 #[tokio::test]
-async fn jsonl_and_sessionless_roots_do_not_make_automatic_title_requests() {
+async fn one_shot_keeps_jsonl_and_sessionless_storage_artifacts_unchanged() {
     let home = tempfile::tempdir().unwrap();
     run(home.path(), &["--storage", "jsonl"]).await;
     let store = bruh_session_store::JsonlStore::new(&home.path().join(".bruh")).unwrap();

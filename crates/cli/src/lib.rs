@@ -2025,12 +2025,11 @@ async fn app(extensions: Extensions) -> Result<()> {
                 Ok(()) => {
                     finish_agent_work(&mut agent, &session_agents, opts.think, background_wait)
                         .await?;
-                    let tasks = agent.tasks().clone();
-                    let (_, named) = tokio::join!(
-                        tasks.interrupt_and_shutdown(bruh_core::process::GRACE),
-                        automatic_names::maintain(&mut agent),
-                    );
-                    named
+                    agent
+                        .tasks()
+                        .interrupt_and_shutdown(bruh_core::process::GRACE)
+                        .await;
+                    Ok(())
                 }
                 Err(error) => Err(error),
             },

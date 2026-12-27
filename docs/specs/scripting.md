@@ -98,6 +98,9 @@ alive even after the module settles, including operations started by a
 jobs and nextTicks have drained, ready host responses and agent-answer wakeups
 get a chance to run even when an immediate keeps scheduling another immediate. A fresh runtime context belongs to each
 execution; module state is not shared between agents or restored after restart.
+The process may cache immutable entry-source transpilation and source maps for
+exactly matching source text. The cache is bounded; it keeps neither runtime
+objects, script values, file module resolution, nor host authority.
 Oxc transforms TypeScript but does not semantically type-check it. Errors must
 not claim otherwise. Unsupported syntax/imports are rejected explicitly. Parse
 errors identify the source and show the offending excerpt when the parser

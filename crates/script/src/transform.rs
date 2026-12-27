@@ -8,7 +8,9 @@ use oxc_semantic::SemanticBuilder;
 use oxc_sourcemap::SourceMap;
 use oxc_span::SourceType;
 use oxc_transformer::{TransformOptions, Transformer};
+use std::collections::VecDeque;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct Policy {
@@ -207,7 +209,83 @@ pub fn shift_line_one(error: ScriptError, shift: u32) -> ScriptError {
     ScriptError(out)
 }
 
+type Entries = VecDeque<(String, Arc<Transpiled>)>;
+
+#[cfg(test)]
+pub(crate) const CACHE_TEST_SOURCE: &str =
+    "globalThis.hits = (globalThis.hits ?? 0) + 1; return globalThis.hits;";
+#[cfg(test)]
+pub(crate) static CACHE_TEST_TRANSPILES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Keep a few small successful entry transforms, not runtime state. A hit is
+/// exact source text, never an import whose contents or path could have changed.
+pub(crate) fn transpile_cached(source: &str) -> Result<Arc<Transpiled>, ScriptError> {
+    static CACHE: Mutex<Entries> = Mutex::new(VecDeque::new());
+    // Other concurrent tests must not evict the runtime-ownership fixture
+    // between its two executions. It runs the same artifact path.
+    #[cfg(test)]
+    if source == CACHE_TEST_SOURCE {
+        static TEST_CACHE: Mutex<Entries> = Mutex::new(VecDeque::new());
+        return entry_artifact(&TEST_CACHE, source);
+    }
+    entry_artifact(&CACHE, source)
+}
+
+fn entry_artifact(cache: &Mutex<Entries>, source: &str) -> Result<Arc<Transpiled>, ScriptError> {
+    const MAX_ENTRIES: usize = 8;
+    const MAX_SOURCE_BYTES: usize = 16 * 1024;
+    const MAX_CODE_BYTES: usize = 64 * 1024;
+
+    if source.len() > MAX_SOURCE_BYTES {
+        return transpile(source).map(Arc::new);
+    }
+    {
+        let mut cache = cache.lock().unwrap();
+        if let Some(at) = cache.iter().position(|(key, _)| key == source) {
+            let entry = cache.remove(at).expect("located in the cache");
+            let value = entry.1.clone();
+            cache.push_back(entry);
+            return Ok(value);
+        }
+    }
+    let value = Arc::new(transpile(source)?);
+    if value.code.len() <= MAX_CODE_BYTES {
+        let mut cache = cache.lock().unwrap();
+        if let Some(at) = cache.iter().position(|(key, _)| key == source) {
+            cache.remove(at);
+        }
+        if cache.len() >= MAX_ENTRIES {
+            cache.pop_front();
+        }
+        cache.push_back((source.to_owned(), value.clone()));
+    }
+    Ok(value)
+}
+
+#[cfg(test)]
+#[test]
+fn exact_entry_artifact_is_reused_and_large_or_failed_transforms_are_not_retained() {
+    let cache = Mutex::new(VecDeque::new());
+    let source = "const n: number = 3; return n;";
+    let first = entry_artifact(&cache, source).unwrap();
+    let second = entry_artifact(&cache, source).unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+    let changed = entry_artifact(&cache, &format!("\n{source}")).unwrap();
+    assert!(!Arc::ptr_eq(&first, &changed));
+    assert!(entry_artifact(&cache, "return [").is_err());
+    let large = format!("/* {} */ return 1;", "x".repeat(16 * 1024));
+    let first_large = entry_artifact(&cache, &large).unwrap();
+    let second_large = entry_artifact(&cache, &large).unwrap();
+    assert!(!Arc::ptr_eq(&first_large, &second_large));
+    assert_eq!(cache.lock().unwrap().len(), 2);
+}
+
 pub fn transpile(source: &str) -> Result<Transpiled, ScriptError> {
+    #[cfg(test)]
+    if source == CACHE_TEST_SOURCE {
+        CACHE_TEST_TRANSPILES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
     let kept = crate::template_text::keep_template_text(source);
     let written = kept.as_ref().map(|kept| Written {
         source,

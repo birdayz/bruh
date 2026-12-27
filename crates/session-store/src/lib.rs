@@ -278,7 +278,9 @@ impl LocalStore {
         let inner = inner.with_index(&self.0.sessions.join(inbox::INDEX))?;
         let mut writer = LocalWriter {
             store: self.clone(),
+            turn_open: inner.opened_during_turn(),
             inner,
+            pending_observation: false,
         };
         writer
             .committed()
@@ -575,6 +577,8 @@ impl SessionStore for LocalStore {
 struct LocalWriter {
     store: LocalStore,
     inner: FileWriter,
+    turn_open: bool,
+    pending_observation: bool,
 }
 
 impl LocalWriter {
@@ -586,7 +590,35 @@ impl LocalWriter {
                 &self.inner.current_fingerprint()?,
             )
         })();
+        if update.is_ok() {
+            self.pending_observation = false;
+        }
         update.map_err(|error| bruh_core::session::PostCommitError(format!("{error:#}")).into())
+    }
+
+    fn try_observe_pending(&self) {
+        if !self.pending_observation {
+            return;
+        }
+        // Only while the lease is ours. Teardown does not wait for a busy
+        // catalog; reconciliation can retry.
+        let _ = self.store.automatic_db(|db| {
+            let fp = self.inner.current_fingerprint()?;
+            observe_db(
+                db,
+                &self.inner.path,
+                &self.inner.meta,
+                &fp,
+                Observation::Writer,
+            )?;
+            Ok(Some(()))
+        });
+    }
+}
+
+impl Drop for LocalWriter {
+    fn drop(&mut self) {
+        self.try_observe_pending();
     }
 }
 
@@ -595,11 +627,44 @@ impl SessionWriter for LocalWriter {
         self.inner.path()
     }
     fn sync(&mut self) -> Result<()> {
-        self.inner.sync()
+        self.inner.sync()?;
+        if self.pending_observation {
+            self.committed()?;
+        }
+        Ok(())
     }
     fn append_records(&mut self, records: &[bruh_core::session::SessionRecord]) -> Result<()> {
-        self.inner.append_records(records)?;
-        self.committed()
+        if records.is_empty() {
+            return Ok(());
+        }
+        // The journal still commits every group individually; only the
+        // rebuildable catalog observations share a turn boundary.
+        if let Err(error) = self.inner.append_records(records) {
+            // An uncertain tail must never be observed by this writer. A
+            // pre-write validation error leaves prior committed progress intact.
+            if self.inner.write_failed() {
+                self.pending_observation = false;
+            }
+            return Err(error);
+        }
+        use bruh_core::durable::Fact;
+        use bruh_core::session::SessionRecord;
+        self.pending_observation = true;
+        let mut settled = false;
+        for record in records {
+            match record {
+                SessionRecord::Durable(Fact::TurnStarted) => self.turn_open = true,
+                SessionRecord::Durable(Fact::TurnEnded(_)) => {
+                    self.turn_open = false;
+                    settled = true;
+                }
+                _ => {}
+            }
+        }
+        if settled || !self.turn_open {
+            self.committed()?;
+        }
+        Ok(())
     }
     fn durable_inbox(&self) -> Option<Arc<dyn DurableInbox>> {
         self.inner.durable_inbox()
