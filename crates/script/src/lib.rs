@@ -259,26 +259,28 @@ impl TypeScriptEngine {
         self
     }
 }
-/// The bindings `bruh` exports: the harness and `mcp` namespaces, script-native
-/// built-in bindings present in the catalog, and every operation namespace that
-/// is a usable identifier (`import { edit, mcp, tasks, calendar } from 'bruh'`).
-pub(crate) fn sdk_namespaces<'a>(
-    names: impl IntoIterator<Item = &'a str>,
-) -> std::collections::BTreeSet<String> {
+/// The bindings `bruh` exports: the harness and `mcp` namespaces, every
+/// operation namespace that is a usable identifier, and every other top-level
+/// operation (`read`, `bash`, `generate_image`) whose name is one
+/// (`import { edit, mcp, tasks, calendar, generate_image } from 'bruh'`).
+/// `describe` shows a top-level operation as a top-level function, so it is
+/// one. MCP tools stay under `mcp`.
+pub(crate) fn sdk_namespaces(operations: &[Operation]) -> std::collections::BTreeSet<String> {
     let mut namespaces: std::collections::BTreeSet<String> =
         ["models", "context", "sessions", "agents", "self", "mcp"]
             .into_iter()
             .map(str::to_owned)
             .collect();
-    for name in names {
+    for operation in operations {
+        let name = operation.name.as_str();
         if let Some((namespace, _)) = name.split_once('.') {
             if aliases::identifier(namespace) {
                 namespaces.insert(namespace.to_owned());
             }
-        } else if matches!(
-            name,
-            "read" | "write" | "edit" | "bash" | "tasks" | "skills" | "browser"
-        ) && aliases::identifier(name)
+        } else if operation.mcp.is_none()
+            && aliases::identifier(name)
+            // Exported already, as the discovery functions.
+            && !matches!(name, "describe" | "search")
         {
             namespaces.insert(name.to_owned());
         }
@@ -1136,7 +1138,7 @@ fn run(
         flag.load(Ordering::Acquire) || started.elapsed() >= wall_time
     })));
     let revision = catalog_revision(&operations);
-    let namespaces = sdk_namespaces(operations.iter().map(|op| op.name.as_str()));
+    let namespaces = sdk_namespaces(&operations);
     let described = discovery::catalog(&operations, &routes, &namespaces);
     let catalog = serde_json::to_string(&described).map_err(|e| ScriptError(e.to_string()))?;
     let sdk = format!(

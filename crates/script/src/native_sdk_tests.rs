@@ -539,6 +539,55 @@ async fn omitted_tools_are_not_installed_as_script_globals_or_exports() {
     );
 }
 
+/// A top-level operation that is not a script-native built-in, such as
+/// `generate_image`, is a top-level function: `describe` shows it as one, so
+/// it is a global and a `bruh` export, not only `tools.generate_image`.
+#[tokio::test]
+async fn top_level_operations_are_globals_and_exports() {
+    struct ImageHost;
+    #[async_trait::async_trait]
+    impl Host for ImageHost {
+        fn operations(&self) -> Vec<Operation> {
+            vec![Operation {
+                name: "generate_image".into(),
+                description: "Generate an image".into(),
+                input_schema: json!({"type":"object","properties":{"prompt":{"type":"string"}},"required":["prompt"]}),
+                output_schema: None,
+                mcp: None,
+            }]
+        }
+        async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+            assert_eq!(name, "generate_image");
+            Ok(json!({ "prompt": args["prompt"] }))
+        }
+    }
+
+    let exec = execute(
+        r#"
+        import { generate_image as imported } from 'bruh';
+        export default {
+            global: typeof generate_image,
+            same: imported === generate_image && tools.generate_image === generate_image,
+            result: await generate_image({ prompt: 'a cat' }),
+            described: describe().includes('function generate_image('),
+        };
+        "#,
+        Arc::new(ImageHost),
+        Limits::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        exec.value,
+        json!({
+            "global": "function",
+            "same": true,
+            "result": { "prompt": "a cat" },
+            "described": true,
+        })
+    );
+}
+
 #[tokio::test]
 async fn skills_list_attaches_load_handles_and_load_accepts_string_id() {
     struct SkillsHost(Mutex<Vec<Value>>);

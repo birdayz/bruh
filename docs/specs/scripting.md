@@ -71,8 +71,11 @@ the result is serialized can admit no calls. Code that collects the script
 
 The SDK namespaces and script-native bindings — `tools`, `mcp`, `tasks`,
 `skills`, `read`, `write`, `edit`, `bash`, `models`, `context`, `sessions`,
-`agents` and every tool namespace such as `browser` or `crm` — are also globals
-when their underlying operation is in the host catalog, so a script that skips
+`agents`, every tool namespace such as `browser` or `crm`, and every other
+top-level tool such as `generate_image` — are also globals and `bruh` exports
+when their underlying operation is in the host catalog (`describe` shows a
+top-level tool as a top-level function, so that is what it is; MCP tools stay
+under `mcp`), so a script that skips
 the import still runs; scripts left it out constantly. A global never replaces a
 built-in, a module-scope binding of the same name shadows it, and `self` stays
 import-only.

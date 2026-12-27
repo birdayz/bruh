@@ -227,7 +227,7 @@ async fn an_action_parent_declares_each_action_on_a_line() {
     let declaration = value["declaration"].as_str().unwrap();
     assert!(declaration.len() <= DECLARATION_BYTES);
     assert!(
-        declaration.starts_with("tools.web(args: { \"action\": "),
+        declaration.starts_with("web(args: { \"action\": "),
         "{declaration}"
     );
     assert!(
@@ -293,7 +293,7 @@ async fn search_results_stay_under_eight_kib_and_describe_widens_large_declarati
     );
     let declaration = value["ts"]["declaration"].as_str().unwrap();
     assert!(
-        declaration.starts_with("tools.huge(args: unknown): Promise<unknown>"),
+        declaration.starts_with("huge(args: unknown): Promise<unknown>"),
         "{declaration}"
     );
     assert!(declaration.contains("format: 'schema'"));
