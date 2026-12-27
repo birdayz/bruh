@@ -609,8 +609,10 @@ even if it did not commit `Replied`. A live take alone can replay
 ([`Bruh.Durable.Awaited.recovery_exact`](../../proofs/Bruh/Durable/Awaited.lean),
 [`Bruh.Durable.Awaited.no_last_turn_fallback`](../../proofs/Bruh/Durable/Awaited.lean),
 [`Bruh.Durable.Awaited.take_can_replay`](../../proofs/Bruh/Durable/Awaited.lean)).
-The model assumes a unique key, the same two journals and a complete inventory.
-It checks committed batches, not transport of the key through a script, concurrent
+The proof assumes a unique key, the same two journals, a complete inventory
+and no input discard. In particular, plugin preflight rejection of a queued
+reply can delete the inbox file without `InputAccepted`. The model checks
+committed batches, not transport of the key through a script, concurrent
 reloads, or recovery before the stage succeeds.
 
 Deletion should make retirement durable before exposing its awaited outcome,

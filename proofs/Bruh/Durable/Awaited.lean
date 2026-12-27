@@ -7,10 +7,14 @@ crates/agents/src/lib.rs:2685-2725). A failed stage reports a different error an
 skips the acknowledgement. Ordinary replies and deletion do not take this path.
 
 Assume the same journals, no key reuse (`durable_reply_key`, lib.rs:2674-2683),
-a complete inventory on fresh restore (lib.rs:1327-1339), and no explicit
-withdrawal. No overlapping live reload, delivery scheduling or script execution:
-a result commit here is one that carries this key. Pre-write rejection is a
-no-op. An append can fail at sync after writing a complete batch
+a complete inventory on fresh restore (lib.rs:1327-1339), and no input discard.
+This excludes withdrawal and plugin preflight refusal of a queued reply: the
+latter can remove the file without acceptance (`crates/core/src/agent.rs:3087-3102`,
+`crates/core/src/inbox.rs:96-110`, modelled as `discard` in `Bruh.Durable.Inbox`).
+
+No overlapping live reload, delivery scheduling or script execution: a result
+commit here is one that carries this key. A journal append rejected before
+writing is a no-op. An append can fail at sync after writing a complete batch
 (`crates/session-store/src/file_writer.rs:147-152, 160-163`). As in
 `Bruh.Durable.Journal`, count an uncertain append as committed if the batch
 survives reopening, otherwise as a no-op.
