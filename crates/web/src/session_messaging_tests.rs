@@ -117,7 +117,7 @@ async fn dropped_note_is_visible_over_the_socket_and_in_sessions_wait() {
         .await.unwrap().unwrap().unwrap();
     assert_eq!(outcome.receipt, receipt);
     assert_eq!(outcome.status, OutcomeStatus::Discarded);
-    assert_eq!(outcome.text, "plugin input rejected: note refused");
+    assert_eq!(outcome.text, "The note was dropped before acceptance.");
     assert!(target.inbox().is_empty());
     assert!(directory.external().wait("note").await.is_err());
 
@@ -135,11 +135,17 @@ async fn dropped_note_is_visible_over_the_socket_and_in_sessions_wait() {
         ).await.unwrap().unwrap().value
     };
     let expected = serde_json::json!({
-        "requestId": "note", "status": "discarded", "text": "plugin input rejected: note refused", "truncated": false,
+        "requestId": "note", "status": "discarded", "text": "The note was dropped before acceptance.", "truncated": false,
     });
     assert_eq!(wait().await, expected);
     // Reconnection must preserve the discarded outcome after owner loss.
     target_owner.close().await;
+    directory.transaction("note", |path| {
+        let mut legacy: Entry = read(path)?;
+        let outcome = legacy.outcome.as_mut().unwrap();
+        outcome.text = "old writer leaked PRIVATE_DIAGNOSTIC_SENTINEL".into();
+        directory.store(path, &legacy, Some(&legacy))
+    }).unwrap();
     assert_eq!(wait().await, expected);
 }
 
@@ -188,7 +194,8 @@ async fn socket_notes_requests_durable_outcomes_and_idempotency() {
     assert!(directory.entry("request").unwrap().queued);
     assert!(directory.entry("request").unwrap().acceptance.is_none());
     run(&mut target).await;
-    let accepted_note = client.wait(&note.request_id).await.unwrap();
+    let accepted_note = tokio::time::timeout(Duration::from_secs(5), client.wait(&note.request_id))
+        .await.unwrap().unwrap();
     assert_eq!(accepted_note.receipt, note);
     assert_eq!(accepted_note.status, OutcomeStatus::Completed);
     assert!(accepted_note.text.is_empty());

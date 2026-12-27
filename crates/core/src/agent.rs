@@ -3138,7 +3138,7 @@ impl Agent {
                                 crate::inbox::Stored::forget(envelope.stored);
                                 self.inbox.discard_unaccepted(
                                     &ids,
-                                    &format!("plugin input rejected: {}", model_error(&error)),
+                                    &format!("plugin input rejected: {}", diagnostic_error(&error)),
                                 );
                                 let _ = tx.send(Event::Error(format!(
                                     "plugin input rejected: {}",

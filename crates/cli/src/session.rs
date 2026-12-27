@@ -350,7 +350,11 @@ fn print_outcome(outcome: &Outcome, json: bool) -> Result<()> {
     }
     ensure!(
         outcome.status == OutcomeStatus::Completed,
-        "message {} ended {:?}",
+        "{} {} ended {:?}",
+        match outcome.receipt.kind {
+            Kind::Note => "note",
+            Kind::Request => "request",
+        },
         outcome.receipt.request_id,
         outcome.status
     );

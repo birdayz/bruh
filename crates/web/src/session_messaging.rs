@@ -176,7 +176,7 @@ impl Entry {
                 text: String::new(),
             });
         }
-        self.outcome
+        self.outcome.map(public_outcome)
     }
 
     fn ensure_capacity(&self) -> Result<()> {
@@ -198,6 +198,21 @@ impl Entry {
         );
         Ok(())
     }
+}
+
+/// Legacy ledgers can contain private plugin diagnostics for notes, which
+/// were previously not readable by senders. Never export their stored text.
+fn public_outcome(mut outcome: Outcome) -> Outcome {
+    if outcome.receipt.kind == Kind::Note {
+        outcome.text = match outcome.status {
+            OutcomeStatus::Completed => "",
+            OutcomeStatus::Discarded => "The note was dropped before acceptance.",
+            OutcomeStatus::Stopped => "The note was stopped before acceptance.",
+            OutcomeStatus::Failed => "The note failed before acceptance.",
+            OutcomeStatus::Interrupted => "The note may have been delivered. It will not be replayed.",
+        }.into();
+    }
+    outcome
 }
 
 fn bounded_outcome(mut outcome: Outcome) -> Outcome {
@@ -948,7 +963,7 @@ impl Directory {
         };
         entry.outcome = Some(outcome.clone());
         self.write_entry(path, &mut entry, errors)?;
-        Ok(outcome)
+        Ok(public_outcome(outcome))
     }
 }
 
@@ -1347,7 +1362,7 @@ impl SessionMessenger for Client {
                             .outcome
                             .as_option()
                             .context("owner returned no outcome")?,
-                    )
+                    ).map(public_outcome)
                 }
                 Err(error) => {
                     if self
