@@ -968,6 +968,8 @@ impl GoogleAi {
             }
         }
         let measured = fold.measured_usage;
+        fold.deduplicate_calls()
+            .map_err(|error| Self::measured_call_error(error, measured, usage, ttft))?;
         self.finish_turn((fold.finish(), usage, ttft), measured, status == "requires_action")
     }
 
@@ -1022,6 +1024,8 @@ impl GoogleAi {
             }
         }
         let measured = fold.measured_usage;
+        fold.deduplicate_calls()
+            .map_err(|error| Self::measured_call_error(error, measured, usage, ttft))?;
         self.finish_turn((fold.finish(), usage, ttft), measured, false)
     }
 

@@ -704,26 +704,32 @@ fn extra_headers_reject_unknown_variables_and_reserved_names_for_both_types() {
     }
 }
 
-#[test]
-fn generate_content_deduplicates_an_identical_call_id_replay() {
-    let (tx, _rx) = bruh_core::event::channel();
-    let req = request(PRO, &[], &[], None);
+#[tokio::test]
+async fn generate_content_deduplicates_an_identical_call_id_replay() {
     for conflict in [false, true] {
-        let mut fold = generate::Fold::new(API_KEY_PROVIDER, &req, std::time::Instant::now());
         let first = json!({"functionCall":{"id":"stable","name":"read_file","args":{"path":"example"}}});
         let mut second = first.clone();
         if conflict {
             second["functionCall"]["args"]["path"] = json!("different");
         }
-        let result = fold.event(
-            &json!({"candidates":[{"content":{"parts":[first,second]},"finishReason":"STOP"}]}),
-            &tx,
-        );
+        let reply = [
+            chunk(json!({"candidates":[{"content":{"parts":[first]}}]})),
+            chunk(json!({"candidates":[{"content":{"parts":[second]}}]})),
+            chunk(json!({"candidates":[{"content":{"parts":[{"thoughtSignature":SIG_CALL}]},"finishReason":"STOP"}],"usageMetadata":usage()})),
+        ].concat();
+        let (provider, _) = generating(move || Reply::sse(reply.clone())).await;
+        let (response, _) = run(&provider, request(PRO, &[], &[], None)).await;
         if conflict {
-            assert!(result.unwrap_err().to_string().contains("conflicting"));
+            let error = response.err().expect("conflicting reuse should fail");
+            assert!(error.to_string().contains("conflicting"));
+            let failure = error.downcast_ref::<ResponseFailure>().unwrap();
+            assert_eq!(failure.usage().input, 50);
         } else {
-            result.unwrap();
-            assert!(matches!(&fold.finish()[..], [Item::ToolCall { id, .. }] if id == "stable"));
+            let items = response.unwrap().items;
+            assert!(matches!(&items[..], [Item::ToolCall { id, name, args, .. }]
+                if id == "stable" && name == "read_file" && args == r#"{"path":"example"}"#));
+            let history = generate::contents(&items, API_KEY_PROVIDER, PRO);
+            assert_eq!(history[0]["parts"][0]["thoughtSignature"], SIG_CALL);
         }
     }
 }

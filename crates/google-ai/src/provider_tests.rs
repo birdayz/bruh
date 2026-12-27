@@ -1304,27 +1304,35 @@ async fn a_refused_api_key_catalog_reports_why_until_a_load_succeeds() {
     assert_eq!(provider.catalog_error(), None);
 }
 
-#[test]
-fn interactions_deduplicates_a_replayed_call_after_all_its_argument_deltas() {
-    let (tx, _rx) = bruh_core::event::channel();
-    let req = request(HYDROGEN, &[], &[], None);
+#[tokio::test]
+async fn interactions_deduplicates_a_replayed_call_after_all_its_argument_deltas() {
     for conflict in [false, true] {
-        let mut fold = wire::Fold::new(PLAN_PROVIDER, &req, std::time::Instant::now());
-        let start = json!({"event_type":"step.start","index":0,"step":{"type":"function_call","id":"stable","name":"read_file","arguments":{"key":"value"}}});
-        let stop = json!({"event_type":"step.stop","index":0});
+        let start = json!({"index":0,"step":{"type":"function_call","id":"stable","name":"read_file","arguments":{"key":"value"}}});
         let mut replay = start.clone();
         replay["step"]["arguments"] = json!({});
-        let arg = if conflict { r#"{"key":"different"}"# } else { r#"{ "key": "value" }"# };
-        let delta = json!({"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":arg}});
-        for event in [start, stop.clone(), replay, delta, stop] {
-            fold.event(&event, &tx).unwrap();
-        }
-        let result = fold.event(&json!({"event_type":"interaction.completed","interaction":{"status":"requires_action"}}), &tx);
+        replay["step"]["signature"] = json!(SIG_CALL);
+        let suffix = if conflict { "different\"}" } else { "value\" }" };
+        let reply = [
+            frame("step.start", start),
+            frame("step.stop", json!({"index":0})),
+            frame("step.start", replay),
+            frame("step.delta", json!({"index":0,"delta":{"type":"arguments_delta","arguments":"{ \"key\": \""}})),
+            frame("step.delta", json!({"index":0,"delta":{"type":"arguments_delta","arguments":suffix}})),
+            frame("step.stop", json!({"index":0})),
+            completed("requires_action", json!({"total_input_tokens":13,"total_output_tokens":5})),
+        ].concat();
+        let fixture = plan(move |_, _| Reply::sse(reply.clone())).await;
+        let (response, _) = run(&fixture, request(HYDROGEN, &[], &[], None)).await;
         if conflict {
-            assert!(result.unwrap_err().to_string().contains("conflicting"));
+            let error = response.err().expect("conflicting reuse should fail");
+            assert!(error.to_string().contains("conflicting"));
+            let failure = error.downcast_ref::<ResponseFailure>().unwrap();
+            assert_eq!(failure.usage().input, 13);
         } else {
-            result.unwrap();
-            assert!(matches!(&fold.finish()[..], [Item::ToolCall { id, .. }] if id == "stable"));
+            let items = response.unwrap().items;
+            assert!(matches!(&items[..], [Item::ToolCall { id, name, args, .. }]
+                if id == "stable" && name == "read_file" && args == r#"{"key":"value"}"#));
+            assert_eq!(wire::input_steps(&items, PLAN_PROVIDER, HYDROGEN)[0]["signature"], SIG_CALL);
         }
     }
 }
