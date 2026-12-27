@@ -596,13 +596,13 @@ impl LocalWriter {
         update.map_err(|error| bruh_core::session::PostCommitError(format!("{error:#}")).into())
     }
 
-    fn try_observe_pending(&mut self) {
+    fn try_observe_pending(&self) {
         if !self.pending_observation {
             return;
         }
         // Only while the lease is ours. Teardown does not wait for a busy
         // catalog; reconciliation can retry.
-        let updated = self.store.automatic_db(|db| {
+        let _ = self.store.automatic_db(|db| {
             let fp = self.inner.current_fingerprint()?;
             observe_db(
                 db,
@@ -613,9 +613,6 @@ impl LocalWriter {
             )?;
             Ok(Some(()))
         });
-        if matches!(updated, Ok(Some(()))) {
-            self.pending_observation = false;
-        }
     }
 }
 
@@ -643,9 +640,11 @@ impl SessionWriter for LocalWriter {
         // The journal still commits every group individually; only the
         // rebuildable catalog observations share a turn boundary.
         if let Err(error) = self.inner.append_records(records) {
-            // The journal may now contain an uncertain tail. Do not publish
-            // a new filesystem fingerprint for it from this writer.
-            self.pending_observation = false;
+            // An uncertain tail must never be observed by this writer. A
+            // pre-write validation error leaves prior committed progress intact.
+            if self.inner.write_failed() {
+                self.pending_observation = false;
+            }
             return Err(error);
         }
         use bruh_core::durable::Fact;

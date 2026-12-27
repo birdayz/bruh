@@ -220,7 +220,6 @@ pub(crate) static CACHE_TEST_TRANSPILES: std::sync::atomic::AtomicUsize =
 
 /// Keep a few small successful entry transforms, not runtime state. A hit is
 /// exact source text, never an import whose contents or path could have changed.
-
 pub(crate) fn transpile_cached(source: &str) -> Result<Arc<Transpiled>, ScriptError> {
     static CACHE: Mutex<Entries> = Mutex::new(VecDeque::new());
     // Other concurrent tests must not evict the runtime-ownership fixture

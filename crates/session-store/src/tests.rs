@@ -345,12 +345,16 @@ fn active_turn_keeps_each_journal_barrier_but_observes_catalog_once() {
         );
         assert_eq!(load(&path).unwrap().items.len(), 2);
         assert_eq!(observations(), 0);
+        HOOK.set(Some(("journal sync", Box::new(|| Ok(())))));
         writer
             .append_records(&[SessionRecord::Durable(Fact::TurnEnded(Outcome::Done))])
             .unwrap();
+        assert!(HOOK.take().is_none(), "turn settlement must sync");
         assert_eq!(observations(), 1);
         assert_eq!(!store.working().unwrap().is_empty(), marked);
+        HOOK.set(Some(("journal sync", Box::new(|| Ok(())))));
         writer.append(&Item::assistant("outside the turn")).unwrap();
+        assert!(HOOK.take().is_none(), "an idle append must sync");
         assert_eq!(
             observations(),
             2,
@@ -454,6 +458,41 @@ fn a_failed_journal_append_cannot_publish_its_uncertain_fingerprint_on_close() {
     assert!(error.downcast_ref::<PostCommitError>().is_none());
     drop(writer);
     assert_eq!(read_bytes(), before);
+}
+
+#[test]
+fn pre_write_rejection_preserves_pending_committed_observation() {
+    use bruh_core::durable::Fact;
+    use bruh_core::plugin::PluginRecord;
+    use bruh_core::session::SessionRecord;
+    let (_dir, store, path) = setup();
+    let mut writer = store.create(&path, &meta("project")).unwrap();
+    let read_bytes = || {
+        store
+            .db()
+            .unwrap()
+            .query_row("SELECT bytes FROM sessions", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = read_bytes();
+    writer
+        .append_records(&[SessionRecord::Durable(Fact::TurnStarted)])
+        .unwrap();
+    let committed = std::fs::read(&path).unwrap();
+    assert!(committed.len() as i64 > before);
+    assert!(
+        writer
+            .append_records(&[SessionRecord::Plugin(PluginRecord::new(
+                "probe",
+                0,
+                serde_json::Value::Null,
+            ))])
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), committed);
+    assert_eq!(read_bytes(), before);
+    writer.sync().unwrap();
+    assert_eq!(read_bytes(), committed.len() as i64);
 }
 
 #[test]
