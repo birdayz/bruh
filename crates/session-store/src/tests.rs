@@ -302,47 +302,70 @@ fn malformed_headers_are_reported_but_torn_record_tails_are_recoverable() {
 
 #[test]
 fn active_turn_keeps_each_journal_barrier_but_observes_catalog_once() {
-    use bruh_core::durable::{Fact, Outcome};
-    use bruh_core::session::SessionRecord;
-    let (_dir, store, path) = setup();
-    let mut writer = store.create(&path, &meta("project")).unwrap();
-    store.rename(&path, 0, Some("durable name")).unwrap();
-    store.db().unwrap().execute_batch(
-        "CREATE TABLE observations (bytes INTEGER);\n         CREATE TRIGGER count_observations AFTER UPDATE OF bytes ON sessions BEGIN\n           INSERT INTO observations VALUES (NEW.bytes);\n         END;",
-    ).unwrap();
-    let observations = || {
-        store
-            .db()
-            .unwrap()
-            .query_row("SELECT COUNT(*) FROM observations", [], |row| {
-                row.get::<_, i64>(0)
-            })
-            .unwrap()
-    };
-    writer.set_working(true).unwrap();
-    let input = Item::user("once");
-    writer
-        .append_records(&[
-            SessionRecord::Durable(Fact::TurnStarted),
-            SessionRecord::Item(input.clone()),
-        ])
-        .unwrap();
-    assert_eq!(load(&path).unwrap().items, [input]);
-    assert_eq!(observations(), 0);
-    writer.append(&Item::assistant("settled")).unwrap();
-    assert_eq!(load(&path).unwrap().items.len(), 2);
-    assert_eq!(observations(), 0);
-    writer
-        .append_records(&[SessionRecord::Durable(Fact::TurnEnded(Outcome::Done))])
-        .unwrap();
-    assert_eq!(observations(), 1);
-    writer.set_working(false).unwrap();
-    drop(writer);
-    assert_eq!(observations(), 1);
-    assert_eq!(
-        store.metadata(&path).unwrap().name.as_deref(),
-        Some("durable name")
-    );
+    for marked in [false, true] {
+        use bruh_core::durable::{Fact, Outcome};
+        use bruh_core::session::SessionRecord;
+        let (_dir, store, path) = setup();
+        let mut writer = store.create(&path, &meta("project")).unwrap();
+        store.rename(&path, 0, Some("durable name")).unwrap();
+        store.db().unwrap().execute_batch(
+            "CREATE TABLE observations (bytes INTEGER);\n         CREATE TRIGGER count_observations AFTER UPDATE OF bytes ON sessions BEGIN\n           INSERT INTO observations VALUES (NEW.bytes);\n         END;",
+        ).unwrap();
+        let observations = || {
+            store
+                .db()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM observations", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap()
+        };
+        if marked {
+            writer.set_working(true).unwrap();
+        }
+        let input = Item::user("once");
+        HOOK.set(Some(("journal sync", Box::new(|| Ok(())))));
+        writer
+            .append_records(&[
+                SessionRecord::Durable(Fact::TurnStarted),
+                SessionRecord::Item(input.clone()),
+            ])
+            .unwrap();
+        assert!(
+            HOOK.take().is_none(),
+            "accepted input must sync independently"
+        );
+        assert_eq!(load(&path).unwrap().items, [input]);
+        assert_eq!(observations(), 0);
+        HOOK.set(Some(("journal sync", Box::new(|| Ok(())))));
+        writer.append(&Item::assistant("settled")).unwrap();
+        assert!(
+            HOOK.take().is_none(),
+            "the model response must sync independently"
+        );
+        assert_eq!(load(&path).unwrap().items.len(), 2);
+        assert_eq!(observations(), 0);
+        writer
+            .append_records(&[SessionRecord::Durable(Fact::TurnEnded(Outcome::Done))])
+            .unwrap();
+        assert_eq!(observations(), 1);
+        assert_eq!(!store.working().unwrap().is_empty(), marked);
+        writer.append(&Item::assistant("outside the turn")).unwrap();
+        assert_eq!(
+            observations(),
+            2,
+            "an owed-work marker does not extend batching"
+        );
+        if marked {
+            writer.set_working(false).unwrap();
+        }
+        drop(writer);
+        assert_eq!(observations(), 2);
+        assert_eq!(
+            store.metadata(&path).unwrap().name.as_deref(),
+            Some("durable name")
+        );
+    }
 }
 
 #[test]
@@ -375,7 +398,10 @@ fn reopen_reconciles_activity_if_no_deferred_observation_made_it_to_sqlite() {
     store.db().unwrap().execute_batch("CREATE TRIGGER missed_batch BEFORE UPDATE OF bytes ON sessions BEGIN SELECT RAISE(ABORT,'not committed'); END;").unwrap();
     drop(writer);
     assert_eq!(read_bytes(), before);
-    assert_eq!(store.working().unwrap(), [path.clone()]);
+    assert_eq!(
+        store.working().unwrap().as_slice(),
+        std::slice::from_ref(&path)
+    );
     store
         .db()
         .unwrap()
@@ -387,6 +413,47 @@ fn reopen_reconciles_activity_if_no_deferred_observation_made_it_to_sqlite() {
     assert_eq!(saved.name.as_deref(), Some("kept name"));
     assert_eq!(saved.revision, 1);
     assert_eq!(store.load(&path).unwrap().items, [input]);
+    let mut resumed = store.open(&path).unwrap();
+    let before_progress = read_bytes();
+    resumed.append(&Item::assistant("resumed")).unwrap();
+    assert_eq!(
+        read_bytes(),
+        before_progress,
+        "the reopened writer is still within the turn"
+    );
+    resumed.sync().unwrap();
+    assert!(read_bytes() > before_progress);
+    assert_eq!(
+        store.working().unwrap().as_slice(),
+        std::slice::from_ref(&path)
+    );
+}
+
+#[test]
+fn a_failed_journal_append_cannot_publish_its_uncertain_fingerprint_on_close() {
+    use bruh_core::durable::Fact;
+    use bruh_core::session::SessionRecord;
+    let (_dir, store, path) = setup();
+    let mut writer = store.create(&path, &meta("project")).unwrap();
+    let read_bytes = || {
+        store
+            .db()
+            .unwrap()
+            .query_row("SELECT bytes FROM sessions", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = read_bytes();
+    writer
+        .append_records(&[SessionRecord::Durable(Fact::TurnStarted)])
+        .unwrap();
+    HOOK.set(Some((
+        "journal sync",
+        Box::new(|| anyhow::bail!("injected journal sync failure")),
+    )));
+    let error = writer.append(&Item::user("uncertain tail")).unwrap_err();
+    assert!(error.downcast_ref::<PostCommitError>().is_none());
+    drop(writer);
+    assert_eq!(read_bytes(), before);
 }
 
 #[test]

@@ -278,8 +278,8 @@ impl LocalStore {
         let inner = inner.with_index(&self.0.sessions.join(inbox::INDEX))?;
         let mut writer = LocalWriter {
             store: self.clone(),
+            turn_open: inner.opened_during_turn(),
             inner,
-            working: false,
             pending_observation: false,
         };
         writer
@@ -577,7 +577,7 @@ impl SessionStore for LocalStore {
 struct LocalWriter {
     store: LocalStore,
     inner: FileWriter,
-    working: bool,
+    turn_open: bool,
     pending_observation: bool,
 }
 
@@ -600,8 +600,8 @@ impl LocalWriter {
         if !self.pending_observation {
             return;
         }
-        // Only while the lease is ours. Clearing the working marker and
-        // teardown do not wait for a busy catalog; reconciliation can retry.
+        // Only while the lease is ours. Teardown does not wait for a busy
+        // catalog; reconciliation can retry.
         let updated = self.store.automatic_db(|db| {
             let fp = self.inner.current_fingerprint()?;
             observe_db(
@@ -642,18 +642,27 @@ impl SessionWriter for LocalWriter {
         }
         // The journal still commits every group individually; only the
         // rebuildable catalog observations share a turn boundary.
-        self.inner.append_records(records)?;
+        if let Err(error) = self.inner.append_records(records) {
+            // The journal may now contain an uncertain tail. Do not publish
+            // a new filesystem fingerprint for it from this writer.
+            self.pending_observation = false;
+            return Err(error);
+        }
+        use bruh_core::durable::Fact;
+        use bruh_core::session::SessionRecord;
         self.pending_observation = true;
-        if !self.working
-            || records.iter().any(|record| {
-                matches!(
-                    record,
-                    bruh_core::session::SessionRecord::Durable(
-                        bruh_core::durable::Fact::TurnEnded(_)
-                    ),
-                )
-            })
-        {
+        let mut settled = false;
+        for record in records {
+            match record {
+                SessionRecord::Durable(Fact::TurnStarted) => self.turn_open = true,
+                SessionRecord::Durable(Fact::TurnEnded(_)) => {
+                    self.turn_open = false;
+                    settled = true;
+                }
+                _ => {}
+            }
+        }
+        if settled || !self.turn_open {
             self.committed()?;
         }
         Ok(())
@@ -662,12 +671,7 @@ impl SessionWriter for LocalWriter {
         self.inner.durable_inbox()
     }
     fn set_working(&mut self, working: bool) -> Result<()> {
-        self.inner.set_working(working)?;
-        self.working = working;
-        if !working {
-            self.try_observe_pending();
-        }
-        Ok(())
+        self.inner.set_working(working)
     }
     fn call_log(&self) -> Option<Arc<dyn bruh_core::call_log::CallLog>> {
         self.inner.call_log()

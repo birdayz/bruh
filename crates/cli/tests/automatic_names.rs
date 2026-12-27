@@ -1,5 +1,5 @@
-//! Finite/plain roots use the same naming policy without adding title JSON to
-//! piped assistant output. Unsupported storage must never dispatch title work.
+//! One-shot roots defer automatic naming; the plain REPL runs it at idle.
+//! Neither adds title JSON to piped assistant output.
 use bruh_core::session_store::{SessionQuery, SessionStore};
 use std::{path::Path, process::Stdio, time::Duration};
 
@@ -181,7 +181,7 @@ async fn plain_repl_accepts_input_while_idle_naming_is_pending() {
 }
 
 #[tokio::test]
-async fn jsonl_and_sessionless_roots_do_not_make_automatic_title_requests() {
+async fn one_shot_keeps_jsonl_and_sessionless_storage_artifacts_unchanged() {
     let home = tempfile::tempdir().unwrap();
     run(home.path(), &["--storage", "jsonl"]).await;
     let store = bruh_session_store::JsonlStore::new(&home.path().join(".bruh")).unwrap();

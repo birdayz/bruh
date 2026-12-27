@@ -247,7 +247,7 @@ mod unix {
                     private_metadata(&file.metadata()?, false)?;
                     file.write_all(&serde_json::to_vec(&self.owner)?)?;
                     file.sync_all()?;
-                    scratch.file.sync_all()?;
+                    sync_directory(&scratch.file)?;
                     Stamp::new(file)?
                 }
                 Err(error) => return Err(error.into()),
@@ -265,9 +265,9 @@ mod unix {
                 // The owner and content we just made may have changed ctime.
                 // Capture it before the sync, not after a possible rename.
                 scratch = Stamp::new(scratch.file)?;
-                home.sync_all()?;
-                scratch.file.sync_all()?;
-                content.file.sync_all()?;
+                sync_directory(&home)?;
+                sync_directory(&scratch.file)?;
+                sync_directory(&content.file)?;
             }
             self.check_journal()?;
             // Reopen the advertised pathname, not just the anchored directory,
@@ -286,6 +286,12 @@ mod unix {
             });
             Ok(path)
         }
+    }
+
+    fn sync_directory(dir: &File) -> Result<()> {
+        #[cfg(test)]
+        super::super::reach("scratch directory sync")?;
+        Ok(dir.sync_all()?)
     }
 
     fn same_file(left: &File, right: &File) -> Result<bool> {

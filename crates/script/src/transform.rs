@@ -209,12 +209,27 @@ pub fn shift_line_one(error: ScriptError, shift: u32) -> ScriptError {
     ScriptError(out)
 }
 
+type Entries = VecDeque<(String, Arc<Transpiled>)>;
+
+#[cfg(test)]
+pub(crate) const CACHE_TEST_SOURCE: &str =
+    "globalThis.hits = (globalThis.hits ?? 0) + 1; return globalThis.hits;";
+#[cfg(test)]
+pub(crate) static CACHE_TEST_TRANSPILES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 /// Keep a few small successful entry transforms, not runtime state. A hit is
 /// exact source text, never an import whose contents or path could have changed.
-type Entries = VecDeque<(String, Arc<Transpiled>)>;
 
 pub(crate) fn transpile_cached(source: &str) -> Result<Arc<Transpiled>, ScriptError> {
     static CACHE: Mutex<Entries> = Mutex::new(VecDeque::new());
+    // Other concurrent tests must not evict the runtime-ownership fixture
+    // between its two executions. It runs the same artifact path.
+    #[cfg(test)]
+    if source == CACHE_TEST_SOURCE {
+        static TEST_CACHE: Mutex<Entries> = Mutex::new(VecDeque::new());
+        return entry_artifact(&TEST_CACHE, source);
+    }
     entry_artifact(&CACHE, source)
 }
 
@@ -268,6 +283,10 @@ fn exact_entry_artifact_is_reused_and_large_or_failed_transforms_are_not_retaine
 }
 
 pub fn transpile(source: &str) -> Result<Transpiled, ScriptError> {
+    #[cfg(test)]
+    if source == CACHE_TEST_SOURCE {
+        CACHE_TEST_TRANSPILES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
     let kept = crate::template_text::keep_template_text(source);
     let written = kept.as_ref().map(|kept| Written {
         source,

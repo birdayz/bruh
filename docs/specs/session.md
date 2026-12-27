@@ -206,10 +206,11 @@ to overwrite an existing journal. Each journal group is flushed and synced at it
 does not wait for, or depend on, a catalog update. Within an active turn the
 writer coalesces derived activity and fingerprint observations, publishing the
 latest at turn settlement or an explicit writer sync. Registration, names and
-revisions, and the separate working index are not deferred. A catalog failure
-after a journal write reports that partial success explicitly; it never undoes
-or repeats a committed record. Closing tries to flush a pending observation
-without waiting for a busy database. Startup
+revisions, and the separate working index are not deferred. If a synchronous
+observation fails after a journal write, the partial success is reported
+explicitly; it never undoes or repeats a committed record. Closing tries a
+best-effort flush without waiting for a busy database; if it fails, reconciliation
+repairs the stale observation. Startup
 reconciliation repairs derived catalog facts, discovers current-format journals
 without rewriting them, and marks missing or unsupported files unavailable without
 discarding names. Historical files are never automatically converted.

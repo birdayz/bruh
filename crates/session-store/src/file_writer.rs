@@ -120,6 +120,10 @@ impl FileWriter {
         Ok(self)
     }
 
+    pub(crate) fn opened_during_turn(&self) -> bool {
+        self.inner.opened_during_turn
+    }
+
     pub(crate) fn current_fingerprint(&self) -> Result<Fingerprint> {
         let fp = fingerprint(&self.path)?;
         let leased = fingerprint_metadata(self.inner.file.metadata()?)?;

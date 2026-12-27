@@ -154,6 +154,49 @@ fn unlisted_home_alias_is_resolved_once_but_scratch_subtree_symlinks_are_refused
 }
 
 #[test]
+fn unchanged_scratch_reuse_skips_sync_but_a_replaced_root_retries_failed_sync() {
+    use crate::HOOK;
+    each_backend(|store, home| {
+        let writer = store.create(&home.join("sync.jsonl"), &meta()).unwrap();
+        let arm = |error: bool| {
+            HOOK.set(Some((
+                "scratch directory sync",
+                Box::new(move || {
+                    anyhow::ensure!(!error, "injected directory sync failure");
+                    Ok(())
+                }),
+            )))
+        };
+        arm(false);
+        let scratch = writer.scratchpad().unwrap().unwrap();
+        assert!(HOOK.take().is_none(), "first allocation must sync");
+        arm(true);
+        assert_eq!(
+            writer.scratchpad().unwrap().as_deref(),
+            Some(scratch.as_path())
+        );
+        assert!(HOOK.take().is_some(), "unchanged reuse must not sync");
+
+        fs::rename(&scratch, scratch.with_extension("old")).unwrap();
+        arm(true);
+        assert!(
+            writer.scratchpad().is_err(),
+            "a valid replacement must sync before publication"
+        );
+        assert!(HOOK.take().is_none());
+        arm(false);
+        assert_eq!(
+            writer.scratchpad().unwrap().as_deref(),
+            Some(scratch.as_path())
+        );
+        assert!(
+            HOOK.take().is_none(),
+            "a failed sync cannot populate the cache"
+        );
+    });
+}
+
+#[test]
 fn forks_get_empty_independent_roots_and_drops_do_not_clean_up() {
     each_backend(|store, home| {
         let source = home.join("source.jsonl");

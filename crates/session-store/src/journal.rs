@@ -223,9 +223,22 @@ impl Record {
     }
 }
 
+impl Record {
+    fn turn_boundary(&self) -> Option<bool> {
+        use bruh_core::durable::Fact;
+        match self {
+            Self::Batch(records) => records.iter().rev().find_map(Self::turn_boundary),
+            Self::Durable(StoredFact::Fact(Fact::TurnStarted)) => Some(true),
+            Self::Durable(StoredFact::Fact(Fact::TurnEnded(_))) => Some(false),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) struct Journal {
     // This is also the leased descriptor: never reopen a writer by pathname.
     pub(crate) file: File,
+    pub(crate) opened_during_turn: bool,
     failed: bool,
 }
 
@@ -245,6 +258,7 @@ impl Journal {
         file.write_all(b"\n")?;
         Ok(Self {
             file,
+            opened_during_turn: false,
             failed: false,
         })
     }
@@ -261,8 +275,14 @@ impl Journal {
         Ok((journal, loaded(scan.meta, records)))
     }
 
-    fn reopen(mut file: File, visit: impl FnMut(Record) -> Result<()>) -> Result<(Self, Scan)> {
-        let scan = scan(&file, visit)?;
+    fn reopen(mut file: File, mut visit: impl FnMut(Record) -> Result<()>) -> Result<(Self, Scan)> {
+        let mut opened_during_turn = false;
+        let scan = scan(&file, |record| {
+            if let Some(active) = record.turn_boundary() {
+                opened_during_turn = active;
+            }
+            visit(record)
+        })?;
         // Only a syntactically incomplete, unterminated final record is torn.
         // A malformed complete record is an error before any file modification.
         if file.metadata()?.len() != scan.valid_end {
@@ -275,6 +295,7 @@ impl Journal {
         Ok((
             Self {
                 file,
+                opened_during_turn,
                 failed: false,
             },
             scan,
@@ -318,6 +339,8 @@ impl Journal {
     }
 
     pub(crate) fn sync(&self) -> Result<()> {
+        #[cfg(test)]
+        super::reach("journal sync")?;
         Ok(self.file.sync_data()?)
     }
 }
