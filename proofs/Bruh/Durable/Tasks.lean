@@ -30,7 +30,7 @@ Code modelled:
 * `crates/core/src/task.rs:1783-1815`    `Tasks::take_notification`
 * `crates/core/src/task.rs:1504-1587`    collecting a result settles the task
 * `crates/core/src/task.rs:293-319`      `Inner::settle`
-* `crates/core/src/agent.rs:3472-3484`   spools go once `TaskSettled` is journaled
+* `crates/core/src/agent.rs:3478-3493`   spools go once `TaskSettled` is journaled
 -/
 import Bruh.Durable.Fold
 
@@ -71,8 +71,8 @@ def St.init : St :=
 inductive Step : St → St → Prop
   /-- A call returns a receipt: its result and `TaskStarted` in one batch
   (H-receipt; `Tasks::promote`, `crates/core/src/task.rs:1690-1742`; `prepare_facts`
-  and `confirm_facts`, `crates/core/src/task.rs:1008-1079`). A supervised command has its spool before it starts
-  (`crates/core/src/tools/bash.rs:476-493`). -/
+  and `confirm_facts`, `crates/core/src/task.rs:1008-1079`). Here `sup` means supervised with a spool; withheld output has none
+  (`crates/core/src/tools/bash.rs:478-498`). -/
   | start (s : St) (t : Id) (sup : Bool) (ha : s.alive = true) (hf : s.started t = false) :
       Step s { s with started := upd s.started t true, opened := upd s.opened t true,
                       supervised := upd s.supervised t sup, spool := upd s.spool t sup,
@@ -82,7 +82,7 @@ inductive Step : St → St → Prop
       Step s { s with table := upd s.table t (some .finished) }
   /-- Its completion notice is accepted: the notice and `TaskNotified` in one
   batch (H-report; `take_notification`, `crates/core/src/task.rs:1783-1815`;
-  `append_task_notifications`, `crates/core/src/agent.rs:3145-3192`). -/
+  `append_task_notifications`, `crates/core/src/agent.rs:3151-3198`). -/
   | notify (s : St) (t : Id) (ha : s.alive = true) (hr : s.table t = some .finished)
       (ho : s.opened t = true) (hn : s.notified t = false) :
       Step s { s with notified := upd s.notified t true, told := upd s.told t true,
@@ -105,7 +105,7 @@ inductive Step : St → St → Prop
       Step s { s with opened := upd s.opened t false, cancelled := upd s.cancelled t true,
                       table := upd s.table t none }
   /-- A settled task's spool is removed (`collect_dirs`, after the batch:
-  `crates/core/src/agent.rs:3472-3484`; or at the next replay, `crates/core/src/agent.rs:906-916`). -/
+  `crates/core/src/agent.rs:3478-3493`; or at the next replay, `crates/core/src/agent.rs:906-916`). -/
   | dropSpool (s : St) (t : Id) (ho : s.opened t = false) :
       Step s { s with spool := upd s.spool t false }
   /-- The executor exits: the table (`task::Inner::tasks`, `crates/core/src/task.rs:253`) is gone. -/

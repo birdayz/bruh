@@ -4,7 +4,7 @@
   Models `bruh_core::task::Tasks` (crates/core/src/task.rs) together with the
   two places that drive it: `scheduling::Batch::resolve_observed`
   (crates/core/src/scheduling.rs:43-129) and the nested host call
-  (crates/core/src/execution.rs:1478-1653).
+  (crates/core/src/execution.rs:1488-1663).
 
   One list element is one task id (`Inner::next`, task.rs:252, never reused).
   It carries the table entry (`Task`, task.rs:70-111) *and* the spawned worker
@@ -122,7 +122,7 @@ structure Task where
   starts : Nat := 0
   /-- Ghost: `TaskSettled` facts produced (`Inner::settle`, task.rs:293-319). -/
   settles : Nat := 0
-  /-- `TaskFinished(id)` markers in the inbox (crates/core/src/inbox.rs:1837-1839). -/
+  /-- `TaskFinished(id)` markers in the inbox (crates/core/src/inbox.rs:1956-1958). -/
   markers : Nat := 0
   /-- `Task::marker_owed` (task.rs:92): one of its markers was drained while
       something observed it, and its notice is still owed. -/
@@ -130,7 +130,7 @@ structure Task where
   /-- Post-lock marker pushes still due: observation drops (task.rs:569-584) or a
       successful cancellation of a waited task (task.rs:1843-1850). -/
   requeues : Nat := 0
-  /-- A call that a script awaits (crates/core/src/execution.rs:1536-1551):
+  /-- A call that a script awaits (crates/core/src/execution.rs:1546-1561):
       the id of the coordinator whose handoff it watches (task.rs:1175-1185).
       We do not restrict admission to a live coordinator: this only adds
       executions to the model. -/
@@ -147,7 +147,7 @@ structure State where
   deriving DecidableEq, Repr
 
 /-- The handoff watch shared by the coordinator and every call it awaits
-    (execution.rs:747-754, 1541-1544; task.rs:1175-1185). `promote` sends
+    (execution.rs:753-760, 1551-1554; task.rs:1175-1185). `promote` sends
     true when it makes the coordinator visible (task.rs:1701-1708); that
     bit, like the signal, stays set even after collection. -/
 def State.signals (s : State) (j : Nat) : Bool :=
@@ -181,7 +181,7 @@ def Task.spawned (closed : Bool) (pool : Pool) (visible : Bool) : Task :=
   else { st := .queued, pool := pool, visible := visible, worker := .waiting, installing := true }
 
 /-- A call that a script awaits: the nested host call admits it as foreground
-    work, hidden (`spawn_awaited`, crates/core/src/execution.rs:1536-1553). -/
+    work, hidden (`spawn_awaited`, crates/core/src/execution.rs:1546-1563). -/
 def Task.spawnedNested (closed : Bool) (coordinator : Nat) : Task :=
   { Task.spawned closed .fg false with coordinator := some coordinator }
 
@@ -255,7 +255,7 @@ def Task.cancel (awaited : Bool) (t : Task) : Task :=
   else t
 
 /-- `Tasks::cancel_attached` (task.rs:1858-1864): what `Attached::drop`
-    (scheduling.rs:177-183) and `NestedWork::drop` (execution.rs:1894-1900) run. -/
+    (scheduling.rs:177-183) and `NestedWork::drop` (execution.rs:1904-1910) run. -/
 def Task.cancelAttached (awaited : Bool) (t : Task) : Task :=
   let t' := t.cancel awaited
   if t'.present && !t'.visible then { t' with present := false } else t'
@@ -263,10 +263,10 @@ def Task.cancelAttached (awaited : Bool) (t : Task) : Task :=
 /-- `Tasks::promote` (task.rs:1690-1742). For foreground work it also signals
     the handoff (task.rs:1702-1704), on which the worker acts by itself:
     `Task.requeue` or `Task.release`. Only ever called on a task the calling
-    invocation just admitted (scheduling.rs:79, 88, 123; execution.rs:1531):
+    invocation just admitted (scheduling.rs:79, 88, 123; execution.rs:1541):
     never on one taken back from a journal, and never on a call that a script
     awaits: it stays hidden and watches the script's handoff instead
-    (execution.rs:1536-1553). -/
+    (execution.rs:1546-1563). -/
 def Task.promote (t : Task) : Task :=
   if !t.present || t.restored || t.coordinator.isSome then t
   else if !t.st.isOpen && !t.result then t
@@ -334,7 +334,7 @@ def Task.pushOwed (t : Task) : Task :=
   if t.requeues > 0 then { t with requeues := t.requeues - 1, markers := t.markers + 1 } else t
 
 /-- The agent drains a `TaskFinished` marker at a model-step boundary
-    (`accept_inbox`, agent.rs:3106-3129) and claims the notification
+    (`accept_inbox`, agent.rs:3112-3135) and claims the notification
     (`take_notification`, task.rs:1783-1815). At a boundary no direct call of
     this agent is in flight, so nothing observes a visible task. -/
 def Task.drain (t : Task) : Task :=
@@ -347,7 +347,7 @@ def Task.drain (t : Task) : Task :=
   else t
 
 /-- The same drain while the task *is* observed: the marker is not eligible
-    and is discarded (agent.rs:3120-3128), and `take_notification` records
+    and is discarded (agent.rs:3126-3134), and `take_notification` records
     that the notice is still owed (task.rs:1786-1793). No code path drains
     during an observation today; the table does not depend on that. -/
 def Task.drainObserved (t : Task) : Task :=

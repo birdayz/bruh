@@ -19,7 +19,7 @@ What is modelled
 What the model hides
 * Item payloads; `owed`; cost; model and effort.
 * Compaction (`State::replace_history`, state.rs:279-289): it is refused in `RunningTools` and
-  `commit_projection` (agent.rs:3718-3752) only commits a history `encode` leaves unchanged. The
+  `commit_projection` (agent.rs:3727-3761) only commits a history `encode` leaves unchanged. The
   model's history is append-only.
 * Recovery (`State::recovered`, state.rs:232-252) starts mid-turn from a journal; the model
   starts from the empty history. (Durable execution is `Bruh.Durable`'s subject.)

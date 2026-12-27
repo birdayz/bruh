@@ -8,26 +8,29 @@ waits on", "Awaiting an answer".
 
 What is modelled
 * `Slot::pending` and `Request` (lib.rs:677-717, 750-765), the request envelopes still queued in
-  the agent's inbox, and the ids the running turn consumed (`TurnReply::ids`, lib.rs:3086-3119).
-* Sending (`Agents::queue`, lib.rs:1996-2076; awaited through `ask_at`, lib.rs:1969-1991).
-* The driver's turn: start (lib.rs:3354-3395), acceptance of queued requests at a boundary, and the
-  answer block at the turn's end (lib.rs:3731-3942): answer what was consumed, or hold it for a
-  waited-on task; failure answers everything (`cancel_requests`, lib.rs:2664-2682). Stop
+  the agent's inbox, and the ids the running turn consumed (`TurnReply::ids`, lib.rs:3174-3207).
+* Sending (`Agents::queue`, lib.rs:2025-2105; awaited through `ask_at`, lib.rs:1998-2020).
+* The driver's turn: start (lib.rs:3442-3484), acceptance of queued requests at a boundary, and the
+  answer block at the turn's end (lib.rs:3820-4035): answer what was consumed, or hold it for a
+  waited-on task; failure answers everything (`cancel_requests`, lib.rs:2748-2766). Stop
   answers through the watermark and also answers any requests the turn actually accepted.
-* Pause (lib.rs:2752-2785), a stop while idle holding requests (lib.rs:3306-3338, 2711-2741), deletion
-  (`delete_as`, lib.rs:2151-2230), and the end of the table (`Shared::close`, lib.rs:480-492;
-  `attach_root`, lib.rs:1029-1041) where `Waiter::drop` rejects awaited answers (answer.rs:103-110).
-* `reply_to` (lib.rs:2586-2604): an awaited request resolves its `Answer` (`Cell::offer`,
-  answer.rs:61-77) unless that was let go; every other request is delivered to its requester's
-  inbox (`reply_to_one`, lib.rs:2622-2634), or dropped when the requester has no inbox.
-* The holder's side of an `Answer`: taking it (`Answer::poll`, answer.rs:189-202) and dropping it
-  (`Answer::drop`, answer.rs:205-223, with `late_reply`, answer.rs:313-336).
+* Pause (lib.rs:2841-2873), a stop while idle holding requests (lib.rs:3394-3426, 2795-2830), deletion
+  (`delete_as`, lib.rs:2180-2260), and the end of the table (`Shared::close`, lib.rs:480-492;
+  `attach_root`, lib.rs:1029-1041) where `Waiter::drop` rejects awaited answers (answer.rs:120-127).
+* `settle_driver_requests` and `reply_to` (lib.rs:2685-2725, 2616-2634): an awaited request resolves its `Answer` (`Cell::offer`,
+  answer.rs:63-79) unless that was let go; every other request is delivered to its requester's
+  inbox (`reply_to_one`, lib.rs:2652-2664), or dropped when the requester has no inbox.
+* The holder's side of an `Answer`: taking it (`Answer::poll`, answer.rs:208-221) and dropping it
+  (`Answer::drop`, answer.rs:224-243, with `late_reply`, answer.rs:339-378).
 
 What the model hides
+* Only live delivery counts. A durable stage does not wake the requester, and a staging
+  failure offers an error instead. `Bruh.Durable.Awaited` models the requester-owned copy
+  across restarts, separately from this live answer (lib.rs:2708-2723).
 * A script's provisional take and its inbox fallback: the model treats a take as final. A take
-  through a script's handoff is kept with its `Settle` (core/src/execution/handoffs.rs:154-169),
+  through a script's handoff is kept with its `Settle` (core/src/execution/handoffs.rs:160-175),
   and when the execution fails or is cancelled the answer it took goes to the requester's inbox
-  after all (`Handoffs::fail`, `cancel`, handoffs.rs:219-227; `Settle::lost`, answer.rs:235-250).
+  after all (`Handoffs::fail`, `cancel`, handoffs.rs:235-243; `Settle::lost`, answer.rs:256-276).
 * One slot: requests to different agents do not interact except through the table lock, and every
   transition here is one critical section of that lock (`Shared.table`, lib.rs:430). Deleting a
   subtree applies `Step.delete` to each of its slots in one critical section.
@@ -39,7 +42,7 @@ What the model hides
 * Whether the requester still has an inbox is the parameter `gone` of each replying step.
 * The turn itself (`Bruh.Loop.Turn`) and which input a boundary takes (`Bruh.Loop.Inbox`): a
   boundary takes a prefix of the queued requests (`Bruh.Loop.Inbox.no_overtaking`).
-* Restart: requests recovered from a journal enter as `Step.restore` (lib.rs:1334-1451); whether
+* Restart: requests recovered from a journal enter as `Step.restore` (lib.rs:1350-1480); whether
   one of them was already answered by the process that died is `Bruh.Durable`'s subject.
 -/
 
@@ -48,7 +51,7 @@ namespace Bruh.Loop.Requests
 /- Request numbers (`Request::id`, the `N` of `[request #N from X]`) and agent identities are
 natural numbers. -/
 
-/-- Models `answer::State` (crates/agents/src/answer.rs:47-56), with `none` for a request nobody
+/-- Models `answer::State` (crates/agents/src/answer.rs:49-58), with `none` for a request nobody
 awaits (`Request::waiter` is `None`, lib.rs:756). -/
 inductive Cell where
   /-- No `Answer` exists for the request. -/
@@ -95,13 +98,13 @@ structure Slot where
   pending : List Req
   /-- The request envelopes still queued in the agent's inbox, in order. -/
   inbox : List Nat
-  /-- `TurnReply::ids` of the running turn (lib.rs:3089). -/
+  /-- `TurnReply::ids` of the running turn (lib.rs:3177). -/
   consumed : List Nat
   /-- `Table::next_request` (lib.rs:590). -/
   next : Nat
-  /-- Watermark with an idle Stop permit (`idle_stop_through`, lib.rs:696-697, 2702). -/
+  /-- Watermark with an idle Stop permit (`idle_stop_through`, lib.rs:696-697, 2786). -/
   idleCut : Option Nat := none
-  /-- Watermark used if the running turn is interrupted (`stop_through`, lib.rs:3359, 3392). -/
+  /-- Watermark used if the running turn is interrupted (`stop_through`, lib.rs:3447, 3481). -/
   cut : Nat := 0
   /-- The `Answer` cell of each request. -/
   cell : Nat → Cell
@@ -110,16 +113,16 @@ structure Slot where
   /-- Ghost: times the holder of the `Answer` received the outcome. -/
   taken : Nat → Nat
   /-- Ghost: the reply was dropped because its requester has no inbox any more or the session
-  ended (lib.rs:2623-2625, answer.rs:323-326, answer.rs:103-110). -/
+  ended (lib.rs:2653-2655, answer.rs:350-353, answer.rs:120-127). -/
   lost : Nat → Bool
 
-/-- Models `reply_to` for one request (crates/agents/src/lib.rs:2588-2596, 2622-2634). -/
+/-- Live delivery of one request (crates/agents/src/lib.rs:2618-2626, 2652-2664, 2708-2723). -/
 def replyOne (gone : Nat → Bool) (s : Slot) (r : Req) : Slot :=
   if s.cell r.id = .waiting then { s with cell := upd s.cell r.id .ready }
   else if gone r.sender = true then { s with lost := upd s.lost r.id true }
   else { s with inboxed := upd s.inboxed r.id (s.inboxed r.id + 1) }
 
-/-- Models `reply_to` (crates/agents/src/lib.rs:2586-2604). -/
+/-- Models `reply_to` (crates/agents/src/lib.rs:2616-2634). -/
 def replyAll (gone : Nat → Bool) (s : Slot) (rs : List Req) : Slot := rs.foldl (replyOne gone) s
 
 theorem replyOne_frame (gone : Nat → Bool) (s : Slot) (r : Req) :
@@ -168,7 +171,7 @@ theorem replyAll_other (gone : Nat → Bool) (s : Slot) (rs : List Req) {i : Nat
     simp only [replyAll, List.foldl_cons] at h2 ⊢
     exact ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.trans h1.2.2⟩
 
-/-- What replying does to one request's answer (crates/agents/src/lib.rs:2588-2603). -/
+/-- What replying does to one request's answer (crates/agents/src/lib.rs:2618-2633). -/
 theorem replyOne_self (gone : Nat → Bool) (s : Slot) (r : Req) :
     ((replyOne gone s r).cell r.id = if s.cell r.id = .waiting then .ready else s.cell r.id) ∧
     ((replyOne gone s r).inboxed r.id =
@@ -217,39 +220,39 @@ def ids (rs : List Req) : List Nat := rs.map Req.id
 theorem mem_ids {rs : List Req} {i : Nat} : i ∈ ids rs ↔ ∃ r ∈ rs, r.id = i := by
   simp [ids]
 
-/-- The ending turn serves this request (crates/agents/src/lib.rs:3782-3784): it was carried over
+/-- The ending turn serves this request (crates/agents/src/lib.rs:3871-3873): it was carried over
 a restart, is held for a task, or the turn consumed it. -/
 def served (s : Slot) (r : Req) : Bool := r.carried || r.held || decide (r.id ∈ s.consumed)
 
-/-- `request.held = Some(task)` (crates/agents/src/lib.rs:3790-3793). -/
+/-- `request.held = Some(task)` (crates/agents/src/lib.rs:3879-3882). -/
 def hold (r : Req) : Req := { r with held := true }
 
-/-- Models `cancel_requests` (crates/agents/src/lib.rs:2664-2682) followed by `reply_to`: every
+/-- Models `cancel_requests` (crates/agents/src/lib.rs:2748-2766) followed by `reply_to`: every
 request the agent holds is answered, and those it had not read leave its queue. -/
 def answerAll (gone : Nat → Bool) (s : Slot) : Slot :=
   replyAll gone
     { s with pending := [], inbox := s.inbox.filter (fun i => decide (i ∉ ids s.pending)) } s.pending
 
 /-- Ids start at zero here. Rust increments before allocating, so `id ≤ through` is
-`id < cut` here (crates/agents/src/lib.rs:2026-2028, 2722-2724, 3805-3807). An idle stop
+`id < cut` here (crates/agents/src/lib.rs:2055-2057, 2806-2808, 3894-3896). An idle stop
 does not consult the previous turn's consumed ids. -/
 def stopped (s : Slot) (r : Req) : Bool :=
   if s.running then decide (r.id < s.cut) || decide (r.id ∈ s.consumed)
   else decide (r.id < s.idleCut.getD 0)
 
-/-- `cancel_matching_requests` and `reply_to` (crates/agents/src/lib.rs:2668-2682,
-2722-2724, 3805-3807). Accepted inputs have already left the queue. -/
+/-- `cancel_matching_requests` and `reply_to` (crates/agents/src/lib.rs:2752-2766,
+2806-2808, 3894-3896). Accepted inputs have already left the queue. -/
 def stop (gone : Nat → Bool) (s : Slot) : Slot :=
   replyAll gone { s with
     running := false, idleCut := none, pending := s.pending.filter (fun r => !stopped s r)
     inbox := s.inbox.filter (fun i => decide ((if s.running then s.cut else s.idleCut.getD 0) ≤ i)) }
     (s.pending.filter (stopped s))
 
-/-- Models the answer block of a turn that ended normally (crates/agents/src/lib.rs:3754,
-3780-3810, 3898-3916). `waited` is `slot.operations.waited_on().is_some()` (task.rs:437-444).
+/-- Models the answer block of a turn that ended normally (crates/agents/src/lib.rs:3843,
+3869-3899, 3985-4003). `waited` is `slot.operations.waited_on().is_some()` (task.rs:437-444).
 This is also the numbered accounting projection of late Stop with `waited` set to false:
 all served requests settle, possibly with different outcomes. `Bruh.Loop.Settlement` separates
-those cases (lib.rs:3742-3761, 3937-3940). -/
+those cases (lib.rs:3831-3850, 4024-4027). -/
 def endOk (gone : Nat → Bool) (s : Slot) (waited : Bool) : Slot :=
   if s.pending.filter (served s) ≠ [] ∧ waited = true then
     { s with
@@ -261,15 +264,15 @@ def endOk (gone : Nat → Bool) (s : Slot) (waited : Bool) : Slot :=
 
 /-- Models the slot being dropped with the table (`Shared::close`, crates/agents/src/lib.rs:480-492;
 `attach_root`, lib.rs:1041): nothing is replied; `Waiter::drop` rejects an `Answer` still waiting
-(answer.rs:103-110). -/
+(answer.rs:120-127). -/
 def closeAll (s : Slot) : Slot :=
   { s with
     alive := false, running := false, pending := [], inbox := [],
     cell := fun i => if i ∈ ids s.pending ∧ s.cell i = .waiting then .ready else s.cell i,
     lost := fun i => if i ∈ ids s.pending ∧ s.cell i ≠ .waiting then true else s.lost i }
 
-/-- Models `Answer::drop` (crates/agents/src/answer.rs:205-223): an unresolved answer is let go; a
-resolved one never taken goes to the requester's inbox (`late_reply`, answer.rs:313-336), unless
+/-- Models `Answer::drop` (crates/agents/src/answer.rs:224-243): an unresolved answer is let go; a
+resolved one never taken goes to the requester's inbox (`late_reply`, answer.rs:339-378), unless
 the table generation changed or the requester is gone (`deliverable = false`). -/
 def dropAnswer (s : Slot) (i : Nat) (deliverable : Bool) : Slot :=
   if s.cell i = .ready then
@@ -281,64 +284,64 @@ def dropAnswer (s : Slot) (i : Nat) (deliverable : Bool) : Slot :=
 /-- The transitions of one slot. Each is one critical section of the table lock
 (crates/agents/src/lib.rs:430). -/
 inductive Step : Slot → Slot → Prop
-  /-- `Agents::queue` (lib.rs:1996-2076): an ancestor's request, refused while paused
-  (lib.rs:2020-2026); `awaited` when it came through `ask_at` (lib.rs:1969-1991). -/
+  /-- `Agents::queue` (lib.rs:2025-2105): an ancestor's request, refused while paused
+  (lib.rs:2049-2055); `awaited` when it came through `ask_at` (lib.rs:1998-2020). -/
   | send (s : Slot) (sender : Nat) (awaited : Bool) : s.alive = true → s.paused = false →
       Step s { s with
         pending := s.pending ++ [⟨s.next, sender, false, false⟩], inbox := s.inbox ++ [s.next],
         cell := upd s.cell s.next (if awaited = true then .waiting else .none), next := s.next + 1 }
-  /-- A request a reopened agent still owes (`recovered_requests`, lib.rs:1386-1409): carried by
+  /-- A request a reopened agent still owes (`recovered_requests`, lib.rs:1415-1438): carried by
   the turn it continues, or still held for a task. Nobody awaits it. -/
   | restore (s : Slot) (sender : Nat) (carried held : Bool) : s.alive = true →
       s.running = false → carried = true ∨ held = true →
       Step s { s with pending := s.pending ++ [⟨s.next, sender, carried, held⟩], next := s.next + 1 }
-  /-- Idle Stop records the current watermark with the permit (lib.rs:2686-2705).
+  /-- Idle Stop records the current watermark with the permit (lib.rs:2770-2789).
   `other` accounts for a queued input that is not a request. -/
   | signalIdle (s : Slot) (other : Bool) : s.alive = true → s.running = false → s.paused = false →
       (s.pending ≠ [] ∨ other = true) → Step s { s with idleCut := some s.next }
-  /-- The driver starts a turn (lib.rs:3354-3395). -/
+  /-- The driver starts a turn (lib.rs:3442-3484). -/
   | start (s : Slot) : s.alive = true → s.running = false → s.paused = false →
       Step s { s with running := true, consumed := [], cut := s.idleCut.getD s.next, idleCut := none }
   /-- The running turn accepts the first `k` queued requests at a boundary; the watcher records
-  their ids (lib.rs:3109-3119, 3432). -/
+  their ids (lib.rs:3197-3207, 3521). -/
   | accept (s : Slot) (k : Nat) : s.alive = true → s.running = true →
       Step s { s with consumed := s.consumed ++ s.inbox.take k, inbox := s.inbox.drop k }
-  /-- The turn ended normally (lib.rs:3719-3720, 3754, 3780-3810, 3898-3916). -/
+  /-- The turn ended normally (lib.rs:3808-3809, 3843, 3869-3899, 3985-4003). -/
   | endOk (s : Slot) (gone : Nat → Bool) (waited : Bool) : s.alive = true → s.running = true →
       Step s (endOk gone s waited)
-  /-- The turn failed (lib.rs:3721-3729, 3808); `pause`: it failed before reading
-  anything with input still queued (lib.rs:3931-3936). -/
+  /-- The turn failed (lib.rs:3810-3818, 3897); `pause`: it failed before reading
+  anything with input still queued (lib.rs:4018-4023). -/
   | endErr (s : Slot) (gone : Nat → Bool) (pause : Bool) : s.alive = true → s.running = true →
       Step s { answerAll gone s with running := false, paused := pause }
-  /-- The agent cannot accept input: it pauses, answering what it holds (lib.rs:3366-3372,
-  2752-2785). -/
+  /-- The agent cannot accept input: it pauses, answering what it holds (lib.rs:3454-3461,
+  2841-2873). -/
   | pauseIdle (s : Slot) (gone : Nat → Bool) : s.alive = true → s.running = false →
       Step s { answerAll gone s with paused := true, idleCut := none }
-  /-- A Stop wins the running turn (lib.rs:3805-3807). -/
+  /-- A Stop wins the running turn (lib.rs:3894-3896). -/
   | stopRunning (s : Slot) (gone : Nat → Bool) : s.alive = true → s.running = true →
       Step s (stop gone s)
-  /-- The idle driver consumes the permit while work is held (lib.rs:3319-3331, 2722-2724).
+  /-- The idle driver consumes the permit while work is held (lib.rs:3407-3419, 2806-2808).
   An unnumbered forward is outside the ledger; only its presence matters here. -/
   | stopHeld (s : Slot) (gone : Nat → Bool) (forward : Bool) : s.alive = true → s.running = false →
       s.idleCut.isSome = true → (forward = true ∨ ∃ r ∈ s.pending, r.held = true) → Step s (stop gone s)
-  /-- `Agents::delete_as` (lib.rs:2151-2230): the slot leaves the table and everything it holds is
+  /-- `Agents::delete_as` (lib.rs:2180-2260): the slot leaves the table and everything it holds is
   answered `was deleted`, in one critical section. -/
   | delete (s : Slot) (gone : Nat → Bool) : s.alive = true →
       Step s { answerAll gone s with alive := false, running := false }
   /-- The table ends (`Shared::close`, lib.rs:480-492; `attach_root`, lib.rs:1029-1041). -/
   | close (s : Slot) : s.alive = true → Step s (closeAll s)
-  /-- `Agents::human_input` (lib.rs:2233-2243). -/
+  /-- `Agents::human_input` (lib.rs:2263-2273). -/
   | resume (s : Slot) : Step s { s with paused := false }
-  /-- The holder takes a resolved answer (`Answer::poll`, answer.rs:189-202; through
-  `Handoffs::poll`, core/src/execution/handoffs.rs:143-177). -/
+  /-- The holder takes a resolved answer (`Answer::poll`, answer.rs:208-221; through
+  `Handoffs::poll`, core/src/execution/handoffs.rs:149-183). -/
   | poll (s : Slot) (i : Nat) : s.cell i = .ready →
       Step s { s with cell := upd s.cell i .taken, taken := upd s.taken i (s.taken i + 1) }
-  /-- The holder drops its `Answer` (answer.rs:205-223; `Handoffs::finish` / `cancel`,
-  handoffs.rs:211-227). -/
+  /-- The holder drops its `Answer` (answer.rs:224-243; `Handoffs::finish` / `cancel`,
+  handoffs.rs:227-243). -/
   | drop (s : Slot) (i : Nat) (deliverable : Bool) : s.cell i = .waiting ∨ s.cell i = .ready →
       Step s (dropAnswer s i deliverable)
 
-/-- A new slot (`Agents::install`, lib.rs:1736-1766). -/
+/-- A new slot (`Agents::install`, lib.rs:1765-1795). -/
 def Slot.init : Slot :=
   { alive := true, running := false, paused := false, pending := [], inbox := [], consumed := [],
     next := 0, cell := fun _ => .none, inboxed := fun _ => 0, taken := fun _ => 0,
@@ -1123,8 +1126,8 @@ theorem waiting_turn_holds_served (gone : Nat → Bool) (s : Slot)
 
 /-- The slot together with the one core behaviour the agents table is never told about: core
 drops a drained request without accepting it. `Agent::accept_inbox` does so for an entry of an
-older generation (crates/core/src/agent.rs:3054-3063) and for input a plugin's preflight rejects
-(agent.rs:3082-3093); neither path tells the request's owner (`Slot::pending` keeps the request,
+older generation (crates/core/src/agent.rs:3060-3069) and for input a plugin's preflight rejects
+(agent.rs:3088-3099); neither path tells the request's owner (`Slot::pending` keeps the request,
 and `Request::input` names an envelope that no longer exists). -/
 inductive XStep : Slot → Slot → Prop
   | ok {s t : Slot} : Step s t → XStep s t
