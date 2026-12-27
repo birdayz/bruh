@@ -428,7 +428,9 @@ async fn daemon_conversations_share_its_mcp_servers_and_never_wait_for_them() {
         .await
         .expect("a browser conversation waited for MCP setup")
         .unwrap();
-        let servers = session.mcp.as_ref().unwrap().subscribe().borrow().clone();
+        let mcp = session.mcp.as_ref().unwrap();
+        assert!(Arc::ptr_eq(mcp, &host.view));
+        let servers = mcp.subscribe().borrow().clone();
         assert_eq!(servers.len(), 1);
         assert_eq!(servers[0].id, "silent");
         sessions.push(session);

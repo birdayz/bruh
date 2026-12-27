@@ -207,7 +207,7 @@ def interruptWindowTrace : List Act :=
     yet. `close_inner`, the second step, resolves it: the entry is cancelled
     and the handle dropped. So the window is bounded by one grace, provided the
     future of `interrupt_and_shutdown` is not dropped half-way (its only
-    caller, the one-shot's exit, does not: crates/cli/src/lib.rs:2030-2035). -/
+    caller, the one-shot's exit, does not: crates/cli/src/lib.rs:2028-2033). -/
 theorem interrupt_window :
     (run apply init interruptWindowTrace).tasks.map (fun t => (t.st, t.worker, t.handle)) =
       [(St.queued, Worker.gone, true)] ∧

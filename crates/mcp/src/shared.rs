@@ -295,7 +295,22 @@ impl Source {
         } = &mut *inner;
         let published = sources.get_mut(&self.id).ok_or(Rejected::SourceClosed)?;
         published.tools = tools;
-        publish_all(self.id, published, limit, mounts);
+        publish_all(self.id, published, limit, mounts, false);
+        Ok(())
+    }
+
+    /// An unchanged catalog can become available where a conflicting tool
+    /// has gone away. Leave successful mounts and their executors alone.
+    pub(crate) fn retry_rejected(&self) -> Result<(), Rejected> {
+        let mut inner = self.hub.inner.lock().unwrap();
+        let Inner {
+            limit,
+            sources,
+            mounts,
+            ..
+        } = &mut *inner;
+        let published = sources.get(&self.id).ok_or(Rejected::SourceClosed)?;
+        publish_all(self.id, published, limit, mounts, true);
         Ok(())
     }
 
@@ -312,7 +327,7 @@ impl Source {
             return Ok(());
         }
         published.exposure = Some(exposure);
-        publish_all(self.id, published, limit, mounts);
+        publish_all(self.id, published, limit, mounts, false);
         Ok(())
     }
 
@@ -334,9 +349,13 @@ fn publish_all(
     published: &Published,
     limit: &Arc<AtomicUsize>,
     mounts: &mut BTreeMap<u64, Mounted>,
+    rejected_only: bool,
 ) {
     let mut dropped = Vec::new();
     for (mount, mounted) in mounts.iter_mut() {
+        if rejected_only && !mounted.rejections.contains_key(&id) {
+            continue;
+        }
         match mounted.follow(id, published, limit) {
             Ok(()) => {}
             Err(Gone::Registry) => dropped.push(*mount),

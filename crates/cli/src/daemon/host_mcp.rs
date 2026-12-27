@@ -14,6 +14,7 @@ pub(crate) struct HostMcp {
     /// `None` once closed: later conversations get no MCP tools.
     reconciler: Mutex<Option<bruh_mcp::Reconciler>>,
     runtime: bruh_mcp::RuntimeHandle,
+    pub(super) view: Arc<dyn bruh_web::McpServers>,
     elicitation: Arc<bruh_mcp::ElicitationRouter>,
     owner: Mutex<Option<Runtime<Config>>>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -56,9 +57,11 @@ impl HostMcp {
                 .await;
         let runtime = reconciler.runtime();
         let log = tokio::spawn(log_states(runtime.subscribe(), notice));
+        let view = Arc::new(super::DaemonMcp::new(runtime.clone(), config.clone()));
         Ok(Self {
             reconciler: Mutex::new(Some(reconciler)),
             runtime,
+            view,
             elicitation,
             owner: Mutex::new(Some(owner)),
             tasks: Mutex::new(vec![diagnostics, log]),

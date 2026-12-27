@@ -39,6 +39,7 @@ MCP process I/O, initialization, calls, health checks, config decoding, and
 runtime-view projection run outside the TUI event/render loop. Potentially large
 JSON and YAML decoding uses the blocking pool. The UI reads an immutable,
 precomputed runtime projection and never waits for an MCP process or lock.
+The daemon shares one immutable runtime projection among its conversations.
 
 ## One set of servers per host
 
@@ -318,12 +319,19 @@ rediscovered before a model step once its [catalog TTL](#catalog-ttl) has expire
 
 Every pass fetches all pages using the same translation and schema policy as
 initial discovery (at most 100 pages and 2,000 tools, with duplicate names and
-repeated cursors rejected). Only a complete validated catalog is published,
-atomically replacing that server's definitions, including removals and schema
-changes. Core observes it at the next model-step boundary; pinned snapshots keep
-their original executors on the discovering session. Exposure and output caps
-remain live policy on every publication. READY tool counts track replacement
-catalogs.
+repeated cursors rejected). Only a complete validated catalog can replace a
+server's definitions, atomically including removals and schema changes. An
+identical translated catalog on the same live connection updates freshness
+(including the server's
+TTL hint) without replacing executors or republishing to healthy mounts. Mounts
+with a recorded collision still retry. The mount model proves that this retry
+restores a mount whose collision cleared without changing the catalog version
+([`Bruh.Config.Mcp.Mounts.retry_restores_cleared_collision`](../../proofs/Bruh/Config/Mcp.lean)).
+Reconnects always publish fresh executors, even if the server
+advertises the same tools. Core observes replacements at the next model-step
+boundary; pinned snapshots keep their original executors on the discovering
+session. Exposure and output caps remain live policy on every publication.
+READY tool counts track replacement catalogs.
 
 A failed, malformed, or timed-out refresh degrades and revokes the connection,
 removes its tools, and uses the existing bounded reconnect backoff; it never
@@ -369,13 +377,16 @@ seconds, so one slow server cannot stall a step by more than that.
 
 A TTL rediscovery is a request to the connection's existing refresh worker, not
 a second discovery path. It shares that worker's single in-flight discovery and
-its 100-page/2,000-tool limits; a pending notification and any TTL requests are
-served by one pass. A successful pass publishes through the same bounded,
+its 100-page/2,000-tool limits; a pending notification and queued TTL requests
+are served by one pass. TTL requests arriving during discovery do not join it,
+since its list may predate the change they are meant to see; one later pass
+serves all of them. A successful pass goes through the same bounded,
 acknowledged catalog channel as a notification, so generation and publication
 fences, exposure, output caps and READY counts apply unchanged and publications
-keep discovery order. The refresher returns only after that publication has
-been acknowledged, so the step's snapshot already contains the new tools and
-output schemas. Stdio and HTTP share this mechanism.
+keep discovery order. The refresher waits for the reconciler to acknowledge the
+discovery. The next step therefore sees the replacement if the catalog changed,
+or retains the current definitions (including any recovered mount) if not.
+Stdio and HTTP share this mechanism.
 
 A failed or timed-out TTL rediscovery keeps the connection and its previously
 published catalog: no tools are dropped and the step is not failed. It produces

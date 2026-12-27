@@ -454,19 +454,29 @@ impl CliFactory {
     /// A conversation's MCP servers as attached terminals see them: the
     /// in-process Ctrl-M projection, kept current, and its actions.
     fn mcp_servers(&self, runtime: bruh_mcp::RuntimeHandle) -> Arc<dyn bruh_web::McpServers> {
+        if let Some(host) = &self.host_mcp {
+            return host.view.clone();
+        }
+        Arc::new(DaemonMcp::new(runtime, self.config.clone()))
+    }
+}
+
+impl DaemonMcp {
+    fn new(
+        runtime: bruh_mcp::RuntimeHandle,
+        config: bruh_config::ConfigHandle<bruh_config::Config>,
+    ) -> Self {
         let path = bruh_config::default_path();
-        let config = self.config.clone();
         let project = {
             let path = path.clone();
-            let config = config.clone();
-            move |snapshot: &bruh_mcp::RuntimeSnapshot| -> Arc<[pb::McpServer]> {
-                let current = config.current();
-                crate::mcp_runtime_view(snapshot, &current.value, &path)
+            move |snapshot: &bruh_mcp::RuntimeSnapshot,
+                  current: &bruh_config::Config|
+                  -> Arc<[pb::McpServer]> {
+                crate::mcp_runtime_view(snapshot, current, &path)
                     .iter()
                     .map(|entry| {
                         let mut server = entry.clone();
                         server.config = current
-                            .value
                             .mcp
                             .servers
                             .get(&entry.id)
@@ -482,27 +492,28 @@ impl CliFactory {
         // the runtime, so both wake the projection.
         let mut changes = runtime.subscribe();
         let mut edits = config.subscribe();
-        let initial = project(&changes.borrow_and_update());
-        let initial_settings = mcp_settings_to_proto(&edits.borrow_and_update().value);
+        let initial_config = edits.borrow_and_update().clone();
+        let initial_runtime = changes.borrow_and_update().clone();
+        let initial = project(&initial_runtime, &initial_config.value);
+        let initial_settings = mcp_settings_to_proto(&initial_config.value);
         let (tx, servers) = tokio::sync::watch::channel(initial);
         let (settings_tx, settings) = tokio::sync::watch::channel(initial_settings);
         tokio::spawn(async move {
             loop {
                 tokio::select! {
                     changed = changes.changed() => if changed.is_err() { return },
-                    changed = edits.changed() => {
-                        if changed.is_err() { return }
-                        let next = mcp_settings_to_proto(&edits.borrow_and_update().value);
-                        settings_tx.send_if_modified(|shown| {
-                            let modified = *shown != next;
-                            *shown = next;
-                            modified
-                        });
-                    }
+                    changed = edits.changed() => if changed.is_err() { return },
                     () = tx.closed() => return,
                 }
                 let snapshot = changes.borrow_and_update().clone();
-                let next = project(&snapshot);
+                let current = edits.borrow_and_update().clone();
+                let next_settings = mcp_settings_to_proto(&current.value);
+                settings_tx.send_if_modified(|shown| {
+                    let modified = *shown != next_settings;
+                    *shown = next_settings;
+                    modified
+                });
+                let next = project(&snapshot, &current.value);
                 tx.send_if_modified(|shown| {
                     let modified = **shown != *next;
                     *shown = next;
@@ -510,13 +521,15 @@ impl CliFactory {
                 });
             }
         });
-        Arc::new(DaemonMcp {
+        Self {
             servers,
             settings,
             control: crate::McpManagement { runtime, path },
-        })
+        }
     }
+}
 
+impl CliFactory {
     /// A terminal's session when `terminal_notice` is given, else a browser
     /// conversation's. Only the browser's is watchable.
     async fn build_scoped(
@@ -1289,8 +1302,7 @@ impl bruh_web::Factory for CliFactory {
             .await
     }
     fn mcp(&self) -> Option<Arc<dyn bruh_web::McpServers>> {
-        let host = self.host_mcp.as_ref()?;
-        Some(self.mcp_servers(host.runtime()))
+        Some(self.host_mcp.as_ref()?.view.clone())
     }
     fn execution_host(
         &self,
