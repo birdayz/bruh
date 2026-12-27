@@ -2,6 +2,7 @@
 """Compaction metrics per trial and per arm, from bruh session journals.
 
 Usage: compaction_metrics.py RUN_DIR [RUN_DIR...] [--trials] [--arms a,b]
+       compaction_metrics.py RUN_DIR [RUN_DIR...] --arms control,a,b --paired -k K
 
 Per trial: pass, main-loop and auxiliary tokens, $ at Sonnet API prices,
 compactions, summary size, the summary call's cache hit, steps after the first
@@ -9,7 +10,7 @@ compaction, and post-compaction signs of lost context: reads of a file already
 read before the compaction, shell commands re-run verbatim from before it, and
 failing commands repeated (failed before, re-run after, failed again).
 """
-import json, sys, glob, os, re, statistics, collections
+import argparse, json, glob, os, posixpath, re, statistics, collections
 
 PRICE_IN, PRICE_OUT = 3.0, 15.0  # $/M, Sonnet
 
@@ -45,6 +46,24 @@ def args_of(raw):
         return {}
 
 
+# Nested execution traces keep a prefix of large arguments. Recover a leading
+# path even if the following write content was cut before its closing quote.
+FILE_PATH = re.compile(r'^\s*\{\s*"path"\s*:\s*')
+
+
+def file_path(call, args):
+    p = args.get('path')
+    if not isinstance(p, str):
+        raw = call.get('arguments')
+        match = FILE_PATH.match(raw) if isinstance(raw, str) else None
+        if match:
+            try:
+                p, _ = json.JSONDecoder().raw_decode(raw, match.end())
+            except ValueError:
+                pass
+    return posixpath.normpath(p) if isinstance(p, str) and p else None
+
+
 def failed(call):
     if call.get('is_error'):
         return True
@@ -62,10 +81,10 @@ def reads(call):
     """File paths a nested call reads: read() and cat/sed/head of a file."""
     name = call.get('name', '')
     a = args_of(call.get('arguments'))
-    if name.startswith('read') and isinstance(a.get('path'), str):
-        return [a['path']]
+    if name == 'read' or name.startswith('read.'):
+        return [p] if (p := file_path(call, a)) else []
     if name == 'bash' and isinstance(a.get('command'), str):
-        return READ_CMD.findall(a['command'])
+        return [posixpath.normpath(p) for p in READ_CMD.findall(a['command'])]
     return []
 
 
@@ -74,14 +93,15 @@ def trial(d):
     if not os.path.exists(j):
         return None
     try:
-        res = json.load(open(os.path.join(d, 'result.json')))
-    except Exception:
+        with open(os.path.join(d, 'result.json')) as f:
+            res = json.load(f)
+    except (OSError, ValueError):
         return None
-    cfg = {}
     try:
-        cfg = json.load(open(os.path.join(d, 'config.json')))
-    except Exception:
-        pass
+        with open(os.path.join(d, 'config.json')) as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        cfg = res.get('config') or {}
     env = ((cfg.get('agent') or {}).get('env') or {})
     arm = env.get('BENCH_ARM') or (cfg.get('agent') or {}).get('name')
     task = (res.get('task_name') or os.path.basename(d).split('__')[0]).split('/')[-1]
@@ -127,8 +147,8 @@ def trial(d):
             compacted = True
             items = data if isinstance(data, list) else (data or {}).get('items') or []
             for it in items:
-                if isinstance(it, dict) and it.get('origin') == 'compaction' or (
-                        isinstance(it, dict) and str(it.get('text', '')).startswith('Conversation checkpoint')):
+                if isinstance(it, dict) and (it.get('origin') == 'compaction' or
+                                              str(it.get('text', '')).startswith('Conversation checkpoint')):
                     t['summary_chars'].append(len(it.get('text', '')))
                     break
         elif k == 'execution' and isinstance(data, dict):
@@ -137,7 +157,8 @@ def trial(d):
                 a = args_of(call.get('arguments'))
                 cmd = a.get('command') if call.get('name') == 'bash' else None
                 bad = failed(call)
-                wpath = a.get('path') if call.get('name') in ('write', 'write.json') else None
+                wpath = (file_path(call, a)
+                         if not bad and call.get('name') in ('write', 'write.json') else None)
                 if 'compaction/transcript' in (call.get('arguments') or ''):
                     t['transcript'] += 1
                 if not compacted:
@@ -183,22 +204,67 @@ def mean(xs):
     return sum(xs) / len(xs) if xs else float('nan')
 
 
+def paired(trials, arms, k):
+    """One common set of complete task blocks; each task gets equal weight."""
+    by_task = collections.defaultdict(lambda: collections.defaultdict(list))
+    for t in trials:
+        if t['arm'] in arms and t['reward'] is not None:
+            by_task[t['task']][t['arm']].append(t)
+    complete = [b for b in by_task.values() if all(len(b[a]) == k for a in arms)]
+    print(f'{len(complete)} complete paired tasks at k={k}; {len(by_task)} with any scored trial.')
+    print('Scored trials with journals (including incomplete blocks): ' + ', '.join(
+        f'{a} {sum(len(b[a]) for b in by_task.values())}' for a in arms))
+    if not complete:
+        return
+    columns = ('Arm', 'Pass', '+/− tasks', 'Input', 'Uncached', 'Output', 'API $', 'Steps',
+               'Compactions', 'Re-reads', 'Rewrites', 'Checkpoint chars', 'Summary cache hit')
+    print('\n| ' + ' | '.join(columns) + ' |\n| ' + ' | '.join('---' for _ in columns) + ' |')
+
+    def passes(v):
+        return sum(t['reward'] >= 0.999 for t in v)
+
+    for a in arms:
+        v = [t for b in complete for t in b[a]]
+        diffs = [passes(b[a]) - passes(b[arms[0]]) for b in complete]
+        sc = [c for t in v for c in t['summary_chars']]
+        hits = [h for t in v for h in t['aux_hit']]
+        def tmean(key):
+            return mean(t[key] for t in v)
+
+        def tok(key):
+            return mean(t['tokens'][key] for t in v)
+
+        row = (a, f'{passes(v)}/{len(v)}', f'+{sum(x > 0 for x in diffs)}/−{sum(x < 0 for x in diffs)}',
+               f'{tok("input")/1e3:.1f}k', f'{tmean("uncached")/1e3:.1f}k', f'{tok("output")/1e3:.1f}k',
+               f'{tmean("cost"):.2f}', f'{tmean("steps"):.1f}', f'{tmean("compactions"):.2f}',
+               f'{tmean("reread"):.2f}', f'{tmean("rewrite"):.2f}',
+               f'{statistics.median(sc):.0f}' if sc else '—', f'{mean(hits):.1%}' if hits else '—')
+        print('| ' + ' | '.join(row) + ' |')
+
+
 def main():
-    argv = sys.argv[1:]
-    show = '--trials' in argv
-    arms = None
-    if '--arms' in argv:
-        arms = argv[argv.index('--arms') + 1].split(',')
-    runs = [a for a in argv if not a.startswith('--') and os.path.isdir(a)]
-    ts = load(runs)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('runs', nargs='+')
+    parser.add_argument('--trials', action='store_true')
+    parser.add_argument('--arms', help='comma-separated arm names; control first for --paired')
+    parser.add_argument('--paired', action='store_true')
+    parser.add_argument('-k', type=int, help='scored attempts per task and arm, for --paired')
+    opts = parser.parse_args()
+    arms = opts.arms.split(',') if opts.arms else None
+    if opts.paired and (not arms or len(set(arms)) != len(arms) or not opts.k or opts.k < 1):
+        parser.error('--paired requires distinct --arms and a positive -k')
+    ts = load(opts.runs)
     if arms:
         ts = [t for t in ts if t['arm'] in arms]
-    if show:
+    if opts.trials:
         for t in sorted(ts, key=lambda t: (t['task'], t['arm'] or '')):
             print(f"{t['task'][:38]:38} {str(t['arm'])[:16]:16} r={t['reward']} steps={t['steps']} peak={t['peak']//1000}k "
                   f"comp={t['compactions']} sum={t['summary_chars']} hit={[round(h,2) for h in t['aux_hit']]} "
                   f"aux_err={t['aux_errors']} after={t['steps_after']} reread={t['reread']}/{t['reads_after']} "
                   f"rerun={t['rerun']}/{t['cmds_after']} refail={t['refail']} rewrite={t['rewrite']} transcript={t['transcript']} ${t['cost']:.2f} exc={t['exception']}")
+    if opts.paired:
+        paired(ts, arms, opts.k)
+        return
     by = collections.defaultdict(list)
     for t in ts:
         by[t['arm']].append(t)

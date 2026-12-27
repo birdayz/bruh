@@ -85,3 +85,36 @@ read through shell commands (most reads in script mode are `cat`/`sed`).
 
 All strategies ship as settings (PR from `hc/compactor`), defaults unchanged,
 so the rounds can resume as config arms on one binary.
+
+### Round 4: config screening (4a220c8f)
+
+`cmp-tune4`, Sonnet 5.6 medium, k=1, three concurrent trials, one job per
+`cmp-tune` task. One statically linked extended release pin from public
+`4a220c8f` and extras `ad300104`; every arm uses the default engine and a
+100k trigger. The only other differences are:
+
+| Arm suffix | Config over control |
+|---|---|
+| `control` | None |
+| `tail-large` | 64 items / 128 KiB verbatim tail |
+| `reground` | File ledger, up to 32 KiB of modified files (12 KiB/file), transcript pointer |
+| `mask-first` | Preview large old tool results first, summarize if masking frees under 30% |
+| `tail-reground` | Large tail + re-grounding |
+| `tail-reground-mask` | Large tail + re-grounding + mask-first (no grounding until a summary is written) |
+| `checkpoint-tail` | Checkpoint prompt + large tail |
+| `summary-large-tail` | 24k-character summary target (vs 12k) + large tail |
+
+Assess pass on task blocks with a score and journal for every arm; compare
+mean cost on the same blocks. Advance at most three candidates to fresh k=2
+trials against control, ranking first by paired pass and then by cost. This
+screen is not evidence for a new default. The holdout must also expose the
+strategies to compaction at 366k; a tie with no compactions does not count.
+
+The paired report includes loop and auxiliary tokens; uncached means input
+minus cache reads (including cache writes). Steps count loop model calls.
+Checkpoint chars are the median length of committed checkpoint messages,
+including any files and ledger, and cache hit is the mean read fraction over
+summary calls (no call is not a cache miss). Re-reads and repeated full-file
+writes after the first compaction are lower bounds from the execution trace:
+reads cover file tools and simple shell reads, rewrites repeated full writes
+via `write` or `write.json`, not arbitrary shell commands.
