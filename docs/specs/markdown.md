@@ -471,7 +471,10 @@ journals continue to contain ordinary Markdown; the core and Markdown renderer
 never produce terminal escapes.
 
 The TUI carries these destinations alongside its styled lines and emits OSC 8
-only in the terminal row encoder. Every linked fragment carries the complete
+only after layout. Inline output and exit scrollback use the terminal row
+encoder. Fullscreen assistant messages use a final pass over visible cells
+after effects, before the terminal diff. Both encoders share target validation
+and column mapping. Every linked fragment carries the complete
 destination, so a terminal can open a long URL without reconstructing it from
 hard-wrapped rows. Links end before padding, gutters, unrelated text and cursor
 movement. The encoder accepts `http`, `https`, `mailto` and `file` destinations

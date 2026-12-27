@@ -357,7 +357,7 @@ impl Sessions {
         };
         if needs_load {
             self.searching = key.code == KeyCode::Char('/');
-            self.visible_page = Some(page.page_view());
+            self.visible_page = (!self.searching).then(|| page.page_view());
             let path = self.current.clone();
             self.loading = Some(Box::pin(async move {
                 match key.code {
@@ -417,7 +417,10 @@ impl Overlay for Sessions {
         if ctrl(&key, 'c') || ctrl(&key, 's') {
             return Step::Close;
         }
-        if self.loading.is_some() && (!self.pending.is_empty() || !self.dismisses(key)) {
+        // A queued '/' turns subsequent dismissal keys into search input.
+        if self.loading.is_some()
+            && (!self.dismisses(key) || self.pending.iter().any(|k| k.code == KeyCode::Char('/')))
+        {
             self.pending.push_back(key);
             return Step::Stay;
         }
@@ -1165,6 +1168,18 @@ mod session_tests {
     }
 
     #[tokio::test]
+    async fn escape_dismisses_a_loading_picker_even_after_queued_navigation() {
+        let mut panel = Sessions::open(
+            Arc::new(Catalog::default()),
+            pb::InboxSnapshot::default(),
+            std::future::pending(),
+        );
+        assert!(panel.changed().now_or_never().is_none());
+        assert_eq!(press(&mut panel, KeyCode::Char('j')), Step::Stay);
+        assert_eq!(press(&mut panel, KeyCode::Esc), Step::Close);
+    }
+
+    #[tokio::test]
     async fn a_selection_queued_during_catalog_load_is_returned_to_the_frontend() {
         let (saved, wait) = oneshot::channel();
         let mut panel = Sessions::open(
@@ -1217,6 +1232,7 @@ mod session_tests {
             panel.error.as_deref(),
             Some("session catalog: catalog unavailable")
         );
+        assert!(screen(&mut panel).contains("catalog unavailable"));
         assert!(panel.pending.is_empty());
         assert_eq!(
             panel.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
