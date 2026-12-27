@@ -8,6 +8,7 @@ mod conversation;
 pub mod effects;
 mod forks;
 mod host;
+mod panel;
 mod phone;
 pub mod proto_conv;
 pub mod provider_identity;

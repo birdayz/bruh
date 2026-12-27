@@ -62,7 +62,6 @@ import { ChunkBoundary, useReloadableLazy } from "./components/chunk-boundary";
 import { PaneShell } from "./components/browser-shell";
 import type { Handback } from "./components/browser-pane";
 import { SIDE_PANEL_BESIDE_PANE, SIDE_PANEL_DEFAULT, SIDE_PANEL_MAX, SIDE_PANEL_MIN, SidePanel } from "./components/side-panel";
-import { parsePanel } from "./lib/side-panel";
 import { AgentState } from "./gen/bruh/web/v1/web_pb";
 import { ModelSelector } from "./components/model-selector";
 import { SecretPrompts, SecretsDialog, SecretsPill } from "./components/secrets";
@@ -779,7 +778,7 @@ export default function App() {
                 push({ type: "secrets", conversationId: conversation, secrets: update.value });
                 break;
               case "panel":
-                push({ type: "panel", conversationId: conversation, panel: parsePanel(update.value.sectionsJson) });
+                push({ type: "panel", conversationId: conversation, panel: update.value });
                 break;
               case "taskList":
                 push({

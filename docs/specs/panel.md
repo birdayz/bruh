@@ -81,8 +81,19 @@ The tool description alone does not make agents use it unasked
 leaves it out.
 
 `Snapshot.panel` and the `WatchResponse.panel` update carry the whole panel
-as `Panel.sections_json`: a JSON array of sections, re-sent on every change
-(the limits keep it small). The right panel has no heading of its own: the
+as `Panel.sections`, in first-published order, re-sent on every change
+(the limits keep it small). The host maps stored sections to `PanelSection`
+messages once; each `PanelBlock` selects one of the eight kinds above via a
+`oneof`. Tones, checklist states and column alignments are enums. Only widget
+input has an open shape (`google.protobuf.Struct`). If its nesting would exceed
+the protobuf recursion budget, the host omits the input and the client shows
+the widget as unavailable rather than losing the whole stream. Clients render
+the generated messages directly and skip unknown block kinds. The script API
+and `panel.json` stay unchanged. The old JSON field is reserved, not dual-written:
+clients and hosts on opposite sides of this change see no published sections
+until both are updated.
+
+The right panel has no heading of its own: the
 agents' tree comes first, then the root's background tasks with their output
 ([web](web.md#background-tasks)), then the conversation's project schedules,
 then the sections as cards, in first-published order; with none published it

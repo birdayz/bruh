@@ -1801,40 +1801,212 @@ async fn live_deletions_publish_the_authoritative_historical_agent_catalog() {
     hosted.finish(&server).await;
 }
 
+async fn next_panel(watch: &mut crate::socket::WatchStream) -> pb::Panel {
+    let updates = seen(watch, |message| {
+        matches!(message.update, Some(Update::Panel(_)))
+    })
+    .await;
+    let Some(Update::Panel(panel)) = updates.into_iter().last().unwrap().update else {
+        unreachable!()
+    };
+    *panel
+}
+
 #[tokio::test]
 async fn what_agents_publish_to_the_panel_reaches_watchers_and_snapshots() {
+    use pb::{__buffa::oneof::panel_block::Kind, PanelTone, panel_step::State, panel_table::Align};
+
     let (dir, server, factory) = fixture();
     factory.agents_enabled.store(true, Ordering::SeqCst);
     let hosted = Hosted::start(&server, &dir.path().join("run/panel.sock"));
     let (id, mut watch, initial) = opened(&hosted.client).await;
-    let sections =
-        |panel: &pb::Panel| -> Value { serde_json::from_str(&panel.sections_json).unwrap() };
-    assert_eq!(sections(initial.panel.as_option().unwrap()), json!([]));
+    assert!(initial.panel.as_option().unwrap().sections.is_empty());
     let conversation = server.hub.live(&id).unwrap();
     let agents = conversation.agents().unwrap();
-    let section = json!({"id": "demo", "title": "Subagent-Demo", "blocks": [
-        {"type": "stats", "items": [{"label": "Markdown files", "value": "58"},
-            {"label": "open todos", "value": "171", "tone": "warn"}]},
-        {"type": "progress", "label": "Todos done", "value": 111, "max": 282}]});
-    agents
-        .caller(bruh_agents::ROOT)
-        .panel("set", section)
-        .unwrap();
-    let updates = seen(&mut watch, |message| {
-        matches!(&message.update, Some(Update::Panel(_)))
-    })
-    .await;
-    let Some(Update::Panel(panel)) = &updates.last().unwrap().update else {
-        unreachable!()
+    let caller = agents.caller(bruh_agents::ROOT);
+    let section: Value = serde_json::from_str(
+        r#"{
+        "id": "demo", "title": "Subagent-Demo", "badge": {"text": "running", "tone": "neutral"},
+        "blocks": [
+            {"type": "checklist", "items": [{"text": "Read", "state": "done"},
+                {"text": "Count", "state": "doing", "note": "now"},
+                {"text": "Check", "state": "todo"}, {"text": "Try", "state": "failed"},
+                {"text": "Repeat", "state": "skipped"}]},
+            {"type": "progress", "label": "Todos done", "value": 111.125, "max": 282,
+                "note": "in files", "tone": "info"},
+            {"type": "stats", "items": [{"label": "Markdown files", "value": "58"},
+                {"label": "open todos", "value": "171", "tone": "warn"}]},
+            {"type": "fields", "rows": [{"label": "File", "value": "TODO.md", "mono": true, "tone": "bad"}]},
+            {"type": "list", "items": [{"text": "No errors", "tone": "good", "note": "today"}]},
+            {"type": "text", "text": "**Ready** and `set`"},
+            {"type": "table", "columns": ["Folder", "Count"], "rows": [["docs", "58"]],
+                "align": ["left", "right"]},
+            {"type": "widget", "id": "01234567-89ab-cdef-0123-456789abcdef", "title": "Breakdown",
+                "data": {"results": [{"name": "first", "value": 3.125e-1, "ok": true}, null]}}
+        ]
+    }"#,
+    )
+    .unwrap();
+    let receipt = caller.panel("set", section).unwrap();
+    let published = next_panel(&mut watch).await;
+    let [section] = published.sections.as_slice() else {
+        panic!("expected one section")
     };
-    let published = sections(panel);
-    assert_eq!(published[0]["agent"], "root");
-    assert_eq!(published[0]["title"], "Subagent-Demo");
-    assert_eq!(published[0]["blocks"][1]["max"], 282);
-    // A watcher arriving later sees it in its snapshot.
+    assert_eq!(section.id, "demo");
+    assert_eq!(section.agent, "root");
+    assert_eq!(section.title, "Subagent-Demo");
+    assert_eq!(section.updated_at, receipt["updated_at"].as_u64().unwrap());
+    let badge = section.badge.as_option().unwrap();
+    assert_eq!(badge.text, "running");
+    assert_eq!(badge.tone, PanelTone::Neutral);
+    let kinds: Vec<_> = section
+        .blocks
+        .iter()
+        .filter_map(|block| block.kind.as_ref())
+        .collect();
+    let [
+        Kind::Checklist(checklist),
+        Kind::Progress(progress),
+        Kind::Stats(stats),
+        Kind::Fields(fields),
+        Kind::List(list),
+        Kind::Text(text),
+        Kind::Table(table),
+        Kind::Widget(widget),
+    ] = kinds.as_slice()
+    else {
+        panic!("expected all eight typed blocks in order")
+    };
+    let states: Vec<_> = checklist
+        .items
+        .iter()
+        .map(|item| item.state.as_known().unwrap())
+        .collect();
     assert_eq!(
-        sections(conversation.watch().0.panel.as_option().unwrap()),
-        published
+        states,
+        [
+            State::Done,
+            State::Doing,
+            State::Todo,
+            State::Failed,
+            State::Skipped
+        ]
+    );
+    assert_eq!(checklist.items[0].note, None);
+    assert_eq!(checklist.items[1].text, "Count");
+    assert_eq!(checklist.items[1].note.as_deref(), Some("now"));
+    assert_eq!(progress.label, "Todos done");
+    assert_eq!(progress.value, 111.125);
+    assert_eq!(progress.max, 282.0);
+    assert_eq!(progress.note.as_deref(), Some("in files"));
+    assert_eq!(progress.tone, PanelTone::Info);
+    assert_eq!(stats.items[0].label, "Markdown files");
+    assert_eq!(stats.items[0].value, "58");
+    assert_eq!(stats.items[0].tone, PanelTone::Unspecified);
+    assert_eq!(stats.items[1].tone, PanelTone::Warn);
+    assert_eq!(fields.rows[0].label, "File");
+    assert_eq!(fields.rows[0].value, "TODO.md");
+    assert!(fields.rows[0].mono);
+    assert_eq!(fields.rows[0].tone, PanelTone::Bad);
+    assert_eq!(list.items[0].text, "No errors");
+    assert_eq!(list.items[0].tone, PanelTone::Good);
+    assert_eq!(list.items[0].note.as_deref(), Some("today"));
+    assert_eq!(text.text, "**Ready** and `set`");
+    assert_eq!(table.columns, ["Folder", "Count"]);
+    assert_eq!(table.rows[0].cells, ["docs", "58"]);
+    assert_eq!(table.align, [Align::Left, Align::Right]);
+    assert_eq!(widget.id, "01234567-89ab-cdef-0123-456789abcdef");
+    assert_eq!(widget.title.as_deref(), Some("Breakdown"));
+    let results = widget
+        .data
+        .as_option()
+        .unwrap()
+        .get("results")
+        .unwrap()
+        .as_list()
+        .unwrap();
+    let first = results.values[0].as_struct().unwrap();
+    assert_eq!(first.get("name").unwrap().as_str(), Some("first"));
+    assert_eq!(first.get("value").unwrap().as_number(), Some(0.3125));
+    assert_eq!(first.get("ok").unwrap().as_bool(), Some(true));
+    assert!(results.values[1].is_null());
+
+    // Each change resends the whole panel in first-published order.
+    caller
+        .panel(
+            "set",
+            json!({"id": "before-demo", "title": "Second", "blocks": []}),
+        )
+        .unwrap();
+    let published = next_panel(&mut watch).await;
+    assert_eq!(published.sections[0], *section);
+    assert_eq!(published.sections[1].id, "before-demo");
+    assert!(published.sections[1].badge.is_unset());
+    let mut later = hosted
+        .client
+        .watch(pb::WatchRequest {
+            conversation_id: id,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        next_snapshot(&mut later).await.panel.as_option(),
+        Some(&published)
+    );
+    hosted.finish(&server).await;
+}
+
+#[tokio::test]
+async fn deep_panel_widget_data_cannot_break_binary_watch_or_snapshot() {
+    use pb::__buffa::oneof::panel_block::Kind;
+
+    let (dir, server, factory) = fixture();
+    factory.agents_enabled.store(true, Ordering::SeqCst);
+    let hosted = Hosted::start(&server, &dir.path().join("run/panel-depth.sock"));
+    let (id, mut watch, _) = opened(&hosted.client).await;
+    let conversation = server.hub.live(&id).unwrap();
+    let agents = conversation.agents().unwrap();
+    let nested = |n| (0..n).fold(Value::Null, |value, _| json!({"next": value}));
+    agents.caller(bruh_agents::ROOT).panel("set", json!({"id": "deep", "title": "Depth", "blocks": [
+        {"type": "widget", "id": "01234567-89ab-cdef-0123-456789abcdef", "data": nested(31)},
+        {"type": "widget", "id": "abcdef01-2345-6789-abcd-ef0123456789", "data": nested(32), "title": "Too deep"},
+        {"type": "text", "text": "Still visible"}
+    ]})).unwrap();
+    let published = next_panel(&mut watch).await;
+    let kinds: Vec<_> = published.sections[0]
+        .blocks
+        .iter()
+        .filter_map(|block| block.kind.as_ref())
+        .collect();
+    let [
+        Kind::Widget(fits),
+        Kind::Widget(too_deep),
+        Kind::Text(neighbor),
+    ] = kinds.as_slice()
+    else {
+        panic!("expected both widgets and the following block")
+    };
+    let mut value = fits.data.as_option().unwrap().get("next").unwrap();
+    for _ in 1..31 {
+        value = value.as_struct().unwrap().get("next").unwrap();
+    }
+    assert!(value.is_null());
+    assert_eq!(too_deep.id, "abcdef01-2345-6789-abcd-ef0123456789");
+    assert_eq!(too_deep.title.as_deref(), Some("Too deep"));
+    assert!(too_deep.data.is_unset());
+    assert_eq!(neighbor.text, "Still visible");
+    let mut later = hosted
+        .client
+        .watch(pb::WatchRequest {
+            conversation_id: id,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        next_snapshot(&mut later).await.panel.as_option(),
+        Some(&published)
     );
     hosted.finish(&server).await;
 }

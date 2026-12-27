@@ -1,4 +1,4 @@
-import { parsePanel, type PanelDoc } from "./side-panel";
+import type { Panel } from "@/gen/bruh/web/v1/panel_pb";
 import { create, createRegistry, type Registry } from "@bufbuild/protobuf";
 import { anyIs, anyPack, anyUnpack, EmptySchema, type Any } from "@bufbuild/protobuf/wkt";
 import {
@@ -429,7 +429,7 @@ export type ChatState = {
   /** The root's background tasks: the latest list, never cached. */
   tasks: Tasks;
   /** What the agents published to the session panel; null before a live snapshot says. */
-  panel: PanelDoc | null;
+  panel: Panel | null;
   nextKey: number;
   /**
    * Keys for earlier blocks count down from here, so a block shown later
@@ -470,7 +470,7 @@ export type Event =
   | { type: "browsers"; conversationId: string; browsers: BrowserStatus[] }
   | { type: "secrets"; conversationId: string; secrets: SecretState }
   | { type: "tasks"; conversationId: string; tasks: Tasks }
-  | { type: "panel"; conversationId: string; panel: PanelDoc }
+  | { type: "panel"; conversationId: string; panel: Panel }
   | { type: "session_switch"; conversationId: string; sessionSwitch: SessionSwitch | null; now: number }
   | { type: "sent"; agent: string }
   | { type: "disconnected" }
@@ -1026,7 +1026,7 @@ export function reduce(state: ChatState, event: Event): ChatState {
         // A cache keeps no browsers or secrets: they are only ever as of now.
         browsers: event.type === "snapshot" ? (event.snapshot.browsers?.browsers ?? []) : state.browsers,
         secrets: event.type === "snapshot" ? (event.snapshot.secrets ?? create(SecretStateSchema, {})) : state.secrets,
-        panel: event.type === "snapshot" ? (event.snapshot.panel ? parsePanel(event.snapshot.panel.sectionsJson) : null) : state.panel,
+        panel: event.type === "snapshot" ? (event.snapshot.panel ?? null) : state.panel,
       };
     case "earlier":
       return withEarlier(state, event);

@@ -2529,7 +2529,7 @@ impl Conversation {
                             if changed.is_err() {
                                 return;
                             }
-                            let panel = panel_to_proto(&agents);
+                            let panel = crate::panel::to_proto(&agents);
                             let _view = conversation.view.lock().unwrap();
                             conversation.publish(pb::WatchResponse {
                                 update: Some(Update::Panel(Box::new(panel))),
@@ -3369,7 +3369,7 @@ impl Conversation {
                 })
                 .into(),
             session_switch: view.session_switch.clone().into(),
-            panel: self.agents.as_ref().map(panel_to_proto).into(),
+            panel: self.agents.as_ref().map(crate::panel::to_proto).into(),
             ..Default::default()
         }
     }
@@ -4587,13 +4587,5 @@ impl Hub {
                 .map(|conversation| conversation.close_as(suspend)),
         )
         .await;
-    }
-}
-
-/// The session panel as the browser receives it: every section, as JSON.
-fn panel_to_proto(agents: &bruh_agents::Agents) -> pb::Panel {
-    pb::Panel {
-        sections_json: serde_json::to_string(&agents.panel()).unwrap_or_else(|_| "[]".into()),
-        ..Default::default()
     }
 }

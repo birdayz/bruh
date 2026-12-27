@@ -19,16 +19,12 @@ import {
   X,
 } from "lucide-react";
 import { AgentLiveStep_Kind, AgentState, type AgentStatus } from "@/gen/bruh/web/v1/web_pb";
+import {
+  PanelStep_State, PanelTable_Align, PanelTone, type Panel, type PanelBlock, type PanelSection,
+} from "@/gen/bruh/web/v1/panel_pb";
 import type { AgentView, Tasks } from "@/lib/chat";
 import { agentColor, formatSpend, summarizeAgentActivity } from "@/lib/agents";
-import {
-  ago,
-  clock,
-  type PanelBlock,
-  type PanelDoc,
-  type PanelSection,
-  type StepState,
-} from "@/lib/side-panel";
+import { ago, clock } from "@/lib/side-panel";
 import { TasksSection } from "./tasks";
 import { SchedulesSection } from "./panel-schedules";
 import { WidgetView } from "./widget-block";
@@ -85,7 +81,7 @@ export function SidePanel({
   onView: (name: string) => void;
   onDelete: (name: string) => void;
   canDelete: boolean;
-  doc: PanelDoc | null;
+  doc: Panel | null;
   /** The root's background tasks, listed below the agents. */
   tasks: Tasks;
   conversationId: string;
@@ -457,6 +453,7 @@ function AgentTree({
 function Section({ section, agents, now }: { section: PanelSection; agents: AgentView[]; now: number }) {
   const [open, setOpen] = useState(true);
   const root = agents[0]?.name;
+  const updatedAt = Number(section.updatedAt);
   const known = agents.some((a) => a.name === section.agent);
   return (
     <section
@@ -466,10 +463,10 @@ function Section({ section, agents, now }: { section: PanelSection; agents: Agen
       <button className="sp-section-head" aria-expanded={open} onClick={() => setOpen(!open)}>
         <ChevronDown size={13} className={open ? "" : "-rotate-90"} />
         <span className="sp-section-title">{section.title}</span>
-        {section.badge && <span className={`sp-badge ${section.badge.tone ?? ""}`}>{section.badge.text}</span>}
-        <span className="sp-section-meta" title={`Published by ${section.agent}${known ? "" : " (gone)"}, ${new Date(section.updatedAt).toLocaleTimeString()}`}>
+        {section.badge && <span className={`sp-badge ${toneClass(section.badge.tone)}`}>{section.badge.text}</span>}
+        <span className="sp-section-meta" title={`Published by ${section.agent}${known ? "" : " (gone)"}, ${new Date(updatedAt).toLocaleTimeString()}`}>
           <i className="sp-owner-dot" />
-          {section.agent} · {ago(section.updatedAt, now)}
+          {section.agent} · {ago(updatedAt, now)}
         </span>
       </button>
       {open && (
@@ -483,34 +480,51 @@ function Section({ section, agents, now }: { section: PanelSection; agents: Agen
   );
 }
 
-const STEP_ICON: Record<StepState, ReactNode> = {
-  done: <Check size={13} strokeWidth={2.6} />,
-  doing: <LoaderCircle size={13} className="animate-spin" />,
-  todo: <Circle size={11} />,
-  failed: <X size={13} strokeWidth={2.6} />,
-  skipped: <Minus size={13} />,
+const TONE_CLASS: Record<PanelTone, string> = {
+  [PanelTone.UNSPECIFIED]: "",
+  [PanelTone.NEUTRAL]: "neutral",
+  [PanelTone.GOOD]: "good",
+  [PanelTone.WARN]: "warn",
+  [PanelTone.BAD]: "bad",
+  [PanelTone.INFO]: "info",
 };
 
-function Block({ block }: { block: PanelBlock }) {
-  switch (block.type) {
+const toneClass = (tone: PanelTone) => TONE_CLASS[tone] ?? "";
+
+const TODO_STEP = { className: "todo", icon: <Circle size={11} /> };
+const STEP: Record<PanelStep_State, { className: string; icon: ReactNode }> = {
+  [PanelStep_State.UNSPECIFIED]: TODO_STEP,
+  [PanelStep_State.TODO]: TODO_STEP,
+  [PanelStep_State.DOING]: { className: "doing", icon: <LoaderCircle size={13} className="animate-spin" /> },
+  [PanelStep_State.DONE]: { className: "done", icon: <Check size={13} strokeWidth={2.6} /> },
+  [PanelStep_State.FAILED]: { className: "failed", icon: <X size={13} strokeWidth={2.6} /> },
+  [PanelStep_State.SKIPPED]: { className: "skipped", icon: <Minus size={13} /> },
+};
+
+function Block({ block: { kind } }: { block: PanelBlock }) {
+  const { case: type, value: block } = kind;
+  switch (type) {
     case "checklist": {
-      const done = block.items.filter((i) => i.state === "done").length;
+      const done = block.items.filter((i) => i.state === PanelStep_State.DONE).length;
       return (
         <ol className="sp-checklist" aria-label={`${done} of ${block.items.length} done`}>
-          {block.items.map((item, i) => (
-            <li key={i} className={item.state}>
-              <span className="sp-step-icon">{STEP_ICON[item.state]}</span>
-              <span className="sp-step-text">{item.text}</span>
-              {item.note && <span className="sp-step-note" title={item.note}>{item.note}</span>}
-            </li>
-          ))}
+          {block.items.map((item, i) => {
+            const step = STEP[item.state] ?? TODO_STEP;
+            return (
+              <li key={i} className={step.className}>
+                <span className="sp-step-icon">{step.icon}</span>
+                <span className="sp-step-text">{item.text}</span>
+                {item.note && <span className="sp-step-note" title={item.note}>{item.note}</span>}
+              </li>
+            );
+          })}
         </ol>
       );
     }
     case "progress": {
       const share = block.max > 0 ? Math.min(1, Math.max(0, block.value / block.max)) : 0;
       return (
-        <div className={`sp-progress ${block.tone ?? ""}`}>
+        <div className={`sp-progress ${toneClass(block.tone)}`}>
           <div className="sp-progress-top">
             <span>{block.label}</span>
             <span className="num">
@@ -528,7 +542,7 @@ function Block({ block }: { block: PanelBlock }) {
       return (
         <div className="sp-stats">
           {block.items.map((s, i) => (
-            <div key={i} className={`sp-stat ${s.tone ?? ""}`}>
+            <div key={i} className={`sp-stat ${toneClass(s.tone)}`}>
               <span className="v">{s.value}</span>
               <span className="l">{s.label}</span>
             </div>
@@ -541,7 +555,7 @@ function Block({ block }: { block: PanelBlock }) {
           {block.rows.map((r, i) => (
             <Fragment key={i}>
               <dt>{r.label}</dt>
-              <dd className={`${r.tone ?? ""} ${r.mono ? "mono" : ""}`}>{r.value}</dd>
+              <dd className={`${toneClass(r.tone)} ${r.mono ? "mono" : ""}`}>{r.value}</dd>
             </Fragment>
           ))}
         </dl>
@@ -550,7 +564,7 @@ function Block({ block }: { block: PanelBlock }) {
       return (
         <ul className="sp-list">
           {block.items.map((item, i) => (
-            <li key={i} className={item.tone ?? ""}>
+            <li key={i} className={toneClass(item.tone)}>
               <i />
               <span>
                 {inline(item.text)}
@@ -563,11 +577,16 @@ function Block({ block }: { block: PanelBlock }) {
     case "text":
       return <p className="sp-text">{inline(block.text)}</p>;
     case "widget":
-      return isWidgetId(block.id) && block.data && typeof block.data === "object" ? (
+      if (!isWidgetId(block.id)) return null;
+      return (
         <div className="sp-widget">
-          <WidgetView widget={{ kind: "widget", id: block.id, title: block.title, data: block.data }} />
+          {block.data === undefined ? (
+            <p className="widget-status widget-error" role="alert">Widget unavailable.</p>
+          ) : (
+            <WidgetView widget={{ kind: "widget", id: block.id, title: block.title, data: block.data }} />
+          )}
         </div>
-      ) : null;
+      );
     case "table":
       return (
         <div className="sp-table-wrap">
@@ -575,15 +594,15 @@ function Block({ block }: { block: PanelBlock }) {
             <thead>
               <tr>
                 {block.columns.map((c, i) => (
-                  <th key={i} className={block.align?.[i] === "right" ? "r" : ""}>{c}</th>
+                  <th key={i} className={block.align[i] === PanelTable_Align.RIGHT ? "r" : ""}>{c}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
               {block.rows.map((r, i) => (
                 <tr key={i}>
-                  {r.map((c, j) => (
-                    <td key={j} className={block.align?.[j] === "right" ? "r" : ""}>{c}</td>
+                  {r.cells.map((c, j) => (
+                    <td key={j} className={block.align[j] === PanelTable_Align.RIGHT ? "r" : ""}>{c}</td>
                   ))}
                 </tr>
               ))}
@@ -591,6 +610,8 @@ function Block({ block }: { block: PanelBlock }) {
           </table>
         </div>
       );
+    default:
+      return null;
   }
 }
 
