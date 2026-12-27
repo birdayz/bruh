@@ -704,6 +704,37 @@ fn extra_headers_reject_unknown_variables_and_reserved_names_for_both_types() {
     }
 }
 
+#[tokio::test]
+async fn generate_content_deduplicates_an_identical_call_id_replay() {
+    for conflict in [false, true] {
+        let first = json!({"functionCall":{"id":"stable","name":"read_file","args":{"path":"example"}},"thoughtSignature":"===="});
+        let mut second = first.clone();
+        second.as_object_mut().unwrap().remove("thoughtSignature");
+        if conflict {
+            second["functionCall"]["args"]["path"] = json!("different");
+        }
+        let reply = [
+            chunk(json!({"candidates":[{"content":{"parts":[first]}}]})),
+            chunk(json!({"candidates":[{"content":{"parts":[second]}}]})),
+            chunk(json!({"candidates":[{"content":{"parts":[{"thoughtSignature":SIG_CALL}]},"finishReason":"STOP"}],"usageMetadata":usage()})),
+        ].concat();
+        let (provider, _) = generating(move || Reply::sse(reply.clone())).await;
+        let (response, _) = run(&provider, request(PRO, &[], &[], None)).await;
+        if conflict {
+            let error = response.err().expect("conflicting reuse should fail");
+            assert!(error.to_string().contains("conflicting"));
+            let failure = error.downcast_ref::<ResponseFailure>().unwrap();
+            assert_eq!(failure.usage().input, 50);
+        } else {
+            let items = response.unwrap().items;
+            assert!(matches!(&items[..], [Item::ToolCall { id, name, args, .. }]
+                if id == "stable" && name == "read_file" && args == r#"{"path":"example"}"#));
+            let history = generate::contents(&items, API_KEY_PROVIDER, PRO);
+            assert_eq!(history[0]["parts"][0]["thoughtSignature"], SIG_CALL);
+        }
+    }
+}
+
 #[test]
 fn two_responses_to_the_same_request_mint_distinct_call_ids() {
     let items = [user("Read both")];
@@ -719,6 +750,7 @@ fn two_responses_to_the_same_request_mint_distinct_call_ids() {
         )
         .unwrap();
         fold.finish()
+            .unwrap()
             .into_iter()
             .filter_map(|item| match item {
                 Item::ToolCall { id, .. } => Some(id),

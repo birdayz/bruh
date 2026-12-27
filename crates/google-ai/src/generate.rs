@@ -350,13 +350,8 @@ impl Fold {
             let (name, args) = wire::function_call_fields(call, "args", &self.provider)?;
             let provided = call["id"].as_str().filter(|id| !id.is_empty());
             self.progress();
-            let duplicate = provided.is_some_and(|id| {
-                self.parts
-                    .iter()
-                    .any(|p| matches!(p, Part::Call { id: existing, .. } if existing == id))
-            });
             let id = match provided {
-                Some(id) if !duplicate => id.to_string(),
+                Some(id) => id.to_string(),
                 _ => {
                     self.next_call += 1;
                     format!("call_{}_{}", self.call_nonce, self.next_call)
@@ -439,7 +434,21 @@ impl Fold {
         });
     }
 
-    pub fn finish(self) -> Vec<Item> {
+    fn deduplicate_calls(&mut self) -> Result<()> {
+        crate::wire::deduplicate_tool_calls(
+            &mut self.parts,
+            &self.provider,
+            |part| match part {
+                Part::Call { id, name, args, .. } => Some((id, name, args)),
+                _ => None,
+            },
+            Part::signature,
+        )
+    }
+
+    /// Finalize the fold, rejecting conflicting wire call IDs.
+    pub fn finish(mut self) -> Result<Vec<Item>> {
+        self.deduplicate_calls()?;
         let opaque = |signature: Option<String>| {
             signature.map(|signature| {
                 Opaque::new(
@@ -496,7 +505,7 @@ impl Fold {
                 }
             }
         }
-        items
+        Ok(items)
     }
 }
 

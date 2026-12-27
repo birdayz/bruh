@@ -1304,6 +1304,39 @@ async fn a_refused_api_key_catalog_reports_why_until_a_load_succeeds() {
     assert_eq!(provider.catalog_error(), None);
 }
 
+#[tokio::test]
+async fn interactions_deduplicates_a_replayed_call_after_all_its_argument_deltas() {
+    for conflict in [false, true] {
+        let start = json!({"index":0,"step":{"type":"function_call","id":"stable","name":"read_file","arguments":{"key":"value"},"signature":"===="}});
+        let mut replay = start.clone();
+        replay["step"]["arguments"] = json!({});
+        replay["step"]["signature"] = json!(SIG_CALL);
+        let suffix = if conflict { "different\"}" } else { "value\" }" };
+        let reply = [
+            frame("step.start", start),
+            frame("step.stop", json!({"index":0})),
+            frame("step.start", replay),
+            frame("step.delta", json!({"index":0,"delta":{"type":"arguments_delta","arguments":"{ \"key\": \""}})),
+            frame("step.delta", json!({"index":0,"delta":{"type":"arguments_delta","arguments":suffix}})),
+            frame("step.stop", json!({"index":0})),
+            completed("requires_action", json!({"total_input_tokens":13,"total_output_tokens":5})),
+        ].concat();
+        let fixture = plan(move |_, _| Reply::sse(reply.clone())).await;
+        let (response, _) = run(&fixture, request(HYDROGEN, &[], &[], None)).await;
+        if conflict {
+            let error = response.err().expect("conflicting reuse should fail");
+            assert!(error.to_string().contains("conflicting"));
+            let failure = error.downcast_ref::<ResponseFailure>().unwrap();
+            assert_eq!(failure.usage().input, 13);
+        } else {
+            let items = response.unwrap().items;
+            assert!(matches!(&items[..], [Item::ToolCall { id, name, args, .. }]
+                if id == "stable" && name == "read_file" && args == r#"{"key":"value"}"#));
+            assert_eq!(wire::input_steps(&items, PLAN_PROVIDER, HYDROGEN)[0]["signature"], SIG_CALL);
+        }
+    }
+}
+
 #[test]
 fn two_interactions_for_the_same_request_mint_distinct_call_ids() {
     let items = [user("Read it")];
@@ -1320,6 +1353,7 @@ fn two_interactions_for_the_same_request_mint_distinct_call_ids() {
             fold.event(&event, &tx).unwrap();
         }
         fold.finish()
+            .unwrap()
             .into_iter()
             .find_map(|item| match item {
                 Item::ToolCall { id, .. } => Some(id),

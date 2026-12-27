@@ -668,7 +668,10 @@ deterministic hash. Deterministic matters — a `tool_call` and its `tool_result
 must land on the same id or both providers reject the pair.
 
 Ids are opaque strings. **No provider may assume another's format**, including
-by parsing it. Core rejects a response that uses a tool call ID more than once
+by parsing it. A provider whose wire can replay a call suppresses repetitions
+with the same ID, name and arguments within one response. Reusing the ID for
+different call content is a protocol failure, not a reason to mint a new ID.
+Core rejects a response that uses a tool call ID more than once
 before recording or running any of its calls: it cannot unambiguously bind
 results or recovery facts to those invocations.
 

@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bruh_core::event::{Event, EventTx};
 use bruh_core::item::{Item, Opaque, Role, Usage, short_hash};
 use bruh_core::provider::{
@@ -25,11 +26,7 @@ pub const SKIP_THOUGHT_SIGNATURE: &str = "skip_thought_signature_validator";
 
 /// Whether `signature` is well-formed base64, the only form Google accepts back.
 pub fn valid_signature(signature: &str) -> bool {
-    !signature.is_empty()
-        && signature.len().is_multiple_of(4)
-        && signature
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+    !signature.is_empty() && STANDARD.decode(signature).is_ok()
 }
 
 pub(crate) fn wire_id(id: &str) -> String {
@@ -687,6 +684,58 @@ pub(crate) fn function_call_fields<'a>(
     Ok((name, args))
 }
 
+/// Compare completed calls: an Interactions replay may split the same JSON
+/// across different deltas or write it with different whitespace.
+pub(crate) fn deduplicate_tool_calls<T>(
+    values: &mut Vec<T>,
+    provider: &str,
+    call: impl Fn(&T) -> Option<(&str, &str, &str)>,
+    signature: impl Fn(&mut T) -> &mut Option<String>,
+) -> Result<()> {
+    fn nonempty_args(args: &str) -> &str {
+        if args.trim().is_empty() { "{}" } else { args }
+    }
+
+    let mut seen = HashMap::new();
+    let mut duplicates = Vec::new();
+    for (index, value) in values.iter().enumerate() {
+        let Some((id, name, args)) = call(value) else { continue };
+        let args = nonempty_args(args);
+        if let Some(&(first, prev_name, prev_args)) = seen.get(id) {
+            let same_args = args == prev_args
+                || serde_json::from_str::<Value>(args).ok()
+                    .zip(serde_json::from_str::<Value>(prev_args).ok())
+                    .is_some_and(|(a, b)| a == b);
+            if name != prev_name || !same_args {
+                anyhow::bail!("{provider}: conflicting reuse of function_call id {id:?}");
+            }
+            duplicates.push((index, first));
+        } else {
+            seen.insert(id, (index, name, args));
+        }
+    }
+    if !duplicates.is_empty() {
+        for &(duplicate, first) in &duplicates {
+            let (before, replay) = values.split_at_mut(duplicate);
+            let original = signature(&mut before[first]);
+            let replayed = signature(&mut replay[0]);
+            if !original.as_deref().is_some_and(valid_signature)
+                && replayed.as_deref().is_some_and(valid_signature)
+            {
+                *original = replayed.take();
+            }
+        }
+        let mut duplicates = duplicates.into_iter().map(|(index, _)| index).peekable();
+        let mut index = 0;
+        values.retain(|_| {
+            let keep = duplicates.next_if_eq(&index).is_none();
+            index += 1;
+            keep
+        });
+    }
+    Ok(())
+}
+
 enum Step {
     Thought {
         summary: String,
@@ -810,13 +859,8 @@ impl Fold {
                 let (name, args) = function_call_fields(step, "arguments", &self.provider)?;
                 let provided = step["id"].as_str().filter(|id| !id.is_empty());
                 let name = name.to_string();
-                let duplicate = provided.is_some_and(|id| {
-                    self.steps
-                        .iter()
-                        .any(|s| matches!(s, Step::Call { id: existing, .. } if existing == id))
-                });
                 let id = match provided {
-                    Some(id) if !duplicate => id.to_string(),
+                    Some(id) => id.to_string(),
                     _ => {
                         self.next_call += 1;
                         format!("call_{}_{}", self.call_nonce, self.next_call)
@@ -955,11 +999,28 @@ impl Fold {
         Ok(())
     }
 
+    fn deduplicate_calls(&mut self) -> Result<()> {
+        deduplicate_tool_calls(
+            &mut self.steps,
+            &self.provider,
+            |step| match step {
+                Step::Call { id, name, args, .. } => Some((id, name, args)),
+                _ => None,
+            },
+            |step| match step {
+                Step::Call { signature, .. } => signature,
+                _ => unreachable!("only call steps can be duplicates"),
+            },
+        )
+    }
+
     pub fn has_tool_calls(&self) -> bool {
         self.steps.iter().any(|s| matches!(s, Step::Call { .. }))
     }
 
-    pub fn finish(self) -> Vec<Item> {
+    /// Finalize the fold, rejecting conflicting wire call IDs.
+    pub fn finish(mut self) -> Result<Vec<Item>> {
+        self.deduplicate_calls()?;
         let opaque = |signature: Option<String>| {
             signature.map(|signature| {
                 Opaque::new(
@@ -1012,7 +1073,7 @@ impl Fold {
                 }
             }
         }
-        items
+        Ok(items)
     }
 }
 

@@ -146,8 +146,13 @@ schema projection; `ToolChoice::None` sends `functionCallingConfig.mode: NONE`;
 a thinking level goes as `thinkingConfig { thinkingLevel, includeThoughts }`,
 and a thinking model without one as `thinkingConfig { includeThoughts }`.
 
-A `functionCall` without an id (or with one already used in the response)
-gets a minted one, `call_<nonce>_<n>`, on both APIs: `n` counts within the
+Both APIs keep an id supplied by the service. An identical call with the same
+id, name and arguments in one response is a replay and is emitted only once.
+The first usable signature is retained, including one supplied on the replay.
+The same id with a different name or arguments fails the response. The
+low-level Rust `Fold::finish` methods now return `Result<Vec<Item>>` so
+direct callers can also observe a conflicting ID error. A call
+without an id gets a minted one, `call_<nonce>_<n>`: `n` counts within the
 response, and the nonce is taken once per response from the model, the clock
 and a process-wide counter. So a minted id is unique within the conversation
 however compaction shortened its history (provider § Tool call ids). It is
