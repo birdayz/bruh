@@ -315,7 +315,7 @@ fn active_turn_keeps_each_journal_barrier_but_observes_catalog_once() {
             .db()
             .unwrap()
             .query_row("SELECT COUNT(*) FROM observations", [], |row| {
-                row.get::<_, usize>(0)
+                row.get::<_, i64>(0)
             })
             .unwrap()
     };
