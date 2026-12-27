@@ -68,13 +68,16 @@ pub struct Acceptance {
     pub record: u64,
 }
 
-/// A transport persists these facts before publishing its corresponding receipt
-/// or completion. Neither callback consumes the frontend's event stream.
+/// Callbacks receive facts in settlement order. A durable transport queues
+/// them here and persists them in `flush`, before publishing completion.
 /// Callbacks may inspect, validate or admit input, but must not recursively
 /// authorize, settle, revoke, replace or clear the same inbox's messaging lifecycle.
 pub trait Observer: Send + Sync {
     fn accepted(&self, acceptance: Acceptance);
     fn finished(&self, outcome: Outcome);
+
+    /// Drain an ordered transport handoff after releasing the settlement lock.
+    fn flush(&self) {}
 }
 
 #[async_trait]
@@ -158,11 +161,25 @@ pub(crate) enum Notice {
 }
 
 impl Notice {
-    pub(crate) fn publish(self) {
+    pub(crate) fn publish(self) -> Arc<dyn Observer> {
         match self {
-            Self::Accepted(observer, acceptance) => observer.accepted(acceptance),
-            Self::Finished(observer, outcome) => observer.finished(outcome),
+            Self::Accepted(observer, acceptance) => {
+                observer.accepted(acceptance);
+                observer
+            }
+            Self::Finished(observer, outcome) => {
+                observer.finished(outcome);
+                observer
+            }
         }
+    }
+}
+
+pub(crate) fn publish_notices(notices: Vec<Notice>, settlement: std::sync::MutexGuard<'_, ()>) {
+    let observers: Vec<_> = notices.into_iter().map(Notice::publish).collect();
+    drop(settlement);
+    for observer in observers {
+        observer.flush();
     }
 }
 

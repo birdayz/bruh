@@ -480,6 +480,46 @@ impl Drop for AgentWriter {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revocation_fences_before_a_blocked_acceptance_can_persist() {
+    let temp = tempfile::tempdir().unwrap();
+    let directory = Directory::new(temp.path()).unwrap();
+    let target = agent(temp.path(), "target", vec![vec![Item::assistant("done")]]);
+    let recipient = target.inbox().recipient();
+    let registration = bounded(directory.register(recipient.clone())).await.unwrap();
+    let client = directory.external();
+    bounded(client.send_with_id("ordered", "target", "question", true)).await.unwrap();
+    let ledger = directory.path("ledger", "ordered", "json");
+    let (entered, blocked) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let released = Mutex::new(released);
+    *directory.storage_hook.lock().unwrap() = Some(Arc::new(move |stage, path, entry| {
+        if path == ledger && matches!(stage, StorageStage::BeforeWrite)
+            && entry.is_some_and(|entry| entry.acceptance.is_some() && entry.outcome.is_none())
+        {
+            entered.send(()).unwrap();
+            released.lock().unwrap().recv_timeout(Duration::from_secs(30))?;
+        }
+        Ok(())
+    }));
+    let writer = AgentWriter::start(target, release);
+    blocked.recv_timeout(Duration::from_secs(30)).unwrap();
+    let fencing = recipient.clone();
+    let revoked = tokio::task::spawn_blocking(move || fencing.revoke());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while recipient.validate().is_ok() { tokio::task::yield_now().await; }
+    }).await.expect("ledger write prevented the owner fence");
+    assert!(directory.entry("ordered").unwrap().acceptance.is_none());
+    assert!(bounded(client.send_with_id("late", "target", "too late", false)).await.is_err());
+    let _target = writer.finish();
+    bounded(revoked).await.unwrap();
+    let saved = directory.entry("ordered").unwrap();
+    assert!(saved.acceptance.is_some(), "revocation must not overtake acceptance");
+    assert_eq!(saved.outcome.unwrap().status, OutcomeStatus::Interrupted);
+    assert_eq!(bounded(client.wait("ordered")).await.unwrap().status, OutcomeStatus::Interrupted);
+    bounded(registration.close()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_wait_serializes_with_real_agent_outcome_rename_and_failure_publication() {
     let temp = tempfile::tempdir().unwrap();
     let directory = Directory::new(temp.path()).unwrap();
@@ -488,6 +528,7 @@ async fn live_wait_serializes_with_real_agent_outcome_rename_and_failure_publica
         "target",
         vec![vec![Item::assistant("racing outcome")]],
     );
+    let sender = target.inbox().sender("root");
     let registration = bounded(directory.register(target.inbox().recipient()))
         .await
         .unwrap();
@@ -532,6 +573,11 @@ async fn live_wait_serializes_with_real_agent_outcome_rename_and_failure_publica
     renamed
         .recv_timeout(Duration::from_secs(30))
         .expect("agent did not rename its outcome");
+    tokio::time::timeout(Duration::from_secs(5), tokio::task::spawn_blocking(move || {
+        sender.with_source(|_| ())
+    }))
+    .await.expect("blocked ledger fsync held the core settlement mutex")
+    .unwrap().unwrap();
     let visible = directory.entry("outcome-race").unwrap();
     assert!(!visible.storage_failed);
     assert_eq!(

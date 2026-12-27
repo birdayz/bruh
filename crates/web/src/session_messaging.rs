@@ -7,7 +7,7 @@ use bruh_core::messaging::{
     Sender, SessionMessenger, Source,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
@@ -728,13 +728,22 @@ impl Directory {
             socket,
             token: uuid::Uuid::new_v4().to_string(),
         };
+        let errors = Arc::new(Mutex::new(HashSet::new()));
+        let changed = Arc::new(tokio::sync::Notify::new());
         let endpoint = Arc::new(Endpoint {
             directory: self.clone(),
             recipient,
             owner,
             grants: Mutex::new(HashMap::new()),
-            errors: Arc::new(Mutex::new(HashSet::new())),
-            changed: Arc::new(tokio::sync::Notify::new()),
+            ledger: Arc::new(LedgerWriter {
+                directory: self.clone(),
+                errors: errors.clone(),
+                changed: changed.clone(),
+                pending: Mutex::default(),
+                draining: Mutex::default(),
+            }),
+            errors,
+            changed,
             #[cfg(test)]
             wait_entered: tokio::sync::Notify::new(),
             #[cfg(test)]
@@ -1469,6 +1478,9 @@ impl Registration {
 
     fn revoke(&mut self) {
         self.endpoint.recipient.revoke();
+        // An earlier settlement may already have handed off its facts. Drain
+        // them before making this owner unavailable for receipt reads.
+        self.endpoint.ledger.flush();
         self.endpoint.closed.cancel();
         if let Some(path) = &self.endpoint.owner.identity.session {
             let mut all = endpoints().lock().unwrap();
@@ -1517,6 +1529,7 @@ struct Endpoint {
     recipient: Recipient,
     owner: Owner,
     grants: Mutex<HashMap<String, IssuedGrant>>,
+    ledger: Arc<LedgerWriter>,
     errors: Arc<Mutex<HashSet<String>>>,
     changed: Arc<tokio::sync::Notify>,
     #[cfg(test)]
@@ -1678,12 +1691,7 @@ impl Endpoint {
             entry.ensure_capacity()?;
             self.directory
                 .write_entry(path, &mut entry, Some(self.errors.as_ref()))?;
-            let observer = Arc::new(Sink {
-                directory: self.directory.clone(),
-                id: envelope.request_id.clone(),
-                errors: self.errors.clone(),
-                changed: self.changed.clone(),
-            });
+            let observer = self.ledger.clone();
             match self.recipient.admit(envelope, observer) {
                 Ok(admitted) => {
                     entry.queued = true;
@@ -1772,47 +1780,66 @@ impl Endpoint {
     }
 }
 
-struct Sink {
+enum LedgerFact {
+    Accepted(Acceptance),
+    Finished(Outcome),
+}
+
+struct LedgerWriter {
     directory: Directory,
-    id: String,
     errors: Arc<Mutex<HashSet<String>>>,
     changed: Arc<tokio::sync::Notify>,
+    pending: Mutex<VecDeque<LedgerFact>>,
+    draining: Mutex<()>,
 }
-impl Sink {
-    fn update(&self, phase: &str, update: impl FnOnce(&mut Entry)) {
-        let result = self.directory.transaction(&self.id, |path| {
+
+impl LedgerWriter {
+    fn persist(&self, fact: LedgerFact) {
+        let (id, phase) = match &fact {
+            LedgerFact::Accepted(acceptance) => (&acceptance.receipt.request_id, "acceptance"),
+            LedgerFact::Finished(outcome) => (&outcome.receipt.request_id, "outcome"),
+        };
+        let id = id.clone();
+        let result = self.directory.transaction(&id, |path| {
             let result = (|| {
                 let mut entry: Entry = read(path)?;
                 if entry.outcome.is_none() {
-                    update(&mut entry);
-                    self.directory
-                        .write_entry(path, &mut entry, Some(self.errors.as_ref()))?;
+                    match fact {
+                        LedgerFact::Accepted(acceptance) => entry.acceptance = Some(acceptance),
+                        LedgerFact::Finished(outcome) => entry.outcome = Some(bounded_outcome(outcome)),
+                    }
+                    self.directory.write_entry(path, &mut entry, Some(self.errors.as_ref()))?;
                 }
                 Ok(())
             })();
             if result.is_err() {
-                self.errors.lock().unwrap().insert(self.id.clone());
+                self.errors.lock().unwrap().insert(id.clone());
             }
             result
         });
         if let Err(error) = result {
-            self.errors.lock().unwrap().insert(self.id.clone());
-            report(format!(
-                "session messaging: could not persist {phase}: {error:#}"
-            ));
+            self.errors.lock().unwrap().insert(id);
+            report(format!("session messaging: could not persist {phase}: {error:#}"));
         }
         self.changed.notify_waiters();
     }
 }
 
-impl Observer for Sink {
+impl Observer for LedgerWriter {
     fn accepted(&self, acceptance: Acceptance) {
-        self.update("acceptance", |entry| entry.acceptance = Some(acceptance));
+        self.pending.lock().unwrap().push_back(LedgerFact::Accepted(acceptance));
     }
 
     fn finished(&self, outcome: Outcome) {
-        self.update("outcome", |entry| {
-            entry.outcome = Some(bounded_outcome(outcome))
-        });
+        self.pending.lock().unwrap().push_back(LedgerFact::Finished(outcome));
+    }
+
+    fn flush(&self) {
+        // Serialize batches, but never hold the handoff mutex during I/O.
+        let _draining = self.draining.lock().unwrap();
+        let batch = std::mem::take(&mut *self.pending.lock().unwrap());
+        for fact in batch {
+            self.persist(fact);
+        }
     }
 }
