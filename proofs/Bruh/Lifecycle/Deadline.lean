@@ -240,7 +240,7 @@ def retire (n : Nat) : D :=
     table and their turns are stopped, neither an await, then `retire`. -/
 def agentsShutdown (n : Nat) : D := retire n
 
-/-- `Agents::suspend` (crates/agents/src/lib.rs:907-929): wait for every
+/-- `Agents::suspend` (crates/agents/src/lib.rs:907-939): wait for every
     driver's acknowledgement under one deadline, then retire. -/
 def agentsSuspend (n : Nat) : D := .seq (.timeout GRACE (.each n .unbounded)) (retire n)
 
