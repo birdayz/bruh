@@ -49,10 +49,14 @@ Blocks (`type` first; every tone is `neutral`, `good`, `warn`, `bad` or `info`):
 A `widget` block is the escape hatch for what the other blocks cannot show.
 The web client draws it in the card as the same sandboxed frame the transcript
 uses, with a transparent background whose `prefers-color-scheme` follows the
-app's theme, sized to its content. Patching its `data` posts the new input to
-the running frame, with no reload. The host checks only the id's form: a
-widget that does not exist shows as unavailable. The terminal does not draw
-widgets.
+app's theme, sized to its content. Changes to displayable `data` reach the
+running frame without a reload. Object keys are unordered at every level:
+a fresh snapshot can deliver them in a different order, and reordering keys
+alone does not trigger a `bruh-widget-input` event. Use arrays for ordered
+rows or labels. A successful patch saves the input but can still leave the
+widget unavailable if the data exceeds the wire limits described below.
+Keep nesting shallow and numbers finite. The host checks only the id's form:
+a missing widget also shows as unavailable. The terminal does not draw widgets.
 
 Arguments are validated against the operation's schema (which is what
 `tools.describe('panel')` shows). A failure is a tool error the model can read

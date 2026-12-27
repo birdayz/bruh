@@ -46,7 +46,11 @@ background transparent, and style dark colours under
 `@media (prefers-color-scheme: dark)`, which follows the app's light or dark
 theme. A widget that declares no colour scheme is drawn on an opaque white page.
 The same widget can also be shown in the session panel (`panel.set` with a
-`widget` block, about 284 px wide), where patching its data updates it in place.
+`widget` block, about 284 px wide). Patching displayable data updates it in
+place. Use arrays for ordered data: object keys are unordered and reordering
+keys alone triggers no input event. Keep nesting shallow and numbers finite;
+input outside the wire limits can save successfully but leave the widget
+unavailable.
 
 For input updates, listen for `bruh-widget-input` and read `event.detail` (or
 `window.bruhWidget.data`). The iframe automatically reports its height. Local UI
