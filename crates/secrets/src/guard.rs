@@ -116,9 +116,11 @@ impl DeterministicLeakGuard {
             if let Ok(quoted) = serde_json::to_string(raw) {
                 let quoted = Zeroizing::new(quoted);
                 let inner = &quoted[1..quoted.len() - 1];
-                push_needle(inner.to_string());
-                push_needle(inner.replace('/', "\\/"));
-                push_needle(ascii_escaped(inner));
+                // Some writers also escape "/".
+                for form in [inner.to_string(), inner.replace('/', "\\/")] {
+                    push_needle(ascii_escaped(&form));
+                    push_needle(form);
+                }
             }
 
             // Percent-encoded variants (RFC 3986 and form-urlencoded, upper & lower)
@@ -265,7 +267,7 @@ fn text_contains_leak(haystack: &str, needles: &[Zeroizing<String>], raws: &[&[u
     if haystack.contains(|c: char| c.is_ascii_whitespace() || c == ':') {
         let joined = Zeroizing::new(without_layout(haystack));
         if needles.iter().any(|needle| {
-            is_encoded(needle) && joined.contains(needle.as_str())
+            survives_layout_removal(needle) && joined.contains(needle.as_str())
         }) {
             return true;
         }
@@ -281,9 +283,10 @@ fn text_contains_leak(haystack: &str, needles: &[Zeroizing<String>], raws: &[&[u
     false
 }
 
-/// Whether a needle is all letters and digits of a base64 or hex alphabet, the
-/// forms that survive having their layout removed.
-fn is_encoded(needle: &str) -> bool {
+/// Whether a needle holds only base64 and hex alphabet characters, so that it
+/// can be matched with the haystack's layout removed: every such encoding, and
+/// a secret spelt in that alphabet itself.
+fn survives_layout_removal(needle: &str) -> bool {
     needle
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'-' | b'_'))
@@ -640,10 +643,45 @@ mod tests {
         );
     }
 
+    /// A result that shows `secret` only in its presentation.
+    fn diffed(secret: &str) -> Done {
+        let mut done = Done::ok("edited");
+        done.presentation = Some(bruh_core::tool::ToolPresentation::Diff(
+            bruh_core::tool::Diff {
+                path: Some(secret.into()),
+                added: 0,
+                removed: 0,
+                lines: Vec::new(),
+            },
+        ));
+        done
+    }
+
+    /// A spaced hex dump that straddles the scan's chunks.
+    #[tokio::test]
+    async fn a_spaced_dump_across_spill_chunks_is_found() {
+        let secret = "BENIGN-marker-value-across-chunks";
+        let secrets = vec![resolved("password", FieldKind::Password, secret)];
+        let ctx = GuardContext {
+            agent: "a",
+            tool_name: "bash",
+            secrets: &secrets,
+        };
+        let dump: String = secret.bytes().map(|b| format!(" {b:02x}")).collect();
+        let mut text = "-".repeat(SPILL_CHUNK_BYTES - dump.len() + 6);
+        text.push_str(&dump);
+        text.push_str(&"-".repeat(SPILL_CHUNK_BYTES));
+        let spilled = Spill::BASH.cap(text, 100, &std::env::temp_dir());
+        let verdict = DeterministicLeakGuard::default()
+            .inspect(&ctx, &Done::ok(spilled))
+            .await;
+        assert_ne!(verdict, GuardVerdict::Allow);
+    }
+
     /// Marker values only.
     #[tokio::test]
     async fn encoded_wrapped_and_attached_forms_are_blocked() {
-        let secret = "BENIGN\"quoted\\marker\u{e9}";
+        let secret = "BENIGN\"quoted\\mar/ker\u{e9}";
         let secrets = vec![resolved("password", FieldKind::Password, secret)];
         let ctx = GuardContext {
             agent: "a",
@@ -673,7 +711,12 @@ mod tests {
             Done::ok(b64(format!("ab{secret}\n"))),
             Done::ok(format!("{}\n{}", &long[..76], &long[76..])),
             Done::ok(format!("log: {}", serde_json::to_string(secret).unwrap())),
-            Done::ok(r#"log: "BENIGN\"quoted\\marker\u00e9""#),
+            Done::ok(r#"log: "BENIGN\"quoted\\mar/ker\u00e9""#),
+            Done::ok(r#"log: "BENIGN\"quoted\\mar\/ker\u00e9""#),
+            // The secret one byte past a multiple of three.
+            Done::ok(b64(format!("user{secret}"))),
+            Done::ok(secret.bytes().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")),
+            diffed(secret),
             Done::ok(format!("0000000{head}\n0000020{tail}\n")),
             Done::ok("(no output)").with_commits(vec![commit]),
         ] {

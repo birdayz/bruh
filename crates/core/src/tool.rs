@@ -1516,11 +1516,23 @@ impl Done {
     /// notes: what the call did and the presentation, as JSON. For whoever
     /// inspects a result for what it must not show.
     pub fn extras_json(&self) -> serde_json::Value {
-        let effects = self.effects.as_deref().map(|e| {
-            serde_json::json!([
-                e.files, e.commits, e.pushes, e.tests, e.schedules, e.skills, e.messages,
-                e.activity
-            ])
+        let effects = self.effects.as_deref().map(|effects| {
+            // Exhaustive, so a new field is not left out unnoticed.
+            let Effects {
+                files,
+                commits,
+                pushes,
+                tests,
+                schedules,
+                schedules_omitted: _,
+                skills,
+                skills_omitted: _,
+                messages,
+                messages_omitted: _,
+                activity,
+                spills: _,
+            } = effects;
+            serde_json::json!([files, commits, pushes, tests, schedules, skills, messages, activity])
         });
         serde_json::json!([effects, self.presentation])
     }
