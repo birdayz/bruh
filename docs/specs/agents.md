@@ -221,7 +221,12 @@ and an owed request is held for a task, carried by a continued turn, still
 queued, or being served by the running turn
 ([`Bruh.Loop.Requests.owed_request_reachable`](../../proofs/Bruh/Loop/Requests.lean)).
 The model is the agent's slot in the table, each step one critical section of
-the table's lock. It hides message text and what a turn does. If plugin preflight refuses a
+the table's lock. It counts admissions to that slot, not global request numbers.
+A send enters the model at enqueue, not reservation: per-inbox serialization
+keeps later sends from overtaking it. Gaps from other slots or failed sends
+therefore do not affect the Stop comparison. The proof does not cover recovery
+of an uncertain admission. It hides message text and what a turn does.
+If plugin preflight refuses a
 durable request in the current conversation, commit its exact input identity
 and rejection before removing it. The requester is owed the rejection, not the
 turn’s final. The slot proof excludes this path and requests parked after a

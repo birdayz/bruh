@@ -7,17 +7,17 @@ that consumes it is the answer"), `docs/specs/session-messaging.md` "Notes and e
 requests".
 
 What is modelled
-* In one session, the fold the turn's watcher keeps (`TurnReply`, crates/agents/src/lib.rs:3247-3315,
-  fed at lib.rs:3593-3596): a consumed request clears the candidate (lib.rs:3277-3280);
-  `Event::FinalResponse { text }` replaces it (lib.rs:3595).
-* Across sessions, `messaging::Ledger::final_text` (crates/core/src/messaging.rs:172): cleared
-  when a request is accepted (messaging.rs:222-226), set by a response without tool calls
-  (`commit_message_response`, crates/core/src/inbox.rs:529-543; crates/core/src/agent.rs:2230-2236).
+* In one session, the fold the turn's watcher keeps (`TurnReply`, crates/agents/src/lib.rs:3326-3394,
+  fed at lib.rs:3671-3674): a consumed request clears the candidate (lib.rs:3356-3359);
+  `Event::FinalResponse { text }` replaces it (lib.rs:3673).
+* Across sessions, `messaging::Ledger::final_text` (crates/core/src/messaging.rs:173): cleared
+  when a request is accepted (messaging.rs:223-227), set by a response without tool calls
+  (`commit_message_response`, crates/core/src/inbox.rs:586-600; crates/core/src/agent.rs:2230-2236).
 * The step in which the model says nothing and nothing was owed (crates/core/src/agent.rs:2127-2135):
   it emits no final-response event and leaves the ledger alone.
 
 #108 preserves the final for a request read in the turn. #163 also preserves it when a held or
-carried request was already owed at turn start (`TurnReply::record`, lib.rs:3285-3288).
+carried request was already owed at turn start (`TurnReply::record`, lib.rs:3364-3367).
 
 What the model hides
 * Without an inherited request, a descendant's reply joining before the turn reads a request or
@@ -31,7 +31,7 @@ What the model hides
 namespace Bruh.Loop.Reply
 
 /-- What happens in a turn, as far as its answer text is concerned: the items and final-response
-events the watcher folds (crates/agents/src/lib.rs:3260-3301, 3593-3596) and the silent step
+events the watcher folds (crates/agents/src/lib.rs:3339-3380, 3671-3674) and the silent step
 (crates/core/src/agent.rs:2127-2135). -/
 inductive Ev where
   /-- A request is accepted into the turn. -/
@@ -51,8 +51,8 @@ inductive Ev where
   deriving DecidableEq, Repr
 
 /-- The code's fold for a turn that has read a request: `TurnReply::record` / the `FinalResponse`
-arm (crates/agents/src/lib.rs:3260-3301, 3595) and `Ledger::accept` / `response`
-(crates/core/src/messaging.rs:204-246). A joined reply and a silent step leave the candidate as it
+arm (crates/agents/src/lib.rs:3339-3380, 3673) and `Ledger::accept` / `response`
+(crates/core/src/messaging.rs:205-247). A joined reply and a silent step leave the candidate as it
 is (#108). -/
 def step (final : Option Nat) : Ev → Option Nat
   | .request => none
@@ -64,7 +64,7 @@ def step (final : Option Nat) : Ev → Option Nat
   | .silent => final
 
 /-- Candidate for a request read in this turn, before holding a result for a task: `TurnReply::reply`
-(crates/agents/src/lib.rs:3308-3316), `Ledger::settle` (crates/core/src/messaging.rs:289-294).
+(crates/agents/src/lib.rs:3387-3395), `Ledger::settle` (crates/core/src/messaging.rs:290-295).
 `none` is the text `(no reply)`. -/
 def answer (evs : List Ev) : Option Nat := evs.foldl step none
 
@@ -112,7 +112,7 @@ theorem joined_request_then_silence_has_no_answer :
 
 /-! ## The watcher's fold, from the start of a turn -/
 
-/-- What the turn's watcher keeps (`TurnReply`, crates/agents/src/lib.rs:3247-3257): the candidate
+/-- What the turn's watcher keeps (`TurnReply`, crates/agents/src/lib.rs:3326-3336): the candidate
 (`final_text`), and whether it is protected by `inherited_request`, a read request (`ids`),
 or a previously read reply (`sources`). -/
 structure Watch where
@@ -120,10 +120,10 @@ structure Watch where
   forwardable : Bool
   deriving DecidableEq, Repr
 
-/-- One event of the watcher's fold (`TurnReply::record`, crates/agents/src/lib.rs:3270-3291, and
-the `FinalResponse` arm, lib.rs:3595). A request clears the candidate (lib.rs:3277-3280). A
+/-- One event of the watcher's fold (`TurnReply::record`, crates/agents/src/lib.rs:3349-3370, and
+the `FinalResponse` arm, lib.rs:3673). A request clears the candidate (lib.rs:3356-3359). A
 descendant's reply clears it only when the turn inherits no request and has read neither
-a request nor a reply yet (lib.rs:3285-3288). -/
+a request nor a reply yet (lib.rs:3364-3367). -/
 def watch (w : Watch) : Ev → Watch
   | .request => ⟨none, true⟩
   | .reply => ⟨if w.forwardable then w.final else none, true⟩
@@ -134,7 +134,7 @@ def watch (w : Watch) : Ev → Watch
   | .silent => w
 
 /-- The initially empty candidate is already protected if the turn inherits a held or carried
-request (crates/agents/src/lib.rs:3550-3555, 3576-3579). -/
+request (crates/agents/src/lib.rs:3628-3633, 3654-3657). -/
 def watch_start (inherited : Bool) : Watch := ⟨none, inherited⟩
 
 /-- Proof-side: while the watcher is forwardable, its fold is `step`. -/
