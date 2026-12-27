@@ -670,10 +670,15 @@ execution; default 32 KiB). A larger result is not an error: its effects have
 already happened. The head is kept and the whole text is written to a new
 owner-only file in the temporary directory whose path the marker names, the
 same marker the MCP wrapper uses for oversized output. The value shown in the
-terminal and web is cut structurally to 32 KiB — the largest strings, arrays and
-objects first, each cut saying how much it dropped. The interpreter's larger
-internal result bound (`output_bytes`, 1 MiB) still applies, and exceeding it
-remains an error, for the default export and for each host result. The error
+terminal and web is capped at 32 KiB of compact JSON. The largest strings,
+arrays and objects are cut first, each cut saying how much it dropped. For a
+root object the renderer first tries clipping only field values, then can cut
+and count root fields as well. If the clipping pass cannot produce a value
+within the cap, a notice replaces the value.
+
+The interpreter's larger internal result bound (`output_bytes`, 1 MiB) still
+applies, and exceeding it remains an error, for the default export and for
+each host result. The error
 names the bound and the size and stores the whole value in a new file under the
 session scratchpad's `outputs/` (the temporary directory without one): "result
 byte limit of 1.0 MiB exceeded (1.3 MiB); output stored in <path>", so the model
