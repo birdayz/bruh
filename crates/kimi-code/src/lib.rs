@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use bruh_core::event::EventTx;
 use bruh_core::headers::HeaderTemplates;
 use bruh_core::provider::{
-    EffortOptions, Interrupted, Provider, Request, Response, RetryDeadline,
+    EffortOptions, Interrupted, Provider, Request, Response, ResponseFailure, RetryDeadline,
     is_retryable_interrupted, parse_retry_after_secs, retry_deadline, sse,
 };
 use futures_util::StreamExt;
@@ -509,6 +509,14 @@ async fn read_stream(
     if !parser.is_done() {
         let cause =
             interrupted.unwrap_or_else(|| anyhow::anyhow!("stream ended without the [DONE] event"));
+        if let Some(usage) = accumulator.interruption_usage() {
+            return Err(ResponseFailure::new(
+                format!("kimi-code: stream interrupted: {cause:#}"),
+                usage,
+                accumulator.ttft,
+            )
+            .into());
+        }
         return Err(Interrupted::new("kimi-code: stream interrupted", cause, true).into());
     }
 
@@ -565,6 +573,51 @@ fn parse_catalog(body: &serde_json::Value) -> Result<Vec<ModelEntry>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn an_empty_usage_object_does_not_make_an_interruption_measured() {
+        let (tx, _rx) = bruh_core::event::channel();
+        for (usage, measured) in [(json!({}), false), (json!({"completion_tokens":0}), true), (json!({"completion_tokens_details":{"reasoning_tokens":2},"prompt_tokens_details":{"cached_tokens":9}}), true)] {
+            let payload = bytes::Bytes::from(format!("data: {{\"usage\":{usage}}}\n\n"));
+            let error = read_stream(
+                wire::Accumulator::new("kimi-code", Instant::now()),
+                futures_util::stream::iter([Ok(payload)]),
+                &tx,
+                Duration::from_secs(1),
+            )
+            .await
+            .err()
+            .expect("a missing terminal marker cannot succeed");
+            let failure = error.downcast_ref::<ResponseFailure>();
+            assert_eq!(failure.is_some(), measured);
+            if let Some(failure) = failure {
+                assert_eq!(failure.usage(), bruh_core::item::Usage::default());
+            }
+            assert_eq!(is_retryable_interrupted(&error), !measured);
+        }
+    }
+
+    #[tokio::test]
+    async fn incomplete_streams_preserve_measured_usage() {
+        let (tx, _rx) = bruh_core::event::channel();
+        let payload = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"usage\":{\"prompt_tokens\":13,\"completion_tokens\":5}}\n\n",
+        );
+        let error = read_stream(
+            wire::Accumulator::new("kimi-code", Instant::now()),
+            futures_util::stream::iter([Ok(bytes::Bytes::from_static(payload.as_bytes()))]),
+            &tx,
+            Duration::from_secs(1),
+        )
+        .await
+        .err()
+        .expect("a missing terminal marker cannot succeed");
+        let failure = error.downcast_ref::<bruh_core::provider::ResponseFailure>().unwrap();
+        assert_eq!((failure.usage().input, failure.usage().output), (13, 5));
+        assert!(!failure.is_silent());
+        assert!(!is_retryable_interrupted(&error));
+    }
 
     #[test]
     fn catalog_carries_live_windows_and_efforts() {

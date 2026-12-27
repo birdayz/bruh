@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 pub struct UsageAccumulator {
     input: Option<u64>,
     output: Option<u64>,
-    cached: u64,
-    reasoning: u64,
+    cached: Option<u64>,
+    reasoning: Option<u64>,
 }
 
 impl UsageAccumulator {
@@ -23,18 +23,34 @@ impl UsageAccumulator {
         if let Some(cached) = cached_override
             .or_else(|| chunk["prompt_tokens_details"]["cached_tokens"].as_u64())
         {
-            self.cached = cached;
+            self.cached = Some(cached);
         }
         if let Some(reasoning) = chunk["completion_tokens_details"]["reasoning_tokens"].as_u64() {
-            self.reasoning = reasoning;
+            self.reasoning = Some(reasoning);
         }
+        self.snapshot()
+    }
+
+    fn snapshot(&self) -> Usage {
+        let cached = self.cached.unwrap_or_default();
+        let reasoning = self.reasoning.unwrap_or_default();
         Usage {
             input: self.input.unwrap_or_default(),
-            cached_input: self.input.map_or(self.cached, |input| self.cached.min(input)),
+            cached_input: self.input.map_or(cached, |input| cached.min(input)),
             cache_write: 0,
             output: self.output.unwrap_or_default(),
-            reasoning: self.output.map_or(self.reasoning, |output| self.reasoning.min(output)),
+            reasoning: self.output.map_or(reasoning, |output| reasoning.min(output)),
         }
+    }
+
+    /// Project measured usage for a failed stream with no terminal marker.
+    /// A reported zero is still a measurement. Details lacking their totals
+    /// cannot count towards the published usage after the stream ends.
+    pub fn interruption_usage(&self) -> Option<Usage> {
+        if self.input.is_none() && self.output.is_none() && self.cached.is_none() && self.reasoning.is_none() {
+            return None;
+        }
+        Some(bounded_usage(self.snapshot()))
     }
 }
 

@@ -115,11 +115,14 @@ missing reasons fail (preserving measured usage on `ResponseFailure`), and a
 `stop` response with measured usage and no assistant text or tool call is
 reported as a silent `ResponseFailure`.
 
-Connect/timeout/request errors, idle or truncated streams (including streams
-ending without `[DONE]`), `408`, `5xx`, and `429` with an integer-seconds
+Connect/timeout/request errors, idle or truncated streams before usage is
+measured (including streams ending without `[DONE]`), `408`, `5xx`, and `429`
+with an integer-seconds
 `Retry-After` header of at most 300 seconds are retryable (and that header sets
 the retry deadline). `401` and other `4xx` responses (including `429` without a
-valid `Retry-After` within 300 seconds) are terminal.
+valid `Retry-After` within 300 seconds) are terminal. An interruption after any supported count,
+including zero, does not replay. Its failure usage bounds cache and reasoning
+counts by the reported totals; details without totals are omitted.
 
 Wire function names and call ids use `[A-Za-z0-9_-]{1,64}`. Tool declarations,
 history calls, and response decoding use `bruh_core::provider::wire_tool_name`

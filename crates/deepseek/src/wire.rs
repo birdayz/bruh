@@ -226,6 +226,10 @@ impl Accumulator {
         self
     }
 
+    pub(crate) fn interruption_usage(&self) -> Option<Usage> {
+        self.usage_counts.interruption_usage()
+    }
+
     /// Fold usage fields without losing details reported before their totals.
     /// Both response outcomes publish only details backed by those totals.
     pub fn event(&mut self, value: &Value, tx: &EventTx) -> Result<()> {

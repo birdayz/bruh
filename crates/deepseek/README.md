@@ -128,8 +128,10 @@ Connect timeout 30 s, catalog timeout 30 s, per-chunk SSE idle timeout 600 s;
 stream must end with `[DONE]` and a `finish_reason` of `stop` or `tool_calls`;
 anything else fails, keeping measured usage on a `ResponseFailure`.
 
-Connect/timeout/request errors, idle or truncated streams, `408`, `429` and
-`5xx` are retryable. DeepSeek's `429` is a concurrency limit that clears when
+Connect/timeout/request errors, idle or truncated streams before usage is
+measured, `408`, `429` and `5xx` are retryable. An interruption after any supported
+count, including zero, does not replay. Its failure usage bounds cache and
+reasoning counts by the reported totals; details without totals are omitted. DeepSeek's `429` is a concurrency limit that clears when
 in-flight requests finish, so it is retried even without `Retry-After`; a
 `Retry-After` of at most 300 s sets the retry deadline. `401`, `402`, `400`
 and `422` are terminal. Error bodies are capped at 64 KiB, 600 characters

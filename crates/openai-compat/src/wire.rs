@@ -182,16 +182,16 @@ impl Accumulator {
 
     pub(crate) fn failure(&self, message: impl Into<String>) -> anyhow::Error {
         let message = message.into();
-        if self.measured_usage {
-            ResponseFailure::new(message, self.usage, self.ttft).into()
-        } else {
-            anyhow::anyhow!(message)
-        }
+        self.measured_interruption(&message)
+            .unwrap_or_else(|| anyhow::anyhow!(message))
     }
 
     fn stream_error(&self, error: &Value) -> anyhow::Error {
         let message = format!("openai-compat: provider error: {error}");
-        if !self.measured_usage && is_retryable_stream_error(error) {
+        if let Some(failure) = self.measured_interruption(&message) {
+            return failure;
+        }
+        if is_retryable_stream_error(error) {
             return Interrupted::new(
                 "openai-compat: stream interrupted",
                 anyhow::anyhow!(message),
@@ -199,15 +199,18 @@ impl Accumulator {
             )
             .into();
         }
-        self.failure(message)
+        anyhow::anyhow!(message)
     }
 
-    /// Fold a wire event. Unpaired usage details stay buffered until their
-    /// totals arrive; published success and failure usage obey the same bounds.
-    pub fn event(&mut self, value: &Value, tx: &EventTx) -> Result<()> {
-        if let Some(error) = value.get("error").filter(|v| !v.is_null()) {
-            return Err(self.stream_error(error));
-        }
+    pub(crate) fn measured_interruption(&self, message: impl Into<String>) -> Option<anyhow::Error> {
+        self.usage_counts.interruption_usage().map(|usage| {
+            ResponseFailure::new(message, usage, self.ttft).into()
+        })
+    }
+
+    /// Unpaired usage details stay buffered until their totals arrive;
+    /// published success and failure usage obey the same bounds.
+    fn record_usage(&mut self, value: &Value, strict: bool) -> Result<()> {
         if let Some(usage) = value
             .get("usage")
             .filter(|v| !v.is_null())
@@ -216,16 +219,29 @@ impl Accumulator {
             let obj = usage
                 .as_object()
                 .context("openai-compat: malformed usage: expected object")?;
-            for key in ["prompt_tokens", "completion_tokens"] {
-                if let Some(count) = obj.get(key).filter(|v| !v.is_null()) {
-                    count
-                        .as_u64()
-                        .with_context(|| format!("openai-compat: malformed usage {key}"))?;
+            if strict {
+                for key in ["prompt_tokens", "completion_tokens"] {
+                    if let Some(count) = obj.get(key).filter(|v| !v.is_null()) {
+                        count
+                            .as_u64()
+                            .with_context(|| format!("openai-compat: malformed usage {key}"))?;
+                    }
                 }
             }
             self.measured_usage |= usage["prompt_tokens"].is_u64() || usage["completion_tokens"].is_u64();
             self.usage = bounded_usage(self.usage_counts.push(usage, None));
         }
+        Ok(())
+    }
+
+    pub fn event(&mut self, value: &Value, tx: &EventTx) -> Result<()> {
+        if let Some(error) = value.get("error").filter(|v| !v.is_null()) {
+            // An error frame may contain both valid and invalid counters.
+            // Preserve each valid count without masking the provider's error.
+            let _ = self.record_usage(value, false);
+            return Err(self.stream_error(error));
+        }
+        self.record_usage(value, true)?;
         let Some(choice) = value["choices"].as_array().and_then(|c| c.first()) else {
             return Ok(());
         };
