@@ -1,7 +1,7 @@
 //! The inline terminal's panels as overlays another frontend draws where it
 //! likes: the same panel state, drawing and keys, and the same calls on the
 //! connection, without the inline terminal's alternate-screen loop. A
-//! full-screen renderer (`--renderer`) draws one into a part of its screen,
+//! full-screen renderer (`--fullscreen`) draws one into a part of its screen,
 //! routes keys to it, and waits on [`Overlay::changed`] beside its other
 //! events.
 
@@ -208,7 +208,7 @@ impl Overlay for Picker {
             picker::Outcome::Login { provider } => {
                 self.picker.set_login(
                     &provider,
-                    Some("sign in from the inline terminal for now (--renderer inline)".into()),
+                    Some("sign in from the inline terminal for now (omit --fullscreen)".into()),
                 );
                 Step::Stay
             }

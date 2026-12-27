@@ -347,9 +347,7 @@ impl CliFactory {
     /// A web conversation: its root, the agents it can create, and the
     /// catalog of their browsers. A fork skips optional readiness waits.
     async fn web_session(&self, cwd: PathBuf, fork: bool) -> Result<bruh_web::SessionAgent> {
-        bruh_core::startup::mark("session: build starts");
         let built = self.build_scoped(cwd, None, fork).await?;
-        bruh_core::startup::mark("session: built");
         let mcp = self.mcp_servers(built.mcp.clone());
         Ok(bruh_web::SessionAgent {
             mcp: Some(mcp),
@@ -435,11 +433,9 @@ impl CliFactory {
         } else {
             bruh_browser::BrowserCatalog::new()
         };
-        bruh_core::startup::mark("session: build starts");
         let built = self
             .build_session(cwd, Some(notice), false, Some(catalog))
             .await?;
-        bruh_core::startup::mark("session: built");
         let mcp = self.mcp_servers(built.mcp.clone());
         Ok(bruh_web::SessionAgent {
             mcp: Some(mcp),
@@ -654,7 +650,6 @@ impl CliFactory {
         if !opts.no_phone {
             crate::secrets::register_phone(&toolbox, secrets.as_ref())?;
         }
-        bruh_core::startup::mark("session: tools registered");
         if terminal
             && !opts.no_desktop
             && let Some(desktop) = self.desktop().await
@@ -692,9 +687,7 @@ impl CliFactory {
             toolbox.register(widgets.clone(), widgets.definition())?;
         }
         let component_config = (*initial.value).clone();
-        bruh_core::startup::mark("session: desktop");
         let mut components = crate::configuration::Components::new(component_config).await?;
-        bruh_core::startup::mark("session: components");
         toolbox.set_exposure_policy(components.tool_exposure.clone());
         let mut script =
             bruh_script::TypeScriptTool::with_managed_limits(components.script_limits.clone());
@@ -861,7 +854,6 @@ impl CliFactory {
         });
         components.runtime.attach(self.config.clone())?;
         components.runtime.settle(&self.config).await?;
-        bruh_core::startup::mark("session: configuration settled");
         let secrets_reconciler = crate::secrets::spawn_config_reconciler(
             self.vault_hub.clone(),
             self.vault_settings.clone(),
@@ -887,7 +879,6 @@ impl CliFactory {
                     elicitation_router,
                 )
                 .await;
-                bruh_core::startup::mark("session: MCP reconciler started");
                 // A terminal is interactive: it starts at once and its MCP tools arrive as their servers come up.
                 if !fork && !terminal {
                     mcp.settle().await;

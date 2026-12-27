@@ -470,6 +470,8 @@ pub struct Start {
     pub inbox: Arc<dyn Queue>,
     pub commands: Arc<dyn CommandSource>,
     pub tasks: Arc<dyn TaskView>,
+    /// Latest complete panel, replaced on each publication or new snapshot.
+    pub panel: watch::Receiver<Arc<pb::Panel>>,
     /// Background task transitions, for the whole session.
     pub task_news: mpsc::UnboundedReceiver<pb::TaskUpdate>,
     /// Replacement snapshots: after falling behind, reconnecting or a

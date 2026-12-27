@@ -15,7 +15,6 @@ mod daemon;
 mod interrupted;
 mod lifecycle;
 mod render;
-mod renderer;
 mod review_cmd;
 mod secrets;
 #[cfg(target_os = "linux")]
@@ -100,7 +99,7 @@ Options:
       --no-session        Do not write a session file
       --think             Show reasoning summaries
       --plain             Stream to stdout instead of the terminal UI
-      --renderer <r>      inline (default) | fullscreen-tachyonfx | fullscreen-iocraft
+      --fullscreen        Use the full-screen terminal UI (default: inline)
       --prompt-stdin      Read one UTF-8 prompt from stdin through EOF, not argv
       --goal              With a prompt: once it is answered, check it as the
                           session goal (see :goal) and keep working until
@@ -280,8 +279,7 @@ struct Opts {
     storage: Storage,
     think: bool,
     plain: bool,
-    /// Which terminal frontend draws the interactive session.
-    renderer: renderer::Renderer,
+    fullscreen: bool,
     browser: Option<PathBuf>,
     browser_profile: Option<PathBuf>,
     browser_viewport: Option<String>,
@@ -338,7 +336,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
         storage: Storage::SqliteJsonl,
         think: false,
         plain: false,
-        renderer: renderer::Renderer::Inline,
+        fullscreen: false,
         browser: None,
         browser_profile: None,
         browser_viewport: None,
@@ -450,7 +448,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
             "--think" => o.think = true,
             "--post" => o.post = true,
             "--plain" => o.plain = true,
-            "--renderer" => o.renderer = renderer::Renderer::parse(&next("--renderer")?)?,
+            "--fullscreen" => o.fullscreen = true,
             "--prompt-stdin" => prompt_stdin = true,
             "--" => {
                 // Ends the options. When no positional came before it, the
@@ -622,13 +620,13 @@ fn auto_attach_args(args: impl IntoIterator<Item = String>) -> bool {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--socket" | "--resume" | "--provider" | "--model" | "-m" | "--effort"
-            | "--browser-profile" | "--renderer" => {
+            | "--browser-profile" => {
                 if args.next().is_none() {
                     return false;
                 }
             }
             "--think" | "--no-context-files" | "--no-skills" | "--project-skills"
-            | "--no-browser" | "--no-desktop" => {}
+            | "--no-browser" | "--no-desktop" | "--fullscreen" => {}
             _ => return false,
         }
     }
@@ -643,6 +641,11 @@ mod auto_attach_tests {
     fn only_daemon_compatible_options_auto_attach() {
         let args = |values: &[&str]| values.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert!(auto_attach_args(args(&[])));
+        assert!(auto_attach_args(args(&[
+            "--fullscreen",
+            "--resume",
+            "session"
+        ])));
         assert!(auto_attach_args(args(&[
             "--resume", "session", "--model", "model"
         ])));
@@ -1270,8 +1273,6 @@ pub unsafe fn run(extensions: Extensions) -> std::process::ExitCode {
         Err(error) => return lifecycle::exit_code(Err(error.into())),
     };
     let result = runtime.block_on(app(extensions));
-    // An error goes to the normal screen, not the full-screen renderer's.
-    bruh_tui_fullscreen_tachyonfx::release_early();
     // Whatever is still in the runtime is dropped here, and its guards kill
     // what it owned; a blocking job that never returns cannot hold the exit.
     runtime.shutdown_timeout(lifecycle::RUNTIME_SHUTDOWN);
@@ -1310,7 +1311,6 @@ mod agent_system_prompt_tests {
 }
 
 async fn app(extensions: Extensions) -> Result<()> {
-    bruh_core::startup::mark("main");
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("session")) {
         return session::run(args).await;
@@ -1407,11 +1407,6 @@ async fn app(extensions: Extensions) -> Result<()> {
         && !opts.plain
         && std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal();
-    // The full-screen renderer takes the screen and paints its chrome now;
-    // the conversation fills it in once it is open.
-    if interactive && opts.renderer == renderer::Renderer::FullscreenTachyonfx {
-        let _ = bruh_tui_fullscreen_tachyonfx::early_frame();
-    }
     let socket = opts
         .socket
         .clone()
@@ -1470,7 +1465,6 @@ async fn app(extensions: Extensions) -> Result<()> {
     });
     let config_path = bruh_config::default_path();
     let config = bruh_config::load(&config_path)?;
-    bruh_core::startup::mark("config loaded");
     if let Some(selection) = &config.selection
         && !opts.provider_explicit
     {
@@ -1500,7 +1494,6 @@ async fn app(extensions: Extensions) -> Result<()> {
         for note in store.1 {
             notice(format!("session catalog: {note}"));
         }
-        bruh_core::startup::mark("session catalog opened");
         Some(store.0)
     };
     // A turn an earlier bruh left running is continued by a daemon, or by the
@@ -1526,7 +1519,6 @@ async fn app(extensions: Extensions) -> Result<()> {
         if !daemon && let Some(line) = found.ok().as_deref().and_then(interrupted::notice) {
             notice(line);
         }
-        bruh_core::startup::mark("interrupted-turn scan, daemon probe");
     }
     if interactive {
         return daemon::embedded::run(
@@ -2626,6 +2618,13 @@ mod prompt_args_tests {
 
     fn parse(args: &[&str]) -> anyhow::Result<Opts> {
         parse_args(args.iter().map(|a| a.to_string())).map(|(opts, _)| opts)
+    }
+
+    #[test]
+    fn full_screen_is_opt_in_for_either_terminal_host() {
+        assert!(!parse(&[]).unwrap().fullscreen);
+        assert!(parse(&["--fullscreen"]).unwrap().fullscreen);
+        assert!(parse(&["--attach", "--fullscreen"]).unwrap().fullscreen);
     }
 
     /// The prompt, asserting that nothing was taken as a command.

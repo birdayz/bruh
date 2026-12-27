@@ -757,6 +757,52 @@ async fn rejects_malformed_and_nonprogressing_transcript_pages_without_mutating_
 }
 
 #[tokio::test]
+async fn panel_tracks_the_latest_publication_and_clears_on_recovery() {
+    let service = Arc::new(Controlled::default());
+    let tx = service.watch_channel();
+    let panel = |title: &str| pb::Panel {
+        sections: vec![pb::PanelSection {
+            title: title.into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    tx.send(Ok(snapshot_message(pb::Snapshot {
+        panel: panel("First").into(),
+        ..running_snapshot()
+    })))
+    .unwrap();
+    for title in ["Intermediate", "Latest"] {
+        tx.send(Ok(pb::WatchResponse {
+            update: Some(Update::Panel(Box::new(panel(title)))),
+            ..Default::default()
+        }))
+        .unwrap();
+    }
+    tx.send(Ok(marker())).unwrap();
+    let fixture = controlled(service);
+    let stream = open(&fixture.client, "conversation").await;
+    let (link, mut root, elsewhere, mut recoveries) =
+        make_link(fixture.client.clone(), "conversation");
+    let mut panels = link.panel.subscribe();
+    let (tasks, _task_rx) = mpsc::unbounded_channel();
+    let pumping = tokio::spawn(pump(link, stream, elsewhere, tasks));
+    let recovery = bounded(recoveries.recv()).await.unwrap();
+    assert_eq!(panels.borrow_and_update().sections[0].title, "First");
+    acknowledge(recovery);
+    assert!(is_marker(&bounded(root.news.recv()).await.unwrap()));
+    assert_eq!(panels.borrow_and_update().sections[0].title, "Latest");
+    // An older host can omit the panel entirely. Do not retain the old one.
+    tx.send(Ok(snapshot_message(running_snapshot()))).unwrap();
+    let recovery = bounded(recoveries.recv()).await.unwrap();
+    assert!(panels.borrow_and_update().sections.is_empty());
+    acknowledge(recovery);
+    drop(root);
+    drop(tx);
+    bounded(pumping).await.unwrap();
+}
+
+#[tokio::test]
 async fn pump_waits_for_replacement_ack_before_delivering_immediately_following_completion_once() {
     let (published, mut published_rx) = mpsc::unbounded_channel();
     let service = Arc::new(Controlled {

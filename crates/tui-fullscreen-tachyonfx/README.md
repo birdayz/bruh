@@ -1,16 +1,18 @@
 # bruh-tui-fullscreen-tachyonfx
 
-Prototype A of a full-screen terminal renderer: `bruh --renderer
-fullscreen-tachyonfx`. ratatui 0.30 draws, tachyonfx adds a few short effects,
-ratatui's `Layout` splits the screen. The inline terminal stays the default
-(`--renderer inline`).
+`bruh --fullscreen` opts into a scrollable alternate screen. The default
+terminal stays inline. Ratatui draws the viewport; tachyonfx adds short effects.
+
+Ctrl-G or `:panel` toggles live session sections, beside the transcript on wide
+screens and over it on narrow ones. Scroll the panel with Alt-↑/↓ or the wheel
+over it. Ctrl-T and Ctrl-B still open the separate agents and tasks views.
 
 ## Shape
 
 - **A `BruhService` client like the inline terminal** (RFC 0037). `attach.rs`
   connects it exactly as it connects the inline one, to the embedded host or a
   daemon, and hands it the same `link::Start`, `link::Root` and `Options`.
-  `run_embedded` / `run_attached` have the inline terminal's signatures and
+  `run_embedded` / `run_attached` follow the inline terminal's
   turn ownership: quitting stops a running turn (or offers *(b)ackground*
   beside a daemon), a lost terminal or `SIGHUP`/`SIGTERM` suspends, `SIGINT`
   stops.
@@ -87,10 +89,9 @@ placeholder are the only places that point at it.
 
 ## Startup
 
-`BRUH_STARTUP_TRACE=path` writes the startup marks (`bruh_core::startup`)
-after the first frame. The full-screen renderer takes the screen and paints
-its chrome before the host is built (`early_frame`), and fills in the
-transcript once the conversation is open.
+After signal handlers are in place, `early_frame` paints the shell before
+opening the conversation. The first transcript frame reuses that screen.
+Dropping it restores the terminal even if startup fails.
 
 ## Interaction
 
@@ -110,8 +111,7 @@ transcript once the conversation is open.
 | Ctrl-C / Ctrl-D | clear the composer or quit / quit |
 
 On exit the transcript's last 2,000 rows are written to the normal screen
-(`BRUH_FULLSCREEN_SCROLLBACK`: a number, `all` or `0`). `BRUH_FULLSCREEN_TRACE`
-names a file to log every input event and what it did.
+(`BRUH_FULLSCREEN_SCROLLBACK`: a number, `all` or `0`).
 
 ## Not here
 

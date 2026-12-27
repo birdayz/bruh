@@ -15,8 +15,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
-
-use crate::renderer::Renderer;
 use bruh_core::action::Settings;
 use bruh_core::provider::ProviderId;
 use bruh_proto::client::{Channel, ConnectError, ErrorCode, Transport, WatchStream};
@@ -235,6 +233,12 @@ async fn run_on(
     channel: Channel,
     host: Host<'_>,
 ) -> Result<Option<bruh_tui::FinalSession>> {
+    // Both hosts now have signal handlers. Paint before opening the conversation;
+    // dropping the screen on any error or cancelled attach restores the terminal.
+    let screen = opts
+        .fullscreen
+        .then(bruh_tui_fullscreen_tachyonfx::early_frame)
+        .transpose()?;
     bruh_tui::prewarm_highlighting();
     let client = channel.client();
     let account = client
@@ -249,7 +253,6 @@ async fn run_on(
             Host::Embedded(_) => anyhow::anyhow!("the embedded host did not answer: {error}"),
         })?
         .into_owned();
-    bruh_core::startup::mark("terminal: host answered");
 
     let create = create_request(opts)?;
     let config = bruh_config::load(&bruh_config::default_path())?;
@@ -276,13 +279,11 @@ async fn run_on(
             })?
             .into_owned()
             .id;
-        bruh_core::startup::mark("terminal: conversation open");
         // The newest window only: earlier history is paged in after the
         // first frame (see `Link::backfill`). Unless every entry is to be
         // written: then it all is, before the first frame, rather than
         // written again once it arrives.
         let (stream, snapshot) = watch_snapshot(&client, &id).await?;
-        bruh_core::startup::mark("terminal: first Watch snapshot");
         let (stream, snapshot) = if whole {
             hydrate_or_refresh(&client, &id, stream, snapshot).await?
         } else {
@@ -290,12 +291,7 @@ async fn run_on(
         };
         anyhow::Ok((id, stream, snapshot))
     };
-    let providers_listed = async {
-        let list = list_providers(&client).await;
-        bruh_core::startup::mark("terminal: providers listed");
-        list
-    };
-    let ((id, stream, snapshot), provider_list) = tokio::try_join!(open, providers_listed)?;
+    let ((id, stream, snapshot), provider_list) = tokio::try_join!(open, list_providers(&client))?;
 
     let (_palette_tx, palette) = watch::channel(crate::palette(&config.palette));
     let (_scrollback_tx, scrollback) = watch::channel(scrollback_policy);
@@ -343,7 +339,6 @@ async fn run_on(
             options: Some(conversation_options(opts)),
         },
     )?;
-    bruh_core::startup::mark("terminal: view opened");
     let mut options = startup.options(&view);
     let View {
         start,
@@ -360,12 +355,10 @@ async fn run_on(
         // detaches.
         options.daemon = Some(embedded.daemon);
         options.exit = Some(embedded.exit);
-        let ended = match opts.renderer {
-            Renderer::Inline => bruh_tui::run_embedded(start, root, options).await,
-            Renderer::FullscreenTachyonfx => {
-                bruh_tui_fullscreen_tachyonfx::run_embedded(start, root, options).await
-            }
-            Renderer::FullscreenIocraft => Err(not_built(opts.renderer)),
+        let ended = if let Some(screen) = screen {
+            screen.run_embedded(start, root, options).await
+        } else {
+            bruh_tui::run_embedded(start, root, options).await
         };
         let _ = tokio::time::timeout(Duration::from_secs(2), pump).await;
         // Freeing a long conversation's cache is not worth waiting for on exit.
@@ -373,12 +366,10 @@ async fn run_on(
         std::thread::spawn(move || drop(state));
         return ended.map(Some);
     }
-    let result = match opts.renderer {
-        Renderer::Inline => bruh_tui::run_attached(start, root, options).await,
-        Renderer::FullscreenTachyonfx => {
-            bruh_tui_fullscreen_tachyonfx::run_attached(start, root, options).await
-        }
-        Renderer::FullscreenIocraft => Err(not_built(opts.renderer)),
+    let result = if let Some(screen) = screen {
+        screen.run_attached(start, root, options).await
+    } else {
+        bruh_tui::run_attached(start, root, options).await
     };
     let _ = tokio::time::timeout(Duration::from_secs(2), pump).await;
     let me = std::env::args().next().unwrap_or_else(|| "bruh".into());
@@ -408,14 +399,6 @@ async fn run_on(
     let state = std::mem::take(&mut *link.state.lock().unwrap());
     std::thread::spawn(move || drop(state));
     result.map(|()| None)
-}
-
-/// A `--renderer` this binary was built without.
-fn not_built(renderer: Renderer) -> anyhow::Error {
-    let name = clap::ValueEnum::to_possible_value(&renderer)
-        .map(|value| value.get_name().to_string())
-        .unwrap_or_default();
-    anyhow::anyhow!("--renderer {name} is not built in this binary")
 }
 
 /// Settings and handles needed to start the terminal's watch.
@@ -524,6 +507,8 @@ impl Startup {
                 link.replace_snapshot_for(snapshot.clone(), Replace::Resync, earlier),
             )
         } else {
+            link.panel
+                .send_replace(Arc::new(snapshot.panel.into_option().unwrap_or_default()));
             (earlier, None)
         };
         if let Some(backfill) = backfill {
@@ -563,6 +548,7 @@ impl Startup {
             inbox: link.clone(),
             commands: link.clone(),
             tasks: link.clone(),
+            panel: link.panel.subscribe(),
             task_news,
             recoveries: Some(recovery_rx),
             connection: Some(link.clone()),
@@ -1346,6 +1332,7 @@ struct Link {
     secrets: watch::Sender<u64>,
     /// Bumped when the cached browser list changes.
     browsers: watch::Sender<u64>,
+    panel: watch::Sender<Arc<pb::Panel>>,
     /// Bumped when the cached task tally changes.
     tasks: watch::Sender<()>,
     /// Bumped after each Watch update is applied.
@@ -1423,6 +1410,7 @@ impl Link {
             agents: watch::channel(0).0,
             secrets: watch::channel(0).0,
             browsers: watch::channel(0).0,
+            panel: watch::channel(Arc::default()).0,
             tasks: watch::channel(()).0,
             applied: watch::channel(()).0,
             hold: Mutex::new(Hold::Free),
@@ -1898,8 +1886,10 @@ impl Link {
                 self.state.lock().unwrap().browsers = list.browsers;
                 self.browsers.send_modify(|v| *v += 1);
             }
-            // The terminal does not show the session panel yet (docs/specs/panel.md).
-            Update::Heartbeat(_) | Update::Panel(_) => {}
+            Update::Panel(panel) => {
+                self.panel.send_replace(Arc::from(panel));
+            }
+            Update::Heartbeat(_) => {}
         }
         None
     }
@@ -1995,6 +1985,8 @@ impl Link {
         self.commands.send_modify(|v| *v += 1);
         self.secrets.send_modify(|v| *v += 1);
         self.browsers.send_modify(|v| *v += 1);
+        self.panel
+            .send_replace(Arc::new(snapshot.panel.into_option().unwrap_or_default()));
         self.recoveries.send(recovery).ok()?;
         Some(ready)
     }

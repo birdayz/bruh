@@ -33,6 +33,7 @@ fn restore(enhanced: bool) {
     }
     let _ = execute!(
         out,
+        crossterm::terminal::EndSynchronizedUpdate,
         DisableMouseCapture,
         DisableBracketedPaste,
         LeaveAlternateScreen,
@@ -44,6 +45,7 @@ fn restore(enhanced: bool) {
 impl Guard {
     pub fn enter() -> Result<Self> {
         enable_raw_mode()?;
+        let mut guard = Guard { enhanced: false };
         // Asked before any reader exists to swallow the terminal's answer.
         let enhanced = matches!(
             crossterm::terminal::supports_keyboard_enhancement(),
@@ -62,12 +64,8 @@ impl Guard {
                 PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
             )?;
         }
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            restore(enhanced);
-            previous(info);
-        }));
-        Ok(Guard { enhanced })
+        guard.enhanced = enhanced;
+        Ok(guard)
     }
 
     /// Mouse reporting on, or off for the terminal's own selection and
@@ -167,12 +165,11 @@ pub fn write_row(
                 queue!(out, SetAttribute(attribute))?;
             }
         }
-        queue!(
-            out,
-            Print(span.content.as_ref()),
-            SetAttribute(Attribute::Reset),
-            ResetColor
-        )?;
+        // Unlike the live buffer, this is written directly to the tty.
+        for part in span.content.split(char::is_control) {
+            out.write_all(part.as_bytes())?;
+        }
+        queue!(out, SetAttribute(Attribute::Reset), ResetColor)?;
     }
     queue!(out, Print("\n"))
 }

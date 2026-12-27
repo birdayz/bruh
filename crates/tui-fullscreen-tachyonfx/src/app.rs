@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bruh_core::provider::ProviderId;
@@ -23,6 +24,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::blocks::{Block, Ctx, Kind, Layout, Nested, Origin, Tool};
 use crate::commands::{self, Command, Panel};
 use crate::composer::Composer;
+use crate::sidebar::Sidebar;
 use crate::theme;
 use crate::wrap;
 
@@ -30,6 +32,8 @@ use crate::wrap;
 pub const GUTTER: u16 = 2;
 /// Columns right of it: a space, the scrollbar.
 pub const RIGHT: u16 = 2;
+/// Leave at least 68 columns for the conversation beside a 44-column panel.
+const PANEL_SPLIT_MIN: u16 = 112;
 
 /// Two clicks this close together on one cell are a double click.
 const MULTI_CLICK: Duration = Duration::from_millis(400);
@@ -63,7 +67,17 @@ pub struct Pos {
     pub col: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
+/// A selection edge before a reflow. Decorations have no source text.
+enum SelectionEdge {
+    Text {
+        block: usize,
+        logical: u32,
+        byte: usize,
+    },
+    Decoration(Pos),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Selection {
     pub anchor: Pos,
     pub head: Pos,
@@ -98,6 +112,7 @@ pub struct FrameMap {
     pub markers: Vec<(Rect, Marker)>,
     pub below: Option<Rect>,
     pub composer: Rect,
+    pub sidebar: Rect,
     pub pill: Rect,
     pub toast: Rect,
 }
@@ -251,6 +266,9 @@ pub struct App {
     pub sent: usize,
     /// The panel open over the transcript.
     pub overlay: Option<crate::overlay::Host>,
+    pub sidebar: Sidebar,
+    pub panel_open: bool,
+    pub panel_overlay: bool,
     /// Painted before the conversation is open: nothing in it is real yet.
     pub opening: bool,
     /// Tab's place among the `:` command completions.
@@ -285,6 +303,32 @@ pub fn layout_of<'a>(
         after_tool,
     };
     blocks[i].layout(&ctx)
+}
+
+/// Find the wrapped row holding a source position. A wrapping space can
+/// disappear from the display; use its nearest row on the selected side.
+fn source_row(layout: &Layout, logical: u32, byte: usize, end: bool) -> Option<usize> {
+    let mut last = None;
+    for (i, row) in layout
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.logical == logical)
+    {
+        let (from, through) = (row.src.0 as usize, row.src.1 as usize);
+        if end {
+            if byte <= from {
+                return last.or(Some(i));
+            }
+            if byte <= through {
+                return Some(i);
+            }
+        } else if byte <= from || byte < through {
+            return Some(i);
+        }
+        last = Some(i);
+    }
+    last
 }
 
 fn origin_of(message: &pb::Message) -> Option<Origin> {
@@ -384,6 +428,9 @@ impl App {
             quit: Quit::default(),
             sent: 0,
             overlay: None,
+            sidebar: Sidebar::default(),
+            panel_open: false,
+            panel_overlay: false,
             opening: false,
             completion: None,
         };
@@ -545,6 +592,7 @@ impl App {
     /// A replacement snapshot: after falling behind, a reconnect, a switch.
     pub fn recover(&mut self, recovery: &link::Recovery, path: Option<&Path>) {
         if let Some(previous) = &recovery.switch_from {
+            self.sidebar.reset();
             let next = path
                 .and_then(|path| self.session_drafts.remove(path))
                 .unwrap_or_default();
@@ -1149,7 +1197,8 @@ impl App {
         }
         if let Scroll::At(b, r) = self.scroll {
             let mut out = Vec::with_capacity(height);
-            let (mut b, mut r) = (b.min(n - 1), r);
+            let mut b = b.min(n - 1);
+            let mut r = r.min(self.rows_of(b).saturating_sub(1));
             while b < n && out.len() < height {
                 let len = self.rows_of(b);
                 while r < len && out.len() < height {
@@ -1162,24 +1211,11 @@ impl App {
                 b += 1;
                 r = 0;
             }
-            let at_end = out
-                .last()
-                .is_some_and(|&(lb, lr)| lb == n - 1 && lr + 1 >= self.rows_of(lb));
-            if out.len() >= height && !at_end {
-                self.top = out[0];
-                self.bottom = *out.last().expect("rows");
+            if let (Some(first), Some(last)) = (out.first(), out.last()) {
+                self.top = *first;
+                self.bottom = *last;
                 return out;
             }
-            if out.len() >= height {
-                // Scrolled to the very end: follow it from here.
-                self.scroll = Scroll::Tail;
-                self.unseen = false;
-                self.top = out[0];
-                self.bottom = *out.last().expect("rows");
-                return out;
-            }
-            self.scroll = Scroll::Tail;
-            self.unseen = false;
         }
         let mut out = Vec::with_capacity(height);
         let mut b = n;
@@ -1244,6 +1280,19 @@ impl App {
                 r -= len;
                 b += 1;
             }
+            // Following the tail is a scroll action, not a side effect of
+            // changing the viewport (e.g. opening or closing the panel).
+            let mut rows = self.rows_of(b).saturating_sub(r);
+            for i in (b + 1)..n {
+                if rows > self.height {
+                    break;
+                }
+                rows += self.rows_of(i);
+            }
+            if rows <= self.height {
+                self.follow_tail();
+                return;
+            }
         }
         self.scroll = Scroll::At(b, r);
         self.top = (b, r);
@@ -1286,36 +1335,146 @@ impl App {
         self.scroll_by(step);
     }
 
-    /// The width changed: keep the line at the top at the top.
+    pub fn panel_width(&self, columns: u16) -> u16 {
+        if self.panel_open && columns >= PANEL_SPLIT_MIN {
+            44
+        } else {
+            0
+        }
+    }
+
+    pub fn replace_panel(&mut self, panel: Arc<pb::Panel>) {
+        self.sidebar.replace(panel);
+        self.dirty |= self.panel_open;
+    }
+
+    fn toggle_panel(&mut self) {
+        self.panel_open = !self.panel_open;
+        if !self.panel_open {
+            self.panel_overlay = false;
+            self.map.sidebar = Rect::default();
+        }
+        self.dirty = true;
+    }
+
+    fn panel_keys(&mut self, key: KeyEvent, ctrl: bool, alt: bool) -> bool {
+        match key.code {
+            KeyCode::Char('g') if ctrl => self.toggle_panel(),
+            KeyCode::Esc if self.panel_overlay => self.toggle_panel(),
+            KeyCode::Up if alt && self.panel_open => self.sidebar.scroll(-1),
+            KeyCode::Down if alt && self.panel_open => self.sidebar.scroll(1),
+            KeyCode::Home if alt && self.panel_open => self.sidebar.home(),
+            KeyCode::End if alt && self.panel_open => self.sidebar.end(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Width changes can rewrap the transcript. Keep the top content and
+    /// selection at their logical source positions rather than screen rows.
     pub fn resize(&mut self, columns: u16) {
-        let width = columns.saturating_sub(GUTTER + RIGHT).max(8) as usize;
+        let width = columns
+            .saturating_sub(self.panel_width(columns) + GUTTER + RIGHT)
+            .max(8) as usize;
         if width == self.width {
             return;
         }
         let anchor = match self.scroll {
-            Scroll::At(b, r) if b < self.blocks.len() => {
-                let layout = self.layout(b);
-                layout.rows.get(r).map(|row| (b, row.logical, r))
-            }
+            Scroll::At(block, row) if block < self.blocks.len() => self
+                .layout(block)
+                .rows
+                .get(row)
+                .map(|r| (block, row, r.logical, r.src.0 as usize)),
             _ => None,
         };
+        let selection = self.selection.and_then(|selection| {
+            let (start, end) = selection.ordered();
+            Some((
+                self.source_pos(start, false)?,
+                self.source_pos(end, true)?,
+                selection.anchor == start,
+            ))
+        });
         self.width = width;
-        self.selection = None;
         self.press = None;
-        if let Some((b, logical, r)) = anchor {
-            let layout = self.layout(b);
+        self.clicked = false;
+        self.selecting = false;
+        self.autoscroll = 0;
+        if let Some((block, row, logical, byte)) = anchor {
+            let layout = self.layout(block);
             let row = if logical == crate::blocks::NONE {
-                r.min(layout.rows.len().saturating_sub(1))
+                row.min(layout.rows.len().saturating_sub(1))
             } else {
-                layout
-                    .rows
-                    .iter()
-                    .position(|row| row.logical == logical)
-                    .unwrap_or(0)
+                source_row(layout, logical, byte, false).unwrap_or(0)
             };
-            self.scroll = Scroll::At(b, row);
+            self.scroll = Scroll::At(block, row);
         }
+        self.selection = selection.and_then(|(start, end, forward)| {
+            let (start, end) = (self.screen_pos(start, false)?, self.screen_pos(end, true)?);
+            Some(if forward {
+                Selection {
+                    anchor: start,
+                    head: end,
+                }
+            } else {
+                Selection {
+                    anchor: end,
+                    head: start,
+                }
+            })
+        });
         self.dirty = true;
+    }
+
+    fn source_pos(&mut self, pos: Pos, end: bool) -> Option<SelectionEdge> {
+        if pos.block >= self.blocks.len() {
+            return None;
+        }
+        Some(
+            match self
+                .layout(pos.block)
+                .piece(pos.row, pos.col, pos.col.saturating_add(1))
+            {
+                Some((logical, start, stop)) => SelectionEdge::Text {
+                    block: pos.block,
+                    logical,
+                    byte: if end { stop } else { start },
+                },
+                None => SelectionEdge::Decoration(pos),
+            },
+        )
+    }
+
+    fn screen_pos(&mut self, edge: SelectionEdge, end: bool) -> Option<Pos> {
+        let (block, logical, byte) = match edge {
+            SelectionEdge::Text {
+                block,
+                logical,
+                byte,
+            } => (block, logical, byte),
+            SelectionEdge::Decoration(mut pos) => {
+                pos.row = pos
+                    .row
+                    .min(self.layout(pos.block).rows.len().saturating_sub(1));
+                return Some(pos);
+            }
+        };
+        let layout = self.layout(block);
+        let row = source_row(layout, logical, byte, end)?;
+        let r = &layout.rows[row];
+        let from = r.src.0 as usize;
+        let through = byte.clamp(from, r.src.1 as usize);
+        let col =
+            usize::from(r.col) + wrap::width(&layout.logical[logical as usize][from..through]);
+        Some(Pos {
+            block,
+            row,
+            col: if end {
+                col.saturating_sub(1).max(r.col as usize)
+            } else {
+                col
+            },
+        })
     }
 
     /// Scroll so block `b` is on screen.
@@ -1334,6 +1493,9 @@ impl App {
     /// nearest one when outside it.
     fn pos_at(&self, x: u16, y: u16, clamp: bool) -> Option<Pos> {
         let area = self.map.transcript;
+        if !clamp && !area.contains((x, y).into()) {
+            return None;
+        }
         let col = x.saturating_sub(self.map.content_x) as usize;
         if y < area.y {
             if !clamp {
@@ -1673,6 +1835,9 @@ impl App {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        if self.panel_keys(key, ctrl, alt) {
+            return Action::None;
+        }
         self.message = None;
         match key.code {
             KeyCode::Char('d') if ctrl => return Action::Quit,
@@ -1761,6 +1926,10 @@ impl App {
                     return match commands::parse(line) {
                         Command::Quit => Action::Quit,
                         Command::Fork => Action::Fork,
+                        Command::TogglePanel => {
+                            self.toggle_panel();
+                            Action::None
+                        }
                         Command::Browser => Action::Browser,
                         Command::BrowserProfile(source) => Action::BrowserProfile(source),
                         Command::Open(panel) => Action::Open(panel),
@@ -1890,6 +2059,26 @@ impl App {
 
     pub fn mouse(&mut self, mouse: MouseEvent) -> Action {
         let (x, y) = (mouse.column, mouse.row);
+        if self.panel_open && self.map.sidebar.contains((x, y).into()) {
+            match mouse.kind {
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                    self.sidebar
+                        .scroll(if mouse.kind == MouseEventKind::ScrollUp {
+                            -3
+                        } else {
+                            3
+                        });
+                    return Action::None;
+                }
+                // A transcript drag can finish anywhere, including over the panel.
+                MouseEventKind::Drag(_) | MouseEventKind::Up(_)
+                    if self.press.is_some() || self.selecting => {}
+                _ => return Action::None,
+            }
+        } else if self.panel_overlay && matches!(mouse.kind, MouseEventKind::Down(_)) {
+            self.toggle_panel();
+            return Action::None;
+        }
         let shift = mouse.modifiers.contains(KeyModifiers::SHIFT);
         match mouse.kind {
             MouseEventKind::ScrollUp => self.wheel(-1),

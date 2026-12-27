@@ -22,6 +22,7 @@ pub enum Command {
     Browser,
     BrowserProfile(Option<String>),
     Fork,
+    TogglePanel,
     /// Show (empty) or select an effort.
     Effort(String),
     /// Let the model name the session.
@@ -48,6 +49,7 @@ pub fn parse(line: &str) -> Command {
         "mcp" | "mcps" if bare => Command::Open(Panel::Mcp),
         "sessions" if bare => Command::Open(Panel::Sessions),
         "fork" if bare => Command::Fork,
+        "panel" if bare => Command::TogglePanel,
         "browser" if bare => Command::Browser,
         "browser-profile" => Command::BrowserProfile((!bare).then(|| args.to_string())),
         "skills" if bare => Command::Open(Panel::Skills),
@@ -63,7 +65,7 @@ pub fn parse(line: &str) -> Command {
         "q" | "quit" | "exit" => Command::Quit,
         "redraw" | "" => Command::Say(String::new()),
         "root" | "agent" | "secrets" | "delivery" | "diagnostics" | "scripts" => Command::Say(
-            format!(":{name} is not in the full-screen renderer yet (--renderer inline has it)"),
+            format!(":{name} is not in the full-screen renderer yet (omit --fullscreen to use it)"),
         ),
         _ => Command::Say(format!("E492: Not an editor command: {command}")),
     }
@@ -73,7 +75,7 @@ pub fn parse(line: &str) -> Command {
 pub fn completions(prefix: &str) -> Vec<&'static str> {
     bruh_tui::overlays::commands()
         .iter()
-        .chain(["models"].iter())
+        .chain(["models", "panel"].iter())
         .copied()
         .filter(|name| name.starts_with(prefix))
         .collect()
@@ -107,6 +109,8 @@ pub fn help() -> Vec<(String, Vec<(String, String)>)> {
             &[
                 ("Ctrl-F  (:fork)", "fork the conversation and open the fork"),
                 ("Ctrl-N  (:browser)", "view the browser"),
+                ("Ctrl-G  (:panel)", "toggle the session panel"),
+                ("Alt-↑/↓", "scroll the session panel"),
                 (":browser-profile", "choose a Firefox profile"),
                 ("Ctrl-P", "provider, model and effort"),
                 ("Ctrl-S", "saved sessions"),

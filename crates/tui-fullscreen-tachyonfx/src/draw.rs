@@ -5,13 +5,13 @@ use std::time::Instant;
 
 use bruh_proto::pb;
 use ratatui::Frame;
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, CellWidth};
 use ratatui::layout::{Constraint, Layout as Split, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Scrollbar, ScrollbarOrientation, ScrollbarState, StatefulWidget};
 
-use crate::app::{App, Focus, GUTTER, Marker, RIGHT, Scroll, Target, layout_of};
+use crate::app::{App, Focus, GUTTER, Marker, Scroll, Target, layout_of};
 use crate::blocks::Row;
 use crate::theme;
 use crate::wrap;
@@ -19,18 +19,67 @@ use crate::wrap;
 impl App {
     pub fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
-        self.width = area.width.saturating_sub(GUTTER + RIGHT).max(8) as usize;
-        let composer_width = area.width.saturating_sub(5).max(1) as usize;
+        // A split can briefly collapse during a resize. Don't reflow the
+        // transcript or move its anchor until the minimum layout fits.
+        if area.width < 12 || area.height < 6 {
+            self.map = Default::default();
+            self.anims.clear();
+            self.dirty = false;
+            frame.buffer_mut().set_stringn(
+                area.x,
+                area.y,
+                "Enlarge terminal",
+                area.width as usize,
+                Style::default().fg(theme::DIM),
+            );
+            return;
+        }
+        self.resize(area.width);
+        let sidebar_width = self.panel_width(area.width);
+        let conversation_width = area.width - sidebar_width;
+        let composer_width = conversation_width.saturating_sub(5).max(1) as usize;
         let composer_rows = self.composer.height(composer_width) as u16;
         // The transcript, a blank row, the composer (a pad row above its text
         // and one below, which says what a running turn is doing), the status bar.
         let [transcript, _gap, composer, status] = Split::vertical([
             Constraint::Min(1),
             Constraint::Length(1),
-            Constraint::Length(composer_rows + 2),
+            Constraint::Length((composer_rows + 2).min(area.height - 3)),
             Constraint::Length(1),
         ])
         .areas(area);
+        let transcript = Rect {
+            width: conversation_width,
+            ..transcript
+        };
+        let composer = Rect {
+            width: conversation_width,
+            ..composer
+        };
+        self.panel_overlay = self.panel_open && sidebar_width == 0;
+        self.map.sidebar = if sidebar_width > 0 {
+            Rect::new(
+                area.x + conversation_width,
+                area.y,
+                sidebar_width,
+                status.y - area.y,
+            )
+        } else if self.panel_overlay {
+            // Overlay the transcript, not the composer or its status bar.
+            let width = transcript
+                .width
+                .saturating_sub(4)
+                .clamp(1, 48)
+                .min(transcript.width);
+            Rect::new(
+                transcript.right() - width,
+                transcript.y,
+                width,
+                transcript.height,
+            )
+        } else {
+            Rect::default()
+        };
         self.step_scroll();
         let buf = frame.buffer_mut();
         if self.blocks.is_empty() {
@@ -40,6 +89,24 @@ impl App {
         }
         let caret = self.draw_composer(buf, composer, composer_width);
         self.draw_status(buf, status);
+        if self.panel_open && !self.map.sidebar.is_empty() {
+            if self.panel_overlay {
+                let pane = self.map.sidebar;
+                // A wide transcript glyph cannot straddle the drawer seam.
+                for y in pane.top()..pane.bottom() {
+                    for x in pane.x.saturating_sub(2).max(area.x)..pane.x {
+                        let cell = &mut buf[(x, y)];
+                        if cell.symbol().cell_width() > pane.x - x {
+                            cell.set_symbol(" ");
+                        }
+                    }
+                }
+            }
+            if self.panel_overlay {
+                crate::overlay::dim(buf, transcript);
+            }
+            self.sidebar.draw(buf, self.map.sidebar);
+        }
         if let Some(host) = &mut self.overlay {
             host.draw(buf, area);
         }
@@ -290,7 +357,7 @@ impl App {
         ];
         let lines: &[Line] = if self.opening { &opening } else { &lines };
         let top = area.y + area.height.saturating_sub(lines.len() as u16) / 2;
-        for (i, line) in lines.iter().enumerate() {
+        for (i, line) in lines.iter().take(area.height as usize).enumerate() {
             let w = (line.width() as u16).min(area.width);
             buf.set_line(
                 area.x + area.width.saturating_sub(w) / 2,
@@ -596,7 +663,11 @@ impl App {
                         (Some(first), Some(last)) => Rect::new(
                             area.x,
                             area.y + first,
-                            area.width.saturating_sub(1),
+                            if self.panel_overlay {
+                                self.map.sidebar.x.saturating_sub(area.x)
+                            } else {
+                                area.width.saturating_sub(1)
+                            },
                             last - first + 1,
                         ),
                         _ => Rect::default(),

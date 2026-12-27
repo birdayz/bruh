@@ -95,6 +95,23 @@ cargo build --release
 ./target/release/bruh --provider openai-compat/default -m qwen3.8:27b -p "fix it" # local Ollama
 ```
 
+### Full-screen terminal
+
+Run `bruh --fullscreen` for a scrollable transcript in the alternate screen.
+The usual inline terminal remains the default. The flag also works with
+`--attach` and `--resume`; it does not change one-shot or plain output.
+
+Press **Ctrl-G** or type `:panel` to show the session's live progress beside
+the conversation. Scroll it with Alt-↑/↓ or the wheel over the panel. In a
+narrow window it opens over the conversation; Esc closes it. Ctrl-T opens the
+agent tree, Ctrl-B shows background tasks, and Ctrl-N opens the browser.
+Inside the browser Ctrl-G hands control back to the agent.
+
+Drag to copy via OSC 52, or press Alt-M to use your terminal's own selection.
+Press F1 for the key map. The renderer is experimental: for sign-in, secrets,
+dictation or the full script call log, use inline. See the [renderer guide](../crates/tui-fullscreen-tachyonfx/README.md)
+for the remaining differences and scrollback options.
+
 For an embedded, ChatGPT-style browser UI, run:
 
 ```sh

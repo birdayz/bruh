@@ -137,7 +137,7 @@ fn restyle(cell: &mut ratatui::buffer::Cell) {
 
 /// Everything in `area` pushed towards the page's background: what is behind
 /// a panel recedes without going away.
-fn dim(buf: &mut Buffer, area: Rect) {
+pub(crate) fn dim(buf: &mut Buffer, area: Rect) {
     for y in area.top()..area.bottom() {
         for x in area.left()..area.right() {
             let cell = &mut buf[(x, y)];

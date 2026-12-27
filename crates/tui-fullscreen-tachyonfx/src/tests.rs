@@ -63,6 +63,27 @@ fn draw(app: &mut App, terminal: &mut Terminal<TestBackend>) -> String {
 }
 
 #[test]
+fn collapsed_splits_preserve_the_draft_until_the_terminal_grows() {
+    let mut app = app();
+    app.load(&[user("hello")], 1);
+    app.composer.paste("one\ntwo\nthree\nfour");
+    for (width, height) in [(1, 1), (80, 2), (12, 6), (80, 6), (80, 24)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let shown = draw(&mut app, &mut terminal);
+        if height >= 6 {
+            assert!(shown.contains("four"), "{shown}");
+        }
+    }
+}
+
+#[test]
+fn scrollback_only_emits_its_own_terminal_controls() {
+    let mut out = Vec::new();
+    crate::term::write_row(&mut out, None, &"a\x1b]title\x07b".into()).unwrap();
+    assert!(out.starts_with(b"  a]titleb"));
+}
+
+#[test]
 fn a_frame_shows_the_transcript_the_composer_and_the_status_bar() {
     let mut app = app();
     app.load(
@@ -348,14 +369,6 @@ fn fork_shortcut_and_command_request_the_same_action() {
         Action::Fork
     );
     assert_eq!(app.composer.text(), "keep this draft");
-    assert_eq!(
-        app.event(Event::Key(KeyEvent::new(
-            KeyCode::Char('g'),
-            KeyModifiers::CONTROL,
-        ))),
-        Action::None
-    );
-    assert!(app.overlay.is_none());
     app.composer.clear();
     app.composer.paste(":fork");
     assert_eq!(app.event(key(KeyCode::Enter)), Action::Fork);
@@ -494,6 +507,239 @@ fn a_browser_handoff_is_summarized_in_history_and_live_messages() {
         }
         assert_eq!(app.blocks[0].copy_all(), "Use the page I opened");
     }
+}
+
+fn panel(name: &str) -> std::sync::Arc<pb::Panel> {
+    std::sync::Arc::new(pb::Panel {
+        sections: vec![pb::PanelSection {
+            id: "progress".into(),
+            agent: "root".into(),
+            title: name.into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+}
+
+fn toggle_panel(app: &mut App) {
+    use crossterm::event::{Event, KeyCode, KeyEvent};
+    assert_eq!(
+        app.event(Event::Key(KeyEvent::new(
+            KeyCode::Char('g'),
+            KeyModifiers::CONTROL
+        ))),
+        Action::None,
+    );
+}
+
+#[test]
+fn a_hidden_panel_keeps_the_latest_update_without_repainting() {
+    let mut app = app();
+    let mut terminal = Terminal::new(TestBackend::new(136, 24)).unwrap();
+    draw(&mut app, &mut terminal);
+    let composer = app.map.composer;
+    app.replace_panel(panel("Old progress"));
+    app.replace_panel(panel("Current progress"));
+    assert!(!app.dirty, "hidden updates must not schedule frames");
+    toggle_panel(&mut app);
+    assert!(app.dirty);
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("Current progress") && !shown.contains("Old progress"));
+    assert!(app.map.composer.width < composer.width);
+    assert_eq!(app.map.sidebar.width, 44);
+    assert_eq!(app.map.sidebar.bottom(), app.map.pill.y);
+    assert_eq!(app.map.composer.right(), app.map.sidebar.x);
+    assert!(!app.dirty);
+    app.replace_panel(panel("Updated while shown"));
+    assert!(app.dirty);
+    assert!(draw(&mut app, &mut terminal).contains("Updated while shown"));
+    toggle_panel(&mut app);
+    assert!(!draw(&mut app, &mut terminal).contains("Updated while shown"));
+    assert_eq!(app.map.composer, composer);
+}
+
+#[test]
+fn a_narrow_panel_overlays_only_the_transcript_and_dismisses_without_editing() {
+    use crossterm::event::{Event, KeyCode};
+    let mut app = app();
+    let mut terminal = Terminal::new(TestBackend::new(70, 24)).unwrap();
+    app.load(&[assistant("Conversation")], 0);
+    app.composer.paste("keep this draft");
+    draw(&mut app, &mut terminal);
+    let (transcript, composer) = (app.map.transcript, app.map.composer);
+    toggle_panel(&mut app);
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("keep this draft"));
+    assert!(app.panel_overlay);
+    assert_eq!(
+        (app.map.transcript, app.map.composer),
+        (transcript, composer)
+    );
+    assert!(app.map.sidebar.bottom() <= composer.y);
+    app.event(key(KeyCode::Esc));
+    assert!(!app.panel_open && !app.panel_overlay);
+    toggle_panel(&mut app);
+    draw(&mut app, &mut terminal);
+    app.event(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: composer.x,
+        row: composer.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert!(!app.panel_open);
+    assert_eq!(app.composer.text(), "keep this draft");
+    app.composer.clear();
+    app.composer.paste(":pan");
+    app.event(key(KeyCode::Tab));
+    assert_eq!(app.composer.text(), ":panel");
+    app.event(key(KeyCode::Enter));
+    assert!(app.panel_open && app.composer.is_empty());
+}
+
+#[test]
+fn opening_a_wide_panel_preserves_transcript_selection_and_does_not_follow_the_tail() {
+    use crate::app::{Pos, Selection};
+    use crossterm::event::{Event, KeyCode, KeyEvent};
+    let mut app = app();
+    let mut terminal = Terminal::new(TestBackend::new(136, 24)).unwrap();
+    let paragraph = format!(
+        "{} preserve this selection {}",
+        "first ".repeat(14),
+        "last ".repeat(25)
+    );
+    let entries: Vec<_> = (0..35).map(|_| assistant(&paragraph)).collect();
+    app.load(&entries, 0);
+    draw(&mut app, &mut terminal);
+    app.scroll = Scroll::At(6, 1);
+    let row = app
+        .layout(6)
+        .rows
+        .iter()
+        .position(|row| crate::wrap::text(&row.line).contains("preserve this selection"))
+        .unwrap();
+    let text = crate::wrap::text(&app.layout(6).rows[row].line);
+    let col = text.find("preserve this selection").unwrap();
+    app.selection = Some(Selection {
+        anchor: Pos { block: 6, row, col },
+        head: Pos {
+            block: 6,
+            row,
+            col: col + "preserve this selection".len() - 1,
+        },
+    });
+    assert_eq!(app.selected_text(), "preserve this selection");
+    app.composer.paste("draft");
+    toggle_panel(&mut app);
+    draw(&mut app, &mut terminal);
+    assert_eq!(app.selected_text(), "preserve this selection");
+    assert!(matches!(app.scroll, Scroll::At(6, _)));
+    let scroll = app.scroll;
+    app.event(Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT)));
+    app.event(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: app.map.sidebar.x + 1,
+        row: app.map.sidebar.y + 1,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(
+        app.scroll, scroll,
+        "panel scrolling must not move the transcript"
+    );
+    assert_eq!(app.selected_text(), "preserve this selection");
+    assert_eq!(app.composer.text(), "draft");
+    toggle_panel(&mut app);
+    draw(&mut app, &mut terminal);
+    assert!(matches!(app.scroll, Scroll::At(6, _)));
+    assert_eq!(app.selected_text(), "preserve this selection");
+}
+
+#[test]
+fn panel_reflow_near_the_end_does_not_resume_following_output() {
+    let mut app = app();
+    let mut terminal = Terminal::new(TestBackend::new(136, 24)).unwrap();
+    let entries: Vec<_> = (0..20).map(|_| assistant("a short paragraph")).collect();
+    app.load(&entries, 0);
+    app.scroll = Scroll::At(16, 1);
+    toggle_panel(&mut app);
+    draw(&mut app, &mut terminal);
+    assert_eq!(app.scroll, Scroll::At(16, 1));
+    toggle_panel(&mut app);
+    draw(&mut app, &mut terminal);
+    assert_eq!(app.scroll, Scroll::At(16, 1));
+    app.scroll_by(1);
+    assert_eq!(
+        app.scroll,
+        Scroll::Tail,
+        "scrolling down can still follow the tail"
+    );
+}
+
+#[test]
+fn panel_scrolls_independently_at_the_pointer_or_on_alt_keys() {
+    use crossterm::event::{Event, KeyCode, KeyEvent};
+    let mut app = app();
+    let mut terminal = Terminal::new(TestBackend::new(136, 24)).unwrap();
+    let sections = (0..28)
+        .map(|i| pb::PanelSection {
+            id: i.to_string(),
+            title: format!("fixture section {i:02}"),
+            ..Default::default()
+        })
+        .collect();
+    app.replace_panel(std::sync::Arc::new(pb::Panel {
+        sections,
+        ..Default::default()
+    }));
+    toggle_panel(&mut app);
+    let start = draw(&mut app, &mut terminal);
+    assert!(start.contains("fixture section 00") && !start.contains("fixture section 27"));
+    app.event(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: app.map.sidebar.x + 1,
+        row: app.map.sidebar.y + 1,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert!(!draw(&mut app, &mut terminal).contains("fixture section 00"));
+    app.event(Event::Key(KeyEvent::new(KeyCode::End, KeyModifiers::ALT)));
+    assert!(draw(&mut app, &mut terminal).contains("fixture section 27"));
+    app.event(Event::Key(KeyEvent::new(KeyCode::Home, KeyModifiers::ALT)));
+    assert!(draw(&mut app, &mut terminal).contains("fixture section 00"));
+    assert_eq!(app.scroll, Scroll::Tail);
+}
+
+#[test]
+fn recovery_replaces_the_panel_before_acknowledging_an_empty_snapshot() {
+    let mut app = app();
+    let mut terminal = Terminal::new(TestBackend::new(136, 24)).unwrap();
+    let (tx, mut rx) = tokio::sync::watch::channel(panel("Old source panel"));
+    app.replace_panel(rx.borrow_and_update().clone());
+    toggle_panel(&mut app);
+    assert!(draw(&mut app, &mut terminal).contains("Old source panel"));
+    let (applied, mut done) = tokio::sync::oneshot::channel();
+    let recovery = bruh_tui::link::Recovery {
+        switch_from: Some("/sessions/source.jsonl".into()),
+        switched_to: None,
+        reloaded: false,
+        items: vec![],
+        human_turns: 0,
+        status: pb::AgentStatus::default(),
+        context_files: vec![],
+        context_measured: true,
+        running_turn: None,
+        streaming_text: String::new(),
+        streaming_reasoning: String::new(),
+        title: None,
+        title_revision: 0,
+        applied: Some(applied),
+        reconnected: None,
+        earlier: None,
+    };
+    tx.send_replace(Default::default());
+    crate::apply_recovery(&mut app, &mut None, &mut None, recovery, None, &mut rx);
+    assert_eq!(done.try_recv(), Ok(()));
+    assert!(!rx.has_changed().unwrap());
+    assert!(app.panel_open && app.dirty);
+    assert!(!draw(&mut app, &mut terminal).contains("Old source panel"));
 }
 
 #[test]

@@ -1,5 +1,4 @@
-//! Prototype A of a full-screen terminal renderer: `bruh --renderer
-//! fullscreen-tachyonfx`.
+//! The opt-in full-screen terminal renderer: `bruh --fullscreen`.
 //!
 //! A client of `BruhService` exactly as the inline terminal is (RFC 0037):
 //! it is handed the same [`link::Start`] and [`link::Root`] by whoever
@@ -15,12 +14,14 @@ mod commands;
 mod composer;
 mod draw;
 mod overlay;
+mod sidebar;
 mod term;
 mod theme;
 mod wrap;
 
 use std::io::Write;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -45,20 +46,26 @@ const AUTOSCROLL: Duration = Duration::from_millis(50);
 /// `BRUH_FULLSCREEN_SCROLLBACK` says otherwise (a number, `all`, or `0`).
 const EXIT_ROWS: usize = 2_000;
 
-/// The terminal on a conversation its own process hosts (RFC 0037), owned
-/// by it: quitting stops or suspends a running turn as the inline terminal
-/// does.
-pub async fn run_embedded(
-    start: link::Start,
-    root: link::Root,
-    opts: Options,
-) -> Result<FinalSession> {
-    run(start, root, opts, true).await
-}
+impl Screen {
+    /// Quitting an embedded conversation stops or suspends its turn.
+    pub async fn run_embedded(
+        self,
+        start: link::Start,
+        root: link::Root,
+        opts: Options,
+    ) -> Result<FinalSession> {
+        run(self, start, root, opts, true).await
+    }
 
-/// The terminal on a daemon's conversation: quitting only lets go of it.
-pub async fn run_attached(start: link::Start, root: link::Root, opts: Options) -> Result<()> {
-    run(start, root, opts, false).await.map(|_| ())
+    /// Quitting an attached conversation only lets go of it.
+    pub async fn run_attached(
+        self,
+        start: link::Start,
+        root: link::Root,
+        opts: Options,
+    ) -> Result<()> {
+        run(self, start, root, opts, false).await.map(|_| ())
+    }
 }
 
 async fn next_news(root: &mut Option<link::Root>) -> Option<link::News> {
@@ -83,12 +90,16 @@ fn apply_recovery(
     earlier: &mut Option<tokio::sync::oneshot::Receiver<Vec<pb::Entry>>>,
     recovery: link::Recovery,
     path: Option<&Path>,
+    panel: &mut tokio::sync::watch::Receiver<Arc<pb::Panel>>,
 ) {
     // Queued news and earlier history belong to the old projection.
     if let Some(root) = root {
         while root.news.try_recv().is_ok() {}
     }
     app.recover(&recovery, path);
+    // The adapter publishes the replacement before enqueueing recovery and
+    // holds later updates until applied. Read even an empty panel here.
+    app.replace_panel(panel.borrow_and_update().clone());
     *earlier = recovery.earlier.map(|more| more.items);
     if let Some(applied) = recovery.applied {
         let _ = applied.send(());
@@ -287,6 +298,7 @@ impl Handles {
             }
             Command::Open(_)
             | Command::Fork
+            | Command::TogglePanel
             | Command::Browser
             | Command::BrowserProfile(_)
             | Command::Quit
@@ -297,15 +309,15 @@ impl Handles {
 
 type Term = Terminal<CrosstermBackend<std::io::Stdout>>;
 
-/// The terminal, set up and painted before the conversation was open.
-static EARLY: std::sync::Mutex<Option<term::Guard>> = std::sync::Mutex::new(None);
+/// Own the alternate screen from the first paint until the conversation closes.
+pub struct Screen {
+    terminal: Term,
+    guard: term::Guard,
+}
 
-/// Take the screen and paint the chrome now, before the host is built and
-/// the conversation opened: what the human sees at once, filled in when
-/// [`run_embedded`] or [`run_attached`] starts. Call [`release_early`]
-/// once the terminal is no longer going to start, so an error is printed on
-/// the normal screen.
-pub fn early_frame() -> Result<()> {
+/// Paint before the conversation opens. The next frame reuses the same terminal
+/// buffers, so only the newly available content needs painting.
+pub fn early_frame() -> Result<Screen> {
     let guard = term::Guard::enter()?;
     let mut terminal = Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
     terminal.clear()?;
@@ -324,14 +336,7 @@ pub fn early_frame() -> Result<()> {
         app.resize(size.width);
     }
     paint(&mut terminal, &mut app)?;
-    bruh_core::startup::mark("terminal: early frame");
-    *EARLY.lock().unwrap_or_else(|e| e.into_inner()) = Some(guard);
-    Ok(())
-}
-
-/// Give the screen back if [`early_frame`] took it and nothing used it.
-pub fn release_early() {
-    drop(EARLY.lock().unwrap_or_else(|e| e.into_inner()).take());
+    Ok(Screen { terminal, guard })
 }
 
 /// One frame, synchronized: the terminal shows it whole or not yet.
@@ -354,6 +359,7 @@ fn queue_sync(terminal: &mut Term, begin: bool) -> Result<()> {
 }
 
 async fn run(
+    screen: Screen,
     start: link::Start,
     root: link::Root,
     mut opts: Options,
@@ -373,6 +379,7 @@ async fn run(
         commands: start_commands,
         tasks: start_tasks,
         mut task_news,
+        mut panel,
         recoveries,
         earlier,
         ..
@@ -388,8 +395,8 @@ async fn run(
         status,
         palette,
     });
-    bruh_core::startup::mark("terminal: run starts");
     app.load(&items, human_turns);
+    app.replace_panel(panel.borrow_and_update().clone());
     drop(items);
     let (mut earlier, _earlier_count) = match earlier {
         Some(earlier) => (Some(earlier.items), earlier.count),
@@ -411,31 +418,13 @@ async fn run(
     let mut notices = opts.notices.take();
     let daemon = opts.daemon.clone();
 
-    let early = EARLY.lock().unwrap_or_else(|e| e.into_inner()).take();
-    let fresh = early.is_none();
-    let guard = match early {
-        Some(guard) => guard,
-        None => term::Guard::enter()?,
-    };
-    let mut terminal = Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
-    // After an early frame the screen holds what it painted, which this
-    // terminal's first diff knows nothing of: clear it in the same
-    // synchronized update as the first real frame.
-    if !fresh {
-        crossterm::queue!(std::io::stdout(), BeginSynchronizedUpdate)?;
-    }
-    terminal.clear()?;
+    let Screen {
+        mut terminal,
+        guard,
+    } = screen;
     let mut keys = Keys::start();
     let mut browser_graphics = BrowserGraphics::default();
     let mut root = Some(root);
-    // `BRUH_FULLSCREEN_TRACE=path`: every input event and what it did.
-    let mut trace = std::env::var_os("BRUH_FULLSCREEN_TRACE").and_then(|path| {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .ok()
-    });
     let mut pending_fork = None;
     let mut suspended = false;
     let mut suspend_requested = false;
@@ -443,9 +432,7 @@ async fn run(
     if let Ok(size) = terminal.size() {
         app.resize(size.width);
     }
-    bruh_core::startup::mark("terminal: screen set up");
     paint(&mut terminal, &mut app)?;
-    bruh_tui::kit::first_frame();
     app.live = true;
     let mut painted = Instant::now();
 
@@ -459,6 +446,7 @@ async fn run(
                 &mut earlier,
                 recovery,
                 inbox.session_path().as_deref(),
+                &mut panel,
             );
         }
         if app.exit_ready() {
@@ -488,11 +476,7 @@ async fn run(
             event = keys.read_event() => match event {
                 Some(Ok(event)) => {
                     input = true;
-                    let traced = trace.is_some().then(|| format!("{event:?}"));
                     action = app.event(event);
-                    if let (Some(file), Some(event)) = (&mut trace, traced) {
-                        let _ = writeln!(file, "{event} -> {action:?} markers={:?}", app.map.markers);
-                    }
                 }
                 // The terminal is gone: nobody asked to stop, so an owned
                 // turn is left for whoever continues the journal.
@@ -521,8 +505,11 @@ async fn run(
             },
             Some(recovery) = next_recovery(&mut recoveries) => {
                 apply_recovery(
-                    &mut app, &mut root, &mut earlier, recovery, inbox.session_path().as_deref(),
+                    &mut app, &mut root, &mut earlier, recovery, inbox.session_path().as_deref(), &mut panel,
                 );
+            }
+            Ok(()) = panel.changed() => {
+                app.replace_panel(panel.borrow_and_update().clone());
             }
             result = next_fork(&mut pending_fork),
                 if !app.quit.requested && !app.quit.prompt && app.overlay.is_none() => {
@@ -676,6 +663,7 @@ async fn run(
                             &mut earlier,
                             *recovery,
                             inbox.session_path().as_deref(),
+                            &mut panel,
                         );
                     }
                     BrowserDeparture::Exit(ExitRequest::Stop) => {
@@ -696,6 +684,7 @@ async fn run(
                         break;
                     }
                 }
+                app.replace_panel(panel.borrow_and_update().clone());
                 // The modal wrote through its own terminal buffers. Restore
                 // size and reset the conversation's buffers before painting.
                 let size = terminal.size()?;
@@ -797,6 +786,7 @@ fn write_scrollback(app: &mut App, columns: u16) {
     };
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     if rows > 0 && !app.blocks.is_empty() {
+        app.panel_open = false;
         app.resize(columns);
         let mut picked: Vec<(usize, usize)> = Vec::new();
         let mut b = app.blocks.len();
