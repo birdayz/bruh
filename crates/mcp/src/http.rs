@@ -577,6 +577,7 @@ where
         }
     };
     let discover = async {
+        crate::catalog::uncached(service.peer()).await;
         refresh
             .listen(service.peer(), &mut changed, Some(&diagnostics))
             .await?;

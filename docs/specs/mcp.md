@@ -366,6 +366,11 @@ older servers never send it, and treating its absence as `0` would rediscover
 every one of them at every step. Without either, only notifications and
 reconnects refresh the catalog.
 
+These TTLs are the only freshness there is: the SDK's response cache is off.
+Every discovery sends `tools/list`, also while the server's `ttlMs` has not
+expired (a shorter configured TTL applies), and a failed request is a failed
+discovery, never answered with an earlier list.
+
 The reconciler registers one [step refresher](tools.md#step-refresh) on the
 registry its sources publish into. Before core takes each model step's catalog
 snapshot, it rediscovers every server whose catalog is due: the server is READY
