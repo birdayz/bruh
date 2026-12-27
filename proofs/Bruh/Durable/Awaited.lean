@@ -9,9 +9,12 @@ instead of reporting a different error. Unkeyed replies and deletion do not take
 
 Assume the same journals, no key reuse (`durable_reply_key`, lib.rs:2710-2719),
 a complete inventory on fresh restore (lib.rs:1349-1361), and no input discard.
-This excludes withdrawal and plugin preflight refusal of a queued reply: the
-latter can remove the file without acceptance (`crates/core/src/agent.rs:3095-3126`,
-`crates/core/src/inbox.rs:96-110`, modelled as `discard` in `Bruh.Durable.Inbox`).
+Withdrawal and plugin preflight refusal of a queued reply are outside the
+proof. On refusal the runtime proposes a replacement message accepting the
+same key, not an ordinary inbox discard. Both proposals preflight their final
+batch. A veto of the replacement or a failed append leaves the staged file
+for recovery; only success reaches `Stored::forget`
+(`crates/core/src/agent.rs:3097-3120, 3152, 3466-3557`).
 
 No overlapping live reload, delivery scheduling or script execution: a result
 commit here is one that carries this key. A journal append rejected before
@@ -56,7 +59,7 @@ def needsFallback (key : Id) (s : State) : Bool :=
   !s.replied && !(s.file.isSome || (fold s.journal).accepted key)
 
 /-- One successful journal batch: the tool result or inbox input and its key
-(`crates/core/src/agent.rs:2377-2419, 3019-3126, 3541-3556`). -/
+(`crates/core/src/agent.rs:2377-2419, 3019-3152, 3578-3593`). -/
 def commit (key : Id) (item : Rec) (s : State) : State :=
   { s with live := .done, journal := s.journal ++ [item, .fact (.inputAccepted [key])] }
 
@@ -75,7 +78,7 @@ inductive Reach (key : Id) (body : String) : State → Prop where
   | result {s} (call : Id) : Reach key body s → s.live = .taken →
       Reach key body (commit key (.results [call] .real) s)
   | input {s} : Reach key body s → s.live = .queued body → Reach key body (commit key .user s)
-  /-- Best-effort removal only after acceptance (`crates/core/src/agent.rs:3499-3508`,
+  /-- Best-effort removal only after acceptance (`crates/core/src/agent.rs:3536-3545`,
   `crates/core/src/inbox.rs:1132-1147`). -/
   | remove {s} : Reach key body s → (fold s.journal).accepted key = true →
       Reach key body { s with file := none }

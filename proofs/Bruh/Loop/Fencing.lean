@@ -14,7 +14,7 @@ What is modelled
   critical section of the queue lock; the entry carries the generation (inbox.rs:517-519).
 * Acceptance in two steps, as in the code: the agent drains the entry (`drain_tracked`,
   inbox.rs:2012-2064) and later commits it and publishes acceptance (`Agent::accept_inbox`,
-  crates/core/src/agent.rs:3067-3134; `Inbox::accepted_delivery`, inbox.rs:684-700;
+  crates/core/src/agent.rs:3067-3160; `Inbox::accepted_delivery`, inbox.rs:684-700;
   `Ledger::accept`, messaging.rs:204-229). An entry of another generation is discarded instead
   (agent.rs:3068-3077; `Ledger::discard`, messaging.rs:248-268). A drained entry whose commit
   was not attempted goes back to the queue (`Drained::retry`, `Drained::drop`,
@@ -145,7 +145,7 @@ def replace (s : Sys) : Sys :=
     msg := fun i => (s.msg i).map (fun m =>
       if m.pend = .no then m else { m with pend := .no, finN := m.finN + 1 }) }
 
-/-- The commit of a drained entry (agent.rs:3067-3134). -/
+/-- The commit of a drained entry (agent.rs:3067-3160). -/
 def commitOne (gen : Nat) (m : Msg) : Msg :=
   if m.gen ≠ gen then
     -- stale: discarded, never delivered (agent.rs:3068-3077; `Ledger::discard`)
@@ -170,7 +170,7 @@ inductive Step : Sys → Sys → Prop
       Step s { s with msg := set s.msg id (commitOne s.gen m) }
   /-- A drained entry goes back to the queue as it was: an earlier entry of its slice failed, or
   its own commit was refused before it wrote (`Drained::retry`, inbox.rs:2091-2100, from
-  agent.rs:3024-3035, 3163-3169; `Drained::drop`, inbox.rs:2102-2122). -/
+  agent.rs:3024-3035, 3189-3195; `Drained::drop`, inbox.rs:2102-2122). -/
   | retry (s : Sys) (id : Nat) (m : Msg) : s.msg id = some m → m.entry = .inflight →
       Step s { s with msg := set s.msg id { m with entry := .queued } }
   /-- `finish_message_turn(Completed)` (agent.rs:1866-1868). -/

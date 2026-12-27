@@ -10,8 +10,8 @@ Code modelled:
 
 * `crates/core/src/inbox.rs:798-866`    `push_user`, `push_input`
 * `crates/core/src/inbox.rs:1048-1059, 1154-1178`    `push_plugin`, `push_plugin_at` (agent-origin input is kept)
-* `crates/core/src/agent.rs:3019-3174`  `accept_inbox` (commit, then forget)
-* `crates/core/src/agent.rs:3541-3556`  `acceptance_facts`
+* `crates/core/src/agent.rs:3019-3200`  `accept_inbox` (commit, then forget)
+* `crates/core/src/agent.rs:3578-3593`  `acceptance_facts`
 * `crates/core/src/inbox.rs:94-113`     `Stored::forget`
 * `crates/core/src/inbox.rs:917-1044`    `Inbox::restore_durable`
 * `crates/core/src/agent.rs:981-1000`    `Agent::restore_inbox`
@@ -52,7 +52,7 @@ namespace Bruh.Durable.Inbox
   plugin, or its conversation was replaced (`Inbox::withdraw`,
   `replace_session_identity` for a replacement, `clear_users`; see
   `crates/core/src/inbox.rs:1215-1228`, `inbox.rs:1454-1459, 1472`,
-  `inbox.rs:1977-1986`, and `crates/core/src/agent.rs:3096-3123`).
+  `inbox.rs:1977-1986`, and `crates/core/src/agent.rs:3122-3149`).
 * `queued`: it is in the executor's in-memory queue.
 * `alive`: an executor has the journal open. -/
 structure St where
@@ -87,11 +87,11 @@ inductive Step : St → St → Prop
       Step s { s with stored := upd s.stored i true, put := upd s.put i true,
                       queued := upd s.queued i true }
   /-- The entry is accepted: one batch commits the input and
-  `InputAccepted {ids: [i]}` (`crates/core/src/agent.rs:3049-3050`, `agent.rs:3095-3125`, `agent.rs:3541-3556`). -/
+  `InputAccepted {ids: [i]}` (`crates/core/src/agent.rs:3049-3050`, `agent.rs:3095-3150`, `agent.rs:3578-3593`). -/
   | accept (s : St) (i : Id) (ha : s.alive = true) (hq : s.queued i = true) :
       Step s { s with accepted := upd s.accepted i true, count := upd s.count i (s.count i + 1),
                       queued := upd s.queued i false }
-  /-- Commit the exact discard before attempting unlink (`crates/core/src/agent.rs:3096-3114`,
+  /-- Commit the exact discard before attempting unlink (`crates/core/src/agent.rs:3122-3140`,
   `crates/agents/src/lib.rs:2809-2833`). This step includes removing the live envelope,
   not publishing the rejection. A crash before unlink leaves the same file. -/
   | fence (s : St) (i : Id) (hq : s.queued i = true) :
@@ -105,7 +105,7 @@ inductive Step : St → St → Prop
                       queued := upd s.queued i false }
   /-- After the commit the entry is removed from the store, best effort
   (`Stored::forget`, `crates/core/src/inbox.rs:94-113`, called at `crates/core/src/agent.rs:3051`,
-  `agent.rs:3126`; also what `restore_durable` does with accepted entries,
+  `agent.rs:3152`; also what `restore_durable` does with accepted entries,
   `crates/core/src/inbox.rs:958-961`, `inbox.rs:1040-1042`). -/
   | forget (s : St) (i : Id) (hacc : s.accepted i = true ∨ s.discarded i = true)
       (hp : s.parked i = false) :
@@ -114,7 +114,7 @@ inductive Step : St → St → Prop
   `Inbox::withdraw` (`crates/core/src/inbox.rs:1215-1228`); `replace_session_identity`
   for a replacement (`inbox.rs:1454-1459, 1472`), followed by `Agent::accept_inbox`
   for plugin input left stale (`crates/core/src/agent.rs:3068-3077`); plugin input
-  its plugin refuses (`agent.rs:3096-3123`); or `Inbox::clear_users`
+  its plugin refuses (`agent.rs:3122-3149`); or `Inbox::clear_users`
   (`inbox.rs:1977-1986`). A reload of the same journal drops none of the
   journal's entries: that is `reload`. -/
   | discard (s : St) (i : Id) (ha : s.alive = true) (hq : s.queued i = true) :

@@ -1137,7 +1137,7 @@ theorem waiting_turn_holds_served (gone : Nat → Bool) (s : Slot)
 /-- The slot together with the one core behaviour the agents table is never told about: core
 drops a drained request without accepting it. `Agent::accept_inbox` does so for an entry of an
 older generation (crates/core/src/agent.rs:3068-3077) or for a plugin refusal without a
-stored request (agent.rs:3096-3123). This trace assumes the slot survives the discard.
+stored request (agent.rs:3122-3149). This trace assumes the slot survives the discard.
 It does not apply to a current durable request: its preflight refusal is fenced and
 reported to the driver, or blocked on write failure. -/
 inductive XStep : Slot → Slot → Prop

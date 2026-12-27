@@ -11,13 +11,13 @@ restores it, and a rerun's `CallsStarted` is not progress.
 
 Code modelled:
 
-* `crates/core/src/agent.rs:3436-3536` `Agent::commit_state` (commit, then install), with
-  `crates/core/src/agent.rs:3472-3497`, the `Attached` fact when the routed tools
+* `crates/core/src/agent.rs:3462-3573` `Agent::commit_state` (commit, then install), with
+  `crates/core/src/agent.rs:3505-3530`, the `Attached` fact when the routed tools
   report another target than the journal
-* `crates/core/src/agent.rs:3019-3174` `Agent::accept_inbox`
+* `crates/core/src/agent.rs:3019-3200` `Agent::accept_inbox`
 * `crates/core/src/agent.rs:2284-2462` `Agent::run_calls`, `commit_result`
 * `crates/core/src/agent.rs:1572-1574` `Agent::interrupt`, `crates/core/src/agent.rs:1620-1644`
-  `repair_interrupt`, `crates/core/src/agent.rs:3425-3433` the end of a turn
+  `repair_interrupt`, `crates/core/src/agent.rs:3451-3459` the end of a turn
 * `crates/core/src/agent.rs:772-826` `Agent::recover`
 * `crates/core/src/agent.rs:1203-1245` `Agent::replay_ending`
 * `crates/core/src/agent.rs:1251-1315` `Agent::replay_continuing`
@@ -139,7 +139,7 @@ structure World where
   spool : Id → Spool
 
 /-- The whole state. `d` is the fold of `journal` (theorem `Reach.refines`):
-every guard below that reads `d` reads the journal (`crates/core/src/agent.rs:3436-3536`). -/
+every guard below that reads `d` reads the journal (`crates/core/src/agent.rs:3462-3573`). -/
 structure St where
   journal : List Rec
   d : D
@@ -154,13 +154,13 @@ def St.commit (s : St) (b : List Rec) : St :=
 
 /-- The fact `commit_state` adds to a batch when the agent's routed tools
 report another target than the journal last recorded
-(`crates/core/src/agent.rs:3472-3497`). -/
+(`crates/core/src/agent.rs:3505-3530`). -/
 def targetFact (s : St) : List Rec :=
   if s.v.att = s.d.computer then [] else [.fact (.attached s.v.att)]
 
-/-- Commit a batch through `Agent::commit_state` (`crates/core/src/agent.rs:3436-3536`):
+/-- Commit a batch through `Agent::commit_state` (`crates/core/src/agent.rs:3462-3573`):
 the batch, and after it the `Attached` fact when the target changed
-(`crates/core/src/agent.rs:3487-3492`: last, so a turn's input stays right after
+(`crates/core/src/agent.rs:3520-3525`: last, so a turn's input stays right after
 `TurnStarted`). The state it folds to is written as the fold of the batch from
 the new target; `commitT_fold` shows that this is the fold of what the journal
 holds. -/
@@ -222,7 +222,7 @@ def St.init : St :=
 inductive Step (T : Tools) : St → St → Prop
   /-- Input is accepted at a boundary; the first commit that leaves rest carries
   `TurnStarted` in the same batch (`commit_state`,
-  `crates/core/src/agent.rs:3441-3493`). -/
+  `crates/core/src/agent.rs:3477-3529`). -/
   | accept (s : St) (ha : s.v.alive = true) (hp : s.d.noPending) :
       Step T s (s.commitT ((if s.d.working then [] else [.fact .turnStarted]) ++ [.user]))
   /-- The provider answered: its items are committed, and the calls it asked
@@ -235,7 +235,7 @@ inductive Step (T : Tools) : St → St → Prop
   /-- `CallsStarted` for a group is committed before any call of it runs
   (`run_calls`, `crates/core/src/agent.rs:2295-2301`). A recovered turn runs its
   open calls first and in history order (`drive_inner`, `agent.rs:1890-1895`),
-  and `batches` (`agent.rs:4197-4216`) never joins a call that had started
+  and `batches` (`agent.rs:4234-4253`) never joins a call that had started
   with one that had not: the started ones are what is left of the one group
   that was in flight, and the call after that group is exclusive or follows an
   exclusive one. So a group is all started calls, or all unstarted ones with
@@ -323,7 +323,7 @@ inductive Step (T : Tools) : St → St → Prop
   | collect (s : St) (c : Id) (ha : s.v.alive = true) (hr : s.d.answer c ≠ none) :
       Step T s { s with w := { s.w with spool := upd s.w.spool c .none } }
   /-- The model answered and nothing is queued: the turn ends
-  (`crates/core/src/agent.rs:1928-1942`, `agent.rs:3425-3433`). -/
+  (`crates/core/src/agent.rs:1928-1942`, `agent.rs:3451-3459`). -/
   | endTurn (s : St) (ha : s.v.alive = true) (hw : s.d.working = true) (hp : s.d.noPending)
       (hm : s.d.mustAnswer = false) :
       Step T s (s.commitT [.fact (.turnEnded .done)])

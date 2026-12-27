@@ -8,7 +8,7 @@ What is modelled
 * `Entry` and its two predicates `is_feedback` / `is_stale` (inbox.rs:24-49).
 * `Inbox::drain_tracked` (inbox.rs:2012-2064): one bounded slice per boundary.
 * The queue as a system: producers enqueue at the back (inbox.rs:166-193, 842-862, 1997-2005),
-  the agent drains at a boundary (agent.rs:1967 -> agent.rs:3019-3174), an idle agent claims the
+  the agent drains at a boundary (agent.rs:1967 -> agent.rs:3019-3200), an idle agent claims the
   next command (inbox.rs:228-252, 1776-1786) and finishes it (inbox.rs:1807-1819).
 
 What the model hides (abstractions)
@@ -152,7 +152,7 @@ theorem drainAux_rest_sublist (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Ent
           · simp
           · exact (ih b (n + 1) (by_ + e.bytes)).cons e
 
-/-- A command is never drained as input (`unreachable!` at agent.rs:3135). -/
+/-- A command is never drained as input (`unreachable!` at agent.rs:3161). -/
 theorem drainAux_no_action (M B : Nat) (b : Bool) (n by_ : Nat) (q : List Entry) :
     ∀ e ∈ (drainAux M B b n by_ q).1, e.kind.isAction = false := by
   induction q generalizing b n by_ with
@@ -876,7 +876,7 @@ theorem feedback_accepted_within {M B : Nat} (hM : 0 < M) {k : Nat} {s t : Sys}
 /-! ## What a failed journal commit does (refutation of unconditional "no loss") -/
 
 /-- A failed append removes only the attempted prefix of the eligible slice. The
-per-entry appends return on failure (agent.rs:3050, agent.rs:3125);
+per-entry appends return on failure (agent.rs:3050, agent.rs:3115-3119, agent.rs:3150);
 #144 now restores the unattempted entries instead of dropping them. The `k + 1`
 entry cap models stopping just after attempting entry `k` while retaining the
 unattempted entries in their original positions. -/
