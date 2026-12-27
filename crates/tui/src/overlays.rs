@@ -270,7 +270,11 @@ pub struct Sessions {
 }
 
 impl Sessions {
-    pub fn open(store: Arc<dyn link::Sessions>, snapshot: pb::InboxSnapshot) -> Self {
+    pub fn open(
+        store: Arc<dyn link::Sessions>,
+        snapshot: pb::InboxSnapshot,
+        written: impl Future<Output = ()> + Send + 'static,
+    ) -> Self {
         let current = link::path(&snapshot.session_path);
         let path = current.clone();
         Sessions {
@@ -278,6 +282,7 @@ impl Sessions {
             current,
             pager: None,
             loading: Some(Box::pin(async move {
+                written.await;
                 sessions::Pager::new(store, path.as_deref()).await
             })),
             pending: VecDeque::new(),
@@ -431,7 +436,11 @@ impl Overlay for Sessions {
                         }
                     }
                 }
-                Err(error) => self.error = Some(format!("session catalog: {error:#}")),
+                Err(error) => {
+                    self.error = Some(format!("session catalog: {error:#}"));
+                    self.searching = false;
+                    self.pending.clear();
+                }
             }
             Step::Stay
         })
@@ -512,12 +521,15 @@ impl Overlay for Skills {
 
 // ------------------------------------------------------------------ Ctrl-M
 
+const MCP_POLL: Duration = Duration::from_millis(250);
+
 /// MCP servers (Ctrl-M): their state, tools and actions.
 pub struct Mcp {
     runtime: Arc<McpRuntime>,
     control: Option<Arc<dyn McpControl>>,
     panel: mcp::Panel,
     pending: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
+    next_poll: tokio::time::Instant,
 }
 
 impl Mcp {
@@ -527,6 +539,7 @@ impl Mcp {
             control,
             panel: mcp::Panel::default(),
             pending: None,
+            next_poll: tokio::time::Instant::now() + MCP_POLL,
         }
     }
 }
@@ -577,9 +590,10 @@ impl Overlay for Mcp {
 
     fn changed(&mut self) -> BoxFuture<'_, Step> {
         Box::pin(async move {
-            // The runtime projection has no change signal: the inline panel
-            // polls it too, and only while it is open.
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            // The runtime projection has no change signal. Keep the polling
+            // deadline across cancellations when another frontend event wins.
+            tokio::time::sleep_until(self.next_poll).await;
+            self.next_poll = tokio::time::Instant::now() + MCP_POLL;
             if self.pending.as_ref().is_some_and(|task| task.is_finished())
                 && let Some(task) = self.pending.take()
             {
@@ -973,14 +987,22 @@ pub fn compact<R>(f: impl FnOnce() -> R) -> R {
 #[cfg(test)]
 mod session_tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    struct Catalog;
+    #[derive(Default)]
+    struct Catalog {
+        fail: AtomicBool,
+    }
 
     impl link::Sessions for Catalog {
         fn conversations(
             &self,
         ) -> BoxFuture<'static, anyhow::Result<pb::ListConversationsResponse>> {
-            Box::pin(async {
+            let fail = self.fail.load(Ordering::Relaxed);
+            Box::pin(async move {
+                if fail {
+                    anyhow::bail!("catalog unavailable");
+                }
                 Ok(pb::ListConversationsResponse {
                     conversations: vec![
                         pb::ConversationSummary {
@@ -1014,13 +1036,17 @@ mod session_tests {
 
     #[tokio::test]
     async fn a_selection_queued_during_catalog_load_is_returned_to_the_frontend() {
+        let (saved, wait) = tokio::sync::oneshot::channel();
         let mut panel = Sessions::open(
-            Arc::new(Catalog),
+            Arc::new(Catalog::default()),
             pb::InboxSnapshot {
                 generation: 42,
                 ..Default::default()
             },
+            async { wait.await.unwrap() },
         );
+        assert!(futures_util::FutureExt::now_or_never(panel.changed()).is_none());
+        saved.send(()).unwrap();
         for code in [KeyCode::Down, KeyCode::Enter] {
             assert_eq!(
                 panel.key(KeyEvent::new(code, KeyModifiers::NONE)),
@@ -1035,6 +1061,57 @@ mod session_tests {
                 path: "/sessions/fork.jsonl".into()
             }
         );
+    }
+
+    #[tokio::test]
+    async fn escape_closes_after_search_loading_fails() {
+        let catalog = Arc::new(Catalog::default());
+        let mut panel = Sessions::open(
+            catalog.clone(),
+            pb::InboxSnapshot::default(),
+            std::future::ready(()),
+        );
+        assert_eq!(panel.changed().await, Step::Stay);
+
+        catalog.fail.store(true, Ordering::Relaxed);
+        for code in [KeyCode::Char('/'), KeyCode::Char('x')] {
+            assert_eq!(
+                panel.key(KeyEvent::new(code, KeyModifiers::NONE)),
+                Step::Stay
+            );
+        }
+        assert_eq!(panel.changed().await, Step::Stay);
+        assert_eq!(
+            panel.error.as_deref(),
+            Some("session catalog: catalog unavailable")
+        );
+        assert!(panel.pending.is_empty());
+        assert_eq!(
+            panel.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            Step::Close
+        );
+    }
+}
+
+#[cfg(test)]
+mod mcp_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn action_completion_survives_frontend_ticks() {
+        let mut panel = Mcp::open(Arc::new(|| Arc::from([])), None);
+        panel.pending = Some(tokio::spawn(async { anyhow::bail!("action failed") }));
+
+        let tick = Duration::from_millis(80);
+        for _ in 0..3 {
+            assert!(tokio::time::timeout(tick, panel.changed()).await.is_err());
+        }
+        assert_eq!(
+            tokio::time::timeout(tick, panel.changed()).await.unwrap(),
+            Step::Stay
+        );
+        assert_eq!(panel.panel.notice.as_deref(), Some("action failed"));
+        assert!(panel.pending.is_none());
     }
 }
 

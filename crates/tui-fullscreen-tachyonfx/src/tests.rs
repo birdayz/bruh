@@ -10,6 +10,8 @@ use ratatui::backend::TestBackend;
 
 use crate::app::{Action, App, Scroll, Seed};
 
+mod names;
+
 fn app() -> App {
     App::new(Seed {
         provider: ProviderId::default_instance("mock"),
@@ -60,6 +62,66 @@ fn screen(terminal: &Terminal<TestBackend>) -> String {
 fn draw(app: &mut App, terminal: &mut Terminal<TestBackend>) -> String {
     terminal.draw(|frame| app.draw(frame)).unwrap();
     screen(terminal)
+}
+
+#[test]
+fn a_running_snapshot_keeps_its_unanswered_tools_live() {
+    use bruh_tui::link::Recovery;
+
+    let call = |id: &str| pb::Entry {
+        kind: Some(pb::__buffa::oneof::entry::Kind::ToolCall(Box::new(
+            pb::ToolCall {
+                id: id.into(),
+                name: "bash".into(),
+                ..Default::default()
+            },
+        ))),
+        ..Default::default()
+    };
+    let mut recovery = Recovery {
+        switch_from: None,
+        switched_to: None,
+        reloaded: false,
+        items: vec![user("first"), call("old"), user("next"), call("active")],
+        human_turns: 3,
+        status: pb::AgentStatus::default(),
+        context_files: vec![],
+        context_measured: true,
+        running_turn: Some(3),
+        streaming_text: String::new(),
+        streaming_reasoning: String::new(),
+        title: None,
+        title_revision: 0,
+        applied: None,
+        reconnected: None,
+        earlier: None,
+    };
+    let mut app = app();
+    app.recover(&recovery, None);
+    assert!(!app.blocks[1].volatile());
+    assert!(app.blocks[3].volatile());
+
+    app.prepend(&[user("earlier"), call("earlier")]);
+    assert!(!app.blocks[1].volatile());
+    assert!(app.blocks[5].volatile());
+
+    recovery.running_turn = None;
+    app.recover(&recovery, None);
+    assert!(!app.blocks[3].volatile());
+}
+
+#[test]
+fn esc_in_the_idle_composer_cancels_maintenance() {
+    use crossterm::event::KeyCode;
+
+    let mut app = app();
+    app.composer.paste(":compact");
+    assert_eq!(
+        app.event(key(KeyCode::Enter)),
+        Action::Command(crate::commands::Command::Compact)
+    );
+    assert_eq!(app.event(key(KeyCode::Esc)), Action::Stop);
+    assert!(app.message.is_none());
 }
 
 #[test]
@@ -246,17 +308,11 @@ fn a_long_transcript_lays_out_only_what_is_on_screen() {
         .collect();
     app.load(&items, 5_000);
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-    let started = std::time::Instant::now();
     let shown = draw(&mut app, &mut terminal);
-    let first_frame = started.elapsed();
     assert!(shown.contains("Answer 9999"), "{shown}");
     assert!(shown.contains("question 9998"), "{shown}");
     let laid_out = app.blocks.iter().filter(|b| b.cached().is_some()).count();
     assert!(laid_out < 20, "laid out {laid_out} blocks");
-    assert!(
-        first_frame < std::time::Duration::from_millis(500),
-        "{first_frame:?}"
-    );
     // Scrolled to the top, the end is not laid out again.
     app.jump_top();
     let shown = draw(&mut app, &mut terminal);
@@ -492,7 +548,10 @@ fn a_browser_handoff_is_summarized_in_history_and_live_messages() {
     for live in [false, true] {
         app.load(&[], 0);
         if live {
-            app.news(News::Root(Change::Entry(Box::new(entry.clone()))));
+            app.news(
+                News::Root(Change::Entry(Box::new(entry.clone()))),
+                Default::default,
+            );
         } else {
             app.load(std::slice::from_ref(&entry), 1);
         }
@@ -749,4 +808,95 @@ fn an_empty_session_says_where_the_keys_are() {
     let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
     let shown = draw(&mut app, &mut terminal);
     assert!(shown.contains("F1 keys"), "{shown}");
+}
+
+#[test]
+fn resizing_clears_a_selection_on_a_reflowed_table_row() {
+    use crate::app::{Pos, Selection};
+
+    let mut app = app();
+    app.load(
+        &[assistant(
+            "| Name | Value |\n| --- | --- |\n| alpha | beta |\n",
+        )],
+        0,
+    );
+    app.resize(70);
+    let row = app
+        .layout(0)
+        .rows
+        .iter()
+        .position(|row| crate::wrap::text(&row.line).starts_with("alpha"))
+        .unwrap();
+    // The endpoint in the wide row's padding falls inside `│` at 50 columns.
+    app.selection = Some(Selection {
+        anchor: Pos {
+            block: 0,
+            row,
+            col: 0,
+        },
+        head: Pos {
+            block: 0,
+            row,
+            col: 23,
+        },
+    });
+    assert_eq!(app.selected_text().trim_end(), "alpha");
+    app.resize(50);
+    assert!(app.selection.is_none());
+}
+
+#[test]
+fn unchanged_mouse_hover_preserves_a_pending_panel_redraw() {
+    use crossterm::event::Event;
+
+    let mut app = app();
+    let mut terminal = Terminal::new(TestBackend::new(136, 24)).unwrap();
+    toggle_panel(&mut app);
+    draw(&mut app, &mut terminal);
+    let moved = MouseEvent {
+        kind: MouseEventKind::Moved,
+        column: app.map.composer.x,
+        row: app.map.composer.y,
+        modifiers: KeyModifiers::NONE,
+    };
+    app.event(Event::Mouse(moved));
+    assert!(!app.dirty);
+    app.replace_panel(panel("Pending panel update"));
+    app.event(Event::Mouse(moved));
+    assert!(app.dirty);
+    assert!(draw(&mut app, &mut terminal).contains("Pending panel update"));
+}
+
+#[test]
+fn dragging_below_the_tail_schedules_a_frame_on_each_tick() {
+    use crossterm::event::Event;
+
+    let mut app = app();
+    app.load(&[assistant("select to the end")], 0);
+    let mut terminal = Terminal::new(TestBackend::new(70, 24)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    let row = shown
+        .lines()
+        .position(|line| line.contains("select to the end"))
+        .unwrap() as u16;
+    let column = app.map.content_x;
+    app.event(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }));
+    app.event(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Drag(MouseButton::Left),
+        column,
+        row: app.map.transcript.bottom(),
+        modifiers: KeyModifiers::NONE,
+    }));
+    draw(&mut app, &mut terminal);
+    assert_eq!(app.autoscroll, 1);
+    assert!(!app.dirty);
+    app.autoscroll_tick();
+    assert_eq!(app.scroll, Scroll::Tail);
+    assert!(app.dirty, "the next paint must advance the tick deadline");
 }

@@ -63,6 +63,8 @@ struct Controlled {
     sync_vault_requests: Mutex<Vec<pb::SyncVaultRequest>>,
     revoke_secret_lease_requests: Mutex<Vec<pb::RevokeSecretLeaseRequest>>,
     mcp_requests: Mutex<Vec<pb::RunMcpActionRequest>>,
+    browser_controls: Mutex<Vec<pb::ControlBrowserRequest>>,
+    browser_inputs: Mutex<Vec<pb::BrowserInputRequest>>,
     page_gate: Option<Arc<Semaphore>>,
     page_entered: Option<mpsc::UnboundedSender<()>>,
 }
@@ -148,8 +150,6 @@ impl BruhService for Controlled {
         answer_browser_stream(AnswerBrowserStreamRequest) -> AnswerBrowserStreamResponse,
         switch_browser_stream(SwitchBrowserStreamRequest) -> SwitchBrowserStreamResponse,
         stop_browser_stream(StopBrowserStreamRequest) -> StopBrowserStreamResponse,
-        control_browser(ControlBrowserRequest) -> ControlBrowserResponse,
-        browser_input(BrowserInputRequest) -> BrowserInputResponse,
         get_browser_frame(GetBrowserFrameRequest) -> GetBrowserFrameResponse,
         send_session_message(SendSessionMessageRequest) -> SendSessionMessageResponse,
         wait_session_message(WaitSessionMessageRequest) -> WaitSessionMessageResponse,
@@ -158,6 +158,30 @@ impl BruhService for Controlled {
         save_mcp_server(SaveMcpServerRequest) -> SaveMcpServerResponse,
         remove_mcp_server(RemoveMcpServerRequest) -> RemoveMcpServerResponse,
         save_mcp_settings(SaveMcpSettingsRequest) -> SaveMcpSettingsResponse,
+    }
+
+    async fn control_browser(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, pb::ControlBrowserRequest>,
+    ) -> ServiceResult<pb::ControlBrowserResponse> {
+        self.browser_controls
+            .lock()
+            .unwrap()
+            .push(request.to_owned_message());
+        Response::ok(pb::ControlBrowserResponse::default())
+    }
+
+    async fn browser_input(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, pb::BrowserInputRequest>,
+    ) -> ServiceResult<pb::BrowserInputResponse> {
+        self.browser_inputs
+            .lock()
+            .unwrap()
+            .push(request.to_owned_message());
+        Response::ok(pb::BrowserInputResponse::default())
     }
 
     async fn resolve_secret_request(
@@ -754,6 +778,50 @@ async fn rejects_malformed_and_nonprogressing_transcript_pages_without_mutating_
         assert_eq!(snapshot, original);
         assert_eq!(service.requests.lock().unwrap().len(), 1);
     }
+}
+
+#[tokio::test]
+async fn idle_startup_supplies_the_panel_before_any_watch_updates() {
+    let service = Arc::new(Controlled::default());
+    let tx = service.watch_channel();
+    let panel = pb::Panel {
+        sections: vec![pb::PanelSection {
+            title: "Already published".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    tx.send(Ok(snapshot_message(pb::Snapshot {
+        running_turn: None,
+        panel: panel.clone().into(),
+        ..running_snapshot()
+    })))
+    .unwrap();
+    let fixture = controlled(service);
+    let mut stream = open(&fixture.client, "conversation").await;
+    let snapshot = next_snapshot(&mut stream).await;
+    let startup = Startup {
+        client: fixture.client.clone(),
+        provider: ProviderId::default_instance("mock"),
+        cwd: PathBuf::from("/project"),
+        home: None,
+        providers: Default::default(),
+        timing: Timing::default(),
+        think: false,
+        palette: watch::channel(Default::default()).1,
+        scrollback: watch::channel(Default::default()).1,
+        speech_source: String::new(),
+        owned: false,
+        save_selection: None,
+        daemon: None,
+    };
+    let view = startup
+        .open("conversation".into(), stream, snapshot, Reopen::default())
+        .unwrap();
+    assert_eq!(view.start.panel.borrow().as_ref(), &panel);
+    drop(view.root);
+    drop(tx);
+    bounded(view.pump).await.unwrap();
 }
 
 #[tokio::test]
@@ -2733,6 +2801,47 @@ async fn watch_secrets_updates_state_and_secret_control_forwards_rpcs() {
     drop(watch_tx);
     drop(root);
     bounded(pumping).await.unwrap();
+}
+
+#[tokio::test]
+async fn pinned_browser_input_and_handback_keep_the_original_conversation() {
+    use bruh_tui::BrowserView as _;
+
+    let service = Arc::new(Controlled::default());
+    let socket = controlled(service.clone());
+    let (link, _root, _elsewhere, _recoveries) = make_link(socket.client.clone(), "shown");
+    let pinned = Arc::new(BrowserLink {
+        link: link.clone(),
+        conversation: None,
+    })
+    .pin();
+    link.state.lock().unwrap().id = "different-conversation".into();
+
+    let events = vec![pb::BrowserInputEvent {
+        kind: Some(pb::browser_input_event::Kind::Text("hello".into())),
+        ..Default::default()
+    }];
+    pinned.input("worker", events.clone()).await.unwrap();
+    pinned.release_control("worker").await.unwrap();
+
+    assert_eq!(
+        service.browser_inputs.lock().unwrap().as_slice(),
+        &[pb::BrowserInputRequest {
+            conversation_id: "shown".into(),
+            agent: "worker".into(),
+            events,
+            ..Default::default()
+        }]
+    );
+    assert_eq!(
+        service.browser_controls.lock().unwrap().as_slice(),
+        &[pb::ControlBrowserRequest {
+            conversation_id: "shown".into(),
+            agent: "worker".into(),
+            action: pb::BrowserControlAction::BROWSER_CONTROL_ACTION_RELEASE.into(),
+            ..Default::default()
+        }]
+    );
 }
 
 #[tokio::test]

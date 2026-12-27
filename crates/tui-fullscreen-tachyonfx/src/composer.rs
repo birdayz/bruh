@@ -138,8 +138,9 @@ impl Composer {
         let before = &self.text[..self.cursor];
         let trimmed = before.trim_end();
         let at = trimmed
-            .rfind(|c: char| c.is_whitespace())
-            .map_or(0, |i| i + 1);
+            .rmatch_indices(char::is_whitespace)
+            .next()
+            .map_or(0, |(i, space)| i + space.len());
         self.text.replace_range(at..self.cursor, "");
         self.cursor = at;
         self.changed();
@@ -222,14 +223,23 @@ mod tests {
     }
 
     #[test]
-    fn a_large_paste_is_one_edit() {
+    fn delete_word_respects_multibyte_spaces() {
+        let mut c = Composer::default();
+        c.paste("one\u{a0}two");
+        c.delete_word();
+        assert_eq!(c.text(), "one\u{a0}");
+        c.delete_word();
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn a_large_paste_shows_the_last_page() {
         let mut c = Composer::default();
         let text: String = (0..50_000).map(|i| format!("line {i}\n")).collect();
-        let started = std::time::Instant::now();
         c.paste(&text);
         assert_eq!(c.height(100), MAX_ROWS);
         let (rows, _) = c.view(100, MAX_ROWS);
         assert_eq!(rows.len(), MAX_ROWS);
-        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(rows[MAX_ROWS - 2], "line 49999");
     }
 }

@@ -44,28 +44,30 @@ fn restore(enhanced: bool) {
 
 impl Guard {
     pub fn enter() -> Result<Self> {
+        let guard = Guard { enhanced: false };
+        execute!(std::io::stdout(), EnterAlternateScreen)?;
+        Ok(guard)
+    }
+
+    /// Keep terminal-generated signals (especially Ctrl-C) during the open
+    /// RPC. Switch to raw input only when the key reader can take over.
+    pub fn start_input(&mut self) -> Result<()> {
         enable_raw_mode()?;
-        let mut guard = Guard { enhanced: false };
         // Asked before any reader exists to swallow the terminal's answer.
         let enhanced = matches!(
             crossterm::terminal::supports_keyboard_enhancement(),
             Ok(true)
         );
         let mut out = std::io::stdout();
-        execute!(
-            out,
-            EnterAlternateScreen,
-            EnableBracketedPaste,
-            EnableMouseCapture
-        )?;
+        execute!(out, EnableBracketedPaste, EnableMouseCapture)?;
         if enhanced {
             execute!(
                 out,
                 PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
             )?;
         }
-        guard.enhanced = enhanced;
-        Ok(guard)
+        self.enhanced = enhanced;
+        Ok(())
     }
 
     /// Mouse reporting on, or off for the terminal's own selection and

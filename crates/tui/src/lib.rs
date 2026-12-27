@@ -35,7 +35,7 @@ pub mod link;
 pub use link::SecretControl;
 mod mcp;
 mod metadata;
-mod names;
+pub mod names;
 mod output;
 pub use output::{LinkRange, OutputRow};
 mod outputs;
@@ -78,6 +78,22 @@ pub mod kit {
         browser_activity_lines, md_lines_with_palette, phase, pwd, step_usage, tool_exchange_lines,
         turn_footer,
     };
+
+    /// Resolve editor shorthands only. The host resolves relative paths.
+    pub fn directory(
+        typed: Option<&str>,
+        places: &Places,
+        previous: Option<&std::path::Path>,
+    ) -> Option<std::path::PathBuf> {
+        match typed {
+            None | Some("~") => places.home.clone(),
+            Some("-") => previous.map(ToOwned::to_owned),
+            Some(path) => match (path.strip_prefix("~/"), &places.home) {
+                (Some(rest), Some(home)) => Some(home.join(rest)),
+                _ => Some(path.into()),
+            },
+        }
+    }
 
     /// A call's heading as the transcript names it: `Explored …`, `Read …`.
     pub fn tool_heading(name: &str, args: &str, places: &Places) -> Line<'static> {
@@ -3117,17 +3133,12 @@ impl Ui {
                     |name| format!("session name: {name}"),
                 ));
             };
-            let name = if name == "-" {
-                None
-            } else {
-                Some(bruh_core::session_store::validate_name(&name)?.to_owned())
-            };
-            if let Some(root) = &self.root {
-                root.cancel_maintenance();
-            }
-            self.name_saves
-                .push(path, name.clone(), self.session_name.clone())?;
-            self.session_name = name;
+            self.session_name = self.name_saves.rename(
+                path,
+                &name,
+                self.session_name.clone(),
+                self.root.as_ref(),
+            )?;
             Ok(self.session_name.as_ref().map_or_else(
                 || "session name cleared".into(),
                 |name| format!("session named: {name}"),
@@ -3328,16 +3339,7 @@ impl Ui {
     /// nothing is home, `-` is where the last move came from, `~` is home.
     /// A relative path stays relative; core resolves it when the move applies.
     fn directory(&self, typed: Option<&str>) -> Option<std::path::PathBuf> {
-        let home = self.places.home.clone();
-        match typed {
-            None => home,
-            Some("-") => self.previous_dir.clone(),
-            Some("~") => home,
-            Some(path) => match (path.strip_prefix("~/"), home) {
-                (Some(rest), Some(home)) => Some(home.join(rest)),
-                _ => Some(path.into()),
-            },
-        }
+        kit::directory(typed, &self.places, self.previous_dir.as_deref())
     }
 
     /// The root as a row of the agents panel, from what the status bar knows.

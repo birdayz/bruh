@@ -12,6 +12,7 @@ use bruh_proto::pb;
 use bruh_tui::Palette;
 use bruh_tui::kit::{self, Places};
 use bruh_tui::link::{self, Change, News};
+use bruh_tui::names;
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -73,6 +74,7 @@ enum SelectionEdge {
         block: usize,
         logical: u32,
         byte: usize,
+        text: String,
     },
     Decoration(Pos),
 }
@@ -147,8 +149,10 @@ pub enum Action {
         generation: u64,
         path: PathBuf,
     },
-    /// Stop the running turn.
+    /// Stop the running turn or cancel idle maintenance.
     Stop,
+    /// Enter in the empty composer: retry if disconnected.
+    RetryConnection,
     Quit,
     QuitStop,
     QuitBackground,
@@ -213,8 +217,11 @@ pub struct App {
     /// down from it.
     window_turn: usize,
     pub look: Look,
+    pub previous_dir: Option<std::path::PathBuf>,
     pub status: Status,
     pub title: Option<String>,
+    pub(crate) title_revision: u64,
+    pub(crate) name_saves: names::Saves,
     pub composer: Composer,
     session_drafts: HashMap<PathBuf, Composer>,
     pub switching: bool,
@@ -250,7 +257,6 @@ pub struct App {
     pub turn_started: Option<Instant>,
     turn_base: pb::Cost,
     turn_tools: usize,
-    last_usage: Option<pb::StepUsage>,
     pub mouse: bool,
     pub hover: Option<usize>,
     /// Output arrived below while scrolled up.
@@ -374,6 +380,7 @@ impl App {
             stream_rows: 0,
             turn: 0,
             window_turn: 0,
+            previous_dir: None,
             look: Look {
                 places,
                 palette: seed.palette,
@@ -390,6 +397,8 @@ impl App {
                 activity: None,
             },
             title: None,
+            title_revision: 0,
+            name_saves: names::Saves::new(None),
             composer: Composer::default(),
             session_drafts: HashMap::new(),
             switching: false,
@@ -417,7 +426,6 @@ impl App {
             turn_started: None,
             turn_base: pb::Cost::default(),
             turn_tools: 0,
-            last_usage: None,
             mouse: true,
             hover: None,
             unseen: false,
@@ -463,10 +471,12 @@ impl App {
         &mut self,
         items: &[pb::Entry],
         first_turn: usize,
+        live_tail: bool,
     ) -> (Vec<Block>, HashMap<String, usize>, usize) {
         let mut out: Vec<Block> = Vec::new();
         let mut tools: HashMap<String, usize> = HashMap::new();
         let mut turn = first_turn;
+        let mut tail_start = 0;
         for entry in items {
             if entry.failed_attempt == Some(true) {
                 continue;
@@ -485,6 +495,7 @@ impl App {
                     let origin = origin_of(m);
                     if origin.is_none() {
                         turn += 1;
+                        tail_start = out.len() + 1;
                     }
                     Kind::User {
                         text: m.text.clone(),
@@ -526,8 +537,9 @@ impl App {
             let id = self.id();
             out.push(Block::new(id, kind));
         }
-        // A call whose result never came: its turn ended without one.
-        for block in &mut out {
+        // Unanswered calls in finished turns stopped without a result.
+        let finished = if live_tail { tail_start } else { out.len() };
+        for block in &mut out[..finished] {
             if let Kind::Tool(tool) = &mut block.kind
                 && tool.result.is_none()
             {
@@ -542,7 +554,8 @@ impl App {
     pub fn load(&mut self, items: &[pb::Entry], human_turns: usize) {
         let shown = items.iter().filter(|e| is_human(e)).count();
         self.window_turn = human_turns.saturating_sub(shown);
-        let (blocks, tools, turn) = self.build(items, self.window_turn);
+        let (blocks, tools, turn) =
+            self.build(items, self.window_turn, self.running_turn.is_some());
         self.blocks = blocks;
         self.tools = tools;
         self.turn = turn;
@@ -558,7 +571,7 @@ impl App {
     pub fn prepend(&mut self, items: &[pb::Entry]) {
         let human = items.iter().filter(|e| is_human(e)).count();
         let first = self.window_turn.saturating_sub(human);
-        let (mut blocks, tools, _) = self.build(items, first);
+        let (mut blocks, tools, _) = self.build(items, first, false);
         self.window_turn = first;
         let shift = blocks.len();
         if shift == 0 {
@@ -592,6 +605,7 @@ impl App {
     /// A replacement snapshot: after falling behind, a reconnect, a switch.
     pub fn recover(&mut self, recovery: &link::Recovery, path: Option<&Path>) {
         if let Some(previous) = &recovery.switch_from {
+            self.previous_dir = None;
             self.sidebar.reset();
             let next = path
                 .and_then(|path| self.session_drafts.remove(path))
@@ -623,6 +637,10 @@ impl App {
             ));
         }
         self.switching = false;
+        if self.running_turn != recovery.running_turn || recovery.switch_from.is_some() {
+            self.turn_started = recovery.running_turn.map(|_| Instant::now());
+        }
+        self.running_turn = recovery.running_turn;
         self.load(&recovery.items, recovery.human_turns);
         self.anims.clear();
         self.hover = None;
@@ -640,18 +658,16 @@ impl App {
         self.status_update(&recovery.status, false);
         self.turn_base = self.status.cost.clone();
         self.turn_tools = 0;
-        self.last_usage = None;
-        if self.running_turn != recovery.running_turn || recovery.switch_from.is_some() {
-            self.turn_started = recovery.running_turn.map(|_| Instant::now());
-        }
-        self.running_turn = recovery.running_turn;
         if !recovery.streaming_reasoning.is_empty() {
             self.think_delta(&recovery.streaming_reasoning);
         }
         if !recovery.streaming_text.is_empty() {
             self.text_delta(&recovery.streaming_text);
         }
-        self.title = recovery.title.clone();
+        self.title = path
+            .and_then(|path| self.name_saves.desired(path))
+            .unwrap_or_else(|| recovery.title.clone());
+        self.title_revision = recovery.title_revision;
     }
 
     // -------------------------------------------------------------- live news
@@ -675,7 +691,7 @@ impl App {
         self.blocks.len() - 1
     }
 
-    pub fn news(&mut self, news: News) {
+    pub fn news(&mut self, news: News, selected: impl FnOnce() -> pb::InboxSnapshot) {
         match news {
             News::Started(turn) => {
                 self.running_turn = Some(turn);
@@ -684,8 +700,20 @@ impl App {
                 self.turn_tools = 0;
             }
             News::Root(change) => self.change(change),
-            News::Title { title, .. } => {
-                self.title = (!title.title.is_empty()).then(|| title.title.clone());
+            News::Title {
+                path,
+                generation,
+                title,
+            } => {
+                let selected = selected();
+                if Path::new(&selected.session_path) == path.as_path()
+                    && selected.generation == generation
+                    && title.revision > self.title_revision
+                    && self.name_saves.desired(&path).is_none()
+                {
+                    self.title = (!title.title.is_empty()).then_some(title.title);
+                    self.title_revision = title.revision;
+                }
             }
             News::Switch(progress) => match progress.state.as_known() {
                 Some(pb::SessionSwitchState::Preparing | pb::SessionSwitchState::Closing) => {
@@ -795,24 +823,6 @@ impl App {
             ))));
             self.tools.insert(id.clone(), at);
         }
-        if live
-            && let Some(usage) = status.last_step_usage.as_option()
-            && !usage.auxiliary
-            && self.last_usage.as_ref() != Some(usage)
-        {
-            self.last_usage = Some(usage.clone());
-            let elapsed = usage
-                .elapsed_ns
-                .map(Duration::from_nanos)
-                .unwrap_or(Duration::from_millis(usage.elapsed_ms));
-            let ttft = usage
-                .ttft_ns
-                .map(Duration::from_nanos)
-                .or(usage.ttft_ms.map(Duration::from_millis));
-            // Each step's own row is noise here: the turn's footer sums
-            // the steps and the status bar keeps the session's totals.
-            let _ = (elapsed, ttft);
-        }
         if live && let Some(finished) = status.action_finished.as_option() {
             self.action_finished(finished);
         }
@@ -855,17 +865,17 @@ impl App {
                 )
             }
             Finished::Name(name) if name.is_empty() => "session name cleared".into(),
-            Finished::Name(name) => {
-                self.title = Some(name.clone());
-                format!("session named: {name}")
-            }
+            Finished::Name(name) => format!("session named: {name}"),
             Finished::Compact(compact) if compact.compacted => format!(
                 "compacted: {} → {} tokens",
                 bruh_core::fmt::abbrev(compact.before),
                 bruh_core::fmt::abbrev(compact.after)
             ),
             Finished::Compact(_) => "nothing to compact".into(),
-            Finished::Directory(directory) => format!("cd {}", directory.cwd),
+            Finished::Directory(directory) => {
+                self.previous_dir = Some(directory.previous.clone().into());
+                format!("cd {}", directory.cwd)
+            }
         });
     }
 
@@ -1109,6 +1119,28 @@ impl App {
                 .collect(),
             gap: false,
         });
+    }
+
+    pub(crate) fn name_saved(&mut self, saved: names::Saved, path: Option<&Path>) {
+        let selected = path == Some(saved.path());
+        if selected && let Some(revision) = saved.revision {
+            self.title_revision = self.title_revision.max(revision);
+        }
+        if let Some((_, name)) = self.name_saves.apply(&saved)
+            && selected
+        {
+            self.title = name;
+            if saved.result.is_ok() {
+                self.message = Some(self.title.as_ref().map_or_else(
+                    || "session name cleared".into(),
+                    |title| format!("session named: {title}"),
+                ));
+                self.dirty = true;
+            }
+        }
+        if let Err(error) = saved.result {
+            self.diagnostic(format!("session name not saved: {error}"));
+        }
     }
 
     /// A notice from the terminal's own host, not the conversation.
@@ -1430,15 +1462,14 @@ impl App {
         if pos.block >= self.blocks.len() {
             return None;
         }
+        let layout = self.layout(pos.block);
         Some(
-            match self
-                .layout(pos.block)
-                .piece(pos.row, pos.col, pos.col.saturating_add(1))
-            {
+            match layout.piece(pos.row, pos.col, pos.col.saturating_add(1)) {
                 Some((logical, start, stop)) => SelectionEdge::Text {
                     block: pos.block,
                     logical,
                     byte: if end { stop } else { start },
+                    text: layout.logical[logical as usize].clone(),
                 },
                 None => SelectionEdge::Decoration(pos),
             },
@@ -1446,12 +1477,13 @@ impl App {
     }
 
     fn screen_pos(&mut self, edge: SelectionEdge, end: bool) -> Option<Pos> {
-        let (block, logical, byte) = match edge {
+        let (block, logical, byte, text) = match edge {
             SelectionEdge::Text {
                 block,
                 logical,
                 byte,
-            } => (block, logical, byte),
+                text,
+            } => (block, logical, byte, text),
             SelectionEdge::Decoration(mut pos) => {
                 pos.row = pos
                     .row
@@ -1460,12 +1492,15 @@ impl App {
             }
         };
         let layout = self.layout(block);
+        // A rendered table row can have different text at the same logical index.
+        if layout.logical.get(logical as usize)? != &text {
+            return None;
+        }
         let row = source_row(layout, logical, byte, end)?;
         let r = &layout.rows[row];
         let from = r.src.0 as usize;
         let through = byte.clamp(from, r.src.1 as usize);
-        let col =
-            usize::from(r.col) + wrap::width(&layout.logical[logical as usize][from..through]);
+        let col = usize::from(r.col) + wrap::width(text.get(from..through)?);
         Some(Pos {
             block,
             row,
@@ -1729,7 +1764,10 @@ impl App {
     // ----------------------------------------------------------------- input
 
     pub fn event(&mut self, event: Event) -> Action {
-        self.dirty = true;
+        // The transcript mouse handler decides whether its event needs a redraw.
+        if self.overlay.is_some() || !matches!(event, Event::Mouse(_)) {
+            self.dirty = true;
+        }
         if let Some(host) = &mut self.overlay {
             let step = match event {
                 Event::Key(key) => host.key(key),
@@ -1898,6 +1936,9 @@ impl App {
                     self.message = Some("stopping…".into());
                     return Action::Stop;
                 }
+                if self.focus == Focus::Composer {
+                    return Action::Stop;
+                }
                 self.focus = Focus::Composer;
                 return Action::None;
             }
@@ -1919,7 +1960,11 @@ impl App {
             KeyCode::Enter => {
                 let text = self.composer.text().to_string();
                 if text.trim().is_empty() {
-                    return Action::None;
+                    return if key.modifiers.is_empty() {
+                        Action::RetryConnection
+                    } else {
+                        Action::None
+                    };
                 }
                 if let Some(line) = text.trim().strip_prefix(':') {
                     self.composer.clear();
@@ -2058,6 +2103,8 @@ impl App {
     }
 
     pub fn mouse(&mut self, mouse: MouseEvent) -> Action {
+        let was_dirty = self.dirty;
+        self.dirty = true;
         let (x, y) = (mouse.column, mouse.row);
         if self.panel_open && self.map.sidebar.contains((x, y).into()) {
             match mouse.kind {
@@ -2206,11 +2253,11 @@ impl App {
             MouseEventKind::Moved => {
                 let hover = self.pos_at(x, y, false).map(|pos| pos.block);
                 if hover == self.hover {
-                    self.dirty = false;
+                    self.dirty = was_dirty;
                 }
                 self.hover = hover;
             }
-            _ => self.dirty = false,
+            _ => self.dirty = was_dirty,
         }
         Action::None
     }
@@ -2221,6 +2268,8 @@ impl App {
             return;
         }
         self.scroll_by(self.autoscroll * 2);
+        // The selection can change even if the viewport is already at an edge.
+        self.dirty = true;
         if let (Some(press), Some(selection)) = (self.press, &mut self.selection) {
             selection.anchor = press;
             selection.head = if self.autoscroll < 0 {
@@ -2243,8 +2292,8 @@ impl App {
         !self.anims.is_empty() || self.pending_scroll != 0
     }
 
-    /// Messages typed while a turn runs wait in the queue.
-    pub fn exit_ready(&self) -> bool {
-        self.quit.requested && self.running_turn.is_none()
+    /// A stop must finish before quitting, unless the host cannot answer.
+    pub fn exit_ready(&self, offline: bool) -> bool {
+        self.quit.requested && (self.running_turn.is_none() || offline)
     }
 }

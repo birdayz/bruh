@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use bruh_proto::pb;
-use bruh_tui::link;
 use bruh_tui::{BrowserGraphics, BrowserWake, ExitRequest, FinalSession, Keys, Options};
+use bruh_tui::{link, names};
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::future::BoxFuture;
 use ratatui::Terminal;
@@ -57,7 +57,7 @@ impl Screen {
         run(self, start, root, opts, true).await
     }
 
-    /// Quitting an attached conversation only lets go of it.
+    /// Quitting an attached conversation stops its turn if connected.
     pub async fn run_attached(
         self,
         start: link::Start,
@@ -73,6 +73,16 @@ async fn next_news(root: &mut Option<link::Root>) -> Option<link::News> {
         Some(root) => root.news.recv().await,
         None => std::future::pending().await,
     }
+}
+
+async fn next_connection(
+    watch: &mut Option<tokio::sync::watch::Receiver<link::ConnectionState>>,
+) -> Option<link::ConnectionState> {
+    let Some(watch) = watch else {
+        return std::future::pending().await;
+    };
+    watch.changed().await.ok()?;
+    Some(watch.borrow_and_update().clone())
 }
 
 async fn next_recovery(
@@ -192,7 +202,11 @@ impl Handles {
                 None => return app.message = Some("no providers to pick from".into()),
             },
             Panel::Sessions => match self.sessions.clone() {
-                Some(store) => Box::new(o::Sessions::open(store, self.inbox.snapshot())),
+                Some(store) => Box::new(o::Sessions::open(
+                    store,
+                    self.inbox.snapshot(),
+                    app.name_saves.written(),
+                )),
                 None => return app.message = Some("session storage is disabled".into()),
             },
             Panel::Skills => Box::new(o::Skills::open(self.commands.clone())),
@@ -245,7 +259,7 @@ impl Handles {
     }
 
     /// A `:` command for the root's queue or the session.
-    fn command(&self, app: &mut App, command: commands::Command) {
+    fn command(&self, app: &mut App, command: commands::Command, root: Option<&link::Root>) {
         use commands::Command;
         use link::ActionKind;
         let queue = |kind| self.inbox.push_action(link::action(kind));
@@ -257,44 +271,31 @@ impl Handles {
             Command::Effort(level) => queue(ActionKind::Effort(level)),
             Command::GenerateName => queue(ActionKind::GenerateName(true)),
             Command::Cd(dir) => {
-                let home = app.look.places.home.clone();
-                let dir = match (dir.as_deref(), home) {
-                    (None | Some("~"), Some(home)) => Some(home),
-                    (Some(path), Some(home)) if path.starts_with("~/") => {
-                        Some(home.join(&path[2..]))
-                    }
-                    (Some(path), _) => Some(path.into()),
-                    (None, None) => None,
-                };
-                match dir {
+                let typed = dir.as_deref();
+                match bruh_tui::kit::directory(typed, &app.look.places, app.previous_dir.as_deref())
+                {
                     Some(dir) => queue(ActionKind::ChangeDirectory(dir.display().to_string())),
+                    None if typed == Some("-") => {
+                        app.message = Some("E186: No previous directory".into());
+                    }
                     None => app.message = Some("cd: no home directory".into()),
                 }
             }
             Command::Pwd => app.message = Some(app.status.cwd.clone()),
             Command::Name(name) => {
-                let Some(sessions) = self.sessions.clone() else {
-                    return app.message = Some("session storage is disabled".into());
-                };
-                let Some(shown) = sessions.shown() else {
-                    return app.message = Some("no saved session to name yet".into());
-                };
-                let title = if name == "-" { String::new() } else { name };
-                let rename = sessions.rename(pb::RenameConversationRequest {
-                    id: shown.id.clone(),
-                    title: title.clone(),
-                    ..Default::default()
+                let result = self
+                    .inbox
+                    .session_path()
+                    .ok_or_else(|| anyhow::anyhow!("no session to name"))
+                    .and_then(|path| app.name_saves.rename(path, &name, app.title.clone(), root));
+                app.message = Some(match result {
+                    Ok(title) => {
+                        app.title = title;
+                        "saving session name…".into()
+                    }
+                    Err(error) => format!("{error:#}"),
                 });
-                // The connection's title news follows; the name shows at once.
-                tokio::spawn(async move {
-                    let _ = rename.await;
-                });
-                app.title = (!title.is_empty()).then(|| title.clone());
-                app.message = Some(if title.is_empty() {
-                    "session name cleared".into()
-                } else {
-                    format!("session named: {title}")
-                });
+                app.dirty = true;
             }
             Command::Open(_)
             | Command::Fork
@@ -380,6 +381,7 @@ async fn run(
         tasks: start_tasks,
         mut task_news,
         mut panel,
+        connection,
         recoveries,
         earlier,
         ..
@@ -395,6 +397,13 @@ async fn run(
         status,
         palette,
     });
+    app.name_saves = names::Saves::new(opts.sessions.clone());
+    if let Some(shown) = opts.sessions.as_ref().and_then(|sessions| sessions.shown())
+        && shown.path.as_deref().map(Path::new) == inbox.session_path().as_deref()
+    {
+        app.title = shown.name.filter(|name| !name.is_empty());
+        app.title_revision = shown.revision;
+    }
     app.load(&items, human_turns);
     app.replace_panel(panel.borrow_and_update().clone());
     drop(items);
@@ -414,14 +423,26 @@ async fn run(
         mcp_control: opts.mcp_control.clone(),
     };
     let mut recoveries = recoveries;
+    let mut connection_watch = connection.as_ref().map(|connection| connection.subscribe());
+    let offline = || {
+        connection
+            .as_ref()
+            .is_some_and(|connection| !connection.state().is_connected())
+    };
+    let stop = |root: &Option<link::Root>, app: &App| {
+        if !offline() {
+            stop_root(root, app);
+        }
+    };
     let mut exit = opts.exit.take();
     let mut notices = opts.notices.take();
     let daemon = opts.daemon.clone();
 
     let Screen {
         mut terminal,
-        guard,
+        mut guard,
     } = screen;
+    guard.start_input()?;
     let mut keys = Keys::start();
     let mut browser_graphics = BrowserGraphics::default();
     let mut root = Some(root);
@@ -431,6 +452,9 @@ async fn run(
 
     if let Ok(size) = terminal.size() {
         app.resize(size.width);
+    }
+    if offline() {
+        app.diagnostic("disconnected · Enter retries".into());
     }
     paint(&mut terminal, &mut app)?;
     app.live = true;
@@ -449,7 +473,7 @@ async fn run(
                 &mut panel,
             );
         }
-        if app.exit_ready() {
+        if app.exit_ready(offline()) {
             break;
         }
         let now = Instant::now();
@@ -493,11 +517,11 @@ async fn run(
             },
             news = next_news(&mut root) => match news {
                 Some(news) => {
-                    app.news(news);
+                    app.news(news, || inbox.snapshot());
                     // Everything already waiting goes into the same frame.
                     if let Some(root) = &mut root {
                         while let Ok(news) = root.news.try_recv() {
-                            app.news(news);
+                            app.news(news, || inbox.snapshot());
                         }
                     }
                 }
@@ -507,6 +531,15 @@ async fn run(
                 apply_recovery(
                     &mut app, &mut root, &mut earlier, recovery, inbox.session_path().as_deref(), &mut panel,
                 );
+            }
+            Some(state) = next_connection(&mut connection_watch) => {
+                // Also wake a quit that was waiting for a turn end when the link dropped.
+                let message = match state {
+                    link::ConnectionState::Connected => "reconnected to the daemon",
+                    link::ConnectionState::Reconnecting { .. } => "disconnected · Enter retries",
+                    link::ConnectionState::Lost { .. } => "connection lost · Enter retries",
+                };
+                app.diagnostic(message.into());
             }
             Ok(()) = panel.changed() => {
                 app.replace_panel(panel.borrow_and_update().clone());
@@ -520,6 +553,9 @@ async fn run(
                     Err(error) => app.message = Some(format!("Fork: {error:#}")),
                 }
                 app.dirty = true;
+            }
+            Some(saved) = app.name_saves.rx.recv() => {
+                app.name_saved(saved, inbox.session_path().as_deref());
             }
             Some(items) = next_earlier(&mut earlier) => app.prepend(&items),
             Some(request) = next_exit(&mut exit) => {
@@ -560,6 +596,19 @@ async fn run(
         }
         match action {
             Action::None => {}
+            Action::RetryConnection => {
+                if let Some(connection) = connection.as_ref().filter(|_| offline()) {
+                    connection.retry();
+                    app.diagnostic("retrying the daemon now".into());
+                }
+            }
+            Action::Submit(text) if offline() => {
+                app.composer.paste(&text);
+                if let Some(connection) = &connection {
+                    connection.retry();
+                }
+                app.diagnostic("retrying the daemon · draft kept".into());
+            }
             Action::Submit(text) if app.switching => {
                 app.composer.paste(&text);
                 app.message = Some("switching sessions…".into());
@@ -633,7 +682,7 @@ async fn run(
                         }
                         news = next_news(&mut root) => {
                             if let Some(news) = news {
-                                app.news(news);
+                                app.news(news, || inbox.snapshot());
                                 BrowserWake::Redraw
                             } else {
                                 departure = BrowserDeparture::TerminalGone;
@@ -693,9 +742,16 @@ async fn run(
                 terminal.clear()?;
                 app.dirty = true;
             }
-            Action::Stop => stop(&root, &app),
+            Action::Stop => {
+                if offline() {
+                    app.diagnostic("disconnected · cannot stop".into());
+                } else {
+                    stop(&root, &app);
+                }
+            }
             Action::Quit => {
-                let probe = match (&daemon, owned && app.running_turn.is_some()) {
+                let can_background = owned && !offline() && app.running_turn.is_some();
+                let probe = match (&daemon, can_background) {
                     (Some(probe), true) => probe().await,
                     _ => false,
                 };
@@ -733,7 +789,7 @@ async fn run(
             Action::CycleEffort => {
                 inbox.push_action(link::action(link::ActionKind::CycleEffort(true)));
             }
-            Action::Command(command) => handles.command(&mut app, command),
+            Action::Command(command) => handles.command(&mut app, command, root.as_ref()),
             Action::ToggleMouse => {
                 app.mouse = !app.mouse;
                 guard.mouse(app.mouse);
@@ -748,6 +804,8 @@ async fn run(
     }
 
     drop(pending_fork);
+    let name_saves = std::mem::replace(&mut app.name_saves, names::Saves::new(None));
+    let name_errors = name_saves.finish().await;
     let snapshot = inbox.snapshot();
     let effort = (app.status.effort != "default").then(|| app.status.effort.clone());
     let final_session = FinalSession {
@@ -762,12 +820,12 @@ async fn run(
     let columns = terminal.size().map(|size| size.width).unwrap_or(100);
     drop(terminal);
     drop(guard);
-    write_scrollback(&mut app, columns);
+    write_scrollback(&mut app, columns, name_errors);
     Ok(final_session)
 }
 
 /// Stop the running turn; idle, cancel what the host does meanwhile.
-fn stop(root: &Option<link::Root>, app: &App) {
+fn stop_root(root: &Option<link::Root>, app: &App) {
     if let Some(root) = root {
         match app.running_turn {
             Some(turn) => root.stop(turn),
@@ -778,7 +836,7 @@ fn stop(root: &Option<link::Root>, app: &App) {
 
 /// The transcript's last rows to the normal screen, where they join native
 /// scrollback as the inline terminal's do, and a line saying what happened.
-fn write_scrollback(app: &mut App, columns: u16) {
+fn write_scrollback(app: &mut App, columns: u16, name_errors: Vec<String>) {
     let rows = match std::env::var("BRUH_FULLSCREEN_SCROLLBACK").ok().as_deref() {
         Some("all") => usize::MAX,
         Some(n) => n.parse().unwrap_or(EXIT_ROWS),
@@ -806,6 +864,10 @@ fn write_scrollback(app: &mut App, columns: u16) {
             let (bar, line) = draw::row_spans(row);
             let _ = term::write_row(&mut out, bar, line);
         }
+    }
+    for error in name_errors {
+        let line = ratatui::text::Line::raw(format!("session name not saved: {error}"));
+        let _ = term::write_row(&mut out, None, &line);
     }
     // The resume hint follows from the caller; the run's numbers are the
     // footers' and the status bar's.

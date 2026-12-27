@@ -1,8 +1,9 @@
 # Session panel
 
-**implemented (web).** The session panel is the web client's right-hand
-column: the conversation's agents as a live tree, then sections the agents
-publish to keep the human posted (plans, counts, findings). Agents publish
+**Implemented in the web client and the full-screen terminal.** Agents publish
+sections to keep the human posted (plans, counts, findings). The web client
+shows them below the live agents tree in the right-hand column. The full-screen
+terminal shows them separately from the agents view. Agents publish
 data in a closed block vocabulary, never markup. Each frontend decides how to
 draw it.
 

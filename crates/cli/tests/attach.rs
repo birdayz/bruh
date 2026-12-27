@@ -29,6 +29,25 @@ fn until_shown(pty: &mut Pty, text: &str) {
 }
 
 #[test]
+fn fullscreen_can_interrupt_an_unresponsive_host_during_startup() {
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("waiting.sock");
+    // Accept connections into the backlog but never answer GetAccount.
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_bruh"));
+    cmd.args(["--fullscreen", "--attach", "--socket"])
+        .arg(socket)
+        .env("HOME", home.path())
+        .current_dir(home.path());
+    let mut pty = Pty::spawn(cmd, 100, 25).unwrap();
+    until_shown(&mut pty, "opening the session");
+    assert!(pty.vt.styled_document().2.is_some());
+    pty.send(key::CTRL_C);
+    pty.wait_for_exit(Duration::from_secs(5));
+    assert!(pty.vt.styled_document().2.is_none());
+}
+
+#[test]
 fn interactive_terminal_automatically_attaches_to_a_running_daemon() {
     let daemon = Daemon::start(r#"{"steps":[{"text":"Automatic attachment works."}]}"#);
     let mut pty = daemon.auto_terminal(&[]);
@@ -500,6 +519,59 @@ fn the_attached_picker_refuses_a_standalone_writer_without_losing_its_old_sessio
     }
 }
 
+/// Drop a terminal's transport without stopping the daemon it is watching.
+struct Relay {
+    path: PathBuf,
+    hold: tokio_util::sync::CancellationToken,
+    stop: tokio_util::sync::CancellationToken,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Relay {
+    fn start(daemon: &Daemon) -> Self {
+        let path = daemon.dir.join("proxy.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let stop = tokio_util::sync::CancellationToken::new();
+        let hold = tokio_util::sync::CancellationToken::new();
+        let token = stop.clone();
+        let pause = hold.clone();
+        let target = daemon.socket.clone();
+        let task = tokio::spawn(async move {
+            let mut connections = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    accepted = listener.accept() => {
+                        let (mut incoming, _) = accepted.unwrap();
+                        let mut backend = tokio::net::UnixStream::connect(&target).await.unwrap();
+                        let pause = pause.clone();
+                        connections.spawn(async move {
+                            tokio::select! {
+                                biased;
+                                _ = pause.cancelled() => std::future::pending::<()>().await,
+                                _ = tokio::io::copy_bidirectional(&mut incoming, &mut backend) => {}
+                            }
+                        });
+                    }
+                }
+            }
+            connections.abort_all();
+            while connections.join_next().await.is_some() {}
+        });
+        Self {
+            path,
+            hold,
+            stop,
+            task,
+        }
+    }
+
+    async fn disconnect(self) {
+        self.stop.cancel();
+        self.task.await.unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn losing_the_connection_shows_it_quits_at_once_and_keeps_daemon_work_alive() {
     let daemon = Daemon::start(
@@ -508,29 +580,8 @@ async fn losing_the_connection_shows_it_quits_at_once_and_keeps_daemon_work_aliv
         {"text":"Finished after connection loss."}
     ]}"#,
     );
-    let proxy = daemon.dir.join("proxy.sock");
-    let listener = tokio::net::UnixListener::bind(&proxy).unwrap();
-    let stop = tokio_util::sync::CancellationToken::new();
-    let token = stop.clone();
-    let target = daemon.socket.clone();
-    let relay = tokio::spawn(async move {
-        let mut connections = tokio::task::JoinSet::new();
-        loop {
-            tokio::select! {
-                _ = token.cancelled() => break,
-                accepted = listener.accept() => {
-                    let (mut incoming, _) = accepted.unwrap();
-                    let mut backend = tokio::net::UnixStream::connect(&target).await.unwrap();
-                    connections.spawn(async move {
-                        let _ = tokio::io::copy_bidirectional(&mut incoming, &mut backend).await;
-                    });
-                }
-            }
-        }
-        connections.abort_all();
-        while connections.join_next().await.is_some() {}
-    });
-    let mut pty = daemon.terminal(&["--socket", proxy.to_str().unwrap()]);
+    let relay = Relay::start(&daemon);
+    let mut pty = daemon.terminal(&["--socket", relay.path.to_str().unwrap()]);
     pty.until_within(Duration::from_secs(20), |vt| vt.prompt().is_some());
     pty.type_text("hold this turn through a connection loss");
     pty.send(key::ENTER);
@@ -543,8 +594,7 @@ async fn losing_the_connection_shows_it_quits_at_once_and_keeps_daemon_work_aliv
         );
         pty.pump_for(Duration::from_millis(50));
     }
-    stop.cancel();
-    relay.await.unwrap();
+    relay.disconnect().await;
     // Nothing listens on the relay any more: the terminal says so, keeps
     // trying, and keeps the turn it last saw rather than ending it.
     // Why it was lost, or — when the first attempt failed before the terminal
@@ -575,6 +625,64 @@ async fn losing_the_connection_shows_it_quits_at_once_and_keeps_daemon_work_aliv
     until_shown(&mut again, "Finished after connection loss.");
     again.send(key::CTRL_D);
     again.wait_for_exit(Duration::from_secs(20));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fullscreen_quit_detaches_when_the_connection_drops_before_or_after_quit() {
+    for quit_first in [false, true] {
+        let daemon = Daemon::start(
+            r#"{"steps":[
+                {"text":"Completed before the outage."},
+                {"calls":[{"id":"held","name":"bash","args":"{\"command\":\"touch fullscreen-held; while [ ! -e fullscreen-release ]; do sleep 0.02; done\"}"}]},
+                {"text":"Finished after fullscreen detached."}
+            ]}"#,
+        );
+        let relay = Relay::start(&daemon);
+        let mut pty = daemon.terminal(&["--fullscreen", "--socket", relay.path.to_str().unwrap()]);
+        pty.until(|vt| vt.screen().contains("Message bruh") && vt.screen().contains(" idle "));
+        assert!(pty.vt.styled_document().2.is_some());
+        pty.type_text("complete one fullscreen turn");
+        pty.send(key::ENTER);
+        until_shown(&mut pty, "Completed before the outage.");
+        pty.type_text("hold this fullscreen turn");
+        pty.send(key::ENTER);
+        until_file(&mut pty, &daemon.dir.join("fullscreen-held"));
+        pty.until_volatile(|vt| vt.screen().contains("interrupt"));
+
+        if quit_first {
+            // Keep the connection open but hold its bytes so neither the stop
+            // nor its reply can pass. Lose the link only once quit is waiting.
+            relay.hold.cancel();
+            pty.send(key::CTRL_D);
+            pty.until_volatile(|vt| vt.screen().contains("stopping the turn before quitting"));
+        }
+        relay.disconnect().await;
+        if !quit_first {
+            pty.until_volatile(|vt| vt.screen().contains("disconnected · Enter retries"));
+            pty.send(key::ESC);
+            pty.until_volatile(|vt| vt.screen().contains("disconnected · cannot stop"));
+            pty.send(key::CTRL_D);
+        }
+        assert!(pty.wait_for_exit(Duration::from_secs(20)).success());
+        assert!(pty.vt.styled_document().2.is_none());
+        let written = pty.written();
+        assert!(written.contains("\x1b[?2004l"));
+        assert!(written.contains("\x1b[?1006l"));
+        assert!(
+            pty.vt
+                .transcript()
+                .join("\n")
+                .contains("Completed before the outage.")
+        );
+
+        // The daemon, not this terminal, still owns the original turn.
+        std::fs::write(daemon.dir.join("fullscreen-release"), "release").unwrap();
+        let journal = journal_with_input(&daemon, "hold this fullscreen turn");
+        let mut again = daemon.terminal(&["--resume", journal.to_str().unwrap()]);
+        until_shown(&mut again, "Finished after fullscreen detached.");
+        again.send(key::CTRL_D);
+        assert!(again.wait_for_exit(Duration::from_secs(20)).success());
+    }
 }
 
 #[test]

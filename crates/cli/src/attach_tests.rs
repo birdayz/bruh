@@ -515,9 +515,8 @@ async fn the_browser_view_shows_the_browsers_watch_lists() {
         .unwrap();
     applied.await.unwrap();
 
-    // Navigating the terminal does not move a browser already open. The
-    // following handle sees the new route; the modal cannot acquire its
-    // statuses or send input/handback there.
+    // The following handle sees the new route; the pinned modal does not
+    // see browsers from that conversation.
     browser.link.state.lock().unwrap().id = "different-conversation".into();
     assert_eq!(browser.agents(), ["worker"]);
     assert!(pinned.agents().is_empty());

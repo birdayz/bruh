@@ -24,7 +24,8 @@ enum Job {
     Barrier(tokio::sync::oneshot::Sender<()>),
 }
 
-pub(crate) struct Saved {
+/// The result of one metadata write, to be folded by the terminal.
+pub struct Saved {
     request: Request,
     before: Option<Option<String>>,
     pub result: Result<Option<String>, String>,
@@ -66,7 +67,8 @@ struct Pending {
     confirmed: Option<String>,
 }
 
-pub(crate) struct Saves {
+/// Ordered session-name writes and their optimistic labels.
+pub struct Saves {
     tx: mpsc::UnboundedSender<Job>,
     pub rx: mpsc::UnboundedReceiver<Saved>,
     worker: Option<tokio::task::JoinHandle<()>>,
@@ -126,7 +128,28 @@ impl Saves {
         }
     }
 
-    pub fn push(
+    /// Validate and queue a manual name or a clear (`-`).
+    pub fn rename(
+        &mut self,
+        path: PathBuf,
+        input: &str,
+        confirmed: Option<String>,
+        root: Option<&crate::link::Root>,
+    ) -> Result<Option<String>> {
+        anyhow::ensure!(self.worker.is_some(), "session storage is disabled");
+        let name = if input == "-" {
+            None
+        } else {
+            Some(bruh_core::session_store::validate_name(input)?.to_owned())
+        };
+        if let Some(root) = root {
+            root.cancel_maintenance();
+        }
+        self.push(path, name.clone(), confirmed)?;
+        Ok(name)
+    }
+
+    fn push(
         &mut self,
         path: PathBuf,
         name: Option<String>,
@@ -154,7 +177,7 @@ impl Saves {
 
     /// Resolves once every save queued so far has been written (or failed),
     /// so a catalog read made after it sees them. Without storage, at once.
-    pub fn written(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+    pub fn written(&self) -> impl std::future::Future<Output = ()> + Send + 'static + use<> {
         let (done, wait) = tokio::sync::oneshot::channel();
         let _ = self.tx.send(Job::Barrier(done));
         async move {

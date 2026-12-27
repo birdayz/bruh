@@ -92,6 +92,20 @@ fn a_click_in_cells_lands_on_the_page_point_under_it() {
 }
 
 #[test]
+fn pixel_browser_exit_restores_cell_mouse_only_when_enabled() {
+    let mut out = Vec::new();
+    Mouse::release(&mut out, true, true);
+    assert_eq!(out.as_slice(), b"\x1b[?1016l\x1b[?1006h");
+
+    out.clear();
+    Mouse::release(&mut out, true, false);
+    assert_eq!(
+        out.as_slice(),
+        b"\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l"
+    );
+}
+
+#[test]
 fn pixel_reports_are_taken_as_pixels() {
     let mut panel = fitted(Protocol::Sixel, true);
     panel.mode = Mode::Driving;

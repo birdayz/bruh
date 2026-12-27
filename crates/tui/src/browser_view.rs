@@ -749,18 +749,25 @@ impl Mouse {
         out.flush()?;
         Ok(mouse)
     }
+
+    fn release(out: &mut impl std::io::Write, pixels: bool, restore: bool) {
+        if pixels {
+            let _ = out.write_all(b"\x1b[?1016l");
+            if restore {
+                // Pixel mode can reset cell SGR mode on entry (e.g. Foot).
+                let _ = out.write_all(b"\x1b[?1006h");
+            }
+        }
+        if !restore {
+            let _ = out.write_all(b"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l");
+        }
+        let _ = out.flush();
+    }
 }
 
 impl Drop for Mouse {
     fn drop(&mut self) {
-        let mut out = std::io::stdout();
-        if self.pixels {
-            let _ = out.write_all(b"\x1b[?1016l");
-        }
-        if !self.restore {
-            let _ = out.write_all(b"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l");
-        }
-        let _ = out.flush();
+        Self::release(&mut std::io::stdout(), self.pixels, self.restore);
     }
 }
 

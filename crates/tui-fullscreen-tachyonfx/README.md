@@ -5,7 +5,8 @@ terminal stays inline. Ratatui draws the viewport; tachyonfx adds short effects.
 
 Ctrl-G or `:panel` toggles live session sections, beside the transcript on wide
 screens and over it on narrow ones. Scroll the panel with Alt-↑/↓ or the wheel
-over it. Ctrl-T and Ctrl-B still open the separate agents and tasks views.
+over it. Terminal prompts do not request sections automatically; ask the agent
+to track progress in the session panel. Ctrl-T and Ctrl-B still open the separate agents and tasks views.
 
 ## Shape
 
@@ -84,8 +85,7 @@ Every row earns its place: the transcript, one blank row, the composer card
 (a padding row, the text, and a last row that only says something while a
 turn runs: a pulse, its time, the running tool, Esc interrupt; or while
 typing a `:` command: what fits), and the status bar. No permanent key
-hints: F1 has them; the empty session's screen and the composer's
-placeholder are the only places that point at it.
+hints: F1 has them; the empty session points at it.
 
 ## Startup
 
@@ -116,7 +116,7 @@ On exit the transcript's last 2,000 rows are written to the normal screen
 ## Not here
 
 Provider sign-in from the picker, viewing another agent's conversation,
-secrets, dictation,
+secrets, dictation, prompt history, `--think` expansion,
 `:delivery`, `:diagnostics`, `:scripts`, plugin commands, queued-message
 previews, images, the script call log past what a result itemized
 (`ListExecutionCalls`).

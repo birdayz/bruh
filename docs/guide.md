@@ -105,7 +105,9 @@ Press **Ctrl-G** or type `:panel` to show the session's live progress beside
 the conversation. Scroll it with Alt-↑/↓ or the wheel over the panel. In a
 narrow window it opens over the conversation; Esc closes it. Ctrl-T opens the
 agent tree, Ctrl-B shows background tasks, and Ctrl-N opens the browser.
-Inside the browser Ctrl-G hands control back to the agent.
+Inside the browser Ctrl-G hands control back to the agent. If the panel is
+empty, ask the agent to “track progress in the session panel.” Terminal
+sessions do not ask agents to publish sections automatically.
 
 Drag to copy via OSC 52, or press Alt-M to use your terminal's own selection.
 Press F1 for the key map. The renderer is experimental: for sign-in, secrets,

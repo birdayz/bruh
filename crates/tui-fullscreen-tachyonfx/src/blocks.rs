@@ -362,12 +362,12 @@ fn build(block: &Block, ctx: &Ctx) -> Layout {
             origin,
             activity,
         } => user(&mut b, text, *turn, *origin, activity.as_ref()),
-        Kind::Assistant { text, streaming } => {
+        Kind::Assistant { text, .. } => {
             b.spacer();
             if text.trim().is_empty() {
                 b.deco(Line::styled("…", dim()));
             } else {
-                markdown(&mut b, text, *streaming, ctx);
+                markdown(&mut b, text, ctx);
             }
         }
         Kind::Reasoning {
@@ -487,9 +487,7 @@ fn reasoning(b: &mut Builder, text: &str, streaming: bool, ms: Option<u64>, expa
 
 /// Markdown, each row mapped onto the logical line it shows: laid out once
 /// at the width and once wide, where nothing wraps, and the two matched.
-/// While it streams, every row is its own line: it is laid out again on
-/// every frame, and a selection of it is rarer than its frames.
-fn markdown(b: &mut Builder, text: &str, _streaming: bool, ctx: &Ctx) {
+fn markdown(b: &mut Builder, text: &str, ctx: &Ctx) {
     // Prose past ~120 columns is hard to read; a wider terminal leaves it
     // the room to its right.
     let width = b.width.min(PROSE);
@@ -818,16 +816,9 @@ fn decor_of(line: &Line) -> usize {
 }
 
 fn tool_rows(b: &mut Builder, tool: &Tool, expanded: bool, ctx: &Ctx) {
-    // A call that started a background task returned a receipt, not an
-    // outcome: it reads as started, not done.
-    let background = tool
-        .result
-        .as_ref()
-        .is_some_and(|r| !r.is_error && r.output.contains("\"future_id\""));
     let colour = match &tool.result {
         None if tool.stopped => theme::DIM,
         None => theme::ACCENT,
-        Some(_) if background => theme::ACCENT,
         Some(result) if result.is_error => theme::ERR,
         Some(_) => theme::mix(theme::BG, theme::OK, 0.55),
     };
@@ -842,18 +833,6 @@ fn tool_rows(b: &mut Builder, tool: &Tool, expanded: bool, ctx: &Ctx) {
                 .collect()
         }
         None => running(tool, ctx),
-    };
-    let rows: Vec<Line<'static>> = if background && !expanded {
-        rows.into_iter()
-            .take(1)
-            .chain([Line::from(vec![
-                Span::styled("    started in the background · ", dim()),
-                Span::styled("Ctrl-B", Style::default().fg(theme::ACCENT)),
-                Span::styled(" tasks", dim()),
-            ])])
-            .collect()
-    } else {
-        rows
     };
     let mut rows = rows.into_iter().map(|line| unhook(outdent(line, 2)));
     if let Some(mut head) = rows.next() {
