@@ -50,12 +50,7 @@ impl UsageAccumulator {
         if self.input.is_none() && self.output.is_none() && self.cached.is_none() && self.reasoning.is_none() {
             return None;
         }
-        let usage = self.snapshot();
-        Some(Usage {
-            cached_input: usage.cached_input.min(usage.input),
-            reasoning: usage.reasoning.min(usage.output),
-            ..usage
-        })
+        Some(bounded_usage(self.snapshot()))
     }
 }
 

@@ -120,8 +120,9 @@ measured (including streams ending without `[DONE]`), `408`, `5xx`, and `429`
 with an integer-seconds
 `Retry-After` header of at most 300 seconds are retryable (and that header sets
 the retry deadline). `401` and other `4xx` responses (including `429` without a
-valid `Retry-After` within 300 seconds) are terminal. Interruptions after a
-measured usage update preserve the counts without replaying.
+valid `Retry-After` within 300 seconds) are terminal. An interruption after any supported count,
+including zero, does not replay. Its failure usage bounds cache and reasoning
+counts by the reported totals; details without totals are omitted.
 
 Wire function names and call ids use `[A-Za-z0-9_-]{1,64}`. Tool declarations,
 history calls, and response decoding use `bruh_core::provider::wire_tool_name`
