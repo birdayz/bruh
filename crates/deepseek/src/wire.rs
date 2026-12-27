@@ -227,7 +227,7 @@ impl Accumulator {
     }
 
     pub(crate) fn has_measured_usage(&self) -> bool {
-        self.measured_usage
+        self.usage_counts.has_counts()
     }
 
     /// Fold usage fields without losing details reported before their totals.

@@ -383,9 +383,7 @@ is malformed, or when a nominally completed response contains no usable output.
 The error names the provider and preserves the wire's reason, response id, and
 usage where available. A terminal response with measurable usage returns a
 `ResponseFailure`, so accounting survives even though no successful `Response`
-does. If the transport ends before the terminal marker but usage was already
-measured for the response, the stream still fails and preserves that usage
-instead of retrying as an unmeasured interruption. Reasoning without an assistant answer or tool call is likewise not usable
+does. Reasoning without an assistant answer or tool call is likewise not usable
 output, but an ordinary completed response that says nothing is distinguished
 from a failed or malformed response as described below. Malformed function-call items
 (missing or invalid IDs, names, or argument strings) fail decoding instead of

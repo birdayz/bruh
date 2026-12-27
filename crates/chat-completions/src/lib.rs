@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 pub struct UsageAccumulator {
     input: Option<u64>,
     output: Option<u64>,
-    cached: u64,
-    reasoning: u64,
+    cached: Option<u64>,
+    reasoning: Option<u64>,
 }
 
 impl UsageAccumulator {
@@ -23,18 +23,25 @@ impl UsageAccumulator {
         if let Some(cached) = cached_override
             .or_else(|| chunk["prompt_tokens_details"]["cached_tokens"].as_u64())
         {
-            self.cached = cached;
+            self.cached = Some(cached);
         }
         if let Some(reasoning) = chunk["completion_tokens_details"]["reasoning_tokens"].as_u64() {
-            self.reasoning = reasoning;
+            self.reasoning = Some(reasoning);
         }
+        let cached = self.cached.unwrap_or_default();
+        let reasoning = self.reasoning.unwrap_or_default();
         Usage {
             input: self.input.unwrap_or_default(),
-            cached_input: self.input.map_or(self.cached, |input| self.cached.min(input)),
+            cached_input: self.input.map_or(cached, |input| cached.min(input)),
             cache_write: 0,
             output: self.output.unwrap_or_default(),
-            reasoning: self.output.map_or(self.reasoning, |output| self.reasoning.min(output)),
+            reasoning: self.output.map_or(reasoning, |output| reasoning.min(output)),
         }
+    }
+
+    /// Whether a supported counter has been reported, including explicit zero.
+    pub fn has_counts(&self) -> bool {
+        self.input.is_some() || self.output.is_some() || self.cached.is_some() || self.reasoning.is_some()
     }
 }
 

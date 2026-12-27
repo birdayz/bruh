@@ -589,6 +589,25 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
+    async fn an_empty_usage_object_does_not_make_an_interruption_measured() {
+        let (tx, _rx) = bruh_core::event::channel();
+        for (usage, measured) in [(json!({}), false), (json!({"completion_tokens":0}), true), (json!({"completion_tokens_details":{"reasoning_tokens":0}}), true)] {
+            let payload = bytes::Bytes::from(format!("data: {{\"usage\":{usage}}}\n\n"));
+            let error = read_stream(
+                wire::Accumulator::new("deepseek", Instant::now()),
+                futures_util::stream::iter([Ok(payload)]),
+                &tx,
+                Duration::from_secs(1),
+            )
+            .await
+            .err()
+            .expect("a missing terminal marker cannot succeed");
+            assert_eq!(error.downcast_ref::<ResponseFailure>().is_some(), measured);
+            assert_eq!(is_retryable_interrupted(&error), !measured);
+        }
+    }
+
+    #[tokio::test]
     async fn incomplete_streams_preserve_measured_usage() {
         let (tx, _rx) = bruh_core::event::channel();
         let payload = concat!(
