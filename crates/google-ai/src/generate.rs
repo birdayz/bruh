@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use bruh_core::event::{Event, EventTx};
 use bruh_core::item::{Item, Opaque, Role, Usage, short_hash};
-use bruh_core::provider::{Request, ToolChoice, tool_names, wire_tool_name};
+use bruh_core::provider::{Request, ResponseFailure, ToolChoice, tool_names, wire_tool_name};
 use serde_json::{Value, json};
 
 use crate::wire::{self, SKIP_THOUGHT_SIGNATURE, parameters, signature_of, stream_error, wire_id};
@@ -323,7 +323,13 @@ impl Fold {
             .into_iter()
             .flatten()
         {
-            self.part(part, tx)?;
+            self.part(part, tx).map_err(|error| {
+                if self.measured_usage {
+                    ResponseFailure::new(error.to_string(), self.usage, self.ttft).into()
+                } else {
+                    error
+                }
+            })?;
         }
         if let Some(reason) = candidate["finishReason"].as_str().filter(|s| !s.is_empty()) {
             self.finish_reason = Some(reason.into());

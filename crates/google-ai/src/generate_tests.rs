@@ -520,6 +520,8 @@ async fn malformed_generate_content_calls_fail_beside_valid_text() {
         let (provider, _) = generating(move || Reply::sse(chunk(response.clone()))).await;
         let error = run(&provider, request(PRO, &[], &[], None))
             .await.0.err().expect("malformed calls must not execute");
+        let failure = error.downcast_ref::<ResponseFailure>().unwrap();
+        assert_eq!((failure.usage().input, failure.usage().output), (50, 552));
         assert!(format!("{error:#}").contains("malformed function_call"));
         assert!(!is_retryable_interrupted(&error));
     }
