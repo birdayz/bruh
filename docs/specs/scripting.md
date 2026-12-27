@@ -1207,12 +1207,13 @@ ordered: an answer not
 taken is dropped with the table, and dropping an `Answer` sends it to the inbox.
 Module settlement prevents further observations. A provisional observation
 ends for live routing only when the operation manager accepts a successful
-result, including after result preparation. A detached result is not
-[durably accepted](agents.md#durable-agents) until its collection commits. Failure, timeout or cancellation that wins
-before that point routes the answer to the same live requester's inbox, even if
+result, including after result preparation. Failure, timeout or cancellation
+that wins before manager acceptance routes the answer to the same live requester's inbox, even if
 logs or the error also show it. Already-ready untaken answers and fallback owed
 by a failed result are routed before publication. An untaken pending answer is
 released before publication and reaches the inbox when the child answers.
+After manager acceptance, a detached result is not [durably accepted](agents.md#durable-agents)
+until its collection commits. An append failure leaves the reply staged for reopening.
 To bound host memory, provisional takes are limited to 128 replies and 1 MiB
 of payload per execution. On overflow the execution fails; the overflowing
 reply and previously taken replies use the same inbox fallback, without

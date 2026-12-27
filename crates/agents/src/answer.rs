@@ -140,10 +140,10 @@ impl Drop for Waiter {
 /// enters the requester's inbox as an ordinary `[reply from NAME to #N]`, once, as if
 /// nothing had awaited it. Arrival and dropping are serialized, so an answer
 /// goes to one destination in this process. A native take does not consume
-/// a durable staged reply. A script take is provisional until its result
-/// commits. Failure,
-/// timeout or cancellation routes the answer to the inbox, even if its logs
-/// or error show the answer.
+/// a durable staged reply. Failure, timeout or cancellation before the
+/// operation manager accepts a successful result routes the answer to the
+/// live inbox. After manager acceptance, a missing journal commit leaves
+/// the staged reply for recovery.
 ///
 /// Holding an `Answer` keeps no turn alive and no agent running: the agent
 /// works on whatever it is; this only decides where its answer goes.

@@ -1387,7 +1387,11 @@ impl Agents {
         for id in &staged {
             agent.record_fact(bruh_core::durable::Fact::Replied { id: id.to_string() })?;
         }
-        accepted.retain(|(id, _)| !staged.contains(id));
+        {
+            let table = self.shared.table.lock().unwrap();
+            accepted.retain(|(id, from)| !staged.contains(id) &&
+                inbox_of(&table, from).is_none_or(|inbox| inbox.reply_inventory_known()));
+        }
         // A request held for a task its journal still has open, its notice
         // not delivered, keeps waiting for it: that task, restored, still
         // ends with a notice (lost, or its reattached completion) that wakes

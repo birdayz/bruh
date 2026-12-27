@@ -130,7 +130,7 @@ async fn a_reply_observed_before_requester_commit_is_recovered_exactly() {
         model: "mock-1".into(),
         cwd: dir.path().display().to_string(),
     };
-    let root =
+    let mut root =
         root_agent().with_session(bruh_session_store::create_unlisted(&journal, &meta).unwrap());
     let first = life(provider, root.inbox(), &journal);
     first
@@ -140,12 +140,14 @@ async fn a_reply_observed_before_requester_commit_is_recovered_exactly() {
         .unwrap();
     let answer = first.agents.ask(ROOT, "worker", "first").unwrap();
     let id = answer.request();
+    idle(&first.agents).await;
+    first.agents.send(ROOT, "worker", "later").unwrap();
+    idle(&first.agents).await;
+    root.resume(root.records().to_vec()).unwrap();
+    assert_eq!(root.inbox().pending_users(), ["[reply from worker to #2]\nA later unrelated answer."]);
     let observed = tokio::time::timeout(Duration::from_secs(30), answer)
         .await.expect("worker did not deliver the awaited payload").unwrap();
     assert_eq!(observed, "The first terminal payload.");
-    first.agents.send(ROOT, "worker", "later").unwrap();
-    idle(&first.agents).await;
-    assert_eq!(root.inbox().pending_users().len(), 1);
     first.agents.suspend(Duration::from_secs(5)).await;
     drop(first);
     drop(root);

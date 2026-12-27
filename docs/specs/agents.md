@@ -166,7 +166,7 @@ a polling turn or an explicit forwarding send. Ordinary notes or human messages
 cannot create a forward, but their turn can release one already held
 ([below](#a-request-waits-for-the-task-its-turn-waits-on)). Routing moves up the tree.
 
-Every accepted request gets exactly one reply, and a request that has been
+Within a live executor, every accepted request gets exactly one reply, and a request that has been
 answered never runs. A failed turn answers every request the agent holds. A
 Stop answers requests already owed when the driver published the turn as
 Running, plus later requests the turn accepted. If Stop precedes publication,
@@ -589,7 +589,11 @@ request records `RequestAccepted{from, id}` in the same batch as the input
 child's durable inbox until accepted). The request `id` is the number in
 `[request #N from X]`. Before exposing an awaited terminal outcome, stage its exact
 reply in the original requester's durable inbox without waking the requester.
-The staging write must succeed before the reply can be observed. This durable
+Ordinary notes and replies are kept in the recipient’s durable inbox as before.
+An ordinary reply can repeat after restart if the host exits between queuing it
+and recording `Replied`.
+
+The staging write must succeed before the awaited reply can be observed. This durable
 transfer acknowledges the replying agent's obligation; it can record `Replied{id}`
 without waiting for a script result. The in-memory take itself does not consume
 the requester-owned copy. A successful requester result accepts the staged

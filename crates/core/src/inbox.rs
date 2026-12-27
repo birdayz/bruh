@@ -135,6 +135,7 @@ struct Queue {
     durable: Option<Arc<dyn crate::session::DurableInbox>>,
     putting: HashMap<String, Putting>,
     owned_replies: std::collections::BTreeSet<String>,
+    reply_inventory_unknown: bool,
     staged_replies: HashMap<String, Stored>,
     delivery: crate::delivery::Ledger,
     messages: crate::messaging::Ledger,
@@ -917,8 +918,10 @@ impl Inbox {
             .durable
             .clone()
             .unwrap_or(store);
+        self.inner.queue.lock().unwrap().reply_inventory_unknown = true;
         let entries = store.list()?;
         let mut queue = self.inner.queue.lock().unwrap();
+        queue.reply_inventory_unknown = false;
         let generation = queue.generation;
         let mut queued: std::collections::HashSet<_> = queue
             .entries
@@ -935,6 +938,7 @@ impl Inbox {
         });
         let mut missing = Vec::new();
         for (rank, entry) in entries.into_iter().enumerate() {
+            if queue.staged_replies.contains_key(&entry.id) { continue; }
             if entry.id.starts_with("agent-reply:") {
                 queue.owned_replies.insert(entry.id.clone());
             }
@@ -1044,19 +1048,24 @@ impl Inbox {
     /// Save a reply before its waiter sees it, without also waking the recipient.
     pub fn stage_durable_reply(&self, generation: u64, key: &str, text: String) -> anyhow::Result<()> {
         let store = {
-            let queue = self.inner.queue.lock().unwrap();
+            let mut queue = self.inner.queue.lock().unwrap();
             anyhow::ensure!(queue.generation == generation, "the requester changed conversations");
-            queue.durable.clone().ok_or_else(|| anyhow::anyhow!("the requester has no durable inbox"))?
+            let store = queue.durable.clone().ok_or_else(|| anyhow::anyhow!("the requester has no durable inbox"))?;
+            anyhow::ensure!(!queue.putting.contains_key(key), "reply put already in progress");
+            queue.putting.insert(key.to_owned(), Putting { store: store.clone(), generation, restored_input: None });
+            store
         };
-        store.put(&crate::session::StoredInput {
+        let result = store.put(&crate::session::StoredInput {
             id: key.to_owned(),
             seq: durable_seq(),
             input: crate::session::StoredInputKind::Message {
                 text, origin: Some(MessageOrigin::Agent), answer_optional: true, request: None,
             },
-        })?;
+        });
         let mut queue = self.inner.queue.lock().unwrap();
-        if queue.generation == generation {
+        let putting = queue.putting.remove(key).expect("stage reserved");
+        result?;
+        if queue.generation == putting.generation {
             queue.owned_replies.insert(key.to_owned());
             queue.staged_replies.insert(key.to_owned(), Stored {
                 id: key.to_owned(), request: None, store,
@@ -1068,8 +1077,11 @@ impl Inbox {
     /// Wake the recipient with its existing stage. Do not write it again.
     pub fn push_durable_reply(&self, generation: u64, key: &str, input: PluginInput) -> Option<u64> {
         let mut queue = self.inner.queue.lock().unwrap();
-        if queue.generation != generation { return None; }
+        // A live stage survives only same-journal reloads; replacement clears
+        // it, so an older generation may enqueue only its own retained key.
+        if queue.generation < generation { return None; }
         let stored = queue.staged_replies.remove(key)?;
+        let generation = queue.generation;
         queue.revision += 1;
         let id = queue.enqueue_stored(Entry::Plugin { input, generation }, Some(stored));
         drop(queue);
@@ -1083,6 +1095,10 @@ impl Inbox {
             .filter_map(|key| key.strip_prefix(prefix)?.parse().ok()).max().unwrap_or(0)
     }
 
+    pub fn reply_inventory_known(&self) -> bool {
+        !self.inner.queue.lock().unwrap().reply_inventory_unknown
+    }
+
     pub fn has_taken_reply(&self, key: &str) -> bool {
         let queue = self.inner.queue.lock().unwrap();
         queue.owned_replies.contains(key) || queue.entries.iter().any(|entry| {
@@ -1091,7 +1107,9 @@ impl Inbox {
     }
 
     pub(crate) fn replace_taken_replies(&self, keys: std::collections::BTreeSet<String>) {
-        self.inner.queue.lock().unwrap().owned_replies = keys;
+        let mut queue = self.inner.queue.lock().unwrap();
+        queue.staged_replies.retain(|key, _| !keys.contains(key));
+        queue.owned_replies.extend(keys);
     }
 
     pub(crate) fn confirm_taken_replies(&self, records: &[crate::session::SessionRecord]) {
@@ -1324,8 +1342,11 @@ impl Inbox {
         );
         let previous_generation = queue.generation;
         queue.generation += 1;
-        queue.owned_replies.clear();
-        queue.staged_replies.clear();
+        if reload.is_none() {
+            queue.owned_replies.clear();
+            queue.staged_replies.clear();
+            queue.reply_inventory_unknown = false;
+        }
         queue.messages.live = true;
         queue.revision += 1;
         queue.boundary_compaction = None;
@@ -2063,6 +2084,36 @@ fn durable_seq() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_journal_reload_keeps_a_live_stage_until_its_holder_releases_it() {
+        use crate::session::{DurableInbox, StoredInput};
+        #[derive(Default)]
+        struct Store(Mutex<Vec<StoredInput>>);
+        impl DurableInbox for Store {
+            fn put(&self, input: &StoredInput) -> anyhow::Result<()> {
+                let mut entries = self.0.lock().unwrap();
+                assert!(entries.is_empty(), "fallback must not write the stage twice");
+                entries.push(input.clone());
+                Ok(())
+            }
+            fn remove(&self, _: &[String]) -> anyhow::Result<()> { Ok(()) }
+            fn list(&self) -> anyhow::Result<Vec<StoredInput>> { Ok(self.0.lock().unwrap().clone()) }
+        }
+        let key = "agent-reply:worker-1:41";
+        let inbox = Inbox::new();
+        let store = Arc::new(Store::default());
+        inbox.set_durable_inbox(Some(store.clone()));
+        let generation = inbox.generation();
+        inbox.stage_durable_reply(generation, key, "exact".into()).unwrap();
+        inbox.reload_session(&Default::default());
+        assert_eq!(inbox.restore_durable(store, &Default::default()).unwrap(), 0);
+        assert!(inbox.is_empty());
+        let mut input = PluginInput::new("exact", Vec::new());
+        input.origin = Some(MessageOrigin::Agent);
+        assert!(inbox.push_durable_reply(generation, key, input).is_some());
+        assert_eq!(inbox.pending_users(), ["exact"]);
+    }
 
     #[test]
     fn restored_stage_stays_owned_while_drained_before_acceptance() {
