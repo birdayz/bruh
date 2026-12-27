@@ -3113,7 +3113,7 @@ mod tests {
     }
 
     /// Run one call on a file of `before`; return the result and the file.
-    async fn edited(before: &str, mut args: Value) -> (bool, String, String) {
+    async fn edited(before: &str, mut args: serde_json::Value) -> (bool, String, String) {
         let (_d, ctx) = fixture();
         write(&ctx, "f", before);
         if args.get("patch").is_none() {
@@ -3123,7 +3123,7 @@ mod tests {
         (out.is_error, out.text, read(&ctx, "f"))
     }
 
-    fn update(hunk: &str) -> Value {
+    fn update(hunk: &str) -> serde_json::Value {
         json!({ "patch": format!("*** Begin Patch\n*** Update File: f\n{hunk}\n*** End Patch") })
     }
 
@@ -3215,11 +3215,15 @@ mod tests {
             { "old": "a", "new": "ab" },
             { "old": "bc", "new": "c" },
         ] });
-        let blocks = json!({ "patch": "f\n<<<<<<< SEARCH\na\n=======\nab\n>>>>>>> REPLACE\n<<<<<<< SEARCH\nbc\n=======\nc\n>>>>>>> REPLACE\n" });
-        for args in [cancel, blocks, update("@@\n abc")] {
-            let (failed, text, after) = edited("abc", args).await;
+        let blocks = json!({ "patch": "f\n<<<<<<< SEARCH\nx\n=======\nx\ny\n>>>>>>> REPLACE\n<<<<<<< SEARCH\ny\n=======\n>>>>>>> REPLACE\n" });
+        for (before, args) in [
+            ("abc", cancel),
+            ("x\ny\n", blocks),
+            ("abc", update("@@\n-abc\n+abc")),
+        ] {
+            let (failed, text, after) = edited(before, args).await;
             assert!(failed && text.contains("nothing to change"), "{text}");
-            assert_eq!(after, "abc");
+            assert_eq!(after, before);
         }
     }
 
@@ -3250,7 +3254,7 @@ mod tests {
         .await;
         assert!(failed);
         assert!(
-            text.contains("line 2: the file has") && !text.contains("CRLF"),
+            text.contains("line 2: old has `o`") && !text.contains("CRLF"),
             "{text}"
         );
     }
