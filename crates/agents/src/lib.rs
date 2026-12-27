@@ -483,6 +483,19 @@ impl Shared {
             return Vec::new();
         }
         let mut table = self.table.lock().unwrap();
+        if table.suspending {
+            // Mark only the slots close takes. A concurrent deletion that
+            // already took its slot must retain its ordinary reply fallback.
+            for slot in &table.slots {
+                if slot.spec.journal.is_some() {
+                    for request in &slot.pending {
+                        if let Some(waiter) = &request.waiter {
+                            waiter.park_for_reopen();
+                        }
+                    }
+                }
+            }
+        }
         let manifest = snapshot_manifest(&table);
         let slots = std::mem::take(&mut table.slots);
         drop(table);
@@ -908,16 +921,6 @@ impl Agents {
         let suspensions: Vec<_> = {
             let mut table = self.shared.table.lock().unwrap();
             table.suspending = true;
-            // Durable obligations may have committed while the driver still
-            // owns turn settlement. Retirement must not publish a second,
-            // generic reply from an Answer that outlives this handoff.
-            for slot in &table.slots {
-                if slot.spec.journal.is_some() {
-                    for request in &slot.pending {
-                        if let Some(waiter) = &request.waiter { waiter.park_for_reopen(); }
-                    }
-                }
-            }
             table
                 .slots
                 .iter()

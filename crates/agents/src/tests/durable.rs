@@ -404,6 +404,65 @@ async fn suspending_before_discard_settlement_does_not_publish_a_second_reply() 
     assert_eq!(root.inbox().pending_users(), ["[reply from worker to #1]\nrequest #1 was not delivered: request refused"]);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deletion_before_suspend_close_retains_the_untaken_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("root.jsonl");
+    let root = root_agent();
+    let setup = life(script(serde_json::json!([])), root.inbox(), &journal);
+    let agents = setup.agents;
+    agents.create(ROOT, create_request("worker")).await.unwrap();
+    let entered = Arc::new(Notify::new());
+    *agents.shared.settlement_gate.lock().unwrap() = Some(SettlementGate {
+        name: "worker".into(),
+        entered: entered.clone(),
+        release: Arc::new(Notify::new()),
+    });
+    let answer = agents.ask(ROOT, "worker", "work").unwrap();
+    tokio::time::timeout(Duration::from_secs(10), entered.notified())
+        .await
+        .unwrap();
+    let mut requested = agents.shared.table.lock().unwrap().slots[0]
+        .suspension
+        .requested
+        .subscribe();
+
+    let (ending, deleting) = tokio::task::spawn_blocking(move || {
+        let _saving = agents.shared.save.lock().unwrap();
+        let ending = tokio::spawn({
+            let agents = agents.clone();
+            async move { agents.suspend(Duration::from_millis(100)).await }
+        });
+        let deleting = tokio::runtime::Handle::current().block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), requested.wait_for(|r| *r))
+                .await
+                .expect("suspension never reached the worker")
+                .unwrap();
+            let deleting = tokio::task::spawn_blocking({
+                let agents = agents.clone();
+                move || agents.delete(Some(ROOT), "worker")
+            });
+            // Delete removes the slot and settles the Answer under the table
+            // lock, then waits for the manifest lock that still blocks close.
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !agents.shared.table.lock().unwrap().slots.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("deletion did not take the slot before close");
+            deleting
+        });
+        (ending, deleting)
+    })
+    .await
+    .unwrap();
+    assert_eq!(deleting.await.unwrap().unwrap(), ["worker"]);
+    ending.await.unwrap();
+    drop(answer);
+    assert_eq!(root.inbox().pending_users(), ["[reply from worker to #1]\nworker was deleted"]);
+}
+
 #[tokio::test]
 async fn recipient_put_failure_leaves_the_exact_rejection_owed_for_the_next_reopen() {
     let dir = tempfile::tempdir().unwrap();

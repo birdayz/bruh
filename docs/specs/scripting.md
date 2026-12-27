@@ -1168,12 +1168,13 @@ is deleted or paused. Later unread requests that Stop does not cover stay queued
   `ask` promise receives its answer provisionally. An unobserved
   `spawn` never consumes an answer, including a fast reply or a failed turn while
   the script awaits unrelated work. It may be observed later in the same script;
-  otherwise its answer is released to the inbox when the execution ends. Module
+  otherwise its answer is released to the inbox when the execution ends, except
+  for [local-only retirement errors](agents.md#awaiting-an-answer). Module
   settlement (return or throw) stops new observations, but the execution may
   still be running. Outstanding answers do not hold it open — their request was
   queued before the call resolved, so no effect is left uncertain. An answer not
   taken before settlement or cancellation goes to the caller's inbox as an
-  ordinary `[reply from NAME to #N]`.
+  ordinary `[reply from NAME to #N]`, subject to that same exception.
   `agents.send` queues a follow-up without awaiting its answer.
 - **Time.** Awaiting is a wait: it costs wall time, never active time. A foreground
   script with `timeout_ms` may await within it; it holds the model step until the
@@ -1206,14 +1207,17 @@ is `Promise`, so chaining returns ordinary promises. The interpreter takes an
 answer only while the module is unsettled and the table is open, under the table's
 lock, so taking an answer and ending or cancelling the script are strictly
 ordered: an answer not
-taken is dropped with the table, and dropping an `Answer` sends it to the inbox.
+taken is dropped with the table, and dropping an `Answer` sends it to the inbox
+except for a [local-only retirement error](agents.md#awaiting-an-answer).
 Module settlement prevents further observations. A provisional observation
 ends for live routing only when the operation manager accepts a successful
 result, including after result preparation. Failure, timeout or cancellation
-that wins before manager acceptance routes the answer to the same live requester's inbox, even if
-logs or the error also show it. Already-ready untaken answers and fallback owed
+that wins before manager acceptance routes the answer to the same live requester's
+inbox, even if logs or the error also show it. The same retirement exception
+applies to this fallback. Already-ready untaken answers and fallback owed
 by a failed result are routed before publication. An untaken pending answer is
-released before publication and reaches the inbox when the child answers.
+released before publication; an eventual ordinary reply goes to the inbox,
+while a local-only retirement error does not.
 After manager acceptance, a detached result is not [durably accepted](agents.md#durable-agents)
 until its collection commits. An append failure leaves the reply staged for reopening.
 To bound host memory, provisional takes are limited to 128 replies and 1 MiB
