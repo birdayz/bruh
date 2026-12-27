@@ -614,9 +614,9 @@ impl Inbox {
         identity: Option<&crate::messaging::Identity>,
     ) {
         #[cfg(test)]
-        let _settlement = self.lock_message_settlement();
+        let settlement = self.lock_message_settlement();
         #[cfg(not(test))]
-        let _settlement = self.inner.message_settlement.lock().unwrap();
+        let settlement = self.inner.message_settlement.lock().unwrap();
         let mut queue = self.inner.queue.lock().unwrap();
         if identity.is_some_and(|identity| validate_message_identity(&queue, identity).is_err()) {
             return;
@@ -643,9 +643,7 @@ impl Inbox {
             queue.publish_delivery();
         }
         drop(queue);
-        for notice in notices {
-            notice.publish();
-        }
+        crate::messaging::publish_notices(notices, settlement);
         if close {
             self.notify_changed();
         }
@@ -682,7 +680,7 @@ impl Inbox {
     }
 
     pub(crate) fn accepted_delivery(&self, ids: &[u64], record: usize) {
-        let _settlement = self.inner.message_settlement.lock().unwrap();
+        let settlement = self.inner.message_settlement.lock().unwrap();
         let mut queue = self.inner.queue.lock().unwrap();
         for input in &mut queue.delivery.inputs {
             if ids.contains(&input.id) && input.state == crate::delivery::State::Queued {
@@ -694,13 +692,11 @@ impl Inbox {
         let notices = queue.messages.accept(ids, record as u64);
         queue.publish_delivery();
         drop(queue);
-        for notice in notices {
-            notice.publish();
-        }
+        crate::messaging::publish_notices(notices, settlement);
     }
 
     pub(crate) fn discard_unaccepted(&self, ids: &[u64], reason: &str) {
-        let _settlement = self.inner.message_settlement.lock().unwrap();
+        let settlement = self.inner.message_settlement.lock().unwrap();
         let mut queue = self.inner.queue.lock().unwrap();
         let mut changed = false;
         for input in &mut queue.delivery.inputs {
@@ -715,9 +711,7 @@ impl Inbox {
             queue.publish_delivery();
         }
         drop(queue);
-        for notice in notices {
-            notice.publish();
-        }
+        crate::messaging::publish_notices(notices, settlement);
     }
 
     pub(crate) fn wait_delivery(
@@ -1213,7 +1207,7 @@ impl Inbox {
     /// it owns. Returns the IDs actually withdrawn; input the agent already
     /// drained is not, and belongs to whatever turn took it.
     pub fn withdraw(&self, ids: &[u64], reason: &str) -> Vec<u64> {
-        let _settlement = self.inner.message_settlement.lock().unwrap();
+        let settlement = self.inner.message_settlement.lock().unwrap();
         let mut queue = self.inner.queue.lock().unwrap();
         let mut withdrawn = Vec::new();
         let mut forgotten = Vec::new();
@@ -1238,9 +1232,7 @@ impl Inbox {
         }
         let notices = queue.messages.discard(&withdrawn, reason);
         drop(queue);
-        for notice in notices {
-            notice.publish();
-        }
+        crate::messaging::publish_notices(notices, settlement);
         self.notify_changed();
         withdrawn
     }
@@ -1381,9 +1373,9 @@ impl Inbox {
         reload: Option<&std::collections::BTreeSet<String>>,
     ) {
         #[cfg(test)]
-        let _settlement = self.lock_message_settlement();
+        let settlement = self.lock_message_settlement();
         #[cfg(not(test))]
-        let _settlement = self.inner.message_settlement.lock().unwrap();
+        let settlement = self.inner.message_settlement.lock().unwrap();
         let mut queue = self.inner.queue.lock().unwrap();
         if let Some((path, durable)) = session {
             queue.session_path = path;
@@ -1470,9 +1462,7 @@ impl Inbox {
         }
         drop(queue);
         Stored::forget(forgotten);
-        for notice in notices {
-            notice.publish();
-        }
+        crate::messaging::publish_notices(notices, settlement);
         for settlement in settlements {
             settlement.finish(Err("session changed".into()));
         }
@@ -1956,7 +1946,7 @@ impl Inbox {
     /// Discard human input and pending commands when changing conversations.
     /// Task markers stay with the agent-owned task set.
     pub fn clear_users(&self) {
-        let _settlement = self.inner.message_settlement.lock().unwrap();
+        let settlement = self.inner.message_settlement.lock().unwrap();
         let mut queue = self.inner.queue.lock().unwrap();
         queue.revision += 1;
         queue.boundary_compaction = None;
@@ -1984,9 +1974,7 @@ impl Inbox {
         });
         drop(queue);
         Stored::forget(forgotten);
-        for notice in notices {
-            notice.publish();
-        }
+        crate::messaging::publish_notices(notices, settlement);
         self.wake_observers();
     }
 
