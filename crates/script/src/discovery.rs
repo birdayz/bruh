@@ -139,7 +139,7 @@ pub(crate) fn nested_pointer(operations: &[Operation]) -> String {
             .map(|op| op.name.split_once('.').map_or("", |(ns, _)| ns))
             .filter(|ns| !ns.is_empty())
             .collect();
-        let importable = crate::sdk_namespaces(operations.iter().map(|op| op.name.as_str()));
+        let importable = crate::sdk_namespaces(operations);
         let example = namespaces
             .iter()
             .find(|ns| importable.contains(**ns))
@@ -304,6 +304,9 @@ fn callee(name: &str, namespaces: &BTreeSet<String>) -> String {
         && !["__proto__", "constructor", "prototype"].contains(member)
     {
         return format!("{namespace}.{member}");
+    }
+    if namespaces.contains(name) {
+        return name.to_owned();
     }
     if identifier(name) && !reserved.contains(&name) {
         format!("tools.{name}")
