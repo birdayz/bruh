@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use bruh_chat_completions::{ToolCallAccumulator, ToolResultImages};
+use bruh_chat_completions::{ToolCallAccumulator, ToolResultImages, UsageAccumulator, bounded_usage};
 use bruh_core::event::{Event, EventTx};
 use bruh_core::item::{Item, Opaque, Role, Usage, short_hash};
 pub(crate) use bruh_core::provider::wire_tool_name;
@@ -197,6 +197,7 @@ pub struct Accumulator {
     reasoning: String,
     tools: ToolCallAccumulator,
     pub usage: Usage,
+    usage_counts: UsageAccumulator,
     measured_usage: bool,
     finish_reason: Option<String>,
     started: Instant,
@@ -212,6 +213,7 @@ impl Accumulator {
             reasoning: String::new(),
             tools: ToolCallAccumulator::new(),
             usage: Usage::default(),
+            usage_counts: UsageAccumulator::default(),
             measured_usage: false,
             finish_reason: None,
             started,
@@ -224,18 +226,12 @@ impl Accumulator {
         self
     }
 
+    /// Fold usage fields without losing details reported before their totals.
+    /// Both response outcomes publish only details backed by those totals.
     pub fn event(&mut self, value: &Value, tx: &EventTx) -> Result<()> {
         if let Some(usage) = usage(value) {
+            self.usage = bounded_usage(self.usage_counts.push(usage, usage["prompt_cache_hit_tokens"].as_u64()));
             self.measured_usage = true;
-            self.usage.input = usage["prompt_tokens"].as_u64().unwrap_or(0);
-            self.usage.output = usage["completion_tokens"].as_u64().unwrap_or(0);
-            self.usage.cached_input = usage["prompt_cache_hit_tokens"]
-                .as_u64()
-                .or_else(|| usage["prompt_tokens_details"]["cached_tokens"].as_u64())
-                .unwrap_or(0);
-            self.usage.reasoning = usage["completion_tokens_details"]["reasoning_tokens"]
-                .as_u64()
-                .unwrap_or(0);
         }
         if let Some(error) = value.get("error") {
             let message = format!("deepseek: provider error: {error}");
@@ -395,6 +391,55 @@ mod tests {
     }
 
 
+
+    #[test]
+    fn detail_only_usage_keeps_measured_failure_classification() {
+        let (tx, _rx) = bruh_core::event::channel();
+        let mut acc = Accumulator::new("test", Instant::now());
+        acc.event(
+            &json!({"choices":[{"finish_reason":"stop"}],"usage":{"completion_tokens_details":{"reasoning_tokens":2}}}),
+            &tx,
+        )
+        .unwrap();
+        let error = acc.finish().unwrap_err();
+        let failure = error.downcast_ref::<ResponseFailure>().unwrap();
+        assert!(failure.is_silent());
+        assert_eq!(failure.usage().reasoning, 0);
+    }
+
+    #[test]
+    fn sparse_error_usage_does_not_invent_a_missing_prompt_total() {
+        let (tx, _rx) = bruh_core::event::channel();
+        let mut acc = Accumulator::new("fixture", Instant::now());
+        for chunk in [
+            json!({"usage":{"prompt_tokens_details":{"cached_tokens":9}}}),
+            json!({"usage":{"completion_tokens":5}}),
+        ] {
+            acc.event(&chunk, &tx).unwrap();
+        }
+        let error = acc.event(&json!({"error":{"code":503}}), &tx).unwrap_err();
+        let failure = error.downcast_ref::<ResponseFailure>().unwrap();
+        assert_eq!(failure.usage(), Usage { output: 5, ..Usage::default() });
+    }
+
+    #[test]
+    fn split_usage_preserves_earlier_counts() {
+        let (tx, _rx) = bruh_core::event::channel();
+        let mut acc = Accumulator::new("deepseek-chat", Instant::now());
+        for chunk in [
+            json!({"usage":{"prompt_cache_hit_tokens":9,"prompt_tokens_details":{"cached_tokens":4},"completion_tokens_details":{"reasoning_tokens":2}}}),
+            json!({"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":13,"completion_tokens":8}}),
+            json!({"choices":[],"usage":{"completion_tokens":5}}),
+        ] {
+            acc.event(&chunk, &tx).unwrap();
+        }
+        let usage = acc.usage;
+        acc.finish().unwrap();
+        assert_eq!(
+            (usage.input, usage.cached_input, usage.output, usage.reasoning),
+            (13, 9, 5, 2)
+        );
+    }
 
     const TEXT: Shape = Shape { vision: false, max_output: None };
 

@@ -107,6 +107,11 @@ advertised tools and `ToolCall` history.
   between blank lines, covering field names, line endings, and unterminated
   lines; strict UTF-8 decoding across chunk boundaries; stops immediately on
   `[DONE]` without waiting for EOF or inspecting trailing bytes.
+- **Usage:** Present counts in top-level `usage` (or `choices[0].usage`)
+  replace their earlier values for the same response. Omitted fields leave
+  previous measurements intact, including cached and reasoning token counts.
+  Published usage bounds those details by their corresponding totals; a detail
+  without a reported total remains in the fold in case its total arrives later.
 - **Retries (`is_retryable`):** connect, timeout, and request send errors; HTTP
   `408`, `429`, and `5xx` responses; interrupted streams (read errors, idle
   timeouts, EOF before `[DONE]`, or truncated trailing UTF-8/JSON); and
