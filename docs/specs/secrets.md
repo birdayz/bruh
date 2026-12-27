@@ -147,8 +147,17 @@ bypass `Tool::run`.
 - **Extensible `SecretOutputGuard`:** runs before `Done` reaches `script`,
   LLM context, or spill files.
   - V1 `DeterministicLeakGuard` checks exact substring (for secrets ≥ 6 bytes),
-    URL-encoded, Base64 (standard and URL-safe), and Hex forms across `text`,
-    `value`, `metadata`, errors, and spill files.
+    URL-encoded, JSON-escaped, Base64 (standard and URL-safe, also where the
+    secret sits inside a longer encoded string, as in an HTTP Basic header),
+    and Hex forms, the last two also across line breaks and spaces (wrapped
+    `base64`, `od -tx1`). It reads everything a result shows: `text`, `value`,
+    `metadata`, errors, spill files, the presentation and what the call did
+    (commits, pushes, test reports, diffs, messages, schedules), and, for MCP,
+    what an elicitation after secret arguments asks.
+  - **Not inspected:** images, and any transformation not named above
+    (reversed, split, encrypted or compressed output). The guard catches
+    accidental echoes; it does not contain a command that means to disclose
+    what it was given.
   - On match, discards output/images/spill and returns an actionable error.
 
 ---

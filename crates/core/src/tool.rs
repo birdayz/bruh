@@ -1512,6 +1512,31 @@ impl Done {
         self.effects.as_deref().map_or(&[], |e| &e.spills)
     }
 
+    /// Everything this result carries for a reader besides its text, value and
+    /// notes: what the call did and the presentation, as JSON. For whoever
+    /// inspects a result for what it must not show.
+    pub fn extras_json(&self) -> serde_json::Value {
+        let effects = self.effects.as_deref().map(|effects| {
+            // Exhaustive, so a new field is not left out unnoticed.
+            let Effects {
+                files,
+                commits,
+                pushes,
+                tests,
+                schedules,
+                schedules_omitted: _,
+                skills,
+                skills_omitted: _,
+                messages,
+                messages_omitted: _,
+                activity,
+                spills: _,
+            } = effects;
+            serde_json::json!([files, commits, pushes, tests, schedules, skills, messages, activity])
+        });
+        serde_json::json!([effects, self.presentation])
+    }
+
     pub(crate) fn with_spill_files(mut self, files: Vec<std::path::PathBuf>) -> Self {
         if !files.is_empty() {
             self.effects_mut().spills = files;
