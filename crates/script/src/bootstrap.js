@@ -788,7 +788,9 @@
             else i++;
           } else if (top.k === 'heredoc') {
             if (c === '\n') {
-              const { word, tabs } = heredocs[0];
+              const { word, tabs, quoted } = heredocs[0];
+              // In an unquoted body a trailing backslash joins the next line.
+              if (!quoted && /(^|[^\\])(\\\\)*\\$/.test(line)) { line = line.slice(0, -1); i++; continue; }
               if ((tabs ? line.replace(/^\t+/, '') : line) === word) heredocs.shift();
               line = '';
               if (!heredocs.length) { stack.pop(); prev = '\n'; }
@@ -817,6 +819,7 @@
             else i = j;
           } else if (c === '`') {
             stack.push({ k: 'backtick' });
+            prev = 'a';
             i++;
           } else if (top.k === 'dq') {
             if (c === '"') stack.pop();
@@ -832,9 +835,16 @@
           } else if (c === '#' && wordStart()) {
             stack.push({ k: 'comment' });
             i++;
-          } else if (c === '(' && d === '(' && wordStart()) {
+          } else if (c === '(' && d === '(') {
+            // Also "for((" and "if((". Two nested subshells read as arithmetic
+            // too, which only refuses more.
             stack.push({ k: 'arith', depth: 2, open: '(', close: ')' });
             i += 2;
+          } else if (c === '(' && (prev === '<' || prev === '>')) {
+            // A process substitution is part of a word, as "$(…)" is.
+            stack.push({ k: 'code', depth: 1, sub: true });
+            prev = '';
+            i++;
           } else if (c === '(') {
             top.depth++;
             prev = c;
@@ -850,7 +860,7 @@
             const found = /^<<(-?)[ \t]*((?:'[^']*'|"[^"]*"|\\.|[^\s;&|()<>'"\\])*)/.exec(s.slice(i));
             // The template's text ends before the delimiter word does.
             if (i + found[0].length === s.length) delimiter = true;
-            heredocs.push({ tabs: found[1] === '-', word: found[2].replace(/\\(.)|['"]/g, '$1') });
+            heredocs.push({ tabs: found[1] === '-', quoted: /['"\\]/.test(found[2]), word: found[2].replace(/\\(.)|['"]/g, '$1') });
             prev = 'a';
             i += found[0].length;
           } else if (c === '\n' && heredocs.length) {

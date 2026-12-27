@@ -454,8 +454,9 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
     after a `$` or an unpaired backslash, or after a `case` inside `$(…)`,
     which the reader does not follow. A `$(…)` starts afresh, also inside
     double quotes. A `Buffer` that is not UTF-8 is rejected too, rather than
-    altered. What a command does with its argument (`eval`, `bash -c`) is its
-    own matter.
+    altered. What a command does with its argument is its own matter: `eval`
+    and `bash -c` run it, and `let`, the numeric tests of `[[ … ]]` and array
+    subscripts evaluate it as arithmetic, where a value can run commands.
   - **Template text that cannot be JavaScript stays text.** In the inline
     script, a template literal's `${…}` that only shell syntax gives a
     meaning, where parsing fails inside it (`${#x}`, `${!x}`, `${x[@]}`,

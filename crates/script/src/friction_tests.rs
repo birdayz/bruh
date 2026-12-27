@@ -202,6 +202,25 @@ EOF`,
             () => bash`echo \${x:-${v}}`,
             () => bash`echo "$(case a in a) echo "${v}";; esac)"`,
             () => bash`printf %s ${Buffer.from([0xff, 0x41])}`,
+            () => bash`cat <<A
+x\\
+A
+${v}
+A`,
+            () => bash`for((i=0;i<${v};i++)); do :; done`,
+            () => bash`if((${v})); then :; fi`,
+            () => bash`echo \`x\`#' ${v}`,
+            () => bash`cat <(x)#' ${v}`,
+            () => bash`cat <<A <<B
+A
+${v}
+B`,
+            () => bash`echo "$( (a); echo "b ${v}")"`,
+            () => bash`echo $((1+(2)+(3)+ ${v}))`,
+            () => bash`echo $(( $(echo ${v}) ))`,
+            () => bash`echo $[ ${v} ]`,
+            () => bash`echo $\\
+((1+${v}))`,
         ]) {
             try { await call(); refused.push('ran'); } catch (e) { refused.push(e.name); }
         }
@@ -220,6 +239,9 @@ echo a#b ${x} # tail`,
 echo \\$${x} \\\\${x} <<<${x}`,
             () => bash`(cd /tmp && ls ${x}); echo \${HOME} $((1+2)) ${x}`,
             () => bash`printf %s ${Buffer.from('\ufffd ok')}`,
+            () => bash`cat <<<a
+echo ${x}`,
+            () => bash`case a in a) echo ${x};; esac`,
         ]) {
             ran.push((await call()).args.command);
         }
@@ -230,8 +252,8 @@ echo \\$${x} \\\\${x} <<<${x}`,
     for (n, outcome) in refused.iter().enumerate() {
         assert_eq!(outcome, "TypeError", "case {n}");
     }
-    assert_eq!(refused.len(), 16);
-    assert_eq!(value["ran"].as_array().unwrap().len(), 6);
+    assert_eq!(refused.len(), 27);
+    assert_eq!(value["ran"].as_array().unwrap().len(), 8);
     assert_eq!(value["ran"][0], "ls 'X' --name='X' dir/'X''X' >'X'");
 }
 
