@@ -133,6 +133,15 @@ bypass `Tool::run`.
   interpolated strings), drops the input buffer immediately after dispatch,
   and scrubs/blocks `Done` (including `Pending::map` for deferred calls and
   spill files).
+- **Nothing a later process could read unchecked:** a call with secrets
+  substituted keeps no [command spool](core-tools.md#bash). Its output goes
+  over pipes, so a command cut off by a restart is answered as lost, never
+  reattached and never run again: the new process knows neither the handles nor
+  the values its output would have to be checked against.
+- **Overflow files:** output past the inline cap is written to overflow files
+  while the command runs. A blocked result deletes every file it names, for the
+  whole output and for each stream. A crash of bruh while such a command runs
+  can leave its files behind in the scratchpad; no result ever names them.
 - **Extensible `SecretOutputGuard`:** runs before `Done` reaches `script`,
   LLM context, or spill files.
   - V1 `DeterministicLeakGuard` checks exact substring (for secrets ≥ 6 bytes),

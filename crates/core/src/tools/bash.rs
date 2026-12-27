@@ -432,6 +432,8 @@ impl Tool for Bash {
 
         let elevated = args.sudo;
         let background = args.background;
+        // Read here: the work may be polled outside the scope that set it.
+        let withheld = crate::task::output::withheld();
         // Owns everything it touches, so the runtime can hold it after `run`
         // has returned. The process `Group` guard lives in here rather than outside it:
         // dropping this future is what cancellation *is*, and the guard is the
@@ -478,7 +480,10 @@ impl Tool for Bash {
             } else {
                 crate::spool::Spool::for_call(&journal)
             };
-            let mut spool = if cfg!(unix) {
+            // A call whose output is withheld (it runs with secrets in its
+            // command) keeps none: a later bruh could not check what an earlier
+            // run wrote, so a restart answers it as lost (docs/specs/secrets.md).
+            let mut spool = if cfg!(unix) && !withheld {
                 spool.filter(|spool| supervised || spool.durable())
             } else {
                 None
@@ -1415,21 +1420,23 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
             text = "(no output)".to_string();
         }
 
-        let text = if text.len() > MAX_BYTES {
-            tokio::task::spawn_blocking(move || {
+        let (text, spills) = if text.len() > MAX_BYTES {
+            let text = tokio::task::spawn_blocking(move || {
                 SPILL.cap_in_scratchpad(text, MAX_BYTES, scratchpad.as_deref())
             })
             .await
-            .unwrap_or_else(|_| "[output was too large and could not be truncated]".into())
+            .unwrap_or_else(|_| "[output was too large and could not be truncated]".into());
+            let saved = super::spill::parse_marker_path(&text);
+            (text, saved.into_iter().collect())
         } else {
-            text
+            (text, Vec::new())
         };
         let done = if failed {
             Done::err(text)
         } else {
             Done::ok(text)
         };
-        return settle(done, stdout, stderr);
+        return settle(done.with_spill_files(spills), stdout, stderr);
     }
 
     // At least one stream spilled to disk or hit the hard output cap.
@@ -1523,6 +1530,10 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
     })
     .await
     .unwrap_or_else(|e| (Some(Err(std::io::Error::other(e))), None, None));
+    let spills = [&saved, &out_saved, &err_saved]
+        .into_iter()
+        .filter_map(|saved| saved.as_ref()?.as_ref().ok().cloned())
+        .collect();
     let field = |head: String, total: usize, saved: Option<std::io::Result<PathBuf>>| match saved {
         None => head,
         Some(saved) => format!("{head}\n\n{}", SPILL.note(head.len(), total, &saved)),
@@ -1549,7 +1560,7 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
     } else {
         Done::ok(text)
     };
-    settle(done, stdout, stderr)
+    settle(done.with_spill_files(spills), stdout, stderr)
 }
 
 /// A command as a person reads it: without the `cd` into the directory it

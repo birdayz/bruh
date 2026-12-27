@@ -1023,7 +1023,8 @@ login shell's `PATH` rather than trusting user-writable directories as root.
   its process group and writes into a spool, `<journal>.calls/<call id>/`
   (`stdout`, `stderr`, `pid`, and `exit` when it ends; see
   `bruh_core::spool`). The directory exists before the process does, so a call
-  with no spool never started: when a durable spool cannot be created, the
+  with no spool never started (except a call whose output is withheld, run with
+  secrets in its command: it keeps none, see [secrets](secrets.md)): when a durable spool cannot be created, the
   command is not run and the call fails saying so. (A temporary spool, below,
   only saves output: without one the command runs on pipes.) The supervisor
   sets up the spool and then

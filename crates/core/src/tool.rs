@@ -1056,6 +1056,7 @@ pub(crate) struct Effects {
     pub(crate) messages: Vec<MessageSent>,
     pub(crate) messages_omitted: usize,
     pub(crate) activity: Option<ScriptActivity>,
+    pub(crate) spills: Vec<std::path::PathBuf>,
 }
 
 /// Optional bespoke presentation implemented by a tool, not by a frontend's
@@ -1505,6 +1506,19 @@ impl Done {
         self.effects.as_deref().map_or(&[], |e| &e.files)
     }
 
+    /// The overflow files this result names, so that whoever refuses the
+    /// result can remove them. Not part of the result: never journaled.
+    pub fn spill_files(&self) -> &[std::path::PathBuf] {
+        self.effects.as_deref().map_or(&[], |e| &e.spills)
+    }
+
+    pub(crate) fn with_spill_files(mut self, files: Vec<std::path::PathBuf>) -> Self {
+        if !files.is_empty() {
+            self.effects_mut().spills = files;
+        }
+        self
+    }
+
     /// Commits the call made.
     pub fn commits(&self) -> &[Commit] {
         self.effects.as_deref().map_or(&[], |e| &e.commits)
@@ -1703,6 +1717,7 @@ impl Done {
     fn tidy_effects(&mut self) {
         if self.effects.as_deref().is_some_and(|e| {
             e.files.is_empty()
+                && e.spills.is_empty()
                 && e.commits.is_empty()
                 && e.pushes.is_empty()
                 && e.tests.is_empty()

@@ -130,7 +130,6 @@ impl SecretOutputGuard for DeterministicLeakGuard {
         }
         let raws = self.sensitive_raws(ctx.secrets);
 
-        let spill_path = extract_spill_path(&output.text);
         let mut matched = text_contains_leak(&output.text, &needles, &raws);
 
         if !matched {
@@ -146,14 +145,19 @@ impl SecretOutputGuard for DeterministicLeakGuard {
             matched = json_contains_leak(&value, &needles, &raws);
         }
 
-        if !matched && let Some(path) = &spill_path {
-            matched = spill_file_contains_leak(path, &needles, &raws);
+        // A file the tool recorded but that cannot be read back unchecked is
+        // refused; one only named by a marker in the text is read if trusted.
+        if !matched {
+            matched = output.spill_files().iter().any(|path| {
+                !is_trusted_spill_path(path) || spill_file_contains_leak(path, &needles, &raws)
+            });
+        }
+        if !matched && let Some(path) = extract_spill_path(&output.text) {
+            matched = spill_file_contains_leak(&path, &needles, &raws);
         }
 
         if matched {
-            if let Some(path) = &spill_path {
-                delete_spill_file(path);
-            }
+            delete_spills(output);
             return GuardVerdict::Block {
                 reason: "output contained a leased secret".to_string(),
             };
@@ -176,10 +180,19 @@ pub async fn scrub_or_block(
     done
 }
 
-fn blocked_done(done: Done, reason: &str) -> Done {
+/// Every overflow file a refused result names: the tool's record, and the
+/// marker in its text.
+fn delete_spills(done: &Done) {
+    for path in done.spill_files() {
+        delete_spill_file(path);
+    }
     if let Some(path) = extract_spill_path(&done.text) {
         delete_spill_file(&path);
     }
+}
+
+fn blocked_done(done: Done, reason: &str) -> Done {
+    delete_spills(&done);
     let mut err = Done::err(format!(
         "tool output from `{}` was blocked ({reason}); re-run without echoing credentials, headers, or verbose dumps",
         // Note: `Done` clears images, value, and metadata by construction.
@@ -197,9 +210,7 @@ pub async fn scrub_or_block_for_tool(
 ) -> Done {
     for guard in guards {
         if let GuardVerdict::Block { reason } = guard.inspect(ctx, &done).await {
-            if let Some(path) = extract_spill_path(&done.text) {
-                delete_spill_file(&path);
-            }
+            delete_spills(&done);
             let mut err = Done::err(format!(
                 "tool output from `{}` was blocked ({reason}); re-run without echoing credentials, headers, or verbose dumps",
                 ctx.tool_name
