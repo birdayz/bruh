@@ -350,6 +350,7 @@ async fn unread_stop_fences_before_unlink_or_parks_if_append_fails() {
         agents.attach_root(root.inbox(), Some(&journal));
         agents.create(ROOT, create_request("worker")).await.unwrap();
         agents.send(ROOT, "worker", "unread").unwrap();
+        let receipt = agents.delivery("worker").unwrap().inputs[0].id;
         agents.stop(Some(ROOT), "worker").unwrap();
         idle(&agents).await;
         let worker = agents.entry("worker").unwrap().journal.unwrap();
@@ -359,6 +360,10 @@ async fn unread_stop_fences_before_unlink_or_parks_if_append_fails() {
             assert!(bruh_session_store::load(&worker).unwrap().records.iter().all(|record| !matches!(record, SessionRecord::Durable(bruh_core::durable::Fact::Replied { .. }))));
             let entry = agents.entry("worker").unwrap();
             assert!(entry.waiting.is_empty());
+            let delivery = agents.delivery("worker").unwrap();
+            let input = delivery.inputs.iter().find(|input| input.id == receipt).unwrap();
+            assert_eq!(input.state, bruh_core::delivery::State::Discarded);
+            assert_eq!(input.reason.as_deref(), Some("request parked until reopen: discard did not commit"));
         }
         assert_eq!(root.inbox().pending_users().len(), usize::from(!fail_append));
         agents.suspend(Duration::from_secs(5)).await;
@@ -389,9 +394,10 @@ async fn recipient_put_failure_leaves_the_exact_rejection_owed_for_the_next_reop
     assert!(std::future::poll_fn(|cx| {
         std::task::Poll::Ready(std::future::Future::poll(answer.as_mut(), cx).is_pending())
     }).await, "a failed durable transfer must not substitute a different answer");
-    drop(answer);
     assert!(root.inbox().is_empty());
     first.suspend(Duration::from_secs(5)).await;
+    drop(answer);
+    assert!(root.inbox().is_empty(), "retirement must not publish a second numbered reply");
     let second = life(provider.clone(), root.inbox(), &journal);
     assert_eq!(second.agents.restore().await.0, ["worker"]);
     assert!(root.inbox().is_empty());

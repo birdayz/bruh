@@ -20,6 +20,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
@@ -44,7 +45,7 @@ impl std::error::Error for Unanswered {}
 /// Where one awaited request's outcome is decided: shared by the [`Answer`]
 /// and the request it answers.
 #[derive(Default)]
-pub(crate) struct Cell(Mutex<State>, Mutex<Option<String>>);
+pub(crate) struct Cell(Mutex<State>, Mutex<Option<String>>, AtomicBool);
 
 #[derive(Default)]
 enum State {
@@ -95,6 +96,12 @@ impl Waiter {
         }
     }
 
+    /// At retirement release a local waiter without routing a replacement
+    /// outcome to the inbox: the durable input or rejection is still owed.
+    pub(crate) fn park_for_reopen(&self) {
+        if let Some(cell) = &self.cell { cell.2.store(true, Ordering::Release); }
+    }
+
     pub(crate) fn is_open(&self) -> bool {
         self.cell.as_ref().is_some_and(|cell| !matches!(*cell.0.lock().unwrap(), State::Closed))
     }
@@ -120,7 +127,11 @@ impl Waiter {
 impl Drop for Waiter {
     fn drop(&mut self) {
         if let Some(cell) = self.cell.take() {
-            let reason = format!("{} ended with its session before answering", self.agent);
+            let reason = if cell.2.load(Ordering::Acquire) {
+                format!("{} left the durable request for recovery on reopen", self.agent)
+            } else {
+                format!("{} ended with its session before answering", self.agent)
+            };
             cell.offer(Err(&reason));
         }
     }
@@ -225,7 +236,9 @@ impl Drop for Answer {
     fn drop(&mut self) {
         let state = std::mem::replace(&mut *self.cell.0.lock().unwrap(), State::Closed);
         // Arrived but never taken: it goes where it would have gone anyway.
-        if let State::Ready(outcome) = state {
+        if let State::Ready(outcome) = state
+            && !self.cell.2.load(Ordering::Acquire)
+        {
             let text = match &outcome {
                 Ok(text) | Err(text) => text,
             };
@@ -259,6 +272,7 @@ impl bruh_core::execution::Settle for Settle {
     }
 
     fn lost(self: Box<Self>, value: Result<serde_json::Value, String>) {
+        if self.cell.2.load(Ordering::Acquire) { return; }
         let text = match value {
             Ok(serde_json::Value::String(text)) | Err(text) => text,
             Ok(other) => other.to_string(),

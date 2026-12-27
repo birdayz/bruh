@@ -766,6 +766,13 @@ struct Request {
     held: Option<String>,
 }
 
+impl Request {
+    fn park_for_reopen(self) -> Self {
+        if let Some(waiter) = &self.waiter { waiter.park_for_reopen(); }
+        self
+    }
+}
+
 /// A host shutdown that leaves running turns running (RFC 0035): the driver
 /// is asked to suspend, and says when it has.
 struct Suspension {
@@ -2715,7 +2722,7 @@ fn settle_driver_requests(
                 if from == &request.from && id.parse::<u64>().ok() == Some(request.id) && saved == reason)
         }));
         if rejected && destination.is_none() {
-            if request.waiter.is_some() { parked.push(request); }
+            if request.waiter.is_some() { parked.push(request.park_for_reopen()); }
             continue;
         }
         let Some((inbox, key)) = destination
@@ -2734,7 +2741,7 @@ fn settle_driver_requests(
             if rejected {
                 // The exact disposition stays owed. A failed transfer cannot
                 // be acknowledged or replaced by another numbered outcome.
-                if request.waiter.is_some() { parked.push(request); }
+                if request.waiter.is_some() { parked.push(request.park_for_reopen()); }
                 continue;
             }
             let reason = format!("{name} could not persist its reply: {}", model_error(&error));
@@ -2799,7 +2806,7 @@ fn cancel_matching_requests(
     let mut keep = Vec::new();
     for request in slot.pending.drain(..) {
         if request.input.is_some_and(|id| slot.inbox.request_discard_blocked(id)) {
-            slot.parked_requests.push(request);
+            slot.parked_requests.push(request.park_for_reopen());
         } else if matches(&request) {
             requests.push(request);
         } else {
