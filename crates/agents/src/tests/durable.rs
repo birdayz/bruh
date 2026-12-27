@@ -217,6 +217,7 @@ async fn a_stage_without_a_sender_fact_still_advances_its_request_watermark() {
     let (mut child, _) = bruh_session_store::open_unlisted(&worker).unwrap();
     child.append_records(&[
         SessionRecord::Item(Item::assistant("The old finished reply.")),
+        SessionRecord::Usage(bruh_core::Usage::default().into()),
         SessionRecord::Durable(Fact::TurnEnded(Outcome::Done)),
     ]).unwrap();
     drop(child);

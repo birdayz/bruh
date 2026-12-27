@@ -1362,7 +1362,7 @@ impl Inbox {
         );
         let previous_generation = queue.generation;
         queue.generation += 1;
-        if reload.is_none() {
+        if reload.is_none() || queue.durable.is_none() {
             queue.owned_replies.clear();
             queue.staged_replies.clear();
             queue.reply_inventory_unknown = false;
