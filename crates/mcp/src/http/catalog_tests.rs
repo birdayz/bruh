@@ -319,7 +319,7 @@ impl StreamableHttpClient for Live {
                 } else if phase == 1 || phase == 3 {
                     json!({"tools":[auth], "nextCursor":"more"})
                 } else if phase == 7 {
-                    json!({"tools":[auth], "ttlMs":120_000})
+                    json!({"tools":[auth], "ttlMs":1})
                 } else {
                     json!({"tools":[auth]})
                 }
@@ -1732,12 +1732,22 @@ async fn unchanged_rediscovery_renews_freshness_and_replaces_the_server_ttl_hint
     assert_eq!(registry.snapshot().revision(), revision);
     assert!(Arc::ptr_eq(&snapshot, &reconciler.runtime().current()));
 
-    elapse(110).await;
-    assert!(registry.refresh().await.is_empty());
-    assert_eq!(client.count("tools/list"), 2);
-    elapse(11).await;
+    // The unchanged pass's 1 ms hint applies. The SDK's response cache keeps
+    // it on the real clock, so let that pass too.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    elapse(1).await;
+    client.phase.store(0, Ordering::SeqCst);
     assert!(registry.refresh().await.is_empty());
     assert_eq!(client.count("tools/list"), 3);
+
+    // The next unchanged pass sent none, which leaves the configured TTL.
+    elapse(110).await;
+    assert!(registry.refresh().await.is_empty());
+    assert_eq!(client.count("tools/list"), 3);
+    elapse(71).await;
+    assert!(registry.refresh().await.is_empty());
+    assert_eq!(client.count("tools/list"), 4);
+    assert_eq!(registry.snapshot().revision(), revision);
     assert_eq!(client.count("initialize"), 1);
     reconciler.close().await;
     hub.close().await;

@@ -371,9 +371,10 @@ seconds, so one slow server cannot stall a step by more than that.
 A TTL rediscovery is a request to the connection's existing refresh worker, not
 a second discovery path. It shares that worker's single in-flight discovery and
 its 100-page/2,000-tool limits; a pending notification and queued TTL requests
-are served by one pass. TTL requests arriving during discovery join that pass.
-A successful pass goes through the same bounded, acknowledged catalog channel
-as a notification, so generation and publication
+are served by one pass. TTL requests arriving during discovery do not join it,
+since its list may predate the change they are meant to see; one later pass
+serves all of them. A successful pass goes through the same bounded,
+acknowledged catalog channel as a notification, so generation and publication
 fences, exposure, output caps and READY counts apply unchanged and publications
 keep discovery order. The refresher waits for the reconciler to acknowledge the
 discovery. The next step therefore sees the replacement if the catalog changed,

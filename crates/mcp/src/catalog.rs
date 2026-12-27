@@ -266,25 +266,21 @@ impl Refresh {
                         .await
                         .unwrap_or_else(|_| Err(ConnectError::new("MCP catalog refresh timed out")))
                     };
+                    // A request arriving from here on waits for the next pass:
+                    // this list may predate the change it was made to pick up.
                     // A pass only requests asked for ends when they all give
                     // up: publishing it later would change a running turn.
-                    tokio::pin!(list);
-                    let result = loop {
+                    let result = if notified {
+                        Some(list.await)
+                    } else {
                         tokio::select! {
-                            result = &mut list => break Some(result),
-                            Some(waiter) = requested.recv() => {
-                                waiters.retain(|waiter| !waiter.is_closed());
-                                waiters.push(waiter);
-                            }
-                            _ = abandoned(&mut waiters), if !notified => break None,
+                            result = list => Some(result),
+                            _ = abandoned(&mut waiters) => None,
                         }
                     };
                     let Some(result) = result else {
                         continue;
                     };
-                    while let Ok(waiter) = requested.try_recv() {
-                        waiters.push(waiter);
-                    }
                     match result {
                         Ok(listing) => {
                             // The key includes every translated definition and executor

@@ -810,7 +810,7 @@ wait
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn unchanged_discovery_joins_an_in_flight_list_but_effect_changes_replace_tools() {
+    async fn a_request_during_a_list_gets_the_next_one_and_effect_changes_replace_tools() {
         let dir = tempfile::tempdir().unwrap();
         let script = r#"
 read init
@@ -821,7 +821,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"a","inputSche
 read list
 : > listing
 while [ ! -e release ]; do sleep 0.01; done
-printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"ttlMs":3000,"tools":[{"name":"b","inputSchema":{"type":"object"}},{"name":"a","inputSchema":{"type":"object"}}]}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"ttlMs":0,"tools":[{"name":"b","inputSchema":{"type":"object"}},{"name":"a","inputSchema":{"type":"object"}}]}}'
 read list
 printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"a","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}},{"name":"b","inputSchema":{"type":"object"}}]}}'
 read stop
@@ -848,22 +848,20 @@ read stop
             while !dir.path().join("listing").exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            let joined = connection.rediscover().unwrap();
+            let late = connection.rediscover().unwrap();
             std::fs::write(dir.path().join("release"), b"").unwrap();
             let catalog = catalogs.recv().await.unwrap();
             assert!(
                 catalog.tools.is_none(),
                 "reordered tools should not be replaced"
             );
-            assert_eq!(catalog.ttl, Some(Duration::from_secs(3)));
-            assert_eq!(catalog.waiters.len(), 2);
+            assert_eq!(catalog.ttl, Some(Duration::ZERO));
+            assert_eq!(catalog.waiters.len(), 1);
             for waiter in catalog.waiters {
                 waiter.send(Ok(())).unwrap();
             }
             first.await.unwrap();
-            joined.await.unwrap();
 
-            let changed = connection.rediscover().unwrap();
             let catalog = catalogs.recv().await.unwrap();
             let registry = bruh_core::Registry::new();
             let _source = registry.register_set(catalog.tools.unwrap()).unwrap();
@@ -872,7 +870,7 @@ read stop
             for waiter in catalog.waiters {
                 waiter.send(Ok(())).unwrap();
             }
-            changed.await.unwrap();
+            late.await.unwrap();
         })
         .await
         .unwrap();

@@ -174,7 +174,7 @@ impl Connected {
         self
     }
 
-    /// Complete replacement catalogs from this connection. The bounded sender
+    /// Complete discovery results from this connection. The bounded sender
     /// provides backpressure; closing it reports connection loss. Independent
     /// of the optional health watcher, and fenced again before publication.
     pub fn with_catalogs(mut self, catalogs: mpsc::Receiver<Catalog>) -> Self {
