@@ -702,6 +702,70 @@ async fn a_failed_script_shows_its_logs_apart_from_its_error_and_the_model_reads
     assert!(output.starts_with("before\nError: boom"), "{output}");
 }
 
+#[tokio::test]
+async fn browser_eval_and_text_fit_through_the_script_host() {
+    use bruh_core::tool::{Tool, ToolOut};
+
+    struct BrowserHost(bruh_browser::Browser);
+
+    #[async_trait::async_trait]
+    impl Host for BrowserHost {
+        fn operations(&self) -> Vec<Operation> {
+            FakeBrowser {
+                calls: Mutex::default(),
+            }
+            .operations()
+        }
+
+        async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+            assert_eq!(name, "browser");
+            match self.0.run(args, &ToolCtx { cwd: ".".into() }).await {
+                ToolOut::Done(done) => done.code_value(false),
+                _ => panic!("expected a browser result"),
+            }
+        }
+    }
+
+    let firefox = bruh_browser::testing::FakeFirefox::start().await;
+    let small = "a".repeat(300_000);
+    let huge = "\0".repeat(550_000);
+    firefox.answer("ordinary()", json!({ "type": "string", "value": small }));
+    firefox.answer("oversized()", json!({ "type": "string", "value": huge }));
+    firefox.answer(
+        &bruh_browser::testing::page_text_script(),
+        json!({ "type": "string", "value": huge }),
+    );
+    firefox.set_page(
+        &firefox.tabs()[0],
+        "https://example.test/",
+        &"t".repeat(1_100_000),
+    );
+
+    let result = execute(
+        r#"
+        const ordinary = await browser.eval('ordinary()');
+        let reason;
+        try { await browser.eval('oversized()'); } catch (e) { reason = e.message; }
+        const prefix = await browser.eval('oversized()', { allowTruncated: true });
+        const page = await browser.text();
+        return { ordinary: ordinary.length, reason, prefix: prefix.length, page: page.length };
+        "#,
+        Arc::new(BrowserHost(firefox.browser())),
+        Limits::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.value["ordinary"], 300_000);
+    assert!(
+        result.value["reason"]
+            .as_str()
+            .unwrap()
+            .contains("return less from the page")
+    );
+    assert_eq!(result.value["prefix"], 87_381);
+    assert_eq!(result.value["page"], 87_381);
+}
+
 /// The browser's own SDK (docs/specs/scripting.md#the-browser): positional
 /// subjects, camelCase options and values, eval returning the value itself.
 struct FakeBrowser {

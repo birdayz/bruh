@@ -84,7 +84,11 @@ const EVAL_MAX: usize = 4_000;
 /// glance; a script scraping a results page needs the results, and cutting
 /// a JSON string it is about to parse is breaking it. Bounded all the same:
 /// past this the caller should ask the page for less, and is told so.
-const EVAL_VALUE_MAX: usize = 256 * 1024;
+const EVAL_VALUE_MAX: usize = 512 * 1024;
+
+/// Leave room within the script runtime's 1 MiB host-result limit. The
+/// eval/text payload is bounded separately; page metadata can be arbitrarily large.
+const EVAL_TEXT_RESULT_MAX: usize = 960 * 1024;
 
 /// Loading is the one thing that legitimately takes a while.
 const NAVIGATE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -2150,6 +2154,14 @@ impl Browser {
         // What code receives (`docs/specs/browser.md#what-code-receives`):
         // the action's own part, then where the tab is and what happened on
         // the way, as fields rather than the lines below.
+        let bounded = matches!(code, Some(Code::Eval(_) | Code::Text(_)));
+        let finish = |value| {
+            if bounded {
+                bound_eval_text_result(value)
+            } else {
+                value
+            }
+        };
         let mut value = match code {
             Some(Code::Eval(result)) => result.code(),
             Some(Code::Text(text)) => text_code(text),
@@ -2273,7 +2285,7 @@ impl Browser {
         }
 
         if !args.screenshot.unwrap_or(plan.photographs()) {
-            return Ok(Done::ok(text).with_value(value));
+            return Ok(Done::ok(text).with_value(finish(value)));
         }
 
         // Explicitly asked for, rather than implied by the action.
@@ -2290,7 +2302,9 @@ impl Browser {
                     path.display()
                 ));
                 value["screenshot"] = json!({ "path": path, "width": width, "height": height });
-                Ok(Done::ok(text).with_images(vec![image]).with_value(value))
+                Ok(Done::ok(text)
+                    .with_images(vec![image])
+                    .with_value(finish(value)))
             }
             Ok(Shot::Unchanged { at }) => {
                 text.push_str(&format!(
@@ -2298,7 +2312,7 @@ impl Browser {
                     at.display()
                 ));
                 value["screenshot"] = json!({ "path": at, "unchanged": true });
-                Ok(Done::ok(text).with_value(value))
+                Ok(Done::ok(text).with_value(finish(value)))
             }
             // The screenshot was the whole request, so failing it is failing.
             Err(e) if matches!(plan, Plan::Screenshot) => Err(e),
@@ -2309,7 +2323,7 @@ impl Browser {
             Err(e) => {
                 text.push_str(&format!("\nscreenshot failed: {e:#}"));
                 value["screenshot"] = json!({ "error": format!("{e:#}") });
-                Ok(Done::ok(text).with_value(value))
+                Ok(Done::ok(text).with_value(finish(value)))
             }
         }
     }
@@ -2631,7 +2645,7 @@ the normal configured profile; call close before changing this choice.\n\
                  - eval: script, a JavaScript expression evaluated in the page; promises are awaited\n\
                    and the result is plain JSON (return the object, no JSON.stringify needed).\n\
                    In a script, await browser.eval(() => ..., arg) resolves to the value itself,\n\
-                   unshortened up to 256 KiB; tools.describe('browser') has the script API\n\
+                   unshortened up to 512 KiB as JSON; tools.describe('browser') has the script API\n\
                  - console: this tab's console output since its last check. Recording starts\n\
                    at the first check: a recording browser reads every value a page logs,\n\
                    which pages can detect\n\
@@ -3463,15 +3477,41 @@ enum Code {
 /// The page text code receives: up to the code limit rather than the model's
 /// cut, then cut on a character boundary and marked.
 fn text_code(mut text: String) -> Value {
-    let truncated = text.len() > EVAL_VALUE_MAX;
-    if truncated {
-        let mut cut = EVAL_VALUE_MAX;
-        while !text.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        text.truncate(cut);
-    }
+    let truncated = cut_json_string(&mut text);
     json!({ "text": text, "truncated": truncated })
+}
+
+/// Keep a UTF-8 prefix that fits after JSON escaping, including both quotes.
+fn cut_json_string(text: &mut String) -> bool {
+    let mut bytes = 2;
+    for (offset, ch) in text.char_indices() {
+        bytes += match ch {
+            '"' | '\\' | '\u{08}' | '\t' | '\n' | '\u{0c}' | '\r' => 2,
+            '\u{00}'..='\u{1f}' => 6,
+            _ => ch.len_utf8(),
+        };
+        if bytes > EVAL_VALUE_MAX {
+            text.truncate(offset);
+            return true;
+        }
+    }
+    false
+}
+
+fn bound_eval_text_result(mut result: Value) -> Value {
+    if result.to_string().len() > EVAL_TEXT_RESULT_MAX {
+        if let Some(fields) = result.as_object_mut() {
+            fields.retain(|key, _| matches!(key.as_str(), "value" | "type" | "text" | "truncated"));
+        }
+        result["url"] = Value::Null;
+        result["title"] = Value::Null;
+        result["note"] = if result["truncated"] == true {
+            json!("the value was cut; return less from the page (oversized reply metadata omitted)")
+        } else {
+            json!("oversized reply metadata omitted")
+        };
+    }
+    result
 }
 
 struct Evaluated {
@@ -3530,12 +3570,8 @@ impl Evaluated {
         let bytes = value.to_string().len();
         if bytes > EVAL_VALUE_MAX {
             let what = if let Value::String(text) = &mut value {
-                let mut cut = EVAL_VALUE_MAX;
-                while !text.is_char_boundary(cut) {
-                    cut -= 1;
-                }
-                text.truncate(cut);
-                format!("the string is cut to its first {cut} bytes")
+                cut_json_string(text);
+                format!("the string is cut to its first {} bytes", text.len())
             } else {
                 value = Value::Null;
                 "it is null here".to_string()
@@ -4817,6 +4853,11 @@ mod tests {
             Value::Array(rows)
         );
 
+        let long = "x".repeat(300_000);
+        let code = Evaluated::from_remote(&json!({ "type": "string", "value": long })).code();
+        assert_eq!(code["truncated"], false);
+        assert_eq!(code["value"], long);
+
         // Past the code limit: a string keeps its head, anything else is null,
         // and both say so.
         let huge = "x".repeat(EVAL_VALUE_MAX + 10);
@@ -4849,6 +4890,18 @@ mod tests {
             (code["truncated"].clone(), code["value"].clone()),
             (json!(true), Value::Null)
         );
+    }
+
+    #[test]
+    fn code_text_limit_counts_escapes_and_preserves_character_boundaries() {
+        let long = "x".repeat(300_000);
+        let code = text_code(long.clone());
+        assert_eq!(code, json!({ "text": long, "truncated": false }));
+
+        let prefix = "\0".repeat(87_380) + "x";
+        let code = text_code(prefix.clone() + "é");
+        assert_eq!(code, json!({ "text": prefix, "truncated": true }));
+        assert_eq!(code["text"].to_string().len(), 512 * 1024 - 1);
     }
 
     #[test]

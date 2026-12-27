@@ -2628,12 +2628,12 @@ async fn eval_answers_plain_json_to_the_model_and_to_code() {
     // Past the limit for code, it says so instead of handing over a fragment.
     let out = call(
         &browser,
-        json!({"action":"eval", "script":"'y'.repeat(300000)"}),
+        json!({"action":"eval", "script":"'y'.repeat(600000)"}),
     )
     .await;
     let value = out.code_value(false).unwrap();
     assert_eq!(value["truncated"], true);
-    assert_eq!(value["value"].as_str().unwrap().len(), 256 * 1024);
+    assert_eq!(value["value"].as_str().unwrap().len(), 512 * 1024 - 2);
     assert!(
         value["note"].as_str().unwrap().contains("over the"),
         "{value}"
