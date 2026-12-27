@@ -279,6 +279,18 @@ impl Fold {
         self.ttft.get_or_insert_with(|| self.started.elapsed());
     }
 
+    fn record_usage(&mut self, usage: &Value) {
+        self.usage = map_usage(usage);
+        self.measured_usage = [
+            "totalTokenCount",
+            "promptTokenCount",
+            "candidatesTokenCount",
+            "thoughtsTokenCount",
+        ]
+        .iter()
+        .any(|key| usage[key].is_u64());
+    }
+
     pub fn event(&mut self, chunk: &Value, tx: &EventTx) -> Result<()> {
         if self.ended() {
             // Some gateways send the final counts in the next event. A late
@@ -289,7 +301,7 @@ impl Fold {
                 && !chunk["error"].is_object()
                 && chunk["usageMetadata"].is_object()
             {
-                self.usage = map_usage(&chunk["usageMetadata"]);
+                self.record_usage(&chunk["usageMetadata"]);
             }
             self.awaits_usage = false;
             return Ok(());
