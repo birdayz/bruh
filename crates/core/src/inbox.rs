@@ -1174,6 +1174,21 @@ impl Inbox {
         )
     }
 
+    /// Exact disposition facts for unread durable requests. Callers commit
+    /// these before withdrawing inputs or publishing their rejection.
+    pub fn request_discards(&self, ids: &[u64], reason: &str) -> Vec<(u64, crate::durable::Fact)> {
+        let queue = self.inner.queue.lock().unwrap();
+        queue.entries.iter().filter_map(|envelope| {
+            let id = envelope.input_id.filter(|id| ids.contains(id))?;
+            let stored = envelope.stored.as_ref()?;
+            let request = stored.request.as_ref()?;
+            Some((id, crate::durable::Fact::RequestDiscarded {
+                input: stored.id.clone(), from: request.from.clone(), id: request.id.clone(),
+                reason: reason.to_owned(),
+            }))
+        }).collect()
+    }
+
     /// Remove still-queued input by delivery ID, so a producer can cancel work
     /// it owns. Returns the IDs actually withdrawn; input the agent already
     /// drained is not, and belongs to whatever turn took it.

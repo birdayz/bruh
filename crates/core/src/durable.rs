@@ -63,6 +63,9 @@ pub enum Fact {
     InputAccepted { ids: Vec<String> },
     /// This agent accepted a request from agent `from` and owes it a reply.
     RequestAccepted { from: String, id: String },
+    /// An unread request was discarded. Fence its exact input even if inbox
+    /// cleanup fails, and remember the rejection until it is delivered.
+    RequestDiscarded { input: String, from: String, id: String, reason: String },
     /// The reply to request `id` is in the requester's durable inbox.
     Replied { id: String },
     /// A history copy relinquishes the source's outstanding replies. It
@@ -128,6 +131,10 @@ pub struct Durable {
     pub last: Option<Outcome>,
     /// Requests accepted and not yet replied to: id → requesting agent.
     pub owed: std::collections::BTreeMap<String, String>,
+    /// Exact discarded inbox IDs, including already answered requests.
+    pub discarded_inputs: BTreeSet<String>,
+    /// Undelivered rejection text by request number.
+    pub discarded_replies: std::collections::BTreeMap<String, String>,
     /// Owed requests held for a background task: id → the task's `future_id`.
     pub held: std::collections::BTreeMap<String, String>,
     /// Background tasks recorded and not settled, by `future_id`, oldest first.
@@ -180,11 +187,18 @@ impl Durable {
                 Fact::RequestAccepted { from, id } => {
                     self.owed.insert(id.clone(), from.clone());
                 }
+                Fact::RequestDiscarded { input, from, id, reason } => {
+                    self.discarded_inputs.insert(input.clone());
+                    self.discarded_replies.insert(id.clone(), reason.clone());
+                    self.owed.insert(id.clone(), from.clone());
+                }
                 Fact::Replied { id } => {
+                    self.discarded_replies.remove(id);
                     self.owed.remove(id);
                     self.held.remove(id);
                 }
                 Fact::CopiedHistory => {
+                    self.discarded_replies.clear();
                     self.owed.clear();
                     self.held.clear();
                 }

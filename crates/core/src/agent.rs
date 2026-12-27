@@ -853,7 +853,9 @@ impl Agent {
         // Keep pending durable input already queued for this journal. The
         // restore below adds the unaccepted entries that are neither queued
         // nor owned by a producer still putting them for this conversation.
-        self.inbox.reload_session(&fold.accepted);
+        let mut suppressed = fold.accepted.clone();
+        suppressed.extend(fold.discarded_inputs.iter().cloned());
+        self.inbox.reload_session(&suppressed);
         self.inbox.set_settings(self.settings());
         self.restore_inbox();
         self.publish_snapshot();
@@ -985,7 +987,9 @@ impl Agent {
         else {
             return;
         };
-        let accepted = crate::durable::Durable::fold(self.records()).accepted;
+        let fold = crate::durable::Durable::fold(self.records());
+        let mut accepted = fold.accepted;
+        accepted.extend(fold.discarded_inputs);
         self.inbox.replace_taken_replies(accepted.iter().filter(|id| id.starts_with("agent-reply:")).cloned().collect());
         if let Err(error) = self.inbox.restore_durable(store, &accepted) {
             self.durable_error = Some(format!(
@@ -1047,7 +1051,7 @@ impl Agent {
         let (tx, _rx) = crate::event::channel();
         // Not through `commit_state`: this is no part of a turn and must never
         // start or end one.
-        if matches!(fact, crate::durable::Fact::RequestAccepted { .. }) {
+        if matches!(fact, crate::durable::Fact::RequestAccepted { .. } | crate::durable::Fact::RequestDiscarded { .. }) {
             self.require_working_marker()?;
         }
         let records = [SessionRecord::Durable(fact)];
@@ -1150,7 +1154,9 @@ impl Agent {
         self.inbox
             .finish_message_turn(crate::messaging::OutcomeStatus::Completed, "");
         if reload_current {
-            self.inbox.reload_session(&fold.accepted);
+            let mut suppressed = fold.accepted.clone();
+            suppressed.extend(fold.discarded_inputs.iter().cloned());
+            self.inbox.reload_session(&suppressed);
         } else {
             self.inbox.new_session_at(
                 self.session_path().map(Path::to_path_buf),
@@ -3086,6 +3092,14 @@ impl Agent {
                         records.extend(input.records.into_iter().map(SessionRecord::Plugin));
                         records.extend(acceptance_facts(envelope.stored.as_ref()));
                         if let Err(error) = self.plugins.preflight(&records) {
+                            if let Some(stored) = envelope.stored.as_ref()
+                                && let Some(request) = stored.request.as_ref()
+                            {
+                                self.record_fact(crate::durable::Fact::RequestDiscarded {
+                                    input: stored.id.clone(), from: request.from.clone(), id: request.id.clone(),
+                                    reason: format!("request #{} was not delivered: {}", request.id, diagnostic_error(&error)),
+                                })?;
+                            }
                             crate::inbox::Stored::forget(envelope.stored);
                             self.inbox.discard_unaccepted(
                                 &ids,
@@ -3299,7 +3313,7 @@ impl Agent {
             match record {
                 SessionRecord::Durable(Fact::TurnStarted) => self.working = true,
                 SessionRecord::Durable(Fact::TurnEnded(_)) => self.working = false,
-                SessionRecord::Durable(Fact::RequestAccepted { id, .. }) => {
+                SessionRecord::Durable(Fact::RequestAccepted { id, .. } | Fact::RequestDiscarded { id, .. }) => {
                     self.owed.insert(id.clone());
                 }
                 SessionRecord::Durable(Fact::Replied { id }) => {

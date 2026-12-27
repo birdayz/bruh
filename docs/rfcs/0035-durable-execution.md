@@ -316,6 +316,7 @@ The journal facts are the ones that change what recovery may do
 | `Suspended` | by `Agent::suspend`, the only record of a graceful shutdown; resets the attempt count | a daemon hand-off exit (the model's crash count counts only the others) |
 | `InputAccepted { ids }` | in the batch that accepts durable inbox entries | `Accept` |
 | `RequestAccepted { from, id }` / `Replied { id }` | with an accepted request / after its reply is in the requester's inbox. | the outbox of a reply |
+| `RequestDiscarded { input, from, id, reason }` | before unlinking or answering a discarded unread durable request | exact input suppression plus rejection owed until `Replied`; encoded as an `InputAccepted` with disposition metadata in v3, so older readers still suppress that input |
 | `RequestHeld { id, task }` | after a turn that holds request `id` for background task `task` ends; cleared by `Replied` | the outbox of a reply (not modelled) |
 | `TaskStarted` / `TaskNotified` / `TaskSettled` | with or after the owning invocation's result / with its completion notice / with or after the collecting or cancelling result, or the notice of loss | a detached call that outlives its turn (not modelled) |
 

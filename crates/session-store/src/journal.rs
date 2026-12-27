@@ -75,6 +75,7 @@ pub(crate) enum Record {
 #[serde(untagged)]
 pub(crate) enum StoredFact {
     CopyBoundary(CopyBoundary),
+    RequestDiscard(RequestDiscard),
     Fact(bruh_core::durable::Fact),
 }
 
@@ -91,6 +92,21 @@ pub(crate) enum CopyBoundary {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CopyScope {
     Replies,
+}
+
+/// Older v3 readers still suppress the exact input as accepted; newer readers
+/// additionally keep the rejection obligation without pretending it ran.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "fact", rename_all = "snake_case")]
+pub(crate) enum RequestDiscard {
+    InputAccepted { ids: [String; 1], discard: DiscardedRequest },
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct DiscardedRequest {
+    from: String,
+    id: String,
+    reason: String,
 }
 
 /// A usage record's `data`: the provider's counts, flattened, with the
@@ -181,6 +197,11 @@ impl From<SessionRecord> for Record {
                     copy_scope: CopyScope::Replies,
                 }))
             }
+            SessionRecord::Durable(bruh_core::durable::Fact::RequestDiscarded { input, from, id, reason }) => {
+                Self::Durable(StoredFact::RequestDiscard(RequestDiscard::InputAccepted {
+                    ids: [input], discard: DiscardedRequest { from, id, reason },
+                }))
+            }
             SessionRecord::Durable(fact) => Self::Durable(StoredFact::Fact(fact)),
         }
     }
@@ -215,6 +236,11 @@ impl Record {
             Self::Compacted(items) => SessionRecord::Compacted(items),
             Self::Durable(StoredFact::CopyBoundary(_)) => {
                 SessionRecord::Durable(bruh_core::durable::Fact::CopiedHistory)
+            }
+            Self::Durable(StoredFact::RequestDiscard(RequestDiscard::InputAccepted { ids: [input], discard })) => {
+                SessionRecord::Durable(bruh_core::durable::Fact::RequestDiscarded {
+                    input, from: discard.from, id: discard.id, reason: discard.reason,
+                })
             }
             Self::Durable(StoredFact::Fact(fact)) => SessionRecord::Durable(fact),
         };

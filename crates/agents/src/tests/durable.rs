@@ -255,6 +255,55 @@ async fn an_answer_still_pending_at_requester_reload_can_stage_in_the_same_journ
 }
 
 #[tokio::test]
+async fn legacy_numeric_replied_does_not_suppress_a_distinct_queued_request() {
+    reopen_unread_request(false).await;
+}
+
+#[tokio::test]
+async fn restore_delivers_the_saved_rejection_without_running_the_leftover_input() {
+    reopen_unread_request(true).await;
+}
+
+async fn reopen_unread_request(discarded: bool) {
+    use bruh_core::session::{StoredInput, StoredInputKind, StoredRequest};
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("root.jsonl");
+    let root = root_agent();
+    let first = life(script(serde_json::json!([])), root.inbox(), &journal);
+    first.agents.create(ROOT, create_request("worker")).await.unwrap();
+    let worker = first.agents.entry("worker").unwrap().journal.unwrap();
+    first.agents.suspend(Duration::from_secs(5)).await;
+    let (mut writer, _) = bruh_session_store::open_unlisted(&worker).unwrap();
+    use bruh_core::durable::Fact;
+    let disposition = if discarded {
+        Fact::RequestDiscarded { input: "unrelated-legacy-uuid".into(), from: ROOT.into(), id: "41".into(), reason: "The request was not delivered.".into() }
+    } else {
+        Fact::Replied { id: "41".into() }
+    };
+    writer.append_records(&[SessionRecord::Durable(disposition)]).unwrap();
+    writer.durable_inbox().unwrap().put(&StoredInput {
+        id: "unrelated-legacy-uuid".into(), seq: 1,
+        input: StoredInputKind::Message {
+            text: "[request #41 from root]\nA distinct queued request".into(),
+            origin: Some(MessageOrigin::Agent), answer_optional: false,
+            request: Some(StoredRequest { id: "41".into(), from: ROOT.into() }),
+        },
+    }).unwrap();
+    drop(writer);
+    let second = life(script(serde_json::json!([{ "agent": "worker", "text": "The distinct request ran." }])), root.inbox(), &journal);
+    let (reopened, failed) = second.agents.restore().await;
+    assert_eq!(reopened, ["worker"], "{failed:?}");
+    idle(&second.agents).await;
+    if discarded {
+        assert_eq!(root.inbox().pending_users(), ["[reply from worker to #41]\nThe request was not delivered."]);
+        assert_eq!(second.agents.entry("worker").unwrap().turns, 0);
+        assert!(fold_at(&worker).owed.is_empty());
+    } else {
+        assert_eq!(root.inbox().pending_users(), ["[reply from worker to #41]\nThe distinct request ran."]);
+    }
+}
+
+#[tokio::test]
 async fn a_suspended_child_continues_after_restart_and_replies_once() {
     let dir = tempfile::tempdir().unwrap();
     let journal = dir.path().join("sessions").join("root.jsonl");

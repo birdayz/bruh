@@ -206,11 +206,10 @@ queued, or being served by the running turn
 ([`Bruh.Loop.Requests.owed_request_reachable`](../../proofs/Bruh/Loop/Requests.lean)).
 The model is the agent's slot in the table, each step one critical section of
 the table's lock. It hides message text and what a turn does. A request core
-drops without accepting it (an entry of an older generation, or input a
-plugin's preflight refuses) is never held. If that turn ends normally, the
-request can be left without an answer, as the model demonstrates
-([`Bruh.Loop.Requests.discarded_request_is_stranded`](../../proofs/Bruh/Loop/Requests.lean)).
-Known gap: #174.
+drops without accepting it is never held. If plugin preflight refuses a
+durable request in the current conversation, commit its exact input identity
+and rejection before removing it. The requester gets the rejection, not the
+turn's final. The in-memory request proof does not model this durable disposition.
 Across a restart, see
 [Durable agents](#durable-agents).
 
@@ -628,9 +627,12 @@ awaited deletion replies ahead of the tombstone.
   "was stopped". Processes then end as in `shutdown`. `stop`, `delete`,
   `shutdown` and closing keep their behaviour: requesters are answered, and a
   stop or pause records `Replied` for what it answered.
-- A numeric `Replied` ID does not suppress queued input on restore: older
-  versions could reuse that number for a different request. An already answered
-  request whose durable input was not removed can replay. Known gap: #174.
+- `RequestDiscarded{input, from, id, reason}` records the exact durable inbox
+  identity of a rejected or withdrawn request before removing it or publishing
+  the reply. Restore suppresses that input even if unlinking failed and delivers
+  the saved rejection if it is still owed. A numeric `Replied` ID alone never
+  suppresses queued input: older versions could reuse that number for a different
+  request.
 - Awaiting an `Answer` is in-process only. After a restart an owed reply goes to
   the requester's inbox, as if its `Answer` had been released.
 - **Held requests** ([above](#a-request-waits-for-the-task-its-turn-waits-on))
