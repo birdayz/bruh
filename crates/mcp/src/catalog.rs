@@ -121,6 +121,14 @@ async fn abandoned(waiters: &mut [Waiter]) {
     }
 }
 
+/// Turn off the SDK's response cache, which would answer `tools/list` itself for
+/// the server's `ttlMs`, and with the expired list when a request fails.
+/// Freshness is ours: see the catalog TTL.
+pub(crate) async fn uncached(peer: &Peer<RoleClient>) {
+    peer.set_response_cache_config(rmcp::service::ClientCacheConfig::disabled())
+        .await;
+}
+
 impl Refresh {
     /// Ask the worker for a complete rediscovery. It shares the worker's single
     /// in-flight discovery with notifications; see [`crate::Connection::rediscover`].

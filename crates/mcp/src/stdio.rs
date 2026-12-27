@@ -151,6 +151,7 @@ async fn connect(
             session.service = Some(handler.serve((LimitedLines { inner: stdout, line: 0 }, stdin)).await
                 .map_err(|_| ConnectError::new("MCP stdio initialization failed"))?);
             let peer = session.service.as_ref().unwrap().peer();
+            crate::catalog::uncached(peer).await;
             refresh.listen(peer, &mut changed, None).await?;
             let definitions = crate::http::list(id, peer).await?;
             changed.check()?;
@@ -875,6 +876,88 @@ read stop
         .await
         .unwrap();
         connection.close().await;
+    }
+
+    /// A server whose first `tools/list` carries `ttl_ms` and whose second is
+    /// answered with `second`.
+    #[cfg(unix)]
+    async fn listing_twice(ttl_ms: u64, second: &str) -> Connected {
+        let script = format!(
+            r#"
+read init
+printf '%s\n' '{{"jsonrpc":"2.0","id":0,"result":{{"protocolVersion":"2025-06-18","capabilities":{{}},"serverInfo":{{"name":"fake","version":"1"}}}}}}'
+read initialized
+read list
+printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"ttlMs":{ttl_ms},"tools":[{{"name":"a","inputSchema":{{"type":"object"}}}}]}}}}'
+read list
+printf '%s\n' '{second}'
+read stop
+"#
+        );
+        let config = McpServer {
+            enabled: true,
+            catalog_ttl_seconds: None,
+            http: None,
+            stdio: Some(StdioMcpServer {
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), script],
+                cwd: None,
+                env: BTreeMap::new(),
+            }),
+        };
+        StdioConnector
+            .connect("demo", &config, 1, Cancellation::pending())
+            .await
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_rediscovery_asks_the_server_while_its_ttl_hint_is_fresh() {
+        let mut connected = listing_twice(
+            3_600_000,
+            r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"b","inputSchema":{"type":"object"}}]}}"#,
+        )
+        .await;
+        let catalogs = connected.catalogs.as_mut().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let refreshed = connected.connection.rediscover().unwrap();
+            let catalog = catalogs.recv().await.unwrap();
+            let registry = bruh_core::Registry::new();
+            let _source = registry
+                .register_set(catalog.tools.expect("the server's new list"))
+                .unwrap();
+            assert_eq!(registry.names(), ["demo.b"]);
+            for waiter in catalog.waiters {
+                waiter.send(Ok(())).unwrap();
+            }
+            refreshed.await.unwrap();
+        })
+        .await
+        .unwrap();
+        connected.connection.close().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_rediscovery_is_not_answered_with_the_expired_list() {
+        let mut connected = listing_twice(
+            1,
+            r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"nope"}}"#,
+        )
+        .await;
+        let catalogs = connected.catalogs.as_mut().unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let refreshed = connected.connection.rediscover().unwrap();
+            tokio::select! {
+                result = refreshed => assert!(result.is_err()),
+                _ = catalogs.recv() => panic!("a failed list published a catalog"),
+            }
+        })
+        .await
+        .unwrap();
+        connected.connection.close().await;
     }
 
     #[cfg(target_os = "linux")]

@@ -319,7 +319,7 @@ impl StreamableHttpClient for Live {
                 } else if phase == 1 || phase == 3 {
                     json!({"tools":[auth], "nextCursor":"more"})
                 } else if phase == 7 {
-                    json!({"tools":[auth], "ttlMs":1})
+                    json!({"tools":[auth], "ttlMs":1000})
                 } else {
                     json!({"tools":[auth]})
                 }
@@ -1732,9 +1732,8 @@ async fn unchanged_rediscovery_renews_freshness_and_replaces_the_server_ttl_hint
     assert_eq!(registry.snapshot().revision(), revision);
     assert!(Arc::ptr_eq(&snapshot, &reconciler.runtime().current()));
 
-    // The unchanged pass's 1 ms hint applies. The SDK's response cache keeps
-    // it on the real clock, so let that pass too.
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    // The unchanged pass's 1 s hint applies. Little real time has passed, so
+    // the SDK's response cache would still hold that list if it were on.
     elapse(1).await;
     client.phase.store(0, Ordering::SeqCst);
     assert!(registry.refresh().await.is_empty());
