@@ -2031,6 +2031,18 @@ pub struct ReadFileRequest {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u64"
     )]
     pub length: u64,
+    /// Probe the directory entry without following a final symlink or opening
+    /// the file. The response is a single entry_exists result; an older guest
+    /// ignores this flag and returns the ordinary data or read errors.
+    ///
+    /// Field 4: `probe_entry`
+    #[serde(
+        rename = "probeEntry",
+        alias = "probe_entry",
+        with = "::buffa::json_helpers::proto_bool",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_false"
+    )]
+    pub probe_entry: bool,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -2041,6 +2053,7 @@ impl ::core::fmt::Debug for ReadFileRequest {
             .field("path", &self.path)
             .field("offset", &self.offset)
             .field("length", &self.length)
+            .field("probe_entry", &self.probe_entry)
             .finish()
     }
 }
@@ -2080,6 +2093,9 @@ impl ::buffa::Message for ReadFileRequest {
         if self.length != 0u64 {
             size += 1u64 + ::buffa::types::uint64_encoded_len(self.length) as u64;
         }
+        if self.probe_entry {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -2098,6 +2114,9 @@ impl ::buffa::Message for ReadFileRequest {
         }
         if self.length != 0u64 {
             ::buffa::types::put_uint64_field(3u32, self.length, buf);
+        }
+        if self.probe_entry {
+            ::buffa::types::put_bool_field(4u32, self.probe_entry, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -2133,6 +2152,13 @@ impl ::buffa::Message for ReadFileRequest {
                 )?;
                 self.length = ::buffa::types::decode_uint64(buf)?;
             }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.probe_entry = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -2144,6 +2170,7 @@ impl ::buffa::Message for ReadFileRequest {
         self.path.clear();
         self.offset = 0u64;
         self.length = 0u64;
+        self.probe_entry = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -2187,13 +2214,23 @@ pub struct ReadFileResponse {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_bytes"
     )]
     pub data: ::buffa::alloc::vec::Vec<u8>,
+    /// Field 2: `entry_exists`
+    #[serde(
+        rename = "entryExists",
+        alias = "entry_exists",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub entry_exists: ::core::option::Option<bool>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
 impl ::core::fmt::Debug for ReadFileResponse {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-        f.debug_struct("ReadFileResponse").field("data", &self.data).finish()
+        f.debug_struct("ReadFileResponse")
+            .field("data", &self.data)
+            .field("entry_exists", &self.entry_exists)
+            .finish()
     }
 }
 impl ReadFileResponse {
@@ -2202,6 +2239,15 @@ impl ReadFileResponse {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/bruh.sandbox.v1.ReadFileResponse";
+}
+impl ReadFileResponse {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::entry_exists`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_entry_exists(mut self, value: bool) -> Self {
+        self.entry_exists = Some(value);
+        self
+    }
 }
 ::buffa::impl_default_instance!(ReadFileResponse);
 impl ::buffa::MessageName for ReadFileResponse {
@@ -2226,6 +2272,9 @@ impl ::buffa::Message for ReadFileResponse {
         if !self.data.is_empty() {
             size += 1u64 + ::buffa::types::bytes_encoded_len(&self.data) as u64;
         }
+        if self.entry_exists.is_some() {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -2238,6 +2287,9 @@ impl ::buffa::Message for ReadFileResponse {
         use ::buffa::Enumeration as _;
         if !self.data.is_empty() {
             ::buffa::types::put_shared_bytes_field(1u32, &self.data, buf);
+        }
+        if let Some(v) = self.entry_exists {
+            ::buffa::types::put_bool_field(2u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -2259,6 +2311,15 @@ impl ::buffa::Message for ReadFileResponse {
                 )?;
                 ::buffa::types::merge_bytes(&mut self.data, buf)?;
             }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.entry_exists = ::core::option::Option::Some(
+                    ::buffa::types::decode_bool(buf)?,
+                );
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -2268,6 +2329,7 @@ impl ::buffa::Message for ReadFileResponse {
     }
     fn clear(&mut self) {
         self.data.clear();
+        self.entry_exists = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -4074,6 +4136,16 @@ pub struct GetGuestResponse {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
     )]
     pub hold_token: ::buffa::alloc::string::String,
+    /// ReadFile understands probe_entry and returns entry_exists.
+    ///
+    /// Field 4: `read_entry_probe`
+    #[serde(
+        rename = "readEntryProbe",
+        alias = "read_entry_probe",
+        with = "::buffa::json_helpers::proto_bool",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_false"
+    )]
+    pub read_entry_probe: bool,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -4084,6 +4156,7 @@ impl ::core::fmt::Debug for GetGuestResponse {
             .field("version", &self.version)
             .field("active_calls", &self.active_calls)
             .field("hold_token", &self.hold_token)
+            .field("read_entry_probe", &self.read_entry_probe)
             .finish()
     }
 }
@@ -4123,6 +4196,9 @@ impl ::buffa::Message for GetGuestResponse {
         if !self.hold_token.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.hold_token) as u64;
         }
+        if self.read_entry_probe {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -4141,6 +4217,9 @@ impl ::buffa::Message for GetGuestResponse {
         }
         if !self.hold_token.is_empty() {
             ::buffa::types::put_string_field(3u32, &self.hold_token, buf);
+        }
+        if self.read_entry_probe {
+            ::buffa::types::put_bool_field(4u32, self.read_entry_probe, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -4176,6 +4255,13 @@ impl ::buffa::Message for GetGuestResponse {
                 )?;
                 ::buffa::types::merge_string(&mut self.hold_token, buf)?;
             }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.read_entry_probe = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -4187,6 +4273,7 @@ impl ::buffa::Message for GetGuestResponse {
         self.version.clear();
         self.active_calls = 0u32;
         self.hold_token.clear();
+        self.read_entry_probe = false;
         self.__buffa_unknown_fields.clear();
     }
 }

@@ -126,7 +126,10 @@ sandbox SSH server, or Docker socket mounted inside the sandbox are needed.
 `bruh_compute::client::GuestComputer` adapts `GuestService` to the core
 `Computer`: `exec` is a `Run` of `bash -c` with the cwd, deadline and a 60 000
 byte output limit, stdout and stderr merged in arrival order; `read`, `write` and
-`create_dir_all` are `ReadFile`, `WriteFile` and `MakeDirectory`. `write`
+`create_dir_all` are `ReadFile`, `WriteFile` and `MakeDirectory`. `entry_exists`
+asks `GetGuest` and then uses `ReadFile` with `probe_entry`; a guest without
+`read_entry_probe` runs `stat` (which its `PATH` must provide) and confirms
+absence with a read. `write`
 writes through symlinks like the local computer (a dangling link creates its
 target) and replaces the resolved file atomically, so other hard links keep the
 old contents. The one exception is an existing writable file in a directory the

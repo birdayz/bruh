@@ -15,6 +15,9 @@ mod read;
 pub(crate) mod sleep;
 pub mod spill;
 mod tasks;
+#[cfg(test)]
+#[path = "sys/unix.rs"]
+mod test_fs;
 pub mod test_report;
 mod write;
 

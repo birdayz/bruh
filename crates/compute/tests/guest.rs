@@ -79,6 +79,32 @@ async fn files_round_trip_replace_and_fail_as_data() {
 }
 
 #[tokio::test]
+async fn guests_without_the_native_probe_check_destinations_with_stat() {
+    let f = fixture().await;
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("with spaces'and quotes");
+    std::fs::write(&file, b"keep").unwrap();
+    let link = temp.path().join("dangling link");
+    std::os::unix::fs::symlink(temp.path().join("nowhere"), &link).unwrap();
+    for (path, exists) in [
+        (&file, true),
+        (&link, true),
+        (&temp.path().join("missing"), false),
+    ] {
+        let name = path.to_str().unwrap().to_owned();
+        assert_eq!(
+            f.computer.entry_exists_by_stat(name).await.unwrap(),
+            exists,
+            "{}",
+            path.display()
+        );
+    }
+    // A probe that fails is not absence.
+    let under_file = file.join("child").to_str().unwrap().to_owned();
+    assert!(f.computer.entry_exists_by_stat(under_file).await.is_err());
+}
+
+#[tokio::test]
 async fn concurrent_commands_merge_output_and_bound_it() {
     let f = fixture().await;
     let mut jobs = tokio::task::JoinSet::new();

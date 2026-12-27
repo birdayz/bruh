@@ -81,6 +81,20 @@ pub fn guest_error(error: ConnectError) -> anyhow::Error {
     )
 }
 
+// With Connect streaming, a server can send an initial failure in the
+// first stream message rather than as an HTTP error.
+fn guest_read_error(error: ConnectError) -> anyhow::Error {
+    if error.code == connectrpc::ErrorCode::NotFound {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            guest_error(error).into_boxed_dyn_error(),
+        )
+        .into()
+    } else {
+        guest_error(error)
+    }
+}
+
 #[async_trait::async_trait]
 impl Computer for GuestComputer {
     async fn read(&self, file: &Path) -> Result<Vec<u8>> {
@@ -91,12 +105,43 @@ impl Computer for GuestComputer {
                 ..Default::default()
             })
             .await
-            .map_err(guest_error)?;
+            .map_err(guest_read_error)?;
         let mut bytes = Vec::new();
-        while let Some(chunk) = stream.message().await.map_err(guest_error)? {
+        while let Some(chunk) = stream.message().await.map_err(|e| {
+            if bytes.is_empty() {
+                guest_read_error(e)
+            } else {
+                guest_error(e)
+            }
+        })? {
             bytes.extend_from_slice(chunk.view().data);
         }
         Ok(bytes)
+    }
+
+    async fn entry_exists(&self, file: &Path) -> Result<bool> {
+        let name = path(file)?;
+        // Negotiate before accessing the destination; an unrecognized probe
+        // becomes an ordinary read on old guests, which might open a FIFO.
+        if self.check().await?.read_entry_probe {
+            let mut stream = self
+                .guest
+                .read_file(pb::ReadFileRequest {
+                    path: name.clone(),
+                    probe_entry: true,
+                    ..Default::default()
+                })
+                .await
+                .map_err(guest_error)?;
+            return stream
+                .message()
+                .await
+                .map_err(guest_error)?
+                .and_then(|message| message.view().entry_exists)
+                .context("sandbox guest omitted the entry probe result");
+        }
+        // Old guests need stat: ordinary ReadFile follows the final symlink.
+        self.entry_exists_by_stat(name).await
     }
 
     async fn write(&self, file: &Path, bytes: &[u8]) -> Result<()> {
@@ -141,7 +186,6 @@ impl Computer for GuestComputer {
     }
 
     async fn exec(&self, request: ExecRequest) -> Result<ExecOutput> {
-        use pb::__buffa::oneof::process_event::Event;
         let timeout_ms: u64 = request
             .timeout
             .as_millis()
@@ -157,6 +201,64 @@ impl Computer for GuestComputer {
             output_limit_bytes: OUTPUT_LIMIT as u64,
             ..Default::default()
         };
+        self.run_process(process, request.timeout).await
+    }
+}
+
+impl GuestComputer {
+    /// `entry_exists` on a guest without the native probe. Public for the
+    /// tests, whose guests all have it.
+    #[doc(hidden)]
+    pub async fn entry_exists_by_stat(&self, name: String) -> Result<bool> {
+        // stat does not follow a final symlink by default. Pass the path as
+        // an argument, without a shell or interpretation of the filename.
+        let timeout = Duration::from_secs(30);
+        let out = self
+            .run_process(
+                pb::ProcessSpec {
+                    argv: vec!["stat".into(), name.clone()],
+                    working_directory: "/".into(),
+                    timeout_ms: 30_000,
+                    output_limit_bytes: OUTPUT_LIMIT as u64,
+                    ..Default::default()
+                },
+                timeout,
+            )
+            .await
+            .context("upgrade the guest daemon or provide stat on its PATH for patch creation")?;
+        match (out.shell_exited, out.exit_code) {
+            (true, 0) => return Ok(true),
+            (true, 1) => {}
+            _ => bail!(
+                "guest could not check the destination: {}",
+                String::from_utf8_lossy(&out.output).trim()
+            ),
+        }
+        // stat exit 1 can also mean EACCES; require a genuine read NotFound.
+        let check = async {
+            let mut stream = self
+                .guest
+                .read_file(pb::ReadFileRequest {
+                    path: name,
+                    length: 1,
+                    ..Default::default()
+                })
+                .await?;
+            stream.message().await?;
+            Ok::<_, ConnectError>(())
+        };
+        match tokio::time::timeout(timeout, check)
+            .await
+            .context("legacy destination probe timed out")?
+        {
+            Ok(()) => Ok(true),
+            Err(e) if e.code == connectrpc::ErrorCode::NotFound => Ok(false),
+            Err(e) => Err(guest_error(e)),
+        }
+    }
+
+    async fn run_process(&self, process: pb::ProcessSpec, timeout: Duration) -> Result<ExecOutput> {
+        use pb::__buffa::oneof::process_event::Event;
         let run = async {
             let mut stream = self
                 .guest
@@ -199,7 +301,7 @@ impl Computer for GuestComputer {
         };
         // The guest enforces the deadline; this only bounds a guest that stops
         // answering. Dropping `run` cancels the call.
-        tokio::time::timeout(request.timeout + DEADLINE_GRACE, run)
+        tokio::time::timeout(timeout + DEADLINE_GRACE, run)
             .await
             .context("command timed out")?
     }

@@ -31,6 +31,9 @@ impl Computer for Scoped {
     async fn read(&self, path: &Path) -> Result<Vec<u8>> {
         self.computer().read(path).await
     }
+    async fn entry_exists(&self, path: &Path) -> Result<bool> {
+        self.computer().entry_exists(path).await
+    }
     async fn write(&self, path: &Path, bytes: &[u8]) -> Result<()> {
         self.computer().write(path, bytes).await
     }

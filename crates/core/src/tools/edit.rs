@@ -341,6 +341,7 @@ enum Planned {
     Write {
         path: PathBuf,
         content: String,
+        create: bool,
         result: String,
     },
     Delete {
@@ -599,13 +600,18 @@ impl Edit {
                 Planned::Write {
                     path,
                     content,
+                    create,
                     result,
                 } => {
                     let outcome = async {
                         if let Some(dir) = path.parent() {
                             computer.create_dir_all(dir).await?;
                         }
-                        computer.write(&path, content.as_bytes()).await
+                        if create {
+                            computer.write_new(&path, content.as_bytes()).await
+                        } else {
+                            computer.write(&path, content.as_bytes()).await
+                        }
                     }
                     .await;
                     (path, outcome, result)
@@ -653,6 +659,7 @@ impl Edit {
             }
             match op {
                 patch::FileOp::Add { content, .. } => {
+                    require_missing(computer, &path).await?;
                     let lines = file_lines(&content).len();
                     planned.push(Planned::Write {
                         result: format!(
@@ -662,16 +669,14 @@ impl Edit {
                         ),
                         path,
                         content,
+                        create: true,
                     });
                 }
                 patch::FileOp::Delete { .. } => {
-                    computer.read(&path).await.map_err(|e| {
-                        format!(
-                            "{}: {}",
-                            path.display(),
-                            crate::diagnostics::model_error(&e)
-                        )
-                    })?;
+                    computer
+                        .read(&path)
+                        .await
+                        .map_err(|e| file_error(&path, &e))?;
                     planned.push(Planned::Delete {
                         result: format!("deleted {}", path.display()),
                         path,
@@ -692,6 +697,7 @@ impl Edit {
                             if !seen.insert(to.clone()) {
                                 return Err(format!("the patch names {} twice", to.display()));
                             }
+                            require_missing(computer, &to).await?;
                             to
                         }
                         None => path.clone(),
@@ -720,6 +726,7 @@ impl Edit {
                         },
                         path: target.clone(),
                         content: updated,
+                        create: target != path,
                     });
                     if target != path {
                         planned.push(Planned::Delete {
@@ -944,10 +951,18 @@ impl Edit {
         let mut planned = Vec::new();
         for (path, blocks) in files {
             let label = |i: usize| format!("SEARCH/REPLACE block {}: ", i + 1);
-            let content = match read_text(computer, &path).await {
-                Ok(content) => Some(content),
-                Err(_) if blocks.iter().all(|(_, b)| b.search.is_empty()) => None,
-                Err(e) => return Err(e),
+            let content = match computer.read(&path).await {
+                Ok(bytes) => {
+                    Some(String::from_utf8(bytes).map_err(|e| file_error(&path, &e.into()))?)
+                }
+                Err(e)
+                    if crate::computer::is_not_found(&e)
+                        && blocks.iter().all(|(_, b)| b.search.is_empty()) =>
+                {
+                    require_missing(computer, &path).await?;
+                    None
+                }
+                Err(e) => return Err(file_error(&path, &e)),
             };
             let Some(content) = content else {
                 // A new file: aider writes the REPLACE text of empty SEARCH blocks.
@@ -957,6 +972,7 @@ impl Edit {
                     result: format!("created {} ({lines} line{})", path.display(), plural(lines)),
                     path,
                     content,
+                    create: true,
                 });
                 continue;
             };
@@ -1047,6 +1063,7 @@ impl Edit {
                 result: self.style().edited(summary, &updated, &changed),
                 path,
                 content: updated,
+                create: false,
             });
         }
         Ok(planned)
@@ -1073,13 +1090,30 @@ async fn read_text(
 ) -> Result<String, String> {
     async { String::from_utf8(computer.read(path).await?).map_err(anyhow::Error::from) }
         .await
-        .map_err(|e| {
-            format!(
-                "{}: {}",
-                path.display(),
-                crate::diagnostics::model_error(&e)
-            )
-        })
+        .map_err(|e| file_error(path, &e))
+}
+
+fn file_error(path: &Path, error: &anyhow::Error) -> String {
+    format!(
+        "{}: {}",
+        path.display(),
+        crate::diagnostics::model_error(error)
+    )
+}
+
+async fn require_missing(
+    computer: &dyn crate::computer::Computer,
+    path: &Path,
+) -> Result<(), String> {
+    if computer
+        .entry_exists(path)
+        .await
+        .map_err(|e| file_error(path, &e))?
+    {
+        Err(format!("{}: destination already exists", path.display()))
+    } else {
+        Ok(())
+    }
 }
 
 /// Check `replacements` for overlap, then apply them: the new text, and
@@ -2163,6 +2197,158 @@ mod tests {
         assert!(!ctx.cwd.join("gone.txt").exists());
         assert!(out.text.contains("created "), "{}", out.text);
         assert!(out.text.contains("deleted "), "{}", out.text);
+    }
+
+    #[tokio::test]
+    async fn add_and_move_refuse_existing_destinations_before_changing_any_file() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "old.txt", "keep\n");
+        write(&ctx, "source.txt", "source\n");
+        for operation in [
+            "*** Add File: old.txt\n+new",
+            "*** Update File: source.txt\n*** Move to: old.txt",
+        ] {
+            let out = run(
+                &Edit::default(),
+                &ctx,
+                json!({ "patch": format!("*** Begin Patch\n*** Add File: fresh.txt\n+fresh\n{operation}\n*** End Patch") }),
+            )
+            .await;
+            assert!(out.is_error, "{}", out.text);
+            assert!(out.text.contains("old.txt"), "{}", out.text);
+            assert_eq!(read(&ctx, "old.txt"), "keep\n");
+            assert_eq!(read(&ctx, "source.txt"), "source\n");
+            assert!(!ctx.cwd.join("fresh.txt").exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn patch_creation_refuses_a_dangling_symlink() {
+        let (_d, ctx) = fixture();
+        let link = ctx.cwd.join("link");
+        crate::tools::test_fs::symlink("target.txt", &link);
+        write(&ctx, "source.txt", "keep\n");
+        for patch in [
+            "*** Begin Patch\n*** Add File: link\n+new\n*** End Patch",
+            "*** Begin Patch\n*** Add File: fresh.txt\n+fresh\n*** Update File: source.txt\n*** Move to: link\n*** End Patch",
+            "link\n<<<<<<< SEARCH\n=======\nnew\n>>>>>>> REPLACE\n",
+        ] {
+            let out = run(&Edit::default(), &ctx, json!({ "patch": patch })).await;
+            assert!(out.is_error, "{}", out.text);
+            assert!(
+                out.text.contains("destination already exists"),
+                "{}",
+                out.text
+            );
+            assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("target.txt"));
+            assert!(!ctx.cwd.join("target.txt").exists());
+            assert!(!ctx.cwd.join("fresh.txt").exists());
+            assert_eq!(read(&ctx, "source.txt"), "keep\n");
+        }
+    }
+
+    #[tokio::test]
+    async fn destination_probe_errors_abort_patch_planning() {
+        let (_d, ctx) = fixture();
+        crate::tools::test_fs::symlink("loop", &ctx.cwd.join("loop"));
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "patch": "*** Begin Patch\n*** Add File: fresh.txt\n+fresh\n*** Add File: loop/child\n+child\n*** End Patch" }),
+        )
+        .await;
+        assert!(out.is_error, "{}", out.text);
+        assert!(out.text.contains("loop/child"), "{}", out.text);
+        assert!(!ctx.cwd.join("fresh.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn local_patch_creation_cannot_overwrite_a_destination_appearing_after_planning() {
+        use crate::computer::{Computer, ExecOutput, ExecRequest, Local};
+
+        struct CreateDuringApply(PathBuf);
+        #[async_trait]
+        impl Computer for CreateDuringApply {
+            async fn read(&self, path: &Path) -> anyhow::Result<Vec<u8>> {
+                Local.read(path).await
+            }
+            async fn entry_exists(&self, path: &Path) -> anyhow::Result<bool> {
+                Local.entry_exists(path).await
+            }
+            async fn write(&self, path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+                Local.write(path, bytes).await
+            }
+            async fn write_new(&self, path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+                Local.write_new(path, bytes).await
+            }
+            async fn create_dir_all(&self, path: &Path) -> anyhow::Result<()> {
+                Local.create_dir_all(path).await?;
+                Ok(std::fs::write(&self.0, b"other writer\n")?)
+            }
+            async fn exec(&self, _: ExecRequest) -> anyhow::Result<ExecOutput> {
+                panic!("a local edit should not run a command")
+            }
+        }
+
+        for patch in [
+            "*** Begin Patch\n*** Add File: dest.txt\n+new\n*** End Patch",
+            "*** Begin Patch\n*** Update File: source.txt\n*** Move to: dest.txt\n*** End Patch",
+            "dest.txt\n<<<<<<< SEARCH\n=======\nnew\n>>>>>>> REPLACE\n",
+        ] {
+            let (_d, ctx) = fixture();
+            write(&ctx, "source.txt", "keep\n");
+            let target = CreateDuringApply(ctx.cwd.join("dest.txt"));
+            let ToolOut::Done(out) = Edit::default()
+                .run_on(json!({ "patch": patch }), &ctx, &target)
+                .await
+            else {
+                panic!("edit should be synchronous");
+            };
+            assert!(out.is_error, "{}", out.text);
+            assert_eq!(read(&ctx, "dest.txt"), "other writer\n");
+            assert_eq!(read(&ctx, "source.txt"), "keep\n");
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_search_refuses_invalid_utf8_before_changing_any_file() {
+        let (_d, ctx) = fixture();
+        let path = ctx.cwd.join("binary.txt");
+        let original = b"a\xffb\n";
+        std::fs::write(&path, original).unwrap();
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "patch": "fresh.txt\n<<<<<<< SEARCH\n=======\nfresh\n>>>>>>> REPLACE\nbinary.txt\n<<<<<<< SEARCH\n=======\nnew\n>>>>>>> REPLACE\n" }),
+        )
+        .await;
+        assert!(out.is_error, "{}", out.text);
+        assert!(out.text.contains("binary.txt"), "{}", out.text);
+        assert_eq!(std::fs::read(path).unwrap(), original);
+        assert!(!ctx.cwd.join("fresh.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn empty_search_refuses_a_write_only_file() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "secret.txt", "keep\n");
+        let path = ctx.cwd.join("secret.txt");
+        crate::tools::test_fs::chmod(&path, 0o200);
+        // A privileged runner can still read mode-0200 files.
+        let Err(error) = std::fs::read(&path) else {
+            return;
+        };
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "secret.txt", "patch": "<<<<<<< SEARCH\n=======\nnew\n>>>>>>> REPLACE\n" }),
+        )
+        .await;
+        crate::tools::test_fs::chmod(&path, 0o600);
+        assert!(out.is_error, "{}", out.text);
+        assert!(out.text.contains("secret.txt"), "{}", out.text);
+        assert_eq!(read(&ctx, "secret.txt"), "keep\n");
     }
 
     #[tokio::test]

@@ -208,8 +208,12 @@ each `WriteFile` chunk must stay below that.
 Paths must be absolute. Symlinks inside the sandbox are followed, as by
 `open(2)`: the sandbox, not this daemon, is the security boundary.
 
-- `ReadFile`: the file is opened before the call answers, so a missing file is
-  `not_found` and a directory `failed_precondition`; chunks are at most 64 KiB.
+- `ReadFile`: an ordinary read opens the file before answering, so a missing
+  file is `not_found` and a directory `failed_precondition`; chunks are at most
+  64 KiB. With `probe_entry`, the guest instead checks the directory entry
+  without opening it or following a final symlink and returns one `entry_exists`
+  result. Only `NotFound` yields `false`; other filesystem errors fail the
+  check. `GetGuest.read_entry_probe` advertises support for this mode.
 - `WriteFile`: the header first, data after. The path's final symlinks are
   resolved first (at most 40, relative ones against the link's directory), so a
   write to a link writes its target, a dangling link creates its target, and a
@@ -256,7 +260,8 @@ in `open(2)` on a FIFO keeps counting); a `Connect` until its socket is closed.
 Processes released by a call that exited on its own do not count: `Hold` can
 succeed while they run.
 
-- `GetGuest`: version, active calls, holding token.
+- `GetGuest`: version, active calls, holding token, and `read_entry_probe`
+  (`ReadFile` with `probe_entry` is understood).
 - `Hold(token)`: the token must be a UUID (normalized to lowercase). Same token:
   succeeds again. Another token holds: `failed_precondition`. Anything active:
   `unavailable`. Otherwise the guest is held.
