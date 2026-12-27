@@ -3077,7 +3077,7 @@ impl Agent {
                         }
                         let mut next = self.state.clone();
                         let at = next.len();
-                        let has_text = input.text.is_some();
+                        let mut has_text = input.text.is_some();
                         let is_handoff = input.is_handoff;
                         if let Some(text) = input.text {
                             if input.answer_optional {
@@ -3093,36 +3093,61 @@ impl Agent {
                             .collect();
                         records.extend(input.records.into_iter().map(SessionRecord::Plugin));
                         records.extend(acceptance_facts(envelope.stored.as_ref()));
-                        if let Err(error) = self.plugins.preflight(&records) {
-                            if let Some(stored) = envelope.stored.as_ref()
-                                && let Some(request) = stored.request.as_ref()
-                            {
-                                let disposition = self.record_fact(crate::durable::Fact::RequestDiscarded {
-                                    input: stored.id.clone(), from: request.from.clone(), id: request.id.clone(),
-                                    reason: format!("request #{} was not delivered: {}", request.id, model_error(&error)),
-                                });
-                                if let Err(failure) = disposition {
-                                    if let Some(delivery) = envelope.input_id {
-                                        self.inbox.block_request_discard(delivery, stored.id.clone());
-                                    }
-                                    // Do not requeue this attempted input or let settlement
-                                    // send a generic terminal outcome without its fence.
-                                    return Err(failure.context("request disposition did not commit"));
-                                }
-                            }
-                            crate::inbox::Stored::forget(envelope.stored);
-                            self.inbox.discard_unaccepted(
-                                &ids,
-                                &format!("plugin input rejected: {}", diagnostic_error(&error)),
-                            );
-                            let _ = tx.send(Event::Error(format!(
-                                "plugin input rejected: {}",
-                                diagnostic_error(&error)
-                            )));
-                            return Ok(());
-                        }
                         let record = self.records().len();
-                        self.commit_state(next, &records, tx)?;
+                        if let Some(reply) = envelope.stored.as_ref()
+                            .and_then(|stored| stored.id.strip_prefix("agent-reply:"))
+                        {
+                            if self.try_commit_preflighted_state(next, &records, tx)?.is_some() {
+                                // The sender already transferred ownership. Replace the
+                                // rejected payload only in the batch that accepts its key.
+                                let mut refusal = self.state.clone();
+                                let at = refusal.accept_unowed_input(
+                                    format!("Saved reply {reply} was rejected by a session plugin."),
+                                    Some(crate::item::MessageOrigin::Agent),
+                                )?;
+                                let mut records = vec![SessionRecord::Item(refusal.items()[at].clone())];
+                                records.extend(acceptance_facts(envelope.stored.as_ref()));
+                                if let Some(error) = self.try_commit_preflighted_state(refusal, &records, tx)
+                                    .context("could not commit saved reply refusal")?
+                                {
+                                    let message = format!("Saved reply {reply} retained for reopen; refusal rejected: {}", diagnostic_error(&error));
+                                    self.inbox.discard_unaccepted(&ids, &message);
+                                    let _ = tx.send(Event::Error(message));
+                                    return Ok(());
+                                }
+                                has_text = true;
+                            }
+                        } else {
+                            if let Err(error) = self.plugins.preflight(&records) {
+                                if let Some(stored) = envelope.stored.as_ref()
+                                    && let Some(request) = stored.request.as_ref()
+                                {
+                                    let disposition = self.record_fact(crate::durable::Fact::RequestDiscarded {
+                                        input: stored.id.clone(), from: request.from.clone(), id: request.id.clone(),
+                                        reason: format!("request #{} was not delivered: {}", request.id, model_error(&error)),
+                                    });
+                                    if let Err(failure) = disposition {
+                                        if let Some(delivery) = envelope.input_id {
+                                            self.inbox.block_request_discard(delivery, stored.id.clone());
+                                        }
+                                        // Do not requeue this attempted input or let settlement
+                                        // send a generic terminal outcome without its fence.
+                                        return Err(failure.context("request disposition did not commit"));
+                                    }
+                                }
+                                crate::inbox::Stored::forget(envelope.stored);
+                                self.inbox.discard_unaccepted(
+                                    &ids,
+                                    &format!("plugin input rejected: {}", diagnostic_error(&error)),
+                                );
+                                let _ = tx.send(Event::Error(format!(
+                                    "plugin input rejected: {}",
+                                    diagnostic_error(&error)
+                                )));
+                                return Ok(());
+                            }
+                            self.commit_state(next, &records, tx)?;
+                        }
                         crate::inbox::Stored::forget(envelope.stored);
                         let record = self.input_record(record);
                         self.inbox.accepted_delivery(&ids, record);
@@ -3434,6 +3459,32 @@ impl Agent {
 
     /// The proposed phase/history change is private until its facts are durable.
     fn commit_state(&mut self, next: State, records: &[SessionRecord], tx: &EventTx) -> Result<()> {
+        self.commit_state_inner(next, records, tx, |_, _| Ok(()))
+    }
+
+    /// A veto did not attempt an append; its caller may keep draining input.
+    fn try_commit_preflighted_state(
+        &mut self,
+        next: State,
+        records: &[SessionRecord],
+        tx: &EventTx,
+    ) -> Result<Option<anyhow::Error>> {
+        let mut vetoed = false;
+        match self.commit_state_inner(next, records, tx, |plugins, batch| {
+            plugins.preflight(batch).inspect_err(|_| vetoed = true)
+        }) {
+            Err(error) if vetoed => Ok(Some(error)),
+            result => result.map(|()| None),
+        }
+    }
+
+    fn commit_state_inner(
+        &mut self,
+        next: State,
+        records: &[SessionRecord],
+        tx: &EventTx,
+        preflight: impl FnOnce(&mut PluginRuntime, &[SessionRecord]) -> Result<()>,
+    ) -> Result<()> {
         anyhow::ensure!(
             !self.suspended,
             "this agent was suspended for a restart; its journal belongs to the next executor"
@@ -3452,9 +3503,6 @@ impl Agent {
                 SessionRecord::Durable(crate::durable::Fact::RequestAccepted { .. })
             )
         });
-        if starts || owes {
-            self.require_working_marker()?;
-        }
         // What background tasks did since the last batch goes with this one:
         // a receipt in it is journaled together with its task.
         let results: Vec<&str> = records
@@ -3495,6 +3543,10 @@ impl Agent {
         } else {
             records
         };
+        preflight(&mut self.plugins, records)?;
+        if starts || owes {
+            self.require_working_marker()?;
+        }
         let task_table = &self.tasks;
         commit_records_with(
             &mut self.session,

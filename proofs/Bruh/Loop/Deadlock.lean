@@ -65,13 +65,13 @@ structure Sys where
 def Sys.quiescent (s : Sys) : Prop := s.active = [] ∧ s.waits = []
 
 /-- The target's turn consumes the selected queued requests addressed to it
-(crates/core/src/agent.rs:3067-3134; recorded at crates/agents/src/lib.rs:3270-3280). -/
+(crates/core/src/agent.rs:3067-3160; recorded at crates/agents/src/lib.rs:3270-3280). -/
 def consume (b : Nat) (sel : Wait → Bool) (w : Wait) : Wait :=
   if w.target = b ∧ w.consumed = false ∧ sel w = true then { w with consumed := true } else w
 
 /-- The transitions. `guard a b`: `a` may await `b`. `deadlines`: waits can time out.
 `ask`: crates/agents/src/lib.rs:2061-2141; `start`, `accept`: lib.rs:3515-3557 and
-crates/core/src/agent.rs:3019-3174; `finish`: lib.rs:3953-3983, 4069-4093; `timeout`:
+crates/core/src/agent.rs:3019-3200; `finish`: lib.rs:3953-3983, 4069-4093; `timeout`:
 crates/core/src/scheduling.rs:113-125. -/
 inductive Step (guard : Nat → Nat → Prop) (deadlines : Bool) : Sys → Sys → Prop
   | ask (s : Sys) (a b : Nat) (blocking : Bool) (f : Nat) :
