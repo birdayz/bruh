@@ -65,8 +65,11 @@ class Markers(unittest.TestCase):
             text.write_bytes(b"caf\xe9\nsecond\n")
             self.assertEqual(check.lines_of(text)[1], "second")
             binary = Path(directory, "binary")
-            binary.write_bytes(b"a\0b")
+            binary.write_bytes(b"a\0b\xff")
             self.assertEqual(check.lines_of(binary), [])
+            nul = Path(directory, "nul")
+            nul.write_bytes(b"a\0b")
+            self.assertEqual(check.lines_of(nul), ["a\0b"])
 
 
 if __name__ == "__main__":

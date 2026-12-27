@@ -67,15 +67,19 @@ def tracked():
 
 
 def lines_of(path):
-    """A tracked file's lines; none for a binary file, one with a NUL byte."""
+    """A tracked file's lines; none for a binary file: one with a NUL byte that
+    is not UTF-8 text."""
     try:
         with open(path, "rb") as f:
             data = f.read()
     except (FileNotFoundError, IsADirectoryError):
         return []
-    if b"\0" in data:
-        return []
-    return data.decode("utf-8", errors="replace").splitlines()
+    try:
+        return data.decode("utf-8").splitlines()
+    except UnicodeDecodeError:
+        if b"\0" in data:
+            return []
+        return data.decode("utf-8", errors="replace").splitlines()
 
 
 def main():
