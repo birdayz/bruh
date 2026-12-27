@@ -2902,7 +2902,7 @@ it("draws the typed panel from the snapshot and replaces its sections on Watch u
   await act(async () => root.render(<App />));
   await settle();
   const panel = create(PanelSchema, { sections: [
-    { id: "plan", agent: "root", title: "Release plan", updatedAt: BigInt(Date.now() - 3_600_000), badge: { text: "On track", tone: Tone.GOOD }, blocks: [
+    { id: "plan", agent: "root", title: "Release plan", updatedAt: BigInt(Date.now() - 90 * 60_000), badge: { text: "On track", tone: Tone.GOOD }, blocks: [
       { kind: { case: "checklist", value: { items: [{ text: "Run tests", state: StepState.DONE, note: "Passed" }] } } },
       { kind: { case: "progress", value: { label: "Jobs", value: 3, max: 4, tone: Tone.WARN } } },
       { kind: { case: "stats", value: { items: [{ label: "Passed", value: "3" }] } } },
@@ -2964,7 +2964,15 @@ it("posts typed panel widget data unchanged, updates the same frame and notices 
   expect(Object.hasOwn(posted, "__proto__")).toBe(true);
   expect(Object.getPrototypeOf(posted)).toBe(Object.prototype);
 
-  const next = { ...data, count: 8 };
+  const reordered = { entries: [null, { prototype: "<b>", ["__proto__"]: true }], constructor: "value", ["__proto__"]: { count: 7 } };
+  await updateWidget(reordered);
+  expect(post).toHaveBeenCalledTimes(1);
+
+  const changedKey = { ...reordered, ["__proto__"]: { count: 8 } };
+  await updateWidget(changedKey);
+  expect(post).toHaveBeenLastCalledWith({ type: "bruh-widget:input", data: changedKey }, "*");
+
+  const next = { ...changedKey, entries: changedKey.entries.toReversed() };
   await updateWidget(next);
   expect(container.querySelector(".sp-widget iframe")).toBe(frame);
   expect(post).toHaveBeenLastCalledWith({ type: "bruh-widget:input", data: next }, "*");
@@ -2973,7 +2981,7 @@ it("posts typed panel widget data unchanged, updates the same frame and notices 
   await updateWidget();
   expect(container.querySelector(".sp-widget iframe")).toBeNull();
   expect(container.querySelector('.sp-widget [role="alert"]')?.textContent).toBe("Widget unavailable.");
-  expect(post).toHaveBeenCalledTimes(2);
+  expect(post).toHaveBeenCalledTimes(3);
 });
 
 it("lists the root's tasks in the session panel below the agents, and streams one's output when opened", async () => {

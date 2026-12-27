@@ -86,7 +86,8 @@ as `Panel.sections`, in first-published order, re-sent on every change
 messages once; each `PanelBlock` selects one of the eight kinds above via a
 `oneof`. Tones, checklist states and column alignments are enums. Only widget
 input has an open shape (`google.protobuf.Struct`). If its nesting would exceed
-the protobuf recursion budget, the host omits the input and the client shows
+the protobuf recursion budget or a number cannot be represented as a finite
+double, the host omits the input and the client shows
 the widget as unavailable rather than losing the whole stream. Clients render
 the generated messages directly and skip unknown block kinds. The script API
 and `panel.json` stay unchanged. The old JSON field is reserved, not dual-written:

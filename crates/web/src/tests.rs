@@ -1722,6 +1722,53 @@ async fn a_json_watch_carries_a_results_effects_inline_and_named_by_type() {
 }
 
 #[tokio::test]
+async fn a_json_watch_carries_typed_panel_updates_and_snapshots() {
+    let (_dir, server, _) = fixture_with(json!([]), true);
+    let id = create(&server).await;
+    let mut tab = watch(&server, &id).await;
+    assert_eq!(next(&mut tab).await["snapshot"]["panel"], json!({}));
+
+    let conversation = server.hub.live(&id).unwrap();
+    let agents = conversation.agents().unwrap();
+    let widget_id = "01234567-89ab-cdef-0123-456789abcdef";
+    let data = json!({"results": [{"ratio": 0.3125}, null]});
+    let receipt = agents
+        .caller(bruh_agents::ROOT)
+        .panel(
+            "set",
+            json!({
+                "id": "run",
+                "title": "Progress",
+                "badge": {"text": "OK", "tone": "good"},
+                "blocks": [
+                    {"type": "checklist", "items": [{"text": "Count", "state": "doing"}]},
+                    {"type": "widget", "id": widget_id, "data": data}
+                ]
+            }),
+        )
+        .unwrap();
+    let expected = json!({
+        "sections": [{
+            "id": "run",
+            "agent": "root",
+            "title": "Progress",
+            "updatedAt": receipt["updated_at"].as_u64().unwrap().to_string(),
+            "badge": {"text": "OK", "tone": "PANEL_TONE_GOOD"},
+            "blocks": [
+                {"checklist": {"items": [{"text": "Count", "state": "STATE_DOING"}]}},
+                {"widget": {"id": widget_id, "data": data}}
+            ]
+        }]
+    });
+    let live = until(&mut tab, |message| message.get("panel").is_some()).await;
+    assert_eq!(live.last().unwrap()["panel"], expected);
+
+    let mut later = watch(&server, &id).await;
+    assert_eq!(next(&mut later).await["snapshot"]["panel"], expected);
+    server.close().await;
+}
+
+#[tokio::test]
 async fn model_catalogue_and_providers_are_validated() {
     let (_dir, server, _) = fixture(json!([]));
     let providers = ok(&server, "ListProviders", json!({})).await;

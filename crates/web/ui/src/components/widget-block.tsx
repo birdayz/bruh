@@ -40,7 +40,11 @@ function WidgetFrame({ widget }: { widget: WidgetSpec }) {
   const iframe = useRef<HTMLIFrameElement>(null);
   const readyRef = useRef(false);
   const data = "data" in widget ? widget.data : load.status === "loaded" ? load.data : undefined;
-  const dataJson = data === undefined ? undefined : JSON.stringify(data);
+  // Struct maps can arrive in a different order with the same data. Sort object
+  // keys for comparison only; keep array order and post the original data.
+  const dataKey = useMemo(() => JSON.stringify(data, (_key, value: unknown) =>
+    record(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value
+  ), [data]);
   const dataRef = useRef(data);
   dataRef.current = data;
   const title = widget.title?.trim() || (load.status === "loaded" ? load.title.trim() : "") || "Widget";
@@ -92,7 +96,7 @@ function WidgetFrame({ widget }: { widget: WidgetSpec }) {
   useEffect(() => {
     if (readyRef.current && dataRef.current !== undefined)
       iframe.current?.contentWindow?.postMessage({ type: "bruh-widget:input", data: dataRef.current }, "*");
-  }, [dataJson]);
+  }, [dataKey]);
 
   useEffect(() => {
     if (load.status !== "loaded") return;
