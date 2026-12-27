@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use bruh_core::{
-    messaging::{Outcome, OutcomeStatus, Receipt, SessionMessenger},
+    messaging::{Kind, Outcome, OutcomeStatus, Receipt, SessionMessenger},
     session_store::{SessionQuery, SessionStore},
 };
 use bruh_web::session_messaging::Directory;
@@ -343,12 +343,14 @@ async fn await_outcome(
 fn print_outcome(outcome: &Outcome, json: bool) -> Result<()> {
     if json {
         println!("{}", serde_json::to_string(outcome)?);
+    } else if outcome.receipt.kind == Kind::Note && outcome.status == OutcomeStatus::Completed {
+        println!("Note accepted.");
     } else {
         println!("{}", crate::render::diagnostic_text(&outcome.text));
     }
     ensure!(
         outcome.status == OutcomeStatus::Completed,
-        "request {} ended {:?}",
+        "message {} ended {:?}",
         outcome.receipt.request_id,
         outcome.status
     );

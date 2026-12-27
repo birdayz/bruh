@@ -841,10 +841,13 @@ Cross-session messaging is a separate granted capability, not an implication of
 catalog read access. `sessions.send({id, message, request?})` queues a note by
 default, or an explicit request. `sessions.ask({id, message})` sends a request and
 awaits its correlated final answer; `sessions.wait({requestId})` reconnects to an
-already queued request without resending it. Sends use authorized catalog handles,
+already queued note or request without resending it. Sends use authorized catalog handles,
 not arbitrary model-supplied paths. Receipts contain `requestId`, `kind` and
 `status: "queued"`; completed results contain `requestId`, `status`, `text` and an
-explicit `truncated` flag. `sessions.send` and `sessions.ask` accept at most 65,536
+explicit `truncated` flag. Waiting on a note returns those same fields for any
+terminal delivery status; `completed` means it was accepted and has no reply
+text, while `discarded` reports an observed drop before acceptance.
+`sessions.send` and `sessions.ask` accept at most 65,536
 Unicode characters in `message`. `sessions.ask` and `sessions.wait` cap reply text
 at 8 KiB of UTF-8, cutting at a character boundary without appending a marker and
 setting `truncated: true` when shortened. This extra interface cap keeps the JSON
