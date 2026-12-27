@@ -136,6 +136,16 @@ and compaction look past them for the human's request. If a child's base history
 has no human input, compaction preserves its latest non-checkpoint user-role
 input instead, allowing agent-only conversations to checkpoint long tool loops.
 
+Local `send` and `ask` serialize preparation and enqueue per target inbox. A
+durable put prepares the message without holding the agents table or waking the
+recipient. Admission rechecks the sender and target incarnations and pause state
+under the table lock, then publishes the input and its request obligation
+together. Stop cutoffs use admitted requests, not numbers reserved by puts still
+in flight. A refused admission withdraws its prepared durable copy outside the
+table; if that cleanup fails, the caller gets an uncertain admission error, not
+a definitive refusal, because reopening may recover the copy. If final
+admission succeeds, an earlier put failure retains best-effort queue semantics.
+
 Delivery uses the target's inbox ([input](input.md)): at its next safe step
 boundary if running, as a new turn if idle. Queue acceptance is not model
 delivery; acknowledgements say queued. Foreground tools and blocking collection

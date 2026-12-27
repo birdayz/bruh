@@ -732,6 +732,10 @@ struct Slot {
 }
 
 impl Slot {
+    fn request_watermark(&self) -> u64 {
+        self.pending.iter().map(|request| request.id).max().unwrap_or(0)
+    }
+
     fn current_spec(&self) -> Spec {
         let settings = self
             .inbox
@@ -2069,73 +2073,95 @@ impl Agents {
         if from == to {
             bail!("an agent cannot send to itself");
         }
-        let mut table = self.shared.table.lock().unwrap();
-        check_life(&table, from, life).context("message not queued")?;
-        let Some(inbox) = inbox_of(&table, to) else {
-            return Err(missing(&table, to));
+        let (inbox, generation, target_generation, target_life, requester_life, request) = {
+            let table = self.shared.table.lock().unwrap();
+            check_life(&table, from, life).context("message not queued")?;
+            let inbox = inbox_of(&table, to).ok_or_else(|| missing(&table, to))?;
+            let incarnation = |name| {
+                table.slots.iter().find(|slot| slot.spec.name == name).map(|slot| Life {
+                    generation: table.generation, serial: slot.life,
+                })
+            };
+            let target_generation = if to == ROOT { table.root_generation } else { inbox.snapshot().generation };
+            (inbox, table.generation, target_generation, incarnation(to), incarnation(from),
+                is_descendant(&table, to, from))
         };
-        let request = is_descendant(&table, to, from);
         if awaited.is_some() && !request {
             bail!(
                 "only an agent below `{from}` answers; `{to}` is not, so a message to it is a \
                  note, which nothing answers"
             );
         }
-        let sent = if request {
-            if let Some(slot) = table.slots.iter().find(|slot| slot.spec.name == to)
+        // Never wait on another send (or do storage I/O) under the table lock.
+        let _ordered = inbox.lock_agent_message_order();
+        let validate = |table: &Table| -> Result<()> {
+            anyhow::ensure!(
+                !self.shared.closed.load(std::sync::atomic::Ordering::Acquire) && !table.suspending,
+                "message not queued: the session's agents have been shut down"
+            );
+            anyhow::ensure!(table.generation == generation, "message not queued: conversation changed");
+            check_life(table, from, requester_life.or(life)).context("message not queued")?;
+            if let Some(target_life) = target_life {
+                check_life(table, to, Some(target_life)).context("message not queued: target changed")?;
+            }
+            if request
+                && let Some(slot) = table.slots.iter().find(|slot| slot.spec.name == to)
                 && let State::Paused(reason) = &slot.state
             {
-                bail!(
-                    "request not queued: {to} paused after {reason}; it resumes when the user speaks"
-                );
+                bail!("request not queued: {to} paused after {reason}; it resumes when the user speaks");
             }
-            table.next_request += 1;
-            let id = table.next_request;
-            // Under the table lock: a turn cannot settle between these two.
-            // Kept in the target's durable inbox as a request: its acceptance
-            // records that the reply is owed, whoever executes the agent then.
-            let owed = bruh_core::session::StoredRequest {
-                from: from.to_string(),
-                id: id.to_string(),
-            };
-            let input = deliver(
-                &inbox,
-                format!("[request #{id} from {from}]\n{text}"),
-                None,
-                false,
-                Some(owed),
-            );
-            let slot = slot_mut(&mut table, to).expect("a descendant has a slot");
-            slot.pending.push(Request {
-                id,
-                from: from.to_string(),
-                input,
-                waiter: awaited.map(|cell| answer::Waiter::new(cell, to)),
-                carried: false,
-                held: None,
-            });
-            publish_requests(slot);
-            Sent::Request { id }
-        } else {
-            deliver(
-                &inbox,
-                format!("[note from {from}]\n{text}"),
-                (to == ROOT).then_some(table.root_generation),
-                true,
-                None,
-            );
-            Sent::Note
+            Ok(())
         };
-        let generation = table.generation;
-        let requester_life = table
-            .slots
-            .iter()
-            .find(|slot| slot.spec.name == from)
-            .map(|slot| Life {
-                generation,
-                serial: slot.life,
-            });
-        drop(table);
+        let id = {
+            let mut table = self.shared.table.lock().unwrap();
+            validate(&table)?;
+            request.then(|| {
+                table.next_request += 1;
+                table.next_request
+            })
+        };
+        let (body, owed) = match id {
+            Some(id) => (
+                format!("[request #{id} from {from}]\n{text}"),
+                Some(bruh_core::session::StoredRequest { from: from.to_owned(), id: id.to_string() }),
+            ),
+            None => (format!("[note from {from}]\n{text}"), None),
+        };
+        let mut prepared = inbox.prepare_agent_message(target_generation, body, owed)
+            .context("message not queued: target conversation changed")?;
+        let admitting = (|| -> Result<Sent> {
+            let mut table = self.shared.table.lock().unwrap();
+            validate(&table)?;
+            let input = prepared.enqueue().context("message not queued: target conversation changed")?;
+            if let Some(id) = id {
+                let slot = slot_mut(&mut table, to).expect("validated request target");
+                slot.pending.push(Request {
+                    id,
+                    from: from.to_owned(),
+                    input: Some(input),
+                    waiter: awaited.map(|cell| answer::Waiter::new(cell, to)),
+                    carried: false,
+                    held: None,
+                });
+                publish_requests(slot);
+                Ok(Sent::Request { id })
+            } else {
+                Ok(Sent::Note)
+            }
+        })();
+        let sent = match admitting {
+            Ok(sent) => sent,
+            Err(refusal) => {
+                if let Err(cleanup) = prepared.cancel() {
+                    return Err(bruh_core::diagnostics::attach(
+                        cleanup,
+                        "message admission is uncertain: durable cleanup failed; the target may recover the message after reopening",
+                        format!("Admission refused after prepare: {refusal:#}"),
+                    ));
+                }
+                return Err(refusal);
+            }
+        };
         self.touch();
         Ok((sent, generation, requester_life))
     }
@@ -2835,10 +2861,10 @@ fn cancel_matching_requests(
 
 // True when the stop settled idle work without involving a driver turn.
 fn signal_stop(table: &mut Table, name: &str) -> bool {
-    let through = table.next_request;
     let Some(slot) = slot_mut(table, name) else {
         return false;
     };
+    let through = slot.request_watermark();
     if slot.state == State::Running {
         slot.stop.notify_waiters();
     } else if !matches!(slot.state, State::Paused(_)) {
@@ -3517,7 +3543,6 @@ async fn drive(
             if table.generation != generation {
                 break 'start None;
             }
-            let published_through = table.next_request;
             let Some(slot) = slot_mut(&mut table, &name) else {
                 break 'start None;
             };
@@ -3551,7 +3576,7 @@ async fn drive(
                     .pending
                     .iter()
                     .any(|request| request.carried || request.held.is_some());
-                let stop_through = slot.idle_stop_through.take().unwrap_or(published_through);
+                let stop_through = slot.idle_stop_through.take().unwrap_or_else(|| slot.request_watermark());
                 Some((false, inherited_request, stop_through))
             }
         };
