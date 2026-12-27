@@ -358,6 +358,11 @@ async fn unreadable_manifest_is_not_overwritten_and_save_failures_emit_events() 
             && matches!(ev.as_ref(), Event::Error(msg) if msg.contains("unreadable manifest"))),
         "{seen:?}"
     );
+    assert_eq!(agents.delete(None, "fresh").unwrap(), ["fresh"]);
+    assert!(agents.entry("fresh").is_none());
+    assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|(who, ev)| {
+        who == ROOT && matches!(ev.as_ref(), Event::Error(msg) if msg.contains("unreadable manifest"))
+    }));
     agents.shutdown(bruh_core::process::GRACE).await;
     assert_eq!(std::fs::read(&manifest_path).unwrap(), corrupt);
 

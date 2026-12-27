@@ -798,7 +798,7 @@ async fn reopen_after_awaited_deletion(fail_put: bool) {
             if accepted {
                 assert!(root.inbox().is_empty(), "the journal already accepted the stable key");
             } else {
-                assert_eq!(root.inbox().pending_users(), [body.clone()]);
+                assert_eq!(root.inbox().pending_users().as_slice(), std::slice::from_ref(&body));
             }
         }
         if !accepted {

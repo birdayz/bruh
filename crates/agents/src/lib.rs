@@ -1189,7 +1189,6 @@ impl Agents {
                     return (Vec::new(), vec![diagnostic_error(&error)]);
                 }
             };
-            table.manifest_unreadable = false;
             table.gone = entries.iter().filter(|entry| entry.spec.deleted).cloned().collect();
             let specs: Vec<_> = entries.into_iter().filter_map(|entry| {
                 (!entry.spec.deleted).then_some(entry.spec)
@@ -2374,13 +2373,18 @@ impl Agents {
             .chain(table.unopened.iter().map(|spec| spec.name.clone()))
             .filter(|candidate| candidate == name || is_descendant(&table, candidate, name))
             .collect();
-        anyhow::ensure!(!table.manifest_unreadable, "refused to overwrite unreadable agents manifest");
+        let durable_dir = table.dir.as_ref().filter(|_| !table.manifest_unreadable);
+        if table.manifest_unreadable && let Some(dir) = &table.dir {
+            // As with creation in an unreadable attachment, retire in memory
+            // without replacing the preserved manifest.
+            refused_manifest_save(&self.shared.events, ROOT, dir);
+        }
         let (mut removed, mut kept): (Vec<_>, Vec<_>) = manifest_entries(&table)
             .into_iter()
             .partition(|entry| !entry.spec.deleted && doomed.contains(&entry.spec.name));
         for entry in &mut removed {
             entry.spec.deleted = true;
-            if entry.spec.journal.is_none() {
+            if durable_dir.is_none() || entry.spec.journal.is_none() {
                 continue;
             }
             let Some(slot) = table.slots.iter().find(|slot| slot.spec.name == entry.spec.name) else {
@@ -2403,14 +2407,17 @@ impl Agents {
                 entry.deletion_replies.insert(request.id, DeletionReply { journal, body });
             }
         }
-        let synced = if let Some(dir) = &table.dir {
+        let synced = if let Some(dir) = durable_dir {
             kept.extend(removed.iter().cloned());
             kept.sort_by_key(|entry| entry.spec.created);
             // Fail before removing any live state or publishing any outcome.
             // Rename commits retirement and its complete reply backlog together.
-            replace_manifest(dir, &kept)
-                .context("could not commit agent deletion")?
-                .sync_all()
+            let directory = replace_manifest(dir, &kept).inspect_err(|error| {
+                manifest_save_error(&self.shared.events, ROOT, dir, error);
+            }).context("could not commit agent deletion")?;
+            directory.sync_all().inspect_err(|error| {
+                manifest_save_error(&self.shared.events, ROOT, dir, error);
+            })
         } else {
             Ok(())
         };
@@ -2763,13 +2770,7 @@ impl Agents {
         drop(table);
         let who = incarnation.map_or(ROOT, |(name, _)| name);
         if let Some(dir) = unreadable {
-            let _ = self.shared.events.send((
-                who.to_string(),
-                Arc::new(Event::Error(format!(
-                    "agents: refused to overwrite unreadable manifest in {}",
-                    dir.display()
-                ))),
-            ));
+            refused_manifest_save(&self.shared.events, who, &dir);
             return;
         }
         save_manifest(&self.shared.events, who, manifest);
@@ -2816,14 +2817,34 @@ fn save_manifest(
     if let Some((dir, specs)) = manifest
         && let Err(error) = write_manifest(&dir, &specs)
     {
-        let _ = events.send((
-            who.to_string(),
-            Arc::new(Event::Error(format!(
-                "agents: could not save {}: {error:#}",
-                dir.display()
-            ))),
-        ));
+        manifest_save_error(events, who, &dir, &error);
     }
+}
+
+fn refused_manifest_save(
+    events: &tokio::sync::broadcast::Sender<(String, Arc<Event>)>,
+    who: &str,
+    dir: &Path,
+) {
+    let _ = events.send((
+        who.to_string(),
+        Arc::new(Event::Error(format!(
+            "agents: refused to overwrite unreadable manifest in {}",
+            dir.display()
+        ))),
+    ));
+}
+
+fn manifest_save_error(
+    events: &tokio::sync::broadcast::Sender<(String, Arc<Event>)>,
+    who: &str,
+    dir: &Path,
+    error: &dyn std::fmt::Display,
+) {
+    let _ = events.send((
+        who.to_string(),
+        Arc::new(Event::Error(format!("agents: could not save {}: {error:#}", dir.display()))),
+    ));
 }
 
 fn entry(slot: &Slot) -> Entry {

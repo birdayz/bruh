@@ -651,17 +651,21 @@ and no input discard (including plugin preflight rejection). The model checks
 committed batches, not transport of the key through a script, concurrent
 reloads, or recovery before the stage succeeds.
 
-Deletion commits the subtree's manifest tombstones and the awaited deletion
-replies it owes to surviving durable requesters in the same manifest replacement.
-Before that replacement, a failed delete leaves the agents and their requests
-in place and publishes no deletion outcome. Once the tombstones are durable,
-transfer each saved reply to its original requester's inbox under the normal
-stable reply key, before offering it to a live waiter. Reopening never runs a
-tombstoned child, and retries any outstanding transfer when its requester opens.
-An inbox copy or journal acceptance of the key suppresses a repeat transfer.
-If the transfer fails, keep it owed on disk; a retired waiter may fail locally
-without publishing a substitute reply. In-memory agents and ordinary replies
-keep their usual live routing.
+With a readable manifest, deletion commits the subtree's tombstones and the
+awaited deletion replies it owes to surviving durable requesters in the same
+manifest replacement. Before that replacement, a failed delete leaves the
+agents and their requests in place and publishes no deletion outcome. If the
+rename succeeds but syncing its directory fails, report that retirement was
+not confirmed durable; do not offer the saved replies in this case.
+Once the tombstones are durable, transfer each saved reply to its original
+requester's inbox under the normal stable reply key, before offering it to a
+live waiter. Reopening never runs a tombstoned child, and retries any
+outstanding transfer when its requester opens. An inbox copy or journal
+acceptance of the key suppresses a repeat transfer. If the transfer fails,
+keep it owed on disk; a retired waiter may fail locally without publishing a
+substitute reply. Ordinary replies keep their usual live routing. When there
+is no writable manifest because the session is in memory or its manifest was
+unreadable on restore, deletion still works in memory as described above.
 
 - **Restore** uses `Agent::recover`, not `resume`: a child that was mid-turn
   continues on its own (its driver starts on the runtime note recovery queues),
