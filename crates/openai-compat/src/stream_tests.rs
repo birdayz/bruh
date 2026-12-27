@@ -95,27 +95,50 @@ async fn truncated_or_filtered_responses_fail_with_measured_usage_and_are_not_si
 #[tokio::test]
 async fn incomplete_streams_preserve_measured_usage() {
     let (tx, _rx) = bruh_core::event::channel();
-    for payload in [
-        concat!(
-            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
-            "data: {\"usage\":{\"prompt_tokens\":13,\"completion_tokens\":5}}\n\n",
+    const USAGE: &str = "data: {\"usage\":{\"prompt_tokens\":13,\"completion_tokens\":5}}\n\n";
+    for (payload, reason, output) in [
+        (
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n".to_owned() + USAGE,
+            "stream ended before [DONE]", 5,
         ),
-        "data: {\"error\":{\"code\":503},\"usage\":{\"prompt_tokens\":13,\"completion_tokens\":5}}\n\n",
+        (
+            "data: {\"error\":{\"code\":503,\"message\":\"same-frame error\"},\"usage\":{\"prompt_tokens\":13,\"completion_tokens\":5}}\n\n".into(),
+            "same-frame error", 5,
+        ),
+        (
+            USAGE.to_owned() + "data: {\"error\":{\"code\":503,\"message\":\"sparse error\"},\"usage\":{\"completion_tokens\":6}}\n\n",
+            "sparse error", 6,
+        ),
+        (
+            USAGE.to_owned() + "data: {\"error\":{\"code\":503,\"message\":\"invalid usage error\"},\"usage\":[]}\n\n",
+            "invalid usage error", 5,
+        ),
     ] {
         let error = read_stream(
-            wire::Accumulator::new("openai-compat", Instant::now()),
-            stream::iter([Ok(Bytes::from_static(payload.as_bytes()))]),
+            wire::Accumulator::new("fixture", Instant::now()),
+            stream::iter([Ok(Bytes::from(payload))]),
             &tx,
-
         )
         .await
         .err()
         .expect("a missing terminal marker or SSE error cannot succeed");
         let failure = error.downcast_ref::<bruh_core::provider::ResponseFailure>().unwrap();
-        assert_eq!((failure.usage().input, failure.usage().output), (13, 5));
+        assert_eq!((failure.usage().input, failure.usage().output), (13, output));
+        assert!(error.to_string().contains(reason));
         assert!(!failure.is_silent());
         assert!(!is_retryable_interrupted(&error));
     }
+
+    let error = read_stream(
+        wire::Accumulator::new("fixture", Instant::now()),
+        stream::iter([Ok(Bytes::from_static(b"data: {\"error\":{\"code\":503,\"message\":\"unmeasured error\"},\"usage\":[]}\n\n"))]),
+        &tx,
+    )
+    .await
+    .err()
+    .expect("the error frame must fail");
+    assert!(is_retryable_interrupted(&error));
+    assert!(format!("{error:#}").contains("unmeasured error"));
 }
 
 #[tokio::test]

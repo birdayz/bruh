@@ -584,6 +584,9 @@ async fn read_stream(
         return acc.finish();
     }
     let cause = interrupted.unwrap_or_else(|| anyhow::anyhow!("stream ended before [DONE]"));
+    if acc.has_measured_usage() {
+        return Err(acc.failure(format!("openai-compat: stream interrupted: {cause:#}")));
+    }
     Err(Interrupted::new("openai-compat: stream interrupted", cause, true).into())
 }
 

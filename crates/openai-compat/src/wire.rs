@@ -202,12 +202,13 @@ impl Accumulator {
         self.failure(message)
     }
 
-    /// Fold a wire event. Unpaired usage details stay buffered until their
-    /// totals arrive; published success and failure usage obey the same bounds.
-    pub fn event(&mut self, value: &Value, tx: &EventTx) -> Result<()> {
-        if let Some(error) = value.get("error").filter(|v| !v.is_null()) {
-            return Err(self.stream_error(error));
-        }
+    pub(crate) fn has_measured_usage(&self) -> bool {
+        self.measured_usage
+    }
+
+    /// Unpaired usage details stay buffered until their totals arrive;
+    /// published success and failure usage obey the same bounds.
+    fn record_usage(&mut self, value: &Value) -> Result<()> {
         if let Some(usage) = value
             .get("usage")
             .filter(|v| !v.is_null())
@@ -226,6 +227,17 @@ impl Accumulator {
             self.measured_usage |= usage["prompt_tokens"].is_u64() || usage["completion_tokens"].is_u64();
             self.usage = bounded_usage(self.usage_counts.push(usage, None));
         }
+        Ok(())
+    }
+
+    pub fn event(&mut self, value: &Value, tx: &EventTx) -> Result<()> {
+        let usage_result = self.record_usage(value);
+        if let Some(error) = value.get("error").filter(|v| !v.is_null()) {
+            // Valid counts on the error frame affect retryability, but invalid
+            // accounting metadata must not mask the provider's error.
+            return Err(self.stream_error(error));
+        }
+        usage_result?;
         let Some(choice) = value["choices"].as_array().and_then(|c| c.first()) else {
             return Ok(());
         };

@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use bruh_core::event::EventTx;
 use bruh_core::headers::HeaderTemplates;
 use bruh_core::provider::{
-    EffortOptions, Interrupted, Provider, Request, Response, RetryDeadline,
+    EffortOptions, Interrupted, Provider, Request, Response, ResponseFailure, RetryDeadline,
     is_retryable_interrupted, parse_retry_after_secs, retry_deadline, sse,
 };
 use futures_util::StreamExt;
@@ -509,6 +509,14 @@ async fn read_stream(
     if !parser.is_done() {
         let cause =
             interrupted.unwrap_or_else(|| anyhow::anyhow!("stream ended without the [DONE] event"));
+        if accumulator.has_measured_usage() {
+            return Err(ResponseFailure::new(
+                format!("kimi-code: stream interrupted: {cause:#}"),
+                accumulator.usage,
+                accumulator.ttft,
+            )
+            .into());
+        }
         return Err(Interrupted::new("kimi-code: stream interrupted", cause, true).into());
     }
 

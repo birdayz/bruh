@@ -226,6 +226,10 @@ impl Accumulator {
         self
     }
 
+    pub(crate) fn has_measured_usage(&self) -> bool {
+        self.measured_usage
+    }
+
     /// Fold usage fields without losing details reported before their totals.
     /// Both response outcomes publish only details backed by those totals.
     pub fn event(&mut self, value: &Value, tx: &EventTx) -> Result<()> {
