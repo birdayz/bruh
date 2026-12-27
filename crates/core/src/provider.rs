@@ -10,7 +10,7 @@ use crate::event::EventTx;
 use crate::item::{Item, Usage, short_hash};
 use async_trait::async_trait;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 mod id;
@@ -234,7 +234,7 @@ pub struct Response {
 pub struct ResponseFailure {
     message: String,
     usage: Usage,
-    ttft: Option<std::time::Duration>,
+    ttft: Mutex<Option<Duration>>,
     kind: FailureKind,
 }
 
@@ -260,7 +260,7 @@ impl ResponseFailure {
         ResponseFailure {
             message: message.into(),
             usage,
-            ttft,
+            ttft: Mutex::new(ttft),
             kind: FailureKind::Other,
         }
     }
@@ -324,16 +324,26 @@ impl ResponseFailure {
         }
     }
 
+    pub(crate) fn from_error(error: &anyhow::Error) -> Option<&Self> {
+        // Anyhow can downcast its typed context payloads, which are not
+        // necessarily separate nodes in the standard error source chain.
+        error
+            .downcast_ref::<Self>()
+            .or_else(|| error.chain().find_map(|cause| cause.downcast_ref::<Self>()))
+    }
+
     pub fn usage(&self) -> Usage {
         self.usage
     }
 
-    pub fn ttft(&self) -> Option<std::time::Duration> {
-        self.ttft
+    pub fn ttft(&self) -> Option<Duration> {
+        *self.ttft.lock().unwrap()
     }
 
-    pub(crate) fn include_retry_time(&mut self, elapsed: std::time::Duration) {
-        self.ttft = self.ttft.map(|ttft| ttft.saturating_add(elapsed));
+    // A standard Error::source exposes only a shared reference.
+    pub(crate) fn include_retry_time(&self, elapsed: Duration) {
+        let mut ttft = self.ttft.lock().unwrap();
+        *ttft = ttft.map(|ttft| ttft.saturating_add(elapsed));
     }
 }
 

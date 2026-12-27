@@ -574,6 +574,15 @@ async fn context_payload_response_failure_is_terminal_even_if_its_source_is_tran
 
 #[tokio::test(start_paused = true)]
 async fn response_failure_in_a_standard_error_source_is_also_terminal() {
+    assert_terminal_response_failure_in_a_source(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn ttft_in_a_response_failure_source_includes_retry_wait() {
+    assert_terminal_response_failure_in_a_source(true).await;
+}
+
+async fn assert_terminal_response_failure_in_a_source(retry: bool) {
     #[derive(Debug)]
     struct WrappedFailure(ResponseFailure);
     impl std::fmt::Display for WrappedFailure {
@@ -586,7 +595,10 @@ async fn response_failure_in_a_standard_error_source_is_also_terminal() {
             Some(&self.0)
         }
     }
-    struct MeasuredSource(AtomicUsize);
+    struct MeasuredSource {
+        attempts: AtomicUsize,
+        retry: bool,
+    }
     #[async_trait]
     impl Provider for MeasuredSource {
         fn name(&self) -> &str {
@@ -599,32 +611,47 @@ async fn response_failure_in_a_standard_error_source_is_also_terminal() {
             true
         }
         async fn stream(&self, _: Request<'_>, _: &EventTx) -> Result<Response> {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 && self.retry {
+                anyhow::bail!("503 transient source");
+            }
             Err(anyhow::Error::new(WrappedFailure(ResponseFailure::new(
                 "measured source payload",
                 crate::Usage {
                     input: 17,
                     ..Default::default()
                 },
-                None,
+                Some(Duration::from_millis(11)),
             ))))
         }
     }
-    let provider = MeasuredSource(AtomicUsize::new(0));
+    let provider = MeasuredSource {
+        attempts: AtomicUsize::new(0),
+        retry,
+    };
     let (tx, mut rx) = event::channel();
     let error = RetryPolicy::default()
         .stream(&provider, request(), &tx, &tx)
         .await
         .err()
         .unwrap();
-    assert_eq!(provider.0.load(Ordering::SeqCst), 1);
-    assert!(notices(&mut rx).is_empty());
+    let notices = notices(&mut rx);
+    assert_eq!(
+        provider.attempts.load(Ordering::SeqCst),
+        1 + usize::from(retry)
+    );
+    assert_eq!(notices.len(), usize::from(retry));
+    let wrapper = error.downcast_ref::<WrappedFailure>().unwrap();
+    assert_eq!(wrapper.to_string(), "503 incorrectly retryable outer error");
     assert!(error.downcast_ref::<ResponseFailure>().is_none());
     let failure = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<ResponseFailure>())
         .unwrap();
     assert_eq!(failure.usage().input, 17);
+    assert_eq!(
+        failure.ttft(),
+        Some(Duration::from_millis(11) + retry_delay(&notices))
+    );
 }
 
 #[tokio::test(start_paused = true)]
