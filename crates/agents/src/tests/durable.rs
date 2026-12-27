@@ -433,15 +433,18 @@ async fn deletion_before_suspend_close_retains_the_untaken_reply() {
             let agents = agents.clone();
             async move { agents.suspend(Duration::from_millis(100)).await }
         });
-        let deleting = tokio::runtime::Handle::current().block_on(async {
+        let runtime = tokio::runtime::Handle::current();
+        runtime.block_on(async {
             tokio::time::timeout(Duration::from_secs(10), requested.wait_for(|r| *r))
                 .await
                 .expect("suspension never reached the worker")
                 .unwrap();
-            let deleting = tokio::task::spawn_blocking({
-                let agents = agents.clone();
-                move || agents.delete(Some(ROOT), "worker")
-            });
+        });
+        let deleting = tokio::task::spawn_blocking({
+            let agents = agents.clone();
+            move || agents.delete(Some(ROOT), "worker")
+        });
+        runtime.block_on(async {
             // Delete removes the slot and settles the Answer under the table
             // lock, then waits for the manifest lock that still blocks close.
             tokio::time::timeout(Duration::from_secs(10), async {
@@ -451,7 +454,6 @@ async fn deletion_before_suspend_close_retains_the_untaken_reply() {
             })
             .await
             .expect("deletion did not take the slot before close");
-            deleting
         });
         (ending, deleting)
     })
