@@ -601,6 +601,8 @@ reply's key in the same journal batch as the result; accepting the inbox reply
 itself does the same. A restart before either acceptance queues the staged
 payload, not a reconstruction from a later turn. A native take without a
 journaled acceptance can therefore be replayed after restart.
+Known gap: #243. Plugin preflight rejection can discard a queued reply
+without `InputAccepted`.
 
 **Proved for one successfully staged key:** on a fresh restore the requester
 queues the original body until the journal accepts the key, then nothing, even
@@ -610,8 +612,7 @@ even if it did not commit `Replied`. A live take alone can replay
 [`Bruh.Durable.Awaited.no_last_turn_fallback`](../../proofs/Bruh/Durable/Awaited.lean),
 [`Bruh.Durable.Awaited.take_can_replay`](../../proofs/Bruh/Durable/Awaited.lean)).
 The proof assumes a unique key, the same two journals, a complete inventory
-and no input discard. In particular, plugin preflight rejection of a queued
-reply can delete the inbox file without `InputAccepted`. The model checks
+and no input discard (including plugin preflight rejection). The model checks
 committed batches, not transport of the key through a script, concurrent
 reloads, or recovery before the stage succeeds.
 
