@@ -614,9 +614,11 @@ reply's key in the same journal batch as the result; accepting the inbox reply
 itself does the same. A restart before either acceptance queues the staged
 payload, not a reconstruction from a later turn. A native take without a
 journaled acceptance can therefore be replayed after restart.
-If plugin preflight rejects a queued staged reply, journal a visible refusal
-instead, together with `InputAccepted` for that reply’s key. If the refusal
-itself cannot be admitted or committed, leave the durable copy for recovery.
+If plugin preflight rejects a queued staged reply, journal an identified,
+visible refusal instead, together with `InputAccepted` for that reply’s key.
+Preflight both the original and the refusal against their complete batches
+before appending either. If the refusal itself cannot be admitted or committed,
+leave the durable copy for recovery.
 
 **Proved for one successfully staged key:** on a fresh restore the requester
 queues the original body until the journal accepts the key, then nothing, even

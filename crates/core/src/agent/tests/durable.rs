@@ -1022,16 +1022,17 @@ async fn failed_or_vetoed_preflight_discard_never_unlinks_or_publishes_the_reque
 async fn restored_awaited_reply_refusal_accepts_the_key_or_keeps_the_body_for_reopen() {
     const KEY: &str = "agent-reply:worker-1:4";
     const REPLY: &str = "[reply from worker to #4]\nThe exact awaited result.";
-    const REFUSAL: &str = "A saved awaited reply was rejected by a session plugin.";
+    const REFUSAL: &str = "Saved reply worker-1:4 was rejected by a session plugin.";
 
     struct RejectReply(bool);
     impl crate::plugin::SessionPlugin for RejectReply {
         fn on_record(
             &mut self,
             record: &SessionRecord,
-            _: &mut crate::plugin::SessionCx<'_>,
+            cx: &mut crate::plugin::SessionCx<'_>,
         ) -> Result<()> {
-            if matches!(record, SessionRecord::Item(Item::Message { text, .. }) if text == REPLY || (self.0 && text == REFUSAL)) {
+            let starts = cx.log().iter().any(|r| matches!(r, SessionRecord::Durable(Fact::TurnStarted)));
+            if matches!(record, SessionRecord::Item(Item::Message { text, .. }) if starts && (text == REPLY || (self.0 && text == REFUSAL))) {
                 anyhow::bail!("plugin veto");
             }
             Ok(())
@@ -1077,7 +1078,7 @@ async fn restored_awaited_reply_refusal_accepts_the_key_or_keeps_the_body_for_re
         if reject_refusal || fail_append {
             let error = delivered.unwrap_err();
             assert!(format!("{error:#}").contains(if reject_refusal {
-                "saved awaited reply refusal could not be admitted"
+                "could not commit saved reply refusal"
             } else {
                 "injected refusal append failure"
             }));
@@ -1099,7 +1100,9 @@ async fn restored_awaited_reply_refusal_accepts_the_key_or_keeps_the_body_for_re
         let mut reopened = agent(Script::new(vec![])).with_session(Box::new(WithInbox(
             RecordingSession::default(),
             store,
-        )));
+        )))
+        .with_plugin("reject-reply", move |host| host.on_record(move || RejectReply(reject_refusal)))
+        .unwrap();
         reopened.recover(records).unwrap();
         if reject_refusal || fail_append {
             assert_eq!(reopened.inbox().pending_users(), [REPLY]);

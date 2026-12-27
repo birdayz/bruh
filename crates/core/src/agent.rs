@@ -3093,21 +3093,33 @@ impl Agent {
                             .collect();
                         records.extend(input.records.into_iter().map(SessionRecord::Plugin));
                         records.extend(acceptance_facts(envelope.stored.as_ref()));
-                        if let Err(error) = self.plugins.preflight(&records) {
-                            if envelope.stored.as_ref().is_some_and(|stored| stored.id.starts_with("agent-reply:")) {
-                                // The sender already transferred ownership. Replace the
-                                // rejected payload only in the batch that accepts its key.
-                                next = self.state.clone();
-                                let at = next.accept_unowed_input(
-                                    "A saved awaited reply was rejected by a session plugin.",
-                                    Some(crate::item::MessageOrigin::Agent),
-                                )?;
-                                records = vec![SessionRecord::Item(next.items()[at].clone())];
-                                records.extend(acceptance_facts(envelope.stored.as_ref()));
-                                self.plugins.preflight(&records)
-                                    .context("saved awaited reply refusal could not be admitted; reply retained for reopen")?;
-                                has_text = true;
-                            } else {
+                        let record = self.records().len();
+                        if let Some(reply) = envelope.stored.as_ref()
+                            .and_then(|stored| stored.id.strip_prefix("agent-reply:"))
+                        {
+                            let mut rejected = false;
+                            let proposal = self.commit_state_inner(next, &records, tx, |plugins, batch| {
+                                plugins.preflight(batch).inspect_err(|_| rejected = true)
+                            });
+                            match proposal {
+                                Err(_) if rejected => {
+                                    // The sender already transferred ownership. Replace the
+                                    // rejected payload only in the batch that accepts its key.
+                                    let mut refusal = self.state.clone();
+                                    let at = refusal.accept_unowed_input(
+                                        format!("Saved reply {reply} was rejected by a session plugin."),
+                                        Some(crate::item::MessageOrigin::Agent),
+                                    )?;
+                                    let mut records = vec![SessionRecord::Item(refusal.items()[at].clone())];
+                                    records.extend(acceptance_facts(envelope.stored.as_ref()));
+                                    self.commit_state_inner(refusal, &records, tx, PluginRuntime::preflight)
+                                        .context("could not commit saved reply refusal")?;
+                                    has_text = true;
+                                }
+                                result => result?,
+                            }
+                        } else {
+                            if let Err(error) = self.plugins.preflight(&records) {
                                 if let Some(stored) = envelope.stored.as_ref()
                                     && let Some(request) = stored.request.as_ref()
                                 {
@@ -3135,9 +3147,8 @@ impl Agent {
                                 )));
                                 return Ok(());
                             }
+                            self.commit_state(next, &records, tx)?;
                         }
-                        let record = self.records().len();
-                        self.commit_state(next, &records, tx)?;
                         crate::inbox::Stored::forget(envelope.stored);
                         let record = self.input_record(record);
                         self.inbox.accepted_delivery(&ids, record);
@@ -3449,6 +3460,16 @@ impl Agent {
 
     /// The proposed phase/history change is private until its facts are durable.
     fn commit_state(&mut self, next: State, records: &[SessionRecord], tx: &EventTx) -> Result<()> {
+        self.commit_state_inner(next, records, tx, |_, _| Ok(()))
+    }
+
+    fn commit_state_inner(
+        &mut self,
+        next: State,
+        records: &[SessionRecord],
+        tx: &EventTx,
+        preflight: impl FnOnce(&mut PluginRuntime, &[SessionRecord]) -> Result<()>,
+    ) -> Result<()> {
         anyhow::ensure!(
             !self.suspended,
             "this agent was suspended for a restart; its journal belongs to the next executor"
@@ -3467,9 +3488,6 @@ impl Agent {
                 SessionRecord::Durable(crate::durable::Fact::RequestAccepted { .. })
             )
         });
-        if starts || owes {
-            self.require_working_marker()?;
-        }
         // What background tasks did since the last batch goes with this one:
         // a receipt in it is journaled together with its task.
         let results: Vec<&str> = records
@@ -3510,6 +3528,10 @@ impl Agent {
         } else {
             records
         };
+        preflight(&mut self.plugins, records)?;
+        if starts || owes {
+            self.require_working_marker()?;
+        }
         let task_table = &self.tasks;
         commit_records_with(
             &mut self.session,
