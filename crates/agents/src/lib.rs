@@ -692,6 +692,8 @@ struct Slot {
     turns: u32,
     cost: Cost,
     pending: Vec<Request>,
+    /// A failed fence leaves these requests exclusively to restart recovery.
+    parked_requests: Vec<Request>,
     stop: Arc<Notify>,
     /// Request watermark attached to an idle Stop permit.
     idle_stop_through: Option<u64>,
@@ -1402,11 +1404,13 @@ impl Agents {
             .partition(|(id, _)| fold.discarded_replies.contains_key(&id.to_string()));
         for (id, from) in rejected {
             let key = id.to_string();
-            let admitted = {
+            let acknowledged = {
                 let table = self.shared.table.lock().unwrap();
-                reply_to_one(&table, name, &from, &[id], &fold.discarded_replies[&key])
+                settle_driver_requests(&table, agent, name, vec![Request {
+                    id, from, input: None, waiter: None, carried: false, held: None,
+                }], Err(&fold.discarded_replies[&key]))
             };
-            if admitted { agent.record_fact(bruh_core::durable::Fact::Replied { id: key })?; }
+            if !acknowledged.is_empty() { agent.record_fact(bruh_core::durable::Fact::Replied { id: key })?; }
         }
         let accepted = rest;
         // A request held for a task its journal still has open, its notice
@@ -1791,6 +1795,7 @@ impl Agents {
             turns: 0,
             cost,
             pending,
+            parked_requests: Vec::new(),
             stop,
             idle_stop_through: None,
             resume,
@@ -2704,9 +2709,14 @@ fn settle_driver_requests(
     let mut ordinary = Vec::new();
     for mut request in requests {
         let destination = inbox_of(table, &request.from);
+        let rejected = result.is_err_and(|reason| agent.records().iter().rev().any(|record| {
+            matches!(record, SessionRecord::Durable(bruh_core::durable::Fact::RequestDiscarded { from, id, reason: saved, .. })
+                if from == &request.from && id.parse::<u64>().ok() == Some(request.id) && saved == reason)
+        }));
+        if rejected && destination.is_none() { continue; }
         let Some((inbox, key)) = destination
             .filter(|inbox| inbox.snapshot().session_path.is_some()
-                && request.waiter.as_ref().is_some_and(answer::Waiter::is_open))
+                && (rejected || request.waiter.as_ref().is_some_and(answer::Waiter::is_open)))
             .zip(durable_reply_key(agent, request.id))
         else {
             acknowledged.push(request.id);
@@ -2717,6 +2727,11 @@ fn settle_driver_requests(
         let body = format!("{}\n{text}", reply_header(name, &[request.id]));
         let generation = if request.from == ROOT { table.root_generation } else { inbox.snapshot().generation };
         if let Err(error) = inbox.stage_durable_reply(generation, &key, body.clone()) {
+            if rejected {
+                // The exact disposition stays owed. A failed transfer cannot
+                // be acknowledged or replaced by another numbered outcome.
+                continue;
+            }
             let reason = format!("{name} could not persist its reply: {}", model_error(&error));
             if !request.waiter.as_mut().is_some_and(|waiter| waiter.offer(Err(&reason))) {
                 deliver(&inbox, format!("{}\n{reason}", reply_header(name, &[request.id])),
@@ -2768,12 +2783,24 @@ fn cancel_matching_requests(
 ) -> Vec<Request> {
     let candidates: Vec<_> = slot.pending.iter().filter(|request| matches(request))
         .filter_map(|request| request.input).collect();
-    let mut deferred = BTreeSet::new();
-    for (input, fact) in slot.inbox.request_discards(&candidates, reason) {
-        if agent.record_fact(fact).is_err() { deferred.insert(input); }
+    for (delivery, fact) in slot.inbox.request_discards(&candidates, reason) {
+        let bruh_core::durable::Fact::RequestDiscarded { input, .. } = &fact else { unreachable!("request discard fact") };
+        let input = input.clone();
+        if agent.record_fact(fact).is_err() {
+            slot.inbox.block_request_discard(delivery, input);
+        }
     }
-    let (requests, keep): (Vec<_>, Vec<_>) = slot.pending.drain(..)
-        .partition(|request| matches(request) && !request.input.is_some_and(|id| deferred.contains(&id)));
+    let mut requests = Vec::new();
+    let mut keep = Vec::new();
+    for request in slot.pending.drain(..) {
+        if request.input.is_some_and(|id| slot.inbox.request_discard_blocked(id)) {
+            slot.parked_requests.push(request);
+        } else if matches(&request) {
+            requests.push(request);
+        } else {
+            keep.push(request);
+        }
+    }
     slot.pending = keep;
     publish_requests(slot);
     let queued: Vec<u64> = requests.iter().filter_map(|request| request.input).collect();

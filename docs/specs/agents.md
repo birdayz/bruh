@@ -632,7 +632,8 @@ awaited deletion replies ahead of the tombstone.
   the reply. Restore suppresses that input even if unlinking failed and delivers
   the saved rejection if it is still owed. A numeric `Replied` ID alone never
   suppresses queued input: older versions could reuse that number for a different
-  request.
+  request. If the discard cannot commit, this executor parks the input without
+  unlinking or answering it; a fresh executor retries from the durable inbox.
 - Awaiting an `Answer` is in-process only. After a restart an owed reply goes to
   the requester's inbox, as if its `Answer` had been released.
 - **Held requests** ([above](#a-request-waits-for-the-task-its-turn-waits-on))

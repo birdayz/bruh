@@ -1054,7 +1054,9 @@ impl Agent {
         if matches!(fact, crate::durable::Fact::RequestAccepted { .. } | crate::durable::Fact::RequestDiscarded { .. }) {
             self.require_working_marker()?;
         }
+        let check_discard = matches!(fact, crate::durable::Fact::RequestDiscarded { .. });
         let records = [SessionRecord::Durable(fact)];
+        if check_discard { self.plugins.preflight(&records)?; }
         commit_records(&mut self.session, &mut self.plugins, &records, &tx)?;
         // A recorded `Replied` may be the last thing keeping the journal
         // in the working index.
@@ -3095,10 +3097,18 @@ impl Agent {
                             if let Some(stored) = envelope.stored.as_ref()
                                 && let Some(request) = stored.request.as_ref()
                             {
-                                self.record_fact(crate::durable::Fact::RequestDiscarded {
+                                let disposition = self.record_fact(crate::durable::Fact::RequestDiscarded {
                                     input: stored.id.clone(), from: request.from.clone(), id: request.id.clone(),
-                                    reason: format!("request #{} was not delivered: {}", request.id, diagnostic_error(&error)),
-                                })?;
+                                    reason: format!("request #{} was not delivered: {}", request.id, model_error(&error)),
+                                });
+                                if let Err(failure) = disposition {
+                                    if let Some(delivery) = envelope.input_id {
+                                        self.inbox.block_request_discard(delivery, stored.id.clone());
+                                    }
+                                    // Do not requeue this attempted input or let settlement
+                                    // send a generic terminal outcome without its fence.
+                                    return Err(failure.context("request disposition did not commit"));
+                                }
                             }
                             crate::inbox::Stored::forget(envelope.stored);
                             self.inbox.discard_unaccepted(
@@ -3151,7 +3161,9 @@ impl Agent {
                 Ok(())
             })();
             if let Err(error) = result {
-                if error.is::<crate::session::IndexMarkError>() {
+                if error.is::<crate::session::IndexMarkError>()
+                    && !retry.input_id.is_some_and(|id| self.inbox.request_discard_blocked(id))
+                {
                     entries.retry(retry);
                 }
                 return Err(error);

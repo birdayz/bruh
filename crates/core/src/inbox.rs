@@ -139,6 +139,8 @@ struct Queue {
     /// A keyed reply can cross reload generations, never this boundary.
     reply_generation_floor: u64,
     staged_replies: HashMap<String, Stored>,
+    blocked_request_inputs: std::collections::BTreeSet<String>,
+    blocked_request_deliveries: std::collections::BTreeSet<u64>,
     delivery: crate::delivery::Ledger,
     messages: crate::messaging::Ledger,
     controls: VecDeque<PluginControl>,
@@ -948,6 +950,7 @@ impl Inbox {
         });
         let mut missing = Vec::new();
         for (rank, entry) in entries.into_iter().enumerate() {
+            if queue.blocked_request_inputs.contains(&entry.id) { continue; }
             if queue.staged_replies.contains_key(&entry.id) { continue; }
             if entry.id.starts_with("agent-reply:") {
                 queue.owned_replies.insert(entry.id.clone());
@@ -1174,6 +1177,19 @@ impl Inbox {
         )
     }
 
+    /// An exact discard could not be committed. Do not retry the input in
+    /// this executor or forget its durable copy.
+    pub fn block_request_discard(&self, delivery: u64, input: String) {
+        let mut queue = self.inner.queue.lock().unwrap();
+        queue.blocked_request_inputs.insert(input);
+        queue.blocked_request_deliveries.insert(delivery);
+        queue.entries.retain(|entry| entry.input_id != Some(delivery));
+    }
+
+    pub fn request_discard_blocked(&self, delivery: u64) -> bool {
+        self.inner.queue.lock().unwrap().blocked_request_deliveries.contains(&delivery)
+    }
+
     /// Exact disposition facts for unread durable requests. Callers commit
     /// these before withdrawing inputs or publishing their rejection.
     pub fn request_discards(&self, ids: &[u64], reason: &str) -> Vec<(u64, crate::durable::Fact)> {
@@ -1380,6 +1396,8 @@ impl Inbox {
         if reload.is_none() || queue.durable.is_none() {
             queue.owned_replies.clear();
             queue.staged_replies.clear();
+            queue.blocked_request_inputs.clear();
+            queue.blocked_request_deliveries.clear();
             queue.reply_inventory_unknown = false;
             queue.reply_generation_floor = queue.generation;
         }

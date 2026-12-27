@@ -254,6 +254,152 @@ async fn an_answer_still_pending_at_requester_reload_can_stage_in_the_same_journ
     assert!(root.inbox().is_empty());
 }
 
+struct DiscardFactory {
+    base: Fixture,
+    reject_input: bool,
+    fail_append: bool,
+}
+
+struct DiscardWriter(Box<dyn SessionWriter>, bool, bool);
+struct DiscardInbox(Arc<dyn bruh_core::session::DurableInbox>, PathBuf, bool);
+
+impl bruh_core::session::DurableInbox for DiscardInbox {
+    fn put(&self, input: &bruh_core::session::StoredInput) -> Result<()> {
+        if self.2 && input.id.starts_with("agent-reply:") { anyhow::bail!("injected recipient put failure"); }
+        self.0.put(input)
+    }
+    fn list(&self) -> Result<Vec<bruh_core::session::StoredInput>> { self.0.list() }
+    fn remove(&self, ids: &[String]) -> Result<()> {
+        let facts = fold_at(&self.1);
+        if ids.iter().any(|id| facts.discarded_inputs.contains(id)) {
+            anyhow::bail!("injected unlink failure after the exact fence");
+        }
+        self.0.remove(ids)
+    }
+}
+
+impl SessionWriter for DiscardWriter {
+    fn path(&self) -> &Path { self.0.path() }
+    fn sync(&mut self) -> Result<()> { self.0.sync() }
+    fn set_working(&mut self, working: bool) -> Result<()> { self.0.set_working(working) }
+    fn prepare_working(&mut self) -> Result<()> { self.0.prepare_working() }
+    fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+        if self.1 && records.iter().any(|record| matches!(record,
+            SessionRecord::Durable(bruh_core::durable::Fact::RequestDiscarded { .. })
+        )) { anyhow::bail!("injected discard append failure"); }
+        self.0.append_records(records)
+    }
+    fn durable_inbox(&self) -> Option<Arc<dyn bruh_core::session::DurableInbox>> {
+        Some(Arc::new(DiscardInbox(self.0.durable_inbox()?, self.0.path().into(), self.2)))
+    }
+}
+
+#[async_trait]
+impl Factory for DiscardFactory {
+    async fn build(&self, build: Build) -> Result<Agent> {
+        struct Reject;
+        impl bruh_core::plugin::SessionPlugin for Reject {
+            fn on_record(&mut self, record: &SessionRecord, _: &mut bruh_core::plugin::SessionCx<'_>) -> Result<()> {
+                if matches!(record, SessionRecord::Item(Item::Message { text, .. }) if text.ends_with("\nrefuse this")) {
+                    return Err(bruh_core::diagnostics::attach(anyhow::anyhow!("private cause"), "request refused", "private report"));
+                }
+                Ok(())
+            }
+        }
+        let agent = self.base.build(build).await?;
+        if self.reject_input { agent.with_plugin("reject-request", |host| host.on_record(|| Reject)) } else { Ok(agent) }
+    }
+    fn create_journal(&self, path: &Path, meta: &Meta) -> Result<Box<dyn SessionWriter>> {
+        Ok(Box::new(DiscardWriter(self.base.create_journal(path, meta)?, self.fail_append, false)))
+    }
+    fn open_journal(&self, path: &Path) -> Result<(Box<dyn SessionWriter>, Vec<SessionRecord>)> {
+        self.base.open_journal(path)
+    }
+}
+
+#[tokio::test]
+async fn live_preflight_rejection_is_model_safe_and_distinct_from_the_other_final() {
+    let root = root_agent();
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("root.jsonl");
+    let agents = Agents::new(Arc::new(DiscardFactory {
+        base: Fixture { provider: script(serde_json::json!([{ "agent": "worker", "text": "Accepted answer." }])) },
+        reject_input: true, fail_append: false,
+    }), Registry::new(), Vec::new(), Limits::default());
+    agents.attach_root(root.inbox(), Some(&journal));
+    agents.create(ROOT, create_request("worker")).await.unwrap();
+    agents.send(ROOT, "worker", "refuse this").unwrap();
+    agents.send(ROOT, "worker", "accept this").unwrap();
+    idle(&agents).await;
+    assert_eq!(root.inbox().pending_users(), [
+        "[reply from worker to #1]\nrequest #1 was not delivered: request refused",
+        "[reply from worker to #2]\nAccepted answer.",
+    ]);
+}
+
+#[tokio::test]
+async fn unread_stop_fences_before_unlink_or_parks_if_append_fails() {
+    for fail_append in [false, true] {
+        let root = root_agent();
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("root.jsonl");
+        let agents = Agents::new(Arc::new(DiscardFactory {
+            base: Fixture { provider: script(serde_json::json!([])) },
+            reject_input: false, fail_append,
+        }), Registry::new(), Vec::new(), Limits::default());
+        agents.attach_root(root.inbox(), Some(&journal));
+        agents.create(ROOT, create_request("worker")).await.unwrap();
+        agents.send(ROOT, "worker", "unread").unwrap();
+        agents.stop(Some(ROOT), "worker").unwrap();
+        idle(&agents).await;
+        let worker = agents.entry("worker").unwrap().journal.unwrap();
+        assert_eq!(std::fs::read_dir(worker.with_extension("jsonl.inbox")).unwrap().count(), 1);
+        assert_eq!(fold_at(&worker).discarded_inputs.len(), usize::from(!fail_append));
+        assert_eq!(root.inbox().pending_users().len(), usize::from(!fail_append));
+        agents.suspend(Duration::from_secs(5)).await;
+        let second = life(script(serde_json::json!([{ "agent": "worker", "text": "Runnable only without a fence." }])), root.inbox(), &journal);
+        let (reopened, failed) = second.agents.restore().await;
+        assert_eq!(reopened, ["worker"], "{failed:?}");
+        idle(&second.agents).await;
+        let expected = if fail_append { "Runnable only without a fence." } else { "worker was stopped" };
+        assert_eq!(root.inbox().pending_users(), [format!("[reply from worker to #1]\n{expected}")]);
+    }
+}
+
+#[tokio::test]
+async fn recipient_put_failure_leaves_the_exact_rejection_owed_for_the_next_reopen() {
+    use bruh_core::durable::Fact;
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("root.jsonl");
+    let provider = script(serde_json::json!([]));
+    let meta = Meta { provider: bruh_core::Provider::id(&*provider), model: "mock-1".into(), cwd: dir.path().display().to_string() };
+    let root = root_agent().with_session(Box::new(DiscardWriter(bruh_session_store::create_unlisted(&journal, &meta).unwrap(), false, true)));
+    let first = life(provider.clone(), root.inbox(), &journal);
+    first.agents.create(ROOT, create_request("worker")).await.unwrap();
+    let worker = first.agents.entry("worker").unwrap().journal.unwrap();
+    first.agents.suspend(Duration::from_secs(5)).await;
+    let (mut writer, _) = bruh_session_store::open_unlisted(&worker).unwrap();
+    writer.append_records(&[SessionRecord::Durable(Fact::RequestDiscarded {
+        input: "exact".into(), from: ROOT.into(), id: "41".into(), reason: "The saved rejection.".into(),
+    })]).unwrap();
+    drop(writer);
+    let second = life(provider.clone(), root.inbox(), &journal);
+    assert_eq!(second.agents.restore().await.0, ["worker"]);
+    assert!(root.inbox().is_empty());
+    assert_eq!(fold_at(&worker).discarded_replies["41"], "The saved rejection.");
+    second.agents.suspend(Duration::from_secs(5)).await;
+    drop(second);
+    drop(first);
+    drop(root);
+    let (writer, loaded) = bruh_session_store::open_unlisted(&journal).unwrap();
+    let mut root = root_agent().with_session(writer);
+    root.recover(loaded.records).unwrap();
+    let third = life(provider, root.inbox(), &journal);
+    assert_eq!(third.agents.restore().await.0, ["worker"]);
+    assert_eq!(root.inbox().pending_users(), ["[reply from worker to #41]\nThe saved rejection."]);
+    assert!(fold_at(&worker).owed.is_empty());
+}
+
 #[tokio::test]
 async fn legacy_numeric_replied_does_not_suppress_a_distinct_queued_request() {
     reopen_unread_request(false).await;
