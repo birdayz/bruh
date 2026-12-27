@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Positive and negative samples for scripts/check-personal-data.py."""
 
+import contextlib
 import importlib.util
+import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location(
     "check", Path(__file__).resolve().parent / "check-personal-data.py"
@@ -33,6 +36,9 @@ class Markers(unittest.TestCase):
             "projects/" + "-Users-" + "jdoe-src",
             '{"out": "a\\t' + '/home/' + 'jdoe/x"}',
             "join tail" + "1234",
+            '{"out": "a\\r' + '/home/' + 'jdoe/x"}',
+            "Box.My-Net" + ".TS.NET",
+            "join TAIL" + "1A2B",
             "http://box." + "my-net" + ".ts.net",
             "join " + "tail1a" + "2b3c",
             "100.100" + ".7.8",
@@ -56,8 +62,17 @@ class Markers(unittest.TestCase):
             "the tailed log; tail -n 5",
             "workstation.<your-tailnet>.ts.net",
             "$ROOT/home/page and docs.example.com/home/page",
+            "tailface and tail1234567",
         ]:
             self.assertEqual(check.problems(line), [], line)
+
+    def test_the_run_reads_a_file_that_is_not_utf8(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "latin1")
+            path.write_bytes(b"caf\xe9 " + b"/home/" + b"jdoe/x\n")
+            with mock.patch.object(check, "tracked", return_value=[str(path)]):
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(check.main(), 1)
 
     def test_only_binary_files_are_skipped(self):
         with tempfile.TemporaryDirectory() as directory:
