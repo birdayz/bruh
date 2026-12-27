@@ -11,7 +11,7 @@ Tune set: `cmp-tune` (bench/tbench.toml), 20 DeepSWE tasks of
 `script-tune-x2` whose median peak context in hc7
 (20261224-195308-script-tune-x2-hc7, Sonnet 5.6) was over ~115k tokens, the
 two with no pass in six hc7 trials left out. All compacting arms use
-`compaction.trigger_tokens: 100000`, so every trial compacts at least once.
+`compaction.trigger_tokens: 100000`, to expose the strategies before task end.
 
 Held-out: long TB 4.1 tasks (`tb41-sonnet-long`) at the natural 366k trigger,
 and long DeepSWE tasks of `script-holdout-x2`; not read while climbing.
@@ -105,10 +105,9 @@ so the rounds can resume as config arms on one binary.
 | `summary-large-tail` | 24k-character summary target (vs 12k) + large tail |
 
 Assess pass on task blocks with a score and journal for every arm; compare
-mean cost on the same blocks. Advance at most three candidates to fresh k=2
-trials against control, ranking first by paired pass and then by cost. This
-screen is not evidence for a new default. The holdout must also expose the
-strategies to compaction at 366k; a tie with no compactions does not count.
+mean cost on the same blocks. Screening does not establish a new default.
+The held-out confirmation must expose both arms to compaction at 366k; a
+tie with no compaction does not count.
 
 The paired report includes loop and auxiliary tokens; uncached means input
 minus cache reads (including cache writes). Steps count loop model calls.
@@ -118,3 +117,36 @@ summary calls (no call is not a cache miss). Re-reads and repeated full-file
 writes after the first compaction are lower bounds from the execution trace:
 reads cover file tools and simple shell reads, rewrites repeated full writes
 via `write` or `write.json`, not arbitrary shell commands.
+
+Run `20261227-123445-cmp-tune4-r4` stopped after task 6, with six complete
+blocks (48 scored trials) and no leftover trial containers. At the five-task
+checkpoint, seven arms had passed all five and mask-first was the only arm
+cheaper than control. We kept the running sixth block, then reduced the
+follow-up from the planned k=2 shortlist to two arms at k=1 to fit quota.
+
+| Arm | Pass | +/− tasks | Input | Uncached | Output | API $ | Steps | Compactions | Re-reads | Rewrites | Checkpoint chars | Summary cache hit |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| control | 5/6 | +0/−0 | 2774.4k | 376.1k | 87.5k | 3.44 | 43.5 | 2.67 | 8.50 | 0.33 | 7316 | 91.9% |
+| tail-large | 5/6 | +0/−0 | 3127.3k | 381.8k | 89.0k | 3.59 | 43.3 | 2.83 | 9.33 | 0.00 | 7569 | 90.3% |
+| reground | 6/6 | +1/−0 | 3167.0k | 447.7k | 83.3k | 3.74 | 43.8 | 2.83 | 9.00 | 0.50 | 40331 | 93.5% |
+| mask-first | 5/6 | +0/−0 | 2252.2k | 339.9k | 84.7k | 3.12 | 37.0 | 2.67 | 13.83 | 0.17 | 6631 | 95.8% |
+| tail-reground | 5/6 | +0/−0 | 3123.0k | 418.4k | 86.1k | 3.67 | 39.7 | 3.00 | 6.67 | 0.00 | 41776 | 92.5% |
+| tail-reground-mask | 6/6 | +1/−0 | 3131.4k | 405.2k | 94.8k | 3.76 | 42.0 | 3.17 | 11.00 | 0.00 | 40306 | 95.4% |
+| checkpoint-tail | 5/6 | +0/−0 | 3103.7k | 412.7k | 89.0k | 3.69 | 41.3 | 2.83 | 8.17 | 0.00 | 11309 | 93.4% |
+| summary-large-tail | 4/6 | +0/−1 | 2724.8k | 405.5k | 93.7k | 3.62 | 36.2 | 2.67 | 8.67 | 0.00 | 7246 | 89.5% |
+
+Mask-first matched control on the same five tasks, with 19% less mean input,
+9% lower estimated API cost and about five more re-reads per trial. Reground
+and tail-reground-mask each gained one pass, both on the same sixth task,
+at higher average cost. There is no winner from a single attempt on six
+paired tasks. The defaults stay unchanged.
+
+### Round 5: mask-first versus control (4a220c8f)
+
+Run `20261227-204728-cmp-tune4-r5` keeps the same pin, trigger, model and
+medium effort. It compares `cmp4-control` and `cmp4-mask-first` at k=1 on
+the 14 `cmp-tune` tasks not run in round 4, in their original order, one
+job per task with at most three trials in flight. It started at 80.6% weekly
+usage under the same 87% admission guard. This tests whether the cost gap
+and increase in re-reads generalize to different tune tasks, and checks for
+any loss of pass rate. It does not replace the natural-trigger holdout.
