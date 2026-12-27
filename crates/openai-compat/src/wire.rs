@@ -47,6 +47,8 @@ pub fn request_body(req: &Request<'_>) -> Value {
     body
 }
 
+/// Fold assistant prose after tool calls into the same message as the calls.
+/// Keep earlier prose, with a blank line only between nonempty fragments.
 fn messages(system: &str, items: &[Item]) -> Vec<Value> {
     let mut out = vec![json!({ "role": "system", "content": system })];
     let mut pending_images = ToolResultImages::new();
