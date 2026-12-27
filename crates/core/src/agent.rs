@@ -851,9 +851,11 @@ impl Agent {
         let fold = self.adopt_fold();
         self.restore_attachment(&fold, false);
         // Keep pending durable input already queued for this journal. The
-        // restore below adds the unaccepted entries that are neither queued
-        // nor owned by a producer still putting them for this conversation.
-        self.inbox.reload_session(&fold.accepted);
+        // restore skips accepted and discarded IDs, locally blocked requests,
+        // live stages and entries already queued or owned by a producer.
+        let mut suppressed = fold.accepted.clone();
+        suppressed.extend(fold.discarded_inputs.iter().cloned());
+        self.inbox.reload_session(&suppressed);
         self.inbox.set_settings(self.settings());
         self.restore_inbox();
         self.publish_snapshot();
@@ -985,7 +987,9 @@ impl Agent {
         else {
             return;
         };
-        let accepted = crate::durable::Durable::fold(self.records()).accepted;
+        let fold = crate::durable::Durable::fold(self.records());
+        let mut accepted = fold.accepted;
+        accepted.extend(fold.discarded_inputs);
         self.inbox.replace_taken_replies(accepted.iter().filter(|id| id.starts_with("agent-reply:")).cloned().collect());
         if let Err(error) = self.inbox.restore_durable(store, &accepted) {
             self.durable_error = Some(format!(
@@ -1047,10 +1051,12 @@ impl Agent {
         let (tx, _rx) = crate::event::channel();
         // Not through `commit_state`: this is no part of a turn and must never
         // start or end one.
-        if matches!(fact, crate::durable::Fact::RequestAccepted { .. }) {
+        if matches!(fact, crate::durable::Fact::RequestAccepted { .. } | crate::durable::Fact::RequestDiscarded { .. }) {
             self.require_working_marker()?;
         }
+        let check_discard = matches!(fact, crate::durable::Fact::RequestDiscarded { .. });
         let records = [SessionRecord::Durable(fact)];
+        if check_discard { self.plugins.preflight(&records)?; }
         commit_records(&mut self.session, &mut self.plugins, &records, &tx)?;
         // A recorded `Replied` may be the last thing keeping the journal
         // in the working index.
@@ -1150,7 +1156,9 @@ impl Agent {
         self.inbox
             .finish_message_turn(crate::messaging::OutcomeStatus::Completed, "");
         if reload_current {
-            self.inbox.reload_session(&fold.accepted);
+            let mut suppressed = fold.accepted.clone();
+            suppressed.extend(fold.discarded_inputs.iter().cloned());
+            self.inbox.reload_session(&suppressed);
         } else {
             self.inbox.new_session_at(
                 self.session_path().map(Path::to_path_buf),
@@ -3086,6 +3094,22 @@ impl Agent {
                         records.extend(input.records.into_iter().map(SessionRecord::Plugin));
                         records.extend(acceptance_facts(envelope.stored.as_ref()));
                         if let Err(error) = self.plugins.preflight(&records) {
+                            if let Some(stored) = envelope.stored.as_ref()
+                                && let Some(request) = stored.request.as_ref()
+                            {
+                                let disposition = self.record_fact(crate::durable::Fact::RequestDiscarded {
+                                    input: stored.id.clone(), from: request.from.clone(), id: request.id.clone(),
+                                    reason: format!("request #{} was not delivered: {}", request.id, model_error(&error)),
+                                });
+                                if let Err(failure) = disposition {
+                                    if let Some(delivery) = envelope.input_id {
+                                        self.inbox.block_request_discard(delivery, stored.id.clone());
+                                    }
+                                    // Do not requeue this attempted input or let settlement
+                                    // send a generic terminal outcome without its fence.
+                                    return Err(failure.context("request disposition did not commit"));
+                                }
+                            }
                             crate::inbox::Stored::forget(envelope.stored);
                             self.inbox.discard_unaccepted(
                                 &ids,
@@ -3137,7 +3161,9 @@ impl Agent {
                 Ok(())
             })();
             if let Err(error) = result {
-                if error.is::<crate::session::IndexMarkError>() {
+                if error.is::<crate::session::IndexMarkError>()
+                    && !retry.input_id.is_some_and(|id| self.inbox.request_discard_blocked(id))
+                {
                     entries.retry(retry);
                 }
                 return Err(error);
@@ -3299,7 +3325,7 @@ impl Agent {
             match record {
                 SessionRecord::Durable(Fact::TurnStarted) => self.working = true,
                 SessionRecord::Durable(Fact::TurnEnded(_)) => self.working = false,
-                SessionRecord::Durable(Fact::RequestAccepted { id, .. }) => {
+                SessionRecord::Durable(Fact::RequestAccepted { id, .. } | Fact::RequestDiscarded { id, .. }) => {
                     self.owed.insert(id.clone());
                 }
                 SessionRecord::Durable(Fact::Replied { id }) => {

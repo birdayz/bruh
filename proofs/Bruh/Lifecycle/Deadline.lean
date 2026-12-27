@@ -230,17 +230,17 @@ def tasksShutdown : D := .seq terminate (.seq .instant settle)
 /-- `Tasks::interrupt_and_shutdown` (task.rs:1945-1949). -/
 def interruptAndShutdown : D := .seq .instant (.seq terminate (.seq .instant settle))
 
-/-- `retire` (crates/agents/src/lib.rs:511-535) for `n` agents: their scopes
-    terminated at once (lib.rs:515-520), then closed and aborted, then one shared
-    deadline for every driver and worker (lib.rs:527-534). -/
+/-- `retire` (crates/agents/src/lib.rs:524-548) for `n` agents: their scopes
+    terminated at once (lib.rs:528-533), then closed and aborted, then one shared
+    deadline for every driver and worker (lib.rs:540-547). -/
 def retire (n : Nat) : D :=
   .seq (.all n terminate) (.seq .instant (.timeout GRACE (.each n (.seq .unbounded .unbounded))))
 
-/-- `Agents::shutdown` (crates/agents/src/lib.rs:884-889): the slots leave the
+/-- `Agents::shutdown` (crates/agents/src/lib.rs:906-911): the slots leave the
     table and their turns are stopped, neither an await, then `retire`. -/
 def agentsShutdown (n : Nat) : D := retire n
 
-/-- `Agents::suspend` (crates/agents/src/lib.rs:898-920): wait for every
+/-- `Agents::suspend` (crates/agents/src/lib.rs:920-942): wait for every
     driver's acknowledgement under one deadline, then retire. -/
 def agentsSuspend (n : Nat) : D := .seq (.timeout GRACE (.each n .unbounded)) (retire n)
 

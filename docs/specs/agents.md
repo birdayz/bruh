@@ -167,7 +167,8 @@ cannot create a forward, but their turn can release one already held
 ([below](#a-request-waits-for-the-task-its-turn-waits-on)). Routing moves up the tree.
 
 Within a live executor, every accepted request gets exactly one reply, and a request that has been
-answered never runs. A failed turn answers every request the agent holds. A
+answered never runs. A failed turn answers every request the agent holds,
+subject to the durable discard and transfer rules below. A
 Stop answers requests already owed when the driver published the turn as
 Running, plus later requests the turn accepted. If Stop precedes publication,
 the cutoff is the Stop signal instead. Unread requests after the cutoff stay
@@ -183,8 +184,10 @@ A child's `agents` tool acts only while that agent is live: once it is deleted
 or its session replaced, every action through it is refused, even if a new agent
 has taken the same name. The check and the action share one critical section.
 
-**Proved** for one agent's requests within one process lifetime, excluding
-provisional script observations and their inbox fallback: a request is answered
+**Proved** for one agent’s requests within one process lifetime, assuming
+successful discard fences and rejection transfers, excluding core drops of
+unaccepted requests, provisional script observations and their inbox fallback:
+a request is answered
 at most once and in one place, an inbox reply to its requester or its `Answer`
 ([`Bruh.Loop.Requests.at_most_once`](../../proofs/Bruh/Loop/Requests.lean));
 at every moment it is still owed, answered, resolved in its `Answer`, or dropped
@@ -205,12 +208,13 @@ and an owed request is held for a task, carried by a continued turn, still
 queued, or being served by the running turn
 ([`Bruh.Loop.Requests.owed_request_reachable`](../../proofs/Bruh/Loop/Requests.lean)).
 The model is the agent's slot in the table, each step one critical section of
-the table's lock. It hides message text and what a turn does. A request core
-drops without accepting it (an entry of an older generation, or input a
-plugin's preflight refuses) is never held. If that turn ends normally, the
-request can be left without an answer, as the model demonstrates
+the table's lock. It hides message text and what a turn does. If plugin preflight refuses a
+durable request in the current conversation, commit its exact input identity
+and rejection before removing it. The requester is owed the rejection, not the
+turn’s final. The slot proof excludes this path and requests parked after a
+failed fence. Its stranding counterexample concerns a discard that never informs
+the slot, such as a plugin refusal without a stored request
 ([`Bruh.Loop.Requests.discarded_request_is_stranded`](../../proofs/Bruh/Loop/Requests.lean)).
-Known gap: #174.
 Across a restart, see
 [Durable agents](#durable-agents).
 
@@ -412,7 +416,8 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   the requester's inbox as an ordinary `[reply from NAME to #N]`, as if nothing had
   awaited it. Arrival and release are serialized on the answer, so there is no
   window in which an answer reaches both places or neither. Unawaited requests
-  with the same requester and outcome are still grouped into one inbox reply.
+  with the same requester and outcome are grouped into one ordinary inbox reply.
+  Durable rejections are staged separately under each request’s key.
   This is live routing, not [durable acceptance](#durable-agents). A release
   concurrent with a successful stage can enqueue that keyed reply separately.
 - **Provisional script take.** Failure, timeout or cancellation does not make
@@ -426,6 +431,14 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   or one above it, a pause, or the end of the session resolves the `Answer` to an
   error whose reason is what the inbox reply would have said, partial work
   included (`lead was stopped`, `lead failed: …`, `lead was deleted`).
+- **Parked waiter exception.** After a failed discard fence or a failed transfer
+  of a durable rejection, retiring the parked waiter rejects the local `Answer`
+  for recovery on reopen. When suspension closes the table, it marks pending
+  waiters of journalled agents for local-only retirement under the same lock
+  that removes their slots, even before a committed discard is settled. If
+  deletion took a slot first, its ordinary reply fallback still applies.
+  This retirement error is not a reply. Neither
+  dropping the `Answer` nor losing a provisional script take routes it to the inbox.
 - **Ownership.** `Owned` (from `create_with_task`, or `own` for an agent created
   otherwise) holds one incarnation of an agent for its creator: dropping it stops
   that agent's current turn or settles its idle held replies as stopped;
@@ -642,9 +655,21 @@ awaited deletion replies ahead of the tombstone.
   "was stopped". Processes then end as in `shutdown`. `stop`, `delete`,
   `shutdown` and closing keep their behaviour: requesters are answered, and a
   stop or pause records `Replied` for what it answered.
-- A numeric `Replied` ID does not suppress queued input on restore: older
-  versions could reuse that number for a different request. An already answered
-  request whose durable input was not removed can replay. Known gap: #174.
+- `RequestDiscarded{input, from, id, reason}` records the exact durable inbox
+  identity of a rejected or withdrawn request before removing it or publishing
+  the reply. Restore suppresses that input even if unlinking failed and delivers
+  the saved rejection if it is still owed. A numeric `Replied` ID alone never
+  suppresses queued input: older versions could reuse that number for a different
+  request. If the discard cannot be confirmed, this executor parks the request
+  outside its pending list and queue without unlinking or answering it. A fresh
+  executor retries a stored request only if the fence is absent on reopen.
+  A committed discard whose rejection could not be transferred stays owed.
+  **Proved for the journal fold:** the discard records the destination and reason
+  without accepting input; acknowledgement clears the obligation but leaves the
+  exact input fence intact
+  ([`Bruh.Durable.discard_exact`](../../proofs/Bruh/Durable/Fold.lean),
+  [`Bruh.Durable.discard_persists`](../../proofs/Bruh/Durable/Fold.lean),
+  [`Bruh.Durable.replied_keeps_fences`](../../proofs/Bruh/Durable/Fold.lean)).
 - Awaiting an `Answer` is in-process only. After a restart an owed reply goes to
   the requester's inbox, as if its `Answer` had been released.
 - **Held requests** ([above](#a-request-waits-for-the-task-its-turn-waits-on))

@@ -483,6 +483,19 @@ impl Shared {
             return Vec::new();
         }
         let mut table = self.table.lock().unwrap();
+        if table.suspending {
+            // Mark only the slots close takes. A concurrent deletion that
+            // already took its slot must retain its ordinary reply fallback.
+            for slot in &table.slots {
+                if slot.spec.journal.is_some() {
+                    for request in &slot.pending {
+                        if let Some(waiter) = &request.waiter {
+                            waiter.park_for_reopen();
+                        }
+                    }
+                }
+            }
+        }
         let manifest = snapshot_manifest(&table);
         let slots = std::mem::take(&mut table.slots);
         drop(table);
@@ -692,6 +705,8 @@ struct Slot {
     turns: u32,
     cost: Cost,
     pending: Vec<Request>,
+    /// A failed fence leaves these requests exclusively to restart recovery.
+    parked_requests: Vec<Request>,
     stop: Arc<Notify>,
     /// Request watermark attached to an idle Stop permit.
     idle_stop_through: Option<u64>,
@@ -762,6 +777,13 @@ struct Request {
     /// with no waited-on task outstanding answers it (`docs/specs/agents.md`,
     /// "A request waits for the task its turn waits on").
     held: Option<String>,
+}
+
+impl Request {
+    fn park_for_reopen(self) -> Self {
+        if let Some(waiter) = &self.waiter { waiter.park_for_reopen(); }
+        self
+    }
 }
 
 /// A host shutdown that leaves running turns running (RFC 0035): the driver
@@ -1398,6 +1420,19 @@ impl Agents {
             agent.record_fact(bruh_core::durable::Fact::Replied { id: id.to_string() })?;
         }
         accepted.retain(|(id, _)| !staged.contains(id));
+        let (rejected, rest): (Vec<_>, Vec<_>) = accepted.into_iter()
+            .partition(|(id, _)| fold.discarded_replies.contains_key(&id.to_string()));
+        for (id, from) in rejected {
+            let key = id.to_string();
+            let acknowledged = {
+                let table = self.shared.table.lock().unwrap();
+                settle_driver_requests(&table, agent, name, vec![Request {
+                    id, from, input: None, waiter: None, carried: false, held: None,
+                }], Err(&fold.discarded_replies[&key]), &mut Vec::new())
+            };
+            if !acknowledged.is_empty() { agent.record_fact(bruh_core::durable::Fact::Replied { id: key })?; }
+        }
+        let accepted = rest;
         // A request held for a task its journal still has open, its notice
         // not delivered, keeps waiting for it: that task, restored, still
         // ends with a notice (lost, or its reattached completion) that wakes
@@ -1780,6 +1815,7 @@ impl Agents {
             turns: 0,
             cost,
             pending,
+            parked_requests: Vec::new(),
             stop,
             idle_stop_through: None,
             resume,
@@ -2688,14 +2724,23 @@ fn settle_driver_requests(
     name: &str,
     requests: Vec<Request>,
     result: Result<&str, &str>,
+    parked: &mut Vec<Request>,
 ) -> Vec<u64> {
     let mut acknowledged = Vec::new();
     let mut ordinary = Vec::new();
     for mut request in requests {
         let destination = inbox_of(table, &request.from);
+        let rejected = result.is_err_and(|reason| agent.records().iter().rev().any(|record| {
+            matches!(record, SessionRecord::Durable(bruh_core::durable::Fact::RequestDiscarded { from, id, reason: saved, .. })
+                if from == &request.from && id.parse::<u64>().ok() == Some(request.id) && saved == reason)
+        }));
+        if rejected && destination.is_none() {
+            if request.waiter.is_some() { parked.push(request.park_for_reopen()); }
+            continue;
+        }
         let Some((inbox, key)) = destination
             .filter(|inbox| inbox.snapshot().session_path.is_some()
-                && request.waiter.as_ref().is_some_and(answer::Waiter::is_open))
+                && (rejected || request.waiter.as_ref().is_some_and(answer::Waiter::is_open)))
             .zip(durable_reply_key(agent, request.id))
         else {
             acknowledged.push(request.id);
@@ -2706,6 +2751,12 @@ fn settle_driver_requests(
         let body = format!("{}\n{text}", reply_header(name, &[request.id]));
         let generation = if request.from == ROOT { table.root_generation } else { inbox.snapshot().generation };
         if let Err(error) = inbox.stage_durable_reply(generation, &key, body.clone()) {
+            if rejected {
+                // The exact disposition stays owed. A failed transfer cannot
+                // be acknowledged or replaced by another numbered outcome.
+                if request.waiter.is_some() { parked.push(request.park_for_reopen()); }
+                continue;
+            }
             let reason = format!("{name} could not persist its reply: {}", model_error(&error));
             if !request.waiter.as_mut().is_some_and(|waiter| waiter.offer(Err(&reason))) {
                 deliver(&inbox, format!("{}\n{reason}", reply_header(name, &[request.id])),
@@ -2745,22 +2796,39 @@ fn deliver(
 
 /// Answer every request this agent holds without running it. Requests it has
 /// not read yet leave its queue, so an answered request can never run later.
-fn cancel_requests(slot: &mut Slot, reason: &str) -> Vec<Request> {
-    cancel_matching_requests(slot, reason, |_| true)
+fn cancel_requests(slot: &mut Slot, agent: &mut Agent, reason: &str) -> Vec<Request> {
+    cancel_matching_requests(slot, agent, reason, |_| true)
 }
 
 fn cancel_matching_requests(
     slot: &mut Slot,
+    agent: &mut Agent,
     reason: &str,
     matches: impl Fn(&Request) -> bool,
 ) -> Vec<Request> {
-    let (requests, keep): (Vec<_>, Vec<_>) = slot.pending.drain(..).partition(matches);
+    let candidates: Vec<_> = slot.pending.iter().filter(|request| matches(request))
+        .filter_map(|request| request.input).collect();
+    for (delivery, fact) in slot.inbox.request_discards(&candidates, reason) {
+        let bruh_core::durable::Fact::RequestDiscarded { input, .. } = &fact else { unreachable!("request discard fact") };
+        let input = input.clone();
+        if agent.record_fact(fact).is_err() {
+            slot.inbox.block_request_discard(delivery, input);
+        }
+    }
+    let mut requests = Vec::new();
+    let mut keep = Vec::new();
+    for request in slot.pending.drain(..) {
+        if request.input.is_some_and(|id| slot.inbox.request_discard_blocked(id)) {
+            slot.parked_requests.push(request.park_for_reopen());
+        } else if matches(&request) {
+            requests.push(request);
+        } else {
+            keep.push(request);
+        }
+    }
     slot.pending = keep;
     publish_requests(slot);
-    let queued: Vec<u64> = requests
-        .iter()
-        .filter_map(|request| request.input)
-        .collect();
+    let queued: Vec<u64> = requests.iter().filter_map(|request| request.input).collect();
     slot.inbox.withdraw(&queued, reason);
     requests
 }
@@ -2792,7 +2860,7 @@ fn signal_stop(table: &mut Table, name: &str) -> bool {
 
 /// Settle stopped holds without stopping their independent task. A late stop
 /// during settlement must leave unserved queued requests for the next turn.
-fn stop_held_work(table: &mut Table, name: &str, through: Option<u64>, driver: Option<&Agent>) -> Vec<u64> {
+fn stop_held_work(table: &mut Table, name: &str, through: Option<u64>, mut driver: Option<&mut Agent>) -> Vec<u64> {
     let Some(slot) = slot_mut(table, name) else {
         return Vec::new();
     };
@@ -2804,7 +2872,7 @@ fn stop_held_work(table: &mut Table, name: &str, through: Option<u64>, driver: O
         last.as_deref().or(forward.as_deref()),
     );
     let requests = if let Some(through) = through {
-        cancel_matching_requests(slot, &text, |request| request.id <= through)
+        cancel_matching_requests(slot, driver.as_deref_mut().expect("idle numbered Stop has a driver"), &text, |request| request.id <= through)
     } else {
         let (held, keep): (Vec<_>, Vec<_>) = slot
             .pending
@@ -2817,7 +2885,10 @@ fn stop_held_work(table: &mut Table, name: &str, through: Option<u64>, driver: O
     let parent = slot.spec.parent.clone();
     let parent_answered = requests.iter().any(|request| request.from == parent);
     let answered = if let Some(agent) = driver {
-        settle_driver_requests(table, agent, name, requests, Err(&text))
+        let mut parked = Vec::new();
+        let answered = settle_driver_requests(table, agent, name, requests, Err(&text), &mut parked);
+        if let Some(slot) = slot_mut(table, name) { slot.parked_requests.extend(parked); }
+        answered
     } else {
         let answered = requests.iter().map(|request| request.id).collect();
         reply_to(table, name, requests, Err(&text));
@@ -2838,7 +2909,7 @@ fn publish_requests(slot: &Slot) {
 
 /// Stop running `name` until the human speaks, answering its requests and
 /// telling its creator. Called under the table lock.
-fn pause(table: &mut Table, name: &str, reason: String, agent: &Agent) -> Vec<u64> {
+fn pause(table: &mut Table, name: &str, reason: String, agent: &mut Agent) -> Vec<u64> {
     let Some(slot) = slot_mut(table, name) else {
         return Vec::new();
     };
@@ -2852,10 +2923,12 @@ fn pause(table: &mut Table, name: &str, reason: String, agent: &Agent) -> Vec<u6
     let forward = slot.held_forward.take().is_some();
     slot.held_said = None;
     slot.held_last = None;
-    let requests = cancel_requests(slot, &text);
+    let requests = cancel_requests(slot, agent, &text);
     let parent = slot.spec.parent.clone();
     let parent_answered = requests.iter().any(|request| request.from == parent);
-    let answered = settle_driver_requests(table, agent, name, requests, Err(&text));
+    let mut parked = Vec::new();
+    let answered = settle_driver_requests(table, agent, name, requests, Err(&text), &mut parked);
+    if let Some(slot) = slot_mut(table, name) { slot.parked_requests.extend(parked); }
     if forward && !parent_answered {
         reply_to_one(table, name, &parent, &[], &text);
     }
@@ -3416,7 +3489,7 @@ async fn drive(
                             break 'stop Some(Vec::new());
                         }
                         let through = slot.idle_stop_through.take();
-                        Some(stop_held_work(&mut table, &name, through, Some(&agent)))
+                        Some(stop_held_work(&mut table, &name, through, Some(&mut agent)))
                     };
                     let Some(answered) = answered else {
                         retired().await
@@ -3456,7 +3529,7 @@ async fn drive(
                     &mut table,
                     &name,
                     format!("a failure: {}", model_error(&error)),
-                    &agent,
+                    &mut agent,
                 );
                 Some((true, false, 0))
             } else {
@@ -3741,6 +3814,7 @@ async fn drive(
         // A host shutdown is not a stop: the turn is dropped where it is and
         // the journal keeps saying it is running (RFC 0035).
         let mut suspending = false;
+        let disposition_start = agent.records().len();
         let outcome = {
             let turn = agent.run_pending(&tx);
             tokio::pin!(turn);
@@ -3799,6 +3873,13 @@ async fn drive(
         if suspending {
             park_suspended(&mut agent, &suspension).await;
         }
+        let discarded: BTreeMap<_, _> = agent.records().get(disposition_start..).unwrap_or_default().iter().filter_map(|record| {
+            match record {
+                SessionRecord::Durable(bruh_core::durable::Fact::RequestDiscarded { from, id, reason, .. }) =>
+                    Some(((from.clone(), id.parse::<u64>().ok()?), reason.clone())),
+                _ => None,
+            }
+        }).collect();
         let consumed = turn_reply.consumed;
         let ids = std::mem::take(&mut turn_reply.ids);
         let sources = std::mem::take(&mut turn_reply.sources);
@@ -3844,7 +3925,7 @@ async fn drive(
             let stop_release = late_stop && waited_on.is_none();
             let stopped_forward = stop_release && slot.held_forward.is_some();
             let stopped_release = if stop_release {
-                stop_held_work(&mut table, &name, None, Some(&agent))
+                stop_held_work(&mut table, &name, None, Some(&mut agent))
             } else {
                 Vec::new()
             };
@@ -3866,6 +3947,9 @@ async fn drive(
             } else {
                 None
             };
+            let (rejected, rest): (Vec<_>, Vec<_>) = slot.pending.drain(..)
+                .partition(|request| discarded.contains_key(&(request.from.clone(), request.id)));
+            slot.pending = rest;
             let answer = match &reply {
                 Ok(_) => {
                     let (answer, keep): (Vec<_>, Vec<_>) = slot.pending.drain(..).partition(|request| {
@@ -3891,10 +3975,10 @@ async fn drive(
                         }
                     }
                 }
-                Err(text) if failure.is_none() => cancel_matching_requests(slot, text, |request| {
+                Err(text) if failure.is_none() => cancel_matching_requests(slot, &mut agent, text, |request| {
                     request.id <= stop_through || ids.contains(&request.id)
                 }),
-                Err(text) => cancel_requests(slot, text),
+                Err(text) => cancel_requests(slot, &mut agent, text),
             };
             publish_requests(slot);
             slot.held_said = held.as_ref().and_then(|(_, ids)| {
@@ -3983,8 +4067,13 @@ async fn drive(
                 request.from == parent && Some(request_text) == forward_text.as_deref()
             });
             let mut answered = stopped_release;
+            let mut parked = Vec::new();
+            for request in rejected {
+                let reason = &discarded[&(request.from.clone(), request.id)];
+                answered.extend(settle_driver_requests(&table, &agent, &name, vec![request], Err(reason), &mut parked));
+            }
             let mut deliver_group = |group, result| {
-                answered.extend(settle_driver_requests(&table, &agent, &name, group, result));
+                answered.extend(settle_driver_requests(&table, &agent, &name, group, result, &mut parked));
             };
             let answer = if let Some((said, ids)) = held_text {
                 let (prior, fresh) = answer.into_iter().partition(|request| ids.contains(&request.id));
@@ -4001,6 +4090,7 @@ async fn drive(
                 answer
             };
             deliver_group(answer, outcome);
+            if let Some(slot) = slot_mut(&mut table, &name) { slot.parked_requests.extend(parked); }
             if forwards && let Some(said) = forward_text {
                 if still_waiting {
                     // Waiting on its own work: the real result comes later.
@@ -4019,10 +4109,10 @@ async fn drive(
                 && !consumed
                 && retry
             {
-                answered.extend(pause(&mut table, &name, format!("a failure: {error}"), &agent));
+                answered.extend(pause(&mut table, &name, format!("a failure: {error}"), &mut agent));
             }
             if late_stop && (held.is_some() || still_waiting && forwards) {
-                answered.extend(stop_held_work(&mut table, &name, None, Some(&agent)));
+                answered.extend(stop_held_work(&mut table, &name, None, Some(&mut agent)));
                 held = None;
             }
             Some((answered, held))

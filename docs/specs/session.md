@@ -113,8 +113,8 @@ producers write without holding its lease.
 - `DeferredWriter` forwards both; `set_working` before the journal exists is
   remembered and applied when it is created.
 
-**Proved** for one journal's inbox and its `InputAccepted` facts at model step
-boundaries, over every sequence of successful puts, acceptances, discards,
+**Proved** for one journal’s inbox, `InputAccepted` and `RequestDiscarded` at model
+step boundaries, over successful puts, acceptances, discards, failed fences,
 exits, restores and reloads: an entry
 enters history at most once
 ([`Bruh.Durable.Inbox.accepted_once`](../../proofs/Bruh/Durable/Inbox.lean));
@@ -123,18 +123,28 @@ cleared, refused by its plugin, its conversation replaced) or is still in the
 store
 ([`Bruh.Durable.Inbox.never_lost`](../../proofs/Bruh/Durable/Inbox.lean));
 and while an executor has the journal open its queue holds exactly the stored
-entries the journal has not accepted, which are the ones the next executor
-queues again
+entries neither accepted nor discarded, except for requests parked by this
+executor after it could not confirm their discard
 ([`Bruh.Durable.Inbox.queue_is_unaccepted_store`](../../proofs/Bruh/Durable/Inbox.lean));
 and an executor that reloads its own journal keeps every queued entry that has
 its copy in the store queued and stored, and drops none of them
 ([`Bruh.Durable.Inbox.reload_keeps_queued`](../../proofs/Bruh/Durable/Inbox.lean)).
+A committed request discard suppresses only that durable input, even if its
+file survives removal and the executor restarts. A failed disposition parks
+the stored input outside the live queue, including across same-journal reloads.
+After a restart the recovered journal decides: retry if no fence survived,
+otherwise suppress the input
+([`Bruh.Durable.Inbox.fenced_file_stays_suppressed`](../../proofs/Bruh/Durable/Inbox.lean),
+[`Bruh.Durable.Inbox.parked_restart`](../../proofs/Bruh/Durable/Inbox.lean)).
+The model treats other intentional discards as successful removal. Its inbox
+steps do not model publishing the rejection or resolving the waiting agent.
 Input queued without a copy, because the journal has no durable inbox or the
 write failed before publishing, is not in the model. A failed put still
 queues the live input with its assigned id; a reload drops pending human
 input only if no durable inbox id was assigned for that journal.
-On the journal's side an id is accepted exactly when an `InputAccepted` fact
-names it, and nothing undoes that
+On the journal's side an id is accepted exactly when a decoded `InputAccepted`
+fact names it. A wire `InputAccepted` carrying discard metadata decodes as
+`RequestDiscarded` instead. Nothing undoes acceptance
 ([`Bruh.Durable.fold_accepted`](../../proofs/Bruh/Durable/Fold.lean)).
 These claims cover ordinary input. An [awaited agent reply](agents.md#durable-agents)
 can be staged without a live queue entry and accepted in a tool-result batch.
@@ -146,8 +156,9 @@ and enqueue: even when a live reload of the same journal intervenes, that
 entry can be accepted at most once
 ([`Bruh.Durable.Inbox.Overlap.accepted_at_most_once`](../../proofs/Bruh/Durable/Inbox.lean)).
 The order of entries is not modelled, nor is the working index.
-When an agent reloads its own journal, unaccepted durable inputs keep their
-relative order and delivery IDs. The agent inserts other unaccepted entries
+When an agent reloads its own journal, queued durable inputs neither accepted
+nor explicitly discarded keep their relative order and delivery IDs. The agent
+inserts other eligible entries (excluding parked requests)
 from that journal's durable inbox according to the
 [replay placement rule](input.md#draining-and-waking). A producer already
 putting an entry for that conversation owns enqueueing that id, even if the

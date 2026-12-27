@@ -9,7 +9,8 @@
 //! - **One final delivery.** A request resolves its held [`Answer`] or goes to
 //!   the requester's inbox. A script's take is provisional until the whole
 //!   execution succeeds; failure, timeout or cancellation routes the answer
-//!   to the same live inbox.
+//!   to the same live inbox. Retirement of a recovery-owned waiter is local
+//!   only: the durable request or reply remains for reopening.
 //! - **Failure rejects.** A failed turn or a Stop covering the request,
 //!   a deletion, a pause or session end resolves the [`Answer`] to [`Unanswered`].
 //! - **Ownership.** Dropping an armed [`Owned`] stops that agent's current
@@ -20,6 +21,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
@@ -28,7 +30,8 @@ use bruh_core::plugin::PluginInput;
 use crate::{Agents, Entry, Life, ROOT, check_life, deliver, inbox_of};
 
 /// Why an awaited request has no answer: the text its inbox reply would have
-/// carried — `lead was stopped`, `lead failed: …`, `lead was deleted`, `lead
+/// carried — except for a local-only retirement of a recovery-owned waiter.
+/// Ordinary reasons include `lead was stopped`, `lead failed: …`, `lead was deleted`, `lead
 /// paused after …` — including the turn's last message, if it said anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unanswered(pub String);
@@ -44,7 +47,7 @@ impl std::error::Error for Unanswered {}
 /// Where one awaited request's outcome is decided: shared by the [`Answer`]
 /// and the request it answers.
 #[derive(Default)]
-pub(crate) struct Cell(Mutex<State>, Mutex<Option<String>>);
+pub(crate) struct Cell(Mutex<State>, Mutex<Option<String>>, AtomicBool);
 
 #[derive(Default)]
 enum State {
@@ -95,6 +98,12 @@ impl Waiter {
         }
     }
 
+    /// At retirement release a local waiter without routing a replacement
+    /// outcome to the inbox: the durable input or rejection is still owed.
+    pub(crate) fn park_for_reopen(&self) {
+        if let Some(cell) = &self.cell { cell.2.store(true, Ordering::Release); }
+    }
+
     pub(crate) fn is_open(&self) -> bool {
         self.cell.as_ref().is_some_and(|cell| !matches!(*cell.0.lock().unwrap(), State::Closed))
     }
@@ -120,7 +129,11 @@ impl Waiter {
 impl Drop for Waiter {
     fn drop(&mut self) {
         if let Some(cell) = self.cell.take() {
-            let reason = format!("{} ended with its session before answering", self.agent);
+            let reason = if cell.2.load(Ordering::Acquire) {
+                format!("{} left the durable request for recovery on reopen", self.agent)
+            } else {
+                format!("{} ended with its session before answering", self.agent)
+            };
             cell.offer(Err(&reason));
         }
     }
@@ -144,6 +157,9 @@ impl Drop for Waiter {
 /// operation manager accepts a successful result routes the answer to the
 /// live inbox. After manager acceptance, a missing journal commit leaves
 /// the staged reply for recovery.
+///
+/// A waiter left for durable recovery stays pending while its executor lives.
+/// On retirement it may reject locally, without any inbox fallback.
 ///
 /// Holding an `Answer` keeps no turn alive and no agent running: the agent
 /// works on whatever it is; this only decides where its answer goes.
@@ -225,7 +241,9 @@ impl Drop for Answer {
     fn drop(&mut self) {
         let state = std::mem::replace(&mut *self.cell.0.lock().unwrap(), State::Closed);
         // Arrived but never taken: it goes where it would have gone anyway.
-        if let State::Ready(outcome) = state {
+        if let State::Ready(outcome) = state
+            && !self.cell.2.load(Ordering::Acquire)
+        {
             let text = match &outcome {
                 Ok(text) | Err(text) => text,
             };
@@ -259,6 +277,7 @@ impl bruh_core::execution::Settle for Settle {
     }
 
     fn lost(self: Box<Self>, value: Result<serde_json::Value, String>) {
+        if self.cell.2.load(Ordering::Acquire) { return; }
         let text = match value {
             Ok(serde_json::Value::String(text)) | Err(text) => text,
             Ok(other) => other.to_string(),

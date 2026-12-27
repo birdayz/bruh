@@ -5,7 +5,7 @@ import Bruh.Config.Basic
 
 Model of `crates/core/src/tool.rs:2472-2970` (`Inner`, `Definitions`,
 `Registry`, `rebuild`, `advertisement`) and of the request boundary in
-`crates/core/src/agent.rs:1994-2010, 2263` and
+`crates/core/src/agent.rs:2002-2018, 2271` and
 `crates/core/src/execution.rs:242, 666-674`.
 
 Three parts:
@@ -350,29 +350,29 @@ structure Loop (C : Type) where
   /-- The registry's current catalog (`inner.catalog`, core/src/tool.rs:2487). -/
   live : C
   /-- The snapshot of the step in progress (`let catalog = self.tools.snapshot()`,
-  core/src/agent.rs:1997), kept until its calls are settled (core/src/agent.rs:2263). -/
+  core/src/agent.rs:2005), kept until its calls are settled (core/src/agent.rs:2271). -/
   pinned : Option C
   /-- Ghost: the catalog whose `specs()` went into the provider request
-  (core/src/agent.rs:2007-2009). -/
+  (core/src/agent.rs:2015-2017). -/
   advertised : Option C
   /-- Ghost: the catalog the most recent call was routed through
-  (`Invocation.catalog`, core/src/agent.rs:2651; core/src/execution.rs:666). -/
+  (`Invocation.catalog`, core/src/agent.rs:2659; core/src/execution.rs:666). -/
   routed : Option C
 
-/-- Steps of the loop (`core/src/agent.rs:1997-2010`, `core/src/agent.rs:2263`)
+/-- Steps of the loop (`core/src/agent.rs:2005-2018`, `core/src/agent.rs:2271`)
 and of everything that publishes concurrently. -/
 inductive LStep {C : Type} : Loop C → Loop C → Prop where
   /-- Any source publishes, or the policy changes, at any time (core/src/tool.rs:2542, 2874). -/
   | publish {l : Loop C} (c : C) : LStep l { l with live := c }
-  /-- The step takes its snapshot and builds the request from it (core/src/agent.rs:1997-2010). -/
+  /-- The step takes its snapshot and builds the request from it (core/src/agent.rs:2005-2018). -/
   | begin {l : Loop C} (h : l.pinned = none) :
       LStep l { l with pinned := some l.live, advertised := some l.live, routed := none }
-  /-- A call of the response, direct or nested, is routed (core/src/agent.rs:2318-2325, 2651). -/
+  /-- A call of the response, direct or nested, is routed (core/src/agent.rs:2326-2333, 2659). -/
   | call {l : Loop C} {c : C} (h : l.pinned = some c) : LStep l { l with routed := some c }
-  /-- Every call is settled; the snapshot is dropped (core/src/agent.rs:2263-2264). -/
+  /-- Every call is settled; the snapshot is dropped (core/src/agent.rs:2271-2272). -/
   | finish {l : Loop C} : LStep l { l with pinned := none, advertised := none, routed := none }
 
-/-- Between steps, before `core/src/agent.rs:1997`: nothing pinned. -/
+/-- Between steps, before `core/src/agent.rs:2005`: nothing pinned. -/
 def LInit {C : Type} (l : Loop C) : Prop :=
   l.pinned = none ∧ l.advertised = none ∧ l.routed = none
 

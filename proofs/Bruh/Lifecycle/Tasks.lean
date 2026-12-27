@@ -122,7 +122,7 @@ structure Task where
   starts : Nat := 0
   /-- Ghost: `TaskSettled` facts produced (`Inner::settle`, task.rs:293-319). -/
   settles : Nat := 0
-  /-- `TaskFinished(id)` markers in the inbox (crates/core/src/inbox.rs:1956-1958). -/
+  /-- `TaskFinished(id)` markers in the inbox (crates/core/src/inbox.rs:1993-1995). -/
   markers : Nat := 0
   /-- `Task::marker_owed` (task.rs:92): one of its markers was drained while
       something observed it, and its notice is still owed. -/
@@ -334,7 +334,7 @@ def Task.pushOwed (t : Task) : Task :=
   if t.requeues > 0 then { t with requeues := t.requeues - 1, markers := t.markers + 1 } else t
 
 /-- The agent drains a `TaskFinished` marker at a model-step boundary
-    (`accept_inbox`, agent.rs:3112-3135) and claims the notification
+    (`accept_inbox`, agent.rs:3136-3159) and claims the notification
     (`take_notification`, task.rs:1783-1815). At a boundary no direct call of
     this agent is in flight, so nothing observes a visible task. -/
 def Task.drain (t : Task) : Task :=
@@ -347,7 +347,7 @@ def Task.drain (t : Task) : Task :=
   else t
 
 /-- The same drain while the task *is* observed: the marker is not eligible
-    and is discarded (agent.rs:3126-3134), and `take_notification` records
+    and is discarded (agent.rs:3150-3158), and `take_notification` records
     that the notice is still owed (task.rs:1786-1793). No code path drains
     during an observation today; the table does not depend on that. -/
 def Task.drainObserved (t : Task) : Task :=

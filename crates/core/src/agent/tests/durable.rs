@@ -939,6 +939,86 @@ fn input_left_behind_is_restored_once() {
 }
 
 #[tokio::test]
+async fn a_preflight_discard_fences_the_exact_request_even_when_unlink_fails() {
+    struct CannotUnlink(MemoryInbox);
+    impl DurableInbox for CannotUnlink {
+        fn put(&self, input: &StoredInput) -> Result<()> { self.0.put(input) }
+        fn remove(&self, _: &[String]) -> Result<()> { anyhow::bail!("injected unlink failure") }
+        fn list(&self) -> Result<Vec<StoredInput>> { self.0.list() }
+    }
+    struct RejectRequest;
+    impl crate::plugin::SessionPlugin for RejectRequest {
+        fn on_record(&mut self, record: &SessionRecord, _: &mut crate::plugin::SessionCx<'_>) -> Result<()> {
+            if matches!(record, SessionRecord::Item(Item::Message { text, .. }) if text == "[request #4 from root]\nrefuse") {
+                anyhow::bail!("refused before provider delivery");
+            }
+            Ok(())
+        }
+    }
+    let store = Arc::new(CannotUnlink(MemoryInbox::default()));
+    let writer = RecordingSession::default();
+    let mut first = agent(Script::new(vec![])).with_session(Box::new(WithInbox(writer.clone(), store.clone())))
+        .with_plugin("reject-request", |host| host.on_record(|| RejectRequest)).unwrap();
+    first.inbox().push_request(crate::plugin::PluginInput::new("[request #4 from root]\nrefuse", Vec::new()), crate::session::StoredRequest {
+        id: "4".into(), from: "root".into(),
+    });
+    let exact = store.list().unwrap()[0].id.clone();
+    let (tx, _) = crate::event::channel();
+    assert!(!first.run_pending(&tx).await.unwrap());
+    assert_eq!(store.list().unwrap().len(), 1, "the unlink really failed");
+    assert!(matches!(facts(&journal(&writer)).as_slice(), [Fact::RequestDiscarded { input, id, reason, .. }] if input == &exact && id == "4" && reason.contains("refused before provider delivery")));
+    // Even a later numeric acknowledgement must not erase the exact fence.
+    first.record_fact(Fact::Replied { id: "4".into() }).unwrap();
+    let mut restored = agent(Script::new(vec![])).with_session(Box::new(WithInbox(RecordingSession::default(), store)));
+    restored.recover(journal(&writer)).unwrap();
+    assert!(restored.inbox().stored_requests().is_empty());
+}
+
+#[tokio::test]
+async fn failed_or_vetoed_preflight_discard_never_unlinks_or_publishes_the_request() {
+    struct RejectDiscard(WithInbox, bool);
+    impl SessionWriter for RejectDiscard {
+        fn path(&self) -> &Path { self.0.path() }
+        fn sync(&mut self) -> Result<()> { self.0.sync() }
+        fn durable_inbox(&self) -> Option<Arc<dyn DurableInbox>> { self.0.durable_inbox() }
+        fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+            if self.1 && records.iter().any(|r| matches!(r, SessionRecord::Durable(Fact::RequestDiscarded { .. }))) {
+                anyhow::bail!("injected append failure");
+            }
+            self.0.append_records(records)
+        }
+    }
+    struct RejectInput(bool);
+    impl crate::plugin::SessionPlugin for RejectInput {
+        fn on_record(&mut self, record: &SessionRecord, _: &mut crate::plugin::SessionCx<'_>) -> Result<()> {
+            if matches!(record, SessionRecord::Item(Item::Message { text, .. }) if text == "refuse")
+                || (self.0 && matches!(record, SessionRecord::Durable(Fact::RequestDiscarded { .. })))
+            { anyhow::bail!("plugin veto"); }
+            Ok(())
+        }
+    }
+    for fail_append in [false, true] {
+        let store = Arc::new(MemoryInbox::default());
+        let writer = RecordingSession::default();
+        let mut first = agent(Script::new(vec![])).with_session(Box::new(RejectDiscard(WithInbox(writer.clone(), store.clone()), fail_append)))
+            .with_plugin("reject-request", move |host| host.on_record(move || RejectInput(!fail_append))).unwrap();
+        let delivery = first.inbox().push_request(crate::plugin::PluginInput::new("refuse", Vec::new()), crate::session::StoredRequest {
+            id: "4".into(), from: "root".into(),
+        }).unwrap();
+        let (tx, _) = crate::event::channel();
+        assert!(first.run_pending(&tx).await.is_err());
+        assert!(first.inbox().request_discard_blocked(delivery));
+        assert!(first.inbox().is_empty());
+        assert_eq!(store.list().unwrap().len(), 1);
+        assert!(facts(&journal(&writer)).is_empty());
+        let mut restored = agent(Script::new(vec![])).with_session(Box::new(WithInbox(RecordingSession::default(), store)))
+            .with_plugin("reject-request", move |host| host.on_record(move || RejectInput(!fail_append))).unwrap();
+        restored.recover(journal(&writer)).unwrap();
+        assert_eq!(restored.inbox().stored_requests().len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn a_host_can_commit_a_fact_unless_suspended() {
     let session = RecordingSession::default();
     let mut agent = agent(Script::new(vec![])).with_session(Box::new(session.clone()));

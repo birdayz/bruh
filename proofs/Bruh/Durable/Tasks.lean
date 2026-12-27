@@ -24,13 +24,13 @@ invocation's result gate. The queue that decides the batches is transcribed in
 
 Code modelled:
 
-* `crates/core/src/durable.rs:196-212`   the fold of the task facts
-* `crates/core/src/agent.rs:899-977`     `Agent::reattach_tasks`
+* `crates/core/src/durable.rs:210-226`   the fold of the task facts
+* `crates/core/src/agent.rs:901-979`     `Agent::reattach_tasks`
 * `crates/core/src/task.rs:866-943`      `Tasks::reattach`, `Tasks::restore_lost`
 * `crates/core/src/task.rs:1783-1815`    `Tasks::take_notification`
 * `crates/core/src/task.rs:1504-1587`    collecting a result settles the task
 * `crates/core/src/task.rs:293-319`      `Inner::settle`
-* `crates/core/src/agent.rs:3478-3493`   spools go once `TaskSettled` is journaled
+* `crates/core/src/agent.rs:3504-3519`   spools go once `TaskSettled` is journaled
 -/
 import Bruh.Durable.Fold
 
@@ -43,7 +43,7 @@ inductive Live where
 
 /-- The tasks of one journal.
 
-Journal (the fold of its own task facts, `crates/core/src/durable.rs:196-212`):
+Journal (the fold of its own task facts, `crates/core/src/durable.rs:210-226`):
 `started` (a `TaskStarted` names it), `opened` (it is in `Durable::tasks`),
 `notified`. History: `told` (a completion notice naming it was accepted, `tells`
 counting them), `collected` (the result of a collect of it is in history),
@@ -82,7 +82,7 @@ inductive Step : St → St → Prop
       Step s { s with table := upd s.table t (some .finished) }
   /-- Its completion notice is accepted: the notice and `TaskNotified` in one
   batch (H-report; `take_notification`, `crates/core/src/task.rs:1783-1815`;
-  `append_task_notifications`, `crates/core/src/agent.rs:3151-3198`). -/
+  `append_task_notifications`, `crates/core/src/agent.rs:3177-3224`). -/
   | notify (s : St) (t : Id) (ha : s.alive = true) (hr : s.table t = some .finished)
       (ho : s.opened t = true) (hn : s.notified t = false) :
       Step s { s with notified := upd s.notified t true, told := upd s.told t true,
@@ -105,13 +105,13 @@ inductive Step : St → St → Prop
       Step s { s with opened := upd s.opened t false, cancelled := upd s.cancelled t true,
                       table := upd s.table t none }
   /-- A settled task's spool is removed (`collect_dirs`, after the batch:
-  `crates/core/src/agent.rs:3478-3493`; or at the next replay, `crates/core/src/agent.rs:906-916`). -/
+  `crates/core/src/agent.rs:3504-3519`; or at the next replay, `crates/core/src/agent.rs:908-918`). -/
   | dropSpool (s : St) (t : Id) (ho : s.opened t = false) :
       Step s { s with spool := upd s.spool t false }
   /-- The executor exits: the table (`task::Inner::tasks`, `crates/core/src/task.rs:253`) is gone. -/
   | crash (s : St) (ha : s.alive = true) :
       Step s { s with alive := false, table := fun _ => none }
-  /-- Replay (`reattach_tasks`, `crates/core/src/agent.rs:899-977`): every open task of this
+  /-- Replay (`reattach_tasks`, `crates/core/src/agent.rs:901-979`): every open task of this
   journal is registered again under its handle; one whose spool is here runs
   its call again, which reattaches (`Tasks::reattach`, `crates/core/src/task.rs:866-886`); any
   other is lost (`Tasks::restore_lost`, `crates/core/src/task.rs:892-943`). -/
@@ -172,7 +172,7 @@ theorem spool_kept_while_open {s : St} (h : Reach s) (t : Id) (hsup : s.supervis
   (Reach.inv h).sp t hsup ho
 
 /-- **An open task whose notice is owed keeps the journal in need of an
-executor** (`Durable::needs_work_at`, `crates/core/src/durable.rs:297-313`), so a daemon
+executor** (`Durable::needs_work_at`, `crates/core/src/durable.rs:311-327`), so a daemon
 restart adopts it like a running turn. -/
 theorem owed_notice_needs_work (d : D) (t : Id) (h : d.tasks t = some ⟨true, false⟩) :
     d.needsWorkAt :=

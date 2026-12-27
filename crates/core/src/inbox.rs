@@ -139,6 +139,8 @@ struct Queue {
     /// A keyed reply can cross reload generations, never this boundary.
     reply_generation_floor: u64,
     staged_replies: HashMap<String, Stored>,
+    blocked_request_inputs: std::collections::BTreeSet<String>,
+    blocked_request_deliveries: std::collections::BTreeSet<u64>,
     delivery: crate::delivery::Ledger,
     messages: crate::messaging::Ledger,
     controls: VecDeque<PluginControl>,
@@ -909,9 +911,9 @@ impl Inbox {
             .collect()
     }
 
-    /// Re-queue durable entries a previous executor left unaccepted, in
-    /// their original order. Entries the journal already accepted are
-    /// forgotten instead: acceptance is keyed by id.
+    /// Restore eligible durable entries in order. The caller includes both
+    /// accepted and discarded IDs in `accepted`; skip those even if removing
+    /// their files fails. Locally blocked requests and live stages stay put.
     pub(crate) fn restore_durable(
         &self,
         store: Arc<dyn crate::session::DurableInbox>,
@@ -948,6 +950,7 @@ impl Inbox {
         });
         let mut missing = Vec::new();
         for (rank, entry) in entries.into_iter().enumerate() {
+            if queue.blocked_request_inputs.contains(&entry.id) { continue; }
             if queue.staged_replies.contains_key(&entry.id) { continue; }
             if entry.id.starts_with("agent-reply:") {
                 queue.owned_replies.insert(entry.id.clone());
@@ -1174,6 +1177,38 @@ impl Inbox {
         )
     }
 
+    /// An exact discard could not be committed. Do not retry the input in
+    /// this executor or forget its durable copy.
+    pub fn block_request_discard(&self, delivery: u64, input: String) {
+        let mut queue = self.inner.queue.lock().unwrap();
+        queue.blocked_request_inputs.insert(input);
+        queue.blocked_request_deliveries.insert(delivery);
+        queue.entries.retain(|entry| entry.input_id != Some(delivery));
+        queue.revision += 1;
+        drop(queue);
+        self.discard_unaccepted(&[delivery], "request parked until reopen: discard did not commit");
+        self.notify_changed();
+    }
+
+    pub fn request_discard_blocked(&self, delivery: u64) -> bool {
+        self.inner.queue.lock().unwrap().blocked_request_deliveries.contains(&delivery)
+    }
+
+    /// Exact disposition facts for unread durable requests. Callers commit
+    /// these before withdrawing inputs or publishing their rejection.
+    pub fn request_discards(&self, ids: &[u64], reason: &str) -> Vec<(u64, crate::durable::Fact)> {
+        let queue = self.inner.queue.lock().unwrap();
+        queue.entries.iter().filter_map(|envelope| {
+            let id = envelope.input_id.filter(|id| ids.contains(id))?;
+            let stored = envelope.stored.as_ref()?;
+            let request = stored.request.as_ref()?;
+            Some((id, crate::durable::Fact::RequestDiscarded {
+                input: stored.id.clone(), from: request.from.clone(), id: request.id.clone(),
+                reason: reason.to_owned(),
+            }))
+        }).collect()
+    }
+
     /// Remove still-queued input by delivery ID, so a producer can cancel work
     /// it owns. Returns the IDs actually withdrawn; input the agent already
     /// drained is not, and belongs to whatever turn took it.
@@ -1323,8 +1358,8 @@ impl Inbox {
     }
 
     /// Reload the same journal (`Agent::resume` or `Agent::recover`).
-    /// Keep its unaccepted durable entries and their delivery IDs. Entries
-    /// left behind by a previous executor are queued by `restore_durable`.
+    /// Keep queued durable entries and delivery IDs unless accepted or
+    /// discarded. `restore_durable` adds any other eligible entries.
     pub(crate) fn reload_session(&self, accepted: &std::collections::BTreeSet<String>) {
         self.replace_session_identity(None, Some(accepted));
     }
@@ -1365,6 +1400,8 @@ impl Inbox {
         if reload.is_none() || queue.durable.is_none() {
             queue.owned_replies.clear();
             queue.staged_replies.clear();
+            queue.blocked_request_inputs.clear();
+            queue.blocked_request_deliveries.clear();
             queue.reply_inventory_unknown = false;
             queue.reply_generation_floor = queue.generation;
         }

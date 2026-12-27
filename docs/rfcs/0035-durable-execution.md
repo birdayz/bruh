@@ -258,7 +258,7 @@ for recovery. TLC's properties and the Lean theorems:
 | `LostOnlyEffectful` | `Bruh.Durable.lost_only_when_unsafe`, `Bruh.Durable.cut_off_only_detached`, `Bruh.Durable.refused_only_routed` |
 | `AcceptedOnce` | `Bruh.Durable.Inbox.accepted_once` |
 | `AttemptsBounded` | `Bruh.Durable.attempts_bounded` for the counter, `Bruh.Durable.crash_loop_bounded` and `Bruh.Durable.exhausted_recovery_fails` for the restarts that are not graceful hand-offs |
-| `ParentNotStranded` | `Bruh.Durable.fold_owed`, the journal's half |
+| `ParentNotStranded` | `Bruh.Durable.fold_owed` and `Bruh.Durable.discard_exact`, the journal's half |
 | `TerminalStable` | `Bruh.Durable.terminal_stable` |
 | `CallsAnswered` | `Bruh.Durable.calls_answered` |
 | `LeaseLive`, `SentOnce`, `Settles`, `InputsAccepted`, `RequestAnswered` | none |
@@ -289,7 +289,12 @@ coarse, or out of date, to see what the code does:
    the exact payload without making it runnable. `Replied` follows durable
    transfer. The requester accepts its key in the tool-result batch or on inbox
    delivery, using the existing `InputAccepted` fact. This staged path is not
-   modelled by the original accepted/replied proof.
+   modelled by the original accepted/replied proof. TLA+ also has no
+   `RequestDiscarded` transition: the implementation can fence a specific
+   durable input without accepting it, owe the rejection until `Replied`,
+   and park a request in the current executor if the fence cannot be
+   confirmed. Lean models the journal and inbox sides separately (`Fold`,
+   `Inbox`), not end-to-end delivery of the rejection.
 6. Executors act on `NeedsWork`. In the code they act on the working index, a
    separate derived structure the model does not have. It conservatively
    lists journals that need work: see [the working index](#how-the-implementation-maps-to-the-model).
@@ -316,6 +321,7 @@ The journal facts are the ones that change what recovery may do
 | `Suspended` | by `Agent::suspend`, the only record of a graceful shutdown; resets the attempt count | a daemon hand-off exit (the model's crash count counts only the others) |
 | `InputAccepted { ids }` | in the batch that accepts durable inbox entries | `Accept` |
 | `RequestAccepted { from, id }` / `Replied { id }` | with an accepted request / after its reply is in the requester's inbox. | the outbox of a reply |
+| `RequestDiscarded { input, from, id, reason }` | before unlinking or answering a discarded unread durable request | exact input suppression plus rejection owed until `Replied`; encoded as an `InputAccepted` with disposition metadata in v3, so older readers still suppress that input |
 | `RequestHeld { id, task }` | after a turn that holds request `id` for background task `task` ends; cleared by `Replied` | the outbox of a reply (not modelled) |
 | `TaskStarted` / `TaskNotified` / `TaskSettled` | with or after the owning invocation's result / with its completion notice / with or after the collecting or cancelling result, or the notice of loss | a detached call that outlives its turn (not modelled) |
 
