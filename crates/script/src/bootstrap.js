@@ -812,7 +812,7 @@
             if (next === undefined) { dollar = true; i = j; }
             else if (next === '(' && s[j + 1] === '(') { stack.push({ k: 'arith', depth: 2, open: '(', close: ')' }); i = j + 2; }
             else if (next === '(') { stack.push({ k: 'code', depth: 1, sub: true }); prev = ''; i = j + 1; }
-            else if (next === '{') { stack.push({ k: 'param', depth: 1, open: '{', close: '}' }); i = j + 1; }
+            else if (next === '{') { stack.push({ k: 'param', depth: 1, close: '}' }); i = j + 1; }
             else if (next === '[') { stack.push({ k: 'arith', depth: 1, open: '[', close: ']' }); i = j + 1; }
             else if (next === "'" && top.k !== 'dq') { stack.push({ k: 'ansi' }); i = j + 1; }
             else if ('$#?!*@-'.includes(next)) i = j + 1;
@@ -830,7 +830,7 @@
             i++;
           } else if (top.k === 'arith' || top.k === 'param') {
             if (c === top.open) top.depth++;
-            else if (c === top.close && --top.depth === 0) { stack.pop(); prev = 'a'; }
+            else if (c === top.close && --top.depth === 0) { stack.pop(); prev = top.command ? ')' : 'a'; }
             i++;
           } else if (c === '#' && wordStart()) {
             stack.push({ k: 'comment' });
@@ -838,7 +838,7 @@
           } else if (c === '(' && d === '(') {
             // Also "for((" and "if((". Two nested subshells read as arithmetic
             // too, which only refuses more.
-            stack.push({ k: 'arith', depth: 2, open: '(', close: ')' });
+            stack.push({ k: 'arith', depth: 2, open: '(', close: ')', command: true });
             i += 2;
           } else if (c === '(' && (prev === '<' || prev === '>')) {
             // A process substitution is part of a word, as "$(…)" is.
@@ -860,9 +860,16 @@
             const found = /^<<(-?)[ \t]*((?:'[^']*'|"[^"]*"|\\.|[^\s;&|()<>'"\\])*)/.exec(s.slice(i));
             // The template's text ends before the delimiter word does.
             if (i + found[0].length === s.length) delimiter = true;
+            // "$'E'", an empty word or a continuation: bash reads another one.
+            else if (found[2] === '' || found[2][0] === '$' || s[i + found[0].length] === '\\') opaque = true;
             heredocs.push({ tabs: found[1] === '-', quoted: /['"\\]/.test(found[2]), word: found[2].replace(/\\(.)|['"]/g, '$1') });
             prev = 'a';
             i += found[0].length;
+          } else if (c === '<' && d === '\\' && s[i + 2] === '\n') {
+            // A continued operator may be a heredoc's.
+            opaque = true;
+            prev = c;
+            i++;
           } else if (c === '\n' && heredocs.length) {
             stack.push({ k: 'heredoc' });
             line = '';
@@ -880,7 +887,7 @@
           : dollar ? 'right after "$" (for a literal dollar sign write \\\\$ in the template)'
           : escape ? 'right after a backslash'
           : delimiter ? 'in a heredoc delimiter'
-          : opaque ? 'after a "case" inside $(…)'
+          : opaque ? 'after a "case" inside $(…) or an unusual heredoc operator'
           : null;
         if (where) return { index: n + 1, where };
         prev = 'a';

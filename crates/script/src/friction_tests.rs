@@ -179,50 +179,77 @@ async fn a_template_value_goes_only_where_quoting_keeps_it_data() {
     let value = run(r#"
         const v = '; echo marker';
         const refused = [];
-        for (const call of [
-            () => bash`echo $${v}`,
-            () => bash`echo \\${v}`,
-            () => bash`echo 'v=${v}'`,
-            () => bash`echo "v=${v}"`,
-            () => bash`echo "a $(date) ${v}"`,
-            () => bash`echo $'a ${v}'`,
-            () => bash`echo \`cat ${v}\``,
-            () => bash`true # ${v}`,
-            () => bash`cat <<EOF
+        for (const [call, where] of [
+            [() => bash`echo $${v}`, 'after "$"'],
+            [() => bash`echo \\${v}`, 'after a backslash'],
+            [() => bash`echo 'v=${v}'`, "'…' quotes"],
+            [() => bash`echo "v=${v}"`, '"…" quotes'],
+            [() => bash`echo "a $(date) ${v}"`, '"…" quotes'],
+            [() => bash`echo $'a\' ${v}'`, "$'…' quotes"],
+            [() => bash`echo \`a \\\` ${v}\``, 'backticks'],
+            [() => bash`true # ${v}`, 'a comment'],
+            [() => bash`true \\
+# ${v}`, 'a comment'],
+            [() => bash`cat <<A
+x
+A
+# ${v}`, 'a comment'],
+            [() => bash`cat <<EOF
 ${v}
-EOF`,
-            () => bash`cat <<'EOF'
+EOF`, 'a heredoc'],
+            [() => bash`cat <<'EOF'
 x
 ${v}
-EOF`,
-            () => bash`cat <<${v}
-EOF`,
-            () => bash`echo $((1 + ${v}))`,
-            () => bash`((n = ${v}))`,
-            () => bash`echo \${x:-${v}}`,
-            () => bash`echo "$(case a in a) echo "${v}";; esac)"`,
-            () => bash`printf %s ${Buffer.from([0xff, 0x41])}`,
-            () => bash`cat <<A
+EOF`, 'a heredoc'],
+            [() => bash`cat <<A
+	A
+${v}
+A`, 'a heredoc'],
+            [() => bash`cat <<A
 x\\
 A
 ${v}
-A`,
-            () => bash`for((i=0;i<${v};i++)); do :; done`,
-            () => bash`if((${v})); then :; fi`,
-            () => bash`echo \`x\`#' ${v}`,
-            () => bash`cat <(x)#' ${v}`,
-            () => bash`cat <<A <<B
+A`, 'a heredoc'],
+            [() => bash`cat <<A <<B
 A
 ${v}
-B`,
-            () => bash`echo "$( (a); echo "b ${v}")"`,
-            () => bash`echo $((1+(2)+(3)+ ${v}))`,
-            () => bash`echo $(( $(echo ${v}) ))`,
-            () => bash`echo $[ ${v} ]`,
-            () => bash`echo $\\
-((1+${v}))`,
+B`, 'a heredoc'],
+            [() => bash`cat <<${v}
+EOF`, 'heredoc delimiter'],
+            [() => bash`cat <<$'E'
+$E
+${v}
+E`, 'unusual heredoc'],
+            [() => bash`cat <\\
+<EOF
+${v}
+EOF`, 'unusual heredoc'],
+            [() => bash`echo "$(case a in a) echo "${v}";; esac)"`, '"case"'],
+            [() => bash`echo $((1 + ${v}))`, 'arithmetic'],
+            [() => bash`((n = ${v}))`, 'arithmetic'],
+            [() => bash`for((i=0;i<${v};i++)); do :; done`, 'arithmetic'],
+            [() => bash`if((${v})); then :; fi`, 'arithmetic'],
+            [() => bash`echo $((1+(2)+(3)+ ${v}))`, 'arithmetic'],
+            [() => bash`echo $(( $(echo ${v}) ))`, 'arithmetic'],
+            [() => bash`echo $[ ${v} ]`, 'arithmetic'],
+            [() => bash`echo \${x:-${v}}`, 'expansion'],
+            [() => bash`echo \${x:-'}' ${v}}`, 'expansion'],
+            [() => bash`echo $\\
+{x:-${v}}`, 'expansion'],
+            [() => bash`echo \${x:-{} # }'
+echo ' ${v}`, "'…' quotes"],
+            [() => bash`((1))#'
+echo ' ${v}`, "'…' quotes"],
+            [() => bash`echo \`x\`#' ${v}`, "'…' quotes"],
+            [() => bash`echo $(x)#' ${v}`, "'…' quotes"],
+            [() => bash`echo ${v}#' ${v}`, "'…' quotes"],
+            [() => bash`cat <(x)#'
+${v}`, "'…' quotes"],
+            [() => bash`echo "$( (a); echo "b ${v}")"`, '"…" quotes'],
+            [() => bash`printf %s ${Buffer.from([0xff, 0x41])}`, 'not UTF-8'],
         ]) {
-            try { await call(); refused.push('ran'); } catch (e) { refused.push(e.name); }
+            try { await call(); refused.push(`ran, not ${where}`); }
+            catch (e) { refused.push(e.name === 'TypeError' && e.message.includes(where) ? '' : `${where}: ${e.message}`); }
         }
         const x = 'X';
         const ran = [];
@@ -242,6 +269,9 @@ echo \\$${x} \\\\${x} <<<${x}`,
             () => bash`cat <<<a
 echo ${x}`,
             () => bash`case a in a) echo ${x};; esac`,
+            () => bash`# c
+echo ${x}`,
+            () => bash`echo $(lowercase ${x})`,
         ]) {
             ran.push((await call()).args.command);
         }
@@ -249,11 +279,11 @@ echo ${x}`,
     "#)
     .await;
     let refused = value["refused"].as_array().unwrap();
+    assert_eq!(refused.len(), 37);
     for (n, outcome) in refused.iter().enumerate() {
-        assert_eq!(outcome, "TypeError", "case {n}");
+        assert_eq!(outcome, "", "case {n}");
     }
-    assert_eq!(refused.len(), 27);
-    assert_eq!(value["ran"].as_array().unwrap().len(), 8);
+    assert_eq!(value["ran"].as_array().unwrap().len(), 10);
     assert_eq!(value["ran"][0], "ls 'X' --name='X' dir/'X''X' >'X'");
 }
 

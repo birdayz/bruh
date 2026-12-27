@@ -451,7 +451,8 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
     and the call is rejected, before any command runs, when a `${value}` falls
     inside `'…'`, `"…"`, `$'…'` or backticks, in a comment, in a heredoc's
     body or delimiter, in shell arithmetic or a shell `${…}` expansion, right
-    after a `$` or an unpaired backslash, or after a `case` inside `$(…)`,
+    after a `$` or an unpaired backslash, or after a `case` inside `$(…)` or a heredoc operator or delimiter written
+    in an unusual way,
     which the reader does not follow. A `$(…)` starts afresh, also inside
     double quotes. A `Buffer` that is not UTF-8 is rejected too, rather than
     altered. What a command does with its argument is its own matter: `eval`
