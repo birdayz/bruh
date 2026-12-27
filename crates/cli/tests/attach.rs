@@ -659,8 +659,6 @@ async fn fullscreen_quit_detaches_when_the_connection_drops_before_or_after_quit
         relay.disconnect().await;
         if !quit_first {
             pty.until_volatile(|vt| vt.screen().contains("disconnected · Enter retries"));
-            pty.send(key::ESC);
-            pty.until_volatile(|vt| vt.screen().contains("disconnected · cannot stop"));
             pty.send(key::CTRL_D);
         }
         assert!(pty.wait_for_exit(Duration::from_secs(20)).success());

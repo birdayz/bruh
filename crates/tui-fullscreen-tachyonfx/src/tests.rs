@@ -1094,6 +1094,31 @@ fn dragging_below_the_tail_schedules_a_frame_on_each_tick() {
 }
 
 #[test]
+fn a_horizontal_drag_on_row_zero_survives_an_autoscroll_tick() {
+    let mut app = app();
+    app.load(&vec![assistant("first second third"); 40], 0);
+    let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
+    draw(&mut app, &mut terminal);
+    app.scroll = Scroll::At(10, 1);
+    let shown = draw(&mut app, &mut terminal);
+    let x = shown.lines().next().unwrap().find("first").unwrap() as u16;
+    let mouse = |kind, column| MouseEvent {
+        kind,
+        column,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    };
+    let left = MouseButton::Left;
+    app.mouse(mouse(MouseEventKind::Down(left), x + 6));
+    app.mouse(mouse(MouseEventKind::Drag(left), x + 11));
+    app.autoscroll_tick();
+    assert_eq!(
+        app.mouse(mouse(MouseEventKind::Up(left), x + 11)),
+        Action::Copy("second".into())
+    );
+}
+
+#[test]
 fn dragging_to_the_first_screen_row_scrolls_up_and_extends_the_selection() {
     use crossterm::event::Event;
 

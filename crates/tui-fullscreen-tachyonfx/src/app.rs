@@ -2256,15 +2256,20 @@ impl App {
                     return Action::None;
                 };
                 let area = self.map.transcript;
-                // Mouse reports stop at the first screen row.
-                self.autoscroll = if y <= area.y {
+                // The terminal cannot report above row zero. Reaching it from
+                // below scrolls; dragging along it is an ordinary selection.
+                let head = self.pos_at(x, y, true);
+                self.autoscroll = if y < area.y
+                    || (y == area.y
+                        && head.is_some_and(|p| (p.block, p.row) != (press.block, press.row)))
+                {
                     -1
                 } else if y >= area.y + area.height {
                     1
                 } else {
                     0
                 };
-                if let Some(head) = self.pos_at(x, y, true) {
+                if let Some(head) = head {
                     if head != press {
                         self.clicked = false;
                         self.selecting = true;
