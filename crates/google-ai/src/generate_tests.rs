@@ -493,6 +493,26 @@ async fn generate_content_only_classifies_measured_empty_stops_as_silent() {
 }
 
 #[tokio::test]
+async fn generate_content_silence_preserves_separate_measurements() {
+    let measurement = chunk(json!({"usageMetadata":{"promptTokenCount":50}}));
+    let empty_metadata = chunk(json!({"usageMetadata":{}}));
+    let stop = chunk(json!({"candidates":[{"finishReason":"STOP"}]}));
+    let stop_with_empty_metadata = chunk(json!({"candidates":[{"finishReason":"STOP"}],"usageMetadata":{}}));
+    for reply in [
+        stop.clone() + &measurement,
+        measurement.clone() + &stop + &empty_metadata,
+        measurement.clone() + &stop_with_empty_metadata,
+    ] {
+        let (provider, _) = generating(move || Reply::sse(reply.clone())).await;
+        let error = run(&provider, request(PRO, &[], &[], None))
+            .await.0.err().expect("an empty response cannot succeed");
+        let failure = error.downcast_ref::<ResponseFailure>().unwrap();
+        assert!(failure.is_silent());
+        assert_eq!(failure.usage().input, 50);
+    }
+}
+
+#[tokio::test]
 async fn truncated_refused_blocked_and_error_streams_fail() {
     let items = [user("hi")];
 

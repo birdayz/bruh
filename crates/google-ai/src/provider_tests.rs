@@ -500,7 +500,12 @@ async fn interactions_only_classifies_measured_empty_normal_completion_as_silent
         ("completed", json!({"total_input_tokens":13,"total_output_tokens":5}), Some((13, 0)), true),
         ("requires_action", json!({"total_input_tokens":13,"total_output_tokens":5}), Some((13, 0)), false),
     ] {
-        let body = futures_util::stream::iter([Ok(bytes::Bytes::from(completed(status, usage)))]);
+        let mut reply = String::new();
+        if status == "requires_action" {
+            reply += &frame("step.start", json!({"index":0,"step":{"type":"model_output","content":[{"text":"prose is not a call"}]}}));
+        }
+        reply += &completed(status, usage);
+        let body = futures_util::stream::iter([Ok(bytes::Bytes::from(reply))]);
         let error = provider
             .interaction(&request(HYDROGEN, &[], &[], None), std::time::Instant::now(), body, &tx)
             .await.unwrap_err();
