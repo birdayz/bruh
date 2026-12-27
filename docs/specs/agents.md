@@ -416,7 +416,8 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   the requester's inbox as an ordinary `[reply from NAME to #N]`, as if nothing had
   awaited it. Arrival and release are serialized on the answer, so there is no
   window in which an answer reaches both places or neither. Unawaited requests
-  with the same requester and outcome are still grouped into one inbox reply.
+  with the same requester and outcome are grouped into one ordinary inbox reply.
+  Durable rejections are staged separately under each request’s key.
   This is live routing, not [durable acceptance](#durable-agents). A release
   concurrent with a successful stage can enqueue that keyed reply separately.
 - **Provisional script take.** Failure, timeout or cancellation does not make

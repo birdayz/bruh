@@ -1184,6 +1184,10 @@ impl Inbox {
         queue.blocked_request_inputs.insert(input);
         queue.blocked_request_deliveries.insert(delivery);
         queue.entries.retain(|entry| entry.input_id != Some(delivery));
+        queue.revision += 1;
+        drop(queue);
+        self.discard_unaccepted(&[delivery], "request parked until reopen: discard did not commit");
+        self.notify_changed();
     }
 
     pub fn request_discard_blocked(&self, delivery: u64) -> bool {
