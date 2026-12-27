@@ -119,6 +119,8 @@ async fn prepare_does_not_block_another_target_but_preserves_same_target_order()
         move || agents.ask(ROOT, "worker", "after prepare")
     });
     bounded(waiting.notified()).await;
+    // The competing ask contended before touching storage, not after its put.
+    assert_eq!(*gate.completed.lock().unwrap(), ["unrelated", "held prepare"]);
     release_admission.send(()).unwrap();
     assert!(matches!(bounded(first).await.unwrap().unwrap(), Sent::Request { id: 1 }));
     let answer = bounded(second).await.unwrap().unwrap();

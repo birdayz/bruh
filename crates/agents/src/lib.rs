@@ -2044,8 +2044,9 @@ impl Agents {
     /// request whose answer is awaited rather than queued to `from`'s inbox:
     /// see [`Answer`] for where the answer goes and when it rejects. The
     /// request is queued, exactly as [`Self::send`] queues one, before this
-    /// returns. Refused, with nothing queued, when `to` is not a descendant (a
-    /// note has no answer) or is paused.
+    /// returns successfully. A non-descendant or already-paused target is
+    /// refused before preparation. A later refusal may instead report
+    /// uncertainty if durable rollback cannot exclude delivery.
     pub fn ask(&self, from: &str, to: &str, message: &str) -> Result<Answer> {
         self.ask_at(from, to, message, None)
     }
