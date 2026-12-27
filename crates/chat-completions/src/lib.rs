@@ -28,6 +28,10 @@ impl UsageAccumulator {
         if let Some(reasoning) = chunk["completion_tokens_details"]["reasoning_tokens"].as_u64() {
             self.reasoning = Some(reasoning);
         }
+        self.snapshot()
+    }
+
+    fn snapshot(&self) -> Usage {
         let cached = self.cached.unwrap_or_default();
         let reasoning = self.reasoning.unwrap_or_default();
         Usage {
@@ -39,9 +43,19 @@ impl UsageAccumulator {
         }
     }
 
-    /// Whether a supported counter has been reported, including explicit zero.
-    pub fn has_counts(&self) -> bool {
-        self.input.is_some() || self.output.is_some() || self.cached.is_some() || self.reasoning.is_some()
+    /// Project measured usage for a failed stream with no terminal marker.
+    /// A reported zero is still a measurement. Details lacking their totals
+    /// cannot count towards the published usage after the stream ends.
+    pub fn interruption_usage(&self) -> Option<Usage> {
+        if self.input.is_none() && self.output.is_none() && self.cached.is_none() && self.reasoning.is_none() {
+            return None;
+        }
+        let usage = self.snapshot();
+        Some(Usage {
+            cached_input: usage.cached_input.min(usage.input),
+            reasoning: usage.reasoning.min(usage.output),
+            ..usage
+        })
     }
 }
 

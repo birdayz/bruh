@@ -514,10 +514,10 @@ async fn read_stream(
     if !parser.is_done() {
         let cause =
             interrupted.unwrap_or_else(|| anyhow::anyhow!("stream ended without the [DONE] event"));
-        if accumulator.has_measured_usage() {
+        if let Some(usage) = accumulator.interruption_usage() {
             return Err(ResponseFailure::new(
                 format!("deepseek: stream interrupted: {cause:#}"),
-                accumulator.usage,
+                usage,
                 accumulator.ttft,
             )
             .into());
@@ -591,7 +591,7 @@ mod tests {
     #[tokio::test]
     async fn an_empty_usage_object_does_not_make_an_interruption_measured() {
         let (tx, _rx) = bruh_core::event::channel();
-        for (usage, measured) in [(json!({}), false), (json!({"completion_tokens":0}), true), (json!({"completion_tokens_details":{"reasoning_tokens":0}}), true)] {
+        for (usage, measured) in [(json!({}), false), (json!({"completion_tokens":0}), true), (json!({"completion_tokens_details":{"reasoning_tokens":2},"prompt_tokens_details":{"cached_tokens":9}}), true)] {
             let payload = bytes::Bytes::from(format!("data: {{\"usage\":{usage}}}\n\n"));
             let error = read_stream(
                 wire::Accumulator::new("deepseek", Instant::now()),
@@ -602,7 +602,11 @@ mod tests {
             .await
             .err()
             .expect("a missing terminal marker cannot succeed");
-            assert_eq!(error.downcast_ref::<ResponseFailure>().is_some(), measured);
+            let failure = error.downcast_ref::<ResponseFailure>();
+            assert_eq!(failure.is_some(), measured);
+            if let Some(failure) = failure {
+                assert_eq!(failure.usage(), bruh_core::item::Usage::default());
+            }
             assert_eq!(is_retryable_interrupted(&error), !measured);
         }
     }

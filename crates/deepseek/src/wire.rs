@@ -226,8 +226,8 @@ impl Accumulator {
         self
     }
 
-    pub(crate) fn has_measured_usage(&self) -> bool {
-        self.usage_counts.has_counts()
+    pub(crate) fn interruption_usage(&self) -> Option<Usage> {
+        self.usage_counts.interruption_usage()
     }
 
     /// Fold usage fields without losing details reported before their totals.
