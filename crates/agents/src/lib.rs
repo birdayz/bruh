@@ -450,6 +450,10 @@ struct Shared {
     running_gate: Mutex<Option<SettlementGate>>,
     #[cfg(test)]
     before_running_gate: Mutex<Option<SettlementGate>>,
+    #[cfg(test)]
+    send_order_waiting: Mutex<Option<Arc<Notify>>>,
+    #[cfg(test)]
+    before_message_admission: Mutex<Option<MessageAdmissionGate>>,
 }
 
 #[cfg(test)]
@@ -457,6 +461,13 @@ struct SettlementGate {
     name: String,
     entered: Arc<Notify>,
     release: Arc<Notify>,
+}
+
+#[cfg(test)]
+struct MessageAdmissionGate {
+    name: String,
+    entered: Arc<Notify>,
+    release: std::sync::mpsc::Receiver<()>,
 }
 
 #[cfg(test)]
@@ -867,6 +878,10 @@ impl Agents {
             running_gate: Mutex::new(None),
             #[cfg(test)]
             before_running_gate: Mutex::new(None),
+            #[cfg(test)]
+            send_order_waiting: Mutex::new(None),
+            #[cfg(test)]
+            before_message_admission: Mutex::new(None),
         });
         Agents {
             _owner: Some(Arc::new(Owner(shared.clone()))),
@@ -2073,6 +2088,14 @@ impl Agents {
         if from == to {
             bail!("an agent cannot send to itself");
         }
+        let reject_paused = |table: &Table| -> Result<()> {
+            if let Some(slot) = table.slots.iter().find(|slot| slot.spec.name == to)
+                && let State::Paused(reason) = &slot.state
+            {
+                bail!("request not queued: {to} paused after {reason}; it resumes when the user speaks");
+            }
+            Ok(())
+        };
         let (inbox, generation, target_generation, target_life, requester_life, request) = {
             let table = self.shared.table.lock().unwrap();
             check_life(&table, from, life).context("message not queued")?;
@@ -2083,8 +2106,9 @@ impl Agents {
                 })
             };
             let target_generation = if to == ROOT { table.root_generation } else { inbox.snapshot().generation };
-            (inbox, table.generation, target_generation, incarnation(to), incarnation(from),
-                is_descendant(&table, to, from))
+            let request = is_descendant(&table, to, from);
+            if request { reject_paused(&table)?; }
+            (inbox, table.generation, target_generation, incarnation(to), incarnation(from), request)
         };
         if awaited.is_some() && !request {
             bail!(
@@ -2093,7 +2117,20 @@ impl Agents {
             );
         }
         // Never wait on another send (or do storage I/O) under the table lock.
-        let _ordered = inbox.lock_agent_message_order();
+        let order = inbox.agent_message_order();
+        #[cfg(not(test))]
+        let _ordered = order.lock().unwrap();
+        #[cfg(test)]
+        let _ordered = match order.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if let Some(waiting) = self.shared.send_order_waiting.lock().unwrap().as_ref() {
+                    waiting.notify_one();
+                }
+                order.lock().unwrap()
+            }
+            Err(error) => panic!("agent message order lock: {error}"),
+        };
         let validate = |table: &Table| -> Result<()> {
             anyhow::ensure!(
                 !self.shared.closed.load(std::sync::atomic::Ordering::Acquire) && !table.suspending,
@@ -2104,12 +2141,7 @@ impl Agents {
             if let Some(target_life) = target_life {
                 check_life(table, to, Some(target_life)).context("message not queued: target changed")?;
             }
-            if request
-                && let Some(slot) = table.slots.iter().find(|slot| slot.spec.name == to)
-                && let State::Paused(reason) = &slot.state
-            {
-                bail!("request not queued: {to} paused after {reason}; it resumes when the user speaks");
-            }
+            if request { reject_paused(table)?; }
             Ok(())
         };
         let id = {
@@ -2129,6 +2161,17 @@ impl Agents {
         };
         let mut prepared = inbox.prepare_agent_message(target_generation, body, owed)
             .context("message not queued: target conversation changed")?;
+        #[cfg(test)]
+        {
+            let gate = {
+                let mut gate = self.shared.before_message_admission.lock().unwrap();
+                if gate.as_ref().is_some_and(|gate| gate.name == to) { gate.take() } else { None }
+            };
+            if let Some(gate) = gate {
+                gate.entered.notify_one();
+                gate.release.recv_timeout(Duration::from_secs(15)).expect("message admission not released");
+            }
+        }
         let admitting = (|| -> Result<Sent> {
             let mut table = self.shared.table.lock().unwrap();
             validate(&table)?;
@@ -2152,12 +2195,22 @@ impl Agents {
         let sent = match admitting {
             Ok(sent) => sent,
             Err(refusal) => {
+                let durable = prepared.may_have_durable_copy();
                 if let Err(cleanup) = prepared.cancel() {
                     return Err(bruh_core::diagnostics::attach(
                         cleanup,
-                        "message admission is uncertain: durable cleanup failed; the target may recover the message after reopening",
+                        "message admission is uncertain: durable cleanup failed to confirm nondelivery; the target may recover the message after reopening",
                         format!("Admission refused after prepare: {refusal:#}"),
                     ));
+                }
+                if durable {
+                    let table = self.shared.table.lock().unwrap();
+                    let retired = table.generation != generation || table.suspending
+                        || self.shared.closed.load(std::sync::atomic::Ordering::Acquire)
+                        || target_life.is_some_and(|life| check_life(&table, to, Some(life)).is_err());
+                    if retired {
+                        bail!("message admission is uncertain: the target retired during durable preparation and may already have recovered it ({refusal})");
+                    }
                 }
                 return Err(refusal);
             }

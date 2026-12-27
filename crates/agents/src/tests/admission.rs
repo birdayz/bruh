@@ -91,26 +91,44 @@ async fn prepare_does_not_block_another_target_but_preserves_same_target_order()
         move || agents.send(ROOT, "worker", "held prepare")
     });
     bounded(gate.entered.notified()).await;
-    let started = Arc::new(Notify::new());
-    let mut second = tokio::task::spawn_blocking({
-        let agents = agents.clone();
-        let started = started.clone();
-        move || {
-            started.notify_one();
-            agents.ask(ROOT, "worker", "after prepare")
-        }
+    assert!(agents.delivery("worker").unwrap().inputs.is_empty());
+    let admission = Arc::new(Notify::new());
+    let (release_admission, admitted) = std::sync::mpsc::channel();
+    *agents.shared.before_message_admission.lock().unwrap() = Some(MessageAdmissionGate {
+        name: "worker".into(), entered: admission.clone(), release: admitted,
     });
-    bounded(started.notified()).await;
+    let driver = Arc::new(Notify::new());
+    let run = Arc::new(Notify::new());
+    *agents.shared.before_running_gate.lock().unwrap() = Some(SettlementGate {
+        name: "worker".into(), entered: driver.clone(), release: run.clone(),
+    });
     let other = tokio::task::spawn_blocking({
         let agents = agents.clone();
         move || agents.send(ROOT, "other", "unrelated")
     });
     assert!(matches!(bounded(other).await.unwrap().unwrap(), Sent::Request { .. }));
-    assert!(tokio::time::timeout(Duration::from_millis(50), &mut second).await.is_err());
     assert_eq!(*gate.completed.lock().unwrap(), ["unrelated"]);
     release.send(()).unwrap();
+    bounded(admission.notified()).await;
+    assert!(agents.delivery("worker").unwrap().inputs.is_empty());
+
+    let waiting = Arc::new(Notify::new());
+    *agents.shared.send_order_waiting.lock().unwrap() = Some(waiting.clone());
+    let second = tokio::task::spawn_blocking({
+        let agents = agents.clone();
+        move || agents.ask(ROOT, "worker", "after prepare")
+    });
+    bounded(waiting.notified()).await;
+    release_admission.send(()).unwrap();
     assert!(matches!(bounded(first).await.unwrap().unwrap(), Sent::Request { id: 1 }));
     let answer = bounded(second).await.unwrap().unwrap();
+    bounded(driver.notified()).await;
+    let worker = inbox_of(&agents.shared.table.lock().unwrap(), "worker").unwrap();
+    let inputs = worker.pending_users();
+    assert_eq!(inputs.len(), 2);
+    assert!(inputs[0].ends_with("\nheld prepare"));
+    assert!(inputs[1].ends_with("\nafter prepare"));
+    run.notify_one();
     let _ = bounded(answer).await.unwrap();
     assert_eq!(*gate.completed.lock().unwrap(), ["unrelated", "held prepare", "after prepare"]);
 }
@@ -130,6 +148,7 @@ async fn deletion_wins_against_prepare_and_failed_cleanup_is_uncertain() {
             let agents = agents.clone();
             move || {
                 assert!(agents.entry("worker").unwrap().waiting.is_empty());
+                assert!(agents.delivery("worker").unwrap().inputs.is_empty());
                 agents.delete(Some(ROOT), "worker")
             }
         });
@@ -137,12 +156,116 @@ async fn deletion_wins_against_prepare_and_failed_cleanup_is_uncertain() {
         release.send(()).unwrap();
         let error = bounded(send).await.unwrap().err().expect("deleted target was admitted");
         let reason = model_error(&error);
-        if fail_cleanup {
-            assert!(reason.contains("message admission is uncertain"), "{reason}");
-        } else {
-            assert!(reason.contains("message not queued: target changed"), "{reason}");
-        }
+        assert!(reason.contains("message admission is uncertain"), "{reason}");
+        let cause = if fail_cleanup { "durable cleanup failed" } else { "target retired" };
+        assert!(reason.contains(cause), "{reason}");
         let remaining = std::fs::read_dir(worker.with_extension("jsonl.inbox")).unwrap().count();
         assert_eq!(remaining, usize::from(fail_cleanup));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prepare_does_not_authorize_a_deleted_sender_or_same_name_replacement() {
+    for delete_sender in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (agents, gate, release) = setup(&dir.path().join("root.jsonl"), false);
+        agents.create(ROOT, create_request("sender")).await.unwrap();
+        let old_worker = agents.create(ROOT, create_request("worker")).await.unwrap().journal.unwrap();
+        let sending = tokio::task::spawn_blocking({
+            let agents = agents.clone();
+            move || agents.send(if delete_sender { "sender" } else { ROOT }, "worker", "held prepare")
+        });
+        bounded(gate.entered.notified()).await;
+        let deleted = if delete_sender { "sender" } else { "worker" };
+        bounded(tokio::task::spawn_blocking({
+            let agents = agents.clone();
+            move || agents.delete(Some(ROOT), deleted)
+        })).await.unwrap().unwrap();
+        if !delete_sender {
+            let replacement = agents.create(ROOT, create_request("worker")).await.unwrap();
+            assert_eq!(replacement.name, "worker");
+            assert_ne!(replacement.journal.as_ref(), Some(&old_worker));
+        }
+        release.send(()).unwrap();
+        let error = bounded(sending).await.unwrap().err().expect("fenced send was admitted");
+        let why = model_error(&error);
+        if delete_sender {
+            assert!(why.contains("`sender` was deleted"), "{why}");
+            assert!(!why.contains("uncertain"), "unchanged target makes cleanup definitive: {why}");
+        } else {
+            assert!(why.contains("target retired"), "{why}");
+        }
+        assert!(agents.delivery("worker").unwrap().inputs.is_empty());
+        assert!(agents.entry("worker").unwrap().waiting.is_empty());
+        assert_eq!(std::fs::read_dir(old_worker.with_extension("jsonl.inbox")).unwrap().count(), 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacing_the_root_fences_a_note_prepared_for_its_prior_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("root.jsonl");
+    let (agents, gate, release) = setup(&path, false);
+    let root = || Agent::new(script(serde_json::json!([])), Registry::new(), ToolCtx { cwd: dir.path().into() });
+    let old = root();
+    let meta = Meta { provider: old.provider_id(), model: old.model().into(), cwd: dir.path().display().to_string() };
+    let old = old.with_session(Box::new(GatedWriter(bruh_session_store::create_unlisted(&path, &meta).unwrap(), gate.clone())));
+    agents.attach_root(old.inbox(), Some(&path));
+    agents.create(ROOT, create_request("sender")).await.unwrap();
+    let sending = tokio::task::spawn_blocking({
+        let agents = agents.clone();
+        move || agents.send("sender", ROOT, "held prepare")
+    });
+    bounded(gate.entered.notified()).await;
+    let replacement = root();
+    bounded(tokio::task::spawn_blocking({
+        let agents = agents.clone();
+        let inbox = replacement.inbox();
+        move || agents.attach_root(inbox, None)
+    })).await.unwrap();
+    release.send(()).unwrap();
+    let error = bounded(sending).await.unwrap().err().expect("fenced send was admitted");
+    assert!(model_error(&error).contains("conversation changed"), "{error:#}");
+    assert!(old.inbox().is_empty());
+    assert!(replacement.inbox().is_empty());
+    assert_eq!(std::fs::read_dir(path.with_extension("jsonl.inbox")).unwrap().count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_cutoffs_do_not_include_a_request_still_preparing() {
+    for running in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (agents, gate, release) = setup(&dir.path().join("root.jsonl"), false);
+        agents.create(ROOT, create_request("worker")).await.unwrap();
+        let idle_entered = Arc::new(Notify::new());
+        let idle_release = Arc::new(Notify::new());
+        let running_entered = Arc::new(Notify::new());
+        let running_release = Arc::new(Notify::new());
+        *agents.shared.before_running_gate.lock().unwrap() = Some(SettlementGate {
+            name: "worker".into(), entered: idle_entered.clone(), release: idle_release.clone(),
+        });
+        if running {
+            *agents.shared.running_gate.lock().unwrap() = Some(SettlementGate {
+                name: "worker".into(), entered: running_entered.clone(), release: running_release.clone(),
+            });
+        }
+        let first = agents.ask(ROOT, "worker", "already admitted").unwrap();
+        bounded(idle_entered.notified()).await;
+        let later = tokio::task::spawn_blocking({
+            let agents = agents.clone();
+            move || agents.ask(ROOT, "worker", "held prepare")
+        });
+        bounded(gate.entered.notified()).await;
+        if running {
+            idle_release.notify_one();
+            bounded(running_entered.notified()).await;
+        }
+        agents.stop(Some(ROOT), "worker").unwrap();
+        release.send(()).unwrap();
+        let later = bounded(later).await.unwrap().unwrap();
+        if running { running_release.notify_one(); } else { idle_release.notify_one(); }
+        let stopped = bounded(first).await.unwrap_err();
+        assert!(stopped.0.contains("was stopped"), "{stopped}");
+        assert_eq!(bounded(later).await.unwrap(), "first");
     }
 }

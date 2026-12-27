@@ -143,8 +143,11 @@ under the table lock, then publishes the input and its request obligation
 together. Stop cutoffs use admitted requests, not numbers reserved by puts still
 in flight. A refused admission withdraws its prepared durable copy outside the
 table; if that cleanup fails, the caller gets an uncertain admission error, not
-a definitive refusal, because reopening may recover the copy. If final
-admission succeeds, an earlier put failure retains best-effort queue semantics.
+a definitive refusal, because reopening may recover the copy. A target handoff
+that may have exposed a prepared file to a fresh executor is also uncertain,
+even when unlink succeeds. Within one inbox, restore and rollback exclude each
+other so a stale directory snapshot cannot publish a cancelled preparation. If
+final admission succeeds, an earlier put failure retains best-effort queue semantics.
 
 Delivery uses the target's inbox ([input](input.md)): at its next safe step
 boundary if running, as a new turn if idle. Queue acceptance is not model
