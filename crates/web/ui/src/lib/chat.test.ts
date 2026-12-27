@@ -281,6 +281,24 @@ describe("tool timers", () => {
     expect(blocks(state).map(b => b.startedAt)).toEqual([undefined, 5000]);
   });
 
+  it("counts a call from the host's stamp, not from when the page saw it", () => {
+    vi.advanceTimersByTime(5000);
+    const stamped = (at: number): EntryInit => ({ kind: { case: "toolCall", value: { id: "1", name: "bash", args: "{}", startedAtMs: BigInt(at) } } });
+    const started = Date.now() - 90_000;
+    const pending = () => snapshot([{ status: status("root"), transcript: [stamped(started)], transcriptEpoch: 7n }]);
+    let state = reduce(opened(), pending());
+    expect(blocks(state)[0].startedAt).toBe(performance.now() - 90_000);
+    vi.advanceTimersByTime(5000);
+    state = reduceBatch(state, [{ type: "disconnected" }, pending()]);
+    expect(blocks(state)[0].startedAt).toBe(performance.now() - 95_000);
+    // A call that waited behind others is stamped again when it starts.
+    state = reduce(state, entry("root", stamped(Date.now())));
+    expect(blocks(state)[0].startedAt).toBe(performance.now());
+    // A stamp from a clock ahead of this one counts from zero.
+    state = reduce(opened(), entry("root", stamped(Date.now() + 3000)));
+    expect(blocks(state)[0].startedAt).toBe(performance.now());
+  });
+
   it("preserves observed clocks through reconnect snapshots, but not a changed transcript epoch", () => {
     const pending = (epoch = 7n) => snapshot([{ status: status("root"), transcript: [call], transcriptEpoch: epoch }]);
     let state = reduce(opened(), pending());

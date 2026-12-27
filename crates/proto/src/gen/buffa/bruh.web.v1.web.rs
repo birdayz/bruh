@@ -25826,6 +25826,19 @@ pub struct ToolCall {
         skip_serializing_if = "::core::option::Option::is_none"
     )]
     pub of: ::core::option::Option<u32>,
+    /// When it started running, in milliseconds since the Unix epoch, by the
+    /// host's clock: a client shows a running call's time from here, not from
+    /// when it first saw the call. Until the call starts, when the host saw it;
+    /// absent for a call read back from a journal rather than seen live.
+    ///
+    /// Field 5: `started_at_ms`
+    #[serde(
+        rename = "startedAtMs",
+        alias = "started_at_ms",
+        with = "::buffa::json_helpers::opt_uint64",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub started_at_ms: ::core::option::Option<u64>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -25837,6 +25850,7 @@ impl ::core::fmt::Debug for ToolCall {
             .field("name", &self.name)
             .field("args", &self.args)
             .field("of", &self.of)
+            .field("started_at_ms", &self.started_at_ms)
             .finish()
     }
 }
@@ -25853,6 +25867,13 @@ impl ToolCall {
     ///Sets [`Self::of`] to `Some(value)`, consuming and returning `self`.
     pub fn with_of(mut self, value: u32) -> Self {
         self.of = Some(value);
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::started_at_ms`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_started_at_ms(mut self, value: u64) -> Self {
+        self.started_at_ms = Some(value);
         self
     }
 }
@@ -25888,6 +25909,9 @@ impl ::buffa::Message for ToolCall {
         if let Some(v) = self.of {
             size += 1u64 + ::buffa::types::uint32_encoded_len(v) as u64;
         }
+        if let Some(v) = self.started_at_ms {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -25909,6 +25933,9 @@ impl ::buffa::Message for ToolCall {
         }
         if let Some(v) = self.of {
             ::buffa::types::put_uint32_field(4u32, v, buf);
+        }
+        if let Some(v) = self.started_at_ms {
+            ::buffa::types::put_uint64_field(5u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -25953,6 +25980,15 @@ impl ::buffa::Message for ToolCall {
                     ::buffa::types::decode_uint32(buf)?,
                 );
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.started_at_ms = ::core::option::Option::Some(
+                    ::buffa::types::decode_uint64(buf)?,
+                );
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -25965,6 +26001,7 @@ impl ::buffa::Message for ToolCall {
         self.name.clear();
         self.args.clear();
         self.of = ::core::option::Option::None;
+        self.started_at_ms = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }

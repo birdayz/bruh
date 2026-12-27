@@ -138,8 +138,14 @@ widening the chat.
 
 Pending tool cards show an increasing elapsed time in their headings after one
 second, using the same duration format as completed calls. Each call counts from
-when this browser first observed it, using a monotonic clock; switching agents or
-receiving a replacement snapshot of the same transcript does not reset it. A
+when it started: the host stamps `ToolCall.started_at_ms` with its own clock
+when it sees the call live and again when a call that waited behind others
+starts, so a browser that opens or reconnects while a call runs shows how long
+it has really been running (from zero, if the host's clock is ahead). A call
+without a stamp (one replayed from a journal) counts from when this browser
+first observed it. The browser anchors either on a monotonic clock; switching
+agents or receiving a replacement snapshot of the same transcript does not
+reset it. A
 result stops the live timer and replaces it with the reported duration, if any.
 The timer ticks every 100 ms while it shows tenths of a second, and once a second
 after the first minute, when it shows whole seconds.

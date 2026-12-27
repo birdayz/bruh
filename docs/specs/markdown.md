@@ -36,7 +36,10 @@ Tool request/result pairs use compact, indented secondary rows. Bash command
 previews use up to 512 display columns rather than a fixed 100-character prefix,
 so environment setup need not hide the actual command. Running rows are fitted
 to the available terminal width after adding their spinner, duration and computer
-badge; overflow gets an ellipsis without splitting a grapheme. Agent activity
+badge; overflow gets an ellipsis without splitting a grapheme. A running row's
+duration counts from the call's `started_at_ms` stamp when it has one (web.md),
+so a terminal that attaches or reconnects mid-call shows how long the call has
+really been running, not how long it has been watching. Agent activity
 rows follow the same width rule. Settled command previews wrap in scrollback,
 with the 512-column ceiling preventing huge inline scripts from dominating it;
 the complete command remains in the journal. Wrapped tool output and command

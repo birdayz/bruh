@@ -1095,6 +1095,11 @@ message ToolCall {
   string args = 3;
   // How many calls were dispatched together with this one.
   optional uint32 of = 4;
+  // When it started running, in milliseconds since the Unix epoch, by the
+  // host's clock: a client shows a running call's time from here, not from
+  // when it first saw the call. Until the call starts, when the host saw it;
+  // absent for a call read back from a journal rather than seen live.
+  optional uint64 started_at_ms = 5;
 }
 
 enum OutputKind {
