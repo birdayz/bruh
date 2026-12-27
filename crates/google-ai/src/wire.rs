@@ -721,8 +721,11 @@ pub(crate) fn deduplicate_tool_calls<T>(
         for &(duplicate, first) in &duplicates {
             let (before, replay) = values.split_at_mut(duplicate);
             let original = signature(&mut before[first]);
-            if original.as_deref().is_none_or(str::is_empty) {
-                *original = signature(&mut replay[0]).take();
+            let replayed = signature(&mut replay[0]);
+            if !original.as_deref().is_some_and(valid_signature)
+                && replayed.as_deref().is_some_and(valid_signature)
+            {
+                *original = replayed.take();
             }
         }
         let mut duplicates = duplicates.into_iter().map(|(index, _)| index).peekable();
@@ -999,7 +1002,7 @@ impl Fold {
         Ok(())
     }
 
-    pub(crate) fn deduplicate_calls(&mut self) -> Result<()> {
+    fn deduplicate_calls(&mut self) -> Result<()> {
         deduplicate_tool_calls(
             &mut self.steps,
             &self.provider,
@@ -1018,7 +1021,14 @@ impl Fold {
         self.steps.iter().any(|s| matches!(s, Step::Call { .. }))
     }
 
+    /// Items from a completed fold. Invalid call replays produce no items;
+    /// use [`Self::try_finish`] to inspect protocol failures.
     pub fn finish(self) -> Vec<Item> {
+        self.try_finish().unwrap_or_default()
+    }
+
+    pub fn try_finish(mut self) -> Result<Vec<Item>> {
+        self.deduplicate_calls()?;
         let opaque = |signature: Option<String>| {
             signature.map(|signature| {
                 Opaque::new(
@@ -1071,7 +1081,7 @@ impl Fold {
                 }
             }
         }
-        items
+        Ok(items)
     }
 }
 

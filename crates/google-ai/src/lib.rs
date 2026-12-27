@@ -968,9 +968,9 @@ impl GoogleAi {
             }
         }
         let measured = fold.measured_usage;
-        fold.deduplicate_calls()
+        let items = fold.try_finish()
             .map_err(|error| Self::measured_call_error(error, measured, usage, ttft))?;
-        self.finish_turn((fold.finish(), usage, ttft), measured, status == "requires_action")
+        self.finish_turn((items, usage, ttft), measured, status == "requires_action")
     }
 
     async fn generation(
@@ -1024,9 +1024,9 @@ impl GoogleAi {
             }
         }
         let measured = fold.measured_usage;
-        fold.deduplicate_calls()
+        let items = fold.try_finish()
             .map_err(|error| Self::measured_call_error(error, measured, usage, ttft))?;
-        self.finish_turn((fold.finish(), usage, ttft), measured, false)
+        self.finish_turn((items, usage, ttft), measured, false)
     }
 
     fn measured_call_error(

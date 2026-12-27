@@ -707,8 +707,9 @@ fn extra_headers_reject_unknown_variables_and_reserved_names_for_both_types() {
 #[tokio::test]
 async fn generate_content_deduplicates_an_identical_call_id_replay() {
     for conflict in [false, true] {
-        let first = json!({"functionCall":{"id":"stable","name":"read_file","args":{"path":"example"}}});
+        let first = json!({"functionCall":{"id":"stable","name":"read_file","args":{"path":"example"}},"thoughtSignature":"x"});
         let mut second = first.clone();
+        second.as_object_mut().unwrap().remove("thoughtSignature");
         if conflict {
             second["functionCall"]["args"]["path"] = json!("different");
         }

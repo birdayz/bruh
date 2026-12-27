@@ -148,6 +148,7 @@ and a thinking model without one as `thinkingConfig { includeThoughts }`.
 
 Both APIs keep an id supplied by the service. An identical call with the same
 id, name and arguments in one response is a replay and is emitted only once.
+The first usable signature is retained, including one supplied on the replay.
 The same id with a different name or arguments fails the response. A call
 without an id gets a minted one, `call_<nonce>_<n>`: `n` counts within the
 response, and the nonce is taken once per response from the model, the clock

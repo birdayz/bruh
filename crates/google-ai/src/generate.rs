@@ -434,7 +434,7 @@ impl Fold {
         });
     }
 
-    pub(crate) fn deduplicate_calls(&mut self) -> Result<()> {
+    fn deduplicate_calls(&mut self) -> Result<()> {
         crate::wire::deduplicate_tool_calls(
             &mut self.parts,
             &self.provider,
@@ -446,7 +446,14 @@ impl Fold {
         )
     }
 
+    /// Items from a completed fold. Invalid call replays produce no items;
+    /// use [`Self::try_finish`] to inspect protocol failures.
     pub fn finish(self) -> Vec<Item> {
+        self.try_finish().unwrap_or_default()
+    }
+
+    pub fn try_finish(mut self) -> Result<Vec<Item>> {
+        self.deduplicate_calls()?;
         let opaque = |signature: Option<String>| {
             signature.map(|signature| {
                 Opaque::new(
@@ -503,7 +510,7 @@ impl Fold {
                 }
             }
         }
-        items
+        Ok(items)
     }
 }
 
