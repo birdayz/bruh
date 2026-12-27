@@ -47,6 +47,8 @@ pub fn request_body(req: &Request<'_>) -> Value {
     body
 }
 
+/// Fold assistant prose after tool calls into the same message as the calls.
+/// Keep earlier prose, with a blank line only between nonempty fragments.
 fn messages(system: &str, items: &[Item]) -> Vec<Value> {
     let mut out = vec![json!({ "role": "system", "content": system })];
     let mut pending_images = ToolResultImages::new();
@@ -70,7 +72,13 @@ fn messages(system: &str, items: &[Item]) -> Vec<Value> {
                     .last_mut()
                     .filter(|m| m["role"] == "assistant" && m.get("tool_calls").is_some())
                 {
-                    message["content"] = json!(text);
+                    match message.get("content").and_then(Value::as_str) {
+                        Some(existing) if !existing.is_empty() && !text.is_empty() => {
+                            message["content"] = json!(format!("{existing}\n\n{text}"));
+                        }
+                        Some(existing) if !existing.is_empty() => {}
+                        _ => message["content"] = json!(text),
+                    }
                 } else {
                     out.push(json!({ "role": "assistant", "content": text }));
                 }
@@ -511,6 +519,49 @@ mod tests {
         );
         assert_eq!(out[4]["content"], "saw it");
         assert_eq!(out[5]["content"], "next");
+    }
+
+    #[test]
+    fn keeps_assistant_text_before_and_after_a_tool_call() {
+        for (before, after, expected) in [
+            (Some("first"), "second", "first\n\nsecond"),
+            (Some("first"), "", "first"),
+            (Some(""), "second", "second"),
+            (None, "second", "second"),
+        ] {
+            let mut items = vec![Item::user("ask")];
+            items.extend(before.map(Item::assistant));
+            items.extend([
+                Item::ToolCall {
+                    id: "call_1".into(),
+                    name: "demo".into(),
+                    args: "{}".into(),
+                    opaque: None,
+                },
+                Item::assistant(after),
+                Item::ToolResult {
+                    id: "call_1".into(),
+                    output: "ok".into(),
+                    is_error: false,
+                    presentation: None,
+                    synthetic: None,
+                    elapsed: None,
+                    images: vec![],
+                    output_kind: Default::default(),
+                    metadata: Default::default(),
+                },
+            ]);
+            let out = messages("system", &items);
+
+            assert_eq!(out.len(), 4);
+            assert_eq!(out[2]["role"], "assistant");
+            assert_eq!(out[2]["content"], expected, "{before:?} / {after:?}");
+            assert_eq!(out[2]["tool_calls"][0]["id"], "call_1");
+            assert_eq!(
+                out[3],
+                json!({"role": "tool", "tool_call_id": "call_1", "content": "ok"})
+            );
+        }
     }
 
     #[test]

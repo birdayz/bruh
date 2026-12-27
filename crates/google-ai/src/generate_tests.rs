@@ -410,6 +410,64 @@ async fn parallel_calls_keep_their_signatures_and_replay_verbatim() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn stop_finishes_before_late_events_or_transport_idle() {
+    use futures_util::{StreamExt, stream};
+
+    let provider = GoogleAi::api_key_for_test("test", "http://unused");
+    let (tx, _rx) = bruh_core::event::channel();
+    for (suffix, stall) in [(call_turn(), false), (String::new(), true)] {
+        let bytes = bytes::Bytes::from(text_turn("STOP") + &suffix);
+        let body = stream::iter([Ok(bytes)]).chain(stream::pending().take(usize::from(stall)));
+        let (items, usage, _) = provider
+            .generation(
+                &request(PRO, &[], &[], None),
+                std::time::Instant::now(),
+                body,
+                &tx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(usage.input, 50);
+        assert_eq!(usage.output, 552);
+        assert!(matches!(items.last(), Some(Item::Message { text, .. }) if text == "17"));
+        assert!(
+            items
+                .iter()
+                .all(|item| !matches!(item, Item::ToolCall { .. }))
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_finish_reason_is_not_terminal_and_a_usage_trailer_is_optional() {
+    use futures_util::{StreamExt, stream};
+
+    let provider = GoogleAi::api_key_for_test("test", "http://unused");
+    let (tx, _rx) = bruh_core::event::channel();
+    let preamble = chunk(json!({"candidates":[{"content":{"parts":[{"text":"1"}]},"finishReason":""}]}));
+    let stop = chunk(json!({"candidates":[{"content":{"parts":[{"text":"7"}]},"finishReason":"STOP"}]}));
+    for suffix in [Some(chunk(json!({"candidates":[],"usageMetadata":usage()}))), None] {
+        let expect_usage = suffix.is_some();
+        let parts = [Some(preamble.clone()), Some(stop.clone()), suffix];
+        let body = stream::iter(parts.into_iter().flatten().map(|s| Ok(bytes::Bytes::from(s))))
+            .chain(stream::pending());
+        let started = tokio::time::Instant::now();
+        let (items, usage, _) = provider
+            .generation(&request(PRO, &[], &[], None), std::time::Instant::now(), body, &tx)
+            .await
+            .unwrap();
+        let expected = if expect_usage {
+            std::time::Duration::ZERO
+        } else {
+            std::time::Duration::from_secs(1)
+        };
+        assert_eq!(started.elapsed(), expected);
+        assert!(matches!(&items[..], [Item::Message { text, .. }] if text == "17"));
+        assert_eq!(usage.input, if expect_usage { 50 } else { 0 });
+    }
+}
+
 #[tokio::test]
 async fn truncated_refused_blocked_and_error_streams_fail() {
     let items = [user("hi")];

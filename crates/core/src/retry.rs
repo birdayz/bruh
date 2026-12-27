@@ -60,6 +60,7 @@ impl RetryPolicy {
         self.stream_observed(provider, request, output, events, || {})
             .await
             .map(|(response, _)| response)
+            .map_err(|failure| failure.error)
     }
 
     /// Signal actual dispatch only after local validation, once per logical
@@ -72,7 +73,7 @@ impl RetryPolicy {
         output: &EventTx,
         events: &EventTx,
         dispatched: impl FnOnce() + Send,
-    ) -> Result<(Response, Vec<Stretch>)> {
+    ) -> std::result::Result<(Response, Vec<Stretch>), AttemptFailure> {
         self.validate()?;
         provider.validate_output(&request.output)?;
         // Private auxiliary generations share notices, not the live draft.
@@ -91,7 +92,9 @@ impl RetryPolicy {
                 attempt(provider, request.clone(), output, fallback, started).await;
             match result {
                 Err(error)
-                    if !committed && !measured_failure(&error) && provider.is_retryable(&error) =>
+                    if !committed
+                        && ResponseFailure::from_error(&error).is_none()
+                        && provider.is_retryable(&error) =>
                 {
                     if retried < self.max_retries {
                         retried += 1;
@@ -132,9 +135,14 @@ impl RetryPolicy {
                         delay = self.initial_backoff_ms;
                         continue;
                     }
-                    return Err(final_failure(error, attempts, prior_elapsed));
+                    return Err(final_failure(error, attempts, prior_elapsed).into());
                 }
-                Err(error) => return Err(final_failure(error, attempts, prior_elapsed)),
+                Err(error) => {
+                    return Err(AttemptFailure {
+                        error: final_failure(error, attempts, prior_elapsed),
+                        committed,
+                    });
+                }
                 Ok(mut response) => {
                     response.ttft = response.ttft.map(|ttft| ttft.saturating_add(prior_elapsed));
                     // One per stretch of reasoning, in order: each from the
@@ -150,6 +158,22 @@ impl RetryPolicy {
                     return Ok((response, thinking));
                 }
             }
+        }
+    }
+}
+
+/// A failed sample and whether its provider reported committed activity.
+#[derive(Debug)]
+pub(crate) struct AttemptFailure {
+    pub(crate) error: anyhow::Error,
+    pub(crate) committed: bool,
+}
+
+impl From<anyhow::Error> for AttemptFailure {
+    fn from(error: anyhow::Error) -> Self {
+        Self {
+            error,
+            committed: false,
         }
     }
 }
@@ -249,20 +273,9 @@ pub(crate) fn jittered_delay(base_ms: u64, cap_ms: u64) -> Duration {
     Duration::from_millis(((base_ms as f64 * factor) as u64).min(cap_ms))
 }
 
-fn measured_failure(error: &anyhow::Error) -> bool {
-    // Anyhow context payloads are downcastable through Error, but are not
-    // necessarily exposed as their own std::error::Error source-chain node.
-    error.downcast_ref::<ResponseFailure>().is_some()
-        || error.chain().any(|cause| cause.is::<ResponseFailure>())
-}
-
-fn final_failure(
-    mut error: anyhow::Error,
-    attempts: u32,
-    prior_elapsed: Duration,
-) -> anyhow::Error {
+fn final_failure(error: anyhow::Error, attempts: u32, prior_elapsed: Duration) -> anyhow::Error {
     if attempts > 1 {
-        if let Some(failure) = error.downcast_mut::<ResponseFailure>() {
+        if let Some(failure) = ResponseFailure::from_error(&error) {
             failure.include_retry_time(prior_elapsed);
         }
         error.context(format!("provider request failed after {attempts} attempts"))
@@ -325,7 +338,8 @@ async fn attempt(
             event,
             Event::Item(_) | Event::ToolStart { .. } | Event::ToolEnd { .. }
         );
-        committed |= output.send(event).is_ok() && effect;
+        committed |= effect;
+        let _ = output.send(event);
     };
     let result = {
         let run = if fallback {

@@ -458,6 +458,36 @@ async fn a_thought_summary_streams_as_reasoning_and_usage_counts_the_cache() {
     assert_eq!(response.usage.reasoning, 546);
 }
 
+#[tokio::test(start_paused = true)]
+async fn completed_finishes_before_late_events_or_transport_idle() {
+    use futures_util::{StreamExt, stream};
+
+    let provider = GoogleAi::api_key_for_test("test", "http://unused");
+    let (tx, _rx) = bruh_core::event::channel();
+    for (suffix, stall) in [(tool_call_turn(), false), (String::new(), true)] {
+        let reply = summary_turn("completed");
+        let bytes = bytes::Bytes::from(reply.strip_suffix(DONE).unwrap().to_owned() + &suffix);
+        let body = stream::iter([Ok(bytes)]).chain(stream::pending().take(usize::from(stall)));
+        let (items, usage, _) = provider
+            .interaction(
+                &request(HYDROGEN, &[], &[], None),
+                std::time::Instant::now(),
+                body,
+                &tx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(usage.input, 50);
+        assert_eq!(usage.output, 552);
+        assert!(matches!(items.last(), Some(Item::Message { text, .. }) if text == "17"));
+        assert!(
+            items
+                .iter()
+                .all(|item| !matches!(item, Item::ToolCall { .. }))
+        );
+    }
+}
+
 #[tokio::test]
 async fn incomplete_failed_truncated_and_error_frame_streams_fail() {
     let items = [user("hi")];

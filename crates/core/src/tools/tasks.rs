@@ -251,15 +251,20 @@ mod tests {
         original.metadata.computer = Some("devbox".into());
         let expected = original.clone();
         let id = tasks.spawn("read", "{}", async move { original });
-        let out = call(
-            &TasksTool(tasks.clone()),
-            json!({"action": "collect", "id": tasks.public_id(id)}),
-        )
-        .await;
+        let args = json!({"action": "collect", "id": tasks.public_id(id)});
+        let t = TasksTool(tasks);
+        let out = call(&t, args.clone()).await;
         assert_eq!(out.text, content);
         assert_eq!(out.output_kind, expected.output_kind);
         assert_eq!(out.metadata, expected.metadata);
         assert!(out.elapsed.is_some());
+
+        let again = call(&t, args).await;
+        assert_eq!(
+            again.code_value(true).unwrap(),
+            out.code_value(true).unwrap()
+        );
+        assert_eq!(again, out);
     }
 
     #[tokio::test]
@@ -268,18 +273,17 @@ mod tests {
         let original = Done::json(json!({"answer": 42}));
         let expected = original.text.clone();
         let id = tasks.spawn("typed", "{}", async move { original });
-        let out = call(
-            &TasksTool(tasks.clone()),
-            json!({"action": "collect", "id": tasks.public_id(id)}),
-        )
-        .await;
+        let args = json!({"action": "collect", "id": tasks.public_id(id)});
+        let t = TasksTool(tasks);
+        let out = call(&t, args.clone()).await;
         assert_eq!(out.text, expected);
         assert_eq!(out.output_kind, crate::tool::OutputKind::Json);
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&out.text).unwrap(),
-            json!({"answer": 42})
-        );
+        assert_eq!(out.code_value(true).unwrap(), json!({"answer": 42}));
         assert!(out.elapsed.is_some());
+
+        let again = call(&t, args).await;
+        assert_eq!(again.code_value(true).unwrap(), json!({"answer": 42}));
+        assert_eq!(again, out);
     }
 
     /// The blocking form is the model's only way to wait.

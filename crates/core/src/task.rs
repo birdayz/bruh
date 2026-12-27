@@ -15,7 +15,7 @@ use tokio::time::Instant;
 
 use crate::event::{Event, EventTx};
 use crate::inbox::Inbox;
-use crate::tool::Done;
+use crate::tool::{Done, OutputKind};
 
 pub mod output;
 
@@ -1522,14 +1522,17 @@ impl Tasks {
     }
 
     /// What collecting a task whose result is gone returns: a background
-    /// task's collected result again, said to be so, or why there is none.
+    /// task's collected result again, or why there is none.
     fn collected_again(task: &Task) -> Done {
         if let Some(before) = &task.collected {
             let mut again = before.clone();
-            again.text = format!(
-                "(task {} was collected before; this is its result again)\n{}",
-                task.public_id, before.text
-            );
+            // JSON and raw reads depend on the exact body bytes.
+            if again.output_kind == OutputKind::Text {
+                again.text = format!(
+                    "(task {} was collected before; this is its result again)\n{}",
+                    task.public_id, before.text
+                );
+            }
             return again;
         }
         Self::unavailable(task)

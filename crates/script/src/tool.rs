@@ -124,9 +124,7 @@ impl bruh_core::tool::ToolRenderer for TypeScriptTool {
         let source = args.get("source")?.as_str()?.to_owned();
         let envelope: serde_json::Value = serde_json::from_str(&done.text).unwrap_or_default();
         let result = envelope.get("result").unwrap_or(&envelope);
-        let value = result
-            .get("value")
-            .map(|value| crate::result::fit(value, 32 * 1024));
+        let value = result.get("value").map(crate::result::fit);
         let logs = result
             .get("logs")
             .and_then(serde_json::Value::as_array)

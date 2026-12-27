@@ -133,7 +133,8 @@ reasoning (with the signature as opaque data), text and tool calls.
 `requires_action` succeed, `incomplete` is an output-limit failure, anything
 else fails; a stream that ends without it is a retryable interruption. Usage
 maps `total_input_tokens` (including cached), `total_cached_tokens`, and output
-plus `total_thought_tokens`.
+plus `total_thought_tokens`. Interactions stops reading at this event without
+waiting for a peer close or processing later events.
 
 ### `api: generate_content`
 
@@ -165,7 +166,11 @@ an output-limit failure, any other reason fails, `promptFeedback.blockReason`
 fails, and a stream without a finish reason is a retryable interruption. Usage
 maps `promptTokenCount` (including cached), `cachedContentTokenCount`, and
 `candidatesTokenCount` plus `thoughtsTokenCount`. Refusals are classified as
-for Interactions.
+for Interactions. An empty `finishReason` is not terminal. A nonempty reason
+freezes the response items. It ends the stream immediately when the event also
+carries usage; otherwise the next event may supply usage alone, with an absolute
+one-second read limit. EOF, timeout, or other trailing data cannot change the
+stop reason or make the response retryable.
 
 ## Errors and quota
 
