@@ -189,14 +189,46 @@ async fn a_stage_without_a_sender_fact_still_advances_its_request_watermark() {
     first.agents.suspend(Duration::from_secs(5)).await;
     drop(first);
     drop(root);
+    let broken = journal.with_extension("jsonl.inbox").join("broken.json");
+    std::fs::write(&broken, b"not json").unwrap();
     let (writer, loaded) = bruh_session_store::open_unlisted(&journal).unwrap();
     let mut root = root_agent().with_session(writer);
     root.recover(loaded.records).unwrap();
     let second = life(provider, root.inbox(), &journal);
     let (reopened, failed) = second.agents.restore().await;
+    assert!(reopened.is_empty(), "{reopened:?}");
+    assert!(format!("{failed:?}").contains("durable inbox could not be read"));
+    assert!(second.agents.send(ROOT, "worker", "too soon").is_err());
+    std::fs::remove_file(broken).unwrap();
+    root.resume(root.records().to_vec()).unwrap();
+    let (reopened, failed) = second.agents.restore().await;
     assert_eq!(reopened, ["worker"], "{failed:?}");
     assert!(matches!(second.agents.send(ROOT, "worker", "new").unwrap(), Sent::Request { id: 42 }));
     idle(&second.agents).await;
+}
+
+#[tokio::test]
+async fn an_answer_still_pending_at_requester_reload_can_stage_in_the_same_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("root.jsonl");
+    let (provider, mut entered) = super::awaits::Gated::new(
+        serde_json::json!([{ "agent": "worker", "text": "Exact after reload." }]),
+        &["worker"],
+    );
+    let meta = Meta {
+        provider: bruh_core::Provider::id(&*provider), model: "mock-1".into(),
+        cwd: dir.path().display().to_string(),
+    };
+    let mut root = root_agent().with_session(bruh_session_store::create_unlisted(&journal, &meta).unwrap());
+    let first = life(provider.clone(), root.inbox(), &journal);
+    first.agents.create(ROOT, create_request("worker")).await.unwrap();
+    let answer = first.agents.ask(ROOT, "worker", "work").unwrap();
+    super::awaits::entered(&mut entered, "worker").await;
+    root.resume(root.records().to_vec()).unwrap();
+    provider.open("worker");
+    let text = tokio::time::timeout(Duration::from_secs(30), answer).await.unwrap().unwrap();
+    assert_eq!(text, "Exact after reload.");
+    assert!(root.inbox().is_empty());
 }
 
 #[tokio::test]

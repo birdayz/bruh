@@ -136,6 +136,8 @@ struct Queue {
     putting: HashMap<String, Putting>,
     owned_replies: std::collections::BTreeSet<String>,
     reply_inventory_unknown: bool,
+    /// A keyed reply can cross reload generations, never this boundary.
+    reply_generation_floor: u64,
     staged_replies: HashMap<String, Stored>,
     delivery: crate::delivery::Ledger,
     messages: crate::messaging::Ledger,
@@ -1049,7 +1051,11 @@ impl Inbox {
     pub fn stage_durable_reply(&self, generation: u64, key: &str, text: String) -> anyhow::Result<()> {
         let store = {
             let mut queue = self.inner.queue.lock().unwrap();
-            anyhow::ensure!(queue.generation == generation, "the requester changed conversations");
+            anyhow::ensure!(
+                (queue.reply_generation_floor..=queue.generation).contains(&generation),
+                "the requester changed conversations"
+            );
+            let generation = queue.generation;
             let store = queue.durable.clone().ok_or_else(|| anyhow::anyhow!("the requester has no durable inbox"))?;
             anyhow::ensure!(!queue.putting.contains_key(key), "reply put already in progress");
             queue.putting.insert(key.to_owned(), Putting { store: store.clone(), generation, restored_input: None });
@@ -1079,7 +1085,7 @@ impl Inbox {
         let mut queue = self.inner.queue.lock().unwrap();
         // A live stage survives only same-journal reloads; replacement clears
         // it, so an older generation may enqueue only its own retained key.
-        if queue.generation < generation { return None; }
+        if !(queue.reply_generation_floor..=queue.generation).contains(&generation) { return None; }
         let stored = queue.staged_replies.remove(key)?;
         let generation = queue.generation;
         queue.revision += 1;
@@ -1346,6 +1352,7 @@ impl Inbox {
             queue.owned_replies.clear();
             queue.staged_replies.clear();
             queue.reply_inventory_unknown = false;
+            queue.reply_generation_floor = queue.generation;
         }
         queue.messages.live = true;
         queue.revision += 1;

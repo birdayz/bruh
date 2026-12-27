@@ -618,7 +618,9 @@ awaited deletion replies ahead of the tombstone.
 - **Owed after the turn ended.** A child that is not working but still owes
   replies uses the legacy last-turn fallback only when no staged reply or
   acceptance exists in the requester journal. A requester
-  that could not be reopened keeps the reply owed for the next executor.
+  that could not be reopened keeps the reply owed for the next executor. An
+  unreadable ancestor inbox defers worker reopening, including continued turns
+  and the request-number allocator, until the inventory can be reconciled.
 - **Suspension.** `Agents::suspend(grace)` is the shutdown for a host whose
   agents another executor continues. It ends every child's driver with
   `Agent::suspend`: a running turn is dropped, only `Suspended` is recorded (a

@@ -1325,10 +1325,12 @@ impl Agents {
     /// What a reopened agent still owes its requesters (RFC 0035), after
     /// `recovery` of its journal.
     ///
-    /// A request the cut-off turn had accepted is answered when that turn, now
-    /// continued, ends. One a finished (or given-up) turn left unanswered,
-    /// because the host exited before delivering, is answered now from that
-    /// turn's outcome, once per requester. An unanswered request still queued
+    /// Recipient-owned stages are acknowledged without reconstructing the reply.
+    /// An unreadable ancestor inbox defers opening the worker: neither its
+    /// allocator nor a continued turn can proceed with an incomplete inventory.
+    /// Otherwise a request accepted by a cut-off turn is carried into its
+    /// continuation; an unfinished delivery from a finished turn falls back
+    /// to that turn's recorded outcome, once per requester. An unanswered request still queued
     /// in the durable inbox runs as it would have. Nobody awaits any of them any more
     /// (an `Answer` lived in the dead process), so replies go to inboxes.
     fn recovered_requests(
@@ -1348,7 +1350,9 @@ impl Agents {
         owed.highest = replied.last().copied().unwrap_or(0);
         if let Some(prefix) = durable_reply_prefix(agent) {
             let table = self.shared.table.lock().unwrap();
-            for inbox in table.root.iter().chain(table.slots.iter().map(|slot| &slot.inbox)) {
+            let ancestors = table.slots.iter().filter(|slot| is_descendant(&table, name, &slot.spec.name));
+            for inbox in table.root.iter().chain(ancestors.map(|slot| &slot.inbox)) {
+                anyhow::ensure!(inbox.reply_inventory_known(), "cannot restore {name}: a requester’s durable inbox could not be read");
                 owed.highest = owed.highest.max(inbox.reply_watermark(&prefix));
             }
         }
@@ -1387,11 +1391,7 @@ impl Agents {
         for id in &staged {
             agent.record_fact(bruh_core::durable::Fact::Replied { id: id.to_string() })?;
         }
-        {
-            let table = self.shared.table.lock().unwrap();
-            accepted.retain(|(id, from)| !staged.contains(id) &&
-                inbox_of(&table, from).is_none_or(|inbox| inbox.reply_inventory_known()));
-        }
+        accepted.retain(|(id, _)| !staged.contains(id));
         // A request held for a task its journal still has open, its notice
         // not delivered, keeps waiting for it: that task, restored, still
         // ends with a notice (lost, or its reattached completion) that wakes
