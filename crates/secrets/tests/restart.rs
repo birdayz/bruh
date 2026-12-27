@@ -86,6 +86,13 @@ async fn a_call_with_a_secret_leaves_no_spool_to_reattach() {
     // Recovery runs a started command again only if this holds.
     assert!(!bruh_core::spool::ran_here(&journal, "c1"));
 
+    let args = json!({ "command": format!("echo {handle}"), "background": true });
+    let done = scope("c3")
+        .enter(approved(&first, &wrap(&first, Arc::new(Bash::default())), args))
+        .await;
+    assert!(done.is_error && done.text.contains("blocked"), "{}", done.text);
+    assert!(!bruh_core::spool::ran_here(&journal, "c3"));
+
     // A command without a secret keeps its spool.
     let ctx = ToolCtx {
         cwd: std::env::temp_dir(),
@@ -154,6 +161,14 @@ async fn a_blocked_result_deletes_every_overflow_file() {
     .await;
     assert_eq!(files.len(), 1, "{files:?}");
     assert!(!files[0].exists(), "{files:?}");
+
+    // A stream of its own past the cap: stderr's file too.
+    let files = blocked_files(|handle| {
+        format!("echo {handle}; head -c 100000 /dev/zero | tr '\\0' x >&2")
+    })
+    .await;
+    assert_eq!(files.len(), 2, "{files:?}");
+    assert!(files.iter().all(|file| !file.exists()), "{files:?}");
 }
 
 #[tokio::test]

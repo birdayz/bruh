@@ -116,10 +116,9 @@ pub fn dir_name(call_id: &str) -> String {
 
 /// Whether call `call_id` provably ran on this machine under a supervisor:
 /// its own spool or its task's is in the `.calls` of the journal at
-/// `journal`. No spool proves only that it never ran *here*: it may have run
-/// on a computer the agent was attached to.
-/// A call that ran with secrets kept none and reads as not ran here, which
-/// recovery answers as lost too.
+/// `journal`. No spool does not prove the call never ran: it may have run on a
+/// computer the agent was attached to, or here with secrets, which keeps none.
+/// Recovery answers both as lost.
 pub fn ran_here(journal: &Path, call_id: &str) -> bool {
     let calls = calls_dir(journal);
     task_spools(call_id)
