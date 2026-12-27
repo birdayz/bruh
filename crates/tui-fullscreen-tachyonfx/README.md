@@ -4,7 +4,7 @@
 terminal stays inline. Ratatui draws the viewport; tachyonfx adds short effects.
 
 Markdown links in assistant messages use native terminal hyperlinks (OSC 8).
-In Foot, press Ctrl-Shift-I to choose a link. Copying text keeps the label.
+Use your terminal's link picker to open them. Copying text keeps the label.
 
 Ctrl-G or `:panel` toggles live session sections, beside the transcript on wide
 screens and over it on narrow ones. Scroll the panel with Alt-↑/↓ or the wheel
