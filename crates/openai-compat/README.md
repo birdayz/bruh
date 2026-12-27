@@ -8,9 +8,8 @@ file and the doc comments in `src/` specify what is particular to this provider.
 
 `Settings` is a public, deserializable configuration with optional `base_url`,
 `api_key`, and `model` string fields, plus optional `extra_headers`,
-`efforts`, `context_window`, and `max_request_bytes`; unknown fields are
-rejected. Explicit `context_window` and `max_request_bytes` must be positive
-integers.
+`efforts`, and `context_window`; unknown fields are rejected. An explicit
+`context_window` must be a positive integer.
 `OpenAiCompat::from_settings(settings)` applies those explicit values using the
 existing builders. Explicit values must not be blank (including whitespace-only
 strings), and `base_url` must be an absolute HTTP or HTTPS URL. Validation is
@@ -92,9 +91,8 @@ advertised tools and `ToolCall` history.
   `context_window` (asked before every request) returns `None` without asking
   again for 5 minutes; listing the models always asks.
 - **Request limits:** None are declared by default because the servers behind
-  this protocol differ. Setting `max_request_bytes` declares
-  `RequestLimits { bytes: Some(max_request_bytes), ..Default::default() }` so
-  compaction and image fitting stay under gateway payload limits.
+  this protocol differ. The shared `max_request_bytes` instance setting
+  ([configuration](../../docs/specs/configuration.md)) sets a gateway's.
 
 ## Timeouts, SSE framing, and retries
 

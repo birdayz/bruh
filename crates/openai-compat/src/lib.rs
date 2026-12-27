@@ -14,8 +14,7 @@ use async_trait::async_trait;
 use bruh_core::event::EventTx;
 use bruh_core::headers::HeaderTemplates;
 use bruh_core::provider::{
-    EffortOptions, Interrupted, Provider, Request, RequestLimits, Response,
-    is_retryable_interrupted, sse,
+    EffortOptions, Interrupted, Provider, Request, Response, is_retryable_interrupted, sse,
 };
 use futures_util::StreamExt;
 
@@ -53,8 +52,6 @@ pub struct Settings {
     /// Explicit context window in tokens for every model of this instance.
     /// Overrides any window advertised by `/models`.
     pub context_window: Option<u64>,
-    /// Encoded request byte limit for compaction and image fitting.
-    pub max_request_bytes: Option<u64>,
 }
 
 /// Configured reasoning efforts, sent as `reasoning_effort`.
@@ -81,7 +78,6 @@ pub struct OpenAiCompat {
     extra_headers: HeaderTemplates,
     efforts: EffortOptions,
     context_window: Option<u64>,
-    max_request_bytes: Option<u64>,
     models: tokio::sync::Mutex<Option<Vec<ModelEntry>>>,
     catalog_timeout: Duration,
     /// Why the last `/models` load failed; see [`Provider::catalog_error`].
@@ -148,7 +144,6 @@ impl OpenAiCompat {
             extra_headers: HeaderTemplates::default(),
             efforts: EffortOptions::default(),
             context_window: None,
-            max_request_bytes: None,
             models: tokio::sync::Mutex::new(None),
             catalog_timeout: CATALOG_TIMEOUT,
             catalog_error: std::sync::Mutex::new(None),
@@ -187,14 +182,10 @@ impl OpenAiCompat {
         if settings.context_window == Some(0) {
             bail!("openai-compat: `context_window` must be greater than 0");
         }
-        if settings.max_request_bytes == Some(0) {
-            bail!("openai-compat: `max_request_bytes` must be greater than 0");
-        }
         let mut provider = Self::new();
         provider.extra_headers = extra_headers;
         provider.efforts = efforts;
         provider.context_window = settings.context_window;
-        provider.max_request_bytes = settings.max_request_bytes;
         if let Some(base_url) = settings.base_url {
             provider = provider.with_base_url(base_url);
         }
@@ -403,13 +394,6 @@ impl Provider for OpenAiCompat {
             .into_iter()
             .find(|entry| entry.id == model)
             .and_then(|entry| entry.context_window)
-    }
-
-    async fn request_limits(&self, _model: &str) -> RequestLimits {
-        RequestLimits {
-            bytes: self.max_request_bytes,
-            ..Default::default()
-        }
     }
 
     /// Set when `/models` fails, with the status, the server's message and,

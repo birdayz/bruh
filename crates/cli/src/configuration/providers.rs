@@ -2,14 +2,16 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::num::NonZeroU64;
 use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
 use bruh_config::Config;
 use bruh_core::provider::{Instance, Provider, ProviderId, ProviderLogin, Providers};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 pub(super) mod builtins;
 mod live;
@@ -133,7 +135,11 @@ impl ProviderKinds {
                 let value = instances
                     .get(&id.name)
                     .with_context(|| format!("provider `{id}` is not configured"))?;
-                serde_json::to_value(value).with_context(|| settings_context(id))
+                let (_, settings) = serde_json::to_value(value)
+                    .map_err(Into::into)
+                    .and_then(SharedSettings::split)
+                    .with_context(|| settings_context(id))?;
+                Ok(settings)
             }
             None if id.is_default() && kind.has_default() => Ok(Value::Null),
             None => bail!("provider `{id}` is not configured"),
@@ -442,6 +448,33 @@ impl<S: DeserializeOwned + 'static> Registration for ProviderKind<S> {
     }
 }
 
+/// Settings every provider kind takes, written beside the kind's own keys.
+/// Split off before the kind decodes the rest: serde cannot combine `flatten`
+/// with `deny_unknown_fields`, and both halves reject unknown keys.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct SharedSettings {
+    max_request_bytes: Option<NonZeroU64>,
+}
+
+impl SharedSettings {
+    const KEYS: [&str; 1] = ["max_request_bytes"];
+
+    fn split(mut settings: Value) -> Result<(Self, Value)> {
+        let mut shared = Map::new();
+        if let Value::Object(own) = &mut settings {
+            for key in Self::KEYS {
+                if let Some(value) = own.remove(key) {
+                    shared.insert(key.into(), value);
+                }
+            }
+        }
+        let shared = serde_json::from_value(Value::Object(shared))
+            .with_context(|| format!("invalid {}", Self::KEYS.join(" or ")))?;
+        Ok((shared, settings))
+    }
+}
+
 pub(super) fn decode_settings<S: DeserializeOwned>(settings: Value) -> Result<S> {
     let settings = if settings.is_null() {
         Value::Object(Default::default())
@@ -460,6 +493,8 @@ fn build_instance(
     id: ProviderId,
     settings: Value,
 ) -> Result<Arc<dyn Provider>> {
+    let (shared, settings) =
+        SharedSettings::split(settings).with_context(|| settings_context(&id))?;
     let provider = kind
         .build(&id, settings)
         .with_context(|| settings_context(&id))?;
@@ -468,7 +503,8 @@ fn build_instance(
         "provider `{id}` factory returned kind `{}`",
         provider.kind()
     );
-    let instance = Instance::new(id.name, provider);
+    let instance =
+        Instance::new(id.name, provider).with_max_request_bytes(shared.max_request_bytes);
     Ok(Arc::new(if kind.has_interactive() {
         instance.with_readiness_guard()
     } else {
