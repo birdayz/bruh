@@ -168,6 +168,69 @@ fn esc_in_the_idle_composer_cancels_maintenance() {
 }
 
 #[test]
+fn fullscreen_footer_uses_turn_deltas_and_keeps_zero_fields_on_resize() {
+    use bruh_tui::link::{Change, News};
+    let mut app = app();
+    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+    let send = |app: &mut App, news| app.news(news, Default::default);
+    let finish = |cost: pb::Cost| {
+        News::Root(Change::TurnEnded(Box::new(pb::TurnEnded {
+            cost: cost.into(),
+            ..Default::default()
+        })))
+    };
+    send(&mut app, News::Started(1));
+    send(
+        &mut app,
+        finish(pb::Cost {
+            steps: 1,
+            fresh_input: 100,
+            output: 10,
+            ..Default::default()
+        }),
+    );
+    let first = draw(&mut app, &mut terminal);
+    assert!(first.contains("1 step · 0 tools · 100 in · 0 cached · 10 out"));
+    assert!(!first.contains("Done"));
+    send(&mut app, News::Started(2));
+    send(
+        &mut app,
+        News::Root(Change::Entry(Box::new(pb::Entry {
+            kind: Some(
+                pb::ToolResult {
+                    id: "tool".into(),
+                    ..Default::default()
+                }
+                .into(),
+            ),
+            ..Default::default()
+        }))),
+    );
+    send(
+        &mut app,
+        finish(pb::Cost {
+            steps: 4,
+            fresh_input: 200,
+            cached_input: 300,
+            cache_write: 20,
+            output: 50,
+            ..Default::default()
+        }),
+    );
+    for width in [100, 32] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 25)).unwrap();
+        let text = draw(&mut app, &mut terminal)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            text.contains("3 steps · 1 tool · 420 in · 300 cached · 40 out"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn streamed_reasoning_text_and_tool_settle_in_place() {
     use bruh_tui::link::{Change, News};
 
