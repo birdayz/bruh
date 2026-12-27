@@ -23,6 +23,8 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
+use bruh_core::plugin::PluginInput;
+
 use crate::{Agents, Entry, Life, ROOT, check_life, deliver, inbox_of};
 
 /// Why an awaited request has no answer: the text its inbox reply would have
@@ -42,7 +44,7 @@ impl std::error::Error for Unanswered {}
 /// Where one awaited request's outcome is decided: shared by the [`Answer`]
 /// and the request it answers.
 #[derive(Default)]
-pub(crate) struct Cell(Mutex<State>);
+pub(crate) struct Cell(Mutex<State>, Mutex<Option<String>>);
 
 #[derive(Default)]
 enum State {
@@ -96,7 +98,18 @@ impl Waiter {
     /// Resolve the answer with this outcome. `false` when nothing holds it any
     /// more, and the outcome belongs in the requester's inbox.
     pub(crate) fn offer(&mut self, outcome: Result<&str, &str>) -> bool {
-        self.cell.take().is_some_and(|cell| cell.offer(outcome))
+        self.offer_prepared(outcome, None)
+    }
+
+    pub(crate) fn offer_prepared(
+        &mut self,
+        outcome: Result<&str, &str>,
+        key: Option<String>,
+    ) -> bool {
+        self.cell.take().is_some_and(|cell| {
+            *cell.1.lock().unwrap() = key;
+            cell.offer(outcome)
+        })
     }
 }
 
@@ -163,6 +176,7 @@ impl Answer {
     /// Where an answer taken by a script goes if that script cannot return it.
     pub(crate) fn settle(&self) -> Settle {
         Settle {
+            cell: self.cell.clone(),
             agents: self.agents.clone(),
             generation: self.generation,
             agent: self.agent.clone(),
@@ -210,12 +224,13 @@ impl Drop for Answer {
             let text = match &outcome {
                 Ok(text) | Err(text) => text,
             };
+            let key = self.cell.1.lock().unwrap().clone();
             self.agents.late_reply(
                 self.generation,
                 &self.requester,
                 self.requester_life,
                 &self.agent,
-                self.request,
+                (self.request, key.as_deref()),
                 text,
             );
         }
@@ -224,6 +239,7 @@ impl Drop for Answer {
 
 /// Fallback delivery for the answer a failed script already took.
 pub(crate) struct Settle {
+    cell: Arc<Cell>,
     agents: Agents,
     generation: u64,
     agent: String,
@@ -233,17 +249,22 @@ pub(crate) struct Settle {
 }
 
 impl bruh_core::execution::Settle for Settle {
+    fn durable_reply_key(&self) -> Option<String> {
+        self.cell.1.lock().unwrap().clone()
+    }
+
     fn lost(self: Box<Self>, value: Result<serde_json::Value, String>) {
         let text = match value {
             Ok(serde_json::Value::String(text)) | Err(text) => text,
             Ok(other) => other.to_string(),
         };
+        let key = self.cell.1.lock().unwrap().clone();
         self.agents.late_reply(
             self.generation,
             &self.requester,
             self.requester_life,
             &self.agent,
-            self.request,
+            (self.request, key.as_deref()),
             &text,
         );
     }
@@ -316,15 +337,31 @@ impl Agents {
         requester: &str,
         requester_life: Option<Life>,
         agent: &str,
-        request: u64,
+        identity: (u64, Option<&str>),
         text: &str,
     ) {
+        let (request, key) = identity;
         let table = self.shared.table.lock().unwrap();
         if table.generation != generation || check_life(&table, requester, requester_life).is_err()
         {
             return;
         }
         if let Some(inbox) = inbox_of(&table, requester) {
+            if let Some(key) = key {
+                let mut input = PluginInput::new(
+                    format!("{}\n{text}", crate::reply_header(agent, &[request])),
+                    Vec::new(),
+                );
+                input.origin = Some(bruh_core::item::MessageOrigin::Agent);
+                input.answer_optional = true;
+                let target = if requester == ROOT {
+                    table.root_generation
+                } else {
+                    inbox.snapshot().generation
+                };
+                inbox.push_durable_reply(target, key, input);
+                return;
+            }
             deliver(
                 &inbox,
                 format!("{}\n{text}", crate::reply_header(agent, &[request])),

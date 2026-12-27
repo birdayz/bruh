@@ -118,6 +118,52 @@ async fn replies_and_notes_to_a_busy_root_survive_reopening_it_from_its_journal(
 }
 
 #[tokio::test]
+async fn a_reply_observed_before_requester_commit_is_recovered_exactly() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("root.jsonl");
+    let provider = script(serde_json::json!([
+        { "agent": "worker", "text": "The first terminal payload." },
+        { "agent": "worker", "text": "A later unrelated answer." },
+    ]));
+    let meta = Meta {
+        provider: bruh_core::Provider::id(&*provider),
+        model: "mock-1".into(),
+        cwd: dir.path().display().to_string(),
+    };
+    let root =
+        root_agent().with_session(bruh_session_store::create_unlisted(&journal, &meta).unwrap());
+    let first = life(provider, root.inbox(), &journal);
+    first
+        .agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
+    let answer = first.agents.ask(ROOT, "worker", "first").unwrap();
+    let id = answer.request();
+    assert_eq!(answer.await.unwrap(), "The first terminal payload.");
+    first.agents.send(ROOT, "worker", "later").unwrap();
+    idle(&first.agents).await;
+    assert_eq!(root.inbox().pending_users().len(), 1);
+    first.agents.suspend(Duration::from_secs(5)).await;
+    drop(first);
+    drop(root);
+
+    let (writer, loaded) = bruh_session_store::open_unlisted(&journal).unwrap();
+    let mut root = root_agent().with_session(writer);
+    root.recover(loaded.records).unwrap();
+    let second = life(script(serde_json::json!([])), root.inbox(), &journal);
+    let (reopened, failed) = second.agents.restore().await;
+    assert_eq!(reopened, ["worker"], "{failed:?}");
+    assert_eq!(
+        root.inbox().pending_users(),
+        [
+            "[reply from worker to #2]\nA later unrelated answer.".to_owned(),
+            format!("[reply from worker to #{id}]\nThe first terminal payload."),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_suspended_child_continues_after_restart_and_replies_once() {
     let dir = tempfile::tempdir().unwrap();
     let journal = dir.path().join("sessions").join("root.jsonl");

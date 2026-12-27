@@ -1276,6 +1276,8 @@ pub struct Done {
     /// Proposed durable facts, accepted atomically with this immediate result.
     pub records: Vec<crate::plugin::PluginRecord>,
     pub(crate) records_owner: Option<String>,
+    /// Reply acknowledgements carried with this result, not its receipt.
+    pub(crate) taken_reply_keys: Vec<String>,
     pub(crate) execution_trace: Vec<ExecutionCall>,
     pub(crate) execution_omitted: OmittedCalls,
     /// What the call did beyond its text: files a coordinator's execution
@@ -1765,6 +1767,7 @@ impl Done {
             metadata: ResultMetadata::default(),
             records: Vec::new(),
             records_owner: None,
+            taken_reply_keys: Vec::new(),
             execution_trace: Vec::new(),
             execution_omitted: OmittedCalls::default(),
             effects: None,
@@ -1785,6 +1788,7 @@ impl Done {
             metadata: ResultMetadata::default(),
             records: Vec::new(),
             records_owner: None,
+            taken_reply_keys: Vec::new(),
             execution_trace: Vec::new(),
             execution_omitted: OmittedCalls::default(),
             effects: None,

@@ -862,6 +862,9 @@ impl Invocation {
                     .with_activity(activity);
                 collected.done.clear();
                 let mut done = validate_done(done, &catalog, &name);
+                if !done.is_error {
+                    done.taken_reply_keys = handoffs.durable_reply_keys();
+                }
                 let mut diffs = host.changes.lock().unwrap().diffs(&host.invocation.cwd);
                 for diff in collected.remote_diffs.drain(..) {
                     if diffs.len() >= 64 {

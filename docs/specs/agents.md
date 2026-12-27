@@ -584,15 +584,21 @@ A session with no journal (`--no-session`) runs agents in memory only.
 says whether it is working and which requests it still owes: accepting a
 request records `RequestAccepted{from, id}` in the same batch as the input
 (requests are queued with `Inbox::push_request`, so they also wait in the
-child's durable inbox until accepted); delivering its reply records
-`Replied{id}`, after the delivery. The request `id` is the number in
-`[request #N from X]`. Notes and replies are ordinary agent-origin input, kept
-in the recipient's durable inbox, the root's included (`Inbox::push_plugin_for`
-keeps one for the root's current conversation, not one for a conversation the
-root has since replaced, which is never delivered), so a restart while the
-recipient is mid-turn does not lose them. Delivery is at least once: an exit between the
-reply and `Replied` delivers it again on restore.
-Known gap: #110.
+child's durable inbox until accepted). The request `id` is the number in
+`[request #N from X]`. Before exposing an awaited terminal outcome, commit its exact
+success or failure text and destination to durable storage. A failed commit
+must not expose that outcome. Restore replays that immutable payload, not a
+newer turn's final or a guessed failure reason. Deletion stages an awaited
+terminal reply directly in the requester's durable inbox before offering it,
+because the deleted driver no longer owns an active turn.
+
+Delivering a reply to the requester's durable inbox or committing it as part of
+a durable result in the requester's journal acknowledges it. Resolving an
+in-memory waiter, observing a script value, or dropping a waiter does not by
+itself acknowledge it. Record `Replied{id}` only after durable acknowledgement;
+if the host exits first, restore sends the saved reply to the requester's inbox.
+Delivery is at least once; acknowledgement lost after durable delivery can
+produce a repeat. The reply never falls through to a replacement conversation.
 
 - **Restore** uses `Agent::recover`, not `resume`: a child that was mid-turn
   continues on its own (its driver starts on the runtime note recovery queues),
@@ -603,9 +609,9 @@ Known gap: #110.
   durable inbox run as usual. New request numbers continue past the restored
   request watermark, including numeric `Replied` IDs.
 - **Owed after the turn ended.** A child that is not working but still owes
-  replies (the host exited before delivering) delivers one reply per requester
-  on restore, from its last turn: its final response (`(no reply)` if blank),
-  `NAME was stopped`, or `NAME failed: …`, then records `Replied`. A requester
+  replies (the host exited before acknowledging) delivers the persisted
+  terminal payloads on restore. Journals that predate payload recording use
+  the legacy last-turn fallback when no terminal payload was recorded. A requester
   that could not be reopened keeps the reply owed for the next executor.
 - **Suspension.** `Agents::suspend(grace)` is the shutdown for a host whose
   agents another executor continues. It ends every child's driver with
@@ -618,7 +624,7 @@ Known gap: #110.
   versions could reuse that number for a different request. An already answered
   request whose durable input was not removed can replay. Known gap: #174.
 - Awaiting an `Answer` is in-process only. After a restart an owed reply goes to
-  the requester's inbox, as if its `Answer` had been released. Known gap: #110.
+  the requester's inbox, as if its `Answer` had been released.
 - **Held requests** ([above](#a-request-waits-for-the-task-its-turn-waits-on))
   record `RequestHeld{id, task}` after the turn that holds them ends. On
   restore, a child that is not working keeps an owed request held for a task

@@ -985,7 +985,15 @@ impl Agent {
         else {
             return;
         };
-        let accepted = crate::durable::Durable::fold(self.records()).accepted;
+        let fold = crate::durable::Durable::fold(self.records());
+        let mut taken = fold.taken_replies;
+        taken.extend(fold.accepted.iter().filter(|id| id.starts_with("agent-reply:")).cloned());
+        self.inbox.replace_taken_replies(taken);
+        let mut accepted = fold.accepted;
+        accepted.extend(self.records().iter().filter_map(|record| match record {
+            SessionRecord::Durable(crate::durable::Fact::ReplyTaken { key }) => Some(key.clone()),
+            _ => None,
+        }));
         if let Err(error) = self.inbox.restore_durable(store, &accepted) {
             self.durable_error = Some(format!(
                 "queued input from before the restart could not be restored: {}",
@@ -1046,7 +1054,7 @@ impl Agent {
         let (tx, _rx) = crate::event::channel();
         // Not through `commit_state`: this is no part of a turn and must never
         // start or end one.
-        if matches!(fact, crate::durable::Fact::RequestAccepted { .. }) {
+        if matches!(fact, crate::durable::Fact::RequestAccepted { .. } | crate::durable::Fact::ReplyPrepared(_)) {
             self.require_working_marker()?;
         }
         let records = [SessionRecord::Durable(fact)];
@@ -1400,6 +1408,7 @@ impl Agent {
                         metadata: metadata.clone(),
                         records: Vec::new(),
                         records_owner: None,
+                        taken_reply_keys: Vec::new(),
                         protocol_error: None,
                         execution_trace,
                         execution_omitted,
@@ -2364,6 +2373,7 @@ impl Agent {
         let omitted = std::mem::take(&mut out.execution_omitted);
         let facts = std::mem::take(&mut out.records);
         let owner = out.records_owner.take();
+        let taken_reply_keys = std::mem::take(&mut out.taken_reply_keys);
         let mut next = self.state.clone();
         let at = next.tool_finished(c.id.clone(), out)?;
         let mut records: Vec<_> = next.items()[at..]
@@ -2380,6 +2390,9 @@ impl Agent {
             }));
         }
         records.extend(facts.iter().cloned().map(SessionRecord::Plugin));
+        records.extend(taken_reply_keys.into_iter().map(|key| {
+            SessionRecord::Durable(crate::durable::Fact::ReplyTaken { key })
+        }));
         if !facts.is_empty() {
             let admitted = owner
                 .as_deref()
@@ -3296,6 +3309,9 @@ impl Agent {
                 SessionRecord::Durable(Fact::RequestAccepted { id, .. }) => {
                     self.owed.insert(id.clone());
                 }
+                SessionRecord::Durable(Fact::ReplyPrepared(reply)) => {
+                    self.owed.insert(reply.id.clone());
+                }
                 SessionRecord::Durable(Fact::Replied { id }) => {
                     self.owed.remove(id);
                 }
@@ -3471,6 +3487,9 @@ impl Agent {
             tx,
             |journal| {
                 task_table.confirm_facts(&tasks);
+                if journal.is_some() {
+                    self.inbox.confirm_taken_replies(records);
+                }
                 // Settled tasks are journaled now: their spools have nothing left
                 // to tell a later executor, even if the projection fails below.
                 if !tasks.spools.is_empty()
