@@ -387,8 +387,12 @@ does. Reasoning without an assistant answer or tool call is likewise not usable
 output, but an ordinary completed response that says nothing is distinguished
 from a failed or malformed response as described below. Malformed function-call items
 (missing or invalid IDs, names, or argument strings) fail decoding instead of
-silently disappearing beside otherwise valid prose; empty argument strings remain
-valid, and invalid JSON arguments are still reported as tool failures.
+silently disappearing beside otherwise valid prose. On wires requiring string arguments,
+an explicitly empty string is valid; receiving no argument string at all is not
+equivalent. Object-backed formats may use optional string deltas and normalize
+an omitted optional object to `{}`, but must not reinterpret a present native
+argument value of the wrong type as `{}`. Invalid JSON argument strings are
+still reported as tool failures.
 
 A model that stopped normally and said nothing is a *silent* failure
 (`ResponseFailure::silent`): a terminal success with the provider's ordinary,

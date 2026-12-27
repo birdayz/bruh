@@ -516,6 +516,53 @@ async fn interactions_only_classifies_measured_empty_normal_completion_as_silent
 }
 
 #[tokio::test]
+async fn malformed_interactions_calls_fail_beside_valid_text() {
+    let (tx, _rx) = bruh_core::event::channel();
+    let provider = GoogleAi::api_key_for_test("test", "http://unused");
+    for (step, delta) in [
+        (json!({"type":"function_call","arguments":{}}), None),
+        (json!({"type":"function_call","name":42,"arguments":{}}), None),
+        (json!({"type":"function_call","name":"read_file","arguments":"bad"}), None),
+        (json!({"type":"function_call","name":"read_file","arguments":{}}), Some(json!(5))),
+    ] {
+        let mut bytes = frame("step.start", json!({"index":0,"step":{"type":"model_output","content":[{"text":"ok"}]}}));
+        bytes += &frame("step.start", json!({"index":1,"step":step}));
+        if let Some(args) = delta {
+            bytes += &frame("step.delta", json!({"index":1,"delta":{"type":"arguments_delta","arguments":args}}));
+        }
+        bytes += &completed("requires_action", json!({"total_input_tokens":13,"total_output_tokens":5}));
+        let body = futures_util::stream::iter([Ok(bytes::Bytes::from(bytes))]);
+        let error = provider
+            .interaction(&request(HYDROGEN, &[], &[], None), std::time::Instant::now(), body, &tx)
+            .await.unwrap_err();
+        let failure = error.downcast_ref::<ResponseFailure>().unwrap();
+        assert_eq!((failure.usage().input, failure.usage().output), (13, 5));
+        assert!(format!("{error:#}").contains("malformed function_call"));
+        assert!(!is_retryable_interrupted(&error));
+    }
+}
+
+#[tokio::test]
+async fn interactions_arguments_delta_requires_an_open_call() {
+    let (tx, _rx) = bruh_core::event::channel();
+    let provider = GoogleAi::api_key_for_test("test", "http://unused");
+    for (index, reason) in [(0, "non-call step"), (1, "without an open call"), (2, "without an open call")] {
+        let bytes = [
+            frame("step.start", json!({"index":0,"step":{"type":"model_output","content":[{"text":"ok"}]}})),
+            frame("step.start", json!({"index":1,"step":{"type":"function_call","name":"read_file","arguments":{}}})),
+            frame("step.stop", json!({"index":1})),
+            frame("step.delta", json!({"index":index,"delta":{"type":"arguments_delta","arguments":"{}"}})),
+            completed("requires_action", json!({"total_input_tokens":13,"total_output_tokens":5})),
+        ].concat();
+        let body = futures_util::stream::iter([Ok(bytes::Bytes::from(bytes))]);
+        let error = provider
+            .interaction(&request(HYDROGEN, &[], &[], None), std::time::Instant::now(), body, &tx)
+            .await.unwrap_err();
+        assert!(format!("{error:#}").contains(reason));
+    }
+}
+
+#[tokio::test]
 async fn incomplete_failed_truncated_and_error_frame_streams_fail() {
     let items = [user("hi")];
     let incomplete = plan(|_, _| Reply::sse(summary_turn("incomplete"))).await;

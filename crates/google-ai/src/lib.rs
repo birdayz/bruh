@@ -930,7 +930,11 @@ impl GoogleAi {
         tx: &EventTx,
     ) -> Result<Turn> {
         let mut fold = wire::Fold::new(self.name(), req, started);
-        read_stream(&mut fold, bytes, tx, self.idle_timeout, self.name()).await?;
+        let result = read_stream(&mut fold, bytes, tx, self.idle_timeout, self.name()).await;
+        if let Some(error) = fold.malformed_call.take() {
+            return Err(Self::measured_call_error(error, fold.measured_usage, fold.usage, fold.ttft));
+        }
+        result?;
         let Some(status) = fold.completed.clone() else {
             return Err(Interrupted::new(
                 format!("{}: stream interrupted", self.name()),
@@ -975,7 +979,11 @@ impl GoogleAi {
         tx: &EventTx,
     ) -> Result<Turn> {
         let mut fold = generate::Fold::new(self.name(), req, started);
-        read_stream(&mut fold, bytes, tx, self.idle_timeout, self.name()).await?;
+        let result = read_stream(&mut fold, bytes, tx, self.idle_timeout, self.name()).await;
+        if let Some(error) = fold.malformed_call.take() {
+            return Err(Self::measured_call_error(error, fold.measured_usage, fold.usage, fold.ttft));
+        }
+        result?;
         let usage = fold.usage;
         let ttft = fold.ttft;
         if let Some(reason) = &fold.blocked {
@@ -1017,6 +1025,19 @@ impl GoogleAi {
         self.finish_turn((fold.finish(), usage, ttft), measured, false)
     }
 
+    fn measured_call_error(
+        error: anyhow::Error,
+        measured: bool,
+        usage: bruh_core::item::Usage,
+        ttft: Option<Duration>,
+    ) -> anyhow::Error {
+        if measured {
+            ResponseFailure::new(error.to_string(), usage, ttft).into()
+        } else {
+            error
+        }
+    }
+
     fn finish_turn(&self, turn: Turn, measured: bool, requires_call: bool) -> Result<Turn> {
         use bruh_core::item::Item;
 
@@ -1050,6 +1071,7 @@ trait StreamFold {
     fn event(&mut self, event: &serde_json::Value, tx: &EventTx) -> Result<()>;
     /// The terminal event arrived; no further output belongs to this response.
     fn ended(&self) -> bool;
+    fn has_malformed_call(&self) -> bool;
     fn awaits_usage(&self) -> bool {
         false
     }
@@ -1057,7 +1079,11 @@ trait StreamFold {
 
 impl StreamFold for wire::Fold {
     fn event(&mut self, event: &serde_json::Value, tx: &EventTx) -> Result<()> {
-        wire::Fold::event(self, event, tx)
+        self.event_for_accounting(event, tx)
+    }
+
+    fn has_malformed_call(&self) -> bool {
+        self.malformed_call.is_some()
     }
 
     fn ended(&self) -> bool {
@@ -1067,7 +1093,11 @@ impl StreamFold for wire::Fold {
 
 impl StreamFold for generate::Fold {
     fn event(&mut self, event: &serde_json::Value, tx: &EventTx) -> Result<()> {
-        generate::Fold::event(self, event, tx)
+        self.event_for_accounting(event, tx)
+    }
+
+    fn has_malformed_call(&self) -> bool {
+        self.malformed_call.is_some()
     }
 
     fn ended(&self) -> bool {
@@ -1139,11 +1169,11 @@ async fn read_stream(
     let interrupted = |cause: anyhow::Error| -> anyhow::Error {
         Interrupted::new(format!("{provider}: stream interrupted"), cause, true).into()
     };
-    let mut usage_deadline = None;
+    let mut accounting_deadline = None;
     loop {
         let now = tokio::time::Instant::now();
-        let deadline = usage_deadline.unwrap_or(now + idle_timeout);
-        if usage_deadline.is_some() && now >= deadline {
+        let deadline = accounting_deadline.unwrap_or(now + idle_timeout);
+        if accounting_deadline.is_some() && now >= deadline {
             return Ok(());
         }
         let chunk = match tokio::time::timeout_at(deadline, stream.next()).await {
@@ -1166,8 +1196,8 @@ async fn read_stream(
         }) {
             Ok(true) => return Ok(()),
             Ok(false) => {
-                if fold.awaits_usage() {
-                    usage_deadline.get_or_insert_with(|| {
+                if fold.awaits_usage() || fold.has_malformed_call() {
+                    accounting_deadline.get_or_insert_with(|| {
                         tokio::time::Instant::now() + idle_timeout.min(Duration::from_secs(1))
                     });
                 }

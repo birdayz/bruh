@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use bruh_core::event::{Event, EventTx};
 use bruh_core::item::{Item, Opaque, Role, Usage, short_hash};
 use bruh_core::provider::{
@@ -669,6 +669,24 @@ Upgrade to Google AI Ultra at {url}, or {API_KEY_HINT}."
 // Stream
 // ---------------------------------------------------------------------------
 
+/// Both Gemini APIs can omit the argument object, but an explicitly supplied
+/// non-object must never be treated as an empty argument object.
+pub(crate) fn function_call_fields<'a>(
+    call: &'a Value,
+    args_key: &str,
+    provider: &str,
+) -> Result<(&'a str, Option<&'a Value>)> {
+    let name = call["name"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty())
+        .with_context(|| format!("{provider}: malformed function_call: expected nonempty name"))?;
+    let args = call.get(args_key);
+    if args.is_some_and(|args| !args.is_object()) {
+        bail!("{provider}: malformed function_call: expected object arguments");
+    }
+    Ok((name, args))
+}
+
 enum Step {
     Thought {
         summary: String,
@@ -698,6 +716,7 @@ pub struct Fold {
     pub completed: Option<String>,
     pub usage: Usage,
     pub(crate) measured_usage: bool,
+    pub(crate) malformed_call: Option<anyhow::Error>,
     pub ttft: Option<Duration>,
 }
 
@@ -715,6 +734,7 @@ impl Fold {
             completed: None,
             usage: Usage::default(),
             measured_usage: false,
+            malformed_call: None,
             ttft: None,
         }
     }
@@ -724,17 +744,31 @@ impl Fold {
     }
 
     pub fn event(&mut self, event: &Value, tx: &EventTx) -> Result<()> {
+        self.event_for_accounting(event, tx)?;
+        self.malformed_call.take().map_or(Ok(()), Err)
+    }
+
+    /// After a malformed call, keep reading only for final accounting.
+    pub(crate) fn event_for_accounting(&mut self, event: &Value, tx: &EventTx) -> Result<()> {
         let index = event["index"].as_i64();
         match event["event_type"].as_str() {
-            Some("step.start") => {
-                if let Some(index) = index {
-                    self.start(index, &event["step"], tx);
-                }
+            Some("step.start") if self.malformed_call.is_none() => {
+                self.malformed_call = if let Some(index) = index {
+                    self.start(index, &event["step"], tx).err()
+                } else if event["step"]["type"] == "function_call" {
+                    Some(anyhow::anyhow!("{}: malformed function_call: missing step index", self.provider))
+                } else {
+                    None
+                };
             }
-            Some("step.delta") => {
-                if let Some(index) = index {
-                    self.delta(index, &event["delta"], tx);
-                }
+            Some("step.delta") if self.malformed_call.is_none() => {
+                self.malformed_call = if let Some(index) = index {
+                    self.delta(index, &event["delta"], tx).err()
+                } else if event["delta"]["type"] == "arguments_delta" {
+                    Some(anyhow::anyhow!("{}: malformed function_call: missing delta index", self.provider))
+                } else {
+                    None
+                };
             }
             Some("step.stop") => {
                 if let Some(index) = index {
@@ -765,7 +799,7 @@ impl Fold {
         Ok(())
     }
 
-    fn open_step(&mut self, index: i64, kind: &str, step: &Value) -> Option<usize> {
+    fn open_step(&mut self, index: i64, kind: &str, step: &Value) -> Result<Option<usize>> {
         let created = match kind {
             "thought" => Step::Thought {
                 summary: String::new(),
@@ -773,8 +807,9 @@ impl Fold {
             },
             "model_output" => Step::Text(String::new()),
             "function_call" => {
-                let name = step["name"].as_str().unwrap_or_default().to_string();
+                let (name, args) = function_call_fields(step, "arguments", &self.provider)?;
                 let provided = step["id"].as_str().filter(|id| !id.is_empty());
+                let name = name.to_string();
                 let duplicate = provided.is_some_and(|id| {
                     self.steps
                         .iter()
@@ -787,10 +822,8 @@ impl Fold {
                         format!("call_{}_{}", self.call_nonce, self.next_call)
                     }
                 };
-                let args = step["arguments"]
-                    .as_object()
-                    .filter(|args| !args.is_empty())
-                    .map(|args| Value::Object(args.clone()).to_string())
+                let args = args.filter(|a| a.as_object().is_some_and(|obj| !obj.is_empty()))
+                    .map(Value::to_string)
                     .unwrap_or_default();
                 if !args.is_empty() {
                     self.progress();
@@ -803,21 +836,21 @@ impl Fold {
                 }
             }
             // Server-side tool steps are never requested.
-            _ => return None,
+            _ => return Ok(None),
         };
         self.steps.push(created);
         let at = self.steps.len() - 1;
         self.open.insert(index, at);
-        Some(at)
+        Ok(Some(at))
     }
 
-    fn start(&mut self, index: i64, step: &Value, tx: &EventTx) {
+    fn start(&mut self, index: i64, step: &Value, tx: &EventTx) -> Result<()> {
         if self.open.contains_key(&index) {
-            return;
+            return Ok(());
         }
         let kind = step["type"].as_str().unwrap_or_default();
-        let Some(at) = self.open_step(index, kind, step) else {
-            return;
+        let Some(at) = self.open_step(index, kind, step)? else {
+            return Ok(());
         };
         let signature = step["signature"].as_str().map(str::to_string);
         match &mut self.steps[at] {
@@ -838,6 +871,7 @@ impl Fold {
         for text in texts {
             self.append(at, &text, tx);
         }
+        Ok(())
     }
 
     fn append(&mut self, at: usize, text: &str, tx: &EventTx) {
@@ -858,7 +892,7 @@ impl Fold {
         }
     }
 
-    fn delta(&mut self, index: i64, delta: &Value, tx: &EventTx) {
+    fn delta(&mut self, index: i64, delta: &Value, tx: &EventTx) -> Result<()> {
         let kind = delta["type"].as_str().unwrap_or_default();
         let at = match self.open.get(&index) {
             Some(at) => *at,
@@ -866,13 +900,16 @@ impl Fold {
                 // A delta before its step.start: infer the step from the delta.
                 let step_kind = match kind {
                     "text" => "model_output",
-                    "arguments_delta" => "function_call",
+                    "arguments_delta" => bail!(
+                        "{}: malformed function_call: arguments delta without an open call",
+                        self.provider
+                    ),
                     "thought_summary" | "thought_signature" => "thought",
-                    _ => return,
+                    _ => return Ok(()),
                 };
-                match self.open_step(index, step_kind, &Value::Null) {
+                match self.open_step(index, step_kind, &Value::Null)? {
                     Some(at) => at,
-                    None => return,
+                    None => return Ok(()),
                 }
             }
         };
@@ -902,15 +939,20 @@ impl Fold {
                 }
             }
             "arguments_delta" => {
-                if let Some(part) = delta["arguments"].as_str().filter(|p| !p.is_empty())
-                    && let Step::Call { args, .. } = &mut self.steps[at]
-                {
+                let part = delta["arguments"].as_str().with_context(|| {
+                    format!("{}: malformed function_call: expected string arguments delta", self.provider)
+                })?;
+                let Step::Call { args, .. } = &mut self.steps[at] else {
+                    bail!("{}: malformed function_call: arguments delta on a non-call step", self.provider);
+                };
+                if !part.is_empty() {
                     args.push_str(part);
                     self.progress();
                 }
             }
             _ => {}
         }
+        Ok(())
     }
 
     pub fn has_tool_calls(&self) -> bool {

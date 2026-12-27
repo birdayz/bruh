@@ -324,13 +324,9 @@ impl Accumulator {
             }
             return Err(fail(message));
         }
-        for call in self.tools.calls() {
-            if call.name.is_empty() {
-                return Err(fail(
-                    "deepseek: malformed function_call: expected nonempty name".into(),
-                ));
-            }
-        }
+        self.tools
+            .validate(PROVIDER)
+            .map_err(|error| fail(error.to_string()))?;
         let mut items = Vec::new();
         if !self.reasoning.is_empty() {
             items.push(Item::Reasoning {
@@ -377,6 +373,28 @@ fn usage(value: &Value) -> Option<&Value> {
 mod tests {
     use super::*;
     use bruh_core::provider::ToolSpec;
+
+    #[test]
+    fn omitted_call_arguments_differ_from_an_explicit_empty_string() {
+        let (tx, _rx) = bruh_core::event::channel();
+        let run = |args: Option<&str>| {
+            let mut acc = Accumulator::new("deepseek", Instant::now());
+            let mut function = json!({"name":"read"});
+            if let Some(args) = args {
+                function["arguments"] = json!(args);
+            }
+            acc.event(&json!({"choices":[{"delta":{"content":"ok","tool_calls":[{"index":0,"id":"call","function":function}]},"finish_reason":"tool_calls"}]}), &tx)
+                .unwrap();
+            acc
+        };
+        let error = run(None).finish().expect_err("missing arguments must fail");
+        assert!(format!("{error:#}").contains("arguments"));
+        let acc = run(Some(""));
+        let items = acc.finish().unwrap();
+        assert!(matches!(items.last(), Some(Item::ToolCall { args, .. }) if args.is_empty()));
+    }
+
+
 
     const TEXT: Shape = Shape { vision: false, max_output: None };
 

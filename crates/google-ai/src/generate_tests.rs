@@ -514,6 +514,44 @@ async fn generate_content_silence_preserves_separate_measurements() {
 }
 
 #[tokio::test]
+async fn malformed_generate_content_calls_fail_beside_valid_text() {
+    for (call, trailer) in [(json!({"args":{}}), false), (json!({"name":" ","args":{}}), false), (json!({"name":"read_file","args":123}), true)] {
+        let mut response = json!({"candidates":[{"content":{"parts":[{"text":"ok"},{"functionCall":call},{"text":"ignored"}]},"finishReason":"STOP"}]});
+        let reply = if trailer {
+            chunk(response) + &chunk(json!({"usageMetadata":usage()}))
+        } else {
+            response["usageMetadata"] = usage();
+            chunk(response)
+        };
+        let (provider, _) = generating(move || Reply::sse(reply.clone())).await;
+        let (result, events) = run(&provider, request(PRO, &[], &[], None)).await;
+        let error = result.err().expect("malformed calls must not execute");
+        let failure = error.downcast_ref::<ResponseFailure>().unwrap();
+        assert_eq!((failure.usage().input, failure.usage().output), (50, 552));
+        assert!(format!("{error:#}").contains("malformed function_call"));
+        assert!(!is_retryable_interrupted(&error));
+        assert!(!events.iter().any(|event| matches!(event, Event::TextDelta(text) if text == "ignored")));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unterminated_malformed_call_returns_its_validation_error() {
+    use futures_util::{StreamExt, stream};
+
+    let provider = GoogleAi::api_key_for_test("test", "http://unused");
+    let (tx, _rx) = bruh_core::event::channel();
+    let reply = chunk(json!({"candidates":[{"content":{"parts":[{"functionCall":{"name":"read_file","args":123}}]}}]}));
+    let body = stream::iter([Ok(bytes::Bytes::from(reply))]).chain(stream::pending());
+    let started = tokio::time::Instant::now();
+    let error = provider
+        .generation(&request(PRO, &[], &[], None), std::time::Instant::now(), body, &tx)
+        .await.unwrap_err();
+    assert!(error.to_string().contains("malformed function_call"));
+    assert!(!is_retryable_interrupted(&error));
+    assert_eq!(started.elapsed(), std::time::Duration::from_secs(1));
+}
+
+#[tokio::test]
 async fn truncated_refused_blocked_and_error_streams_fail() {
     let items = [user("hi")];
 
