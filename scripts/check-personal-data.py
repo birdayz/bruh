@@ -31,22 +31,32 @@ SKIPPED = (
     "crates/web/ui/public/licenses/",
 )
 
-HOME = re.compile(r"(?<![\w.])(?:/home|/Users)/([A-Za-z0-9_][A-Za-z0-9._-]*)")
+# A home path starts a word, or follows an escaped newline, return or tab (JSON
+# and source strings), a "./" or a file URL's host.
+HOME = re.compile(
+    r"(?:(?<![\w.])|(?<=\\[nrt])|(?<=file://localhost)|(?<=(?<![\w.])\.))"
+    r"(?:/home|/Users)/([A-Za-z0-9_][A-Za-z0-9._-]*)"
+)
+# A home directory as one path component, as tools name per-project directories.
+DASHED = re.compile(r"(?<![\w-])-(?:home|Users)-([A-Za-z0-9_]+)(?![A-Za-z0-9_])")
 MARKERS = [
-    # Tailscale's generated tailnet names: tail followed by hex digits, .ts.net.
-    (re.compile(r"\btail[0-9a-f]{4,}\.ts\.net\b"), "tailnet name"),
+    # Any ts.net name, generated or chosen, unless it says it is an example.
+    (re.compile(r"(?i)(?<![\w-])(?<![\w-]\.)(?![\w.-]*example)[\w-]+(?:\.[\w-]+)*\.ts\.net\b"), "tailnet name"),
+    # A generated tailnet name on its own: "tail" and four to six hex digits.
+    (re.compile(r"(?i)\btail(?=[a-f]*\d)[0-9a-f]{4,6}\b"), "tailnet name"),
     # Tailscale addresses (100.64.0.0/10) other than the documentation examples
-    # 100.64.0.x and 100.100.x.x (which includes Tailscale's own 100.100.100.100).
-    (re.compile(r"(?<![\d.])100\.(?!64\.0\.|100\.)(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?![\d.])"),
+    # 100.64.0.x and Tailscale's own 100.100.100.100.
+    (re.compile(r"(?<![\d.])100\.(?!64\.0\.|100\.100\.100(?!\d))(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?![\d.])"),
      "Tailscale address"),
     # A session's scratch directory is named by a hash.
-    (re.compile(r"\.bruh/scratch/[0-9a-f]{16,}"), "scratch directory"),
+    (re.compile(r"\.bruh/scratch/[0-9a-f]{16,}|\bscratch/[0-9a-f]{64}(?![0-9a-f])"),
+     "scratch directory"),
 ]
 
 
 def problems(line):
     """What in one line names a person or their machine."""
-    users = (m.group(1).rstrip(".") for m in HOME.finditer(line))
+    users = [m.group(1).rstrip(".") for p in (HOME, DASHED) for m in p.finditer(line)]
     found = [f"home path of {u!r}" for u in users if u not in PLACEHOLDER_USERS]
     return found + [what for pattern, what in MARKERS if pattern.search(line)]
 
@@ -56,15 +66,26 @@ def tracked():
     return [p for p in out.decode().split("\0") if p and not p.startswith(SKIPPED)]
 
 
+def lines_of(path):
+    """A tracked file's lines; none for a binary file: one with a NUL byte that
+    is not UTF-8 text."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except (FileNotFoundError, IsADirectoryError):
+        return []
+    try:
+        return data.decode("utf-8").splitlines()
+    except UnicodeDecodeError:
+        if b"\0" in data:
+            return []
+        return data.decode("utf-8", errors="replace").splitlines()
+
+
 def main():
     found = 0
     for path in tracked():
-        try:
-            with open(path, encoding="utf-8") as f:
-                lines = f.read().splitlines()
-        except (UnicodeDecodeError, FileNotFoundError, IsADirectoryError):
-            continue
-        for n, line in enumerate(lines, 1):
+        for n, line in enumerate(lines_of(path), 1):
             for what in problems(line):
                 print(f"{path}:{n}: {what}: {line.strip()[:160]}")
                 found += 1

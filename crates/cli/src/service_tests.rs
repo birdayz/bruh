@@ -227,7 +227,7 @@ fn daemon_options_are_validated_and_paths_made_absolute() {
         &args(&[
             "install",
             "--listen",
-            "100.100.1.2:7777",
+            "100.64.0.12:7777",
             "--cwd",
             "../web",
             "--allow-host",
@@ -241,7 +241,7 @@ fn daemon_options_are_validated_and_paths_made_absolute() {
     .unwrap();
     assert!(
         planned.service.1.contains(
-            "ExecStart=/home/u/bin/bruh daemon --web --listen 100.100.1.2:7777 \
+            "ExecStart=/home/u/bin/bruh daemon --web --listen 100.64.0.12:7777 \
              --cwd /home/u/web --allow-host box:7777 --skills-dir /home/u/work/skills \
              --browser firefox-nightly\n"
         ),
@@ -251,7 +251,7 @@ fn daemon_options_are_validated_and_paths_made_absolute() {
     assert!(planned.service.1.contains("WorkingDirectory=/home/u/web\n"));
     assert_eq!(
         planned.listen,
-        "100.100.1.2:7777".parse::<SocketAddr>().unwrap()
+        "100.64.0.12:7777".parse::<SocketAddr>().unwrap()
     );
     // A user unit cannot order after a system unit.
     assert!(!planned.service.1.contains("After="));
