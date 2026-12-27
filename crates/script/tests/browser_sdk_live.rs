@@ -98,7 +98,7 @@ async fn a_script_drives_a_real_firefox_through_the_page_api() {
                 output,
                 is_error,
                 ..
-            } if id == "s1" => Some((output.clone(), *is_error)),
+            } if id == "s1" => Some((output.to_string(), *is_error)),
             _ => None,
         })
         .expect("the script's result");

@@ -3,8 +3,6 @@
 
 use std::collections::HashMap;
 
-use buffa::Message as _;
-
 use crate::proto::bruh::web::v1 as pb;
 use pb::__buffa::oneof::entry::Kind;
 
@@ -29,12 +27,18 @@ fn starts_turn(entry: &pb::Entry) -> bool {
 /// least half of it; otherwise the latest entries that fit. Cut only where no
 /// tool result after the cut answers a call before it, and never empty while
 /// `entries[..end]` is not.
-pub(crate) fn start(entries: &[pb::Entry], end: usize, budget: usize) -> usize {
+pub(crate) fn start<T>(
+    entries: &[T],
+    end: usize,
+    budget: usize,
+    entry_of: impl Fn(&T) -> &pb::Entry,
+    size_of: impl Fn(&T) -> usize,
+) -> usize {
     let end = end.min(entries.len());
     let calls: HashMap<&str, usize> = entries[..end]
         .iter()
         .enumerate()
-        .filter_map(|(i, entry)| match &entry.kind {
+        .filter_map(|(i, entry)| match &entry_of(entry).kind {
             Some(Kind::ToolCall(call)) => Some((call.id.as_str(), i)),
             _ => None,
         })
@@ -51,8 +55,8 @@ pub(crate) fn start(entries: &[pb::Entry], end: usize, budget: usize) -> usize {
         _ => cut.unwrap_or(0),
     };
     for i in (0..end).rev() {
-        let entry = &entries[i];
-        bytes += entry.encoded_len() as usize;
+        let entry = entry_of(&entries[i]);
+        bytes += size_of(&entries[i]);
         if let Some(Kind::ToolResult(result)) = &entry.kind
             && let Some(&call) = calls.get(result.id.as_str())
         {
@@ -84,6 +88,11 @@ pub(crate) fn start(entries: &[pb::Entry], end: usize, budget: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use buffa::Message as _;
+
+    fn start(entries: &[pb::Entry], end: usize, budget: usize) -> usize {
+        super::start(entries, end, budget, |e| e, |e| e.encoded_len() as usize)
+    }
 
     fn message(role: pb::message::Role, text: &str) -> pb::Entry {
         pb::Entry {

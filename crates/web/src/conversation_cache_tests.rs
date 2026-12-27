@@ -1,5 +1,9 @@
 use super::*;
 
+fn proto(entries: &[SettledEntry]) -> Vec<pb::Entry> {
+    entries.iter().map(SettledEntry::to_proto).collect()
+}
+
 fn cursor(view: &AgentView, start: u64, end: u64) -> pb::TranscriptCursor {
     pb::TranscriptCursor {
         agent: view.status.name.clone(),
@@ -59,10 +63,10 @@ fn cached_interval_gets_exactly_its_missing_suffix_and_fresh_ephemeral_state() {
         let resumed = view.snapshot_with_cache(usize::MAX, Some(&offered));
         assert!(resumed.transcript_resumed);
         assert_eq!(resumed.transcript_start, end);
-        assert_eq!(resumed.transcript, view.transcript[end as usize..]);
-        let mut joined = view.transcript[start as usize..end as usize].to_vec();
+        assert_eq!(resumed.transcript, proto(&view.transcript[end as usize..]));
+        let mut joined = proto(&view.transcript[start as usize..end as usize]);
         joined.extend(resumed.transcript.clone());
-        assert_eq!(joined, view.transcript[start as usize..]);
+        assert_eq!(joined, proto(&view.transcript[start as usize..]));
         assert_eq!(resumed.status, ordinary.status);
         assert_eq!(resumed.delivery, ordinary.delivery);
         assert_eq!(resumed.last_prompt, ordinary.last_prompt);
@@ -121,19 +125,37 @@ fn stale_epochs_revisions_and_invalid_or_overflowing_intervals_fall_back() {
 
 #[test]
 fn missing_suffix_must_fit_the_exact_encoded_byte_budget() {
-    let view = history();
+    let mut large = result("test", false);
+    if let Item::ToolResult { output, .. } = &mut large {
+        *output = "x".repeat(16_384).into();
+    }
+    let view = AgentView::with_history(
+        "root",
+        [
+            Item::user("start"),
+            Item::ToolCall {
+                id: "test".into(),
+                name: "bash".into(),
+                args: "{}".into(),
+                opaque: None,
+            },
+            large,
+            Item::assistant("done"),
+        ],
+    );
     let offered = cursor(&view, 0, 1);
-    let bytes: usize = view.transcript[1..]
+    let bytes: usize = proto(&view.transcript[1..])
         .iter()
         .map(|entry| entry.encoded_len() as usize)
         .sum();
     let resumed = view.snapshot_with_cache(bytes, Some(&offered));
     assert!(resumed.transcript_resumed);
-    assert_eq!(resumed.transcript, view.transcript[1..]);
+    assert_eq!(resumed.transcript, proto(&view.transcript[1..]));
     assert_eq!(
         view.snapshot_with_cache(bytes - 1, Some(&offered)),
         view.snapshot(bytes - 1)
     );
+    assert_eq!(view.snapshot(bytes - 1).transcript_start, 3);
     let complete = cursor(&view, 0, 4);
     assert!(
         view.snapshot_with_cache(0, Some(&complete))
@@ -171,7 +193,7 @@ fn a_missing_result_cannot_resume_without_its_preceding_call() {
         let offered = cursor(&view, start, end);
         let resumed = view.snapshot_with_cache(usize::MAX, Some(&offered));
         assert!(resumed.transcript_resumed);
-        assert_eq!(resumed.transcript, view.transcript[end as usize..]);
+        assert_eq!(resumed.transcript, proto(&view.transcript[end as usize..]));
     }
 
     // A result whose call is unknown is not safe to join to a cached window.
@@ -267,7 +289,7 @@ fn agents_resume_independently_with_their_own_budgets_and_recovery_never_resumes
     let large = Item::assistant("x".repeat(crate::window::AGENT_BUDGET + 100));
     let offered = {
         let mut view = conversation.view.lock().unwrap();
-        view.agents[0].settle(entry(&large));
+        view.agents[0].settle(stored_entry(&large));
         view.agents.push(AgentView::with_history("helper", [large]));
         view.agents
             .iter()

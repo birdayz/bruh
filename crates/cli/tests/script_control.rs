@@ -86,7 +86,7 @@ fn result(loaded: &Loaded, call: &str) -> Value {
         .expect("durable script result");
     assert!(!is_error, "{output}");
     // The scripts return JSON text, or a plain string read verbatim.
-    serde_json::from_str(output).unwrap_or_else(|_| Value::String(output.clone()))
+    serde_json::from_str(output).unwrap_or_else(|_| Value::String(output.to_string()))
 }
 
 #[tokio::test]

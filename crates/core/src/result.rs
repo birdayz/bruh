@@ -19,7 +19,7 @@ pub fn project(items: &mut [Item]) {
         };
         if !metadata.is_empty() {
             let header = serde_json::json!({"result_metadata": metadata}).to_string();
-            *output = format!("{header}\n\n{output}");
+            *output = format!("{header}\n\n{output}").into();
             *metadata = Default::default();
         }
         *output_kind = OutputKind::Text;

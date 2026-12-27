@@ -146,7 +146,7 @@ fn messages(system: &str, items: &[Item], model: &str, thinking: bool, shape: Sh
                 id, output, images, ..
             } => {
                 let content = if shape.vision || images.is_empty() {
-                    output.clone()
+                    output.to_string()
                 } else {
                     format!(
                         "{output}\n\n[{} image(s) omitted: {model} does not accept images]",

@@ -6355,7 +6355,7 @@ fn tool_output_viewer_keeps_compact_previews_scrollback_and_drafts_for_live_and_
                 },
                 bruh_core::Item::ToolResult {
                     id: "compact".into(),
-                    output: output.clone(),
+                    output: output.clone().into(),
                     output_kind: Default::default(),
                     metadata: Default::default(),
                     elapsed: None,

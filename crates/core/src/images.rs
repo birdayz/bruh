@@ -206,10 +206,21 @@ fn key(image: &Image, edge: Option<u32>, bytes: Option<u64>) -> Key {
 /// `items` as the provider with `limits` should receive them: every image over
 /// its `image_edge` or `image_bytes` replaced by a copy that fits, and the
 /// result's text saying so. History is not changed.
-pub(crate) async fn view(mut items: Vec<Item>, limits: RequestLimits) -> Vec<Item> {
+pub(crate) async fn view(items: Vec<Item>, limits: RequestLimits) -> Vec<Item> {
+    fitted_view(items.into(), limits).await.into_owned()
+}
+
+pub(crate) async fn fitted_view(
+    mut items: std::borrow::Cow<'_, [Item]>,
+    limits: RequestLimits,
+) -> std::borrow::Cow<'_, [Item]> {
     let edge = limits.image_edge.map(|edge| edge.max(IMAGE_EDGE_FLOOR));
     let max_bytes = limits.image_bytes;
-    if edge.is_none() && max_bytes.is_none() {
+    if (edge.is_none() && max_bytes.is_none())
+        || !items
+            .iter()
+            .any(|item| matches!(item, Item::ToolResult { images, .. } if !images.is_empty()))
+    {
         return items;
     }
     let keys: Vec<Vec<Key>> = items
@@ -252,16 +263,27 @@ pub(crate) async fn view(mut items: Vec<Item>, limits: RequestLimits) -> Vec<Ite
             fitted.extend(made);
         }
     }
-    let fitted = FITTED.lock().unwrap();
-    for (item, keys) in items.iter_mut().zip(&keys) {
-        let Item::ToolResult { images, output, .. } = item else {
-            continue;
-        };
-        let count = images.len();
-        for (n, (image, key)) in images.iter_mut().zip(keys).enumerate() {
-            if let Some(Some(copy)) = fitted.get(key) {
-                *image = copy.image.clone();
-                push_note(output, format!("[image{}: {}]", which(n, count), copy.note));
+    let replacements = {
+        let fitted = FITTED.lock().unwrap();
+        let mut replacements = Vec::new();
+        for (at, keys) in keys.iter().enumerate() {
+            for (n, key) in keys.iter().enumerate() {
+                if let Some(Some(copy)) = fitted.get(key) {
+                    replacements.push((at, n, Arc::clone(copy)));
+                }
+            }
+        }
+        replacements
+    };
+    if !replacements.is_empty() {
+        let items = items.to_mut();
+        for (at, n, copy) in replacements {
+            if let Item::ToolResult { images, output, .. } = &mut items[at] {
+                images[n] = copy.image.clone();
+                push_note(
+                    output.make_mut(),
+                    format!("[image{}: {}]", which(n, images.len()), copy.note),
+                );
             }
         }
     }
@@ -631,12 +653,25 @@ mod tests {
         let bytes = jpeg(&sheet(3200, 1080, false), 90);
         let history = result(&[("image/jpeg", bytes)]);
 
-        let small = view(history.clone(), limits(Some(2000), Some(KB500))).await;
-        let large = view(history.clone(), limits(Some(4000), None)).await;
+        use std::borrow::Cow;
+        let no_images = result(&[]);
+        assert!(matches!(
+            fitted_view(Cow::Borrowed(&no_images), limits(Some(2000), None)).await,
+            Cow::Borrowed(_)
+        ));
+        let small = fitted_view(Cow::Borrowed(&history), limits(Some(2000), Some(KB500))).await;
+        assert!(matches!(small, Cow::Owned(_)));
+        let large = fitted_view(Cow::Borrowed(&history), limits(Some(4000), None)).await;
+        assert!(matches!(large, Cow::Borrowed(_)));
         let wide = view(history.clone(), limits(Some(3000), None)).await;
 
         assert_eq!(decoded(&sent(&small).1[0]).0.width(), 2000);
-        assert_eq!(large, history, "the original fits this provider as it is");
+        assert_eq!(
+            large.as_ref(),
+            history.as_slice(),
+            "the original fits this provider as it is"
+        );
+        assert_eq!(sent(&history).0, "result");
         assert_eq!(decoded(&sent(&wide).1[0]).0.width(), 3000);
         assert_eq!(
             view(history.clone(), RequestLimits::default()).await,

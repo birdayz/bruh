@@ -73,7 +73,7 @@ fn result(loaded: &Loaded) -> (String, bool) {
                 output,
                 is_error,
                 ..
-            } if id == "script-1" => Some((output.clone(), *is_error)),
+            } if id == "script-1" => Some((output.to_string(), *is_error)),
             _ => None,
         })
         .expect("script result in durable provider conversation")
@@ -634,7 +634,7 @@ async fn run_with_demo_mcp(
                 output,
                 is_error,
                 ..
-            } => Some((id.clone(), (output.clone(), *is_error))),
+            } => Some((id.clone(), (output.to_string(), *is_error))),
             _ => None,
         })
         .collect()

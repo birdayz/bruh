@@ -1077,7 +1077,7 @@ fn result_of(records: &[SessionRecord], call: &str) -> String {
         .iter()
         .find_map(|record| match record {
             SessionRecord::Item(Item::ToolResult { id, output, .. }) if id == call => {
-                Some(output.clone())
+                Some(output.to_string())
             }
             _ => None,
         })

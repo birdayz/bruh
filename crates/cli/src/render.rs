@@ -934,7 +934,7 @@ mod tests {
         });
         renderer.on(Event::ToolEnd {
             id: "t1".into(),
-            output: format!("out {payload}"),
+            output: format!("out {payload}").into(),
             is_error: false,
             elapsed: None,
             presentation: None,
@@ -953,7 +953,7 @@ mod tests {
         });
         renderer.on(Event::ToolEnd {
             id: "t2".into(),
-            output: String::new(),
+            output: Default::default(),
             is_error: false,
             elapsed: None,
             presentation: Some(ToolPresentation::CodeExecution(Box::new(CodeExecution {

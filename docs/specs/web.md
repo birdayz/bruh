@@ -297,7 +297,9 @@ still being written — but only a window of its settled transcript: the latest
 entries, so that opening a long conversation costs what is on screen, not what it
 has ever done. `Agent.transcript_start` is the index, in that agent's full
 transcript, of the first entry sent; zero means the window is the whole
-transcript. Entries settled after the snapshot are appended to the window as
+transcript. The host retains tool-result bodies by reference to the underlying
+core payload; it copies the body into a protocol entry only when publishing that
+entry. Entries settled after the snapshot are appended to the window as
 usual; a window only ever grows at its end by updates and at its start by asking.
 
 A window is whole turns, latest first — a turn starting at a user-role message, of

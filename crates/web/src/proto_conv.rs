@@ -404,7 +404,7 @@ pub fn task_update_to_proto(
     let result = result.as_ref().map(|done| {
         let item = Item::ToolResult {
             id: id.to_string(),
-            output: done.text.clone(),
+            output: done.text.clone().into(),
             output_kind: done.output_kind,
             metadata: done.metadata.clone(),
             elapsed: elapsed_ms.map(Duration::from_millis),

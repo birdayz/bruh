@@ -4,7 +4,7 @@
 //! renderer, a ratatui frontend, an RPC bridge — decides what that looks like.
 //! This is the single seam between the core and every interface.
 
-use crate::item::{Item, Usage};
+use crate::item::{Item, ResultBody, Usage};
 use crate::state::Phase;
 use crate::task::State as TaskState;
 use crate::tool::Done;
@@ -108,7 +108,7 @@ pub enum Event {
     },
     ToolEnd {
         id: String,
-        output: String,
+        output: ResultBody,
         output_kind: crate::tool::OutputKind,
         metadata: Box<crate::tool::ResultMetadata>,
         /// Time until this result was ready, independent of display latency.

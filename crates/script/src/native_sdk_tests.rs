@@ -385,7 +385,7 @@ async fn script_result(source: &str) -> (String, bool) {
         .find_map(|item| match item {
             Item::ToolResult {
                 output, is_error, ..
-            } => Some((output.clone(), *is_error)),
+            } => Some((output.to_string(), *is_error)),
             _ => None,
         })
         .expect("a script result");

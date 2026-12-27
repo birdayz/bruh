@@ -9,6 +9,7 @@
 //! and keeps history from being appended to behind the machine's back.
 
 use std::fmt;
+use std::sync::Arc;
 
 use crate::item::{Cost, Item, MessageOrigin, Synthetic, Usage};
 use crate::provider::ProviderId;
@@ -89,7 +90,8 @@ pub struct State {
     /// Fallback routing identity when no durable session writer is attached.
     conversation_id: String,
     phase: Phase,
-    items: Vec<Item>,
+    // A proposed transition need not copy history unless it appends to it.
+    items: Arc<Vec<Item>>,
     cost: Cost,
     model: String,
     context_model: Option<String>,
@@ -104,7 +106,7 @@ impl State {
         State {
             conversation_id: uuid::Uuid::new_v4().to_string(),
             phase: Phase::Idle,
-            items: Vec::new(),
+            items: Arc::default(),
             cost: Cost::default(),
             model: model.into(),
             context_model: None,
@@ -212,7 +214,7 @@ impl State {
         let mut state = State {
             conversation_id: uuid::Uuid::new_v4().to_string(),
             phase: Phase::Idle,
-            items,
+            items: Arc::new(items),
             cost: Cost::default(),
             model: model.into(),
             context_model: None,
@@ -237,7 +239,7 @@ impl State {
                     ..
                 })
             );
-        state.items = items;
+        state.items = Arc::new(items);
         state.owed = owed;
         state.phase = if !state.pending().is_empty() {
             Phase::RunningTools
@@ -281,7 +283,7 @@ impl State {
                 phase: self.phase,
             });
         }
-        self.items = items;
+        self.items = Arc::new(items);
         self.invalidate_context_measurement();
         Ok(())
     }
@@ -299,7 +301,7 @@ impl State {
     pub fn begin_turn(&mut self, text: impl Into<String>) -> Result<usize, Rejected> {
         self.require(Phase::Idle, "start a turn")?;
         let at = self.items.len();
-        self.items.push(Item::user(text));
+        Arc::make_mut(&mut self.items).push(Item::user(text));
         self.phase = Phase::AwaitingProvider;
         self.owed = true;
         Ok(at)
@@ -338,7 +340,7 @@ impl State {
             });
         }
         let at = self.items.len();
-        self.items.push(Item::user_from(text, origin));
+        Arc::make_mut(&mut self.items).push(Item::user_from(text, origin));
         self.phase = Phase::AwaitingProvider;
         Ok(at)
     }
@@ -356,7 +358,9 @@ impl State {
     ) -> Result<(usize, Vec<PendingCall>), Rejected> {
         self.require(Phase::AwaitingProvider, "accept a response")?;
         let at = self.items.len();
-        self.items.extend(items);
+        if !items.is_empty() {
+            Arc::make_mut(&mut self.items).extend(items);
+        }
         let calls = self.pending();
         self.phase = if calls.is_empty() {
             Phase::Idle
@@ -410,9 +414,9 @@ impl State {
     pub fn tool_finished(&mut self, id: impl Into<String>, out: Done) -> Result<usize, Rejected> {
         self.require(Phase::RunningTools, "record a tool result")?;
         let at = self.items.len();
-        self.items.push(Item::ToolResult {
+        Arc::make_mut(&mut self.items).push(Item::ToolResult {
             id: id.into(),
-            output: out.text,
+            output: out.text.into(),
             output_kind: out.output_kind,
             metadata: out.metadata,
             is_error: out.is_error,
@@ -451,7 +455,7 @@ impl State {
     /// and a hash has collisions.
     pub fn pending(&self) -> Vec<PendingCall> {
         let mut open: Vec<PendingCall> = Vec::new();
-        for item in &self.items {
+        for item in self.items.iter() {
             match item {
                 Item::ToolCall { id, name, args, .. } => open.push(PendingCall {
                     id: id.clone(),
@@ -487,7 +491,7 @@ impl State {
             .into_iter()
             .map(|c| Item::ToolResult {
                 id: c.id,
-                output: format!("({why})"),
+                output: format!("({why})").into(),
                 output_kind: Default::default(),
                 metadata: Default::default(),
                 is_error: true,
@@ -499,7 +503,9 @@ impl State {
                 images: Vec::new(),
             })
             .collect();
-        self.items.extend(repairs.iter().cloned());
+        if !repairs.is_empty() {
+            Arc::make_mut(&mut self.items).extend(repairs.iter().cloned());
+        }
         repairs
     }
 
@@ -661,7 +667,7 @@ mod tests {
         else {
             unreachable!();
         };
-        assert_eq!(output, &expected.text);
+        assert_eq!(output.as_str(), expected.text);
         assert_eq!(*output_kind, expected.output_kind);
         assert_eq!(metadata, &expected.metadata);
     }

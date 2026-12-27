@@ -276,7 +276,7 @@ async fn a_summary_request_over_the_providers_limits_leaves_out_its_oldest_image
         });
         history.push(Item::ToolResult {
             id: format!("c{n}"),
-            output: format!("drawn {n}"),
+            output: format!("drawn {n}").into(),
             output_kind: Default::default(),
             metadata: Default::default(),
             is_error: false,
@@ -301,10 +301,10 @@ async fn a_summary_request_over_the_providers_limits_leaves_out_its_oldest_image
         .filter(|i| matches!(i, Item::ToolResult { images, .. } if !images.is_empty()))
         .collect();
     assert_eq!(carried.len(), 9, "95% of the limit of 10");
-    let left_out: Vec<&String> = summary
+    let left_out: Vec<&str> = summary
         .iter()
         .filter_map(|i| match i {
-            Item::ToolResult { output, images, .. } if images.is_empty() => Some(output),
+            Item::ToolResult { output, images, .. } if images.is_empty() => Some(output.as_str()),
             _ => None,
         })
         .collect();

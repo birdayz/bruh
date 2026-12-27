@@ -355,7 +355,7 @@ async fn unreadable_manifest_is_not_overwritten_and_save_failures_emit_events() 
     let seen: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
     assert!(
         seen.iter().any(|(who, ev)| who == ROOT
-            && matches!(ev, Event::Error(msg) if msg.contains("unreadable manifest"))),
+            && matches!(ev.as_ref(), Event::Error(msg) if msg.contains("unreadable manifest"))),
         "{seen:?}"
     );
     agents.shutdown(bruh_core::process::GRACE).await;
@@ -375,7 +375,7 @@ async fn unreadable_manifest_is_not_overwritten_and_save_failures_emit_events() 
     let seen2: Vec<_> = std::iter::from_fn(|| events2.try_recv().ok()).collect();
     assert!(
         seen2.iter().any(|(who, ev)| who == ROOT
-            && matches!(ev, Event::Error(msg) if msg.contains("could not save"))),
+            && matches!(ev.as_ref(), Event::Error(msg) if msg.contains("could not save"))),
         "{seen2:?}"
     );
     s2.agents.shutdown(bruh_core::process::GRACE).await;

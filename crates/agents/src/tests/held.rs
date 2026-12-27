@@ -86,7 +86,7 @@ fn result_of(agents: &Agents, name: &str, id: &str) -> String {
         .find_map(|record| match record {
             SessionRecord::Item(Item::ToolResult {
                 id: call, output, ..
-            }) if call == id => Some(output.clone()),
+            }) if call == id => Some(output.to_string()),
             _ => None,
         })
         .unwrap_or_else(|| panic!("no result for {id}"))

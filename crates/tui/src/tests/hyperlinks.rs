@@ -86,7 +86,7 @@ fn paired_agent_tool_acknowledgement_keeps_styled_links_through_replay_and_encod
         },
         Item::ToolResult {
             id: "agent-request".into(),
-            output: format!("[**{label}**]({TARGET})"),
+            output: format!("[**{label}**]({TARGET})").into(),
             is_error: false,
             presentation: None,
             output_kind: Default::default(),

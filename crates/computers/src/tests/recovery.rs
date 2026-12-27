@@ -179,7 +179,7 @@ async fn a_call_cut_off_on_an_attached_computer_never_runs_on_the_controller() {
                 output,
                 is_error,
                 ..
-            }) => Some((id.clone(), *is_error, output.clone())),
+            }) => Some((id.clone(), *is_error, output.to_string())),
             _ => None,
         })
         .collect();
@@ -240,7 +240,7 @@ fn result_of(records: &[SessionRecord], id: &str) -> (bool, String) {
                 output,
                 is_error,
                 ..
-            }) if result == id => Some((*is_error, output.clone())),
+            }) if result == id => Some((*is_error, output.to_string())),
             _ => None,
         })
         .unwrap_or_else(|| panic!("{id} has a result"))
