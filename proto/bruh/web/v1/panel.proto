@@ -1,0 +1,134 @@
+// Sections agents publish to keep the human posted (docs/specs/panel.md).
+syntax = "proto3";
+
+package bruh.web.v1;
+
+import "google/protobuf/struct.proto";
+
+message Panel {
+  reserved 1;
+  reserved "sections_json";
+  // The whole panel in first-published order, including on each update.
+  repeated PanelSection sections = 2;
+}
+
+message PanelSection {
+  // The publishing agent and id together identify a section.
+  string id = 1;
+  string agent = 2;
+  string title = 3;
+  PanelBadge badge = 4;
+  repeated PanelBlock blocks = 5;
+  // Unix milliseconds, stamped by the host.
+  uint64 updated_at = 6;
+}
+
+enum PanelTone {
+  PANEL_TONE_UNSPECIFIED = 0;
+  PANEL_TONE_NEUTRAL = 1;
+  PANEL_TONE_GOOD = 2;
+  PANEL_TONE_WARN = 3;
+  PANEL_TONE_BAD = 4;
+  PANEL_TONE_INFO = 5;
+}
+
+message PanelBadge {
+  string text = 1;
+  PanelTone tone = 2;
+}
+
+// A client skips a block whose kind it does not know.
+message PanelBlock {
+  oneof kind {
+    PanelChecklist checklist = 1;
+    PanelProgress progress = 2;
+    PanelStats stats = 3;
+    PanelFields fields = 4;
+    PanelList list = 5;
+    PanelText text = 6;
+    PanelTable table = 7;
+    PanelWidget widget = 8;
+  }
+}
+
+message PanelChecklist {
+  repeated PanelStep items = 1;
+}
+
+message PanelStep {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    STATE_TODO = 1;
+    STATE_DOING = 2;
+    STATE_DONE = 3;
+    STATE_FAILED = 4;
+    STATE_SKIPPED = 5;
+  }
+  string text = 1;
+  State state = 2;
+  optional string note = 3;
+}
+
+message PanelProgress {
+  string label = 1;
+  double value = 2;
+  double max = 3;
+  optional string note = 4;
+  PanelTone tone = 5;
+}
+
+message PanelStats {
+  repeated PanelStat items = 1;
+}
+
+message PanelStat {
+  string label = 1;
+  string value = 2;
+  PanelTone tone = 3;
+}
+
+message PanelFields {
+  repeated PanelField rows = 1;
+}
+
+message PanelField {
+  string label = 1;
+  string value = 2;
+  PanelTone tone = 3;
+  bool mono = 4;
+}
+
+message PanelList {
+  repeated PanelListItem items = 1;
+}
+
+message PanelListItem {
+  string text = 1;
+  PanelTone tone = 2;
+  optional string note = 3;
+}
+
+message PanelText {
+  string text = 1;
+}
+
+message PanelTable {
+  enum Align {
+    ALIGN_UNSPECIFIED = 0;
+    ALIGN_LEFT = 1;
+    ALIGN_RIGHT = 2;
+  }
+  repeated string columns = 1;
+  repeated PanelTableRow rows = 2;
+  repeated Align align = 3;
+}
+
+message PanelTableRow {
+  repeated string cells = 1;
+}
+
+message PanelWidget {
+  string id = 1;
+  google.protobuf.Struct data = 2;
+  optional string title = 3;
+}

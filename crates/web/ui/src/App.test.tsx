@@ -2,7 +2,8 @@
 import { act, type HTMLAttributes, type PropsWithChildren, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { create, toJsonString } from "@bufbuild/protobuf";
+import { create, fromJson, toJsonString, type JsonObject } from "@bufbuild/protobuf";
+import { PanelSchema, PanelStep_State as StepState, PanelTable_Align as Align, PanelTone as Tone } from "@/gen/bruh/web/v1/panel_pb";
 import type { Any } from "@bufbuild/protobuf/wkt";
 import { CommitSchema, PushSchema } from "@/gen/bruh/web/v1/effects_pb";
 import { packEffect } from "@/lib/chat";
@@ -2894,6 +2895,93 @@ it("tells a new conversation's project by its name, not by a line that moves the
   } finally {
     vi.mocked(client.listConversations).mockResolvedValue({ conversations: [] } as never);
   }
+});
+
+it("draws the typed panel from the snapshot and replaces its sections on Watch updates", async () => {
+  window.history.replaceState(null, "", "/c/saved");
+  await act(async () => root.render(<App />));
+  await settle();
+  const panel = create(PanelSchema, { sections: [
+    { id: "plan", agent: "root", title: "Release plan", updatedAt: BigInt(Date.now() - 90 * 60_000), badge: { text: "On track", tone: Tone.GOOD }, blocks: [
+      { kind: { case: "checklist", value: { items: [{ text: "Run tests", state: StepState.DONE, note: "Passed" }] } } },
+      { kind: { case: "progress", value: { label: "Jobs", value: 3, max: 4, tone: Tone.WARN } } },
+      { kind: { case: "stats", value: { items: [{ label: "Passed", value: "3" }] } } },
+      { kind: { case: "fields", value: { rows: [{ label: "Branch", value: "main", mono: true }] } } },
+      { kind: { case: "list", value: { items: [{ text: "**CI** is ready", tone: Tone.INFO }] } } },
+      { kind: { case: "text", value: { text: "Check `main` and <b>ship</b>" } } },
+      { kind: { case: "table", value: { columns: ["Result"], rows: [{ cells: ["4"] }], align: [Align.RIGHT] } } },
+    ] },
+    { id: "findings", agent: "tests", title: "Findings" },
+  ] });
+  await pushUpdate({ case: "snapshot", value: create(SnapshotSchema, { conversationId: "saved", agents: [{ status: status("root") }], panel }) });
+  const side = container.querySelector(".side-panel")!;
+  const titles = () => [...side.querySelectorAll(".sp-section:not(.sp-agents) .sp-section-title")].map((node) => node.textContent);
+  expect(titles()).toEqual(["Release plan", "Findings"]);
+  expect(side.querySelector(".sp-section:not(.sp-agents) .sp-section-meta")?.textContent).toBe("root · 1h");
+  expect(side.querySelector(".sp-badge.good")?.textContent).toBe("On track");
+  expect(side.querySelector('[aria-label="1 of 1 done"] .done .sp-step-note')?.textContent).toBe("Passed");
+  expect(side.querySelector('.sp-progress.warn [role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("3");
+  expect(side.querySelector(".sp-stat .v")?.textContent).toBe("3");
+  expect(side.querySelector(".sp-fields .mono")?.textContent).toBe("main");
+  expect(side.querySelector(".sp-list .info strong")?.textContent).toBe("CI");
+  expect(side.querySelector(".sp-text code")?.textContent).toBe("main");
+  expect(side.querySelector(".sp-text")?.textContent).toBe("Check main and <b>ship</b>");
+  expect(side.querySelector(".sp-text b")).toBeNull();
+  expect(side.querySelector(".sp-table td.r")?.textContent).toBe("4");
+
+  // A newer host's unknown oneof case decodes as unset and adds no UI.
+  const update = fromJson(PanelSchema, { sections: [{ id: "plan", agent: "root", title: "Complete", blocks: [
+    { futureBlock: { text: "ignored" } },
+    { text: { text: "Shipped" } },
+  ] }] }, { ignoreUnknownFields: true });
+  await pushUpdate({ case: "panel", value: update });
+  expect(titles()).toEqual(["Complete"]);
+  expect([...side.querySelectorAll(".sp-blocks > *")].map((node) => node.textContent)).toEqual(["Shipped"]);
+  await pushUpdate({ case: "panel", value: create(PanelSchema) });
+  expect(titles()).toEqual([]);
+});
+
+it("posts typed panel widget data unchanged, updates the same frame and notices unavailable input", async () => {
+  window.history.replaceState(null, "", "/c/saved");
+  await act(async () => root.render(<App />));
+  await settle();
+  await snapshot();
+  const id = "12345678-abcd-4321-9876-123456789abc";
+  const fetchWidget = vi.fn(async () => Response.json({ id, title: "Definition" }));
+  vi.stubGlobal("fetch", fetchWidget);
+  const updateWidget = (data?: JsonObject) => pushUpdate({ case: "panel", value: fromJson(PanelSchema, {
+    sections: [{ id: "stats", agent: "root", title: "Stats", blocks: [{ widget: { id, title: "Stats", ...(data === undefined ? {} : { data }) } }] }],
+  }) });
+  const data = { ["__proto__"]: { count: 7 }, constructor: "value", entries: [null, { ["__proto__"]: true, prototype: "<b>" }] };
+  await updateWidget(data);
+  const frame = container.querySelector<HTMLIFrameElement>(".sp-widget iframe")!;
+  expect(frame.getAttribute("src")).toBe(`/api/widgets/${id}/frame`);
+  expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+  const post = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
+  await act(async () => window.dispatchEvent(new MessageEvent("message", { source: frame.contentWindow, data: { type: "bruh-widget:ready" } })));
+  expect(post).toHaveBeenCalledExactlyOnceWith({ type: "bruh-widget:input", data }, "*");
+  const posted = post.mock.calls[0][0].data;
+  expect(Object.hasOwn(posted, "__proto__")).toBe(true);
+  expect(Object.getPrototypeOf(posted)).toBe(Object.prototype);
+
+  const reordered = { entries: [null, { prototype: "<b>", ["__proto__"]: true }], constructor: "value", ["__proto__"]: { count: 7 } };
+  await updateWidget(reordered);
+  expect(post).toHaveBeenCalledTimes(1);
+
+  const changedKey = { ...reordered, ["__proto__"]: { count: 8 } };
+  await updateWidget(changedKey);
+  expect(post).toHaveBeenLastCalledWith({ type: "bruh-widget:input", data: changedKey }, "*");
+
+  const next = { ...changedKey, entries: changedKey.entries.toReversed() };
+  await updateWidget(next);
+  expect(container.querySelector(".sp-widget iframe")).toBe(frame);
+  expect(post).toHaveBeenLastCalledWith({ type: "bruh-widget:input", data: next }, "*");
+  expect(fetchWidget).toHaveBeenCalledTimes(1);
+
+  await updateWidget();
+  expect(container.querySelector(".sp-widget iframe")).toBeNull();
+  expect(container.querySelector('.sp-widget [role="alert"]')?.textContent).toBe("Widget unavailable.");
+  expect(post).toHaveBeenCalledTimes(3);
 });
 
 it("lists the root's tasks in the session panel below the agents, and streams one's output when opened", async () => {

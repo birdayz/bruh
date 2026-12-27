@@ -64,7 +64,8 @@ impl View {
     }
 }
 
-/// One published section, as stored and as frontends receive it.
+/// One published section as stored in panel.json. The host converts it to a
+/// typed protocol message for frontends.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Section {
     pub id: String,
@@ -144,7 +145,7 @@ pub(crate) fn block() -> Value {
         object(json!({"type": kind("widget"),
             "id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
                 "description": "A published widget's id (the widgets tool)."},
-            "data": {"type": "object", "description": "The widget's JSON input; patch it to update the widget in place."},
+            "data": {"type": "object", "description": "The widget's JSON input; patch it to update the widget in place. Keep nesting shallow (at most 30 levels) so the panel can display it."},
             "title": text(120)}), &["type", "id", "data"]),
         object(json!({"type": kind("table"),
             "columns": items(text(60), 8),
@@ -189,8 +190,9 @@ const BLOCKS: &str = "Block types: checklist {items: [{text, state: todo|doing|d
     fields {rows: [{label, value, tone?, mono?}]}, list {items: [{text, tone?, note?}]}, \
     text {text} (only **bold** and `code`), table {columns, rows, align?}, \
     widget {id, data, title?}: a published widget (the widgets tool) drawn in the panel with \
-    data as its input, for what the other blocks cannot show; patching its data updates it \
-    in place. Design a panel widget for the column's width (view.content_px) with a transparent \
+    data as its input. Patching displayable data updates it in place. Use arrays for order; \
+    object keys are unordered. Deep input can save but leave the widget unavailable. \
+    Design a panel widget for the column's width (view.content_px) with a transparent \
     background; @media (prefers-color-scheme: dark) follows the app's theme; it grows to its \
     content's height. \
     Tones: neutral, good, warn, bad, info.";

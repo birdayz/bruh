@@ -30,7 +30,7 @@ import {
 import { timestampFromMs, timestampMs } from "@bufbuild/protobuf/wkt";
 import { packEffect } from "@/lib/chat";
 import { binaryClient, client } from "@/lib/rpc";
-import type { PanelDoc, StepState } from "@/lib/side-panel";
+import { PanelSchema, PanelStep_State as StepState, PanelTable_Align as Align, PanelTone as Tone, type Panel } from "@/gen/bruh/web/v1/panel_pb";
 
 type Entry = MessageInitShape<typeof EntrySchema>;
 // A result's effects, as the host packs them.
@@ -1010,87 +1010,85 @@ function advance(m: Member, dt: number): boolean {
 const panelNow = Date.now();
 const testNames = ["core::journal::replay", "core::input::queue", "script::admission", "web::rpc::watch", "tui::markdown::stream", "agents::tree"];
 let testsDone = 142, testsFailed = 3, tick = 0, idleTicks = 0;
-function panelDoc(): PanelDoc {
+function publishedPanel(): Panel {
   const testsOver = testsDone >= 180;
   const step = (text: string, state: StepState, note?: string) => ({ text, state, note });
-  return { sections: [
-    { id: "plan", title: "Release 0.14", agent: "root", updatedAt: testsOver ? Date.now() : panelNow - 40_000,
-      badge: testsOver ? { text: "needs you", tone: "warn" } : { text: "on track", tone: "good" },
+  return create(PanelSchema, { sections: [
+    { id: "plan", title: "Release 0.14", agent: "root", updatedAt: BigInt(testsOver ? Date.now() : panelNow - 40_000),
+      badge: testsOver ? { text: "needs you", tone: Tone.WARN } : { text: "on track", tone: Tone.GOOD },
       blocks: [
-        { type: "checklist", items: [
-          step("Bump workspace versions", "done"),
-          step("Draft the changelog", "done", "14 entries"),
-          step("Run the full test suite", testsOver ? "done" : "doing", `${testsDone}/180`),
-          step("Review the release diff", "doing", "waiting on you"),
-          step("Benchmarks against 0.13", "failed", "rate limited"),
-          step("Tag v0.14.0 and push", "todo"),
-          step("Announce", "skipped"),
-        ] },
-        { type: "fields", rows: [
+        { kind: { case: "checklist", value: { items: [
+          step("Bump workspace versions", StepState.DONE),
+          step("Draft the changelog", StepState.DONE, "14 entries"),
+          step("Run the full test suite", testsOver ? StepState.DONE : StepState.DOING, `${testsDone}/180`),
+          step("Review the release diff", StepState.DOING, "waiting on you"),
+          step("Benchmarks against 0.13", StepState.FAILED, "rate limited"),
+          step("Tag v0.14.0 and push", StepState.TODO),
+          step("Announce", StepState.SKIPPED),
+        ] } } },
+        { kind: { case: "fields", value: { rows: [
           { label: "Branch", value: "release/0.14", mono: true },
           { label: "PR", value: "#231 · Release 0.14" },
-          { label: "CI", value: "3 of 4 checks green", tone: "warn" },
-        ] },
+          { label: "CI", value: "3 of 4 checks green", tone: Tone.WARN },
+        ] } } },
       ] },
-    { id: "tests", title: "Test suite", agent: "tests", updatedAt: Date.now() - 2_000,
-      badge: testsOver ? { text: "done", tone: testsFailed ? "bad" : "good" } : { text: "running", tone: "info" },
+    { id: "tests", title: "Test suite", agent: "tests", updatedAt: BigInt(Date.now() - 2_000),
+      badge: testsOver ? { text: "done", tone: testsFailed ? Tone.BAD : Tone.GOOD } : { text: "running", tone: Tone.INFO },
       blocks: [
-        { type: "progress", label: "cargo test --workspace", value: testsDone, max: 180,
-          note: testsOver ? "Finished in 4m 12s." : `About ${Math.ceil((180 - testsDone) / 18)} min left`, tone: testsOver ? (testsFailed ? "bad" : "good") : undefined },
-        { type: "stats", items: [
-          { label: "passed", value: String(testsDone - testsFailed - 4), tone: "good" },
-          { label: "failed", value: String(testsFailed), tone: testsFailed ? "bad" : undefined },
+        { kind: { case: "progress", value: { label: "cargo test --workspace", value: testsDone, max: 180,
+          note: testsOver ? "Finished in 4m 12s." : `About ${Math.ceil((180 - testsDone) / 18)} min left`, tone: testsOver ? (testsFailed ? Tone.BAD : Tone.GOOD) : undefined } } },
+        { kind: { case: "stats", value: { items: [
+          { label: "passed", value: String(testsDone - testsFailed - 4), tone: Tone.GOOD },
+          { label: "failed", value: String(testsFailed), tone: testsFailed ? Tone.BAD : undefined },
           { label: "skipped", value: "4" },
-        ] },
-        { type: "list", items: [
-          { text: "`core::journal::replay_after_crash`", tone: "bad", note: "timed out after 30s" },
-          { text: "`web::rpc::watch_resumes`", tone: "bad", note: "flaky? flaky-hunt is looping it" },
-          { text: "`tui::markdown::table_wraps`", tone: "bad", note: "snapshot changed" },
-          ...(testsFailed > 3 ? [{ text: "`agents::tree::delete_cascades`", tone: "bad" as const, note: "new" }] : []),
-        ] },
+        ] } } },
+        { kind: { case: "list", value: { items: [
+          { text: "`core::journal::replay_after_crash`", tone: Tone.BAD, note: "timed out after 30s" },
+          { text: "`web::rpc::watch_resumes`", tone: Tone.BAD, note: "flaky? flaky-hunt is looping it" },
+          { text: "`tui::markdown::table_wraps`", tone: Tone.BAD, note: "snapshot changed" },
+          ...(testsFailed > 3 ? [{ text: "`agents::tree::delete_cascades`", tone: Tone.BAD, note: "new" }] : []),
+        ] } } },
       ] },
-    { id: "rollout", title: "Sandbox rollout", agent: "root", updatedAt: panelNow - 48_000, badge: { text: "7/13 on", tone: "warn" },
+    { id: "rollout", title: "Sandbox rollout", agent: "root", updatedAt: BigInt(panelNow - 48_000), badge: { text: "7/13 on", tone: Tone.WARN },
       blocks: [
-        { type: "progress", label: "Internal clusters with sandboxes", value: 7, max: 13 },
-        { type: "text", text: "Now: agentic-workshop rolling (switched 18:21 UTC)" },
-        { type: "checklist", items: [
-          step("adp-production (canary)", "done", "AWS · prod-d6kjl4h19241bg3 · adp-production-sandbox-on · clean"),
-          step("fis-demo", "done", "AWS · scale-out-subagents-sandbox-on · repaired 12:09 after a stuck node group"),
-          step("agentic-workshop", "doing", "AWS · adp-production-sandbox-on · switched 18:21, waiting on system pods"),
-          step("adp-production-gcp", "todo", "GCP · K8s 1.36→1.37 (CP+nodes), then gcp-sandbox-on (#34832)"),
-          step("redpanda-adp-dev (LiveRamp)", "todo", "GCP · 1.35→1.36→1.37 (CP+nodes), then gcp-sandbox-on"),
-          step("orange-urban-tiger", "todo", "BYOC 39712765970 · BYOC apply, access entries, CP 1.36→1.37, sandbox"),
-          step("customer clusters (GF, Fastweb, Aximsoft, Chainlink)", "skipped", "TJ / Sales decide per customer"),
-        ] },
-        { type: "table", columns: ["PR", "What", "State"], rows: [
-          ["#34786", "ATE grant-race fix", "rebasing (conflict), automerge armed"],
-          ["#34798", "fde-adp-prod sandbox overlay", "waiting on claude[bot] review"],
-          ["#34832", "GCP prod sandbox overlay", "CI + claude[bot] review running"],
-        ] },
+        { kind: { case: "progress", value: { label: "Internal clusters with sandboxes", value: 7, max: 13 } } },
+        { kind: { case: "text", value: { text: "Now: agentic-workshop rolling (switched 18:21 UTC)" } } },
+        { kind: { case: "checklist", value: { items: [
+          step("adp-production (canary)", StepState.DONE, "AWS · prod-d6kjl4h19241bg3 · adp-production-sandbox-on · clean"),
+          step("fis-demo", StepState.DONE, "AWS · scale-out-subagents-sandbox-on · repaired 12:09 after a stuck node group"),
+          step("agentic-workshop", StepState.DOING, "AWS · adp-production-sandbox-on · switched 18:21, waiting on system pods"),
+          step("adp-production-gcp", StepState.TODO, "GCP · K8s 1.36→1.37 (CP+nodes), then gcp-sandbox-on (#34832)"),
+          step("redpanda-adp-dev (LiveRamp)", StepState.TODO, "GCP · 1.35→1.36→1.37 (CP+nodes), then gcp-sandbox-on"),
+          step("orange-urban-tiger", StepState.TODO, "BYOC 39712765970 · BYOC apply, access entries, CP 1.36→1.37, sandbox"),
+          step("customer clusters (GF, Fastweb, Aximsoft, Chainlink)", StepState.SKIPPED, "TJ / Sales decide per customer"),
+        ] } } },
+        { kind: { case: "table", value: { columns: ["PR", "What", "State"], rows: [
+          { cells: ["#34786", "ATE grant-race fix", "rebasing (conflict), automerge armed"] },
+          { cells: ["#34798", "fde-adp-prod sandbox overlay", "waiting on claude[bot] review"] },
+          { cells: ["#34832", "GCP prod sandbox overlay", "CI + claude[bot] review running"] },
+        ] } } },
       ] },
-    { id: "findings", title: "Upstream changes", agent: "research", updatedAt: panelNow - 95_000, badge: { text: "2 to check", tone: "warn" },
+    { id: "findings", title: "Upstream changes", agent: "research", updatedAt: BigInt(panelNow - 95_000), badge: { text: "2 to check", tone: Tone.WARN },
       blocks: [
-        { type: "list", items: [
-          { text: "**tokio 1.44** changes `spawn_blocking` shutdown: the daemon's drain may wait longer.", tone: "warn" },
-          { text: "**rustls 0.24** drops a cipher suite the sandbox host still offers.", tone: "warn" },
-          { text: "No breaking changes in `reqwest`, `serde` or `clap`.", tone: "good" },
-        ] },
-        { type: "text", text: "Still reading `hyper`'s notes; the rest are done." },
+        { kind: { case: "list", value: { items: [
+          { text: "**tokio 1.44** changes `spawn_blocking` shutdown: the daemon's drain may wait longer.", tone: Tone.WARN },
+          { text: "**rustls 0.24** drops a cipher suite the sandbox host still offers.", tone: Tone.WARN },
+          { text: "No breaking changes in `reqwest`, `serde` or `clap`.", tone: Tone.GOOD },
+        ] } } },
+        { kind: { case: "text", value: { text: "Still reading `hyper`'s notes; the rest are done." } } },
       ] },
-    { id: "bench", title: "Benchmarks", agent: "bench", updatedAt: panelNow - 260_000, badge: { text: "blocked", tone: "bad" },
+    { id: "bench", title: "Benchmarks", agent: "bench", updatedAt: BigInt(panelNow - 260_000), badge: { text: "blocked", tone: Tone.BAD },
       blocks: [
-        { type: "table", columns: ["bench", "0.13", "0.14", "Δ"], align: ["left", "right", "right", "right"], rows: [
-          ["cold start", "412 ms", "388 ms", "−6%"],
-          ["replay 10k", "1.92 s", "1.41 s", "−27%"],
-          ["render 2k rows", "38 ms", "41 ms", "+8%"],
-        ] },
-        { type: "text", text: "Rate limited after three of five. Retrying in a few minutes, or switch me to another model." },
+        { kind: { case: "table", value: { columns: ["bench", "0.13", "0.14", "Δ"], align: [Align.LEFT, Align.RIGHT, Align.RIGHT, Align.RIGHT], rows: [
+          { cells: ["cold start", "412 ms", "388 ms", "−6%"] },
+          { cells: ["replay 10k", "1.92 s", "1.41 s", "−27%"] },
+          { cells: ["render 2k rows", "38 ms", "41 ms", "+8%"] },
+        ] } } },
+        { kind: { case: "text", value: { text: "Rate limited after three of five. Retrying in a few minutes, or switch me to another model." } } },
       ] },
-  ] };
+  ] });
 }
-/** The panel as the host sends it: sections with `updated_at`, as JSON. */
-const panelJson = () => JSON.stringify(panelDoc().sections.map(({ updatedAt, ...s }) => ({ ...s, updated_at: updatedAt })));
-const publish = () => live.get("panel")?.push({ update: { case: "panel", value: { sectionsJson: panelJson() } } });
+const publish = () => live.get("panel")?.push({ update: { case: "panel", value: publishedPanel() } });
 
 /** The panel page's heartbeat: agents stream and call tools; the suite counts up, ends, and starts over. */
 let panelTimer: ReturnType<typeof setInterval> | undefined;
@@ -1169,7 +1167,7 @@ function snapshot(id: string): MessageInitShape<typeof SnapshotSchema> {
     title: fresh ? "" : chats.find((c) => c.id === id)?.title ?? scenes[id] ?? "Settings",
     browsers: { browsers: [{ agent: "root", running: false }] },
     taskList: busy ? { tasks } : undefined,
-    panel: { sectionsJson: id === "panel" ? panelJson() : "[]" },
+    panel: id === "panel" ? publishedPanel() : create(PanelSchema),
   };
 }
 
