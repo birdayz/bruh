@@ -480,42 +480,88 @@ impl Drop for AgentWriter {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn revocation_fences_before_a_blocked_acceptance_can_persist() {
+async fn closing_fences_and_drains_a_note_blocked_on_ledger_flock() {
     let temp = tempfile::tempdir().unwrap();
     let directory = Directory::new(temp.path()).unwrap();
-    let target = agent(temp.path(), "target", vec![vec![Item::assistant("done")]]);
+    let mut target = agent(temp.path(), "target", vec![vec![Item::assistant("done")]]);
     let recipient = target.inbox().recipient();
     let registration = bounded(directory.register(recipient.clone())).await.unwrap();
     let client = directory.external();
-    bounded(client.send_with_id("ordered", "target", "question", true)).await.unwrap();
+    bounded(client.send_with_id("ordered", "target", "note", false)).await.unwrap();
+    let lock = Lock(secure_file(&directory.path("ledger", "ordered", "lock")).unwrap());
+    lock.0.lock().unwrap();
     let ledger = directory.path("ledger", "ordered", "json");
-    let (entered, blocked) = std::sync::mpsc::channel();
-    let (release, released) = std::sync::mpsc::channel();
-    let released = Mutex::new(released);
-    *directory.storage_hook.lock().unwrap() = Some(Arc::new(move |stage, path, entry| {
-        if path == ledger && matches!(stage, StorageStage::BeforeWrite)
-            && entry.is_some_and(|entry| entry.acceptance.is_some() && entry.outcome.is_none())
-        {
-            entered.send(()).unwrap();
-            released.lock().unwrap().recv_timeout(Duration::from_secs(30))?;
+    let blocked = Arc::new(tokio::sync::Notify::new());
+    let entered = blocked.clone();
+    *directory.storage_hook.lock().unwrap() = Some(Arc::new(move |stage, path, _| {
+        if path == ledger && matches!(stage, StorageStage::LockWaiting) {
+            entered.notify_one();
         }
         Ok(())
     }));
-    let writer = AgentWriter::start(target, release);
-    blocked.recv_timeout(Duration::from_secs(30)).unwrap();
-    let fencing = recipient.clone();
-    let revoked = tokio::task::spawn_blocking(move || fencing.revoke());
+    let running = tokio::task::spawn_blocking(move || {
+        tokio::runtime::Handle::current().block_on(run(&mut target));
+    });
+    bounded(blocked.notified()).await;
+    let mut closing = tokio::task::spawn_blocking(move || drop(registration));
     tokio::time::timeout(Duration::from_secs(5), async {
         while recipient.validate().is_ok() { tokio::task::yield_now().await; }
-    }).await.expect("ledger write prevented the owner fence");
+    }).await.expect("waiting for ledger flock held the core settlement mutex");
+    assert!(tokio::time::timeout(Duration::from_millis(50), &mut closing).await.is_err());
+    assert!(directory.live_owner("target").unwrap().is_some(), "owner withdrew before draining its acceptance");
     assert!(directory.entry("ordered").unwrap().acceptance.is_none());
-    assert!(bounded(client.send_with_id("late", "target", "too late", false)).await.is_err());
-    let _target = writer.finish();
+    drop(lock);
+    bounded(running).await.unwrap();
+    bounded(closing).await.unwrap();
+    assert_eq!(bounded(client.wait("ordered")).await.unwrap().status, OutcomeStatus::Completed);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revocation_cannot_overtake_an_acceptance_later_in_the_handed_off_batch() {
+    let temp = tempfile::tempdir().unwrap();
+    let directory = Directory::new(temp.path()).unwrap();
+    let target = agent(temp.path(), "target", vec![]);
+    let recipient = target.inbox().recipient();
+    let registration = bounded(directory.register(recipient.clone())).await.unwrap();
+    let client = directory.external();
+    let request = bounded(client.send_with_id("request", "target", "question", true)).await.unwrap();
+    // Seed a note already removed from core's pending set. It occupies the
+    // front of the adapter batch, without adding a note flock to revocation.
+    let mut first = directory.entry("request").unwrap();
+    first.envelope.request_id = "first".into();
+    first.envelope.kind = Kind::Note;
+    first.receipt.request_id = "first".into();
+    first.receipt.kind = Kind::Note;
+    directory.transaction("first", |path| directory.store(path, &first, Some(&first))).unwrap();
+    let lock = Lock(secure_file(&directory.path("ledger", "first", "lock")).unwrap());
+    lock.0.lock().unwrap();
+    let ledger = directory.path("ledger", "first", "json");
+    let blocked = Arc::new(tokio::sync::Notify::new());
+    let entered = blocked.clone();
+    *directory.storage_hook.lock().unwrap() = Some(Arc::new(move |stage, path, _| {
+        if path == ledger && matches!(stage, StorageStage::LockWaiting) {
+            entered.notify_one();
+        }
+        Ok(())
+    }));
+    let writer = registration.endpoint.ledger.clone();
+    writer.accepted(Acceptance { receipt: first.receipt, input_id: 1, record: 1 });
+    writer.accepted(Acceptance { receipt: request, input_id: 2, record: 2 });
+    let draining = tokio::task::spawn_blocking(move || writer.flush());
+    bounded(blocked.notified()).await;
+    let fencing = recipient.clone();
+    let mut revoked = tokio::task::spawn_blocking(move || fencing.revoke());
+    bounded(async {
+        while recipient.validate().is_ok() { tokio::task::yield_now().await; }
+    }).await;
+    assert!(tokio::time::timeout(Duration::from_millis(50), &mut revoked).await.is_err());
+    assert!(directory.entry("request").unwrap().outcome.is_none());
+    drop(lock);
+    bounded(draining).await.unwrap();
     bounded(revoked).await.unwrap();
-    let saved = directory.entry("ordered").unwrap();
+    let saved = directory.entry("request").unwrap();
     assert!(saved.acceptance.is_some(), "revocation must not overtake acceptance");
     assert_eq!(saved.outcome.unwrap().status, OutcomeStatus::Interrupted);
-    assert_eq!(bounded(client.wait("ordered")).await.unwrap().status, OutcomeStatus::Interrupted);
     bounded(registration.close()).await;
 }
 

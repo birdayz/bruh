@@ -110,8 +110,9 @@ impl Recipient {
         self.inbox.validate_message_identity(&self.identity)
     }
 
-    /// Revoke only this incarnation's messaging authority and settle its pending
-    /// outcomes before its transport closes. The agent itself keeps running.
+    /// Fence this incarnation and hand off its pending outcomes. Before taking
+    /// the transport offline, its owner must drain prior handoffs separately.
+    /// The agent itself keeps running.
     pub fn revoke(&self) {
         self.inbox.revoke_messages(&self.identity);
     }
