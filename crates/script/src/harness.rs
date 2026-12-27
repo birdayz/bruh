@@ -546,7 +546,7 @@ fn settled(outcome: Outcome) -> (Result<Value, String>, MessageOutcome) {
         }
         text.truncate(end);
     }
-    if !completed {
+    if !completed && outcome.receipt.kind == Kind::Request {
         let detail = if text.is_empty() {
             String::new()
         } else {
@@ -831,14 +831,17 @@ impl Host for HarnessHost {
                     "sessions.ask",
                     "Queue an explicit peer-session request and await the final reply of the turn consuming it. Use a background script to keep this turn free. Failed or stopped requests reject; dropping the wait never stops accepted recipient work. No implicit tree ancestry or automatic reply loop.",
                     object(json!({"id":string(),"message":{"type":"string","minLength":1,"maxLength":65536}}), &["id", "message"]),
-                    reply.clone(),
+                    reply,
                 ));
             }
             ops.push(operation(
                 "sessions.wait",
-                "Await a previously queued explicit request authorized to this source. Correlates the request, not global session idleness. Failed/stopped requests reject; detaching does not cancel recipient work. Notes have no answer.",
+                "Await a previously queued note or request authorized to this source. Notes report delivery as data: completed means accepted without a reply, discarded means the note was dropped before acceptance, and interrupted means delivery is uncertain. Failed/stopped requests reject. Detaching does not cancel recipient work.",
                 object(json!({"requestId":string()}), &["requestId"]),
-                reply,
+                object(
+                    json!({"requestId":string(),"status":{"enum":["completed","stopped","failed","discarded","interrupted"]},"text":string(),"truncated":{"type":"boolean"}}),
+                    &["requestId", "status", "text", "truncated"],
+                ),
             ));
         }
         ops

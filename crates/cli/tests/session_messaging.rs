@@ -200,9 +200,8 @@ async fn human_cli_list_and_note_receipts_use_the_default_output_and_note_semant
     let sent = session(owner.home.path(), &["send", "receiver", "plain note"]).await;
     let request_id = queued_uuid(&sent).to_string();
     let waited = session(owner.home.path(), &["wait", &request_id]).await;
-    assert!(!waited.status.success());
-    assert!(waited.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&waited.stderr).contains("notes do not request a reply"));
+    assert!(waited.status.success(), "{}", String::from_utf8_lossy(&waited.stderr));
+    assert_eq!(String::from_utf8(waited.stdout).unwrap(), "Note accepted.\n");
     tokio::time::timeout(Duration::from_secs(20), async {
         let store = owner.store();
         let path = owner.home.path().join(".bruh/sessions/receiver.jsonl");
@@ -842,7 +841,7 @@ async fn jsonl_catalog_lists_live_and_offline_journals_and_routes_requests_witho
 }
 
 #[tokio::test]
-async fn default_send_is_a_note_and_cannot_be_awaited_as_a_request() {
+async fn default_send_is_a_note_and_wait_reports_acceptance_without_a_reply() {
     let owner = Owner::start(json!([{ "text":"optional note reaction" }])).await;
     let send = session(owner.home.path(), &["send", "receiver", ":quit", "--json"]).await;
     let receipt = json_output(&send);
@@ -852,8 +851,10 @@ async fn default_send_is_a_note_and_cannot_be_awaited_as_a_request() {
         &["wait", receipt["request_id"].as_str().unwrap(), "--json"],
     )
     .await;
-    assert!(!wait.status.success());
-    assert!(String::from_utf8_lossy(&wait.stderr).contains("notes do not request a reply"));
+    let delivery = json_output(&wait);
+    assert_eq!(delivery["receipt"], receipt);
+    assert_eq!(delivery["status"], "completed");
+    assert_eq!(delivery["text"], "");
     tokio::time::timeout(Duration::from_secs(5), async {
         let store = owner.store();
         let path = owner.home.path().join(".bruh/sessions/receiver.jsonl");

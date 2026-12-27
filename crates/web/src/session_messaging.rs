@@ -159,6 +159,26 @@ struct Entry {
 }
 
 impl Entry {
+    fn accepted_note(&self) -> bool {
+        self.receipt.kind == Kind::Note && self.acceptance.is_some()
+    }
+
+    fn has_terminal_outcome(&self) -> bool {
+        self.outcome.is_some() || self.accepted_note()
+    }
+
+    /// Note acceptance is itself terminal; accepted requests still owe an outcome.
+    fn terminal_outcome(self) -> Option<Outcome> {
+        if self.accepted_note() && self.outcome.is_none() {
+            return Some(Outcome {
+                receipt: self.receipt,
+                status: OutcomeStatus::Completed,
+                text: String::new(),
+            });
+        }
+        self.outcome.map(public_outcome)
+    }
+
     fn ensure_capacity(&self) -> Result<()> {
         let mut reserved = self.clone();
         reserved.queued = false;
@@ -178,6 +198,21 @@ impl Entry {
         );
         Ok(())
     }
+}
+
+/// Legacy ledgers can contain private plugin diagnostics for notes, which
+/// were previously not readable by senders. Never export their stored text.
+fn public_outcome(mut outcome: Outcome) -> Outcome {
+    if outcome.receipt.kind == Kind::Note {
+        outcome.text = match outcome.status {
+            OutcomeStatus::Completed => "",
+            OutcomeStatus::Discarded => "The note was dropped before acceptance.",
+            OutcomeStatus::Stopped => "The note was stopped before acceptance.",
+            OutcomeStatus::Failed => "The note failed before acceptance.",
+            OutcomeStatus::Interrupted => "The note may have been delivered. It will not be replayed.",
+        }.into();
+    }
+    outcome
 }
 
 fn bounded_outcome(mut outcome: Outcome) -> Outcome {
@@ -915,17 +950,20 @@ impl Directory {
         errors: Option<&Mutex<HashSet<String>>>,
     ) -> Result<Outcome> {
         let mut entry = self.checked_entry(path, errors)?;
-        if let Some(outcome) = entry.outcome {
-            return Ok(outcome);
+        if entry.has_terminal_outcome() {
+            return entry.terminal_outcome().context("durable outcome is unavailable");
         }
         let outcome = Outcome {
             receipt: entry.receipt.clone(),
             status: OutcomeStatus::Interrupted,
-            text: "The session owner ended; admission or execution may have occurred. The request will not be replayed.".into(),
+            text: match entry.receipt.kind {
+                Kind::Note => "The session owner ended; the note may have been delivered. It will not be replayed.",
+                Kind::Request => "The session owner ended; admission or execution may have occurred. The request will not be replayed.",
+            }.into(),
         };
         entry.outcome = Some(outcome.clone());
         self.write_entry(path, &mut entry, errors)?;
-        Ok(outcome)
+        Ok(public_outcome(outcome))
     }
 }
 
@@ -1292,10 +1330,6 @@ impl SessionMessenger for Client {
             let entry = self.directory.entry(request_id)?;
             self.directory
                 .authorized(&entry, &source, external_token.as_deref())?;
-            ensure!(
-                entry.receipt.kind == Kind::Request,
-                "notes do not request a reply"
-            );
             let owner = self.directory.live_owner(&entry.target)?;
             let Some(owner) = owner.filter(|owner| owner.identity == entry.receipt.recipient)
             else {
@@ -1328,7 +1362,7 @@ impl SessionMessenger for Client {
                             .outcome
                             .as_option()
                             .context("owner returned no outcome")?,
-                    )
+                    ).map(public_outcome)
                 }
                 Err(error) => {
                     if self
@@ -1701,11 +1735,7 @@ impl Endpoint {
                 entry.receipt.recipient == self.owner.identity,
                 "request belongs to another owner incarnation"
             );
-            ensure!(
-                entry.receipt.kind == Kind::Request,
-                "notes do not request replies"
-            );
-            if entry.outcome.is_some() {
+            if entry.has_terminal_outcome() {
                 let source = self
                     .directory
                     .source(request.source_grant.as_deref())
@@ -1726,7 +1756,7 @@ impl Endpoint {
                         .checked_entry(path, Some(self.errors.as_ref()))?;
                     self.directory
                         .authorized(&entry, &source, external_token.as_deref())?;
-                    entry.outcome.context("durable outcome is unavailable")
+                    entry.terminal_outcome().context("durable outcome is unavailable")
                 });
             }
             if !entry.queued {

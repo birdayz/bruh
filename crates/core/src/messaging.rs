@@ -87,6 +87,7 @@ pub trait SessionMessenger: Send + Sync {
     }
 
     async fn send(&self, target: &str, message: &str, request: bool) -> Result<Receipt, String>;
+    /// Wait for a note's delivery or a request's terminal outcome.
     async fn wait(&self, request_id: &str) -> Result<Outcome, String>;
 }
 

@@ -79,6 +79,77 @@ async fn wait_for_rpc_gate(
 }
 
 #[tokio::test]
+async fn dropped_note_is_visible_over_the_socket_and_in_sessions_wait() {
+    struct NoteVeto;
+    impl bruh_core::plugin::SessionPlugin for NoteVeto {
+        fn on_record(
+            &mut self,
+            record: &bruh_core::SessionRecord,
+            _: &mut bruh_core::plugin::SessionCx<'_>,
+        ) -> Result<()> {
+            if matches!(record, bruh_core::SessionRecord::Item(Item::Message { text, .. }) if text.ends_with("\nunread note")) {
+                return Err(bruh_core::diagnostics::attach(
+                    anyhow::anyhow!("private cause"), "note refused", "private diagnostic",
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let directory = Directory::new(temp.path()).unwrap();
+    let source = agent(temp.path(), "source", vec![]);
+    let mut target = agent(temp.path(), "target", vec![])
+        .with_plugin("note-veto", |host| host.on_record(|| NoteVeto))
+        .unwrap();
+    let _source_owner = directory.register(source.inbox().recipient()).await.unwrap();
+    let target_owner = directory.register(target.inbox().recipient()).await.unwrap();
+    let endpoint = target_owner.endpoint.clone();
+    let sender = directory.grant(source.inbox().sender("root")).unwrap();
+    let receipt = sender.send_with_id("note", "target", "unread note", false).await.unwrap();
+    let mut waiting = tokio::spawn({
+        let sender = sender.clone();
+        async move { sender.wait("note").await }
+    });
+    wait_for_rpc_gate(&endpoint.wait_entered, &mut waiting, "note wait RPC entry").await;
+    run(&mut target).await;
+    let outcome = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await.unwrap().unwrap().unwrap();
+    assert_eq!(outcome.receipt, receipt);
+    assert_eq!(outcome.status, OutcomeStatus::Discarded);
+    assert_eq!(outcome.text, "The note was dropped before acceptance.");
+    assert!(target.inbox().is_empty());
+    assert!(directory.external().wait("note").await.is_err());
+
+    let host = Arc::new(bruh_script::HarnessHost::new(
+        bruh_core::provider::Providers::new(), source.inbox(), None,
+    ).with_messenger(Arc::new(sender)));
+    let wait = || async {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            bruh_script::execute(
+                "return await sessions.wait({requestId:'note'});",
+                host.clone(),
+                bruh_script::Limits::default(),
+            ),
+        ).await.unwrap().unwrap().value
+    };
+    let expected = serde_json::json!({
+        "requestId": "note", "status": "discarded", "text": "The note was dropped before acceptance.", "truncated": false,
+    });
+    assert_eq!(wait().await, expected);
+    // Reconnection must preserve the discarded outcome after owner loss.
+    target_owner.close().await;
+    directory.transaction("note", |path| {
+        let mut legacy: Entry = read(path)?;
+        let outcome = legacy.outcome.as_mut().unwrap();
+        outcome.text = "old writer leaked PRIVATE_DIAGNOSTIC_SENTINEL".into();
+        directory.store(path, &legacy, Some(&legacy))
+    }).unwrap();
+    assert_eq!(wait().await, expected);
+}
+
+#[tokio::test]
 async fn socket_notes_requests_durable_outcomes_and_idempotency() {
     let temp = tempfile::tempdir().unwrap();
     let directory = Directory::new(temp.path()).unwrap();
@@ -122,14 +193,12 @@ async fn socket_notes_requests_durable_outcomes_and_idempotency() {
     assert_eq!(target.inbox().delivery().inputs.len(), 2);
     assert!(directory.entry("request").unwrap().queued);
     assert!(directory.entry("request").unwrap().acceptance.is_none());
-    assert!(
-        client
-            .wait(&note.request_id)
-            .await
-            .unwrap_err()
-            .contains("notes")
-    );
     run(&mut target).await;
+    let accepted_note = tokio::time::timeout(Duration::from_secs(5), client.wait(&note.request_id))
+        .await.unwrap().unwrap();
+    assert_eq!(accepted_note.receipt, note);
+    assert_eq!(accepted_note.status, OutcomeStatus::Completed);
+    assert!(accepted_note.text.is_empty());
     let outcome = client.wait(&receipt.request_id).await.unwrap();
     assert_eq!(outcome.status, OutcomeStatus::Completed);
     assert_eq!(outcome.text, "the answer");
@@ -154,6 +223,7 @@ async fn socket_notes_requests_durable_outcomes_and_idempotency() {
     registration.close().await;
     let reopened = Directory::new(temp.path()).unwrap().external();
     assert_eq!(reopened.wait("request").await.unwrap(), outcome);
+    assert_eq!(reopened.wait("note").await.unwrap(), accepted_note);
     assert!(directory.owners().unwrap().is_empty());
 }
 
