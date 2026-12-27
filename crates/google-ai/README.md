@@ -130,7 +130,7 @@ one-value enum, nullable type arrays, unsupported keywords dropped).
 The SSE stream folds `step.start`/`step.delta`/`step.stop` events into
 reasoning (with the signature as opaque data), text and tool calls.
 `interaction.completed` is the terminal event: `completed` and
-`requires_action` succeed, `incomplete` is an output-limit failure, anything
+`requires_action` with at least one function call succeed, `incomplete` is an output-limit failure, anything
 else fails; a stream that ends without it is a retryable interruption. Usage
 maps `total_input_tokens` (including cached), `total_cached_tokens`, and output
 plus `total_thought_tokens`. Interactions stops reading at this event without
@@ -168,9 +168,12 @@ maps `promptTokenCount` (including cached), `cachedContentTokenCount`, and
 `candidatesTokenCount` plus `thoughtsTokenCount`. Refusals are classified as
 for Interactions. An empty `finishReason` is not terminal. A nonempty reason
 freezes the response items. It ends the stream immediately when the event also
-carries usage; otherwise the next event may supply usage alone, with an absolute
-one-second read limit. EOF, timeout, or other trailing data cannot change the
-stop reason or make the response retryable.
+carries measured token counts. Otherwise, including when its usage metadata is
+empty, the next event may supply usage alone, with an absolute one-second read
+limit. EOF, timeout, or other trailing data cannot change the
+stop reason or make the response retryable. On either API, only an ordinary
+completed turn with measured usage and no answer or tool call is classified
+as silent.
 
 ## Errors and quota
 

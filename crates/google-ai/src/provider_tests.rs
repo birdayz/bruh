@@ -489,6 +489,33 @@ async fn completed_finishes_before_late_events_or_transport_idle() {
 }
 
 #[tokio::test]
+async fn interactions_only_classifies_measured_empty_normal_completion_as_silent() {
+    let (tx, _rx) = bruh_core::event::channel();
+    let provider = GoogleAi::api_key_for_test("test", "http://unused");
+    for (status, usage, expected, silent) in [
+        ("completed", Value::Null, None, false),
+        ("completed", json!({}), None, false),
+        ("completed", json!({"total_input_tokens":0}), Some((0, 0)), true),
+        ("completed", json!({"total_thought_tokens":12}), Some((0, 12)), true),
+        ("completed", json!({"total_input_tokens":13,"total_output_tokens":5}), Some((13, 0)), true),
+        ("requires_action", json!({"total_input_tokens":13,"total_output_tokens":5}), Some((13, 0)), false),
+    ] {
+        let mut reply = String::new();
+        if status == "requires_action" {
+            reply += &frame("step.start", json!({"index":0,"step":{"type":"model_output","content":[{"text":"prose is not a call"}]}}));
+        }
+        reply += &completed(status, usage);
+        let body = futures_util::stream::iter([Ok(bytes::Bytes::from(reply))]);
+        let error = provider
+            .interaction(&request(HYDROGEN, &[], &[], None), std::time::Instant::now(), body, &tx)
+            .await.unwrap_err();
+        let failure = error.downcast_ref::<ResponseFailure>();
+        assert_eq!(failure.is_some_and(ResponseFailure::is_silent), silent, "{status}");
+        assert_eq!(failure.map(|f| (f.usage().input, f.usage().reasoning)), expected);
+    }
+}
+
+#[tokio::test]
 async fn incomplete_failed_truncated_and_error_frame_streams_fail() {
     let items = [user("hi")];
     let incomplete = plan(|_, _| Reply::sse(summary_turn("incomplete"))).await;

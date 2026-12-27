@@ -697,6 +697,7 @@ pub struct Fold {
     /// The final `interaction.status`, once `interaction.completed` arrived.
     pub completed: Option<String>,
     pub usage: Usage,
+    pub(crate) measured_usage: bool,
     pub ttft: Option<Duration>,
 }
 
@@ -713,6 +714,7 @@ impl Fold {
             next_call: 0,
             completed: None,
             usage: Usage::default(),
+            measured_usage: false,
             ttft: None,
         }
     }
@@ -751,6 +753,9 @@ impl Fold {
                 let usage = &interaction["usage"];
                 if usage.is_object() {
                     self.usage = map_usage(usage);
+                    self.measured_usage = ["total_tokens", "total_input_tokens", "total_output_tokens", "total_thought_tokens"]
+                        .iter()
+                        .any(|key| usage[key].is_u64());
                 }
             }
             Some("error") => return Err(stream_error(&event["error"])),

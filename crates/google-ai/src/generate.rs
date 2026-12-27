@@ -247,6 +247,7 @@ pub struct Fold {
     /// `promptFeedback.blockReason`: the prompt was refused outright.
     pub blocked: Option<String>,
     pub usage: Usage,
+    pub(crate) measured_usage: bool,
     pub ttft: Option<Duration>,
 }
 
@@ -264,6 +265,7 @@ impl Fold {
             awaits_usage: false,
             blocked: None,
             usage: Usage::default(),
+            measured_usage: false,
             ttft: None,
         }
     }
@@ -277,6 +279,22 @@ impl Fold {
         self.ttft.get_or_insert_with(|| self.started.elapsed());
     }
 
+    fn record_usage(&mut self, usage: &Value) -> bool {
+        let measured = [
+            "totalTokenCount",
+            "promptTokenCount",
+            "candidatesTokenCount",
+            "thoughtsTokenCount",
+        ]
+        .iter()
+        .any(|key| usage[key].is_u64());
+        if measured {
+            self.usage = map_usage(usage);
+            self.measured_usage = true;
+        }
+        measured
+    }
+
     pub fn event(&mut self, chunk: &Value, tx: &EventTx) -> Result<()> {
         if self.ended() {
             // Some gateways send the final counts in the next event. A late
@@ -287,7 +305,7 @@ impl Fold {
                 && !chunk["error"].is_object()
                 && chunk["usageMetadata"].is_object()
             {
-                self.usage = map_usage(&chunk["usageMetadata"]);
+                self.record_usage(&chunk["usageMetadata"]);
             }
             self.awaits_usage = false;
             return Ok(());
@@ -295,9 +313,7 @@ impl Fold {
         if chunk["error"].is_object() {
             return Err(stream_error(&chunk["error"]));
         }
-        if chunk["usageMetadata"].is_object() {
-            self.usage = map_usage(&chunk["usageMetadata"]);
-        }
+        let measured = self.record_usage(&chunk["usageMetadata"]);
         if let Some(reason) = chunk["promptFeedback"]["blockReason"].as_str() {
             self.blocked = Some(reason.into());
         }
@@ -311,7 +327,7 @@ impl Fold {
         }
         if let Some(reason) = candidate["finishReason"].as_str().filter(|s| !s.is_empty()) {
             self.finish_reason = Some(reason.into());
-            self.awaits_usage = self.blocked.is_none() && !chunk["usageMetadata"].is_object();
+            self.awaits_usage = self.blocked.is_none() && !measured;
         }
         Ok(())
     }

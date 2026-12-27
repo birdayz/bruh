@@ -469,6 +469,51 @@ async fn an_empty_finish_reason_is_not_terminal_and_a_usage_trailer_is_optional(
 }
 
 #[tokio::test]
+async fn generate_content_only_classifies_measured_empty_stops_as_silent() {
+    for (metadata, expected) in [
+        (None, None),
+        (Some(json!({})), None),
+        (Some(json!({"promptTokenCount":0})), Some((0, 0))),
+        (Some(json!({"thoughtsTokenCount":12})), Some((0, 12))),
+        (Some(usage()), Some((50, 546))),
+    ] {
+        let (provider, _) = generating(move || {
+            let mut end = json!({"candidates":[{"finishReason":"STOP"}]});
+            if let Some(metadata) = &metadata {
+                end["usageMetadata"] = metadata.clone();
+            }
+            Reply::sse(chunk(end))
+        }).await;
+        let error = run(&provider, request(PRO, &[], &[], None))
+            .await.0.err().expect("an empty response cannot succeed");
+        let failure = error.downcast_ref::<ResponseFailure>();
+        assert_eq!(failure.is_some_and(ResponseFailure::is_silent), expected.is_some());
+        assert_eq!(failure.map(|f| (f.usage().input, f.usage().reasoning)), expected);
+    }
+}
+
+#[tokio::test]
+async fn generate_content_silence_preserves_separate_measurements() {
+    let measurement = chunk(json!({"usageMetadata":{"promptTokenCount":50}}));
+    let empty_metadata = chunk(json!({"usageMetadata":{}}));
+    let stop = chunk(json!({"candidates":[{"finishReason":"STOP"}]}));
+    let stop_with_empty_metadata = chunk(json!({"candidates":[{"finishReason":"STOP"}],"usageMetadata":{}}));
+    for reply in [
+        stop.clone() + &measurement,
+        stop_with_empty_metadata.clone() + &measurement,
+        measurement.clone() + &stop + &empty_metadata,
+        measurement.clone() + &stop_with_empty_metadata,
+    ] {
+        let (provider, _) = generating(move || Reply::sse(reply.clone())).await;
+        let error = run(&provider, request(PRO, &[], &[], None))
+            .await.0.err().expect("an empty response cannot succeed");
+        let failure = error.downcast_ref::<ResponseFailure>().unwrap();
+        assert!(failure.is_silent());
+        assert_eq!(failure.usage().input, 50);
+    }
+}
+
+#[tokio::test]
 async fn truncated_refused_blocked_and_error_streams_fail() {
     let items = [user("hi")];
 
