@@ -9,9 +9,13 @@ skips the acknowledgement. Ordinary replies and deletion do not take this path.
 Assume the same journals, no key reuse (`durable_reply_key`, lib.rs:2674-2683),
 a complete inventory on fresh restore (lib.rs:1327-1339), and no explicit
 withdrawal. No overlapping live reload, delivery scheduling or script execution:
-a result commit here is one that carries this key. An absent, failed or rejected
-batch leaves the previous durable state. Journal batches are atomic as in
-`Bruh.Durable.Journal`. We allow `Replied` any time after staging, even before
+a result commit here is one that carries this key. Pre-write rejection is a
+no-op. An append can fail at sync after writing a complete batch
+(`crates/session-store/src/file_writer.rs:147-152, 160-163`). As in
+`Bruh.Durable.Journal`, count an uncertain append as committed if the batch
+survives reopening, otherwise as a no-op.
+
+We allow `Replied` any time after staging, even before
 the offer. In the live driver it follows the offer; the requester may take
 and commit independently. Numbers represent the opaque ids, not text.
 -/

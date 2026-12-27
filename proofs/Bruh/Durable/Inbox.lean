@@ -9,7 +9,7 @@ input and the `InputAccepted` fact naming it.
 Code modelled:
 
 * `crates/core/src/inbox.rs:796-864`    `push_user`, `push_input`
-* `crates/core/src/inbox.rs:1045-1056,`    `push_plugin` (agent-origin input is kept)
+* `crates/core/src/inbox.rs:1045-1056, 1151-1175`    `push_plugin`, `push_plugin_at` (agent-origin input is kept)
 * `crates/core/src/agent.rs:3011-3148`  `accept_inbox` (commit, then forget)
 * `crates/core/src/agent.rs:3515-3530`  `acceptance_facts`
 * `crates/core/src/inbox.rs:94-113`     `Stored::forget`
