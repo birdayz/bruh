@@ -1874,8 +1874,8 @@ fn shifted(content: &str, old: &str, new: &str) -> Shift {
         want.pop();
     }
     let k = want.len();
-    // Lines are compared without their line ending: a SEARCH block put into
-    // a CRLF file's line endings ends its lines in `\r`, as the file does.
+    // Lines are compared without their line ending, so an `old` written with
+    // `\r\n` matches too.
     for (i, line) in want.iter_mut().enumerate() {
         if i + 1 < k || whole_lines {
             *line = line.strip_suffix('\r').unwrap_or(line);
@@ -3171,12 +3171,28 @@ mod tests {
                 "a\nB\r\nB2\nc\n",
             ),
             ("a\r\nb\nc\n", "b\nc", "B\nc", "a\r\nB\nc\n"),
+            ("a\r\nb\n", "a\nb\n", "x\na\nb\n", "x\r\na\r\nb\n"),
             // A `\r` the model wrote is meant.
             ("a\r\nb\r\n", "a\r\n", "a\n", "a\nb\r\n"),
+            ("a\r\nb\n", "b", "b\r\nc", "a\r\nb\r\nc\n"),
+            ("a\nb\r\n", "a", "a\r\nc", "a\r\nc\nb\r\n"),
         ] {
             let (failed, text, after) = edited(before, json!({ "old": old, "new": new })).await;
             assert!(!failed, "{text}");
             assert_eq!(after, expected, "{before:?} {old:?} {new:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn search_blocks_at_the_end_of_a_crlf_file() {
+        for (before, block, expected) in [
+            ("a\r\nb", "b\n=======\nc\n", "a\r\nc"),
+            ("a\r\n", "=======\nx\n", "a\r\nx\r\n"),
+        ] {
+            let patch = format!("f\n<<<<<<< SEARCH\n{block}>>>>>>> REPLACE\n");
+            let (failed, text, after) = edited(before, json!({ "patch": patch })).await;
+            assert!(!failed, "{text}");
+            assert_eq!(after, expected, "{before:?} {block:?}");
         }
     }
 
@@ -3192,6 +3208,14 @@ mod tests {
             ("a\r\nb\nc\n", "@@\n a\n-b", "a\r\nc\n"),
             ("x\r\na\r\nb", "@@\n a\n-b", "x\r\na"),
             ("a\nb", "@@\n-a\n+A\n@@\n-b", "A"),
+            ("a\r\nb", "@@\n-a\n+A\n@@\n-b", "A"),
+            ("a\nb\r\nc\n", "@@ b\n+x", "a\nb\r\nx\r\nc\n"),
+            // The blank context line a model adds at the end is dropped.
+            (
+                "alpha\nmiddle\n",
+                "@@\n-alpha\n+beta\n middle\n ",
+                "beta\nmiddle\n",
+            ),
             ("a\r\nb", "@@\n b\n+c", "a\r\nb\r\nc"),
             ("\u{feff}a\r\nb\r\n", "@@\n-a\n+A\n b", "\u{feff}A\r\nb\r\n"),
         ] {

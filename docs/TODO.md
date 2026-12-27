@@ -339,10 +339,8 @@ terminal on an embedded host through the same service, and renders its messages
 
 ## Also known, not scheduled
 
-- **`edit`**: CRLF/BOM round trip, normalized-match fallback. Specified in
+- **`edit`**: normalized-match fallback. Specified in
   `docs/specs/core-tools.md`, marked *intended*.
-  The CRLF gap is a live bug — an LF `old` cannot match a CRLF file across a
-  newline.
 - **Process lifecycle — remaining** ([lifecycle](specs/lifecycle.md)). The
   Firefox children have their own kill paths outside `process::Group`.
 - **No approval gate.** The model runs whatever `bash` it likes, immediately.

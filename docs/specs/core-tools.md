@@ -717,7 +717,8 @@ summary (`… from 2 hunks, at lines 4, 17`) with its excerpt, `created …`, or
 
 Layered. Each layer only runs if the one above found nothing.
 
-1. **Exact.** Byte-for-byte substring of the file. **implemented**
+1. **Exact.** Substring of the file, byte for byte but for line breaks
+   ([encoding](#encoding)). **implemented**
 2. **Indentation shifted** (`exact-feedback` only, not with `replace_all`).
    **implemented.** `old` matches a run of whole file lines once their common
    leading whitespace is removed from both: every non-blank line differs from
@@ -738,9 +739,8 @@ Layered. Each layer only runs if the one above found nothing.
    applied, and the miss is reported as usual, its first sentence adding that
    the shifted match exists and that `new` has a line shallower than old's
    indentation (for a SEARCH/REPLACE block: the REPLACE text has a line
-   shallower than the SEARCH text's indentation). There is no special rule for column 0. Lines compare without their line endings, so a
-   SEARCH block put into a CRLF file's endings matches too, and a CRLF file
-   gets CRLF lines. The offset is reported in spaces only when both
+   shallower than the SEARCH text's indentation). There is no special rule for column 0. Lines compare without their line endings, so an
+   `old` written with `\r\n` matches too, and a CRLF file gets CRLF lines. The offset is reported in spaces only when both
    indentations are all spaces; otherwise the note names both.
    Exactly one such region is applied, and the result says so on the line
    after the summary: `` `old` matched with its indentation shifted by -2
@@ -763,7 +763,7 @@ Layered. Each layer only runs if the one above found nothing.
 
 Exact matching (layer 1) is substring, not line-anchored: `old` need not start
 at a line boundary, and a partial indent matches the tail of a deeper one. This
-surprises people; it is `str::replace` with a uniqueness check, and the test named
+surprises people; it is a substring replace with a uniqueness check, and the test named
 `matching_is_substring_not_line_anchored` pins it.
 
 If layer 2 or 3 matched, say so in the result — `matched with its indentation
@@ -842,8 +842,9 @@ also matches `\r\n`, and the line breaks of `new` then take the endings of the
 text it replaces: lines `new` keeps at the start or end of `old` keep their own,
 others take them in order, and where nothing replaced has a line break, that of
 the line. An `old` containing `\r` is matched byte for byte, and when either
-side contains `\r`, `new` is written as it is. Line endings are read from the
-file, not the platform.
+side contains `\r`, `new` is written as it is. These two rules are the exact
+match's: an indentation-shifted one ignores line endings and writes the file's.
+Line endings are read from the file, not the platform.
 
 ### Result
 
