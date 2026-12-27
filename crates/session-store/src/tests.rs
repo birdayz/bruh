@@ -301,6 +301,35 @@ fn malformed_headers_are_reported_but_torn_record_tails_are_recoverable() {
 }
 
 #[test]
+fn active_turn_keeps_each_journal_barrier_but_observes_catalog_once() {
+    use bruh_core::durable::{Fact, Outcome};
+    use bruh_core::session::SessionRecord;
+    let (_dir, store, path) = setup();
+    let mut writer = store.create(&path, &meta("project")).unwrap();
+    store.rename(&path, 0, Some("durable name")).unwrap();
+    store.db().unwrap().execute_batch(
+        "CREATE TABLE observations (bytes INTEGER);\n         CREATE TRIGGER count_observations AFTER UPDATE OF bytes ON sessions BEGIN\n           INSERT INTO observations VALUES (NEW.bytes);\n         END;",
+    ).unwrap();
+    let observations = || store.db().unwrap().query_row(
+        "SELECT COUNT(*) FROM observations", [], |row| row.get::<_, usize>(0),
+    ).unwrap();
+    writer.set_working(true).unwrap();
+    let input = Item::user("once");
+    writer.append_records(&[SessionRecord::Durable(Fact::TurnStarted), SessionRecord::Item(input.clone())]).unwrap();
+    assert_eq!(load(&path).unwrap().items, [input]);
+    assert_eq!(observations(), 0);
+    writer.append(&Item::assistant("settled")).unwrap();
+    assert_eq!(load(&path).unwrap().items.len(), 2);
+    assert_eq!(observations(), 0);
+    writer.append_records(&[SessionRecord::Durable(Fact::TurnEnded(Outcome::Done))]).unwrap();
+    assert_eq!(observations(), 1);
+    writer.set_working(false).unwrap();
+    drop(writer);
+    assert_eq!(observations(), 1);
+    assert_eq!(store.metadata(&path).unwrap().name.as_deref(), Some("durable name"));
+}
+
+#[test]
 fn metadata_failure_reports_committed_journal_and_reconciliation_repairs_lag() {
     let (_dir, store, path) = setup();
     let mut writer = store.create(&path, &meta("project")).unwrap();

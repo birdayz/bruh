@@ -279,6 +279,8 @@ impl LocalStore {
         let mut writer = LocalWriter {
             store: self.clone(),
             inner,
+            working: false,
+            pending_observation: false,
         };
         writer
             .committed()
@@ -575,6 +577,8 @@ impl SessionStore for LocalStore {
 struct LocalWriter {
     store: LocalStore,
     inner: FileWriter,
+    working: bool,
+    pending_observation: bool,
 }
 
 impl LocalWriter {
@@ -586,7 +590,25 @@ impl LocalWriter {
                 &self.inner.current_fingerprint()?,
             )
         })();
+        if update.is_ok() {
+            self.pending_observation = false;
+        }
         update.map_err(|error| bruh_core::session::PostCommitError(format!("{error:#}")).into())
+    }
+}
+
+impl Drop for LocalWriter {
+    fn drop(&mut self) {
+        if !self.pending_observation {
+            return;
+        }
+        // Flush only while the journal lease is ours, and don't block teardown
+        // on a catalog writer. A later reconciliation can repair this cache.
+        let _ = self.store.automatic_db(|db| {
+            let fp = self.inner.current_fingerprint()?;
+            observe_db(db, &self.inner.path, &self.inner.meta, &fp, Observation::Writer)?;
+            Ok(Some(()))
+        });
     }
 }
 
@@ -595,17 +617,35 @@ impl SessionWriter for LocalWriter {
         self.inner.path()
     }
     fn sync(&mut self) -> Result<()> {
-        self.inner.sync()
+        self.inner.sync()?;
+        if self.pending_observation {
+            self.committed()?;
+        }
+        Ok(())
     }
     fn append_records(&mut self, records: &[bruh_core::session::SessionRecord]) -> Result<()> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        // The journal still commits every group individually; only the
+        // rebuildable catalog observations share a turn boundary.
         self.inner.append_records(records)?;
-        self.committed()
+        self.pending_observation = true;
+        if !self.working || records.iter().any(|record| matches!(
+            record,
+            bruh_core::session::SessionRecord::Durable(bruh_core::durable::Fact::TurnEnded(_)),
+        )) {
+            self.committed()?;
+        }
+        Ok(())
     }
     fn durable_inbox(&self) -> Option<Arc<dyn DurableInbox>> {
         self.inner.durable_inbox()
     }
     fn set_working(&mut self, working: bool) -> Result<()> {
-        self.inner.set_working(working)
+        self.inner.set_working(working)?;
+        self.working = working;
+        Ok(())
     }
     fn call_log(&self) -> Option<Arc<dyn bruh_core::call_log::CallLog>> {
         self.inner.call_log()

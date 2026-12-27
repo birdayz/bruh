@@ -59,7 +59,7 @@ async fn run(home: &Path, flags: &[&str]) -> std::process::Output {
 }
 
 #[tokio::test]
-async fn one_shot_names_its_persistent_session_without_polluting_the_answer() {
+async fn one_shot_leaves_the_session_eligible_without_requesting_a_title() {
     let home = tempfile::tempdir().unwrap();
     run(home.path(), &[]).await;
     let store = bruh_session_store::LocalStore::new(&home.path().join(".bruh")).unwrap();
@@ -68,23 +68,11 @@ async fn one_shot_names_its_persistent_session_without_polluting_the_answer() {
         .unwrap()
         .sessions
         .remove(0);
-    assert_eq!(saved.name.as_deref(), Some("One-shot session title"));
+    assert_eq!(saved.name, None);
     let state = store.automatic_name_state(&saved.path).unwrap().unwrap();
-    assert_eq!(state.attempted_through_human_turn, 1);
+    assert_eq!(state.attempted_through_human_turn, 0);
     let loaded = store.load(&saved.path).unwrap();
-    let naming: Vec<_> = loaded
-        .auxiliary
-        .iter()
-        .filter(|call| call.purpose == "session_name")
-        .collect();
-    assert_eq!(naming.len(), 1);
-    // The bounded request: one message under the naming system prompt, not
-    // the conversation's prefix.
-    assert_eq!(naming[0].request.items, 1);
-    assert!(naming[0].system_bytes < 512, "{}", naming[0].system_bytes);
-    assert!(loaded.items.iter().all(|item| {
-        !matches!(item, bruh_core::Item::Message { text, .. } if text.contains("One-shot session title"))
-    }));
+    assert!(loaded.auxiliary.iter().all(|call| call.purpose != "session_name"));
 }
 
 #[tokio::test]

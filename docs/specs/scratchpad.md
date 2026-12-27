@@ -36,6 +36,11 @@ operations; other platforms leave scratch unavailable. Managed directories are
 private (0700), and managed metadata and spilled outputs are owner-only (0600). Allocation rejects symlinks and mismatched ownership
 metadata. A hash is a namespace, not authorization. Same-user agents are not
 filesystem-isolated, and model-created file permissions follow the tools used.
+A writer revalidates the journal, owner and advertised pathname each time. It
+need not repeat directory syncs for entries it already successfully synced and
+can still identify as unchanged. Creating an owner still syncs the owner before
+publishing its contents directory; this does not sync arbitrary files written
+by tools.
 
 ## Discovery and execution ownership
 

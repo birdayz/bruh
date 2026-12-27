@@ -43,6 +43,7 @@ mod unix {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     use std::path::{Component, Path, PathBuf};
+    use std::sync::Mutex;
     use std::time::UNIX_EPOCH;
 
     use anyhow::{Context, Result, ensure};
@@ -101,6 +102,35 @@ mod unix {
         // that unlink its path. This descriptor does not take a second lease.
         _journal: File,
         key: String,
+        synced: Mutex<Option<Synced>>,
+    }
+
+    struct Synced {
+        home: File,
+        scratch: Stamp,
+        owner: Stamp,
+        content: Stamp,
+    }
+
+    // Keep an open handle so the inode cannot be reused under the cache,
+    // and record ctime so renaming it away and back invalidates the stamp.
+    struct Stamp {
+        file: File,
+        changed: (i64, i64),
+    }
+
+    impl Stamp {
+        fn new(file: File) -> Result<Self> {
+            let md = file.metadata()?;
+            Ok(Self {
+                file,
+                changed: (md.ctime(), md.ctime_nsec()),
+            })
+        }
+
+        fn unchanged(&self, current: &Self) -> Result<bool> {
+            Ok(self.changed == current.changed && same_file(&self.file, &current.file)?)
+        }
     }
 
     pub(super) fn wrap(
@@ -125,6 +155,7 @@ mod unix {
             key: format!("{:x}", Sha256::digest(canonical.as_os_str().as_bytes())),
             owner: pinned,
             _journal: journal,
+            synced: Mutex::default(),
         }))
     }
 
@@ -168,16 +199,22 @@ mod unix {
 
         fn allocate(&self) -> Result<PathBuf> {
             self.check_journal()?;
+            let mut last = self.synced.lock().unwrap();
             let home = open_path(&self.home, true)?;
             let scratch = directory(&home, c"scratch")?;
             let lock = regular(&scratch, c".lock", true)?;
             lock.lock().context("lock scratch allocation")?;
             let _lease = super::super::Unlock(&lock);
             same_entry(&scratch, c".lock", &lock, false)?;
+            let mut scratch = Stamp::new(scratch)?;
+            let same_scratch = match &*last {
+                Some(last) => same_file(&last.home, &home)? && last.scratch.unchanged(&scratch)?,
+                None => false,
+            };
             self.check_journal()?;
             let key = CString::new(self.key.as_str())?;
             let owner_name = CString::new(format!("{}.owner", self.key))?;
-            match open_at(&scratch, &owner_name, libc::O_RDONLY, 0) {
+            let owner = match open_at(&scratch.file, &owner_name, libc::O_RDONLY, 0) {
                 Ok(mut file) => {
                     private_metadata(&file.metadata()?, false)?;
                     // A bound also prevents accidental huge model writes in a
@@ -191,17 +228,18 @@ mod unix {
                         self.owner.persisted_as(&saved),
                         "scratch owner identity does not match journal"
                     );
-                    same_entry(&scratch, &owner_name, &file, false)?;
+                    same_entry(&scratch.file, &owner_name, &file, false)?;
+                    Stamp::new(file)?
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     // Never adopt an orphan content directory, even if empty.
                     // Only a matching persisted owner permits reuse.
-                    match open_at(&scratch, &key, libc::O_RDONLY | libc::O_DIRECTORY, 0) {
+                    match open_at(&scratch.file, &key, libc::O_RDONLY | libc::O_DIRECTORY, 0) {
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                         _ => anyhow::bail!("scratch content exists without ownership metadata"),
                     }
                     let mut file = open_at(
-                        &scratch,
+                        &scratch.file,
                         &owner_name,
                         libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
                         0o600,
@@ -209,21 +247,43 @@ mod unix {
                     private_metadata(&file.metadata()?, false)?;
                     file.write_all(&serde_json::to_vec(&self.owner)?)?;
                     file.sync_all()?;
-                    scratch.sync_all()?;
+                    scratch.file.sync_all()?;
+                    Stamp::new(file)?
                 }
                 Err(error) => return Err(error.into()),
+            };
+            let content = Stamp::new(directory(&scratch.file, &key)?)?;
+            let same_entries = match &*last {
+                Some(last) => {
+                    same_scratch
+                        && last.owner.unchanged(&owner)?
+                        && last.content.unchanged(&content)?
+                }
+                None => false,
+            };
+            if !same_entries {
+                // The owner and content we just made may have changed ctime.
+                // Capture it before the sync, not after a possible rename.
+                scratch = Stamp::new(scratch.file)?;
+                home.sync_all()?;
+                scratch.file.sync_all()?;
+                content.file.sync_all()?;
             }
-            let content = directory(&scratch, &key)?;
-            content.sync_all()?;
             self.check_journal()?;
             // Reopen the advertised pathname, not just the anchored directory,
             // to catch a parent directory replaced during allocation.
             let path = self.home.join("scratch").join(&self.key);
             let current = open_path(&path, true)?;
             ensure!(
-                same_file(&content, &current)?,
+                same_file(&content.file, &current)?,
                 "scratch root was replaced during allocation"
             );
+            *last = Some(Synced {
+                home,
+                scratch,
+                owner,
+                content,
+            });
             Ok(path)
         }
     }
@@ -324,7 +384,6 @@ mod unix {
         let file = open_at(parent, name, libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
         private_metadata(&file.metadata()?, true)?;
         same_entry(parent, name, &file, true)?;
-        parent.sync_all()?;
         Ok(file)
     }
 

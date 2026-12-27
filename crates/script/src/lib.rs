@@ -1112,8 +1112,8 @@ fn run(
         wakes,
         mut admission,
     } = waits;
-    let transformed = transform::transpile(&source)?;
-    let js = transformed.code;
+    let transformed = transform::transpile_cached(&source)?;
+    let js = transformed.code.as_str();
     let rt = Runtime::new().map_err(|e| ScriptError(e.to_string()))?;
     // Filled once Node's realm booted; the runtime cannot be reconfigured
     // from inside a context.
@@ -1337,7 +1337,7 @@ fn run(
                 .map_err(|e| js_error(&ctx, e))?;
             // Node quotes source lines (assert.ok's message) from here.
             ctx.eval::<Function, _>("globalThis[Symbol.for('bruh.node.registerSource')]")
-                .and_then(|register| register.call::<_, ()>(("script.js", js.as_str())))
+                .and_then(|register| register.call::<_, ()>(("script.js", js)))
                 .map_err(|e| js_error(&ctx, e))?;
             let module =
                 Module::declare(ctx.clone(), "script.js", js).map_err(|e| js_error(&ctx, e))?;
