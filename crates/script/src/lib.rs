@@ -1406,7 +1406,7 @@ fn run(
                             {}
                             if node_loop.exit_code().is_some()
                                 || node_loop.fatal().is_some()
-                                || node_loop.alive()
+                                || node_loop.alive() || pending.get() > 0
                             {
                                 continue;
                             }
