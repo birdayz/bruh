@@ -260,7 +260,8 @@ in `open(2)` on a FIFO keeps counting); a `Connect` until its socket is closed.
 Processes released by a call that exited on its own do not count: `Hold` can
 succeed while they run.
 
-- `GetGuest`: version, active calls, holding token.
+- `GetGuest`: version, active calls, holding token, and `read_entry_probe`
+  (`ReadFile` with `probe_entry` is understood).
 - `Hold(token)`: the token must be a UUID (normalized to lowercase). Same token:
   succeeds again. Another token holds: `failed_precondition`. Anything active:
   `unavailable`. Otherwise the guest is held.

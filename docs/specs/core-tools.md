@@ -686,7 +686,8 @@ excerpt and the errors are those of `edits`.
   exactly, may match once with its indentation shifted, as `old` may
   ([matching](#matching)); a LF block matches a CRLF file with CRLF. An empty
   SEARCH appends to an existing text file, or creates one only if the read
-  reports that it is missing. Other read errors, including invalid UTF-8 and
+  reports that it is missing and nothing, not even a dangling symlink, is at
+  its path. Other read errors, including invalid UTF-8 and
   permission denied, abort the patch.
 
 One call may touch several files. All reads, destination checks and hunk

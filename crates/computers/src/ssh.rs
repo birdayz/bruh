@@ -487,10 +487,21 @@ mod tests {
     #[tokio::test]
     async fn sftp_patch_creation_preserves_status_and_requests_exclusive_open() {
         use russh_sftp::{
-            protocol::{Attrs, FileAttributes, Handle},
+            protocol::{Attrs, FileAttributes, Handle, Status},
             server::{self, Handler},
         };
-        struct Peer(Arc<std::sync::Mutex<Option<u32>>>);
+        fn ok(id: u32) -> Status {
+            Status {
+                id,
+                status_code: StatusCode::Ok,
+                error_message: String::new(),
+                language_tag: String::new(),
+            }
+        }
+        struct Peer(
+            Arc<std::sync::Mutex<Option<u32>>>,
+            Arc<std::sync::Mutex<Vec<u8>>>,
+        );
         impl Handler for Peer {
             type Error = StatusCode;
             fn unimplemented(&self) -> Self::Error {
@@ -513,9 +524,34 @@ mod tests {
                         *self.0.lock().unwrap() = Some(flags.bits());
                         StatusCode::Failure
                     }
+                    "/new" => {
+                        assert_eq!(
+                            flags.bits(),
+                            (OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE).bits()
+                        );
+                        return Ok(Handle {
+                            id: 0,
+                            handle: name,
+                        });
+                    }
                     _ => panic!("unexpected path: {name}"),
                 };
                 Err(code)
+            }
+            async fn write(
+                &mut self,
+                id: u32,
+                _: String,
+                offset: u64,
+                data: Vec<u8>,
+            ) -> Result<Status, Self::Error> {
+                let mut written = self.1.lock().unwrap();
+                assert_eq!(offset, written.len() as u64);
+                written.extend(data);
+                Ok(ok(id))
+            }
+            async fn close(&mut self, id: u32, _: String) -> Result<Status, Self::Error> {
+                Ok(ok(id))
             }
             async fn lstat(&mut self, id: u32, name: String) -> Result<Attrs, Self::Error> {
                 match name.as_str() {
@@ -531,7 +567,8 @@ mod tests {
         }
         let (client, peer) = tokio::io::duplex(16_384);
         let dangling_flags = Arc::new(std::sync::Mutex::new(None));
-        server::run(peer, Peer(dangling_flags.clone())).await;
+        let written = Arc::new(std::sync::Mutex::new(Vec::new()));
+        server::run(peer, Peer(dangling_flags.clone(), written.clone())).await;
         let sftp = SftpSession::new(client).await.unwrap();
         let missing = Path::new("/missing");
         let denied = Path::new("/denied");
@@ -555,6 +592,10 @@ mod tests {
             *dangling_flags.lock().unwrap(),
             Some((OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE).bits())
         );
+        sftp_write_new(&sftp, Path::new("/new"), b"created")
+            .await
+            .unwrap();
+        assert_eq!(*written.lock().unwrap(), b"created");
         sftp.close().await.unwrap();
     }
 

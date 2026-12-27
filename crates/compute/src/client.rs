@@ -141,51 +141,7 @@ impl Computer for GuestComputer {
                 .context("sandbox guest omitted the entry probe result");
         }
         // Old guests need stat: ordinary ReadFile follows the final symlink.
-        // stat does not follow a final symlink by default. Pass the path as
-        // an argument, without a shell or interpretation of the filename.
-        let timeout = Duration::from_secs(30);
-        let out = self
-            .run_process(
-                pb::ProcessSpec {
-                    argv: vec!["stat".into(), name.clone()],
-                    working_directory: "/".into(),
-                    timeout_ms: 30_000,
-                    output_limit_bytes: OUTPUT_LIMIT as u64,
-                    ..Default::default()
-                },
-                timeout,
-            )
-            .await
-            .context("upgrade the guest daemon or provide stat on its PATH for patch creation")?;
-        match (out.shell_exited, out.exit_code) {
-            (true, 0) => return Ok(true),
-            (true, 1) => {}
-            _ => bail!(
-                "guest could not check the destination: {}",
-                String::from_utf8_lossy(&out.output).trim()
-            ),
-        }
-        // stat exit 1 can also mean EACCES; require a genuine read NotFound.
-        let check = async {
-            let mut stream = self
-                .guest
-                .read_file(pb::ReadFileRequest {
-                    path: name,
-                    length: 1,
-                    ..Default::default()
-                })
-                .await?;
-            stream.message().await?;
-            Ok::<_, ConnectError>(())
-        };
-        match tokio::time::timeout(timeout, check)
-            .await
-            .context("legacy destination probe timed out")?
-        {
-            Ok(()) => Ok(true),
-            Err(e) if e.code == connectrpc::ErrorCode::NotFound => Ok(false),
-            Err(e) => Err(guest_error(e)),
-        }
+        self.entry_exists_by_stat(name).await
     }
 
     async fn write(&self, file: &Path, bytes: &[u8]) -> Result<()> {
@@ -250,6 +206,57 @@ impl Computer for GuestComputer {
 }
 
 impl GuestComputer {
+    /// `entry_exists` on a guest without the native probe. Public for the
+    /// tests, whose guests all have it.
+    #[doc(hidden)]
+    pub async fn entry_exists_by_stat(&self, name: String) -> Result<bool> {
+        // stat does not follow a final symlink by default. Pass the path as
+        // an argument, without a shell or interpretation of the filename.
+        let timeout = Duration::from_secs(30);
+        let out = self
+            .run_process(
+                pb::ProcessSpec {
+                    argv: vec!["stat".into(), name.clone()],
+                    working_directory: "/".into(),
+                    timeout_ms: 30_000,
+                    output_limit_bytes: OUTPUT_LIMIT as u64,
+                    ..Default::default()
+                },
+                timeout,
+            )
+            .await
+            .context("upgrade the guest daemon or provide stat on its PATH for patch creation")?;
+        match (out.shell_exited, out.exit_code) {
+            (true, 0) => return Ok(true),
+            (true, 1) => {}
+            _ => bail!(
+                "guest could not check the destination: {}",
+                String::from_utf8_lossy(&out.output).trim()
+            ),
+        }
+        // stat exit 1 can also mean EACCES; require a genuine read NotFound.
+        let check = async {
+            let mut stream = self
+                .guest
+                .read_file(pb::ReadFileRequest {
+                    path: name,
+                    length: 1,
+                    ..Default::default()
+                })
+                .await?;
+            stream.message().await?;
+            Ok::<_, ConnectError>(())
+        };
+        match tokio::time::timeout(timeout, check)
+            .await
+            .context("legacy destination probe timed out")?
+        {
+            Ok(()) => Ok(true),
+            Err(e) if e.code == connectrpc::ErrorCode::NotFound => Ok(false),
+            Err(e) => Err(guest_error(e)),
+        }
+    }
+
     async fn run_process(&self, process: pb::ProcessSpec, timeout: Duration) -> Result<ExecOutput> {
         use pb::__buffa::oneof::process_event::Event;
         let run = async {

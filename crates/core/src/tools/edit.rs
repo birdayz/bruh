@@ -673,13 +673,10 @@ impl Edit {
                     });
                 }
                 patch::FileOp::Delete { .. } => {
-                    computer.read(&path).await.map_err(|e| {
-                        format!(
-                            "{}: {}",
-                            path.display(),
-                            crate::diagnostics::model_error(&e)
-                        )
-                    })?;
+                    computer
+                        .read(&path)
+                        .await
+                        .map_err(|e| file_error(&path, &e))?;
                     planned.push(Planned::Delete {
                         result: format!("deleted {}", path.display()),
                         path,
