@@ -1158,6 +1158,8 @@ everything below about `spawn` means a waiting spawn.
 
 An answer has the same text as the inbox reply, including the fallback for a
 [held request](agents.md#a-request-waits-for-the-task-its-turn-waits-on).
+A waiter left for durable recovery can reject locally at retirement instead of
+publishing a numbered fallback; see [awaiting agents](agents.md#awaiting-an-answer).
 The promise rejects with the reason if the answering turn fails,
 [Stop covers the request](agents.md#requests-notes-and-replies), or the agent
 is deleted or paused. Later unread requests that Stop does not cover stay queued.

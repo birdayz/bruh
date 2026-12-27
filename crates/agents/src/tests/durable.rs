@@ -377,6 +377,34 @@ async fn unread_stop_fences_before_unlink_or_parks_if_append_fails() {
 }
 
 #[tokio::test]
+async fn suspending_before_discard_settlement_does_not_publish_a_second_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("root.jsonl");
+    let provider = script(serde_json::json!([]));
+    let meta = Meta { provider: bruh_core::Provider::id(&*provider), model: "mock-1".into(), cwd: dir.path().display().to_string() };
+    let root = root_agent().with_session(bruh_session_store::create_unlisted(&journal, &meta).unwrap());
+    let agents = Agents::new(Arc::new(DiscardFactory {
+        base: Fixture { provider: provider.clone() }, reject_input: true, fail_append: false,
+    }), Registry::new(), Vec::new(), Limits::default());
+    agents.attach_root(root.inbox(), Some(&journal));
+    agents.create(ROOT, create_request("worker")).await.unwrap();
+    let worker = agents.entry("worker").unwrap().journal.unwrap();
+    let entered = Arc::new(Notify::new());
+    *agents.shared.settlement_gate.lock().unwrap() = Some(SettlementGate {
+        name: "worker".into(), entered: entered.clone(), release: Arc::new(Notify::new()),
+    });
+    let answer = agents.ask(ROOT, "worker", "refuse this").unwrap();
+    tokio::time::timeout(Duration::from_secs(30), entered.notified()).await.unwrap();
+    assert!(fold_at(&worker).discarded_replies.contains_key("1"));
+    agents.suspend(Duration::from_millis(100)).await;
+    drop(answer);
+    assert!(root.inbox().is_empty(), "the retiring executor must not publish a substitute reply");
+    let restored = life(provider, root.inbox(), &journal);
+    assert_eq!(restored.agents.restore().await.0, ["worker"]);
+    assert_eq!(root.inbox().pending_users(), ["[reply from worker to #1]\nrequest #1 was not delivered: request refused"]);
+}
+
+#[tokio::test]
 async fn recipient_put_failure_leaves_the_exact_rejection_owed_for_the_next_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let journal = dir.path().join("root.jsonl");

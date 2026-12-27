@@ -9,7 +9,8 @@
 //! - **One final delivery.** A request resolves its held [`Answer`] or goes to
 //!   the requester's inbox. A script's take is provisional until the whole
 //!   execution succeeds; failure, timeout or cancellation routes the answer
-//!   to the same live inbox.
+//!   to the same live inbox. Retirement of a recovery-owned waiter is local
+//!   only: the durable request or reply remains for reopening.
 //! - **Failure rejects.** A failed turn or a Stop covering the request,
 //!   a deletion, a pause or session end resolves the [`Answer`] to [`Unanswered`].
 //! - **Ownership.** Dropping an armed [`Owned`] stops that agent's current
@@ -29,7 +30,8 @@ use bruh_core::plugin::PluginInput;
 use crate::{Agents, Entry, Life, ROOT, check_life, deliver, inbox_of};
 
 /// Why an awaited request has no answer: the text its inbox reply would have
-/// carried — `lead was stopped`, `lead failed: …`, `lead was deleted`, `lead
+/// carried — except for a local-only retirement of a recovery-owned waiter.
+/// Ordinary reasons include `lead was stopped`, `lead failed: …`, `lead was deleted`, `lead
 /// paused after …` — including the turn's last message, if it said anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unanswered(pub String);
@@ -155,6 +157,9 @@ impl Drop for Waiter {
 /// operation manager accepts a successful result routes the answer to the
 /// live inbox. After manager acceptance, a missing journal commit leaves
 /// the staged reply for recovery.
+///
+/// A waiter left for durable recovery stays pending while its executor lives.
+/// On retirement it may reject locally, without any inbox fallback.
 ///
 /// Holding an `Answer` keeps no turn alive and no agent running: the agent
 /// works on whatever it is; this only decides where its answer goes.

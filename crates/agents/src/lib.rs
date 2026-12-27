@@ -908,6 +908,16 @@ impl Agents {
         let suspensions: Vec<_> = {
             let mut table = self.shared.table.lock().unwrap();
             table.suspending = true;
+            // Durable obligations may have committed while the driver still
+            // owns turn settlement. Retirement must not publish a second,
+            // generic reply from an Answer that outlives this handoff.
+            for slot in &table.slots {
+                if slot.spec.journal.is_some() {
+                    for request in &slot.pending {
+                        if let Some(waiter) = &request.waiter { waiter.park_for_reopen(); }
+                    }
+                }
+            }
             table
                 .slots
                 .iter()
