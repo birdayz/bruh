@@ -1865,7 +1865,10 @@ replaced in place under one id, quiet so no reply arrives as input); sixel
 comes next, with a height of whole six-pixel bands. On Foot reporting at least
 1024 registers, each band gets its own palette of up to 1024 colours chosen
 from its pixels, without ordered dithering. Foot retains earlier bands when
-registers change. Other or unidentified sixel terminals keep the fixed 6×6×6
+registers change. With the same placement and palette precision, Foot may
+receive only the changed vertical span, rounded out to whole cells and bands.
+Clearing or moving the picture invalidates this baseline. Other or unidentified
+sixel terminals keep the fixed 6×6×6
 cube with ordered dither plus 40 undithered greys. Anything else, or a terminal whose cell size
 is unknown, gets half blocks (`▀`, two pixels a cell, through ratatui's own
 diff). `BRUH_TERMINAL_GRAPHICS=kitty|sixel|blocks` overrides detection, for a

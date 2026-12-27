@@ -30,7 +30,7 @@ pub trait BrowserView: Send + Sync {
     fn changes(&self) -> tokio::sync::watch::Receiver<u64>;
     fn status(&self, agent: &str) -> BoxFuture<'static, Option<pb::BrowserStatus>>;
     fn open(&self, agent: &str) -> BoxFuture<'static, Result<()>>;
-    /// The page now, or `unchanged` when it still shows the frame `since`.
+    /// JPEG at `quality` (1–100), or `unchanged` if its bytes match `since`.
     fn frame(
         &self,
         agent: &str,
@@ -48,7 +48,7 @@ pub trait BrowserView: Send + Sync {
     ) -> BoxFuture<'static, Result<()>>;
 }
 
-/// Prefer crisp text, falling back only as far as the old fixed quality.
+/// Prefer crisp text, reducing frame traffic under sustained backpressure.
 #[derive(Default)]
 struct FrameQuality {
     level: usize,
@@ -154,7 +154,14 @@ enum Picture {
     Blocks(RgbImage),
 }
 
+struct FootFrame {
+    image: RgbImage,
+    levels: usize,
+}
+
 struct Rendered {
+    foot: Option<Arc<FootFrame>>,
+    needs_base: bool,
     etag: String,
     at: Placement,
     picture: Picture,
@@ -176,8 +183,8 @@ struct Panel {
     target: Option<Placement>,
     /// What is on screen now.
     shown: Option<(String, Placement)>,
-    /// The bytes on screen, to repaint after the screen was cleared.
-    bytes: Option<Arc<Vec<u8>>>,
+    /// Scaled RGB backing the last successful Foot paint, for partial updates.
+    foot: Option<Arc<FootFrame>>,
     blocks: Option<(Placement, RgbImage)>,
     /// The screen must be cleared before the next paint: the picture moved.
     clear: bool,
@@ -213,7 +220,7 @@ impl Panel {
             frame: None,
             target: None,
             shown: None,
-            bytes: None,
+            foot: None,
             blocks: None,
             clear: true,
             pending: Vec::new(),
@@ -285,10 +292,10 @@ impl Panel {
 
     /// The picture on screen is no longer right: clear it away.
     fn forget_picture(&mut self) {
-        if self.shown.take().is_some() || self.bytes.is_some() {
+        if self.shown.take().is_some() {
             self.clear = true;
         }
-        self.bytes = None;
+        self.foot = None;
         self.blocks = None;
     }
 
@@ -847,18 +854,32 @@ fn render(
     at: Placement,
     caps: Caps,
     channel_levels: usize,
+    previous: Option<Arc<FootFrame>>,
+    cell_height: u32,
 ) -> Result<Rendered> {
     let image = graphics::decode_scaled(&frame.jpeg, at.width, at.height)?;
+    let mut foot = None;
     let picture = match caps.protocol {
         Protocol::Kitty => Picture::Bytes(graphics::kitty(&image, &at)),
-        Protocol::Sixel => Picture::Bytes(graphics::sixel(
-            &image,
-            &at,
-            caps.sixel_foot.then_some(channel_levels),
-        )),
+        Protocol::Sixel if caps.sixel_foot => {
+            let bytes = match &previous {
+                Some(base) => {
+                    graphics::foot_update(&image, &at, channel_levels, &base.image, cell_height)
+                }
+                None => graphics::sixel(&image, &at, Some(channel_levels)),
+            };
+            foot = Some(Arc::new(FootFrame {
+                image,
+                levels: channel_levels,
+            }));
+            Picture::Bytes(bytes)
+        }
+        Protocol::Sixel => Picture::Bytes(graphics::sixel(&image, &at, None)),
         Protocol::Blocks => Picture::Blocks(image),
     };
     Ok(Rendered {
+        foot,
+        needs_base: previous.is_some(),
         etag: frame.etag.clone(),
         at,
         picture,
@@ -1075,13 +1096,16 @@ impl BrowserGraphics {
                 rerender = false;
                 let caps = panel.caps;
                 let levels = quality.channel_levels();
+                let previous = panel.foot.as_ref().filter(|f| f.levels == levels).cloned();
+                let cell_height = panel.cell.1;
                 let etag = frame.etag.clone();
                 render_job = Some(Box::pin(async move {
-                    let rendered =
-                        tokio::task::spawn_blocking(move || render(frame, at, caps, levels))
-                            .await
-                            .map_err(anyhow::Error::from)
-                            .and_then(|r| r);
+                    let rendered = tokio::task::spawn_blocking(move || {
+                        render(frame, at, caps, levels, previous, cell_height)
+                    })
+                    .await
+                    .map_err(anyhow::Error::from)
+                    .and_then(|r| r);
                     (etag, rendered)
                 }));
             }
@@ -1271,17 +1295,24 @@ impl BrowserGraphics {
                 }
                 (etag, rendered) = job(&mut render_job) => {
                     match rendered {
-                        Ok(rendered) if Some(rendered.at) == panel.target => {
+                        // A resize can clear the screen and return to the same
+                        // dimensions while a partial update is being encoded.
+                        Ok(rendered) if Some(rendered.at) == panel.target
+                            && (!rendered.needs_base || panel.foot.is_some()) => {
                             panel.failed = None;
-                            match rendered.picture {
-                                Picture::Bytes(bytes) => panel.bytes = Some(Arc::new(bytes)),
-                                Picture::Blocks(image) => panel.blocks = Some((rendered.at, image)),
-                            }
+                            let bytes = match rendered.picture {
+                                Picture::Bytes(bytes) => Some(bytes),
+                                Picture::Blocks(image) => {
+                                    panel.blocks = Some((rendered.at, image));
+                                    None
+                                }
+                            };
                             panel.shown = Some((rendered.etag, rendered.at));
                             Self::paint_browser(term, panel)?;
-                            if let Some(bytes) = &panel.bytes {
-                                write_picture(bytes)?;
+                            if let Some(bytes) = bytes.filter(|b| !b.is_empty()) {
+                                write_picture(&bytes)?;
                             }
+                            panel.foot = rendered.foot;
                             if let Some(start) = frame_started.take() {
                                 quality.observe(start.elapsed());
                             }
