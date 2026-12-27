@@ -406,7 +406,7 @@ theorem owed_only_while_observed (acts : List Act) (t : Task)
   invariant_run apply (fun s => ∀ t ∈ s.tasks, t.markerOwed = true → 0 < t.observers)
     owed_observed_step acts init (by intro t h; simp [init] at h) t ht hm
 
-/-- `a_marker_drained_while_observed_is_queued_again` (task.rs:2932-2945): two
+/-- `a_marker_drained_while_observed_is_queued_again` (task.rs:2935-2948): two
     observers, the marker drained while both observe, the first goes, then the
     second, which pushes the marker again. -/
 def owedMarkerTrace : List Act :=
@@ -434,7 +434,7 @@ theorem observed_marker_is_queued_again :
 
 /-- **`collected_owed_marker_is_not_queued_again`.**
     `an_owed_marker_collected_while_observed_is_not_queued_again`
-    (task.rs:2950-2960): the result is collected before the observer goes, so
+    (task.rs:2953-2963): the result is collected before the observer goes, so
     its drop queues nothing. -/
 theorem collected_owed_marker_is_not_queued_again :
     noticeView (run apply init

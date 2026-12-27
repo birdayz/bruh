@@ -1,7 +1,7 @@
 /-
   Bruh.Lifecycle.TasksTeardown — after `close_inner`, the workers go away.
 
-  `Tasks::shutdown` (task.rs:1933-1937) ends with `cancel_all` and a bounded
+  `Tasks::shutdown` (task.rs:1936-1940) ends with `cancel_all` and a bounded
   wait for `settled()`: the number of tracked workers reaching zero. This file
   proves that the wait is not in vain:
 
@@ -23,13 +23,13 @@ namespace Bruh.Lifecycle.Tasks
 
 open Bruh.Lifecycle
 
-/-- What `Tasks::settled` (task.rs:1949-1956) still waits for, per task: a
+/-- What `Tasks::settled` (task.rs:1952-1959) still waits for, per task: a
     worker whose future is not dropped yet, and a `spawn_owned` that has not
     run its second section (task.rs:1453-1462). -/
 def pendingT (t : Task) : Nat :=
   (if t.worker.alive then 1 else 0) + (if t.installing then 1 else 0)
 
-/-- What `Tasks::settled` waits for over the whole table (task.rs:1949-1956). -/
+/-- What `Tasks::settled` waits for over the whole table (task.rs:1952-1959). -/
 def pending (s : State) : Nat := sumOf pendingT s.tasks
 
 /-- **`pending_never_grows`.** In a closed table no action adds a worker:
@@ -190,13 +190,13 @@ theorem settle_schedule_exists (acts : List Act) (hh : (run apply init acts).har
 
 /-! ### The one-shot's two-step close
 
-  `Tasks::interrupt_and_shutdown` (task.rs:1942-1946) sets `closed` first, so
+  `Tasks::interrupt_and_shutdown` (task.rs:1945-1949) sets `closed` first, so
   no queued operation starts while the processes get their `SIGINT` grace, and
   only afterwards runs `close_inner`. In between an entry can say `queued`
   with no worker left to run it. -/
 
 /-- A foreground call is queued behind a full pool; the one-shot closes
-    admission (`interrupt_and_shutdown`, task.rs:1942-1946); a permit frees
+    admission (`interrupt_and_shutdown`, task.rs:1945-1949); a permit frees
     and the worker finds the table closed. -/
 def interruptWindowTrace : List Act :=
   [.spawn .fg false, .install 0, .interruptClose, .start 0]

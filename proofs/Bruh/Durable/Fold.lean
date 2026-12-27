@@ -13,9 +13,9 @@ Code modelled:
 * `crates/core/src/durable.rs:142-221`  `Durable::fold` / `Durable::apply`
 * `crates/core/src/durable.rs:234-241`  `needs_work`, `may_resume`
 * `crates/core/src/durable.rs:297-313`  `needs_work_at`
-* `crates/core/src/state.rs:230-250`    `State::recovered` (phase from history)
-* `crates/core/src/state.rs:452-470`    `State::pending`
-* `crates/core/src/item.rs:273-278`     `Item::is_progress`
+* `crates/core/src/state.rs:232-252`    `State::recovered` (phase from history)
+* `crates/core/src/state.rs:456-474`    `State::pending`
+* `crates/core/src/item.rs:419-424`     `Item::is_progress`
 -/
 
 namespace Bruh.Durable
@@ -35,7 +35,7 @@ inductive Outcome where
 * `lost`: recovery answered a call that may have run (`durable::LOST`,
   `crates/core/src/agent.rs:1286-1292`, `Synthetic::MayHaveRun`).
 * `interrupted`: a repair invented for a turn that was ended, not continued
-  (`State::repair_with`, `crates/core/src/state.rs:484-504`).
+  (`State::repair_with`, `crates/core/src/state.rs:488-510`).
 * `cutOff`: a supervised command's own report that it started and never
   finished (`crates/core/src/tools/bash.rs:942-950`).
 * `refused`: the router's report that the call did not run, because the
@@ -73,7 +73,7 @@ inductive Fact where
 execution reads it.
 
 * `user`: a user-role message item (human, agent or runtime input). Not
-  progress (`crates/core/src/item.rs:275`).
+  progress (`crates/core/src/item.rs:421`).
 * `assistant calls`: the items of one model step, among them the tool calls
   `calls`. Progress.
 * `results ids k`: tool result items for `ids`, each of kind `k`. Progress
@@ -114,8 +114,8 @@ whether the journal last recorded an attached computer; it outlives turns.
 `ever` is a ghost: every call id any `CallsStarted` ever named
 (the code clears `started` at turn boundaries and keeps no such set). The last
 group is the conversation projection recovery reads: `called`/`answer` give
-`State::pending` (`crates/core/src/state.rs:452-470`, assuming call ids are unique in a
-journal), `mustAnswer` is `State::recovered`'s `owed` (`crates/core/src/state.rs:232-239`:
+`State::pending` (`crates/core/src/state.rs:456-474`, assuming call ids are unique in a
+journal), `mustAnswer` is `State::recovered`'s `owed` (`crates/core/src/state.rs:234-241`:
 history is non-empty and its last item is not an assistant message). -/
 structure D where
   working : Bool
@@ -161,7 +161,7 @@ exits that are not a graceful hand-off count toward the bound.
 
 Compaction is taken to change no unanswered call: it is only committed over
 complete history (`commit_projection`, `crates/core/src/agent.rs:3718-3752`, refuses malformed
-history; `State::replace_history`, `crates/core/src/state.rs:277-287`, refuses while tools
+history; `State::replace_history`, `crates/core/src/state.rs:279-289`, refuses while tools
 run), so the calls it drops are answered ones. -/
 def D.apply (d : D) : Rec → D
   | .fact .turnStarted =>
@@ -222,7 +222,7 @@ reply, an own open task whose completion notice is still owed. -/
 def D.needsWorkAt (d : D) : Prop :=
   d.needsWork ∨ ∃ t o, d.tasks t = some o ∧ o.own = true ∧ o.notified = false
 
-/-- An unanswered call: `State::pending` (`crates/core/src/state.rs:452-470`). -/
+/-- An unanswered call: `State::pending` (`crates/core/src/state.rs:456-474`). -/
 def D.pending (d : D) (c : Id) : Prop := d.called c = true ∧ d.answer c = none
 
 /-! ## Replay is a function of the journal, and composes -/

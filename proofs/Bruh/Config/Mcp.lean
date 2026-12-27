@@ -3,10 +3,10 @@ import Bruh.Config.Basic
 /-!
 # The MCP reconciler: generations, fencing, connection ownership
 
-Model of the drive loop of `crates/mcp/src/lib.rs:693-942` for one configured
-server id (`reconcile` lib.rs:945-1076, `start_setup` lib.rs:1092-1125, `schedule_retry`
-lib.rs:1127-1139, `retry_generation` lib.rs:1141-1168, `finish` lib.rs:1256-1438, `publish_catalog`
-lib.rs:1441-1489, `unhealthy_generation` lib.rs:1520-1570). Server ids are independent in the
+Model of the drive loop of `crates/mcp/src/lib.rs:697-950` for one configured
+server id (`reconcile` lib.rs:953-1084, `start_setup` lib.rs:1117-1154, `schedule_retry`
+lib.rs:1156-1168, `retry_generation` lib.rs:1170-1197, `finish` lib.rs:1285-1467, `publish_catalog`
+lib.rs:1470-1518, `unhealthy_generation` lib.rs:1549-1599). Server ids are independent in the
 code: a name that two servers share is refused by a registry, not by the
 reconciler, and stays that mount's diagnostic (`Mounts` below). A rejected
 publication is a catalog with one name twice, or a closed source
@@ -18,7 +18,9 @@ Abstraction:
   an in-flight task tagged with the generation it was started for. It ends in
   `Ok(Connected)` or `Err`, whether or not it was asked to cancel. A panic
   caught by `setup_result` counts as `Err` for that same attempt
-  (mcp/src/lib.rs:1082-1090, 1106-1123, 822-838).
+  (mcp/src/lib.rs:1090-1098, 1131-1152, 826-846). A cancelled or timed-out
+  authorization preflight also ends in `Err`, before acquiring a connection
+  (mcp/src/lib.rs:1100-1115).
 * Every `Ok` yields a fresh connection, identified by a number. A connection is
   *fenced* once `Connection::revoke` ran (by the reconciler or by the connection
   itself: process exit, call failure, failed refresh) and has a *cleanup* once a
@@ -29,9 +31,9 @@ Abstraction:
   catalog or, while it refuses one of its names, nothing: see `Mounts` below.
 * Assumption `A-abort`: an `Unhealthy` report is only ever delivered by the
   entry's live health task. The one place that aborts a health task whose
-  generation goes on (mcp/src/lib.rs:1534-1536) runs either after that task returned
+  generation goes on (mcp/src/lib.rs:1563-1565) runs either after that task returned
   (it is the reporter) or while it awaits the publication acknowledgement
-  (mcp/src/lib.rs:1360), where `AbortHandle::abort` cancels it without an output.
+  (mcp/src/lib.rs:1389), where `AbortHandle::abort` cancels it without an output.
 * Stale retry timers are *not* assumed away: an aborted timer that had already
   fired may still be joined, and is filtered by generation.
 -/
@@ -40,7 +42,7 @@ namespace Bruh.Config.Mcp
 
 open Bruh.Config (upd upd_same upd_other)
 
-/-- `Running` (mcp/src/lib.rs:414-430), as far as ownership goes. -/
+/-- `Running` (mcp/src/lib.rs:418-434), as far as ownership goes. -/
 structure Entry where
   /-- `generation`. -/
   gen : Nat
@@ -53,28 +55,28 @@ structure Entry where
   /-- `retry.is_some()`: a retry timer for this entry is pending. -/
   retry : Bool
 
-/-- One configured server id inside `drive` (`mcp/src/lib.rs:706-718`). -/
+/-- One configured server id inside `drive` (`mcp/src/lib.rs:710-722`). -/
 structure State where
-  /-- `generations[id]` (mcp/src/lib.rs:708). -/
+  /-- `generations[id]` (mcp/src/lib.rs:712). -/
   gen : Nat
-  /-- `running[id]` (mcp/src/lib.rs:707). -/
+  /-- `running[id]` (mcp/src/lib.rs:711). -/
   running : Option Entry
-  /-- `drive` has left its loop (mcp/src/lib.rs:745, 905). -/
+  /-- `drive` has left its loop (mcp/src/lib.rs:749, 913). -/
   closing : Bool
-  /-- Setup tasks in flight, per generation tag (`setups`, mcp/src/lib.rs:709). -/
+  /-- Setup tasks in flight, per generation tag (`setups`, mcp/src/lib.rs:713). -/
   setups : Nat → Nat
-  /-- Retry timers that can still be joined, per generation (`retries`, mcp/src/lib.rs:711). -/
+  /-- Retry timers that can still be joined, per generation (`retries`, mcp/src/lib.rs:715). -/
   retries : Nat → Nat
   /-- Next unused connection number (model-only). -/
   nextConn : Nat
-  /-- `Connection::revoke` has run for the connection (mcp/src/lib.rs:79, 140-143). -/
+  /-- `Connection::revoke` has run for the connection (mcp/src/lib.rs:81, 142-145). -/
   fenced : Nat → Bool
-  /-- A `connection.close()` job was spawned (`cleanups`, mcp/src/lib.rs:712). -/
+  /-- A `connection.close()` job was spawned (`cleanups`, mcp/src/lib.rs:716). -/
   cleanup : Nat → Bool
   /-- The connection whose catalog the source publishes. -/
   published : Option Nat
 
-/-- `schedule_retry` on the timers (mcp/src/lib.rs:1127-1139): nothing when one is pending. -/
+/-- `schedule_retry` on the timers (mcp/src/lib.rs:1156-1168): nothing when one is pending. -/
 def bump (retries : Nat → Nat) (e : Entry) : Nat → Nat :=
   if e.retry = true then retries else upd retries e.gen (retries e.gen + 1)
 
@@ -82,20 +84,20 @@ theorem bump_false {retries : Nat → Nat} {e : Entry} (h : e.retry = false) :
     bump retries e = upd retries e.gen (retries e.gen + 1) := by
   simp [bump, h]
 
-/-- One iteration of the drive loop (`mcp/src/lib.rs:743-903`), or a step of a
+/-- One iteration of the drive loop (`mcp/src/lib.rs:747-911`), or a step of a
 connection. -/
 inductive Step : State → State → Prop where
   /-- `reconcile` adds the server, or the second half of a management action:
-  a fresh generation, an empty source, one setup attempt (mcp/src/lib.rs:1020-1075,
-  805-842). -/
+  a fresh generation, an empty source, one setup attempt (mcp/src/lib.rs:1028-1083,
+  809-850). -/
   | add {s : State} (hr : s.running = none) (hc : s.closing = false) :
       Step s { s with
         gen := s.gen + 1
         running := some ⟨s.gen + 1, true, none, false, false⟩
         setups := upd s.setups (s.gen + 1) (s.setups (s.gen + 1) + 1)
         published := none }
-  /-- `reconcile` removes an entry that has no connection (mcp/src/lib.rs:968-1000;
-  also lib.rs:803-804 and lib.rs:907-922): close the source, cancel the setup, abort the
+  /-- `reconcile` removes an entry that has no connection (mcp/src/lib.rs:976-1008;
+  also lib.rs:807-808 and lib.rs:915-930): close the source, cancel the setup, abort the
   timer. The cancelled task still finishes; the timer may already have fired. -/
   | removeIdle {s : State} {e : Entry} (hr : s.running = some e) (hn : e.conn = none) :
       Step s { s with running := none, published := none }
@@ -104,17 +106,17 @@ inductive Step : State → State → Prop where
       Step s { s with
         running := none, published := none
         fenced := upd s.fenced c true, cleanup := upd s.cleanup c true }
-  /-- `drive` leaves its loop (mcp/src/lib.rs:745); no server is added afterwards. -/
+  /-- `drive` leaves its loop (mcp/src/lib.rs:749); no server is added afterwards. -/
   | shutdown {s : State} : Step s { s with closing := true }
   /-- A setup of an obsolete generation returns a connection: revoke and close
-  it (mcp/src/lib.rs:1266-1275; at shutdown mcp/src/lib.rs:925-934). -/
+  it (mcp/src/lib.rs:1295-1304; at shutdown mcp/src/lib.rs:933-942). -/
   | finishOkStale {s : State} {g : Nat} (hp : 0 < s.setups g)
       (hst : ∀ e, s.running = some e → e.gen ≠ g) :
       Step s { s with
         setups := upd s.setups g (s.setups g - 1), nextConn := s.nextConn + 1
         fenced := upd s.fenced s.nextConn true, cleanup := upd s.cleanup s.nextConn true }
   /-- The current generation's setup returns a connection and its catalog is
-  published (mcp/src/lib.rs:1276-1386). The code overwrites `entry.connection` and
+  published (mcp/src/lib.rs:1305-1415). The code overwrites `entry.connection` and
   `entry.health` without looking at their old values. -/
   | finishOkPublish {s : State} {e : Entry} (monitored : Bool) (hr : s.running = some e)
       (hp : 0 < s.setups e.gen) :
@@ -123,8 +125,8 @@ inductive Step : State → State → Prop where
         running := some { e with setup := false, conn := some s.nextConn, health := monitored }
         published := some s.nextConn }
   /-- The current generation's setup returns a connection that is not
-  published: its fence was already closed (mcp/src/lib.rs:1290-1308) or `Source::set`
-  refused the catalog (mcp/src/lib.rs:1387-1404), which it does for a name the catalog
+  published: its fence was already closed (mcp/src/lib.rs:1319-1337) or `Source::set`
+  refused the catalog (mcp/src/lib.rs:1416-1433), which it does for a name the catalog
   has twice and for a closed source (mcp/src/shared.rs:283-296). Revoke, close, retry. -/
   | finishOkDiscard {s : State} {e : Entry} (hr : s.running = some e) (hp : 0 < s.setups e.gen) :
       Step s { s with
@@ -132,18 +134,18 @@ inductive Step : State → State → Prop where
         fenced := upd s.fenced s.nextConn true, cleanup := upd s.cleanup s.nextConn true
         running := some { e with setup := false, retry := true }
         retries := bump s.retries e }
-  /-- A setup of an obsolete generation fails: nothing to do (mcp/src/lib.rs:1269-1275). -/
+  /-- A setup of an obsolete generation fails: nothing to do (mcp/src/lib.rs:1298-1304). -/
   | finishErrStale {s : State} {g : Nat} (hp : 0 < s.setups g)
       (hst : ∀ e, s.running = some e → e.gen ≠ g) :
       Step s { s with setups := upd s.setups g (s.setups g - 1) }
-  /-- The current setup fails; `schedule_retry` (mcp/src/lib.rs:1426-1427). -/
+  /-- The current setup fails; `schedule_retry` (mcp/src/lib.rs:1455-1456). -/
   | finishErrRetry {s : State} {e : Entry} (hr : s.running = some e) (hp : 0 < s.setups e.gen) :
       Step s { s with
         setups := upd s.setups e.gen (s.setups e.gen - 1)
         running := some { e with setup := false, retry := true }
         retries := bump s.retries e }
   /-- The current setup needs authorization and a credential-change signal
-  exists: a waiter is stored in `entry.retry` unconditionally (mcp/src/lib.rs:1428-1434). -/
+  exists: a waiter is stored in `entry.retry` unconditionally (mcp/src/lib.rs:1457-1463). -/
   | finishErrAuthWait {s : State} {e : Entry} (hr : s.running = some e) (hp : 0 < s.setups e.gen) :
       Step s { s with
         setups := upd s.setups e.gen (s.setups e.gen - 1)
@@ -154,8 +156,8 @@ inductive Step : State → State → Prop where
       Step s { s with
         setups := upd s.setups e.gen (s.setups e.gen - 1)
         running := some { e with setup := false } }
-  /-- `unhealthy_generation` (mcp/src/lib.rs:1520-1570), reported by the entry's health
-  task or after a refused replacement catalog (mcp/src/lib.rs:771-781): revoke and
+  /-- `unhealthy_generation` (mcp/src/lib.rs:1549-1599), reported by the entry's health
+  task or after a refused replacement catalog (mcp/src/lib.rs:775-785): revoke and
   close the connection, empty the source, retry. -/
   | unhealthyConn {s : State} {e : Entry} {c : Nat} (hr : s.running = some e)
       (hh : e.health = true) (hc : e.conn = some c) :
@@ -171,19 +173,19 @@ inductive Step : State → State → Prop where
         running := some { e with health := false, retry := true }
         retries := bump s.retries e
         published := none }
-  /-- `retry_generation` for the current generation (mcp/src/lib.rs:1141-1168). The
+  /-- `retry_generation` for the current generation (mcp/src/lib.rs:1170-1197). The
   code starts a setup without looking at `entry.setup` or `entry.connection`. -/
   | retryFire {s : State} {e : Entry} (hr : s.running = some e) (hp : 0 < s.retries e.gen) :
       Step s { s with
         retries := upd s.retries e.gen (s.retries e.gen - 1)
         running := some { e with retry := false, setup := true }
         setups := upd s.setups e.gen (s.setups e.gen + 1) }
-  /-- A timer of an obsolete generation fires: ignored (mcp/src/lib.rs:1150-1155). -/
+  /-- A timer of an obsolete generation fires: ignored (mcp/src/lib.rs:1179-1184). -/
   | retryStale {s : State} {g : Nat} (hp : 0 < s.retries g)
       (hst : ∀ e, s.running = some e → e.gen ≠ g) :
       Step s { s with retries := upd s.retries g (s.retries g - 1) }
   /-- A replacement catalog of the current connection is published under its
-  fence (mcp/src/lib.rs:770-773, 1441-1489; `while_live`, mcp/src/lib.rs:145-148). -/
+  fence (mcp/src/lib.rs:774-777, 1470-1518; `while_live`, mcp/src/lib.rs:147-150). -/
   | catalog {s : State} {e : Entry} {c : Nat} (hr : s.running = some e) (hc : e.conn = some c)
       (hf : s.fenced c = false) :
       Step s { s with published := some c }
@@ -192,7 +194,7 @@ inductive Step : State → State → Prop where
   | selfFence {s : State} (c : Nat) (h : c < s.nextConn) :
       Step s { s with fenced := upd s.fenced c true }
 
-/-- `drive` before its first `reconcile` (mcp/src/lib.rs:706-719). -/
+/-- `drive` before its first `reconcile` (mcp/src/lib.rs:710-723). -/
 def init : State where
   gen := 0
   running := none
@@ -749,8 +751,8 @@ theorem revoked_connection_never_published {s : State} (h : Reachable s) {c : Na
 
 /-- **Only an unfenced connection is published.** A step that makes a
 connection's catalog current does so while its fence is open; a connection that
-fenced itself earlier publishes nothing (`while_live`, mcp/src/lib.rs:145-148, 1485-1488;
-the initial check, mcp/src/lib.rs:1287-1308). -/
+fenced itself earlier publishes nothing (`while_live`, mcp/src/lib.rs:147-150, 1514-1517;
+the initial check, mcp/src/lib.rs:1316-1337). -/
 theorem publish_requires_unfenced {s s' : State} (h : Reachable s) (hs : Step s s') {c : Nat}
     (hp : s'.published = some c) : s.published = some c ∨ s.fenced c = false := by
   have hi := inv_of_reachable h
@@ -783,7 +785,7 @@ theorem publish_requires_unfenced {s s' : State} (h : Reachable s) (hs : Step s 
 
 /-- **Removal is a synchronous fence.** The step that removes a server leaves
 nothing published, and its connection revoked with a close under way, before
-anything else can run (mcp/src/lib.rs:968-1000). -/
+anything else can run (mcp/src/lib.rs:976-1008). -/
 theorem removal_fences {s s' : State} (hs : Step s s') {e : Entry} {c : Nat}
     (hr : s.running = some e) (hn : e.conn = some c) (hgone : s'.running = none) :
     s'.published = none ∧ s'.fenced c = true ∧ s'.cleanup c = true := by
@@ -812,7 +814,7 @@ theorem removal_fences {s s' : State} (hs : Step s s') {e : Entry} {c : Nat}
 /-- **One setup attempt per generation.** At most one in-flight setup carries
 the current generation, and exactly when the entry says so. Hence the
 unconditional overwrites of `entry.connection` / `entry.health` in `finish`
-(mcp/src/lib.rs:1322, 1371) and of `entry.retry` (mcp/src/lib.rs:1431) never discard a live
+(mcp/src/lib.rs:1351, 1400) and of `entry.retry` (mcp/src/lib.rs:1460) never discard a live
 connection, health task or timer. -/
 theorem one_setup_per_generation {s : State} (h : Reachable s) {e : Entry}
     (hr : s.running = some e) : s.setups e.gen = (if e.setup = true then 1 else 0) :=
@@ -827,7 +829,7 @@ theorem setup_excludes_connection {s : State} (h : Reachable s) {e : Entry}
 
 /-- **Shutdown closes everything.** Once no entry is running, every connection
 ever established has a close job; `drive` then awaits all of them
-(mcp/src/lib.rs:941). -/
+(mcp/src/lib.rs:949). -/
 theorem stopped_all_connections_closing {s : State} (h : Reachable s) (hr : s.running = none)
     {c : Nat} (hc : c < s.nextConn) : s.cleanup c = true := by
   rcases (inv_of_reachable h).owned c hc with ⟨e, he, _⟩ | hcl
@@ -896,8 +898,8 @@ reconciler's steps are those of the first model without generations, retries
 and cleanups. A step is one iteration of the reconciler, as there. Inside one,
 a registry read from another thread can hold a catalog whose connection is not
 yet the entry's (between `Source::set` and the assignment in `finish`,
-mcp/src/lib.rs:1309-1371) or no longer is (between the revocation and the empty
-set in `unhealthy_generation`, mcp/src/lib.rs:1537-1541): the theorems are about the
+mcp/src/lib.rs:1338-1400) or no longer is (between the revocation and the empty
+set in `unhealthy_generation`, mcp/src/lib.rs:1566-1570): the theorems are about the
 states between iterations.
 
 Assumption `A-own`: only the hub closes a mount's sources. The `Definitions` in
@@ -906,7 +908,7 @@ Assumption `A-own`: only the hub closes a mount's sources. The `Definitions` in
 (core/src/tool.rs:2465-2474), so `Gone::Source` (mcp/src/shared.rs:112, 362-364) does not
 arise. `Gone::Registry` is `Step.unmount`.
 
-The code's own tests of this: mcp/src/lib.rs:1870-1930, 1936-1993, 1999-2097, and
+The code's own tests of this: mcp/src/lib.rs:1899-1959, 1965-2022, 2028-2143, and
 for a child agent's mount mcp/src/shared.rs:480-573 and
 mcp/src/child_agent_tests.rs:201-384, 388-472.
 -/
@@ -954,7 +956,7 @@ structure Mount where
 /-- One server's source in the hub (`Inner`, `mcp/src/shared.rs:23-32`), the
 registries mounted on it, and the reconciler's entry for the server. -/
 structure State where
-  /-- `entry.connection` (mcp/src/lib.rs:423). -/
+  /-- `entry.connection` (mcp/src/lib.rs:427). -/
   conn : Option Nat
   /-- `Connection::revoke` ran. -/
   fenced : Nat → Bool
@@ -1035,7 +1037,7 @@ inductive Step : State → State → Prop where
       Step s { s with
         mounts := upd s.mounts m (some { mt with rejection := some { r with reported := true } }) }
   /-- A setup returns a connection and `Source::set` stores its catalog
-  (mcp/src/lib.rs:1309-1386, mcp/src/shared.rs:296-299). No mount is asked. The entry has
+  (mcp/src/lib.rs:1338-1415, mcp/src/shared.rs:296-299). No mount is asked. The entry has
   no connection while its setup is in flight (`setup_in_flight` above). -/
   | publish {s : State} (hn : s.conn = none) :
       Step s { s with
@@ -1043,30 +1045,30 @@ inductive Step : State → State → Prop where
         hub := some ⟨s.nextConn, s.nextVer⟩
         mounts := followAll (some ⟨s.nextConn, s.nextVer⟩) s.mounts }
   /-- A setup returns a connection that is not published and is revoked: it
-  belongs to an obsolete generation (mcp/src/lib.rs:1266-1275), its fence was already
-  closed (mcp/src/lib.rs:1290-1308), or `Source::set` refuses its catalog before storing
-  it (mcp/src/lib.rs:1387-1404), for a name it has twice (mcp/src/shared.rs:283-288) or
+  belongs to an obsolete generation (mcp/src/lib.rs:1295-1304), its fence was already
+  closed (mcp/src/lib.rs:1319-1337), or `Source::set` refuses its catalog before storing
+  it (mcp/src/lib.rs:1416-1433), for a name it has twice (mcp/src/shared.rs:283-288) or
   because the source is closed (mcp/src/shared.rs:296). -/
   | discard {s : State} :
       Step s { s with nextConn := s.nextConn + 1, fenced := upd s.fenced s.nextConn true }
   /-- A replacement catalog of the entry's connection is stored under its fence
-  (`publish_catalog`, mcp/src/lib.rs:1441-1489). -/
+  (`publish_catalog`, mcp/src/lib.rs:1470-1518). -/
   | catalog {s : State} {c : Nat} (h : s.conn = some c) (hf : s.fenced c = false) :
       Step s { s with
         nextVer := s.nextVer + 1
         hub := some ⟨c, s.nextVer⟩
         mounts := followAll (some ⟨c, s.nextVer⟩) s.mounts }
   /-- An unchanged discovery passes the same connection check and publication fence
-  (`mcp/src/lib.rs:770-773, 1458-1467, 1485-1488`) but keeps the hub and version. -/
+  (`mcp/src/lib.rs:774-777, 1487-1496, 1514-1517`) but keeps the hub and version. -/
   | retry {s : State} {c : Nat} (h : s.conn = some c) (hf : s.fenced c = false) :
       Step s (retryRejected s)
-  /-- `Source::set_exposure` (mcp/src/shared.rs:317-332, mcp/src/lib.rs:1251): every mount
+  /-- `Source::set_exposure` (mcp/src/shared.rs:317-332, mcp/src/lib.rs:1280): every mount
   follows the catalog the hub already holds. -/
   | exposure {s : State} : Step s { s with mounts := followAll s.hub s.mounts }
-  /-- `unhealthy_generation` (mcp/src/lib.rs:1520-1570), also after a refused
-  replacement catalog (mcp/src/lib.rs:773-780), or the entry's removal by `reconcile`
-  (mcp/src/lib.rs:968-1000) and at shutdown (mcp/src/lib.rs:907-922): the connection is
-  revoked, and the empty set is published (mcp/src/lib.rs:1541) or the source closed
+  /-- `unhealthy_generation` (mcp/src/lib.rs:1549-1599), also after a refused
+  replacement catalog (mcp/src/lib.rs:777-784), or the entry's removal by `reconcile`
+  (mcp/src/lib.rs:976-1008) and at shutdown (mcp/src/lib.rs:915-930): the connection is
+  revoked, and the empty set is published (mcp/src/lib.rs:1570) or the source closed
   (`Source::close`, mcp/src/shared.rs:335-344). Either way no registry holds anything
   of the server and no diagnostic about it is left. -/
   | withdraw {s : State} {c : Nat} (h : s.conn = some c) :

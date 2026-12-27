@@ -627,8 +627,8 @@ async fn http_calls_and_catalog_discovery_progress_independently() {
         "discovery was not held during the call"
     );
     assert_eq!(client.page_gate.available_permits(), 0);
-    // The identical pass emits no READY event. A TTL waiter settles after
-    // acknowledgment, whether it joins this pass or asks for the next one.
+    // The identical pass emits no READY event. Let it and the subsequent
+    // TTL pass finish; refresh waits for acknowledgment of the latter.
     client.page_gate.add_permits(2);
     assert!(registry.refresh().await.is_empty());
     assert_eq!(registry.snapshot().revision(), revision);

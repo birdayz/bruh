@@ -188,7 +188,7 @@ theorem commitT_fold (s : St) (b : List Rec) (hb : b.all Rec.plain = true)
 @[simp] theorem St.commitT_w (s : St) (b : List Rec) : (s.commitT b).w = s.w := rfl
 
 /-- No call is unanswered: history is complete (`State::is_well_formed`,
-`crates/core/src/state.rs:476-478`). -/
+`crates/core/src/state.rs:480-482`). -/
 def D.noPending (d : D) : Prop := ∀ c, d.called c = true → d.answer c ≠ none
 
 /-- Models `Recover::of(started, effect, spooled) == Lost` for an open call
@@ -234,7 +234,7 @@ inductive Step (T : Tools) : St → St → Prop
   /-- `CallsStarted` for a group is committed before any call of it runs
   (`run_calls`, `crates/core/src/agent.rs:2285-2291`). A recovered turn runs its
   open calls first and in history order (`drive_inner`, `agent.rs:1880-1885`),
-  and `batches` (`agent.rs:4164-4183`) never joins a call that had started
+  and `batches` (`agent.rs:4162-4181`) never joins a call that had started
   with one that had not: the started ones are what is left of the one group
   that was in flight, and the call after that group is exclusive or follows an
   exclusive one. So a group is all started calls, or all unstarted ones with
@@ -391,7 +391,7 @@ inductive Step (T : Tools) : St → St → Prop
   /-- A script that is no longer in flight attaches or detaches (`attach`,
   `crates/computers/src/lib.rs:976-1060`; `detach`, `lib.rs:1063-1068`): one
   sent to the background (`background: true`, or after its foreground wait:
-  `Tasks::promote`, `crates/core/src/task.rs:1687-1739`,
+  `Tasks::promote`, `crates/core/src/task.rs:1690-1742`,
   `crates/core/src/scheduling.rs:113-124`) has returned a receipt and keeps
   running. This executor started it: a script is effectful (the default,
   `crates/core/src/tool.rs:1878-1880`), so recovery never runs one again, and a

@@ -78,7 +78,7 @@ def Worker.alive : Worker → Bool
     (`spawn_owned`, task.rs:1273-1447). -/
 structure Task where
   /-- The entry is in `Inner::tasks` (hidden entries are removed once consumed
-      or cancelled: task.rs:1575-1579, 1855-1861). -/
+      or cancelled: task.rs:1578-1582, 1858-1864). -/
   present : Bool := true
   st : St
   /-- The pool its worker draws on. Foreground work handed off before it
@@ -118,7 +118,7 @@ structure Task where
   delivered : Nat := 0
   /-- Ghost: how many completion notices the agent accepted. -/
   notices : Nat := 0
-  /-- Ghost: `TaskStarted` facts produced (task.rs:1710-1730). -/
+  /-- Ghost: `TaskStarted` facts produced (task.rs:1713-1733). -/
   starts : Nat := 0
   /-- Ghost: `TaskSettled` facts produced (`Inner::settle`, task.rs:293-319). -/
   settles : Nat := 0
@@ -128,7 +128,7 @@ structure Task where
       something observed it, and its notice is still owed. -/
   markerOwed : Bool := false
   /-- Post-lock marker pushes still due: observation drops (task.rs:569-584) or a
-      successful cancellation of a waited task (task.rs:1840-1847). -/
+      successful cancellation of a waited task (task.rs:1843-1850). -/
   requeues : Nat := 0
   /-- A call that a script awaits (crates/core/src/execution.rs:1536-1551):
       the id of the coordinator whose handoff it watches (task.rs:1175-1185).
@@ -148,7 +148,7 @@ structure State where
 
 /-- The handoff watch shared by the coordinator and every call it awaits
     (execution.rs:747-754, 1541-1544; task.rs:1175-1185). `promote` sends
-    true when it makes the coordinator visible (task.rs:1698-1705); that
+    true when it makes the coordinator visible (task.rs:1701-1708); that
     bit, like the signal, stays set even after collection. -/
 def State.signals (s : State) (j : Nat) : Bool :=
   s.tasks[j]?.any (fun c => c.pool == .coord && c.visible)
@@ -238,13 +238,13 @@ def Task.push (t : Task) : Task :=
     waits for permits, task.rs:1279-1306, 1331-1354, and the tool's future,
     task.rs:1367-1376): the tool's future and everything it owns (its process
     groups) go with it, and so does its permit. The aborts are `Tasks::cancel`
-    (task.rs:1820-1850) and `close_inner` (task.rs:466-477). -/
+    (task.rs:1823-1853) and `close_inner` (task.rs:466-477). -/
 def Task.dropWorker (t : Task) : Task :=
   if t.aborted && (t.worker == .waiting || t.worker == .body) then
     { t with worker := .gone, holds := false }
   else t
 
-/-- `Tasks::cancel` (task.rs:1820-1850). `awaited` is the bit sampled under the lock,
+/-- `Tasks::cancel` (task.rs:1823-1853). `awaited` is the bit sampled under the lock,
     an input here: the model does not track attempts to collect. A successful cancellation
     with that bit set owes a wake, not a result notice. -/
 def Task.cancel (awaited : Bool) (t : Task) : Task :=
@@ -254,14 +254,14 @@ def Task.cancel (awaited : Bool) (t : Task) : Task :=
       requeues := if awaited then t.requeues + 1 else t.requeues }
   else t
 
-/-- `Tasks::cancel_attached` (task.rs:1855-1861): what `Attached::drop`
+/-- `Tasks::cancel_attached` (task.rs:1858-1864): what `Attached::drop`
     (scheduling.rs:177-183) and `NestedWork::drop` (execution.rs:1894-1900) run. -/
 def Task.cancelAttached (awaited : Bool) (t : Task) : Task :=
   let t' := t.cancel awaited
   if t'.present && !t'.visible then { t' with present := false } else t'
 
-/-- `Tasks::promote` (task.rs:1687-1739). For foreground work it also signals
-    the handoff (task.rs:1699-1701), on which the worker acts by itself:
+/-- `Tasks::promote` (task.rs:1690-1742). For foreground work it also signals
+    the handoff (task.rs:1702-1704), on which the worker acts by itself:
     `Task.requeue` or `Task.release`. Only ever called on a task the calling
     invocation just admitted (scheduling.rs:79, 88, 123; execution.rs:1531):
     never on one taken back from a journal, and never on a call that a script
@@ -279,7 +279,7 @@ def Task.promote (t : Task) : Task :=
     (task.rs:1284-1305) or gives back a permit at the locked recheck
     (task.rs:1320-1354). Not started, it waits for a background permit.
     The handoff is signalled where the task becomes visible
-    (task.rs:1699-1705), and foreground work becomes visible nowhere else, so
+    (task.rs:1702-1708), and foreground work becomes visible nowhere else, so
     `visible` of the coordinator or direct call stands for the signal. -/
 def Task.requeue (signals : Nat → Bool) (t : Task) : Task :=
   if t.worker == .waiting && t.pool == .fg && t.handed signals then { t with pool := .bg } else t
@@ -293,7 +293,7 @@ def Task.release (signals : Nat → Bool) (t : Task) : Task :=
   if t.worker == .body && t.pool == .fg && t.handed signals && t.holds then { t with holds := false }
   else t
 
-/-- `Tasks::result_or_state` (task.rs:1553-1584), the one place a result is
+/-- `Tasks::result_or_state` (task.rs:1556-1587), the one place a result is
     consumed (`wait_result`, `collect_now`, `collect_for`). -/
 def Task.collect (t : Task) : Task :=
   if !t.present then t
@@ -310,7 +310,7 @@ def Task.collect (t : Task) : Task :=
 def Task.observe (t : Task) : Task :=
   if t.present then { t with observers := t.observers + 1 } else t
 
-/-- `Tasks::eligible` (task.rs:1761-1763), for an entry that exists. -/
+/-- `Tasks::eligible` (task.rs:1764-1766), for an entry that exists. -/
 def Task.eligible (t : Task) : Bool :=
   t.present && t.visible && t.result && !t.notified && t.observers == 0
 
@@ -329,13 +329,13 @@ def Task.unobserve (t : Task) : Task :=
   else t
 
 /-- Push outside the lock after an observation ends or a waited task is cancelled
-    (`push_task_finished`, task.rs:582-584, 1843-1847). -/
+    (`push_task_finished`, task.rs:582-584, 1846-1850). -/
 def Task.pushOwed (t : Task) : Task :=
   if t.requeues > 0 then { t with requeues := t.requeues - 1, markers := t.markers + 1 } else t
 
 /-- The agent drains a `TaskFinished` marker at a model-step boundary
     (`accept_inbox`, agent.rs:3106-3129) and claims the notification
-    (`take_notification`, task.rs:1780-1812). At a boundary no direct call of
+    (`take_notification`, task.rs:1783-1815). At a boundary no direct call of
     this agent is in flight, so nothing observes a visible task. -/
 def Task.drain (t : Task) : Task :=
   if t.markers > 0 && t.observers == 0 then
@@ -348,7 +348,7 @@ def Task.drain (t : Task) : Task :=
 
 /-- The same drain while the task *is* observed: the marker is not eligible
     and is discarded (agent.rs:3120-3128), and `take_notification` records
-    that the notice is still owed (task.rs:1783-1790). No code path drains
+    that the notice is still owed (task.rs:1786-1793). No code path drains
     during an observation today; the table does not depend on that. -/
 def Task.drainObserved (t : Task) : Task :=
   if t.markers > 0 && t.observers > 0 then
@@ -401,7 +401,7 @@ inductive Act where
   | pushOwed (i : Nat)
   /-- `close_inner`: `cancel_all`, `Activity::close`, `Agent::drop`. -/
   | close
-  /-- `interrupt_and_shutdown` (task.rs:1942-1946): `closed = true` alone. -/
+  /-- `interrupt_and_shutdown` (task.rs:1945-1949): `closed = true` alone. -/
   | interruptClose
   deriving DecidableEq, Repr
 
@@ -413,7 +413,7 @@ def poolOf (s : State) (i : Nat) : Pool :=
 
 /-- A permit is available for starting work (task.rs:1279-1329). The
     foreground check is at the transition to running, under the same lock
-    as the handoff (task.rs:1687-1705), not just at the earlier watch poll. -/
+    as the handoff (task.rs:1690-1708), not just at the earlier watch poll. -/
 def hasPermit (s : State) (i : Nat) : Bool :=
   decide (used (poolOf s i) s < maxRunning) &&
     !s.tasks[i]?.any (fun t => t.pool == .fg && t.handed s.signals)
@@ -422,7 +422,7 @@ def hasPermit (s : State) (i : Nat) : Bool :=
     `inner.lock()`) or step of a worker, each delegating to the operation
     above that cites its code. `close` is `close_inner` (task.rs:461-492);
     `interruptClose` is the first step of `interrupt_and_shutdown`
-    (task.rs:1942-1946). -/
+    (task.rs:1945-1949). -/
 def apply (s : State) : Act → State
   | .spawn pool visible => { s with tasks := s.tasks ++ [Task.spawned s.closed pool visible] }
   | .spawnNested j => { s with tasks := s.tasks ++ [Task.spawnedNested s.closed j] }

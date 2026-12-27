@@ -7,28 +7,28 @@ invariants": *no ordinary message is inserted between a tool call and its result
 request contains an unanswered call*.
 
 What is modelled
-* `Phase` (state.rs:23-35) and the history as a list of items.
-* `State::pending` (state.rs:452-470): the open calls, a result closing the earliest open call
+* `Phase` (state.rs:24-36) and the history as a list of items.
+* `State::pending` (state.rs:456-474): the open calls, a result closing the earliest open call
   with its id.
 * Every transition of `State` that changes phase or history: `accept_unowed_input`
-  (state.rs:329-344, used by `accept_input`, `accept_input_from`, `begin_turn`), `begin_work`
-  (state.rs:290-296), `provider_returned` (state.rs:353-368), `provider_silent`
-  (state.rs:384-394), `tool_finished` (state.rs:410-429), `begin_stop_check` /
-  `finish_stop_check` (state.rs:396-406), `interrupt` (state.rs:436-442, 484-504).
+  (state.rs:331-346, used by `accept_input`, `accept_input_from`, `begin_turn`), `begin_work`
+  (state.rs:292-298), `provider_returned` (state.rs:355-372), `provider_silent`
+  (state.rs:388-398), `tool_finished` (state.rs:414-433), `begin_stop_check` /
+  `finish_stop_check` (state.rs:400-410), `interrupt` (state.rs:440-446, 488-510).
 
 What the model hides
 * Item payloads; `owed`; cost; model and effort.
-* Compaction (`State::replace_history`, state.rs:277-287): it is refused in `RunningTools` and
+* Compaction (`State::replace_history`, state.rs:279-289): it is refused in `RunningTools` and
   `commit_projection` (agent.rs:3718-3752) only commits a history `encode` leaves unchanged. The
   model's history is append-only.
-* Recovery (`State::recovered`, state.rs:230-250) starts mid-turn from a journal; the model
+* Recovery (`State::recovered`, state.rs:232-252) starts mid-turn from a journal; the model
   starts from the empty history. (Durable execution is `Bruh.Durable`'s subject.)
 * A provider response is assumed to contain assistant items and tool calls only.
 -/
 
 namespace Bruh.Loop.Turn
 
-/-- Models `Phase` (crates/core/src/state.rs:23-35). -/
+/-- Models `Phase` (crates/core/src/state.rs:24-36). -/
 inductive Phase where
   | idle
   | awaitingProvider
@@ -36,7 +36,7 @@ inductive Phase where
   | checkingStop
   deriving DecidableEq, Repr
 
-/-- Models `Item` (crates/core/src/item.rs:99) up to what the turn machine distinguishes. -/
+/-- Models `Item` (crates/core/src/item.rs:245) up to what the turn machine distinguishes. -/
 inductive Item where
   /-- A user-role message: accepted inbox input of any origin. -/
   | user (id : Nat)
@@ -48,20 +48,20 @@ inductive Item where
   | result (id : Nat)
   deriving DecidableEq, Repr
 
-/-- One step of the scan in `State::pending` (state.rs:454-467). -/
+/-- One step of the scan in `State::pending` (state.rs:458-471). -/
 def scan (open_ : List Nat) : Item → List Nat
   | .call id => open_ ++ [id]
   | .result id => open_.erase id
   | _ => open_
 
-/-- Models `State::pending` (crates/core/src/state.rs:452-470): every call that never got a
+/-- Models `State::pending` (crates/core/src/state.rs:456-474): every call that never got a
 result, oldest first. -/
 def pending (items : List Item) : List Nat := items.foldl scan []
 
 theorem pending_append (xs ys : List Item) : pending (xs ++ ys) = ys.foldl scan (pending xs) := by
   simp [pending, List.foldl_append]
 
-/-- Models `State` (crates/core/src/state.rs:87-100): the phase and the conversation. -/
+/-- Models `State` (crates/core/src/state.rs:88-102): the phase and the conversation. -/
 structure St where
   phase : Phase
   items : List Item
@@ -69,27 +69,27 @@ structure St where
 /-- Proof-side: a provider response holds assistant items and tool calls only. -/
 def IsResponse (resp : List Item) : Prop := ∀ i ∈ resp, i = .assistant ∨ ∃ id, i = .call id
 
-/-- The transitions of `State` (crates/core/src/state.rs:87-100, 277-442). -/
+/-- The transitions of `State` (crates/core/src/state.rs:88-102, 279-446). -/
 inductive Step : St → St → Prop
-  /-- `State::accept_unowed_input` (state.rs:329-344): refused in `RunningTools`. -/
+  /-- `State::accept_unowed_input` (state.rs:331-346): refused in `RunningTools`. -/
   | acceptInput (s : St) (u : Nat) : s.phase ≠ .runningTools →
       Step s ⟨.awaitingProvider, s.items ++ [.user u]⟩
-  /-- `State::begin_work` (state.rs:290-296). -/
+  /-- `State::begin_work` (state.rs:292-298). -/
   | beginWork (s : St) : s.phase = .idle → Step s ⟨.awaitingProvider, s.items⟩
-  /-- `State::provider_returned` (state.rs:353-368). -/
+  /-- `State::provider_returned` (state.rs:355-372). -/
   | providerReturned (s : St) (resp : List Item) : s.phase = .awaitingProvider → IsResponse resp →
       Step s ⟨if pending (s.items ++ resp) = [] then .idle else .runningTools, s.items ++ resp⟩
-  /-- `State::provider_silent` (state.rs:384-394). -/
+  /-- `State::provider_silent` (state.rs:388-398). -/
   | providerSilent (s : St) : s.phase = .awaitingProvider → Step s ⟨.idle, s.items⟩
-  /-- `State::tool_finished` (state.rs:410-429). -/
+  /-- `State::tool_finished` (state.rs:414-433). -/
   | toolFinished (s : St) (id : Nat) : s.phase = .runningTools →
       Step s ⟨if pending (s.items ++ [.result id]) = [] then .awaitingProvider else .runningTools,
         s.items ++ [.result id]⟩
-  /-- `State::begin_stop_check` (state.rs:396-400). -/
+  /-- `State::begin_stop_check` (state.rs:400-404). -/
   | beginStopCheck (s : St) : s.phase = .idle → Step s ⟨.checkingStop, s.items⟩
-  /-- `State::finish_stop_check` (state.rs:402-406). -/
+  /-- `State::finish_stop_check` (state.rs:406-410). -/
   | finishStopCheck (s : St) : s.phase = .checkingStop → Step s ⟨.idle, s.items⟩
-  /-- `State::interrupt` (state.rs:436-442) with `repair_with` (state.rs:484-504): every open
+  /-- `State::interrupt` (state.rs:440-446) with `repair_with` (state.rs:488-510): every open
   call gets a synthetic result. Legal in any phase. -/
   | interrupt (s : St) : Step s ⟨.idle, s.items ++ (pending s.items).map .result⟩
 
@@ -148,7 +148,7 @@ theorem noSplit_append_nonuser {items ys : List Item} (h : NoSplit items)
 
 /-- Proof-side: the invariant of the turn machine. -/
 structure Inv (s : St) : Prop where
-  /-- `State::is_well_formed` (state.rs:476-478) holds in every phase but `RunningTools`. -/
+  /-- `State::is_well_formed` (state.rs:480-482) holds in every phase but `RunningTools`. -/
   wellFormed : s.phase ≠ .runningTools → pending s.items = []
   noSplit : NoSplit s.items
 

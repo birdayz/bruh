@@ -8,13 +8,13 @@ phase it was cut off in, and lists the transitions where they do not.
 
 Code modelled:
 
-* `crates/core/src/state.rs:24-35`    `Phase`
-* `crates/core/src/state.rs:230-250`  `State::recovered`
-* `crates/core/src/state.rs:313-344`  `accept_input`, `accept_unowed_input`
-* `crates/core/src/state.rs:353-368`  `provider_returned`
-* `crates/core/src/state.rs:384-394`  `provider_silent`
-* `crates/core/src/state.rs:410-429`  `tool_finished`
-* `crates/core/src/state.rs:452-470`  `State::pending`
+* `crates/core/src/state.rs:25-36`    `Phase`
+* `crates/core/src/state.rs:232-252`  `State::recovered`
+* `crates/core/src/state.rs:315-346`  `accept_input`, `accept_unowed_input`
+* `crates/core/src/state.rs:355-372`  `provider_returned`
+* `crates/core/src/state.rs:388-398`  `provider_silent`
+* `crates/core/src/state.rs:414-433`  `tool_finished`
+* `crates/core/src/state.rs:456-474`  `State::pending`
 -/
 import Bruh.Durable.Fold
 
@@ -22,19 +22,19 @@ namespace Bruh.Durable.Phase
 
 /-- A history item, as far as the phase depends on it (`Item`,
 `crates/core/src/item.rs`): a user-role message, an assistant message, a
-reasoning item, a tool call, a tool result. (`crates/core/src/item.rs:273`). -/
+reasoning item, a tool call, a tool result. (`crates/core/src/item.rs:419`). -/
 inductive Item where
   | user | asst | reasoning
   | call (c : Id)
   | result (c : Id)
   deriving DecidableEq
 
-/-- Models `Phase` (`crates/core/src/state.rs:24-35`) without `CheckingStop`. -/
+/-- Models `Phase` (`crates/core/src/state.rs:25-36`) without `CheckingStop`. -/
 inductive Phase where
   | idle | awaiting | running
   deriving DecidableEq
 
-/-- Models the loop of `State::pending` (`crates/core/src/state.rs:452-470`): a call opens,
+/-- Models the loop of `State::pending` (`crates/core/src/state.rs:456-474`): a call opens,
 a result closes the earliest open call with its id. -/
 def pendingFrom : List Id → List Item → List Id
   | op, [] => op
@@ -42,16 +42,16 @@ def pendingFrom : List Id → List Item → List Id
   | op, .result c :: is => pendingFrom (op.erase c) is
   | op, _ :: is => pendingFrom op is
 
-/-- Models `State::pending` (`crates/core/src/state.rs:452`). -/
+/-- Models `State::pending` (`crates/core/src/state.rs:456`). -/
 def pending (items : List Item) : List Id := pendingFrom [] items
 
-/-- Whether the last item is an assistant message. (`crates/core/src/state.rs:232`). -/
+/-- Whether the last item is an assistant message. (`crates/core/src/state.rs:234`). -/
 def endsWithAnswer : List Item → Bool
   | [] => false
   | [x] => decide (x = .asst)
   | _ :: y :: ys => endsWithAnswer (y :: ys)
 
-/-- Models `State::recovered` (`crates/core/src/state.rs:230-250`): open calls mean tools are
+/-- Models `State::recovered` (`crates/core/src/state.rs:232-252`): open calls mean tools are
 running; otherwise a non-empty history that does not end in an assistant
 message waits on the provider; otherwise the agent is at rest. -/
 def recovered (items : List Item) : Phase :=
@@ -75,19 +75,19 @@ theorem endsWithAnswer_append (xs ys : List Item) (h : ys ≠ []) :
     | cons z zs =>
       rw [List.cons_append, hxy, endsWithAnswer, ← hxy, ih]
 
-/-- The live transitions of `State`. (`crates/core/src/state.rs:313`). -/
+/-- The live transitions of `State`. (`crates/core/src/state.rs:315`). -/
 inductive Live : Phase × List Item → Phase × List Item → Prop
-  /-- `accept_input` / `accept_unowed_input` (`crates/core/src/state.rs:313-344`): refused
+  /-- `accept_input` / `accept_unowed_input` (`crates/core/src/state.rs:315-346`): refused
   while tools run. -/
   | accept (p : Phase) (items : List Item) (h : p ≠ .running) :
       Live (p, items) (.awaiting, items ++ [.user])
-  /-- `provider_returned` (`crates/core/src/state.rs:353-368`). The response is not empty, and
+  /-- `provider_returned` (`crates/core/src/state.rs:355-372`). The response is not empty, and
   one that leaves no call open ends with an assistant message. -/
   | returned (items resp : List Item) (hne : resp ≠ [])
       (hfinal : pending (items ++ resp) = [] → endsWithAnswer resp = true) :
       Live (.awaiting, items)
         (if pending (items ++ resp) = [] then .idle else .running, items ++ resp)
-  /-- `tool_finished` (`crates/core/src/state.rs:410-429`). -/
+  /-- `tool_finished` (`crates/core/src/state.rs:414-433`). -/
   | finished (items : List Item) (c : Id) :
       Live (.running, items)
         (if pending (items ++ [.result c]) = [] then .awaiting else .running,
@@ -132,11 +132,11 @@ theorem reasoning_only_differs :
     recovered [.user, .reasoning] = .awaiting ∧ pending [.user, .reasoning] = [] := by
   simp [recovered, pending, pendingFrom, endsWithAnswer]
 
-/-- Where they differ, 2: `provider_silent` (`crates/core/src/state.rs:384-394`) takes a live
+/-- Where they differ, 2: `provider_silent` (`crates/core/src/state.rs:388-398`) takes a live
 agent from waiting on the provider to rest with nothing appended, when the
 input asked for no answer. History still ends with that input, so a recovered
 agent waits on the provider: the journal does not say which input asked for
-nothing (`crates/core/src/state.rs:202-203`). -/
+nothing (`crates/core/src/state.rs:204-205`). -/
 theorem silent_step_differs (items : List Item) (h : pending items = []) :
     recovered (items ++ [.user]) = .awaiting := by
   simp [recovered, pending, pendingFrom_append, endsWithAnswer_append]
