@@ -309,8 +309,9 @@ impl Provider for DeepSeek {
         }
     }
 
-    /// DeepInfra rejected a capture-containing chat request with 33 images,
-    /// reporting a limit of 30. Acceptance exactly at the boundary is unverified.
+    /// DeepInfra rejected a chat request with 33 images (limit 30), and one
+    /// with 18 PNGs totaling 48,492,484 base64 bytes (HTTP 413, limit 45 MB).
+    /// Use decimal MB conservatively; acceptance at either boundary is unverified.
     async fn request_limits(&self, model: &str) -> RequestLimits {
         let matches_route = model == "deepseek-ai/DeepSeek-V4.1-Flash"
             && reqwest::Url::parse(&self.base_url).is_ok_and(|url| {
@@ -325,6 +326,7 @@ impl Provider for DeepSeek {
             });
         RequestLimits {
             images: matches_route.then_some(30),
+            bytes: matches_route.then_some(45_000_000),
             ..Default::default()
         }
     }
@@ -731,7 +733,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn image_limit_belongs_only_to_the_observed_route() {
+    async fn request_limits_belong_only_to_the_observed_route() {
         const MODEL: &str = "deepseek-ai/DeepSeek-V4.1-Flash";
         for (base, model, expected) in [
             ("https://api.deepinfra.com/v1/openai", MODEL, Some(30)),
@@ -761,7 +763,7 @@ mod tests {
                 .request_limits(model)
                 .await;
             assert_eq!(limits.images, expected, "{base} {model}");
-            assert!(limits.bytes.is_none());
+            assert_eq!(limits.bytes, expected.map(|_| 45_000_000), "{base} {model}");
         }
     }
 

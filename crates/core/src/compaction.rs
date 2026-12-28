@@ -1033,10 +1033,8 @@ pub(crate) fn request_bytes_of(
     (system.len() + history + tools) as u64
 }
 
-/// A conservative estimate when the ordinary backstop would otherwise turn
-/// a byte refusal into permission to send. Keep the existing trigger estimate
-/// calibrated for routine compaction (which already reserves a percentage of
-/// the limit); add JSON escaping and framing headroom only to this final check.
+/// The ordinary send's final size estimate, with JSON escaping and framing
+/// headroom. The routine trigger already reserves a percentage of the limit.
 /// This is not a provider serialization; only the image count is exact here.
 fn fitted_request_bytes(
     model: &str,
@@ -1111,23 +1109,36 @@ pub(crate) fn fit_auxiliary(
     items
 }
 
-/// Apply the hard image-count bound to the fitted ordinary request, not the
-/// conversation. Tool results are currently the only image-bearing items.
-pub(crate) fn fit_ordinary_images(
+/// Apply whole-request limits to the fitted ordinary request, not the history.
+/// Count is enforced by omitting tool images; the byte estimate can only stop
+/// an oversized send.
+pub(crate) fn fit_ordinary_request(
     items: &mut [Item],
     model: &str,
     system: &str,
     tools: &[crate::provider::ToolSpec],
     limits: crate::provider::RequestLimits,
 ) -> Result<u64> {
-    let Some(max) = limits.images else {
-        return Ok(0);
-    };
-    let count = image_count(items);
-    if count <= max {
+    if limits.images.is_none() && limits.bytes.is_none() {
         return Ok(0);
     }
+    let count = image_count(items);
+    let omitted = match limits.images {
+        Some(max) if count > max => omit_ordinary_images(items, count, max),
+        _ => 0,
+    };
+    if limits
+        .bytes
+        .is_some_and(|max| fitted_request_bytes(model, system, items, tools, count - omitted) > max)
+    {
+        anyhow::bail!(
+            "request still exceeds the request size limit; split the latest input/tool output"
+        );
+    }
+    Ok(omitted)
+}
 
+fn omit_ordinary_images(items: &mut [Item], count: u64, max: u64) -> u64 {
     // Replay the cuts from history, not from a mutable counter. On crossing
     // the limit, drop enough to return to the default trigger's share. The
     // same oldest prefix stays omitted until the next crossing.
@@ -1152,15 +1163,7 @@ pub(crate) fn fit_ordinary_images(
     }
     debug_assert_eq!(left, 0);
     debug_assert!(image_count(items) <= max);
-    if limits
-        .bytes
-        .is_some_and(|max| fitted_request_bytes(model, system, items, tools, count - omitted) > max)
-    {
-        anyhow::bail!(
-            "request still exceeds the request size limit after fitting images; split the latest input/tool output"
-        );
-    }
-    Ok(omitted)
+    omitted
 }
 
 #[async_trait]
@@ -2908,7 +2911,7 @@ mod tests {
         };
         let project = |count| {
             let mut req = with_images(count, 100, limits);
-            let omitted = fit_ordinary_images(
+            let omitted = fit_ordinary_request(
                 &mut req.history,
                 &req.model,
                 &req.system,
@@ -2938,7 +2941,7 @@ mod tests {
         let original = request_bytes(&req);
         let mut items = req.history.clone();
         let project = |items: &mut [Item], bytes| {
-            fit_ordinary_images(
+            fit_ordinary_request(
                 items,
                 &req.model,
                 &req.system,
@@ -2968,11 +2971,11 @@ mod tests {
             images: Some(30),
             ..Default::default()
         };
-        fit_ordinary_images(&mut fitted, &model, &system, &tools, limits).unwrap();
+        fit_ordinary_request(&mut fitted, &model, &system, &tools, limits).unwrap();
         // The raw-text estimate passes, but the JSON-escaped prompt alone is
         // 15 KB larger, even before framing.
         let raw_estimate = request_bytes_of(&model, &system, &fitted, &tools);
-        let err = fit_ordinary_images(
+        let err = fit_ordinary_request(
             &mut call.history,
             &model,
             &system,
@@ -2984,6 +2987,66 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("request size limit"));
+    }
+
+    #[test]
+    fn video_montages_trigger_compaction_and_cannot_bypass_the_byte_backstop() {
+        let limits = crate::provider::RequestLimits {
+            images: Some(30),
+            bytes: Some(45_000_000),
+            ..Default::default()
+        };
+        // Sizes (PNG before base64) of the 18 reads from a Terminal-Bench
+        // request rejected with 413. Their content is irrelevant to sizing.
+        let png_sizes = [
+            6_538_769_usize,
+            6_126_668,
+            668_785,
+            610_051,
+            9_245_143,
+            533_850,
+            2_090_901,
+            546_092,
+            547_296,
+            650_210,
+            659_880,
+            1_982_683,
+            690_463,
+            577_147,
+            650_162,
+            693_805,
+            509_508,
+            3_047_929,
+        ];
+        let interceptor = CompactorInterceptor::new(ChunkedCompactor::default());
+        let mut call = with_images(png_sizes.len(), 0, limits);
+        for (item, png_bytes) in call.history.iter_mut().zip(png_sizes) {
+            let Item::ToolResult { images, .. } = item else {
+                panic!("expected a tool result");
+            };
+            images[0].data = "A".repeat(4 * png_bytes.div_ceil(3));
+        }
+        assert_eq!(image_count(&call.history), 18);
+        assert!(interceptor.should_compact(&call));
+        let fit = |items: &mut [Item], limits| {
+            fit_ordinary_request(items, &call.model, &call.system, &call.tools, limits)
+        };
+        // If compaction returns a changed history that still carries too much,
+        // the size check must not rely on an image-count overflow.
+        for images in [Some(30), None] {
+            let limits = crate::provider::RequestLimits { images, ..limits };
+            let error = fit(&mut call.history.clone(), limits).unwrap_err();
+            assert!(error.to_string().contains("request size limit"));
+        }
+        let mut fitted = fit_auxiliary(
+            call.history.clone(),
+            &call.model,
+            &call.system,
+            &call.tools,
+            limits,
+        );
+        assert!(image_count(&fitted) < 18);
+        assert_eq!(fit(&mut fitted, limits).unwrap(), 0);
     }
 
     /// Text alone can fill a request too: a huge tool output weighs the same

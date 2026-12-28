@@ -601,10 +601,10 @@ provider's `README.md` gives its shape and the reason for it.
 The text of a result still has to stand on its own, because a provider that
 cannot carry the image sends only the words.
 
-**A request is never refused for an image already in history.** History is
-resent every step, so a limit broken once is broken on every later request: the
-session is dead, whatever the human types. The limits come in two kinds, and
-each kind has one owner.
+**An image already in history must not cause a refusal on an individual-image
+limit.** History is resent every step, so a limit broken once could block every
+later request. Whole-request limits are separate: the fitted conversation can
+still exceed the aggregate byte limit.
 
 *Limits on one image* belong to the provider. An image a provider refuses is
 refused on every request after it, and a rule can depend on the rest of the
@@ -632,7 +632,10 @@ and cannot; a rolling eviction also changes the cached prompt prefix every step.
 Core owns the explicit, batched image-count backstop on the request copy for
 every provider that declares an image-count limit. When compaction cannot
 satisfy that limit, core trims tool images with notices rather than stopping
-solely on count; the byte limit still applies. Automatic compaction runs when
+solely on count. Before sending the ordinary request, core checks its fitted
+size against the declared byte limit even when no images were omitted. The
+check is an estimate, with room for JSON escaping and framing; an oversized
+request stops locally rather than being sent. Automatic compaction runs when
 history reaches the trigger percentage of either, exactly as it does for the window
 (see [plugins](plugins.md)). The byte limit is the whole request, not just its
 images: a huge tool output fills it the same way.

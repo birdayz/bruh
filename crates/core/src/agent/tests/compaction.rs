@@ -388,6 +388,67 @@ async fn mixed_limits_defer_byte_rejection_until_the_fitted_send() {
 /// measurement below 80% of the window but at the cap compacts, one token
 /// under it does not.
 #[tokio::test]
+async fn changed_compaction_still_over_the_byte_limit_stops_before_the_provider() {
+    struct DropOldInstruction;
+
+    #[async_trait]
+    impl Compactor for DropOldInstruction {
+        async fn compact(
+            &mut self,
+            history: &[Item],
+            _: &mut dyn crate::interceptor::InterceptorCx,
+        ) -> Result<Option<Vec<Item>>> {
+            assert_eq!(history.first(), Some(&Item::user("old instruction")));
+            Ok(Some(history[1..].to_vec()))
+        }
+    }
+
+    let p = Script::new(vec![vec![Item::assistant("unexpected send")]]);
+    *p.request_limits.lock().unwrap() = crate::provider::RequestLimits {
+        images: Some(30),
+        bytes: Some(45_000),
+        ..Default::default()
+    };
+    let mut a = agent(p.clone())
+        .with_plugin("compaction", |host| host.compactor(DropOldInstruction))
+        .unwrap();
+    // Scaled-down video replay: below the count trigger, over the body cap.
+    a.seed_history(vec![
+        Item::user("old instruction"),
+        captures("frames", 18),
+        Item::ToolResult {
+            id: "frames".into(),
+            output: "read frames".into(),
+            output_kind: Default::default(),
+            metadata: Default::default(),
+            elapsed: None,
+            is_error: false,
+            presentation: None,
+            synthetic: None,
+            images: vec![
+                crate::item::Image {
+                    media_type: "image/png".into(),
+                    data: "A".repeat(3_000),
+                };
+                18
+            ],
+        },
+    ]);
+    let (tx, _rx) = crate::event::channel();
+
+    let err = a.run("check frames", &tx).await.unwrap_err();
+
+    assert!(format!("{err:#}").contains("request size limit"), "{err:#}");
+    assert!(
+        a.records()
+            .iter()
+            .any(|r| matches!(r, SessionRecord::Compacted(_)))
+    );
+    assert_eq!(carried(a.items()), 18, "compaction retained the images");
+    assert_eq!(p.requests(), 0, "oversized request never reached provider");
+}
+
+#[tokio::test]
 async fn a_configured_token_cap_compacts_a_run_below_the_window_percentage() {
     for (used, compacts) in [(49, false), (50, true)] {
         let p = Script::new(vec![vec![Item::assistant("checkpoint")]; 4]);
