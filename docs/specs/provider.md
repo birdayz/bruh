@@ -632,7 +632,10 @@ and cannot; a rolling eviction also changes the cached prompt prefix every step.
 Core owns the explicit, batched image-count backstop on the request copy for
 every provider that declares an image-count limit. When compaction cannot
 satisfy that limit, core trims tool images with notices rather than stopping
-solely on count; the byte limit still applies. Automatic compaction runs when
+solely on count. Before sending the ordinary request, core checks its fitted
+size against the declared byte limit even when no images were omitted. The
+check is an estimate, with room for JSON escaping and framing; an oversized
+request stops locally rather than being sent. Automatic compaction runs when
 history reaches the trigger percentage of either, exactly as it does for the window
 (see [plugins](plugins.md)). The byte limit is the whole request, not just its
 images: a huge tool output fills it the same way.

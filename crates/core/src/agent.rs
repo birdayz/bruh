@@ -4181,7 +4181,7 @@ impl ModelNext for ModelChain<'_, '_> {
         }
         // Fitted to this provider, from the originals history keeps.
         sendable.items = crate::images::view(sendable.items, call.model_info.request_limits).await;
-        let omitted = crate::compaction::fit_ordinary_images(
+        let omitted = crate::compaction::fit_ordinary_request(
             &mut sendable.items,
             &call.model,
             &call.system,

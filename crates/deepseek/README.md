@@ -64,15 +64,19 @@ is the window again, not a reply limit, so it is not read. No efforts.
 When the catalog is unreachable or omits a field: 1,048,576 tokens, those three
 efforts, and images only for ids containing `flash` (any case).
 
-## Image count limit
+## Request limits
 
 Only the HTTPS `api.deepinfra.com/v1/openai` route for
 `deepseek-ai/DeepSeek-V4.1-Flash` declares 30 images per request. In a live
 Terminal-Bench run, after the agent read six PNG files, its next chat request
 carried 33 image parts across the conversation and received HTTP 400:
 `Too many images in request: 33 > 30`. This establishes the service's reported
-ceiling, not that a request at exactly 30 was accepted. No limit is inferred
-for other routes or model IDs.
+ceiling, not that a request at exactly 30 was accepted. The same route also
+returned HTTP 413: `Request body exceeds the limit of 45 MB` after a request
+carrying 18 PNGs (48,492,484 base64 bytes before text and JSON framing). Bruh
+uses 45,000,000 bytes for the whole encoded request, the conservative decimal
+interpretation of the reported cap; the exact boundary is unverified. No limit
+is inferred for other routes or model IDs.
 
 ## Output limit
 
