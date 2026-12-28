@@ -380,6 +380,7 @@ fn paint(terminal: &mut Term, app: &mut App) -> Result<()> {
     queue_sync(terminal, true)?;
     terminal.draw(|frame| {
         app.draw(frame);
+        theme::output().apply(frame.buffer_mut());
         app.encode_links(frame.buffer_mut());
     })?;
     queue_sync(terminal, false)?;
@@ -879,6 +880,7 @@ async fn run(
     };
     let columns = terminal.size().map(|size| size.width).unwrap_or(100);
     drop(terminal);
+    guard.report_later();
     drop(guard);
     let errors = name_errors
         .into_iter()
@@ -889,6 +891,7 @@ async fn run(
                 .map(|error| format!("selection not saved: {error}")),
         );
     write_scrollback(&mut app, columns, errors);
+    term::report_panics();
     Ok(final_session)
 }
 
@@ -932,7 +935,7 @@ fn write_scrollback(app: &mut App, columns: u16, errors: impl IntoIterator<Item 
             if row.line.links.is_empty() {
                 let _ = term::write_row(&mut out, row.bar, &row.line);
             } else if let Ok(bytes) =
-                bruh_tui::kit::encode_row(row.line.clone(), columns.saturating_sub(2))
+                bruh_tui::kit::encode_row(adapted(&row.line), columns.saturating_sub(2))
             {
                 let _ = term::write_gutter(&mut out, row.bar);
                 let _ = out.write_all(&bytes);
@@ -948,6 +951,17 @@ fn write_scrollback(app: &mut App, columns: u16, errors: impl IntoIterator<Item 
     // footers' and the status bar's.
     let _ = writeln!(out);
     let _ = out.flush();
+}
+
+/// A row's colours for this terminal, for writers that encode it themselves.
+fn adapted(row: &bruh_tui::kit::OutputRow) -> bruh_tui::kit::OutputRow {
+    let output = theme::output();
+    let mut row = row.clone();
+    row.line.style = output.style(row.line.style);
+    for span in &mut row.line.spans {
+        span.style = output.style(span.style);
+    }
+    row
 }
 
 #[cfg(test)]

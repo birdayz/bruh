@@ -1,0 +1,44 @@
+
+┃ Why does the build fail on macOS?
+  ▸ Thought · 1 line
+▎ ▸ bash cargo build
+▎   error: linking with `cc` failed
+  Cause
+  The -z flag is GNU only; see ld64.
+  • drop it on macOS
+  • keep it on Linux
+    fn main() {                                                         ⧉ copy
+        println!("linked");
+    }
+▎
+▎ Message bruh
+▎
+ idle  mock/mock-1 ❯ /work                                          0↑ 0↓  ·  0
+--- styles
+ 1   0..1   LightMagenta on Reset
+ 3   4..11  Reset on Reset italic
+ 3  11..20  DarkGray on Reset
+ 5   0..1   LightGreen on Reset
+ 5   4..8   Reset on Reset bold
+ 5   9..20  Reset on Reset dim
+ 6   0..1   LightGreen on Reset
+ 6   2..35  Reset on Reset dim
+ 8   2..7   Reset on Reset bold
+10   6..8   LightCyan on Reset
+10  17..25  Reset on Reset bold
+10  31..35  Blue on Reset underlined
+12   2..4   Reset on Reset dim
+13   2..4   Reset on Reset dim
+15   4..6   LightMagenta on Reset
+15   7..11  LightBlue on Reset
+15  72..78  DarkGray on Reset
+16   8..16  LightBlue on Reset
+16  17..25  LightGreen on Reset
+20   0..1   LightBlue on Reset
+21   0..1   LightBlue on Reset
+21   2..14  DarkGray on Reset
+22   0..1   LightBlue on Reset
+23   0..6   Black on Green bold
+23  11..12  DarkGray on Reset
+23  18..21  DarkGray on Reset
+23  73..78  DarkGray on Reset

@@ -41,6 +41,44 @@ to track progress in the session panel. Ctrl-T and Ctrl-B still open the separat
   expanded block sweeps open, the focused block flashes once, the phase pill
   fades when the phase changes, the copy toast fades in and out.
 
+## Colours
+
+Everything is drawn in Tokyo Night's dark 24-bit colours (`theme.rs`);
+the finished frame, and the scrollback written on exit, are then adapted
+to the terminal (`theme::Output`), detected once before the first frame:
+
+- **Light or dark**: `BRUH_THEME=dark|light`, else the background the
+  terminal reports (OSC 11, followed by DA1 so a terminal that ignores it
+  costs one round trip; at most 250 ms), else `COLORFGBG`, else dark. On a
+  light background every colour keeps its hue and chroma and has its Oklab
+  lightness turned around, so the page is light, text dark, and fades still
+  run between the same roles. Unit tests hold text roles to WCAG AA on
+  every surface in both themes.
+- **Depth**: `BRUH_COLORS=truecolor|256|16|none`, else `NO_COLOR` and
+  `TERM=dumb` (none), `COLORTERM`, terminals known to have 24-bit colour,
+  `TERM` (`256`), else 16. 256 colours use the cube and grey ramp, never
+  the themed 0–15. 16 colours use the terminal's own text and background
+  for tints of the page, a grey by contrast, else the nearest hue. Without
+  colour, a cell whose background stood out (a selection, a flash, a pill)
+  is drawn in reverse video.
+
+Named and indexed colours are the terminal's already and pass through.
+
+## Panics
+
+While the alternate screen is up, a panic's message (and its backtrace
+with `RUST_BACKTRACE`) is held instead of written into the frame, where
+leaving the screen would erase it. It is written to stderr after the
+scrollback, or as the terminal is restored when the panic ends the
+process. Panics a task catches and survives are held the same way.
+
+## Golden frames
+
+`src/tests/snapshots/` holds each scene's text and style runs at two sizes,
+and on light, 256-colour, 16-colour and colourless terminals. Regenerate
+with `BRUH_UPDATE_SNAPSHOTS=1 cargo test -p bruh-tui-fullscreen-tachyonfx
+snapshots` and review the diff.
+
 ## Panels
 
 The inline terminal's panels, through `bruh_tui::overlays`: the same panel

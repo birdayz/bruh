@@ -110,6 +110,9 @@ empty, ask the agent to “track progress in the session panel.” Terminal
 sessions do not ask agents to publish sections automatically.
 
 Drag to copy via OSC 52, or press Alt-M to use your terminal's own selection.
+Colours follow the terminal: light backgrounds, 256 or 16 colours and
+`NO_COLOR` are detected; `BRUH_THEME=dark|light` and
+`BRUH_COLORS=truecolor|256|16|none` override.
 Press F1 for the key map. The renderer is experimental: for sign-in, secrets,
 dictation or the full script call log, use inline. See the [renderer guide](../crates/tui-fullscreen-tachyonfx/README.md)
 for the remaining differences and scrollback options.

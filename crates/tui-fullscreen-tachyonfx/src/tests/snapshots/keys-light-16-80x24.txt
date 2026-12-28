@@ -1,0 +1,83 @@
+
+┃ hello
+    Keys
+    ────────────────────────────────────────────────────────────────────────
+    Composer
+      Enter                              send (queued behind a running turn)
+      Shift-Enter / Alt-Enter / Ctrl-J   new line
+      Esc                                stop the running turn
+      Ctrl-C                             clear, or quit when empty
+      Ctrl-D                             quit
+      Shift-Tab                          next reasoning effort
+      :                                  command line; Tab completes
+    Panels
+      Ctrl-F  (:fork)                    fork the conversation and open the
+      Ctrl-N  (:browser)                 view the browser
+      Ctrl-G  (:panel)                   toggle the session panel
+▎   ↑↓ PgUp/PgDn scroll  ·  Esc close
+▎
+▎
+ idle  mock/mock-1 ❯ /work                                          0↑ 0↓  ·  0
+--- styles
+ 0   0..80  DarkGray on Reset
+ 1   0..1   Magenta on Reset
+ 1   1..80  DarkGray on Reset
+ 2   0..2   DarkGray on Reset
+ 2  78..80  DarkGray on Reset
+ 3   0..2   DarkGray on Reset
+ 3   4..8   Blue on Reset bold
+ 3  78..80  DarkGray on Reset
+ 4   0..2   DarkGray on Reset
+ 4   4..76  DarkGray on Reset
+ 4  78..80  DarkGray on Reset
+ 5   0..2   DarkGray on Reset
+ 5  78..80  DarkGray on Reset
+ 6   0..2   DarkGray on Reset
+ 6   4..12  Blue on Reset bold
+ 6  78..80  DarkGray on Reset
+ 7   0..2   DarkGray on Reset
+ 7   4..41  Blue on Reset
+ 7  78..80  DarkGray on Reset
+ 8   0..2   DarkGray on Reset
+ 8   4..41  Blue on Reset
+ 8  78..80  DarkGray on Reset
+ 9   0..2   DarkGray on Reset
+ 9   4..41  Blue on Reset
+ 9  78..80  DarkGray on Reset
+10   0..2   DarkGray on Reset
+10   4..41  Blue on Reset
+10  78..80  DarkGray on Reset
+11   0..2   DarkGray on Reset
+11   4..41  Blue on Reset
+11  78..80  DarkGray on Reset
+12   0..2   DarkGray on Reset
+12   4..41  Blue on Reset
+12  78..80  DarkGray on Reset
+13   0..2   DarkGray on Reset
+13   4..41  Blue on Reset
+13  78..80  DarkGray on Reset
+14   0..2   DarkGray on Reset
+14  78..80  DarkGray on Reset
+15   0..2   DarkGray on Reset
+15   4..10  Blue on Reset bold
+15  78..80  DarkGray on Reset
+16   0..2   DarkGray on Reset
+16   4..41  Blue on Reset
+16  78..80  DarkGray on Reset
+17   0..2   DarkGray on Reset
+17   4..41  Blue on Reset
+17  78..80  DarkGray on Reset
+18   0..2   DarkGray on Reset
+18   4..41  Blue on Reset
+18  78..80  DarkGray on Reset
+19   0..2   DarkGray on Reset
+19  78..80  DarkGray on Reset
+20   0..2   DarkGray on Reset
+20   4..16  Blue on Reset
+20  28..31  Blue on Reset
+20  78..80  DarkGray on Reset
+21   0..2   DarkGray on Reset
+21  78..80  DarkGray on Reset
+22   0..80  DarkGray on Reset
+23   0..6   Reset on Gray bold
+23   6..80  DarkGray on Reset

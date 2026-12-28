@@ -1,0 +1,137 @@
+
+┃ hello
+    Keys
+    ────────────────────────────────────────────────────────────────────────
+    Composer
+      Enter                              send (queued behind a running turn)
+      Shift-Enter / Alt-Enter / Ctrl-J   new line
+      Esc                                stop the running turn
+      Ctrl-C                             clear, or quit when empty
+      Ctrl-D                             quit
+      Shift-Tab                          next reasoning effort
+      :                                  command line; Tab completes
+    Panels
+      Ctrl-F  (:fork)                    fork the conversation and open the
+      Ctrl-N  (:browser)                 view the browser
+      Ctrl-G  (:panel)                   toggle the session panel
+▎   ↑↓ PgUp/PgDn scroll  ·  Esc close
+▎
+▎
+ idle  mock/mock-1 ❯ /work                                          0↑ 0↓  ·  0
+--- styles
+ 0   0..80  #5c6078 on #1a1b26
+ 1   0..1   #5a4d79 on #1e202e
+ 1   1..79  #5c6078 on #1e202e
+ 1  79..80  #5c6078 on #1a1b26
+ 2   0..2   #5c6078 on #1a1b26
+ 2   2..78  #c0caf5 on #24283b
+ 2  78..80  #5c6078 on #1a1b26
+ 3   0..2   #5c6078 on #1a1b26
+ 3   2..4   #c0caf5 on #24283b
+ 3   4..8   #7aa2f7 on #24283b bold
+ 3   8..78  #c0caf5 on #24283b
+ 3  78..80  #5c6078 on #1a1b26
+ 4   0..2   #5c6078 on #1a1b26
+ 4   2..4   #c0caf5 on #24283b
+ 4   4..76  #565f89 on #24283b
+ 4  76..78  #c0caf5 on #24283b
+ 4  78..80  #5c6078 on #1a1b26
+ 5   0..2   #5c6078 on #1a1b26
+ 5   2..78  #c0caf5 on #24283b
+ 5  78..80  #5c6078 on #1a1b26
+ 6   0..2   #5c6078 on #1a1b26
+ 6   2..4   #c0caf5 on #24283b
+ 6   4..12  #7aa2f7 on #24283b bold
+ 6  12..78  #c0caf5 on #24283b
+ 6  78..80  #5c6078 on #1a1b26
+ 7   0..2   #5c6078 on #1a1b26
+ 7   2..4   #c0caf5 on #24283b
+ 7   4..41  #7aa2f7 on #24283b
+ 7  41..78  #c0caf5 on #24283b
+ 7  78..80  #5c6078 on #1a1b26
+ 8   0..2   #5c6078 on #1a1b26
+ 8   2..4   #c0caf5 on #24283b
+ 8   4..41  #7aa2f7 on #24283b
+ 8  41..78  #c0caf5 on #24283b
+ 8  78..80  #5c6078 on #1a1b26
+ 9   0..2   #5c6078 on #1a1b26
+ 9   2..4   #c0caf5 on #24283b
+ 9   4..41  #7aa2f7 on #24283b
+ 9  41..78  #c0caf5 on #24283b
+ 9  78..80  #5c6078 on #1a1b26
+10   0..2   #5c6078 on #1a1b26
+10   2..4   #c0caf5 on #24283b
+10   4..41  #7aa2f7 on #24283b
+10  41..78  #c0caf5 on #24283b
+10  78..80  #5c6078 on #1a1b26
+11   0..2   #5c6078 on #1a1b26
+11   2..4   #c0caf5 on #24283b
+11   4..41  #7aa2f7 on #24283b
+11  41..78  #c0caf5 on #24283b
+11  78..80  #5c6078 on #1a1b26
+12   0..2   #5c6078 on #1a1b26
+12   2..4   #c0caf5 on #24283b
+12   4..41  #7aa2f7 on #24283b
+12  41..78  #c0caf5 on #24283b
+12  78..80  #5c6078 on #1a1b26
+13   0..2   #5c6078 on #1a1b26
+13   2..4   #c0caf5 on #24283b
+13   4..41  #7aa2f7 on #24283b
+13  41..78  #c0caf5 on #24283b
+13  78..80  #5c6078 on #1a1b26
+14   0..2   #5c6078 on #1a1b26
+14   2..78  #c0caf5 on #24283b
+14  78..80  #5c6078 on #1a1b26
+15   0..2   #5c6078 on #1a1b26
+15   2..4   #c0caf5 on #24283b
+15   4..10  #7aa2f7 on #24283b bold
+15  10..78  #c0caf5 on #24283b
+15  78..80  #5c6078 on #1a1b26
+16   0..2   #5c6078 on #1a1b26
+16   2..4   #c0caf5 on #24283b
+16   4..41  #7aa2f7 on #24283b
+16  41..78  #c0caf5 on #24283b
+16  78..80  #5c6078 on #1a1b26
+17   0..2   #5c6078 on #1a1b26
+17   2..4   #c0caf5 on #24283b
+17   4..41  #7aa2f7 on #24283b
+17  41..78  #c0caf5 on #24283b
+17  78..80  #5c6078 on #1a1b26
+18   0..2   #5c6078 on #1a1b26
+18   2..4   #c0caf5 on #24283b
+18   4..41  #7aa2f7 on #24283b
+18  41..78  #c0caf5 on #24283b
+18  78..80  #5c6078 on #1a1b26
+19   0..2   #5c6078 on #1a1b26
+19   2..78  #c0caf5 on #24283b
+19  78..80  #5c6078 on #1a1b26
+20   0..1   #32364d on #1e202e
+20   1..2   #5c6078 on #1e202e
+20   2..4   #c0caf5 on #24283b
+20   4..16  #7aa2f7 on #24283b
+20  16..28  #9aa5ce on #24283b
+20  28..31  #7aa2f7 on #24283b
+20  31..37  #9aa5ce on #24283b
+20  37..78  #c0caf5 on #24283b
+20  78..79  #5c6078 on #1e202e
+20  79..80  #5c6078 on #1a1b26
+21   0..1   #32364d on #1e202e
+21   1..2   #5c6078 on #1e202e
+21   2..78  #c0caf5 on #24283b
+21  78..79  #5c6078 on #1e202e
+21  79..80  #5c6078 on #1a1b26
+22   0..1   #32364d on #1e202e
+22   1..79  #5c6078 on #1e202e
+22  79..80  #5c6078 on #1a1b26
+23   0..6   #1a1b26 on #41503a bold
+23   6..7   #5c6078 on #1a1b26
+23   7..11  #4d5269 on #1a1b26
+23  11..12  #41475d on #1a1b26
+23  12..18  #5c6078 on #1a1b26
+23  18..21  #41475d on #1a1b26
+23  21..26  #4d5269 on #1a1b26
+23  26..68  #5c6078 on #1a1b26
+23  68..73  #4d5269 on #1a1b26
+23  73..78  #41475d on #1a1b26
+23  78..79  #4d5269 on #1a1b26
+23  79..80  #5c6078 on #1a1b26
