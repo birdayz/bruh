@@ -585,7 +585,15 @@ are also rejected by model load. Tool snapshots own advertised document revision
 Documents and aggregate generated context have explicit byte limits; admission
 failure is an ordinary error result, not truncation. Catalog descriptions are
 bounded, with list/pagination guidance. Skill activation changes neither the system
-prompt nor tool schema. Skill directories are watched for changes. Native file
+prompt nor tool schema. A loaded skill stays loaded until `:skill unload` removes it,
+and the model is told so where it looks: the retained context names the skill as
+loaded and says not to load it again unless the user asks for a reload, as do the
+load result, the catalog description and the system prompt's sentence on skills.
+The catalog names the exceptions: a skill that was unloaded, and a reload the user
+asks for, such as one that picks up an edited file. A load of a skill already
+loaded at the same revision changes no context: it costs the call, a journal record
+holding the whole snapshot, and a card. The `skills` tool runs without session
+state, so it neither refuses nor marks such a reload itself. Skill directories are watched for changes. Native file
 notifications are debounced, ignore unrelated files, and trigger bounded reads
 only after relevant changes; platforms without native support check cached file
 and directory metadata periodically, not document contents. Missing roots are

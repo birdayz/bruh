@@ -254,7 +254,8 @@ fn assert_generated_context(agent: &Agent, request: &[Item]) {
         1
     );
     assert!(request.iter().any(
-        |item| text(item).starts_with("Previously loaded skill instructions")
+        |item| text(item).starts_with("Loaded skill instructions")
+            && text(item).contains("do not load it again unless the user asks for a reload")
             && text(item).contains(INSTRUCTIONS)
     ));
     assert!(

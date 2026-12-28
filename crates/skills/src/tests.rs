@@ -515,7 +515,10 @@ async fn script_only_load_commits_its_trace_and_facts_before_outer_failure_and_n
     );
     assert_eq!(
         trace.calls[1].result,
-        json!("Skill one is loaded for this chat.").to_string()
+        json!(
+            "Skill one is loaded for this chat. It stays loaded until it is unloaded; do not load it again unless the user asks for a reload."
+        )
+        .to_string()
     );
     assert!(!trace.calls.iter().any(|call| call.result.contains(body)));
     assert_eq!(fact.plugin, "skills");
