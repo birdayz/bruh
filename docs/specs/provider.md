@@ -601,10 +601,10 @@ provider's `README.md` gives its shape and the reason for it.
 The text of a result still has to stand on its own, because a provider that
 cannot carry the image sends only the words.
 
-**A request is never refused for an image already in history.** History is
-resent every step, so a limit broken once is broken on every later request: the
-session is dead, whatever the human types. The limits come in two kinds, and
-each kind has one owner.
+**An image already in history must not cause a refusal on an individual-image
+limit.** History is resent every step, so a limit broken once could block every
+later request. Whole-request limits are separate: the fitted conversation can
+still exceed the aggregate byte limit.
 
 *Limits on one image* belong to the provider. An image a provider refuses is
 refused on every request after it, and a rule can depend on the rest of the
