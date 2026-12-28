@@ -101,6 +101,20 @@ pub fn set_output(output: Output) {
     let _ = OUTPUT.set(output);
 }
 
+/// Every role this renderer draws its chrome with.
+const ROLES: [Color; 19] = [
+    BG, PANEL, CARD, CODE, FOCUS, SELECT, FLASH, ACCENT, USER, OK, ERR, WARN, CYAN, TEXT, MUTED,
+    DIM, RULE, BRIGHT, INK,
+];
+
+/// The configured colours to draw as written: a cell keeps no record of
+/// where its colour came from, so one equal to a built-in role is left to
+/// turn with that role rather than keep the role dark on a light page.
+pub fn kept(mut configured: Vec<[u8; 3]>) -> Vec<[u8; 3]> {
+    configured.retain(|c| !ROLES.iter().any(|r| rgb(*r) == *c));
+    configured
+}
+
 /// The colour depth, in order of authority: `BRUH_COLORS` (`truecolor`,
 /// `256`, `16`, `none`), the configured `tui.colors`, `NO_COLOR`,
 /// `TERM=dumb`, `COLORTERM`, terminals known to have 24-bit colour, `TERM`.
@@ -625,23 +639,31 @@ mod tests {
 
     #[test]
     fn configured_colours_are_drawn_as_written_on_a_light_page() {
-        static KEPT: [[u8; 3]; 1] = [[0x7a, 0xa2, 0xf7]];
+        static KEPT: [[u8; 3]; 1] = [[0x12, 0x34, 0x56]];
         let o = Output {
             kind: Kind::Light,
             depth: Depth::TrueColor,
             kept: &KEPT,
         };
-        assert_eq!(shown(o, ACCENT), [0x7a, 0xa2, 0xf7]);
+        let mine = Color::Rgb(0x12, 0x34, 0x56);
+        assert_eq!(shown(o, mine), [0x12, 0x34, 0x56]);
         assert_ne!(shown(o, TEXT), rgb(TEXT), "the rest still turns");
         let cube = Output {
             depth: Depth::Ansi256,
             ..o
         };
         assert_eq!(
-            cube.colour(ACCENT, false, false),
-            Color::Indexed(ansi256([0x7a, 0xa2, 0xf7])),
+            cube.colour(mine, false, false),
+            Color::Indexed(ansi256([0x12, 0x34, 0x56])),
             "approximated, not turned"
         );
+    }
+
+    #[test]
+    fn a_configured_colour_equal_to_a_role_turns_with_the_role() {
+        // The config examples repeat Tokyo Night's values.
+        let configured = vec![rgb(TEXT), rgb(PANEL), rgb(BG), [0x12, 0x34, 0x56]];
+        assert_eq!(kept(configured), vec![[0x12, 0x34, 0x56]]);
     }
 
     #[test]

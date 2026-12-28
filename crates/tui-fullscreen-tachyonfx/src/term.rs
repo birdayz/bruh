@@ -90,13 +90,15 @@ fn detect_output(colours: crate::Colours) {
     let background = if forced {
         None
     } else {
-        query_background(Duration::from_millis(250))
+        // The DA1 fence ends the wait as soon as a terminal answers; the
+        // deadline is for a slow link, so a late reply is not left as input.
+        query_background(Duration::from_secs(1))
     };
     theme::set_output(theme::Output {
         kind: theme::kind_from(env, colours.theme, background),
         depth: theme::depth_from(env, colours.depth),
         // Once a process: the palette a terminal starts with is the one it keeps.
-        kept: colours.kept.leak(),
+        kept: theme::kept(colours.kept).leak(),
     });
 }
 

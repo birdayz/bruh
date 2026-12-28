@@ -1098,12 +1098,13 @@ impl McpManagement {
 }
 
 /// The full-screen terminal's colours as configured: `tui.theme`,
-/// `tui.colors`, and every colour `palette` sets, which it draws as written.
+/// `tui.colors`, and the colours `palette` sets for what it draws (code,
+/// syntax, agents), which it draws as written.
 fn fullscreen_colours(config: &bruh_config::Config) -> bruh_tui_fullscreen_tachyonfx::Colours {
     use bruh_config::{TuiColors, TuiTheme};
     use bruh_tui_fullscreen_tachyonfx::{Depth, Theme};
-    // Every `#rrggbb` anywhere in the section, so a palette entry added
-    // later is kept without being listed here.
+    // Every `#rrggbb` in the parts it draws (not the inline status bar's),
+    // so an entry added to one of them later is kept without being listed.
     fn walk(value: &serde_json::Value, kept: &mut Vec<[u8; 3]>) {
         match value {
             serde_json::Value::String(s) => {
@@ -1117,7 +1118,15 @@ fn fullscreen_colours(config: &bruh_config::Config) -> bruh_tui_fullscreen_tachy
         }
     }
     let mut kept = Vec::new();
-    if let Ok(value) = serde_json::to_value(&config.palette) {
+    let palette = &config.palette;
+    for value in [
+        serde_json::to_value(&palette.markdown),
+        serde_json::to_value(&palette.syntax),
+        serde_json::to_value(&palette.agents),
+    ]
+    .into_iter()
+    .flatten()
+    {
         walk(&value, &mut kept);
     }
     kept.sort_unstable();
@@ -3153,6 +3162,8 @@ mod mcp_name_tests {
         config.tui.theme = bruh_config::TuiTheme::Light;
         config.tui.colors = bruh_config::TuiColors::Ansi16;
         config.palette.markdown.code = Some(bruh_config::Rgb::new(1, 2, 3));
+        // The inline status bar's colours are not the full-screen terminal's.
+        config.palette.status.background = Some(bruh_config::Rgb::new(7, 8, 9));
         config.palette.syntax.highlights.insert(
             "@keyword".into(),
             bruh_config::Highlight {

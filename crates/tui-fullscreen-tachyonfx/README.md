@@ -48,13 +48,13 @@ the finished frame, and the scrollback written on exit, are then adapted
 to the terminal (`theme::Output`), detected once before the first frame:
 
 - **Light or dark**: `BRUH_THEME=dark|light`, else `tui.theme` in the
-  config, else the background the
-  terminal reports (OSC 11, followed by DA1 so a terminal that ignores it
-  costs one round trip; at most 250 ms), else `COLORFGBG`, else dark. On a
-  light background every colour keeps its hue and chroma and has its Oklab
+  config, else the background the terminal reports (OSC 11, followed by DA1
+  so a terminal that ignores it costs one round trip; at most 1 s), else
+  `COLORFGBG`, else dark. Keys typed while that reply is awaited, before the
+  first frame, are read with it and dropped. On a light background every colour keeps its hue and chroma and has its Oklab
   lightness turned around, so the page is light, text dark, and fades still
-  run between the same roles. Unit tests hold text roles to WCAG AA on
-  every surface in both themes.
+  run between the same roles. Unit tests hold text roles to WCAG AA
+  (the dimmest metadata to 3.9:1) on every surface in both themes.
 - **Depth**: `BRUH_COLORS=truecolor|256|16|none`, else `tui.colors`, else
   `NO_COLOR` and
   `TERM=dumb` (none), `COLORTERM`, terminals known to have 24-bit colour,
@@ -65,8 +65,10 @@ to the terminal (`theme::Output`), detected once before the first frame:
   is drawn in reverse video.
 
 Named and indexed colours are the terminal's already and pass through.
-Colours the `palette` section configures are drawn as written on a light
-background (`Output::kept`), only approximated with fewer colours.
+Colours the `palette` section configures for code, syntax and agents are
+drawn as written on a light background (`Output::kept`), only approximated
+with fewer colours. One equal to a built-in role's colour turns with that role:
+cells do not record where a colour came from.
 
 ## Panics
 
