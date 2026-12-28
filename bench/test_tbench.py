@@ -1044,6 +1044,18 @@ class Parts(unittest.TestCase):
     def test_compactor_screen_and_followup_are_task_major_on_one_binary(self):
         cfg = tbench.load_suites()
         full = cfg["suites"]["cmp-tune"]["tasks"]
+        tail = {"items": 64, "bytes": 131072}
+        grounding = {"file_ledger": {}, "reattach": {"bytes": 32768, "file_bytes": 12288}, "transcript": {}}
+        options = {
+            "control": {},
+            "tail-large": {"checkpoint": {"tail": tail}},
+            "reground": {"checkpoint": grounding},
+            "mask-first": {"strategy": "mask"},
+            "tail-reground": {"checkpoint": {"tail": tail, **grounding}},
+            "tail-reground-mask": {"strategy": "mask", "checkpoint": {"tail": tail, **grounding}},
+            "checkpoint-tail": {"checkpoint": {"tail": tail}, "strategies": {"summary": {"prompt": "checkpoint"}}},
+            "summary-large-tail": {"checkpoint": {"tail": tail}, "strategies": {"summary": {"chars": 24000}}},
+        }
         for followup in (False, True):
             args = self.args("cmp-tune4", ",".join(full[6:]) if followup else None)
             if followup:
@@ -1058,8 +1070,19 @@ class Parts(unittest.TestCase):
             self.assertEqual(job["datasets"][0]["task_names"], expected[:1])
             agents = job["agents"]
             self.assertEqual(len(agents), 2 if followup else 8)
-            self.assertEqual({a["kwargs"]["binary"] for a in agents}, {"bench/dist/bruh"})
+            self.assertTrue(all("binary" not in a["kwargs"] for a in agents))
             self.assertTrue(all(a["kwargs"]["reasoning_effort"] == "medium" for a in agents))
+            selected = ("control", "mask-first") if followup else options
+            self.assertEqual(
+                {a["env"]["BENCH_ARM"]: a["kwargs"]["config"]["compaction"] for a in agents},
+                {f"cmp4-{name}": {"trigger_tokens": 100000, **options[name]} for name in selected},
+            )
+            args.dry_run = True
+            with mock.patch.dict(os.environ, {}, clear=True), \
+                 mock.patch.object(tbench, "source_state", return_value={}), \
+                 mock.patch.object(tbench, "binary_state", return_value=None), \
+                 self.assertRaisesRegex(SystemExit, "run bench/build.sh"):
+                tbench.cmd_run(args)
 
 class Staleness(unittest.TestCase):
     def test_binary_paths_leave_bench_out(self):
