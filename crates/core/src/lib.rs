@@ -125,8 +125,8 @@ asked and check each part against what you did; where you can, verify the \
 result the way it will actually be used.
 
 For specialized tasks, check installed skill descriptions through `skills`, \
-load an applicable skill, and read its retained instructions before doing the \
-work.
+load an applicable skill this chat has not loaded yet, and read its retained \
+instructions before doing the work. A loaded skill stays loaded for the whole chat.
 
 Change only what the work calls for: no reformatting, renaming or tidying of \
 anything you were not asked to touch.
