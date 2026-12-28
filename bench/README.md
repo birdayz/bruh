@@ -337,11 +337,13 @@ Read these before quoting a number at anyone.
 - **Left containers.** Harbor stops a trial's environment when the trial
   ends, not when its process is stopped mid-trial. tbench removes the Compose
   projects named after a run's trials (including `infra-excluded/`) when a
-  run or resume starts, after each job and when it ends. A SIGTERM (a stopped
-  unit, also forwarded by `uv run`) does not kill tbench: no new job or harbor
-  starts, running harbor jobs end of their own SIGTERM (one that missed it
-  gets one after 10 s), each lane removes what its job left, and the run ends
-  with 143; `tbench resume` continues it.
+  run or resume starts, after each job and when it ends. On Ctrl-C (SIGINT)
+  or a stopped unit (SIGTERM), tbench stops starting jobs, cancels in-flight
+  Docker builds, and removes leftover trial containers and networks. Harbor
+  gets 10 seconds to respond to the original signal before tbench sends it
+  SIGTERM. The run exits with 130 for SIGINT or 143 for SIGTERM; `tbench resume`
+  continues it. `prepare` also cancels builds on either signal and returns the
+  same exit status.
 
 ### Single trials by hand
 
