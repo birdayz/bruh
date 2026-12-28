@@ -1703,6 +1703,15 @@ async fn shorter_background_deadline_replaces_the_default_wall_time() {
             failure["error"],
             wall_time_exceeded(Duration::from_millis(deadline_ms))
         );
+        let error = failure["error"].as_str().unwrap();
+        assert!(
+            error.contains("script.execution.foreground.wall_time_ms"),
+            "{error}"
+        );
+        assert!(
+            error.contains("script.execution.background.wall_time_ms"),
+            "{error}"
+        );
     }
 }
 

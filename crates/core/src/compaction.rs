@@ -636,8 +636,9 @@ pub struct Strategies {
 }
 
 impl Strategies {
-    /// Field by field, the most specific matching entry that sets it, then
-    /// the global section, then the default.
+    /// The selector and each whole option block come from the most specific
+    /// matching entry that sets them, then the global section. Fields omitted
+    /// from a replacement block use that block's defaults.
     pub fn resolve(&self, provider: &crate::provider::ProviderId, model: &str) -> Shape {
         let mut matching: Vec<_> = self
             .overrides

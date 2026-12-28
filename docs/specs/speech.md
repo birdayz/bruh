@@ -195,7 +195,9 @@ Closing the socket cancels.
 speech:
   languages: [de, en]
   prompt: ""            # vocabulary, e.g. "bruh, cargo, clippy, TUI, GitHub"
-  source: ""            # PipeWire source for the terminal; empty is the default
+  capture:
+    terminal:
+      source: ""        # PipeWire source for the terminal; empty is the default
   server:
     url: http://127.0.0.1:8178/v1/audio/transcriptions   # whisper-server here
     model: whisper-1    # what the server calls its model

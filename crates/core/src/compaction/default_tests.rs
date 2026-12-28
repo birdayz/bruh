@@ -664,21 +664,98 @@ async fn mask_first_replaces_history_without_a_summary_request_and_summarizes_wh
     }
 }
 
+fn managed(config: &str) -> SharedCompactor {
+    let config: Config = serde_json::from_str(config).unwrap();
+    config.validate().unwrap();
+    SharedCompactor::managed(crate::managed::Managed::fixed(build(config)))
+}
+
 #[tokio::test]
-async fn masking_without_a_fallback_leaves_history_alone_if_it_cannot_free_enough() {
-    let (history, mut cx) = fixture();
-    let shape = shaped(
+async fn mask_only_dispatch_keeps_the_masked_history_and_never_asks_for_a_summary() {
+    let compactor = managed(
         r#"{"strategy":"mask", "strategies":{"mask":{"fallback":null}}, "checkpoint":{"tail":null}}"#,
     );
-    assert_eq!((shape.tail_items, shape.tail_bytes), (0, 0));
+    let mut history = vec![Item::user("work")];
+    history.extend(result("old", &"x".repeat(50_000)));
+    history.extend(result("new", "done"));
+    let (_, mut cx) = fixture();
+    let masked = compactor
+        .compact(&history, &provider(), "model", &mut cx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(masked, mask(&history, 3, 30).unwrap());
+    assert!(!masked.iter().any(is_checkpoint));
     assert!(
-        LlmCompactor::default()
-            .compact_with(&history, &shape, &mut cx)
+        compactor
+            .compact(&masked, &provider(), "model", &mut cx)
             .await
             .unwrap()
             .is_none()
     );
     assert!(cx.seen.is_empty());
+}
+
+#[tokio::test]
+async fn configured_mask_fallback_uses_its_own_summarizer_prompt_and_schema() {
+    let compactor = managed(
+        r#"{"strategy":"mask", "strategies":{"mask":{"fallback":{
+        "strategy":"chunked", "summary":{"prompt":"checkpoint", "chars":6000, "structured_output":true}
+    }}}}"#,
+    );
+    // The oversized prefix is assistant text, so masking cannot shrink it.
+    let (history, mut cx) = fixture();
+    cx.reply = vec![Item::assistant(r#"{"summary":"fallback checkpoint"}"#)];
+    let replaced = compactor
+        .compact(&history, &provider(), "model", &mut cx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(is_checkpoint(&replaced[0]));
+    assert!(replaced.ends_with(&history[5..]));
+    assert!(cx.seen.len() > 1, "the fallback uses the chunked engine");
+    for request in cx.seen {
+        assert!(request.system.starts_with(CHECKPOINT_PROMPT));
+        assert!(request.system.contains("under 6000 characters"));
+        assert!(request.output.json_schema.is_some());
+        assert!(serde_json::to_vec(&request.items).unwrap().len() <= SUMMARY_BYTES);
+    }
+}
+
+#[tokio::test]
+async fn managed_dispatch_uses_the_matching_overrides_engine_and_output_policy() {
+    let compactor = managed(
+        r#"{"strategies":{"chunked":{"chars":4800}}, "overrides":[
+        {"provider":{"type":"anthropic"},"model":"matched","strategy":"chunked",
+         "strategies":{"chunked":{"structured_output":true}}}] }"#,
+    );
+    let (history, mut cx) = fixture();
+    let replaced = compactor
+        .compact(&history, &provider(), "model", &mut cx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(is_checkpoint(&replaced[0]));
+    assert_eq!(cx.seen.len(), 1);
+    assert_eq!(cx.seen[0].system, cx.conversation.system);
+    assert!(cx.seen[0].output.json_schema.is_none());
+    cx.seen.clear();
+    cx.reply = vec![Item::assistant(r#"{"summary":"override checkpoint"}"#)];
+    let replaced = compactor
+        .compact(&history, &provider(), "matched", &mut cx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(is_checkpoint(&replaced[0]));
+    assert!(cx.seen.len() > 1);
+    for request in cx.seen {
+        assert!(
+            request.system.contains("under 12000 characters"),
+            "block replacement resets chars"
+        );
+        assert!(request.output.json_schema.is_some());
+        assert!(serde_json::to_vec(&request.items).unwrap().len() <= SUMMARY_BYTES);
+    }
 }
 
 fn ledger_in(dir: &std::path::Path) -> (Grounding, std::path::PathBuf) {

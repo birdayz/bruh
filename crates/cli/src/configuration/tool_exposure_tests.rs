@@ -218,7 +218,11 @@ async fn file_reload_pins_read_caps_through_machine_routes_and_nested_calls() {
     let reads = r#"
         const builtIn = await tools.read({path: 'large.txt'});
         const wrapped = await tools.call('plugin_read', {path: 'large.txt'});
-        return `caps:${builtIn.text.length},${wrapped.text.length}`;
+        const hint = await read.text('large.txt', {offset: 0}).then(
+            () => 'no truncation error',
+            error => error.message,
+        );
+        return `caps:${builtIn.text.length},${wrapped.text.length}:${hint}`;
     "#;
     let call = |id, source: String| json!({"calls": [{"id": id, "name": "script", "args": json!({"source": source}).to_string()}]});
     let spec: Script = serde_json::from_value(json!({"steps": [
@@ -278,7 +282,7 @@ async fn file_reload_pins_read_caps_through_machine_routes_and_nested_calls() {
     gate.release.notify_one();
     timeout(first).await.unwrap();
     timeout(agent.run("second script", &tx)).await.unwrap();
-    for (id, expected) in [("old", "caps:1000,1000"), ("new", "caps:2000,2000")] {
+    for (id, expected) in [("old", "caps:1000,1000:"), ("new", "caps:2000,2000:")] {
         let (output, error) = agent
             .items()
             .iter()
@@ -293,7 +297,8 @@ async fn file_reload_pins_read_caps_through_machine_routes_and_nested_calls() {
             })
             .expect("nested script result");
         assert!(!error, "{id}: {output}");
-        assert_eq!(output, expected, "{id}");
+        assert!(output.starts_with(expected), "{id}: {output}");
+        assert!(output.contains("tools.read.max_bytes"), "{id}: {output}");
     }
 
     let mut diagnostics = components.runtime.diagnostics();

@@ -64,7 +64,9 @@ speech:
     # url: https://workstation.example.ts.net/v1/audio/transcriptions
     # api_key_file: ~/.bruh/speech-key   # that host's ~/.bruh/web-token, mode 0600
   languages: [de, en]   # candidates the language is detected among
-  source: ""            # PipeWire source for terminals; empty = default
+  capture:
+    terminal:
+      source: ""        # PipeWire source for terminals; empty = default
 ```
 
 The section is read when each dictation starts: no restart. A key belongs in a file or

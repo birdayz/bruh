@@ -781,7 +781,23 @@ async fn rejects_malformed_and_nonprogressing_transcript_pages_without_mutating_
 }
 
 #[tokio::test]
-async fn idle_startup_supplies_the_panel_before_any_watch_updates() {
+async fn idle_startup_supplies_the_panel_and_local_microphone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    std::fs::write(
+        &path,
+        "speech: {capture: {terminal: {source: conference-mic}}}\n",
+    )
+    .unwrap();
+    let config = bruh_config::load(&path).unwrap();
+    let components = crate::configuration::Components::new(config.clone())
+        .await
+        .unwrap();
+    let engine = crate::configuration::speech_engine(components.speech.clone());
+    assert_eq!(
+        bruh_speech::Dictate::source(engine.as_ref()),
+        "conference-mic"
+    );
     let service = Arc::new(Controlled::default());
     let tx = service.watch_channel();
     let panel = pb::Panel {
@@ -810,7 +826,7 @@ async fn idle_startup_supplies_the_panel_before_any_watch_updates() {
         think: false,
         palette: watch::channel(Default::default()).1,
         scrollback: watch::channel(Default::default()).1,
-        speech_source: String::new(),
+        terminal_speech: config.speech.capture.terminal,
         owned: false,
         save_selection: None,
         daemon: None,
@@ -819,9 +835,13 @@ async fn idle_startup_supplies_the_panel_before_any_watch_updates() {
         .open("conversation".into(), stream, snapshot, Reopen::default())
         .unwrap();
     assert_eq!(view.start.panel.borrow().as_ref(), &panel);
+    let attached = startup.options(&view).speech.unwrap();
+    assert_eq!(attached.source(), "conference-mic");
+    drop(attached);
     drop(view.root);
     drop(tx);
     bounded(view.pump).await.unwrap();
+    components.runtime.close().await;
 }
 
 #[tokio::test]

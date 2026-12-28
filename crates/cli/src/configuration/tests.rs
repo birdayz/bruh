@@ -860,14 +860,26 @@ async fn application_registration_cannot_leave_any_schema_section_unowned() {
 
 #[tokio::test]
 async fn retry_reload_preserves_in_flight_backoff_for_main_and_auxiliary_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    std::fs::write(
+        &path,
+        "retry: {max_retries: 1, backoff: {initial_ms: 250, max_ms: 500}}\n",
+    )
+    .unwrap();
     for auxiliary in [false, true] {
-        let mut config = Config::default();
-        config.retry.max_retries = 1;
+        let mut config = bruh_config::load(&path).unwrap();
         let loader = MemoryLoader::new(config.clone());
         let hub = ConfigHub::start(loader.clone()).await.unwrap();
         let mut components = Components::new(config.clone()).await.unwrap();
         owners(&mut components);
         components.runtime.attach(hub.handle()).unwrap();
+        let policy = components.retry.pin().unwrap();
+        assert_eq!(
+            (policy.initial_backoff_ms, policy.max_backoff_ms),
+            (250, 500)
+        );
+        drop(policy);
         let fixture = Arc::new(Fixture::default());
         fixture.fail.store(true, Ordering::SeqCst);
         let mut agent = agent(&components, fixture.clone());
@@ -891,9 +903,16 @@ async fn retry_reload_preserves_in_flight_backoff_for_main_and_auxiliary_request
         })
         .await;
         config.retry.max_retries = 0;
+        config.retry.backoff = bruh_config::RetryBackoffSettings {
+            initial_ms: 25,
+            max_ms: 75,
+        };
         loader.publish(config);
         hub.handle().settle().await.unwrap();
         components.runtime.settle(&hub.handle()).await.unwrap();
+        let policy = components.retry.pin().unwrap();
+        assert_eq!((policy.initial_backoff_ms, policy.max_backoff_ms), (25, 75));
+        drop(policy);
         let mut agent = timeout(work).await.unwrap();
         assert_eq!(fixture.seen.lock().unwrap().len(), 2);
         fixture.fail.store(true, Ordering::SeqCst);

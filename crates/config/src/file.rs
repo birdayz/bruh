@@ -535,14 +535,14 @@ mod tests {
 
         std::fs::write(&path, "compaction: {engine: default}\n").unwrap();
         handle.settle().await.unwrap();
-        let diagnostic = diagnostics.recv().await.unwrap();
-        assert_eq!(diagnostic.kind, crate::DiagnosticKind::Load);
-        assert!(diagnostic.summary.contains("compaction.engine"));
-        assert!(diagnostic.summary.contains("compaction.strategy"));
         assert_eq!(
             handle.current().value.compaction.strategy,
             bruh_core::compaction::StrategyName::Chunked
         );
+        let diagnostic = diagnostics.try_recv().expect("moved key was not diagnosed");
+        assert_eq!(diagnostic.kind, crate::DiagnosticKind::Load);
+        assert!(diagnostic.summary.contains("compaction.engine"));
+        assert!(diagnostic.summary.contains("compaction.strategy"));
 
         std::fs::write(&path, "compaction: {strategy: summary}\n").unwrap();
         handle.settle().await.unwrap();

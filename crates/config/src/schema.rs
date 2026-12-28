@@ -1962,55 +1962,122 @@ fn moved_key(root: &serde_yaml::Value) -> Option<String> {
             return Some(format!("`{section}.{from}` has moved to `{section}.{to}`"));
         }
     }
-    fn compaction(scope: &serde_yaml::Value, at: &str) -> Option<String> {
-        for (from, to) in [
-            ("engine", "strategy"),
-            ("prompt", "strategies.summary.prompt"),
-            ("summary_chars", "strategies.summary.chars"),
-            ("structured_output", "strategies.summary.structured_output"),
-            ("tail_items", "checkpoint.tail.items"),
-            ("tail_bytes", "checkpoint.tail.bytes"),
-            ("reattach_bytes", "checkpoint.reattach.bytes"),
-            ("reattach_file_bytes", "checkpoint.reattach.file_bytes"),
-            ("file_ledger", "checkpoint.file_ledger"),
-            ("transcript", "checkpoint.transcript"),
-            ("mask", "strategy: mask"),
+    fn compaction(scope: &serde_yaml::Value, at: &str, global: bool) -> Option<String> {
+        let selector = scope.get("strategy").and_then(serde_yaml::Value::as_str);
+        let engine = scope.get("engine").and_then(serde_yaml::Value::as_str);
+        let masked = scope.get("mask").and_then(serde_yaml::Value::as_bool);
+        let active = selector.or(if masked == Some(true) {
+            Some("mask")
+        } else if global || engine.is_some() {
+            Some(if engine == Some("chunked") {
+                "chunked"
+            } else {
+                "summary"
+            })
+        } else {
+            None
+        });
+        let old_engine = if engine == Some("chunked") {
+            "chunked"
+        } else {
+            "summary"
+        };
+        let path = |key| format!("`{at}.{key}`");
+        for (key, option) in [
+            ("prompt", "prompt"),
+            ("summary_chars", "chars"),
+            ("structured_output", "structured_output"),
+        ] {
+            if scope.get(key).is_none() {
+                continue;
+            }
+            let single = format!("`{at}.strategies.summary.{option}`");
+            let chunked = format!("`{at}.strategies.chunked.{option}`");
+            let fallback = format!("`{at}.strategies.mask.fallback.summary.{option}`");
+            let destination = match active {
+                Some("summary") => single,
+                Some("chunked") => chunked,
+                Some("mask") => fallback,
+                _ => format!("{single}, {chunked}, or {fallback} (whichever strategy applies)"),
+            };
+            return Some(format!("{} has moved to {destination}", path(key)));
+        }
+        if scope.get("engine").is_some() {
+            let guidance = if active == Some("mask") {
+                format!(
+                    "set {} to `mask` and {} to `{old_engine}`",
+                    path("strategy"),
+                    path("strategies.mask.fallback.strategy")
+                )
+            } else {
+                format!("set {} to `{old_engine}`", path("strategy"))
+            };
+            return Some(format!("{} has been replaced: {guidance}", path("engine")));
+        }
+        if let Some(masked) = masked {
+            let guidance = if masked {
+                "to `mask`"
+            } else {
+                "to `summary` or `chunked` to keep masking off"
+            };
+            return Some(format!(
+                "{} has been replaced: set {} {guidance}",
+                path("mask"),
+                path("strategy")
+            ));
+        }
+        for (from, to, note) in [
+            ("tail_items", "checkpoint.tail.items", ""),
+            ("tail_bytes", "checkpoint.tail.bytes", ""),
+            ("reattach_bytes", "checkpoint.reattach.bytes", ""),
+            (
+                "reattach_file_bytes",
+                "checkpoint.reattach.file_bytes",
+                "; only move it with the old positive total byte budget in the same block. If the total was zero or unset, omit the block or use `null` to disable inherited reattachment",
+            ),
+            (
+                "file_ledger",
+                "checkpoint.file_ledger",
+                "; use `{}` to enable it or `null` to disable it",
+            ),
+            (
+                "transcript",
+                "checkpoint.transcript",
+                "; use `{}` to enable it or `null` to disable it",
+            ),
+            (
+                "mask",
+                "strategy",
+                "; choose `summary`, `chunked`, or `mask`",
+            ),
             (
                 "mask_min_freed_percent",
                 "strategies.mask.min_freed_percent",
+                "",
             ),
         ] {
             let Some(value) = scope.get(from) else {
                 continue;
             };
-            let note = match from {
-                "engine" if value.as_str() == Some("default") => {
-                    "; use `summary` in place of `default`"
-                }
-                "prompt" | "summary_chars" | "structured_output" => {
-                    "; set the option in the selected strategy's block"
-                }
-                "file_ledger" | "transcript" => "; use `{}` to enable it or `null` to disable it",
-                "reattach_bytes" if value.as_u64() == Some(0) => {
-                    "; use `checkpoint.reattach: null` to disable it"
-                }
-                "mask" if value.as_bool() == Some(false) => {
-                    "; select `summary` or `chunked` instead when masking is off"
-                }
-                _ => "",
-            };
-            return Some(format!("`{at}.{from}` has moved to `{at}.{to}`{note}"));
+            if from == "reattach_bytes" && value.as_u64() == Some(0) {
+                return Some(format!(
+                    "{} has moved; set {} to `null` to keep reattachment off",
+                    path(from),
+                    path("checkpoint.reattach")
+                ));
+            }
+            return Some(format!("{} has moved to {}{note}", path(from), path(to)));
         }
         None
     }
     let value = root.get("compaction")?;
-    compaction(value, "compaction").or_else(|| {
+    compaction(value, "compaction", true).or_else(|| {
         value
             .get("overrides")?
             .as_sequence()?
             .iter()
             .enumerate()
-            .find_map(|(i, scope)| compaction(scope, &format!("compaction.overrides[{i}]")))
+            .find_map(|(i, scope)| compaction(scope, &format!("compaction.overrides[{i}]"), false))
     })
 }
 
@@ -2763,65 +2830,172 @@ mod tests {
 
     #[test]
     fn moved_keys_are_rejected_with_their_replacement_paths() {
-        for (yaml, old, new) in [
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        for (yaml, messages) in [
             (
                 "tools: {read_max_bytes: 4096}",
-                "tools.read_max_bytes",
-                "tools.read.max_bytes",
+                &["tools.read_max_bytes", "tools.read.max_bytes"][..],
             ),
             (
                 "tools: {one_shot_background_wait_secs: 1}",
-                "tools.one_shot_background_wait_secs",
-                "tools.one_shot.background_wait_secs",
+                &[
+                    "tools.one_shot_background_wait_secs",
+                    "tools.one_shot.background_wait_secs",
+                ],
             ),
             (
                 "retry: {initial_backoff_ms: 20}",
-                "retry.initial_backoff_ms",
-                "retry.backoff.initial_ms",
+                &["retry.initial_backoff_ms", "retry.backoff.initial_ms"],
             ),
             (
                 "retry: {max_backoff_ms: 20}",
-                "retry.max_backoff_ms",
-                "retry.backoff.max_ms",
+                &["retry.max_backoff_ms", "retry.backoff.max_ms"],
             ),
             (
                 "script: {wall_time_ms: 100}",
-                "script.wall_time_ms",
-                "script.execution.foreground.wall_time_ms",
+                &[
+                    "script.wall_time_ms",
+                    "script.execution.foreground.wall_time_ms",
+                ],
             ),
             (
                 "script: {background_wall_time_ms: 100}",
-                "script.background_wall_time_ms",
-                "script.execution.background.wall_time_ms",
+                &[
+                    "script.background_wall_time_ms",
+                    "script.execution.background.wall_time_ms",
+                ],
             ),
             (
                 "speech: {source: microphone}",
-                "speech.source",
-                "speech.capture.terminal.source",
+                &["speech.source", "speech.capture.terminal.source"],
             ),
             (
                 "compaction: {engine: default}",
-                "compaction.engine",
-                "compaction.strategy",
+                &["compaction.engine", "compaction.strategy", "`summary`"],
             ),
             (
-                "compaction: {summary_chars: 1000}",
-                "compaction.summary_chars",
-                "compaction.strategies.summary.chars",
+                "compaction: {engine: chunked, mask: true}",
+                &[
+                    "compaction.engine",
+                    "compaction.strategy",
+                    "`mask`",
+                    "compaction.strategies.mask.fallback.strategy",
+                    "`chunked`",
+                ],
+            ),
+            (
+                "compaction: {prompt: checkpoint}",
+                &["compaction.prompt", "compaction.strategies.summary.prompt"],
+            ),
+            (
+                "compaction: {engine: chunked, prompt: checkpoint}",
+                &["compaction.prompt", "compaction.strategies.chunked.prompt"],
+            ),
+            (
+                "compaction: {strategy: chunked, structured_output: true}",
+                &[
+                    "compaction.structured_output",
+                    "compaction.strategies.chunked.structured_output",
+                ],
+            ),
+            (
+                "compaction: {mask: true, summary_chars: 1000}",
+                &[
+                    "compaction.summary_chars",
+                    "compaction.strategies.mask.fallback.summary.chars",
+                ],
             ),
             (
                 "compaction: {mask: true}",
-                "compaction.mask",
-                "compaction.strategy: mask",
+                &["compaction.mask", "compaction.strategy", "`mask`"],
+            ),
+            (
+                "compaction: {mask: false}",
+                &[
+                    "compaction.mask",
+                    "compaction.strategy",
+                    "`summary` or `chunked`",
+                ],
+            ),
+            (
+                "compaction: {mask_min_freed_percent: 30}",
+                &[
+                    "compaction.mask_min_freed_percent",
+                    "compaction.strategies.mask.min_freed_percent",
+                ],
+            ),
+            (
+                "compaction: {tail_bytes: 1000}",
+                &["compaction.tail_bytes", "compaction.checkpoint.tail.bytes"],
+            ),
+            (
+                "compaction: {reattach_bytes: 2048}",
+                &[
+                    "compaction.reattach_bytes",
+                    "compaction.checkpoint.reattach.bytes",
+                ],
+            ),
+            (
+                "compaction: {reattach_bytes: 0}",
+                &[
+                    "compaction.reattach_bytes",
+                    "compaction.checkpoint.reattach",
+                    "`null`",
+                ],
+            ),
+            (
+                "compaction: {reattach_file_bytes: 2048}",
+                &[
+                    "compaction.reattach_file_bytes",
+                    "compaction.checkpoint.reattach.file_bytes",
+                    "positive total byte budget",
+                    "omit the block",
+                ],
+            ),
+            (
+                "compaction: {file_ledger: true}",
+                &[
+                    "compaction.file_ledger",
+                    "compaction.checkpoint.file_ledger",
+                    "`{}`",
+                    "`null`",
+                ],
+            ),
+            (
+                "compaction: {transcript: false}",
+                &[
+                    "compaction.transcript",
+                    "compaction.checkpoint.transcript",
+                    "`{}`",
+                    "`null`",
+                ],
             ),
             (
                 "compaction: {overrides: [{provider: {type: anthropic}, tail_items: 10}]}",
-                "compaction.overrides[0].tail_items",
-                "compaction.overrides[0].checkpoint.tail.items",
+                &[
+                    "compaction.overrides[0].tail_items",
+                    "compaction.overrides[0].checkpoint.tail.items",
+                ],
+            ),
+            (
+                "compaction: {overrides: [{provider: {type: anthropic}, structured_output: true}]}",
+                &[
+                    "compaction.overrides[0].structured_output",
+                    "compaction.overrides[0].strategies.summary.structured_output",
+                    "compaction.overrides[0].strategies.chunked.structured_output",
+                    "compaction.overrides[0].strategies.mask.fallback.summary.structured_output",
+                ],
             ),
         ] {
-            let error = decode_yaml(yaml.as_bytes()).unwrap_err();
-            assert!(error.contains(old) && error.contains(new), "{error}");
+            std::fs::write(&path, yaml).unwrap();
+            let error = load(&path).unwrap_err().to_string();
+            for message in messages {
+                assert!(
+                    error.contains(message),
+                    "{yaml}: expected {message:?} in {error}"
+                );
+            }
         }
         assert!(
             decode_yaml(b"compaction: {strategy: mask, checkpoint: {tail: {typo: 1}}}").is_err()
