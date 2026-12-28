@@ -15,10 +15,10 @@ tools:
 script:
   # Wall time includes waits on tools and child processes.
   execution:
-    foreground:
-      wall_time_ms: 60000
-    background:
-      wall_time_ms: 300000
+    foreground:  # Foreground calls with an explicit timeout_ms.
+      wall_time_ms: 60000  # The shorter of this ceiling and timeout_ms applies.
+    background:  # Background calls and all calls without timeout_ms.
+      wall_time_ms: 300000  # Applies from the start, even before auto-handoff.
   result_bytes: 16384
 
 retry:

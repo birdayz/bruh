@@ -1,5 +1,8 @@
 # Configure a local model, a gateway, and a separate provider.
 # Replace the gateway hostname, credential and model before using it.
+# Unset OPENAI_API_KEY in the environment that starts bruh (including the
+# daemon) so the unauthenticated local server does not receive a remote key.
+# Set the gateway key only on the gateway instance.
 version: 1
 providers:
   # This list replaces the built-in openai-compat/default instance. Other

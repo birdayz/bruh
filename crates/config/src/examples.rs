@@ -39,17 +39,27 @@ async fn load(path: &Path) -> Config {
     config
 }
 
-fn reference() -> Vec<Value> {
-    let text = std::fs::read_to_string(Path::new(DIR).join("reference.yaml")).unwrap();
-    let examples = text
-        .lines()
+fn reference_text() -> String {
+    std::fs::read_to_string(Path::new(DIR).join("reference.yaml")).unwrap()
+}
+
+fn reference_fragments(text: &str) -> Vec<String> {
+    text.lines()
         .filter_map(|line| line.strip_prefix("#> "))
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\n")
+        .split("\n---\n")
+        .map(str::to_owned)
+        .collect()
+}
+
+fn reference() -> Vec<Value> {
+    let text = reference_text();
     std::iter::once(serde_yaml::from_str(&text).unwrap())
         .chain(
-            serde_yaml::Deserializer::from_str(&examples)
-                .map(|d| serde::Deserialize::deserialize(d).unwrap()),
+            reference_fragments(&text)
+                .iter()
+                .map(|example| serde_yaml::from_str(example).unwrap()),
         )
         .collect()
 }
@@ -57,6 +67,19 @@ fn reference() -> Vec<Value> {
 #[tokio::test]
 async fn shipped_config_examples_pass_the_daemon_loader() {
     let dir = Path::new(DIR);
+    for linked in [
+        "minimal.yaml",
+        "providers.yaml",
+        "compaction.yaml",
+        "tools-and-script.yaml",
+        "mcp.yaml",
+        "reference.yaml",
+    ] {
+        assert!(
+            dir.join(linked).is_file(),
+            "missing linked example {linked}"
+        );
+    }
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if matches!(
@@ -64,21 +87,42 @@ async fn shipped_config_examples_pass_the_daemon_loader() {
             Some("yaml" | "yml")
         ) {
             let config = load(&path).await;
-            if path.file_name().unwrap() == "reference.yaml" {
-                assert_eq!(
+            match path.file_name().and_then(|name| name.to_str()) {
+                Some("reference.yaml") => assert_eq!(
                     config,
                     Config::default(),
                     "the active reference document shows only defaults"
-                );
+                ),
+                Some("compaction.yaml") => assert_recipe_defaults(&config.compaction),
+                _ => {}
             }
         }
     }
     let tmp = tempfile::tempdir().unwrap();
-    for (n, example) in reference().iter().skip(1).enumerate() {
+    for (n, example) in reference_fragments(&reference_text()).iter().enumerate() {
         let path = tmp.path().join(format!("reference-example-{}.yaml", n + 1));
-        std::fs::write(&path, serde_yaml::to_string(example).unwrap()).unwrap();
+        std::fs::write(&path, example).unwrap();
         load(&path).await;
     }
+}
+
+fn assert_recipe_defaults(recipe: &bruh_core::compaction::Config) {
+    use bruh_core::compaction::{Config, MaskSettings, TailSettings};
+    use bruh_core::provider::ProviderId;
+
+    let provider = ProviderId::default_instance("example");
+    assert_eq!(
+        recipe.triggers().resolve(&provider, "example"),
+        Config::default().triggers().resolve(&provider, "example")
+    );
+    let mask = recipe.strategies.mask.unwrap();
+    let default_mask = MaskSettings::default();
+    assert_eq!(mask.min_freed_percent, default_mask.min_freed_percent);
+    let fallback = mask.fallback.unwrap();
+    let default_fallback = default_mask.fallback.unwrap();
+    assert_eq!(fallback.strategy, default_fallback.strategy);
+    assert_eq!(fallback.summary.chars, default_fallback.summary.chars);
+    assert_eq!(recipe.checkpoint.tail, Some(Some(TailSettings::default())));
 }
 
 #[derive(Default)]

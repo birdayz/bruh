@@ -104,6 +104,61 @@ async fn max_request_bytes_applies_to_every_kind_and_never_reaches_its_settings(
 }
 
 #[test]
+fn configuration_examples_cover_and_validate_shared_provider_settings() {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    // These keys belong to the CLI provider registry, not bruh-config's
+    // opaque provider payloads. Validate with the same decoder as the factory
+    // without constructing providers or reading environment credentials.
+    let check = |config: Config, example: &str| {
+        let mut keys = BTreeSet::new();
+        for (kind, instances) in config.providers {
+            for (name, settings) in instances {
+                let value = serde_json::to_value(settings).unwrap();
+                keys.extend(
+                    SharedSettings::KEYS
+                        .into_iter()
+                        .filter(|key| value.get(*key).is_some()),
+                );
+                SharedSettings::split(value).unwrap_or_else(|error| {
+                    panic!("{example}: providers.{kind}.{name}: {error:#}")
+                });
+            }
+        }
+        keys
+    };
+    let dir = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/examples/config"
+    ));
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if matches!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some("yaml" | "yml")
+        ) {
+            check(
+                bruh_config::load(&path).unwrap(),
+                &path.display().to_string(),
+            );
+        }
+    }
+    let reference = std::fs::read_to_string(dir.join("reference.yaml")).unwrap();
+    let fragments = reference
+        .lines()
+        .filter_map(|line| line.strip_prefix("#> "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut keys = check(serde_yaml::from_str(&reference).unwrap(), "reference.yaml");
+    for (i, fragment) in serde_yaml::Deserializer::from_str(&fragments).enumerate() {
+        let config = Deserialize::deserialize(fragment).unwrap();
+        keys.extend(check(config, &format!("reference.yaml fragment {}", i + 1)));
+    }
+    assert_eq!(keys, BTreeSet::from(SharedSettings::KEYS));
+}
+
+#[test]
 fn a_factory_cannot_supply_another_kinds_instance() {
     let mut extensions = crate::Extensions::default().initialize().unwrap().providers;
     extensions

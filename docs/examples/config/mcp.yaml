@@ -3,7 +3,7 @@
 version: 1
 mcp:
   max_output_bytes: 20000  # Long tool results spill to a file.
-  catalog_ttl_seconds: 300
+  catalog_ttl_seconds: 300  # Catalog age limit checked before model steps.
   servers:
     workspace:
       enabled: false
@@ -12,8 +12,8 @@ mcp:
         cwd: ./workspace  # Relative to this configuration file's directory.
     inventory:
       enabled: false
-      # Disable bruh's own timed catalog refresh for this server. Server hints
-      # and reconnects can still refresh its tool list.
+      # Set no configured age limit for this server. Server freshness hints,
+      # change notifications and reconnects still apply.
       catalog_ttl_seconds: never
       http:
         url: https://mcp.example.com/mcp

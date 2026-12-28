@@ -15,7 +15,9 @@ compaction:  # Shorten long conversations while keeping recent context.
   strategies: {}  # Use built-in settings for each strategy.
   checkpoint: {}  # Use the built-in tail; no file ledger, attachments, or transcript.
   overrides: []  # No provider- or model-specific settings.
-  # Without a trigger, compaction starts at 80% of the model's input limit.
+  # By default, compaction starts at 80% of any tracked limit: model context
+  # tokens, provider image count, or encoded request bytes. The trigger ceiling
+  # is 90% of each known limit. See ../../specs/plugins.md#derived-context-and-compaction.
 
 agents:  # Child-agent admission for each session.
   max_live: 50  # Maximum live children, excluding the root agent.
@@ -25,14 +27,14 @@ script:  # Source, time, and resource limits for each script invocation.
     bytes: 262144  # Maximum source bytes in one module.
     modules: 256  # Maximum modules in the graph, including inline source.
     total_bytes: 8388608  # Maximum source bytes across the module graph.
-    characters: 262144  # Maximum source characters in one module.
+    characters: 262144  # Maximum non-whitespace source characters in one module.
     lexical_units: 32768  # Maximum lexical units in one module.
     delimiter_depth: 256  # Maximum nesting of source delimiters.
   execution:  # Wall time includes waits on tools and child processes.
-    foreground:  # Scripts started in the foreground.
-      wall_time_ms: 86400000  # Foreground wall-clock ceiling (24 hours).
-    background:  # Scripts run as background work.
-      wall_time_ms: 86400000  # Background wall-clock ceiling (24 hours).
+    foreground:  # Foreground calls with an explicit timeout_ms.
+      wall_time_ms: 86400000  # Use the shorter of this ceiling and timeout_ms.
+    background:  # Background calls and all calls without timeout_ms.
+      wall_time_ms: 86400000  # Applies from the start, even before auto-handoff.
   heap_bytes: 1073741824  # Interpreter heap limit (1 GiB).
   result_bytes: 32768  # Model-facing result cap; larger results spill to a file.
   max_calls: 100000  # Backstop for runaway host calls in one execution.
@@ -90,7 +92,7 @@ providers: {}  # Keep the built-in default instance for each compiled type.
 mcp:  # MCP discovery and tool results.
   servers: {}  # No configured MCP servers.
   max_output_bytes: 30000  # Tool result cap before large results spill to a file.
-  catalog_ttl_seconds: 300  # Refresh discovered tools after this many seconds.
+  catalog_ttl_seconds: 300  # Catalog age limit checked before model steps.
 
 computer_providers: {}  # No fixed SSH hosts or sandbox templates.
 
@@ -192,12 +194,13 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>   integrity: "on"  # Instruct the model to solve from requirements, not checks.
 #> compaction:  # Example of a fixed token threshold instead of a percentage.
 #>   strategy: chunked  # Summarize history in fragments.
-#>   trigger_tokens: 120000  # Start at this measured input size.
+#>   trigger_tokens: 120000  # Token threshold, capped at 90% of a known window.
+#>   # The image and byte thresholds remain at the default 80%.
 #> ---
 #> # Explicit compaction settings. Set at most one trigger in a given scope.
 #> compaction:  # Tune the global strategy and individual provider/model overrides.
 #>   strategy: mask  # Try replacing large tool results with previews first.
-#>   trigger_percent: 80  # Share of the model's input limit; 80 is the unset behavior.
+#>   trigger_percent: 80  # Default share of each tracked limit; capped at 90%.
 #>   strategies:  # Settings for each strategy, whether selected or not.
 #>     summary:  # Settings for the single-summary strategy.
 #>       prompt: default  # Summary instruction: default or checkpoint.
@@ -229,7 +232,7 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>         type: anthropic  # Provider type to match.
 #>         name: work  # Instance name; omit to match all instances of the type.
 #>       model: claude-opus-5-5  # Model selector; omit to match all models.
-#>       trigger_tokens: 110000  # Override the trigger with a fixed token limit.
+#>       trigger_tokens: 110000  # Context threshold only; image and byte limits stay at 80%.
 #>       strategy: mask  # Use masking with its own fallback for this match.
 #>       strategies:  # Same strategy blocks as the global section.
 #>         summary:  # Replace the summary settings as a whole block.
@@ -284,7 +287,7 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>           EXAMPLE_LOG_LEVEL: warn  # Example server-specific setting.
 #>     remote:  # Streamable HTTP server.
 #>       enabled: false  # Keep this example inactive until configured.
-#>       catalog_ttl_seconds: never  # No local timer; server hints can still refresh.
+#>       catalog_ttl_seconds: never  # No configured age limit; server hints still apply.
 #>       http:  # Connect to a remote MCP endpoint.
 #>         url: https://mcp.example.com/mcp  # Use HTTPS for a remote server.
 #>         headers:  # Additional HTTP headers; do not embed credentials here.
@@ -359,7 +362,15 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>         cpu_millis: 2000  # Recorded CPU sizing selection.
 #>         memory_bytes: 2147483648  # Recorded memory sizing selection.
 #>       timeout_secs: 300  # Request timeout in seconds.
-#>       snapshot: "substrate:example:bruh-4096c0fcce6a-demo:0123abcd"  # Example immutable snapshot ID.
+#>   example-substrate-restore:  # Restore only; use example-substrate for fresh creation.
+#>     substrate:  # Replace the placeholder snapshot with one returned for this provider.
+#>       api_url: https://substrate.example.com  # Control-plane origin.
+#>       gateway_url: https://gateway.example.com  # Sandbox gateway origin.
+#>       atespace: example  # Substrate tenant namespace.
+#>       template: dev-template  # Existing actor template.
+#>       api_token_file: /etc/example/substrate-api-token  # Controller-only API token file.
+#>       sandbox_token_file: /etc/example/substrate-sandbox-token  # Separate actor token file.
+#>       snapshot: "substrate:example:bruh-bab6380614bc-demo:0123abcd"  # Omit for fresh creation.
 #>   example-sandbox-host:  # Provision on a local sandbox host.
 #>     sandbox_host:  # Host endpoint and guest settings.
 #>       endpoint: unix:///run/example/sandbox.sock  # Socket on the controller.
@@ -407,7 +418,7 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>       network: bruh-sandboxes  # Name of the shared network.
 #>       subnetwork: example-subnet  # Existing subnet in the zone's region.
 #>       subnet_range: 10.210.0.0/24  # IPv4 range if creating the shared subnet.
-#>       ssh_source_ranges: [192.0.2.0/24]  # CIDRs used by the network's SSH rule.
+#>       ssh_source_ranges: [35.235.240.0/20]  # IAP's source range for the SSH firewall rule.
 #>       external_ip: false  # Do not attach an external IPv4 address.
 #>       iap: true  # Reach SSH through Identity-Aware Proxy.
 #>       spot: true  # Request Spot provisioning.
@@ -427,13 +438,23 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>       memory_bytes: 8589934592  # Override sizing with 8 GiB of RAM.
 #>       timeout_secs: 600  # Control operation timeout in seconds.
 #>       description: Example GCE development VM  # Displayed in the provider catalog.
-#>       snapshot: "gce:example-project:bruh-example-s-dev:123456"  # Example immutable origin ID.
+#>   example-gce-restore:  # Restore only; use example-gce for fresh creation.
+#>     gce:  # Clone a snapshot disk instead of booting from image.
+#>       project: example-project  # Project that owns the snapshot.
+#>       zone: us-central1-a  # Zone for the restored instance.
+#>       image: projects/debian-cloud/global/images/family/debian-12  # Required but not used on restore.
+#>       ssh_private_key_file: /etc/example/gce-ssh-key  # Controller SSH key path.
+#>       external_ip: false  # Use IAP rather than an external IPv4 address.
+#>       iap: true  # With no explicit ranges, use IAP's firewall source range.
+#>       snapshot: "gce:example-project:bruh-example-s-dev:123456"  # Omit for fresh creation.
 #>   example-gce-adc:  # Use the controller's Application Default Credentials.
 #>     gce:  # Minimum GCE settings with an explicit credential choice.
 #>       project: example-project  # Project ID.
 #>       zone: us-central1-a  # Instance zone.
 #>       image: projects/debian-cloud/global/images/family/debian-12  # Boot image.
 #>       ssh_private_key_file: /etc/example/gce-ssh-key  # Controller SSH key path.
+#>       external_ip: false  # Use IAP rather than an external IPv4 address.
+#>       iap: true  # With no explicit ranges, use IAP's firewall source range.
 #>       credentials:  # Default credential strategy if omitted.
 #>         type: application_default  # Use Google's Application Default Credentials.
 #>       spot_termination_action: stop  # Keep a Spot VM's disk on preemption.
@@ -444,6 +465,8 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>       zone: us-central1-a  # Instance zone.
 #>       image: projects/debian-cloud/global/images/family/debian-12  # Boot image.
 #>       ssh_private_key_file: /etc/example/gce-ssh-key  # Controller SSH key path.
+#>       external_ip: false  # Use IAP rather than an external IPv4 address.
+#>       iap: true  # With no explicit ranges, use IAP's firewall source range.
 #>       credentials:  # Invoke the local gcloud CLI for tokens.
 #>         type: gcloud  # Use gcloud auth print-access-token.
 #>   example-gce-metadata:  # Use the GCE metadata server when the controller runs on GCE.
@@ -452,5 +475,7 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>       zone: us-central1-a  # Instance zone.
 #>       image: projects/debian-cloud/global/images/family/debian-12  # Boot image.
 #>       ssh_private_key_file: /etc/example/gce-ssh-key  # Controller SSH key path.
+#>       external_ip: false  # Use IAP rather than an external IPv4 address.
+#>       iap: true  # With no explicit ranges, use IAP's firewall source range.
 #>       credentials:  # Read an access token from the controller's metadata service.
 #>         type: metadata  # Only works when the controller has that service.

@@ -1,4 +1,8 @@
 # Try cheaper masking first; summarize if previews do not free enough room.
+# The percentage applies to context tokens, image count and request bytes,
+# with a 90% ceiling. A fixed token trigger is capped at 90% of a known context
+# window and leaves the image and byte triggers at the default 80%.
+# See ../../specs/plugins.md#derived-context-and-compaction.
 version: 1
 compaction:
   trigger_percent: 80  # The default. Set only one trigger per scope.
