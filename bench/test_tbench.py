@@ -1041,6 +1041,26 @@ class Parts(unittest.TestCase):
         self.assertFalse(set(tune) & set(held))
 
 
+    def test_compactor_screen_and_followup_are_task_major_on_one_binary(self):
+        cfg = tbench.load_suites()
+        full = cfg["suites"]["cmp-tune"]["tasks"]
+        for followup in (False, True):
+            args = self.args("cmp-tune4", ",".join(full[6:]) if followup else None)
+            if followup:
+                args.arms = "cmp4-control,cmp4-mask-first"
+            plan = tbench.resolve(cfg, args)
+            expected = full[6:] if followup else full
+            self.assertEqual(plan["tasks"], expected)
+            self.assertEqual((plan["chunk"], plan["lanes"]), (1, 1))
+            with mock.patch.object(tbench, "git_dataset", return_value=Path("/dataset")):
+                job = tbench.job_config(plan, Path("/runs/r"), "job-01", expected[:1])
+            self.assertEqual((job["n_attempts"], job["n_concurrent_trials"]), (1, 3))
+            self.assertEqual(job["datasets"][0]["task_names"], expected[:1])
+            agents = job["agents"]
+            self.assertEqual(len(agents), 2 if followup else 8)
+            self.assertEqual({a["kwargs"]["binary"] for a in agents}, {"bench/dist/bruh"})
+            self.assertTrue(all(a["kwargs"]["reasoning_effort"] == "medium" for a in agents))
+
 class Staleness(unittest.TestCase):
     def test_binary_paths_leave_bench_out(self):
         self.assertEqual(tbench.BINARY_PATHS, (".", ":!bench"))
