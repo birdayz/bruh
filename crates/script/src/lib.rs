@@ -158,7 +158,8 @@ fn interpolated_undefined(first: &str, source: &str) -> Option<String> {
 fn wall_time_exceeded(limit: Duration) -> String {
     format!(
         "script wall time limit exceeded ({}); anything it logged is above. \
-         The deadline comes from script.wall_time_ms, script.background_wall_time_ms, or timeout_ms. \
+         The deadline comes from script.execution.foreground.wall_time_ms, \
+         script.execution.background.wall_time_ms, or timeout_ms. \
          For a longer command, use bash.bg(cmd) and collect it later.",
         bruh_core::fmt::duration(limit)
     )

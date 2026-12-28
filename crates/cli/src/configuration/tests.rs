@@ -102,7 +102,7 @@ async fn timeout<T>(future: impl std::future::Future<Output = T>) -> T {
 async fn a_live_trigger_edit_applies_to_a_running_session_from_its_next_step() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.yaml");
-    std::fs::write(&path, "compaction: {engine: default}\n").unwrap();
+    std::fs::write(&path, "compaction: {strategy: summary}\n").unwrap();
     let loader = FileLoader::yaml(&path);
     let hub = ConfigHub::start_validated(loader.clone(), bruh_config::validate)
         .await
@@ -128,7 +128,7 @@ async fn a_live_trigger_edit_applies_to_a_running_session_from_its_next_step() {
     let replacement = dir.path().join("replacement");
     std::fs::write(
         &replacement,
-        "compaction: {engine: default, overrides: [{provider: {type: fixture}, \
+        "compaction: {strategy: summary, overrides: [{provider: {type: fixture}, \
          trigger_tokens: 10}]}\n",
     )
     .unwrap();
@@ -160,7 +160,7 @@ async fn a_live_trigger_edit_applies_to_a_running_session_from_its_next_step() {
 async fn file_reload_changes_existing_agent_engine_and_output_mode_and_rejects_invalid_edits() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.yaml");
-    std::fs::write(&path, "compaction: {engine: chunked}\n").unwrap();
+    std::fs::write(&path, "compaction: {strategy: chunked}\n").unwrap();
     let loader = FileLoader::yaml(&path);
     let hub = ConfigHub::start_validated(loader.clone(), bruh_config::validate)
         .await
@@ -190,7 +190,7 @@ async fn file_reload_changes_existing_agent_engine_and_output_mode_and_rejects_i
     let replacement = dir.path().join("replacement");
     std::fs::write(
         &replacement,
-        "compaction: {engine: default, structured_output: true}\nretry: {max_retries: 0}\n",
+        "compaction: {strategy: summary, strategies: {summary: {structured_output: true}}}\nretry: {max_retries: 0}\n",
     )
     .unwrap();
     std::fs::rename(replacement, &path).unwrap();
@@ -204,14 +204,14 @@ async fn file_reload_changes_existing_agent_engine_and_output_mode_and_rejects_i
     assert_eq!(components.retry.pin().unwrap().max_retries, 0);
 
     let mut errors = components.runtime.diagnostics();
-    std::fs::write(&path, "compaction: {engine: misspelled}\n").unwrap();
+    std::fs::write(&path, "compaction: {strategy: misspelled}\n").unwrap();
     let error = timeout(errors.recv()).await.unwrap();
     assert_eq!(error.section, "source");
     assert!(error.message.contains("misspelled"));
     // A trigger out of range is refused too, keeping the generation in use.
     std::fs::write(
         &path,
-        "compaction: {engine: default, structured_output: true, trigger_percent: 0}\n",
+        "compaction: {strategy: summary, strategies: {summary: {structured_output: true}}, trigger_percent: 0}\n",
     )
     .unwrap();
     let error = timeout(errors.recv()).await.unwrap();
@@ -228,7 +228,7 @@ async fn file_reload_changes_existing_agent_engine_and_output_mode_and_rejects_i
     // So is a trigger that is both a percentage and a token count.
     std::fs::write(
         &path,
-        "compaction: {engine: default, structured_output: true, trigger_percent: 50, \
+        "compaction: {strategy: summary, strategies: {summary: {structured_output: true}}, trigger_percent: 50, \
          trigger_tokens: 100000}\n",
     )
     .unwrap();
@@ -611,7 +611,7 @@ async fn file_reload_of_wall_time_keeps_an_in_flight_script_on_its_pinned_deadli
     // Node's library alone takes about 5 MiB of heap.
     std::fs::write(
         &path,
-        "script: {wall_time_ms: 5000, heap_bytes: 64000000}\n",
+        "script: {execution: {foreground: {wall_time_ms: 5000}}, heap_bytes: 64000000}\n",
     )
     .unwrap();
     let loader = FileLoader::yaml(&path);
@@ -640,7 +640,11 @@ async fn file_reload_of_wall_time_keeps_an_in_flight_script_on_its_pinned_deadli
     };
     timeout(fixture.entered.notified()).await;
     let mut updates = handle.subscribe();
-    std::fs::write(&path, "script: {wall_time_ms: 100}\n").unwrap();
+    std::fs::write(
+        &path,
+        "script: {execution: {foreground: {wall_time_ms: 100}}}\n",
+    )
+    .unwrap();
     timeout(updates.changed()).await.unwrap();
     timeout(components.runtime.settle(&handle)).await.unwrap();
     let reloaded = components.script_limits.pin().unwrap();
@@ -665,9 +669,18 @@ async fn file_reload_of_wall_time_keeps_an_in_flight_script_on_its_pinned_deadli
 
     let accepted_revision = handle.current().revision;
     let mut errors = components.runtime.diagnostics();
-    std::fs::write(&path, "script: {wall_time_ms: 0}\n").unwrap();
+    std::fs::write(
+        &path,
+        "script: {execution: {foreground: {wall_time_ms: 0}}}\n",
+    )
+    .unwrap();
     let error = timeout(errors.recv()).await.unwrap();
-    assert!(error.message.contains("script.wall_time_ms"), "{error:?}");
+    assert!(
+        error
+            .message
+            .contains("script.execution.foreground.wall_time_ms"),
+        "{error:?}"
+    );
     assert_eq!(handle.current().revision, accepted_revision);
     assert_eq!(
         components.script_limits.pin().unwrap().wall_time,
@@ -756,7 +769,7 @@ async fn file_reload_of_result_bytes_caps_new_scripts_and_keeps_in_flight_ones_p
 #[tokio::test]
 async fn a_running_multirequest_compaction_pins_its_engine_until_the_next_operation() {
     let mut config = Config::default();
-    config.compaction.engine = compaction::Engine::Chunked;
+    config.compaction.strategy = compaction::StrategyName::Chunked;
     let loader = MemoryLoader::new(config.clone());
     let hub = ConfigHub::start(loader.clone()).await.unwrap();
     let mut components = Components::new(config).await.unwrap();

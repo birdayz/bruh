@@ -182,7 +182,7 @@ async fn file_reload_pins_read_caps_through_machine_routes_and_nested_calls() {
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.yaml");
-    std::fs::write(&path, "tools: {read_max_bytes: 1000}\n").unwrap();
+    std::fs::write(&path, "tools: {read: {max_bytes: 1000}}\n").unwrap();
     std::fs::write(dir.path().join("large.txt"), "x".repeat(10_000)).unwrap();
     let loader = FileLoader::yaml(&path);
     let hub = ConfigHub::start_validated(loader.clone(), bruh_config::validate)
@@ -269,7 +269,7 @@ async fn file_reload_pins_read_caps_through_machine_routes_and_nested_calls() {
     })
     .await;
     let replacement = dir.path().join("replacement.yaml");
-    std::fs::write(&replacement, "tools: {read_max_bytes: 2000}\n").unwrap();
+    std::fs::write(&replacement, "tools: {read: {max_bytes: 2000}}\n").unwrap();
     std::fs::rename(&replacement, &path).unwrap();
     timeout(handle.settle()).await.unwrap();
     timeout(components.runtime.settle(&handle)).await.unwrap();
@@ -297,14 +297,14 @@ async fn file_reload_pins_read_caps_through_machine_routes_and_nested_calls() {
     }
 
     let mut diagnostics = components.runtime.diagnostics();
-    std::fs::write(&replacement, "tools: {read_max_bytes: 0}\n").unwrap();
+    std::fs::write(&replacement, "tools: {read: {max_bytes: 0}}\n").unwrap();
     std::fs::rename(&replacement, &path).unwrap();
     timeout(handle.settle()).await.unwrap();
     let error = timeout(diagnostics.recv()).await.unwrap();
     // The hub loads the revision; the managed tools section rejects it and
     // leaves its last good executor active.
     assert_eq!(error.section, "tools");
-    assert!(error.message.contains("tools.read_max_bytes"), "{error:?}");
+    assert!(error.message.contains("tools.read.max_bytes"), "{error:?}");
     assert!(timeout(components.runtime.settle(&handle)).await.is_err());
     assert_eq!(read_len(&routed.snapshot()).await, 2_000);
 

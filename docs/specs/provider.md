@@ -320,10 +320,10 @@ Core detects it through anyhow downcast and the error context chain so wrapping
 cannot hide the valid measured usage or re-enable replay.
 
 The default is five retries after the initial attempt, with 200ms exponential
-base delay and +/-10% jitter, bounded by `max_backoff_ms` (default 30000).
-Explicit user `retry` settings take precedence. `max_retries` (maximum 100),
-`initial_backoff_ms` and `max_backoff_ms` keep their existing meaning/validation;
-zero retries disables retry. An operation pins its budget/policy and clock;
+base delay and +/-10% jitter. `retry.backoff.initial_ms` sets the base and
+`retry.backoff.max_ms` the cap (default 30000). The base must be positive and
+no larger than the cap, which must be between 1 and 300000. `retry.max_retries`
+is at most 100; zero disables retry. An operation pins its budget/policy and clock;
 hot-reload does not restart an active budget or delay. Cancellation abandons the
 wait/request and never starts the next attempt. Only the final measured attempt
 contributes usage; elapsed time and measured TTFT include preceding attempts and
@@ -448,10 +448,10 @@ JSON before using it. A response schema is not a guarantee of semantic accuracy.
 
 Compaction normally preserves the main prompt prefix and appends its instruction
 instead of rewriting history into small chunks; see [plugins](plugins.md).
-`compaction.structured_output: true` in config opts into a strict JSON summary on
-providers with schema support. It defaults to false: changing the response format
-can change a provider's cached prompt or incur grammar compilation overhead.
-Engine selection is explicit (`compaction.engine: default` or `chunked`), never
+Setting `structured_output: true` for the selected compaction strategy opts
+into a strict JSON summary on providers with schema support. It defaults to
+false: changing the response format can change a provider's cached prompt or incur grammar compilation overhead.
+Strategy selection is explicit (`compaction.strategy`), never
 an automatic fallback after a failed generation.
 
 The built-in model compactor always ends its auxiliary transcript with an

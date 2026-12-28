@@ -53,7 +53,7 @@ human sends it. There is no spoken reply and no voice mode.
 Every frontend delivers 16 kHz mono signed 16-bit PCM. Resampling happens where
 the audio is captured, so the recognizer never decodes a container or codec:
 
-- The terminal runs `pw-record` for the configured `speech.source` (default:
+- The terminal runs `pw-record` for the configured `speech.capture.terminal.source` (default:
   PipeWire's default source) with raw output on its stdout.
 - The browser captures the microphone with `getUserMedia`, downsamples in an
   `AudioWorklet` and sends the samples over a WebSocket.
@@ -132,7 +132,7 @@ anchor does not end in whitespace). Text outside the range is never touched.
 **Where dictation is driven.** One engine per process that owns
 conversations, each talking to its configured server: plain `bruh` (no daemon) has its own; `bruh daemon` and
 `bruh web` have one shared by every browser and every attached terminal. An
-attached terminal is a pipe like a browser: it records (`speech.source` is
+attached terminal is a pipe like a browser: it records (`speech.capture.terminal.source` is
 read on its side) and streams the PCM to the daemon over the `Dictate` RPC on
 the native socket (`DictateRequest` audio / `finish`, `DictateResponse` text,
 done, error); the daemon's `speech` section decides the model, languages,

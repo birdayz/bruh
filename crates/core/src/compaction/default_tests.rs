@@ -157,11 +157,10 @@ async fn both_engines_preserve_nonhuman_input_from_base_history_not_generated_co
             }
             cx.conversation.items = vec![Item::user("generated skill context")];
             cx.conversation.items.extend_from_slice(&history);
-            let compacted = build(Config {
+            let compacted = EngineSettings {
                 engine,
                 ..Default::default()
-            })
-            .engine()
+            }
             .build()
             .compact(&history, &mut cx)
             .await
@@ -187,11 +186,10 @@ async fn both_engines_keep_human_priority_over_newer_agent_and_runtime_feedback(
         history.extend_from_slice(&feedback);
         history.extend((0..40).map(|step| Item::assistant(format!("completed step {step}"))));
         cx.conversation.items = history.clone();
-        let compacted = build(Config {
+        let compacted = EngineSettings {
             engine,
             ..Default::default()
-        })
-        .engine()
+        }
         .build()
         .compact(&history, &mut cx)
         .await
@@ -372,29 +370,41 @@ fn strategy_settings_default_to_the_unchanged_behaviour() {
 }
 
 #[test]
-fn overrides_set_strategy_fields_most_specific_first_and_fall_through_per_field() {
+fn overrides_select_strategies_and_replace_whole_option_blocks() {
     let config: Config = serde_json::from_str(
-        r#"{"prompt": "checkpoint", "summary_chars": 9000, "overrides": [
-            {"provider": {"type": "anthropic"}, "summary_chars": 15000, "mask": true},
-            {"provider": {"type": "anthropic"}, "model": "model", "mask": false, "trigger_tokens": 100000},
-            {"provider": {"type": "other"}, "reattach_bytes": 4096}]}"#,
+        r#"{"strategies": {"summary": {"prompt": "checkpoint", "chars": 9000},
+             "chunked": {"structured_output": true}, "mask": {"min_freed_percent": 45}},
+             "checkpoint": {"tail": {"items": 10, "bytes": 100}, "file_ledger": {}},
+             "overrides": [
+               {"provider": {"type": "anthropic"}, "strategy": "mask",
+                "checkpoint": {"tail": {"items": 20}}},
+               {"provider": {"type": "anthropic"}, "model": "model", "strategy": "chunked",
+                "strategies": {"chunked": {"chars": 8000}}, "checkpoint": {"file_ledger": null},
+                "trigger_tokens": 100000},
+               {"provider": {"type": "other"}, "checkpoint": {"reattach": {"bytes": 4096}}}] }"#,
     )
     .unwrap();
     config.validate().unwrap();
     let strategies = config.strategies();
     let shape = strategies.resolve(&provider(), "model");
+    assert_eq!(shape.summary_engine, Some(Engine::Chunked));
+    assert_eq!(shape.summary_chars, 8000);
     assert_eq!(
         shape.prompt,
-        Prompt::Checkpoint,
-        "global, where no entry sets it"
+        Prompt::Default,
+        "inactive summary options are ignored"
     );
-    assert_eq!(shape.summary_chars, 15_000, "the provider entry");
-    assert!(!shape.mask, "the model entry beats the provider entry");
+    assert!(!shape.structured_output, "chunked is replaced, not merged");
+    assert!(!shape.mask && !shape.file_ledger);
+    assert_eq!((shape.tail_items, shape.tail_bytes), (20, RECENT_BYTES));
     let other_model = strategies.resolve(&provider(), "another");
-    assert!(other_model.mask);
+    assert!(other_model.mask && other_model.file_ledger);
+    assert_eq!(other_model.mask_min_freed_percent, 45);
+    assert_eq!(other_model.summary_engine, Some(Engine::Default));
     let elsewhere = strategies.resolve(&crate::provider::ProviderId::new("x", "y"), "model");
     assert_eq!(elsewhere.summary_chars, 9000);
-    assert!(strategies.grounded(), "one scope reattaches files");
+    assert_eq!((elsewhere.tail_items, elsewhere.tail_bytes), (10, 100));
+    assert!(strategies.grounded());
     assert_eq!(
         config.triggers().resolve(&provider(), "model"),
         Trigger::Tokens(100_000)
@@ -404,17 +414,18 @@ fn overrides_set_strategy_fields_most_specific_first_and_fall_through_per_field(
 #[test]
 fn strategy_settings_are_validated_in_every_scope() {
     for yaml in [
-        r#"{"summary_chars": 0}"#,
-        r#"{"summary_chars": 30000}"#,
-        r#"{"tail_items": 0}"#,
-        r#"{"tail_bytes": 0}"#,
-        r#"{"reattach_file_bytes": 0}"#,
-        r#"{"mask_min_freed_percent": 0}"#,
-        r#"{"mask_min_freed_percent": 101}"#,
-        r#"{"reattach_bytes": 70000}"#,
-        r#"{"overrides": [{"provider": {"type": "a"}, "tail_items": 0}]}"#,
-        r#"{"overrides": [{"provider": {"type": "a"}}]}"#,
-        r#"{"unknown_setting": 1}"#,
+        r#"{"strategies":{"summary":{"chars":0}}}"#,
+        r#"{"strategies":{"chunked":{"chars":30000}}}"#,
+        r#"{"checkpoint":{"tail":{"items":0}}}"#,
+        r#"{"checkpoint":{"tail":{"bytes":0}}}"#,
+        r#"{"checkpoint":{"reattach":{"file_bytes":0}}}"#,
+        r#"{"strategies":{"mask":{"min_freed_percent":0}}}"#,
+        r#"{"strategies":{"mask":{"min_freed_percent":101}}}"#,
+        r#"{"checkpoint":{"reattach":{"bytes":70000}}}"#,
+        r#"{"overrides":[{"provider":{"type":"a"},"checkpoint":{"tail":{"items":0}}}]}"#,
+        r#"{"overrides":[{"provider":{"type":"a"}}]}"#,
+        r#"{"strategies":{"summary":{"unknown_setting":1}}}"#,
+        r#"{"strategy":"unknown"}"#,
     ] {
         let parsed = serde_json::from_str::<Config>(yaml);
         assert!(
@@ -422,16 +433,13 @@ fn strategy_settings_are_validated_in_every_scope() {
             "accepted {yaml}"
         );
     }
-    shaped(
-        r#"{"overrides": [{"provider": {"type": "a"}, "prompt": "checkpoint"}], "reattach_bytes": 0}"#,
-    );
 }
 
 #[tokio::test]
 async fn the_prompt_and_its_length_reach_the_summary_request_as_its_last_item() {
     let (history, mut cx) = fixture();
     cx.reply = vec![Item::assistant("checkpoint")];
-    let shape = shaped(r#"{"prompt": "checkpoint", "summary_chars": 5000}"#);
+    let shape = shaped(r#"{"strategies":{"summary":{"prompt":"checkpoint","chars":5000}}}"#);
     LlmCompactor::default()
         .compact_with(&history, &shape, &mut cx)
         .await
@@ -478,14 +486,18 @@ async fn the_tail_settings_bound_the_verbatim_suffix() {
         history.len(),
         "all of it fits the default"
     );
-    assert_eq!(kept(&shaped(r#"{"tail_items": 4}"#)), 4);
+    assert_eq!(kept(&shaped(r#"{"checkpoint":{"tail":{"items":4}}}"#)), 4);
     assert_eq!(
-        kept(&shaped(r#"{"tail_bytes": 1}"#)),
+        kept(&shaped(r#"{"checkpoint":{"tail":{"bytes":1}}}"#)),
         2,
         "the newest exchange whatever its size"
     );
     let compacted = LlmCompactor::default()
-        .compact_with(&history, &shaped(r#"{"tail_items": 4}"#), &mut cx)
+        .compact_with(
+            &history,
+            &shaped(r#"{"checkpoint":{"tail":{"items":4}}}"#),
+            &mut cx,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -629,7 +641,7 @@ async fn mask_first_replaces_history_without_a_summary_request_and_summarizes_wh
     history.extend(result("new", "done"));
     let (_, mut cx) = fixture();
     cx.reply = vec![Item::assistant("checkpoint")];
-    let shape = shaped(r#"{"mask": true, "tail_items": 2}"#);
+    let shape = shaped(r#"{"strategy":"mask","checkpoint":{"tail":{"items":2}}}"#);
     for engine in [
         &mut LlmCompactor::default() as &mut dyn Compactor,
         &mut ChunkedCompactor::default(),
@@ -650,6 +662,23 @@ async fn mask_first_replaces_history_without_a_summary_request_and_summarizes_wh
         assert!(is_checkpoint(&again[0]));
         cx.seen.clear();
     }
+}
+
+#[tokio::test]
+async fn masking_without_a_fallback_leaves_history_alone_if_it_cannot_free_enough() {
+    let (history, mut cx) = fixture();
+    let shape = shaped(
+        r#"{"strategy":"mask", "strategies":{"mask":{"fallback":null}}, "checkpoint":{"tail":null}}"#,
+    );
+    assert_eq!((shape.tail_items, shape.tail_bytes), (0, 0));
+    assert!(
+        LlmCompactor::default()
+            .compact_with(&history, &shape, &mut cx)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(cx.seen.is_empty());
 }
 
 fn ledger_in(dir: &std::path::Path) -> (Grounding, std::path::PathBuf) {
@@ -683,12 +712,12 @@ async fn each_grounding_setting_adds_only_its_own_section() {
 
     assert_eq!(run("{}").await, "summary");
 
-    let out = run(r#"{"file_ledger": true}"#).await;
+    let out = run(r#"{"checkpoint":{"file_ledger":{}}}"#).await;
     assert!(out.starts_with("summary\n\n## Files"));
     assert!(out.contains("/elsewhere/notes.md") && out.contains("/remote/x.rs"));
     assert!(!out.contains("fn exact") && !out.contains("Earlier transcript"));
 
-    let out = run(r#"{"reattach_bytes": 32768}"#).await;
+    let out = run(r#"{"checkpoint":{"reattach":{"bytes":32768}}}"#).await;
     assert!(out.contains("fn exact() {}"), "the local modified file");
     assert!(!out.contains("## Files") && !out.contains("Earlier transcript"));
     assert!(
@@ -696,10 +725,10 @@ async fn each_grounding_setting_adds_only_its_own_section() {
         "a remote file is not read here"
     );
 
-    let out = run(r#"{"reattach_bytes": 32768, "reattach_file_bytes": 20}"#).await;
+    let out = run(r#"{"checkpoint":{"reattach":{"bytes":32768,"file_bytes":20}}}"#).await;
     assert!(out.contains("(first 20 of"), "{out}");
 
-    let out = run(r#"{"transcript": true}"#).await;
+    let out = run(r#"{"checkpoint":{"transcript":{}}}"#).await;
     assert!(!out.contains("## Files") && !out.contains("fn exact"));
     let path = out
         .split("is in ")
@@ -720,7 +749,7 @@ async fn each_grounding_setting_adds_only_its_own_section() {
         ground(
             "summary".into(),
             &replaced,
-            &shaped(r#"{"file_ledger": true}"#),
+            &shaped(r#"{"checkpoint":{"file_ledger":{}}}"#),
             None
         )
         .await,

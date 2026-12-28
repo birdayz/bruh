@@ -74,7 +74,7 @@ fn provider() -> crate::provider::ProviderId {
 
 fn chunked() -> Config {
     Config {
-        engine: Engine::Chunked,
+        strategy: StrategyName::Chunked,
         ..Default::default()
     }
 }

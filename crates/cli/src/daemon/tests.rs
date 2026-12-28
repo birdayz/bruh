@@ -309,7 +309,7 @@ async fn sessions_keep_distinct_compactors_and_rooted_mcp_across_reload() {
         &*second.compactor.pin().unwrap()
     ));
 
-    config.compaction.engine = bruh_core::compaction::Engine::Chunked;
+    config.compaction.strategy = bruh_core::compaction::StrategyName::Chunked;
     config.mcp.servers.insert("new-host".into(), server());
     loader.publish(config.clone());
     handle.settle().await.unwrap();

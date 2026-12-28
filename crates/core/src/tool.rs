@@ -2103,7 +2103,7 @@ pub trait ToolPolicy: Send + Sync + 'static {
 }
 
 /// What configuration chooses about the built-in tools themselves
-/// (`tools.edit`, `tools.write`, `tools.script`, `tools.read_max_bytes`). Part of the catalog
+/// (`tools.edit`, `tools.write`, `tools.script`, `tools.read.max_bytes`). Part of the catalog
 /// snapshot: the registry reconfigures its tools through [`Tool::configure`]
 /// when it changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2112,7 +2112,7 @@ pub struct BuiltinSettings {
     pub write: crate::tools::WriteExisting,
     /// `tools.script.text`: `script` takes named raw text blocks (default on).
     pub script_text: bool,
-    /// `tools.read_max_bytes`: the text cap of one `read`.
+    /// `tools.read.max_bytes`: the text cap of one `read`.
     pub read_max_bytes: usize,
 }
 
@@ -3867,7 +3867,7 @@ mod tests {
         assert_eq!(minimal.specs().len(), 1);
     }
 
-    /// `tools.read_max_bytes` is part of the snapshot, not a process global:
+    /// `tools.read.max_bytes` is part of the snapshot, not a process global:
     /// two conversations with their own managed `tools` values (as the daemon
     /// gives each) never change the cap of each other's pinned steps (#106).
     #[tokio::test]

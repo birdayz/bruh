@@ -318,7 +318,7 @@ async fn run_on(
         palette,
         scrollback,
         // The microphone is this terminal's; recognition is the host's.
-        speech_source: config.speech.source.clone(),
+        speech_source: config.speech.capture.terminal.source.clone(),
         owned,
         save_selection: match &host {
             Host::Daemon(_) => None,

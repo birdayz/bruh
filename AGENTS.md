@@ -27,6 +27,7 @@ Both must be clean before anything is done.
   and one-shot `-p` still drive core directly.
 - A GUI frontend is planned. Nothing in core may assume a terminal, a keypress,
   or an escape code — `bruh_core::fmt` returns plain `String` for that reason.
+- Put configuration settings that only affect one strategy, engine or mode under its own sub-struct.
 - Provider-specific names stay inside that provider's crate. Everything crossing
   a boundary is an `Item`.
 - So does provider-specific design: a provider's limits, quirks, auth and

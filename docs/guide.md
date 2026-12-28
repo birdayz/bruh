@@ -163,46 +163,41 @@ Configure this in `~/.bruh/config.yaml` (CLI/TUI and web):
 ```yaml
 retry:
   max_retries: 5         # additional attempts; 0 disables retries, maximum 100
-  initial_backoff_ms: 200
-  max_backoff_ms: 30000  # local exponential cap; maximum 300000
+  backoff:
+    initial_ms: 200
+    max_ms: 30000  # local exponential cap; maximum 300000
 ```
 
 Compaction uses one summary request by default, preserving the conversation's
 system prompt, tools and history prefix for provider cache reuse. Cache hits are
-provider-controlled; generation still takes time. Select the engine in config:
+provider-controlled; generation still takes time. Select `strategy: chunked`
+for bounded summary requests, or `strategy: mask` to try previewing old tool
+results before summarizing. The same names select their blocks under `strategies`:
 
 ```yaml
 compaction:
-  engine: default          # one request; chunked is the explicit bounded alternative
-  structured_output: false # optional strict JSON summary (Anthropic/OpenAI-compatible)
-  # When automatic compaction runs: one of
-  #   trigger_percent: 80      (of the model's max input; the default)
-  #   trigger_tokens: 366000   (measured input tokens, at most 90% of the window)
-  trigger_percent: 80
-  overrides:               # optional; model entries beat provider entries
-    - provider: {type: claude-subscription}
-      trigger_tokens: 366000
-    - provider: {type: claude-subscription}
-      model: claude-haiku-5-5
-      trigger_percent: 70
-      prompt: checkpoint   # strategy settings may be overridden per provider/model too
-  # Strategies (defaults shown; all optional):
-  prompt: default          # or checkpoint: requirements, verified state, knowledge, dead ends, next
-  summary_chars: 12000     # the summary length asked for (at most 24000)
-  tail_items: 32           # recent history kept verbatim after the checkpoint
-  tail_bytes: 32768
-  file_ledger: false       # list the files read/modified through the file tools
-  reattach_bytes: 0        # attach current content of recently modified files (0: off)
-  reattach_file_bytes: 12288
-  transcript: false        # write the replaced history to the scratchpad and point to it
-  mask: false              # preview old tool results first; summarize only if that frees too little
-  mask_min_freed_percent: 30
+  strategy: summary
+  trigger_percent: 80  # use trigger_tokens instead for an absolute threshold
+  strategies:
+    summary:
+      prompt: checkpoint
+      chars: 12000
+      structured_output: false
+    mask:
+      min_freed_percent: 30
+  checkpoint:
+    tail: {items: 32, bytes: 32768}
+  overrides:
+    - provider: {type: anthropic}
+      model: claude-sonnet-4-6
+      trigger_tokens: 100000
+      strategy: mask
 ```
 
-Both engines preserve the latest instruction/recent exchanges and only replace
-history after a valid complete summary. A failed default request never silently
-switches engines. Structured output is opt-in because a new response schema can
-change prompt-cache behavior.
+[Strategy and checkpoint settings](specs/plugins.md#strategies) are optional.
+Overrides can replace a whole options block. Compaction preserves the latest
+instruction and newest exchange. A failed summary never silently switches
+engines. Structured output is opt-in because it can change prompt-cache behavior.
 
 The TypeScript `script` tool checks source size and complexity before parsing.
 Scripts can also run child processes with Node's `node:child_process`
@@ -212,8 +207,11 @@ source budgets in `~/.bruh/config.yaml` (shown with defaults):
 
 ```yaml
 script:
-  wall_time_ms: 600000     # whole script, including builds it waits for
-  cpu_time_ms: 5000        # interpreter-active time; waits do not count
+  execution:
+    foreground:
+      wall_time_ms: 86400000  # caps foreground calls with an explicit timeout_ms
+    background:
+      wall_time_ms: 86400000  # caps background work, including auto-handoff
   result_bytes: 32768      # model-facing result; the rest is saved to a file
   max_calls: 100000        # host calls per script; a runaway-loop backstop
   source:
@@ -226,8 +224,8 @@ script:
 All values must be positive integers; omitted fields use the defaults.
 Literal and comment contents also count toward these conservative checks.
 Raising limits permits more compiler work; the interpreter runs in-process, not
-in an OS sandbox. Other execution limits (heap, output and outstanding calls) are fixed;
-see `crates/script/README.md`. Install the updated
+in an OS sandbox. See [the script crate](../crates/script/README.md) for all
+configurable limits. Install the updated
 binary and restart existing processes once to pick up this configuration support;
 a running older binary does not acquire new code through config reloads.
 

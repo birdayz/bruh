@@ -155,13 +155,13 @@ call count and outstanding-call limits are enforced independently. An in-process
 interpreter is not an OS security boundary, and source-bounded compilation is
 not a claim that the compiler can be forcibly interrupted at any instruction.
 
-Wall time and the heap are application configuration too: the `script`
-section's `wall_time_ms` and `heap_bytes` (default 1 GiB). Wall time counts host
-waits — a child process, a nested tool or an agent's answer — so its default
-allows a cold workspace build or test run. There is no CPU budget: like any
-tool, a script runs until it is done, its wall deadline passes or it is
-cancelled. A retired `cpu_time_ms` is accepted and ignored. Both are pinned per
-execution exactly like the source limits below. An exhausted heap fails the
+Wall deadlines and the heap are application configuration too. Wall time
+counts host waits — a child process, a nested tool or an agent's answer — so
+its default allows a cold workspace build or test run. There is no CPU budget:
+like any tool, a script runs until it is done, its wall deadline passes or it
+is cancelled. A retired `script.cpu_time_ms` is accepted and ignored. The wall
+deadline and `script.heap_bytes` (default 1 GiB) are pinned per execution
+exactly like the source limits below. An exhausted heap fails the
 execution with the engine's `InternalError: out of memory` and its stack,
 followed by the limit that was reached and its setting. Measuring or encoding a
 string (`Buffer.byteLength`, `Buffer.from`, `TextEncoder`) reads its units in
@@ -170,11 +170,12 @@ place rather than copying it onto the heap first.
 `script` may run as background tool work (`background: true`): the call returns
 a `future_id` at once, the agent's turn is free, and a task notification says when
 the result is ready to collect. A background script's wall deadline is the task's, not the turn's:
-`script.background_wall_time_ms` (default 24 hours) replaces `wall_time_ms`, so
-a script awaiting agents for half an hour or more is not cut off. It is a
-backstop against a forgotten task, not a work budget; `tasks cancel` ends one
-sooner. Foreground is the default. With `timeout_ms`, the call waits for the
-final result until then. Without it, a script still running after 120 s moves
+`script.execution.background.wall_time_ms` (default 24 hours) is a backstop
+against a forgotten task, not a work budget; `tasks cancel` ends one sooner.
+Foreground is the default. With an explicit `timeout_ms`, a foreground call
+waits for the final result until the smaller of that timeout and
+`script.execution.foreground.wall_time_ms` (default 24 hours). Without it,
+a script still running after 120 s moves
 to the background exactly as a direct `bash` call does
 ([core tools](core-tools.md#bash)): the call returns a task receipt saying it
 was moved, the script keeps running, and a task notification tells the caller
@@ -381,7 +382,7 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
   `read`: an image read is shown to the model whether or not the script returns
   it, and also when the script throws, so code can render a plot, a frame or a
   page to a file and look at it. `read.text(path, options?)` returns the UTF-8 string (refusing
-  truncations at the `tools.read_max_bytes` cap unless `{allowTruncated: true}`), `read.json(path, options?)`
+  truncations at the `tools.read.max_bytes` cap unless `{allowTruncated: true}`), `read.json(path, options?)`
   parses JSON, and `read.lines(path, options?)` splits lines.
 - **`write(pathOrArgs, content?, options?)`** and **`write.json(path, value, options?)`**:
   validate string/JSON inputs and call the `write` tool.
