@@ -331,16 +331,20 @@ explicit `null` means off. Remove any override that then sets nothing.
   block. For the ledger and transcript, replace `true` with `{}` and `false`
   with `null` to keep their previous meaning.
 
-Instance-only and model-only overrides can overlap. Suppose `anthropic/office`
-formerly set `tail_bytes: 4096` and the model `m` set `tail_items: 8` on all
-Anthropic instances. Give the model-wide entry `tail: {items: 8, bytes: 32768}`
-if other instances used the default byte limit. In the override matching
-both `provider: {type: anthropic, name: office}` and `model: m`, put
-`tail: {items: 8, bytes: 4096}` under `checkpoint`. Use the existing entry
-and retain its other settings, such as a trigger, or create it if absent.
-That intersection entry beats either broader entry and keeps the old
-combination. Do the same for other blocks if their effective options or
-whether they were on varied at the overlap.
+An instance-only and a model-only override may combine to give one match
+options that neither supplies on its own. Add or update the intersection
+entry (one that names both the instance and model) using that match's old
+effective options. Include any explicit old options already present in the
+intersection, and retain unrelated settings such as its trigger.
+
+For example, assume the old global tail used the defaults and the **only**
+old tail overrides were `tail_bytes: 4096` for `anthropic/office` and
+`tail_items: 8` for model `m` on all Anthropic instances. The migrated
+model-wide entry uses `checkpoint: {tail: {items: 8, bytes: 32768}}`; the
+`office` + `m` entry uses `checkpoint: {tail: {items: 8, bytes: 4096}}`.
+If the old intersection explicitly limited `tail_items` to 4, its block
+would instead use 4 items and 4096 bytes. Do the same for any other block
+whose old effective options or enablement varied at an overlap.
 
 #### Automatic triggers
 
