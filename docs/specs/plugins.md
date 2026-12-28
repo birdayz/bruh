@@ -278,15 +278,6 @@ per block, not per field: omitted options inside a replacement use that
 block's defaults. These settings are resolved per request for its provider
 and model. State such as the file ledger lives with each agent.
 
-When migrating old flat settings, keep a copy of the old configuration while
-moving them. `engine: default` is now `strategy: summary`; where masking was
-on, select `mask` and set its fallback to the old effective summarizer and
-summary options. Copy the old effective options, including inherited ones,
-into each replacement block. For example, an override that set only a
-per-file reattachment cap must carry over the old effective total as well.
-If the old effective total was zero, leave reattachment off in that scope;
-use `null` to turn off a broader scope's enabled block.
-
 The ledger, reattached files and transcript pointer are appended after the
 summary's own 32 KiB check, so they are bounded by these limits instead, not by
 it: a grounded checkpoint can be up to about 100 KiB.
@@ -315,6 +306,42 @@ compaction. Each summarizer request has a five-minute deadline; cancellation
 still drops it immediately. Failure or an oversized checkpoint aborts the
 operation without replacing history. Completed auxiliary work remains accounted
 when a later request is cancelled; incomplete summaries never enter history.
+
+#### Migrating from flat compaction options
+
+Keep a copy of the old configuration. The error lists destination paths, not
+values to copy one key at a time. Work out the old effective values for each
+match before assembling replacement blocks; formerly, individual fields
+could inherit from wider scopes. A legacy optional `null` meant unset: drop
+that key rather than copying the `null`. In the new checkpoint blocks, an
+explicit `null` means off. Remove any override that then sets nothing.
+
+- Where masking was off, select `summary` for the old `default` engine or
+  `chunked` for the old `chunked` engine. Put the effective prompt, character
+  limit, and output mode in that strategy's block.
+- Where masking was on, select `mask`. Each replacement mask block needs the
+  effective `min_freed_percent`, the old effective engine (named `summary`
+  or `chunked`) as `fallback.strategy`, and all three effective summary
+  options in `fallback.summary`. This applies even to a legacy override that
+  changed just the threshold or just the mask switch.
+- Carry both effective tail limits into a replacement `checkpoint.tail`.
+  Where the old effective reattachment total was positive, carry both the
+  total and per-file limits into `checkpoint.reattach`. Where it was zero,
+  leave reattachment off; use `null` to turn off a broader scope's enabled
+  block. For the ledger and transcript, replace `true` with `{}` and `false`
+  with `null` to keep their previous meaning.
+
+Instance-only and model-only overrides can overlap. Suppose `anthropic/office`
+formerly set `tail_bytes: 4096` and the model `m` set `tail_items: 8` on all
+Anthropic instances. Give the model-wide entry `tail: {items: 8, bytes: 32768}`
+if other instances used the default byte limit. Also add an override matching
+both `provider: {type: anthropic, name: office}` and `model: m` with
+`tail: {items: 8, bytes: 4096}` under `checkpoint`. That intersection entry
+beats either broader entry and keeps the old combination. Do the same for
+other blocks if their effective options or whether they were on varied at the
+overlap.
+
+#### Automatic triggers
 
 Automatic compaction always runs; only its limit is configurable. It runs when
 a level reaches its trigger: the last measured input against the model's window
