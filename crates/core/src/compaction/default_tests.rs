@@ -676,9 +676,17 @@ async fn mask_only_dispatch_keeps_the_masked_history_and_never_asks_for_a_summar
         r#"{"strategy":"mask", "strategies":{"mask":{"fallback":null}}, "checkpoint":{"tail":null}}"#,
     );
     let mut history = vec![Item::user("work")];
-    history.extend(result("old", &"x".repeat(50_000)));
+    history.extend(result("old", &"x".repeat(8000)));
     history.extend(result("new", "done"));
     let (_, mut cx) = fixture();
+    let default_tail = managed(r#"{"strategy":"mask", "strategies":{"mask":{"fallback":null}}}"#);
+    assert!(
+        default_tail
+            .compact(&history, &provider(), "model", &mut cx)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let masked = compactor
         .compact(&history, &provider(), "model", &mut cx)
         .await

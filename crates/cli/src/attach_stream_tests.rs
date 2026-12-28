@@ -826,7 +826,6 @@ async fn idle_startup_supplies_the_panel_and_local_microphone() {
         think: false,
         palette: watch::channel(Default::default()).1,
         scrollback: watch::channel(Default::default()).1,
-        terminal_speech: config.speech.capture.terminal,
         owned: false,
         save_selection: None,
         daemon: None,
@@ -835,7 +834,7 @@ async fn idle_startup_supplies_the_panel_and_local_microphone() {
         .open("conversation".into(), stream, snapshot, Reopen::default())
         .unwrap();
     assert_eq!(view.start.panel.borrow().as_ref(), &panel);
-    let attached = startup.options(&view).speech.unwrap();
+    let attached = startup.options(&view, &config).speech.unwrap();
     assert_eq!(attached.source(), "conference-mic");
     drop(attached);
     drop(view.root);

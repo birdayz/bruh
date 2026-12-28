@@ -278,6 +278,15 @@ per block, not per field: omitted options inside a replacement use that
 block's defaults. These settings are resolved per request for its provider
 and model. State such as the file ledger lives with each agent.
 
+When migrating old flat settings, keep a copy of the old configuration while
+moving them. `engine: default` is now `strategy: summary`; where masking was
+on, select `mask` and set its fallback to the old effective summarizer and
+summary options. Copy the old effective options, including inherited ones,
+into each replacement block. For example, an override that set only a
+per-file reattachment cap must carry over the old effective total as well.
+If the old effective total was zero, leave reattachment off in that scope;
+use `null` to turn off a broader scope's enabled block.
+
 The ledger, reattached files and transcript pointer are appended after the
 summary's own 32 KiB check, so they are bounded by these limits instead, not by
 it: a grounded checkpoint can be up to about 100 KiB.

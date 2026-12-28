@@ -2000,40 +2000,57 @@ fn moved_key(root: &serde_yaml::Value) -> Option<String> {
                 Some("mask") => fallback,
                 _ => format!("{single}, {chunked}, or {fallback} (whichever strategy applies)"),
             };
-            return Some(format!("{} has moved to {destination}", path(key)));
+            return Some(format!(
+                "{} has moved to {destination}; copy the old effective summary options, including inherited ones, into each replacement block",
+                path(key)
+            ));
         }
         if scope.get("engine").is_some() {
             let guidance = if active == Some("mask") {
                 format!(
-                    "set {} to `mask` and {} to `{old_engine}`",
+                    "set {} to `mask` and {} to `{old_engine}`; copy the old effective summary options, including inherited ones, into {}",
                     path("strategy"),
-                    path("strategies.mask.fallback.strategy")
+                    path("strategies.mask.fallback.strategy"),
+                    path("strategies.mask.fallback.summary")
                 )
             } else {
-                format!("set {} to `{old_engine}`", path("strategy"))
+                format!(
+                    "set {} to `{old_engine}`; any scope that previously enabled masking must also select this summarizer and copy its effective options into its mask fallback",
+                    path("strategy")
+                )
             };
             return Some(format!("{} has been replaced: {guidance}", path("engine")));
         }
         if let Some(masked) = masked {
             let guidance = if masked {
-                "to `mask`"
+                format!(
+                    "set {} to `mask`; set {} to the old effective summarizer (including the old global engine when inherited: `default` becomes `summary`, `chunked` stays `chunked`) and copy its effective summary options into {}",
+                    path("strategy"),
+                    path("strategies.mask.fallback.strategy"),
+                    path("strategies.mask.fallback.summary")
+                )
             } else {
-                "to `summary` or `chunked` to keep masking off"
+                format!(
+                    "set {} to `summary` or `chunked` according to the old effective engine and keep its effective summary options in that strategy's block",
+                    path("strategy")
+                )
             };
-            return Some(format!(
-                "{} has been replaced: set {} {guidance}",
-                path("mask"),
-                path("strategy")
-            ));
+            return Some(format!("{} has been replaced: {guidance}", path("mask")));
         }
+        const TAIL_GUIDANCE: &str = "; copy both old effective limits, including inherited ones, into each replacement tail block";
+        const REATTACH_GUIDANCE: &str = "; where the old effective total is positive, copy both old effective limits (`bytes` and `file_bytes`), including inherited ones, into each replacement block. Where it is zero, omit the block if already off in wider scopes, or use `null` to disable inherited reattachment";
         for (from, to, note) in [
-            ("tail_items", "checkpoint.tail.items", ""),
-            ("tail_bytes", "checkpoint.tail.bytes", ""),
-            ("reattach_bytes", "checkpoint.reattach.bytes", ""),
+            ("tail_items", "checkpoint.tail.items", TAIL_GUIDANCE),
+            ("tail_bytes", "checkpoint.tail.bytes", TAIL_GUIDANCE),
+            (
+                "reattach_bytes",
+                "checkpoint.reattach.bytes",
+                REATTACH_GUIDANCE,
+            ),
             (
                 "reattach_file_bytes",
                 "checkpoint.reattach.file_bytes",
-                "; only move it with the old positive total byte budget in the same block. If the total was zero or unset, omit the block or use `null` to disable inherited reattachment",
+                REATTACH_GUIDANCE,
             ),
             (
                 "file_ledger",
@@ -2949,8 +2966,8 @@ mod tests {
                 &[
                     "compaction.reattach_file_bytes",
                     "compaction.checkpoint.reattach.file_bytes",
-                    "positive total byte budget",
-                    "omit the block",
+                    "effective limits",
+                    "including inherited ones",
                 ],
             ),
             (
@@ -2976,6 +2993,40 @@ mod tests {
                 &[
                     "compaction.overrides[0].tail_items",
                     "compaction.overrides[0].checkpoint.tail.items",
+                ],
+            ),
+            (
+                "compaction: {strategy: chunked, overrides: [{provider: {type: anthropic}, mask: true}]}",
+                &[
+                    "compaction.overrides[0].strategy",
+                    "compaction.overrides[0].strategies.mask.fallback.strategy",
+                    "`chunked` stays `chunked`",
+                    "compaction.overrides[0].strategies.mask.fallback.summary",
+                ],
+            ),
+            (
+                "compaction: {checkpoint: {reattach: {bytes: 4096}}, overrides: [{provider: {type: anthropic}, reattach_file_bytes: 512}]}",
+                &[
+                    "compaction.overrides[0].checkpoint.reattach.file_bytes",
+                    "old effective total is positive",
+                    "`bytes` and `file_bytes`",
+                    "including inherited ones",
+                ],
+            ),
+            (
+                "compaction: {reattach_file_bytes: 1024, overrides: [{provider: {type: anthropic}, reattach_bytes: 8192}]}",
+                &[
+                    "compaction.checkpoint.reattach.file_bytes",
+                    "copy both old effective limits",
+                    "including inherited ones",
+                    "each replacement block",
+                ],
+            ),
+            (
+                "compaction: {checkpoint: {tail: {bytes: 100}}, overrides: [{provider: {type: anthropic}, tail_items: 20}]}",
+                &[
+                    "compaction.overrides[0].checkpoint.tail.items",
+                    "both old effective limits, including inherited ones",
                 ],
             ),
             (
