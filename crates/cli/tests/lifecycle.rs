@@ -311,6 +311,15 @@ fn background_wait(home: &Path, secs: u64) {
 }
 
 fn start_one_shot(dir: tempfile::TempDir, script: serde_json::Value, prompt_stdin: bool) -> Run {
+    start_one_shot_with_stderr(dir, script, prompt_stdin, Stdio::null())
+}
+
+fn start_one_shot_with_stderr(
+    dir: tempfile::TempDir,
+    script: serde_json::Value,
+    prompt_stdin: bool,
+    stderr: Stdio,
+) -> Run {
     let script_path = marker(dir.path(), "script.json");
     std::fs::write(&script_path, script.to_string()).unwrap();
     harness::tool_mode::pin_standard_tools(dir.path());
@@ -341,7 +350,7 @@ fn start_one_shot(dir: tempfile::TempDir, script: serde_json::Value, prompt_stdi
             Stdio::null()
         })
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(stderr)
         .spawn()
         .unwrap();
     if prompt_stdin {
@@ -635,15 +644,15 @@ fn signal_during_background_wait(signal: libc::c_int) {
     let script = serde_json::json!({"steps": [
         {"calls": [{"id": "b1", "name": "bash",
             "args": serde_json::json!({"command": command, "background": true}).to_string()}]},
-        {"text": "started", "finish_gate": {"entered": marker(dir.path(), "final"), "release": marker(dir.path(), "release")}},
+        {"text": "started"},
     ]});
-    let mut run = start_one_shot(dir, script, false);
-    let release = marker(run.dir.path(), "release");
-    wait_until("the final answer", Duration::from_secs(10), || {
-        marker(run.dir.path(), "final").exists()
+    let stderr_path = marker(dir.path(), "stderr");
+    let stderr = std::fs::File::create(&stderr_path).unwrap();
+    let mut run = start_one_shot_with_stderr(dir, script, false, stderr.into());
+    wait_until("the background wait", Duration::from_secs(10), || {
+        std::fs::read_to_string(&stderr_path)
+            .is_ok_and(|text| text.contains("waiting for 1 background task"))
     });
-    std::fs::write(release, "").unwrap();
-    std::thread::sleep(Duration::from_millis(500));
     assert!(group_exists(run.pgid), "stopped without waiting");
     let started = Instant::now();
     run.signal(signal);

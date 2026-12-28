@@ -168,8 +168,9 @@ never adopted into bruh's scopes or crash reaper. It has no pipes to bruh, no
 background task, and a shutdown or crash of bruh does not signal it. A launch
 is refused if its owner or the process-wide scope is closing when it begins.
 This is not a guarantee against container, service manager, or system shutdown. The
-ordinary `background: true` mode keeps ownership; a one-shot run waits a
-bounded time for remaining root background work, then stops it.
+ordinary `background: true` mode keeps ownership; a one-shot run waits for
+remaining root background work by default, or stops it when a configured
+wait limit expires.
 
 ## Detached commands
 

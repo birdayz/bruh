@@ -2012,8 +2012,7 @@ async fn app(extensions: Extensions) -> Result<()> {
         .value
         .tools
         .one_shot
-        .background_wait_secs
-        .map(std::time::Duration::from_secs);
+        .background_wait_secs;
     let connector = Arc::new(
         connector
             .expect("an in-process session starts its connector")
@@ -2393,13 +2392,16 @@ async fn finish_agent_work(
     agent: &mut Agent,
     agents: &bruh_agents::Agents,
     think: bool,
-    background_wait: Option<std::time::Duration>,
+    background_wait_secs: Option<u64>,
 ) -> Result<()> {
     let inbox = agent.inbox();
     let tasks = agent.tasks().clone();
     let mut activity = agents.subscribe();
     let mut task_changes = tasks.subscribe_changes();
-    let new_deadline = || background_wait.map(|wait| tokio::time::Instant::now() + wait);
+    let new_deadline = || {
+        background_wait_secs
+            .map(|secs| tokio::time::Instant::now() + std::time::Duration::from_secs(secs))
+    };
     let mut deadline = new_deadline();
     let mut announced = false;
     loop {
@@ -2454,23 +2456,85 @@ async fn wait_for_background_deadline(deadline: Option<tokio::time::Instant>) {
 }
 
 #[cfg(test)]
-#[tokio::test(start_paused = true)]
-async fn default_background_wait_outlasts_the_old_limit() {
+mod one_shot_wait_tests {
+    use super::*;
+    use bruh_core::mock::Mock;
+    use bruh_core::session::{Meta, SessionRecord, SessionWriter};
     use std::time::Duration;
-    use tokio::time::{Instant, timeout};
 
-    let settings = bruh_config::Config::default().tools.one_shot;
-    let deadline = settings
-        .background_wait_secs
-        .map(|secs| Instant::now() + Duration::from_secs(secs));
-    assert!(
-        timeout(
-            Duration::from_secs(601),
-            wait_for_background_deadline(deadline)
-        )
-        .await
-        .is_err()
-    );
+    struct NoChildren;
+
+    #[async_trait::async_trait]
+    impl bruh_agents::Factory for NoChildren {
+        async fn build(&self, _: bruh_agents::Build) -> Result<Agent> {
+            unreachable!("no child agents")
+        }
+
+        fn create_journal(&self, _: &Path, _: &Meta) -> Result<Box<dyn SessionWriter>> {
+            unreachable!("no child agents")
+        }
+
+        fn open_journal(&self, _: &Path) -> Result<(Box<dyn SessionWriter>, Vec<SessionRecord>)> {
+            unreachable!("no child agents")
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn default_background_wait_outlasts_the_old_limit() {
+        for config in [
+            "{}",
+            r#"{"tools":{"one_shot":{"background_wait_secs":null}}}"#,
+        ] {
+            let config: bruh_config::Config = serde_json::from_str(config).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let script =
+                serde_json::from_str(r#"{"steps":[{"text":"started"},{"text":"build finished"}]}"#)
+                    .unwrap();
+            let tools = bruh_core::mock::tools();
+            let agents = bruh_agents::Agents::new(
+                Arc::new(NoChildren),
+                tools.clone(),
+                vec![],
+                bruh_agents::Limits::default(),
+            );
+            let mut agent = Agent::new(
+                Arc::new(Mock::new(script)),
+                tools,
+                ToolCtx {
+                    cwd: dir.path().into(),
+                },
+            );
+            agent.set_local_scratchpad_enabled(false);
+            prompt_turn(&mut agent, "Build it", false, false)
+                .await
+                .unwrap();
+            agent.tasks().spawn("build", "{}", async {
+                tokio::time::sleep(Duration::from_secs(601)).await;
+                bruh_core::tool::Done::ok("built")
+            });
+
+            tokio::time::timeout(
+                Duration::from_secs(620),
+                finish_agent_work(
+                    &mut agent,
+                    &agents,
+                    false,
+                    config.tools.one_shot.background_wait_secs,
+                ),
+            )
+            .await
+            .expect("one-shot did not end after completion")
+            .unwrap();
+            assert_eq!(agent.tasks().awaited(), 0, "exited with work still pending");
+            assert!(
+                agent.items().iter().any(|item| matches!(
+                    item,
+                    bruh_core::item::Item::Message { text, .. } if text == "build finished"
+                )),
+                "completion did not reach a follow-up turn"
+            );
+        }
+    }
 }
 
 async fn apply_plain_switch(
@@ -2630,8 +2694,7 @@ async fn repl(
             Idle::Line(line) => {
                 naming_due = false;
                 let Some(line) = line? else {
-                    return finish_agent_work(agent, agents, think, std::time::Duration::ZERO)
-                        .await;
+                    return finish_agent_work(agent, agents, think, Some(0)).await;
                 };
                 prompt_visible = false;
                 line
