@@ -178,6 +178,19 @@ impl SyntaxPalette {
         self.groups.insert(group.into(), style);
     }
 
+    /// Every 24-bit colour a group of this palette uses.
+    pub fn colours(&self) -> Vec<[u8; 3]> {
+        let mut colours = Vec::new();
+        for style in self.groups.values() {
+            for colour in [style.fg, style.bg].into_iter().flatten() {
+                if let ratatui::style::Color::Rgb(r, g, b) = colour {
+                    colours.push([r, g, b]);
+                }
+            }
+        }
+        colours
+    }
+
     /// The style for `group`, falling back through its dotted parents:
     /// `@function.method.call`, then `@function.method`, then `@function`.
     pub fn get(&self, group: &str) -> Style {

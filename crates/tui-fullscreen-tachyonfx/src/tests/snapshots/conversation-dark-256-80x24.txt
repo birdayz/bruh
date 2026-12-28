@@ -1,0 +1,70 @@
+
+┃ Why does the build fail on macOS?
+  ▸ Thought · 1 line
+▎ ▸ bash cargo build
+▎   error: linking with `cc` failed
+  Cause
+  The -z flag is GNU only; see ld64.
+  • drop it on macOS
+  • keep it on Linux
+    fn main() {                                                         ⧉ copy
+        println!("linked");
+    }
+▎
+▎ Message bruh
+▎
+ idle  mock/mock-1 ❯ /work                                          0↑ 0↓  ·  0
+--- styles
+ 1   0..1   @141 on @236
+ 1   1..2   Reset on @236
+ 1   2..35  @153 on @236
+ 1  35..79  Reset on @236
+ 3   2..4   @110 on Reset
+ 3   4..11  @110 on Reset italic
+ 3  11..20  @103 on Reset
+ 5   0..1   @65 on @235
+ 5   1..2   Reset on @235
+ 5   2..4   @110 on @235
+ 5   4..8   @153 on @235 bold
+ 5   8..9   Reset on @235
+ 5   9..20  Reset on @235 dim
+ 5  20..79  Reset on @235
+ 6   0..1   @65 on @235
+ 6   1..2   Reset on @235
+ 6   2..35  Reset on @235 dim
+ 6  35..79  Reset on @235
+ 8   2..7   @153 on Reset bold
+10   6..8   @117 on Reset
+10  17..25  Reset on Reset bold
+10  31..35  Blue on Reset underlined
+12   2..4   Reset on Reset dim
+13   2..4   Reset on Reset dim
+15   2..4   Reset on @235
+15   4..6   @141 on @235
+15   6..7   Reset on @235
+15   7..11  @111 on @235
+15  11..72  Reset on @235
+15  72..78  @103 on @235
+16   2..8   Reset on @235
+16   8..16  @111 on @235
+16  16..17  Reset on @235
+16  17..25  @149 on @235
+16  25..78  Reset on @235
+17   2..78  Reset on @235
+20   0..1   @111 on @236
+20   1..79  Reset on @236
+21   0..1   @111 on @236
+21   1..2   Reset on @236
+21   2..14  @103 on @236
+21  14..79  Reset on @236
+22   0..1   @111 on @236
+22   1..79  Reset on @236
+23   0..6   @234 on @107 bold
+23   7..11  @110 on Reset
+23  11..12  @103 on Reset
+23  12..18  @153 on Reset
+23  18..21  @103 on Reset
+23  21..26  @110 on Reset
+23  68..73  @110 on Reset
+23  73..78  @103 on Reset
+23  78..79  @110 on Reset

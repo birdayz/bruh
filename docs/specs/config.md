@@ -205,6 +205,28 @@ until stage 2 the in-process terminal repainted live). A malformed colour or
 unknown palette field rejects the candidate as a whole, so a terminal starting
 then uses the last-known-good palette. Selection writes preserve the palette.
 
+### Full-screen colours
+
+The full-screen terminal (`--fullscreen`) draws Tokyo Night and adapts each
+frame to the terminal. `tui` says what to adapt to; `auto` (the default)
+detects it:
+
+```yaml
+tui:
+  theme: light      # auto | dark | light; auto asks the terminal (OSC 11)
+  colors: 256       # auto | truecolor | 256 | 16 | none
+```
+
+`BRUH_THEME` and `BRUH_COLORS` override these for one run; `colors` set here
+overrides `NO_COLOR`. On a light background the built-in colours, the syntax
+schemes included, are turned around in lightness. The colours `palette` sets
+for what it draws (`markdown`, `syntax`, `agents`) are drawn as written
+instead, so highlights chosen for a light terminal stay as chosen; fewer
+colours only approximate them. A configured colour equal to one of the
+built-in colours (the chrome's or the colour scheme's) turns with them. The `ansi`
+scheme's colours are the terminal's own and pass through unchanged. The
+inline terminal does not read `theme` or `colors`.
+
 ## MCP
 
 The `mcp` section holds the configured servers and the settings shared by all of

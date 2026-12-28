@@ -22,3 +22,5 @@ crossterm = { version = "0.29", features = ["osc52", "use-dev-tty"] }
 tachyonfx = { version = "0.25", default-features = false, features = ["std", "sendable"] }
 unicode-segmentation = "1"
 unicode-width = "0.2"
+# The terminal's background is asked for (OSC 11) before crossterm reads it.
+libc = "0.2"

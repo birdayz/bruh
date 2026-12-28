@@ -1261,6 +1261,7 @@ dependencies = [
  "bruh-tui",
  "crossterm",
  "futures-util",
+ "libc",
  "ratatui",
  "serde_json",
  "tachyonfx",

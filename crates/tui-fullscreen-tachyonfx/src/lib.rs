@@ -35,6 +35,20 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
 use app::{Action, App, Seed};
+pub use theme::{Depth, Kind as Theme};
+
+/// The colours the configuration asks for (`tui.theme`, `tui.colors`,
+/// `palette`); `BRUH_THEME` and `BRUH_COLORS` still win, and what is left
+/// unset is detected.
+#[derive(Clone, Debug, Default)]
+pub struct Colours {
+    pub theme: Option<Theme>,
+    pub depth: Option<Depth>,
+    /// The colours the palette configures for code, syntax and agents, other
+    /// than the built-in scheme's: drawn as written on a light background,
+    /// unless equal to a chrome role (which they then turn with).
+    pub kept: Vec<[u8; 3]>,
+}
 
 /// The shortest time between two frames of streamed output: 60 a second.
 /// Keys and mouse draw at once.
@@ -353,8 +367,8 @@ pub struct Screen {
 
 /// Paint before the conversation opens. The next frame reuses the same terminal
 /// buffers, so only the newly available content needs painting.
-pub fn early_frame() -> Result<Screen> {
-    let guard = term::Guard::enter()?;
+pub fn early_frame(colours: Colours) -> Result<Screen> {
+    let guard = term::Guard::enter(colours)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
     terminal.clear()?;
     let mut app = App::new(Seed {
@@ -380,6 +394,7 @@ fn paint(terminal: &mut Term, app: &mut App) -> Result<()> {
     queue_sync(terminal, true)?;
     terminal.draw(|frame| {
         app.draw(frame);
+        theme::output().apply(frame.buffer_mut());
         app.encode_links(frame.buffer_mut());
     })?;
     queue_sync(terminal, false)?;
@@ -879,6 +894,7 @@ async fn run(
     };
     let columns = terminal.size().map(|size| size.width).unwrap_or(100);
     drop(terminal);
+    guard.report_later();
     drop(guard);
     let errors = name_errors
         .into_iter()
@@ -889,6 +905,7 @@ async fn run(
                 .map(|error| format!("selection not saved: {error}")),
         );
     write_scrollback(&mut app, columns, errors);
+    term::report_panics();
     Ok(final_session)
 }
 
@@ -932,7 +949,7 @@ fn write_scrollback(app: &mut App, columns: u16, errors: impl IntoIterator<Item 
             if row.line.links.is_empty() {
                 let _ = term::write_row(&mut out, row.bar, &row.line);
             } else if let Ok(bytes) =
-                bruh_tui::kit::encode_row(row.line.clone(), columns.saturating_sub(2))
+                bruh_tui::kit::encode_row(adapted(&row.line), columns.saturating_sub(2))
             {
                 let _ = term::write_gutter(&mut out, row.bar);
                 let _ = out.write_all(&bytes);
@@ -948,6 +965,17 @@ fn write_scrollback(app: &mut App, columns: u16, errors: impl IntoIterator<Item 
     // footers' and the status bar's.
     let _ = writeln!(out);
     let _ = out.flush();
+}
+
+/// A row's colours for this terminal, for writers that encode it themselves.
+fn adapted(row: &bruh_tui::kit::OutputRow) -> bruh_tui::kit::OutputRow {
+    let output = theme::output();
+    let mut row = row.clone();
+    row.line.style = output.style(row.line.style);
+    for span in &mut row.line.spans {
+        span.style = output.style(span.style);
+    }
+    row
 }
 
 #[cfg(test)]

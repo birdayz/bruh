@@ -1,0 +1,32 @@
+
+                                      bruh
+                   : commands     Ctrl-S sessions     F1 keys
+▎
+▎ Message bruh
+▎
+ idle  mock/mock-1 ❯ /work                                          0↑ 0↓  ·  0
+--- styles
+ 8  38..42  #c0caf5 on Reset bold
+10  19..20  #7aa2f7 on Reset
+10  20..34  #7d89b0 on Reset
+10  34..40  #7aa2f7 on Reset
+10  40..54  #7d89b0 on Reset
+10  54..56  #7aa2f7 on Reset
+10  56..61  #7d89b0 on Reset
+20   0..1   #7aa2f7 on #24283b
+20   1..79  Reset on #24283b
+21   0..1   #7aa2f7 on #24283b
+21   1..2   Reset on #24283b
+21   2..14  #7d89b0 on #24283b
+21  14..79  Reset on #24283b
+22   0..1   #7aa2f7 on #24283b
+22   1..79  Reset on #24283b
+23   0..6   #1a1b26 on #7da159 bold
+23   7..11  #9aa5ce on Reset
+23  11..12  #7d89b0 on Reset
+23  12..18  #c0caf5 on Reset
+23  18..21  #7d89b0 on Reset
+23  21..26  #9aa5ce on Reset
+23  68..73  #9aa5ce on Reset
+23  73..78  #7d89b0 on Reset
+23  78..79  #9aa5ce on Reset
