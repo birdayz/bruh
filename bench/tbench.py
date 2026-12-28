@@ -278,7 +278,17 @@ def check_run_binary(manifest: dict[str, Any], env: dict[str, str]) -> str | Non
     expected = (manifest.get("bruh_binary") or {}).get("sha256")
     if not expected:
         return None  # the run didn't record a default build (e.g. all arms are pinned)
-    # Harbor fills missing variables from .env.local, but leaves set ones alone.
+    if "BRUH_BINARY" not in env:
+        dotenv = ROOT / ".env.local"
+        if dotenv.is_file():
+            from dotenv import dotenv_values  # installed with Harbor
+
+            if "BRUH_BINARY" in dotenv_values(dotenv, interpolate=False):
+                return (f"{dotenv} defines BRUH_BINARY. Earlier trials may have used that binary "
+                        "instead of the one recorded in the manifest. Verify the prior trial binary "
+                        "before resuming with an explicit shell BRUH_BINARY matching the recorded "
+                        "digest, or start a fresh run with an explicit override.")
+    # Prevent Harbor from filling in the key after this check.
     env.setdefault("BRUH_BINARY", "")
     # Check what the formerly default arms will actually upload. An override
     # supplied on resume is fine only if it points to the original build.

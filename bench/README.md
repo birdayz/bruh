@@ -249,10 +249,12 @@ runs only the rest. For runs using the default binary, including the compactor
 suites, keep the original `bench/dist/bruh` throughout the run. The runner
 checks the recorded digest before each Harbor job, including on resume, but
 cannot detect a replacement inside an active job. Restore the original build
-if the check fails. Runs with a recorded digest ignore `BRUH_BINARY` from
-Harbor's `.env.local`; explicit arm and shell overrides still take precedence
-and a shell override for a previously default arm must match the recorded
-digest. Runs started with a nonempty shell `BRUH_BINARY` remain exempt from
+if the check fails. If Harbor's `.env.local` defines `BRUH_BINARY` and the
+shell leaves it unset, runs with a recorded digest refuse to launch: earlier
+trials may have used the dotenv binary instead. Verify the prior build before
+resuming with an explicit shell override that matches the recorded digest;
+otherwise start a fresh run with an explicit override. Runs started with a
+nonempty shell `BRUH_BINARY` remain exempt from
 default-build checks, even if an arm opts back into the default with an empty
 arm-local value. The Claude-subscription arms using the default binary
 require a build with `BRUH_BUILD_EXTRAS`.

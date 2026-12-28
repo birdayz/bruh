@@ -518,6 +518,44 @@ class Execute(unittest.TestCase):
                     tbench.cmd_resume(args)
                 harbor.assert_not_called()
 
+    @unittest.skipUnless(importlib.util.find_spec("dotenv"), "needs python-dotenv (Harbor dependency)")
+    def test_resume_rejects_an_ambiguous_legacy_dotenv_binary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            binary = repo / "bruh"
+            binary.write_bytes(b"default build")
+            alternate = repo / "alternate"
+            alternate.write_bytes(b"dotenv build")
+            (repo / ".env.local").write_text("export BRUH_BINARY='alternate'\n")
+            (repo / "manifest.json").write_text(json.dumps({
+                "jobs": ["job"], "suite": "core", "model": "anthropic/test", "effort": "medium",
+                "attempts": 1, "source": {"commit": "abc"}, "dataset": {"name": "tb", "version": "sha256:x"},
+                "arms": {"bruh": {"agent": "bench.harbor.bruh_agent:Bruh"}},
+                "bruh_binary": {"sha256": tbench.binary_digest(binary)},
+            }))
+            args = argparse.Namespace(run=str(repo), prune=False, lanes=None, allow_key_in_guest=True)
+            with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}, clear=True), \
+                 mock.patch.object(tbench, "ROOT", repo), \
+                 mock.patch.object(tbench, "BINARY", binary), \
+                 mock.patch.object(tbench, "docker_images", return_value={}), \
+                 mock.patch.object(tbench, "harbor", return_value=0) as harbor, \
+                 mock.patch.object(tbench, "append_ledger"), \
+                 mock.patch("builtins.print"):
+                with self.assertRaisesRegex(
+                    SystemExit, r"\.env\.local defines BRUH_BINARY.*Verify the prior trial binary"
+                ):
+                    tbench.cmd_resume(args)
+                self.assertNotIn("BRUH_BINARY", os.environ)
+                harbor.assert_not_called()
+                with mock.patch.dict(os.environ, {"BRUH_BINARY": alternate.name}):
+                    with self.assertRaisesRegex(SystemExit, "alternate has SHA-256"):
+                        tbench.cmd_resume(args)
+                    harbor.assert_not_called()
+                with mock.patch.dict(os.environ, {"BRUH_BINARY": binary.name}):
+                    self.assertEqual(tbench.cmd_resume(args), 0)
+                harbor.assert_called_once()
+                self.assertEqual(harbor.call_args.args[1]["BRUH_BINARY"], binary.name)
+
     def test_shell_binary_exempts_runs_with_an_arm_using_the_default(self):
         cfg = {**Parts.CFG, "arms": {**Parts.CFG["arms"], "default": {
             "agent": "bench.harbor.bruh_agent:Bruh", "env": {"BRUH_BINARY": ""},
