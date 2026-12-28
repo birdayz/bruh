@@ -558,8 +558,8 @@ env = { BRUH_PROVIDER = "claude-subscription/default" }
 # Compactor hill climb (bench/hillclimb/compactor.md): Sonnet 5.6 at medium on
 # the DeepSWE tasks of script-tune-x2 whose median peak context in hc7 was over
 # ~115k (those with no pass in six hc7 trials left out), compacting at 100k
-# measured input so that every trial compacts at least once and the summary's
-# quality decides what follows.
+# measured input to expose compaction before the task ends; some trials can
+# still finish below the cap.
 [suites.cmp-tune]
 dataset = "hlb-deepswe"
 tasks = ["scriggo-method-declarations", "dynamodb-toolbox-lazy-recursive-schemas", "wasmi-trap-coredumps", "dynamodb-toolbox-conditional-attribute-requirements", "boa-hierarchical-evaluation-cancellation", "expr-try-catch-errors", "python-statemachine-state-data-scoping", "opa-template-string-reconstruction", "koota-composite-trait-aspects", "optique-conditional-option-dependencies", "koota-deferred-mutation-buffer", "sqlite-utils-safe-import-checkpoints", "arcane-drift-detection-baselines", "effect-sse-httpapi-streaming", "eicrud-keyset-pagination-cursor", "pebble-durability-wait-apis", "valibot-recursive-schema-composition", "query-persist-restored-query-state", "happy-dom-abort-pending-body-reads", "prometheus-transactional-reload-status"]

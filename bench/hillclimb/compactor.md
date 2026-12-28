@@ -113,10 +113,11 @@ The paired report includes loop and auxiliary tokens; uncached means input
 minus cache reads (including cache writes). Steps count loop model calls.
 Checkpoint chars are the median length of committed checkpoint messages,
 including any files and ledger, and cache hit is the mean read fraction over
-summary calls (no call is not a cache miss). Re-reads and repeated full-file
-writes after the first compaction are lower bounds from the execution trace:
-reads cover file tools and simple shell reads, rewrites repeated full writes
-via `write` or `write.json`, not arbitrary shell commands.
+summary calls (no call is not a cache miss). Re-read attempts after the first
+compaction match file paths from earlier attempts; failed reads can count on
+either side. The trace covers file tools and simple shell reads. Rewrites
+count repeated successful full writes via `write` or `write.json`, not
+arbitrary shell commands.
 
 Run `20261227-123445-cmp-tune4-r4` stopped after task 6, with six complete
 blocks (48 scored trials) and no leftover trial containers. At the five-task
@@ -124,7 +125,7 @@ checkpoint, seven arms had passed all five and mask-first was the only arm
 cheaper than control. We kept the running sixth block, then reduced the
 follow-up from the planned k=2 shortlist to two arms at k=1 to fit quota.
 
-| Arm | Pass | +/− tasks | Input | Uncached | Output | API $ | Steps | Compactions | Re-reads | Rewrites | Checkpoint chars | Summary cache hit |
+| Arm | Pass | +/− tasks | Input | Uncached | Output | API $ | Steps | Compactions | Re-read attempts | Rewrites | Checkpoint chars | Summary cache hit |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | control | 5/6 | +0/−0 | 2774.4k | 376.1k | 87.5k | 3.44 | 43.5 | 2.67 | 8.50 | 0.33 | 7316 | 91.9% |
 | tail-large | 5/6 | +0/−0 | 3127.3k | 381.8k | 89.0k | 3.59 | 43.3 | 2.83 | 9.33 | 0.00 | 7569 | 90.3% |
@@ -136,10 +137,14 @@ follow-up from the planned k=2 shortlist to two arms at k=1 to fit quota.
 | summary-large-tail | 4/6 | +0/−1 | 2724.8k | 405.5k | 93.7k | 3.62 | 36.2 | 2.67 | 8.67 | 0.00 | 7246 | 89.5% |
 
 Mask-first matched control on the same five tasks, with 19% less mean input,
-9% lower estimated API cost and about five more re-reads per trial. Reground
-and tail-reground-mask each gained one pass, both on the same sixth task,
-at higher average cost. There is no winner from a single attempt on six
-paired tasks. The defaults stay unchanged.
+9% lower estimated API cost (ratio 0.91×, 95% task-bootstrap interval
+0.77–1.07×) and about five more re-read attempts per trial. Reground and
+tail-reground-mask each gained one pass on the same sixth task, at higher
+average cost. The paired pass intervals from `compare_arms.py` are +16.7
+points [0, +50] for those two arms, −16.7 [−50, 0] for summary-large-tail,
+and 0 [0, 0] for the other arms (no discordant passes; not proof of
+equivalence). There is no winner on six tasks at k=1. The defaults stay
+unchanged.
 
 ### Round 5: mask-first versus control (4a220c8f)
 
@@ -152,9 +157,12 @@ and increase in re-reads generalize to different tune tasks, and checks for
 any loss of pass rate. It does not replace the natural-trigger holdout.
 
 All 14 blocks completed (28 scored trials, no leftover containers); weekly
-usage was 83.4% after the run. Results on the same 14 tasks for both arms:
+usage was 83.4% after the run. Two control trials did not compact
+(`happy-dom-abort-pending-body-reads` and `prometheus-transactional-reload-status`),
+so the primary comparison is by task, not by whether compaction happened.
+Results on the same 14 tasks for both arms:
 
-| Arm | Pass | +/− tasks | Input | Uncached | Output | API $ | Steps | Compactions | Re-reads | Rewrites | Checkpoint chars | Summary cache hit |
+| Arm | Pass | +/− tasks | Input | Uncached | Output | API $ | Steps | Compactions | Re-read attempts | Rewrites | Checkpoint chars | Summary cache hit |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | control | 12/14 | +0/−0 | 1404.2k | 185.2k | 55.3k | 1.89 | 24.9 | 1.07 | 1.29 | 0.57 | 6019 | 90.4% |
 | mask-first | 10/14 | +1/−3 | 1044.0k | 159.2k | 46.8k | 1.56 | 19.6 | 1.14 | 1.71 | 0.86 | 5153 | 96.0% |
@@ -170,6 +178,15 @@ at steps 9 and 14, and missed the failing completion-suggestion case in its
 step-16 test. The verifier then failed inside that same guard's call to
 `option.complete` (35/36 new tests passed; all 2034 existing tests passed).
 
-Decision: do not promote mask-first. Re-reads and repeated full-file writes
-also increased. No new default and no 366k confirmation of this candidate;
-this run did not clear the pass guard.
+The paired pass difference was −14.3 points (95% task-bootstrap interval
+−42.9 to +14.3, sign-test p=0.625). The API cost ratio including auxiliary
+calls was 0.83× [0.75, 0.91]. Pooled over both rounds on all 20 tasks, the
+comparison is 15/20 versus 17/20, −10 points [−30, +10]; total input ratio
+0.77× [0.65, 0.93], API cost ratio 0.86× [0.78, 0.95], using the same paired
+task bootstrap as `compare_arms.py`. The pool includes the screening data
+that selected mask-first; it is not independent confirmation.
+
+Decision: do not promote mask-first. The observed pass loss is inconclusive,
+not a demonstrated regression, but the arm has not shown a clear win under
+the pass-rate goal. Re-read attempts and repeated full-file writes increased.
+Keep the default; do not advance this candidate to a 366k held-out run.

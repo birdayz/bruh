@@ -104,13 +104,14 @@ def trial(d):
         cfg = res.get('config') or {}
     env = ((cfg.get('agent') or {}).get('env') or {})
     arm = env.get('BENCH_ARM') or (cfg.get('agent') or {}).get('name')
-    task = (res.get('task_name') or os.path.basename(d).split('__')[0]).split('/')[-1]
+    task_name = res.get('task_name') or os.path.basename(d).split('__')[0]
     vr = res.get('verifier_result') or {}
-    reward = ((vr.get('rewards') or {}).get('reward'))
+    reward = (vr.get('rewards') or {}).get('reward') if res.get('reward_valid') is not False else None
     exc = res.get('exception_info')
     main = dict.fromkeys(('input', 'cached_input', 'cache_write', 'output'), 0)
     aux = dict(main)
-    t = dict(dir=d, arm=arm, task=task, reward=reward,
+    t = dict(dir=d, arm=arm, task=task_name.split('/')[-1],
+             task_key=(task_name, res.get('task_checksum')), trial_id=res.get('id'), reward=reward,
              exception=(exc or {}).get('exception_type') if exc else None,
              steps=0, compactions=0, summary_chars=[], aux_hit=[], aux_input=[],
              aux_ms=[], aux_errors=0, steps_after=0, peak=0,
@@ -197,6 +198,7 @@ def trial(d):
 
 def load(runs):
     out = []
+    seen = set()
     for r in runs:
         for res in glob.glob(os.path.join(r, '*', '*', 'result.json')) + glob.glob(os.path.join(r, '*', 'result.json')):
             d = os.path.dirname(res)
@@ -204,7 +206,10 @@ def load(runs):
                 continue
             t = trial(d)
             if t:
-                out.append(t)
+                key = ('id', t['trial_id']) if t['trial_id'] else ('path', os.path.realpath(res))
+                if key not in seen:
+                    seen.add(key)
+                    out.append(t)
     return out
 
 
@@ -214,11 +219,11 @@ def mean(xs):
 
 
 def paired(trials, arms, k):
-    """One common set of complete task blocks; each task gets equal weight."""
+    """Complete blocks weight tasks equally for trial means; summary statistics pool calls."""
     by_task = collections.defaultdict(lambda: collections.defaultdict(list))
     for t in trials:
         if t['arm'] in arms and t['reward'] is not None:
-            by_task[t['task']][t['arm']].append(t)
+            by_task[t['task_key']][t['arm']].append(t)
     complete = [b for b in by_task.values() if all(len(b[a]) == k for a in arms)]
     print(f'{len(complete)} complete paired tasks at k={k}; {len(by_task)} with any scored trial.')
     print('Scored trials with journals (including incomplete blocks): ' + ', '.join(
@@ -226,7 +231,7 @@ def paired(trials, arms, k):
     if not complete:
         return
     columns = ('Arm', 'Pass', '+/− tasks', 'Input', 'Uncached', 'Output', 'API $', 'Steps',
-               'Compactions', 'Re-reads', 'Rewrites', 'Checkpoint chars', 'Summary cache hit')
+               'Compactions', 'Re-read attempts', 'Rewrites', 'Checkpoint chars', 'Summary cache hit')
     print('\n| ' + ' | '.join(columns) + ' |\n| ' + ' | '.join('---' for _ in columns) + ' |')
 
     def passes(v):
@@ -259,8 +264,8 @@ def main():
     parser.add_argument('--paired', action='store_true')
     parser.add_argument('-k', type=int, help='scored attempts per task and arm, for --paired')
     opts = parser.parse_args()
-    arms = opts.arms.split(',') if opts.arms else None
-    if opts.paired and (not arms or len(set(arms)) != len(arms) or not opts.k or opts.k < 1):
+    arms = [arm.strip() for arm in opts.arms.split(',')] if opts.arms else None
+    if opts.paired and (not arms or not all(arms) or len(set(arms)) != len(arms) or not opts.k or opts.k < 1):
         parser.error('--paired requires distinct --arms and a positive -k')
     ts = load(opts.runs)
     if arms:
