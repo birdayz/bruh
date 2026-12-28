@@ -415,7 +415,8 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>       image: projects/example-project/global/images/family/bruh-sandbox  # Example boot image.
 #>       disk_type: pd-balanced  # Persistent boot disk type.
 #>       disk_bytes: null  # Inherit the image or snapshot size. For a larger
-#>                         # boot disk, pass disk_bytes in whole GiB to compute.create.
+#>                         # boot disk, pass bytes in multiples of 1 GiB to
+#>                         # compute.create (e.g. disk_bytes: 21474836480 for 20 GiB).
 #>       network: bruh-sandboxes  # Name of the shared network.
 #>       subnetwork: example-subnet  # Existing subnet in the zone's region.
 #>       subnet_range: 10.210.0.0/24  # IPv4 range if creating the shared subnet.

@@ -91,22 +91,39 @@ async fn shipped_config_examples_pass_the_daemon_loader() {
         }
     }
     let tmp = tempfile::tempdir().unwrap();
+    let mut found_docker_snapshot_source = false;
     for (n, example) in reference_fragments(&reference_text()).iter().enumerate() {
         let path = tmp.path().join(format!("reference-example-{}.yaml", n + 1));
         std::fs::write(&path, example).unwrap();
-        assert_fresh_compute_examples(&load(&path).await);
+        found_docker_snapshot_source |= assert_fresh_compute_examples(&load(&path).await);
     }
+    assert!(
+        found_docker_snapshot_source,
+        "missing example-docker snapshot source"
+    );
 }
 
-fn assert_fresh_compute_examples(config: &Config) {
+fn assert_fresh_compute_examples(config: &Config) -> bool {
     use bruh_computers::ConfiguredProvider::*;
 
+    let mut found_docker_snapshot_source = false;
     for (name, provider) in &config.computer_providers {
         match provider {
-            Docker { docker } => assert!(
-                docker.snapshot.is_none(),
-                "{name}: create without a pinned snapshot"
-            ),
+            Docker { docker } => {
+                assert!(
+                    docker.snapshot.is_none(),
+                    "{name}: create without a pinned snapshot"
+                );
+                if name == "example-docker" {
+                    let filesystem = serde_yaml::to_value(&docker.filesystem).unwrap();
+                    assert_eq!(
+                        filesystem["type"].as_str(),
+                        Some("image"),
+                        "{name}: capture requires image-backed storage"
+                    );
+                    found_docker_snapshot_source = true;
+                }
+            }
             Substrate { substrate } => assert!(
                 substrate.snapshot.is_none() && substrate.sizing.is_none(),
                 "{name}: leave recorded values unset in the template"
@@ -137,6 +154,7 @@ fn assert_fresh_compute_examples(config: &Config) {
             Ssh { .. } | SandboxHost { .. } => {}
         }
     }
+    found_docker_snapshot_source
 }
 
 fn assert_recipe_defaults(recipe: &bruh_core::compaction::Config) {
