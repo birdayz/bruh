@@ -798,6 +798,56 @@ with open(sys.argv[2], 'w') as file:
             self.assertIn("retrying once", logged)
 
 
+    def test_stopping_kills_the_pipe_holding_build_group(self):
+        import fcntl
+        from concurrent.futures import ThreadPoolExecutor
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ready = Path(tmp) / "ready"
+            lock = Path(tmp) / "lock"
+            grandchild = """
+import fcntl, sys, time
+from pathlib import Path
+with open(sys.argv[2], 'w') as file:
+    fcntl.flock(file, fcntl.LOCK_EX)
+    Path(sys.argv[1]).touch()
+    time.sleep(20)
+"""
+            command = [sys.executable, "-c", """
+import subprocess, sys
+subprocess.Popen([sys.executable, '-c', *sys.argv[1:]])
+""", grandchild, str(ready), str(lock)]
+
+            def stop_once_the_grandchild_is_ready():
+                deadline = time.monotonic() + 5
+                while not ready.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(ready.exists(), "the pipe holder never started")
+                tbench.STOPPING.set()
+
+            try:
+                with ThreadPoolExecutor(1) as pool:
+                    stopper = pool.submit(stop_once_the_grandchild_is_ready)
+                    done = tbench.run_docker_group(command, timeout=8)
+                    stopper.result()
+            finally:
+                tbench.STOPPING.clear()
+            self.assertEqual(done.returncode, 128 + tbench.signal.SIGTERM)
+            self.assertEqual(done.stderr, "the run is stopping")
+            # killpg sends the signal before context exit but the kernel can
+            # finish tearing down the grandchild just after the leader is reaped.
+            with lock.open() as file:
+                deadline = time.monotonic() + 2
+                while True:
+                    try:
+                        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            self.fail("the grandchild still holds the lock after STOPPING")
+                        time.sleep(0.01)
+
+
 class PullImage(unittest.TestCase):
     def run_pulls(self, outcomes):
         calls, sleeps = [], []

@@ -494,7 +494,7 @@ app()
 """
 
 
-# Set when the run is being stopped (SIGTERM, see execute): no harbor starts after
+# Set on SIGINT or SIGTERM (see stop_on_signal): no harbor starts after
 # it, and one that started as it was set is stopped like the ones before it.
 STOPPING = threading.Event()
 
@@ -1202,7 +1202,8 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
                 with READY_IMAGE_LOCK:
                     prune(run_dir / name, before)
                     if manifest.get("ready"):
-                        # Rebuilding a chunk overlaps the other lane's trials.
+                        # A full sweep would otherwise keep ~1.7 GB per task for the
+                        # next one; rebuilding a chunk overlaps the other lane's trials.
                         with lock:
                             mine = (manifest.get("ready_images") or {}).get("images", {})
                             job_tasks = {t.split("/")[-1] for t in
