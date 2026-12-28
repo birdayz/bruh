@@ -137,9 +137,10 @@ follow-up from the planned k=2 shortlist to two arms at k=1 to fit quota.
 | checkpoint-tail | 5/6 | +0/−0 | 3103.7k | 412.7k | 89.0k | 3.69 | 41.3 | 2.83 | 8.17 | 0.00 | 11309 | 93.4% |
 | summary-large-tail | 4/6 | +0/−1 | 2724.8k | 405.5k | 93.7k | 3.62 | 36.2 | 2.67 | 8.67 | 0.00 | 7246 | 89.5% |
 
-Mask-first matched control on the same five tasks, with 19% less mean input,
-9% lower estimated API cost (ratio 0.91×, 95% task-bootstrap interval
-0.77–1.07×) and about five more re-read attempts per trial. Reground and
+The two arms passed the same five of six tasks. Across all six paired tasks,
+mask-first used 19% less mean input and 9% lower estimated API cost (ratio
+0.91×, 95% task-bootstrap interval 0.77–1.07×), with about five more
+cross-boundary re-read attempts per trial. Reground and
 tail-reground-mask each gained one pass on the same sixth task, at higher
 average cost. The paired pass intervals from `compare_arms.py` are +16.7
 points [0, +50] for those two arms, −16.7 [−50, 0] for summary-large-tail,
