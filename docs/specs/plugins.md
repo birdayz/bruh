@@ -440,9 +440,25 @@ percentage matters for them as much as for tokens: the default engine resends
 the conversation, images included, so it has to run while that request still
 fits. Its recent suffix counts image bytes, so the images that survive are the
 newest exchange's. Automatic compaction that cannot reduce history stops with
-an actionable error when a level has reached its full limit — the window, the
-image count or the request size — instead of sending another known-over-limit
-request.
+an actionable error when the context window or request size has reached its
+full limit, except that request size can be checked after the image backstop
+when count also overflows.
+
+**Image-count backstop.** For every provider that declares an image-count
+limit, core checks the final fitted ordinary request after compaction, even
+if it left history unchanged. At the exact limit no omission is needed.
+Above it, irreducible image-count overflow no longer stops the turn: core
+omits only tool-result images, oldest first, on the outgoing copy. It may
+trim images even within the newest retained result. It replays admissions in
+order: each crossing of the limit cuts the count back to the default trigger's
+share (rounded down), then admits the remaining images until the next crossing.
+This batches cuts so an unchanged prefix is not rewritten for every additional image. Call IDs, result
+text, and all other inputs are preserved; core annotates the affected results
+and emits a notice with the omitted count. Neither live history nor the journal
+receives that projection. A provider with a byte limit still gets a byte
+check after fitting the count, with notices, JSON escaping, and room for
+provider framing. If the estimated size exceeds the byte limit, core stops
+locally with advice to split the input rather than silently dropping more.
 
 One step can still carry history past a limit — a model reading two dozen large
 images at once — and a summary request that resends it would break the same

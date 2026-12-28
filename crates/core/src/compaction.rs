@@ -954,18 +954,21 @@ impl Level {
     }
 }
 
-/// Everything automatic compaction watches, the token level first: the last
-/// measured input against the window, and the request about to be sent against the provider's request
-/// limits. The request levels are counted from this call, so unlike the token
-/// level they are never stale.
-fn levels(call: &ModelCall, history: &[Item]) -> [Level; 3] {
-    let images = history
+fn image_count(items: &[Item]) -> u64 {
+    items
         .iter()
         .map(|item| match item {
             Item::ToolResult { images, .. } => images.len() as u64,
             _ => 0,
         })
-        .sum();
+        .sum()
+}
+
+/// Everything automatic compaction watches, the token level first: the last
+/// measured input against the window, and the request about to be sent against the provider's request
+/// limits. The request levels are counted from this call, so unlike the token
+/// level they are never stale.
+fn levels(call: &ModelCall, history: &[Item]) -> [Level; 3] {
     let info = call.model_info;
     [
         Level {
@@ -975,7 +978,7 @@ fn levels(call: &ModelCall, history: &[Item]) -> [Level; 3] {
         },
         Level {
             name: "image count",
-            used: Some(images),
+            used: Some(image_count(history)),
             limit: info.request_limits.images,
         },
         Level {
@@ -999,7 +1002,7 @@ fn levels(call: &ModelCall, history: &[Item]) -> [Level; 3] {
 /// provider demotes foreign reasoning to its text — so it does not count.
 /// Counting another provider's encrypted reasoning made a session switched
 /// mid-way measure half again its real size; without it, every session in the lab was
-/// within 2.1% of the body actually sent, and never under it. Matched by model
+/// within 2.1% of the body actually sent in that sample. Matched by model
 /// rather than provider name, so a payload tagged under a provider's former
 /// name still counts.
 #[cfg(test)]
@@ -1030,6 +1033,31 @@ pub(crate) fn request_bytes_of(
     (system.len() + history + tools) as u64
 }
 
+/// A conservative estimate when the ordinary backstop would otherwise turn
+/// a byte refusal into permission to send. Keep the existing trigger estimate
+/// calibrated for routine compaction (which already reserves a percentage of
+/// the limit); add JSON escaping and framing headroom only to this final check.
+/// This is not a provider serialization; only the image count is exact here.
+fn fitted_request_bytes(
+    model: &str,
+    system: &str,
+    items: &[Item],
+    tools: &[crate::provider::ToolSpec],
+    images: u64,
+) -> u64 {
+    use crate::item::json_bytes;
+    let escaping = json_bytes(&system) - system.len()
+        + tools
+            .iter()
+            .map(|tool| {
+                json_bytes(&tool.name) - tool.name.len() + json_bytes(&tool.description)
+                    - tool.description.len()
+            })
+            .sum::<usize>();
+    let framing = 1024 + 128 * (items.len() as u64 + tools.len() as u64 + images);
+    request_bytes_of(model, system, items, tools) + escaping as u64 + framing
+}
+
 /// How much of a request limit an auxiliary request may fill: the estimate is
 /// within a few percent of the wire, and over it rather than under.
 const AUXILIARY_PERCENT: u64 = 95;
@@ -1054,13 +1082,7 @@ pub(crate) fn fit_auxiliary(
 ) -> Vec<Item> {
     let target = |limit: Option<u64>| limit.map(|l| l * AUXILIARY_PERCENT / 100);
     let (images_max, bytes_max) = (target(limits.images), target(limits.bytes));
-    let mut images: u64 = items
-        .iter()
-        .map(|item| match item {
-            Item::ToolResult { images, .. } => images.len() as u64,
-            _ => 0,
-        })
-        .sum();
+    let mut images = image_count(&items);
     let mut bytes = request_bytes_of(model, system, &items, tools);
     let fits = |images: u64, bytes: u64| {
         images_max.is_none_or(|max| images <= max) && bytes_max.is_none_or(|max| bytes <= max)
@@ -1087,6 +1109,58 @@ pub(crate) fn fit_auxiliary(
         }
     }
     items
+}
+
+/// Apply the hard image-count bound to the fitted ordinary request, not the
+/// conversation. Tool results are currently the only image-bearing items.
+pub(crate) fn fit_ordinary_images(
+    items: &mut [Item],
+    model: &str,
+    system: &str,
+    tools: &[crate::provider::ToolSpec],
+    limits: crate::provider::RequestLimits,
+) -> Result<u64> {
+    let Some(max) = limits.images else {
+        return Ok(0);
+    };
+    let count = image_count(items);
+    if count <= max {
+        return Ok(0);
+    }
+
+    // Replay the cuts from history, not from a mutable counter. On crossing
+    // the limit, drop enough to return to the default trigger's share. The
+    // same oldest prefix stays omitted until the next crossing.
+    let target = (u128::from(max) * u128::from(DEFAULT_TRIGGER_PERCENT) / 100) as u64;
+    let batch = max - target + 1;
+    let omitted = (count - max).div_ceil(batch) * batch;
+    let mut left = omitted;
+    for item in items.iter_mut() {
+        if left == 0 {
+            break;
+        }
+        if let Item::ToolResult { images, output, .. } = item {
+            let drop = left.min(images.len() as u64);
+            if drop > 0 {
+                images.drain(..drop as usize);
+                output.make_mut().push_str(&format!(
+                    "\n[images omitted: {drop}; provider request limit. Re-read the files if needed.]"
+                ));
+                left -= drop;
+            }
+        }
+    }
+    debug_assert_eq!(left, 0);
+    debug_assert!(image_count(items) <= max);
+    if limits
+        .bytes
+        .is_some_and(|max| fitted_request_bytes(model, system, items, tools, count - omitted) > max)
+    {
+        anyhow::bail!(
+            "request still exceeds the request size limit after fitting images; split the latest input/tool output"
+        );
+    }
+    Ok(omitted)
 }
 
 #[async_trait]
@@ -1116,13 +1190,27 @@ impl ModelInterceptor for CompactorInterceptor {
                 .filter(|history| history != &call.history);
             if let Some(history) = history {
                 call.history = history;
-            } else if let Some(level) = levels(&call, &sent).iter().find(|level| level.reaches(100))
-            {
-                anyhow::bail!(
-                    "automatic compaction could not reduce history at the {} limit; \
-                     reduce the latest input/tool output or start a new session",
-                    level.name
-                );
+            } else {
+                let [context, _, bytes] = levels(&call, &sent);
+                let count_overflows = call
+                    .model_info
+                    .request_limits
+                    .images
+                    .is_some_and(|max| image_count(&sent) > max);
+                let blocking = if context.reaches(100) {
+                    Some(context)
+                } else if !count_overflows && bytes.reaches(100) {
+                    Some(bytes)
+                } else {
+                    None
+                };
+                if let Some(level) = blocking {
+                    anyhow::bail!(
+                        "automatic compaction could not reduce history at the {} limit; \
+                         reduce the latest input/tool output or start a new session",
+                        level.name
+                    );
+                }
             }
         }
         next.run(call).await
@@ -2787,6 +2875,8 @@ mod tests {
             bytes: None,
             ..Default::default()
         };
+        assert!(!interceptor.should_compact(&with_images(23, 1, images(30))));
+        assert!(interceptor.should_compact(&with_images(24, 1, images(30))));
         assert!(!interceptor.should_compact(&with_images(79, 1, images(100))));
         assert!(interceptor.should_compact(&with_images(80, 1, images(100))));
 
@@ -2808,6 +2898,92 @@ mod tests {
             !interceptor.should_compact(&with_images(500, 500, Default::default())),
             "a provider without request limits never compacts for them"
         );
+    }
+
+    #[test]
+    fn image_backstop_reuses_its_oldest_cut_until_the_next_crossing() {
+        let limits = crate::provider::RequestLimits {
+            images: Some(30),
+            ..Default::default()
+        };
+        let project = |count| {
+            let mut req = with_images(count, 100, limits);
+            let omitted = fit_ordinary_images(
+                &mut req.history,
+                &req.model,
+                &req.system,
+                &req.tools,
+                limits,
+            )
+            .unwrap();
+            (req.history, omitted)
+        };
+        let (first, omitted) = project(31);
+        assert_eq!(omitted, 7);
+        let (extended, omitted) = project(37);
+        assert_eq!(omitted, 7);
+        assert_eq!(first, extended[..31]);
+        let (next, omitted) = project(38);
+        assert_eq!(omitted, 14);
+        assert_eq!(image_count(&next), 24);
+    }
+
+    #[test]
+    fn image_backstop_checks_request_bytes_after_adding_notices() {
+        let limits = crate::provider::RequestLimits {
+            images: Some(30),
+            ..Default::default()
+        };
+        let mut req = with_images(33, 3000, limits);
+        let original = request_bytes(&req);
+        let mut items = req.history.clone();
+        let project = |items: &mut [Item], bytes| {
+            fit_ordinary_images(
+                items,
+                &req.model,
+                &req.system,
+                &req.tools,
+                crate::provider::RequestLimits {
+                    bytes: Some(bytes),
+                    ..limits
+                },
+            )
+        };
+        assert_eq!(project(&mut items, original - 1000).unwrap(), 7);
+        let fitted = fitted_request_bytes(&req.model, &req.system, &items, &req.tools, 26);
+        let err = project(&mut req.history.clone(), fitted - 1).unwrap_err();
+        assert!(err.to_string().contains("request size limit"));
+        assert_eq!(project(&mut req.history, fitted).unwrap(), 7);
+    }
+
+    #[test]
+    fn image_backstop_counts_escaped_system_text_against_the_byte_limit() {
+        let mut call = with_images(33, 1000, Default::default());
+        call.system = "\\".repeat(15_000);
+        let model = call.model.clone();
+        let system = call.system.clone();
+        let tools = call.tools.clone();
+        let mut fitted = call.history.clone();
+        let limits = crate::provider::RequestLimits {
+            images: Some(30),
+            ..Default::default()
+        };
+        fit_ordinary_images(&mut fitted, &model, &system, &tools, limits).unwrap();
+        // The raw-text estimate passes, but the JSON-escaped prompt alone is
+        // 15 KB larger, even before framing.
+        let raw_estimate = request_bytes_of(&model, &system, &fitted, &tools);
+        let err = fit_ordinary_images(
+            &mut call.history,
+            &model,
+            &system,
+            &tools,
+            crate::provider::RequestLimits {
+                bytes: Some(raw_estimate + 1),
+                ..limits
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("request size limit"));
     }
 
     /// Text alone can fill a request too: a huge tool output weighs the same

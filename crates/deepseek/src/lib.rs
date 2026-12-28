@@ -17,8 +17,8 @@ use async_trait::async_trait;
 use bruh_core::event::EventTx;
 use bruh_core::headers::HeaderTemplates;
 use bruh_core::provider::{
-    EffortOptions, Interrupted, Provider, Request, Response, ResponseFailure, RetryDeadline,
-    is_retryable_interrupted, parse_retry_after_secs, retry_deadline, sse,
+    EffortOptions, Interrupted, Provider, Request, RequestLimits, Response, ResponseFailure,
+    RetryDeadline, is_retryable_interrupted, parse_retry_after_secs, retry_deadline, sse,
 };
 use futures_util::StreamExt;
 
@@ -306,6 +306,26 @@ impl Provider for DeepSeek {
         match self.model(model).await {
             Some(entry) => entry.window.or(Some(FALLBACK_WINDOW)),
             None => model.starts_with("deepseek").then_some(FALLBACK_WINDOW),
+        }
+    }
+
+    /// DeepInfra rejected a capture-containing chat request with 33 images,
+    /// reporting a limit of 30. Acceptance exactly at the boundary is unverified.
+    async fn request_limits(&self, model: &str) -> RequestLimits {
+        let matches_route = model == "deepseek-ai/DeepSeek-V4.1-Flash"
+            && reqwest::Url::parse(&self.base_url).is_ok_and(|url| {
+                url.scheme() == "https"
+                    && url.host_str() == Some("api.deepinfra.com")
+                    && url.port().is_none()
+                    && url.path().trim_end_matches('/') == "/v1/openai"
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            });
+        RequestLimits {
+            images: matches_route.then_some(30),
+            ..Default::default()
         }
     }
 
@@ -708,6 +728,41 @@ mod tests {
         );
         assert_eq!(provider.shape("unlisted").await.max_output, Some(393_216));
         assert_eq!(DeepSeek::new().shape("unlisted").await.max_output, None);
+    }
+
+    #[tokio::test]
+    async fn image_limit_belongs_only_to_the_observed_route() {
+        const MODEL: &str = "deepseek-ai/DeepSeek-V4.1-Flash";
+        for (base, model, expected) in [
+            ("https://api.deepinfra.com/v1/openai", MODEL, Some(30)),
+            ("https://API.DEEPINFRA.COM:443/v1/openai/", MODEL, Some(30)),
+            (
+                "https://api.deepinfra.com/v1/openai",
+                "deepseek-flash",
+                None,
+            ),
+            (
+                "https://api.deepinfra.com/v1/openai",
+                "deepseek-ai/DeepSeek-V4-Flash",
+                None,
+            ),
+            ("https://api.deepinfra.com/v1/openai-proxy", MODEL, None),
+            (
+                "https://api.deepinfra.com.example.com/v1/openai",
+                MODEL,
+                None,
+            ),
+            ("https://api.deepinfra.com:444/v1/openai", MODEL, None),
+            ("http://api.deepinfra.com/v1/openai", MODEL, None),
+            (DEFAULT_BASE_URL, MODEL, None),
+        ] {
+            let limits = DeepSeek::new()
+                .with_base_url(base)
+                .request_limits(model)
+                .await;
+            assert_eq!(limits.images, expected, "{base} {model}");
+            assert!(limits.bytes.is_none());
+        }
     }
 
     #[test]

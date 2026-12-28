@@ -152,7 +152,10 @@ N images > limit", 101 on a 1M model are answered; a 32.25 MiB body is a 413 and
 a 31.75 MiB one is not. The 413 comes from the edge before the body is read, so
 invalid base64 is enough to measure it. Images are cheap in tokens and heavy in
 bytes: 83 contact sheets at 467k of a 1M window made every request a 413, which
-is why compaction watches these limits.
+is why compaction watches these limits. If compaction still leaves the ordinary
+request over its image-count limit, core omits the oldest tool images with
+notices on the outgoing copy. It leaves history intact and still stops locally
+if the fitted request exceeds the byte budget.
 
 Per image, core sends this provider copies fitted to 2576 pixels and 500 KB
 (`image_edge`, `image_bytes`). 2576 is the most any current model keeps,

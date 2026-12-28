@@ -26,6 +26,364 @@ impl SessionPlugin for GeneratedContext {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Captures;
+
+#[async_trait]
+impl Tool for Captures {
+    async fn run(&self, args: serde_json::Value, _: &ToolCtx) -> ToolOut {
+        use base64::Engine;
+        let count = args["count"].as_u64().unwrap() as u8;
+        let images = (0..count)
+            .map(|n| {
+                let pixels = image::RgbImage::from_pixel(1, 1, image::Rgb([n, 0, 0]));
+                let mut png = std::io::Cursor::new(Vec::new());
+                pixels.write_to(&mut png, image::ImageFormat::Png).unwrap();
+                crate::item::Image {
+                    media_type: "image/png".into(),
+                    data: base64::engine::general_purpose::STANDARD.encode(png.into_inner()),
+                }
+            })
+            .collect();
+        ToolOut::Done(Done::ok("read screenshot files").with_images(images))
+    }
+}
+
+fn install_captures(a: &Agent) {
+    a.tools
+        .register(
+            Arc::new(Captures),
+            ToolDef {
+                name: "captures".into(),
+                description: "read screenshots".into(),
+                parameters: serde_json::json!({"type":"object","properties":{"count":{"type":"integer"}},"required":["count"]}),
+                asyncness: Async::Never,
+                concurrency: Concurrency::Exclusive,
+            },
+        )
+        .unwrap();
+}
+
+fn captures(id: &str, count: usize) -> Item {
+    call(id, "captures", &format!(r#"{{"count":{count}}}"#))
+}
+
+fn carried(items: &[Item]) -> usize {
+    items
+        .iter()
+        .filter_map(|i| match i {
+            Item::ToolResult { images, .. } => Some(images.len()),
+            _ => None,
+        })
+        .sum()
+}
+
+fn assert_request_caps(p: &Script) {
+    for (i, request) in p.seen.lock().unwrap().iter().enumerate() {
+        let limit = if p.outputs.lock().unwrap()[i].tool_choice == ToolChoice::None {
+            28
+        } else {
+            30
+        };
+        assert!(carried(request) <= limit, "request {i} exceeded {limit}");
+    }
+}
+
+#[tokio::test]
+async fn irreducible_image_exchange_obeys_the_hard_bound_without_changing_history() {
+    for (count, limit, sent) in [
+        (33, None, 33), // Control: the fixture actually produces the rejected load.
+        (29, Some(30), 29),
+        (30, Some(30), 30),
+        (31, Some(30), 24),
+        (33, Some(30), 26),
+    ] {
+        let p = Script::new(vec![
+            vec![captures("many", count)],
+            vec![Item::assistant("done")],
+        ]);
+        p.request_limits.lock().unwrap().images = limit;
+        let mut a = agent(p.clone())
+            .with_plugin("compaction", crate::compaction::install)
+            .unwrap();
+        install_captures(&a);
+        let (tx, rx) = crate::event::channel();
+        a.run("look at the batch", &tx).await.unwrap();
+        assert_eq!(p.requests(), 2);
+        let req = p.request(1);
+        assert_eq!(carried(&req), sent);
+        assert_eq!(kinds(&req), ["user", "call", "result"]);
+        assert!(matches!(&req[2], Item::ToolResult { id, output, .. }
+            if id == "many" && output.starts_with("read screenshot files")
+                && output.contains("images omitted:") == (sent < count)));
+        assert_eq!(carried(a.items()), count);
+        assert!(
+            matches!(&a.items()[2], Item::ToolResult { output, .. } if output == "read screenshot files")
+        );
+        assert_eq!(drain(rx).iter().any(|e| matches!(e, Event::Notice { message, .. } if message.contains("Omitted 7 tool images"))), sent < count);
+        if limit.is_some() {
+            assert_request_caps(&p);
+        }
+    }
+}
+
+#[tokio::test]
+async fn image_backstop_runs_after_every_compaction_strategy() {
+    for (strategy, mask, changed, summary) in [
+        (StrategyName::Summary, None, true, true),
+        (StrategyName::Chunked, None, true, true),
+        (
+            StrategyName::Mask,
+            Some(crate::compaction::MaskSettings {
+                min_freed_percent: 100,
+                ..Default::default()
+            }),
+            true,
+            true,
+        ),
+        (
+            StrategyName::Mask,
+            Some(crate::compaction::MaskSettings {
+                min_freed_percent: 100,
+                fallback: None,
+            }),
+            false,
+            false,
+        ),
+        (
+            StrategyName::Mask,
+            Some(crate::compaction::MaskSettings {
+                min_freed_percent: 1,
+                fallback: None,
+            }),
+            true,
+            false,
+        ),
+    ] {
+        // 27 old images and 6 new images are in separate results in one
+        // parallel exchange. Compaction must keep that whole exchange.
+        let mut steps = vec![vec![captures("prior", 27), captures("new", 6)]];
+        if summary {
+            steps.push(vec![Item::assistant("checkpoint")]);
+        }
+        steps.push(vec![Item::assistant("done")]);
+        let p = Script::new(steps);
+        p.request_limits.lock().unwrap().images = Some(30);
+        let mut a = agent(p.clone())
+            .with_plugin("compaction", |host| {
+                crate::compaction::install_with_config(
+                    host,
+                    Config {
+                        strategy,
+                        strategies: StrategySettings {
+                            mask,
+                            ..Default::default()
+                        },
+                        checkpoint: CheckpointSettings {
+                            tail: Some(Some(TailSettings {
+                                items: 4,
+                                ..Default::default()
+                            })),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        install_captures(&a);
+        let prior = Item::ToolResult {
+            id: "old".into(),
+            output: "old output ".repeat(4_000).into(),
+            output_kind: Default::default(),
+            metadata: Default::default(),
+            is_error: false,
+            presentation: None,
+            synthetic: None,
+            elapsed: None,
+            images: Vec::new(),
+        };
+        a.seed_history(vec![Item::user("earlier work"), captures("old", 0), prior]);
+        let (tx, _rx) = crate::event::channel();
+        a.run("look at more screenshots", &tx).await.unwrap();
+        assert_request_caps(&p);
+        assert_eq!(p.requests(), 2 + usize::from(summary), "{strategy:?}");
+        if strategy == StrategyName::Summary {
+            assert_eq!(carried(&p.request(1)), 28);
+        }
+        let sent = p.request(p.requests() - 1);
+        assert_eq!(carried(&sent), 26);
+        assert!(
+            matches!(&sent[sent.len() - 2], Item::ToolResult { id, images, output, .. } if id == "prior" && images.len() == 20 && output.contains("images omitted: 7"))
+        );
+        assert!(
+            matches!(&sent[sent.len() - 1], Item::ToolResult { id, images, output, .. } if id == "new" && images.len() == 6 && output == "read screenshot files")
+        );
+        let prior_images = |items: &[Item]| {
+            items
+                .iter()
+                .find_map(|i| match i {
+                    Item::ToolResult { id, images, .. } if id == "prior" => Some(images.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(prior_images(&sent), prior_images(a.items())[7..]);
+        assert_eq!(carried(a.items()), 33);
+        assert_eq!(
+            a.records()
+                .iter()
+                .any(|r| matches!(r, SessionRecord::Compacted(_))),
+            changed
+        );
+    }
+}
+
+#[tokio::test]
+async fn provider_switch_and_replay_use_the_images_that_are_actually_available() {
+    let limited = Script::new(vec![
+        vec![captures("many", 33)],
+        vec![Item::assistant("done")],
+    ]);
+    limited.request_limits.lock().unwrap().images = Some(30);
+    let mut a = agent(limited.clone());
+    install_captures(&a);
+    let (tx, _rx) = crate::event::channel();
+    a.run("look at these", &tx).await.unwrap();
+    assert_request_caps(&limited);
+    assert_eq!(carried(a.items()), 33);
+
+    let unlimited = Script::new(vec![vec![Item::assistant("done")]]);
+    a.switch_provider(unlimited.clone()).unwrap();
+    a.run("look again", &tx).await.unwrap();
+    assert_eq!(carried(&unlimited.request(0)), 33);
+
+    let replay_provider = Script::new(vec![vec![Item::assistant("done")]]);
+    replay_provider.request_limits.lock().unwrap().images = Some(30);
+    let mut replayed = agent(replay_provider.clone());
+    let records = a
+        .records()
+        .iter()
+        .cloned()
+        .map(|record| match record {
+            SessionRecord::Item(item) => {
+                // Storage serializes each Item, whose image array is transient.
+                let persisted = serde_json::to_string(&item).unwrap();
+                assert!(!persisted.contains("images omitted:"));
+                SessionRecord::Item(serde_json::from_str(&persisted).unwrap())
+            }
+            other => other,
+        })
+        .collect();
+    replayed.resume(records).unwrap();
+    replayed.run("look after replay", &tx).await.unwrap();
+    assert_eq!(carried(&replay_provider.request(0)), 0);
+    assert_request_caps(&replay_provider);
+}
+
+#[tokio::test]
+async fn manual_compaction_fits_its_summary_and_keeps_original_exchange() {
+    let p = Script::new(vec![
+        vec![call("preliminary", "ping", "{}")],
+        vec![captures("many", 33)],
+        vec![Item::assistant("done")],
+        vec![Item::assistant("checkpoint")],
+    ]);
+    p.request_limits.lock().unwrap().images = Some(30);
+    let mut a = agent(p.clone())
+        .with_plugin("compaction", |host| {
+            crate::compaction::install_with_config(
+                host,
+                Config {
+                    checkpoint: CheckpointSettings {
+                        tail: Some(Some(TailSettings {
+                            items: 4,
+                            ..Default::default()
+                        })),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    install_captures(&a);
+    let (tx, _rx) = crate::event::channel();
+    a.run("check the screenshots", &tx).await.unwrap();
+    assert_eq!(carried(&p.request(2)), 26);
+    a.compact(&tx).await.unwrap();
+    assert_eq!(p.requests(), 4);
+    assert_request_caps(&p);
+    let summary = p.request(3);
+    assert_eq!(carried(&summary), 28);
+    assert!(summary.iter().any(
+        |i| matches!(i, Item::ToolResult { output, .. } if output.contains("an image was here"))
+    ));
+    assert_eq!(carried(a.items()), 33);
+}
+
+#[tokio::test]
+async fn mixed_limits_defer_byte_rejection_until_the_fitted_send() {
+    for (escaped, sends) in [("", true), ("\\", false)] {
+        let p = Script::new(vec![vec![Item::assistant("done")]]);
+        *p.request_limits.lock().unwrap() = crate::provider::RequestLimits {
+            images: Some(30),
+            bytes: Some(105_000),
+            ..Default::default()
+        };
+        let mut a = agent(p.clone())
+            .with_system(escaped.repeat(14_000))
+            .with_plugin("compaction", |host| {
+                crate::compaction::install_with_config(
+                    host,
+                    Config {
+                        strategy: StrategyName::Mask,
+                        strategies: StrategySettings {
+                            mask: Some(crate::compaction::MaskSettings {
+                                min_freed_percent: 100,
+                                fallback: None,
+                            }),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        a.seed_history(vec![
+            Item::user("old instruction"),
+            captures("many", 33),
+            Item::ToolResult {
+                id: "many".into(),
+                output: "read screenshots".into(),
+                output_kind: Default::default(),
+                metadata: Default::default(),
+                is_error: false,
+                presentation: None,
+                synthetic: None,
+                elapsed: None,
+                images: vec![
+                    crate::item::Image {
+                        media_type: "image/png".into(),
+                        data: "A".repeat(3300)
+                    };
+                    33
+                ],
+            },
+        ]);
+        let (tx, _rx) = crate::event::channel();
+        let result = a.run("look at the whole batch", &tx).await;
+        if sends {
+            result.unwrap();
+            assert_eq!(carried(&p.request(0)), 26);
+        } else {
+            assert!(format!("{:#}", result.unwrap_err()).contains("request size limit"));
+            assert_eq!(p.requests(), 0);
+        }
+        assert_eq!(carried(a.items()), 33);
+    }
+}
+
 /// The cap reaches a real run through the installed managed compactor: a
 /// measurement below 80% of the window but at the cap compacts, one token
 /// under it does not.
