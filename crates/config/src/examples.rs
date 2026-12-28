@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 use serde_yaml::Value;
 
 use super::{Config, HighlightFields};
+use crate::example_fragments::reference_fragments;
 use crate::{ConfigHub, FileLoader};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/examples/config");
@@ -42,16 +43,6 @@ async fn load(path: &Path) -> Config {
 
 fn reference_text() -> String {
     std::fs::read_to_string(Path::new(DIR).join("reference.yaml")).unwrap()
-}
-
-fn reference_fragments(text: &str) -> Vec<String> {
-    text.lines()
-        .filter_map(|line| line.strip_prefix("#> "))
-        .collect::<Vec<_>>()
-        .join("\n")
-        .split("\n---\n")
-        .map(str::to_owned)
-        .collect()
 }
 
 fn reference() -> Vec<Value> {
@@ -103,7 +94,47 @@ async fn shipped_config_examples_pass_the_daemon_loader() {
     for (n, example) in reference_fragments(&reference_text()).iter().enumerate() {
         let path = tmp.path().join(format!("reference-example-{}.yaml", n + 1));
         std::fs::write(&path, example).unwrap();
-        load(&path).await;
+        assert_fresh_compute_examples(&load(&path).await);
+    }
+}
+
+fn assert_fresh_compute_examples(config: &Config) {
+    use bruh_computers::ConfiguredProvider::*;
+
+    for (name, provider) in &config.computer_providers {
+        match provider {
+            Docker { docker } => assert!(
+                docker.snapshot.is_none(),
+                "{name}: create without a pinned snapshot"
+            ),
+            Substrate { substrate } => assert!(
+                substrate.snapshot.is_none() && substrate.sizing.is_none(),
+                "{name}: leave recorded values unset in the template"
+            ),
+            Gce { gce } => {
+                assert_eq!(
+                    gce.image,
+                    format!("projects/{}/global/images/family/bruh-sandbox", gce.project),
+                    "{name}: use the image built with the guest daemon"
+                );
+                assert!(
+                    gce.snapshot.is_none()
+                        && gce.cpu_millis.is_none()
+                        && gce.memory_bytes.is_none(),
+                    "{name}: leave recorded values unset in the template"
+                );
+                assert!(
+                    gce.iap
+                        && (gce.ssh_source_ranges.is_empty()
+                            || gce
+                                .ssh_source_ranges
+                                .iter()
+                                .any(|range| range == "35.235.240.0/20")),
+                    "{name}: allow the IAP SSH route"
+                );
+            }
+            Ssh { .. } | SandboxHost { .. } => {}
+        }
     }
 }
 

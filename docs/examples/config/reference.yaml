@@ -1,6 +1,6 @@
-# Active settings below are the built-in defaults. Lines beginning with `#>`
-# are separate examples for options that are unset by default or need another
-# value. Copy the relevant keys into your config, not every example at once.
+# Active settings below are the built-in defaults. To use one of the examples,
+# strip the `#> ` prefix from each line. `#> ---` separates standalone fragments.
+# Copy only the settings you want to configure into your file.
 version: 1  # Configuration format version.
 selection: null  # No saved provider, model, or reasoning effort.
 
@@ -308,6 +308,9 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>         transport: sse  # Use the legacy SSE transport.
 #> ---
 #> # Fixed SSH hosts and sandbox templates. Substitute your own hosts and paths.
+#> # For Docker setup, see ../../compute.md; for Substrate and sandbox_host,
+#> # see ../../../crates/compute-substrate/README.md and
+#> # ../../../crates/compute-sandbox/README.md.
 #> computer_providers:  # Named SSH hosts and provisioning templates.
 #>   example-ssh:  # A fixed remote machine, not a sandbox template.
 #>     ssh:  # SSH destination and controller credentials.
@@ -317,24 +320,25 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>       cwd: /srv/workspace  # Absolute working directory on the remote machine.
 #>       identity_file: ./keys/dev  # Controller key path, relative to this config.
 #>       known_hosts: ./keys/known_hosts  # Controller host-key file.
-#>   example-docker:  # Docker template using the normal volume driver.
+#>   example-docker:  # Fresh Docker template with image-backed, snapshot-ready storage.
 #>     docker:  # Use an existing Docker context.
 #>       context: example-docker  # Docker context name.
 #>       image: bruh-sandbox:dev  # Image with the bruh sandbox guest daemon.
 #>       filesystem:  # Storage for the guest workspace.
-#>         type: volume  # Docker owns the workspace volume.
+#>         type: image  # Use the container's writable layer.
 #>       cpu_millis: 2000  # Set a CPU quota of two cores.
 #>       memory_bytes: 2147483648  # Set a 2 GiB memory limit.
 #>       pids_limit: 4096  # Max guest processes.
 #>       privileged: false  # Keep normal Docker isolation.
 #>       dind: false  # Do not run a nested Docker daemon.
-#>   example-docker-snapshot:  # Docker template pinned to a saved image.
-#>     docker:  # To restore, use an image ID returned by the snapshot operation.
-#>       context: example-docker  # Docker context that holds the image.
-#>       image: sha256:0000000000000000000000000000000000000000000000000000000000000000  # Pinned image.
-#>       filesystem:  # Docker image-backed workspace.
-#>         type: image  # Use the container's writable layer.
-#>       snapshot: sha256:0000000000000000000000000000000000000000000000000000000000000000  # Same ID as image.
+#>       # To restore, pass the returned snapshot ID to compute.create with the
+#>       # same provider name (example-docker).
+#>       snapshot: null  # Frozen restore origin; leave unset for fresh creation.
+#>   example-docker-volume:  # Fresh Docker template using volume storage.
+#>     docker:  # Use an existing Docker context.
+#>       context: example-docker  # Docker context name.
+#>       filesystem:  # Volume-backed workspace.
+#>         type: volume  # Docker owns the workspace volume.
 #>   example-docker-tmpfs:  # Volatile Docker workspace.
 #>     docker:  # Docker template.
 #>       context: example-docker  # Docker context name.
@@ -362,8 +366,8 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>       # Pass cpu_millis and memory_bytes to compute.create for sizing overrides.
 #>       # The backend records the resolved sizing itself; do not set it here.
 #>       timeout_secs: 300  # Request timeout in seconds.
-#>       # To restore, pass the returned snapshot ID to compute.create with the
-#>       # same provider name (example-substrate); do not add a restore alias.
+#>       # Restore with the same provider name and the source's cpu_millis and
+#>       # memory_bytes overrides, if any. See the Substrate README's snapshot section.
 #>       snapshot: null  # Frozen restore origin; leave unset for fresh creation.
 #>   example-sandbox-host:  # Provision on a local sandbox host.
 #>     sandbox_host:  # Host endpoint and guest settings.
@@ -400,9 +404,8 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>       reserved: true  # Marks this record as a frozen reservation.
 #> ---
 #> # GCE templates. Replace placeholder project IDs, key files, and resource names.
-#> # Build the bruh-sandbox guest image in your project before provisioning:
-#> # PROJECT=example-project ZONE=us-central1-a crates/compute-gce/image/build-image.sh
-#> # See ../../../crates/compute-gce/README.md#image-contract-and-build.
+#> # Build the bruh-sandbox guest image in your project before provisioning;
+#> # see ../../../crates/compute-gce/README.md#image-contract-and-build.
 #> computer_providers:  # Named GCE templates and their credential choices.
 #>   example-gce:  # Example GCE template with a service account file on the controller.
 #>     gce:  # GCE project, resources, access, and credentials.
@@ -431,8 +434,9 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>         path: /etc/example/gce-controller.json  # Absolute path to that key file.
 #>       snapshot_storage_location: us-central1  # Location for durable standard snapshots.
 #>       snapshot_promotion: eager  # Promote instant snapshots without waiting for source deletion.
-#>       cpu_millis: 4000  # Override sizing with four vCPUs.
-#>       memory_bytes: 8589934592  # Override sizing with 8 GiB of RAM.
+#>       # Pass sizing overrides to compute.create; the backend records them.
+#>       cpu_millis: null  # Frozen CPU override; leave unset in the template.
+#>       memory_bytes: null  # Frozen memory override; leave unset in the template.
 #>       timeout_secs: 600  # Control operation timeout in seconds.
 #>       description: Example GCE development VM  # Displayed in the provider catalog.
 #>       # To restore, pass the returned snapshot ID to compute.create with the

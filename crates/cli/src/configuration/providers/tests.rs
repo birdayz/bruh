@@ -122,9 +122,19 @@ fn configuration_examples_cover_and_validate_shared_provider_settings() {
                         .into_iter()
                         .filter(|key| value.get(*key).is_some()),
                 );
-                let (shared, _) = SharedSettings::split(value).unwrap_or_else(|error| {
+                let (shared, own) = SharedSettings::split(value).unwrap_or_else(|error| {
                     panic!("{example}: providers.{kind}.{name}: {error:#}")
                 });
+                // The examples use these built-ins. Decode their own settings
+                // without running the constructors or accessing credentials.
+                match kind.as_str() {
+                    "anthropic" => decode_settings::<bruh_anthropic::Settings>(own).map(drop),
+                    "openai-compat" => {
+                        decode_settings::<bruh_openai_compat::Settings>(own).map(drop)
+                    }
+                    _ => panic!("{example}: no example decoder for provider kind {kind}"),
+                }
+                .unwrap_or_else(|error| panic!("{example}: providers.{kind}.{name}: {error:#}"));
                 if shared.max_request_bytes.is_some() {
                     capped.insert(ProviderId::new(kind.clone(), name));
                 }
@@ -155,17 +165,13 @@ fn configuration_examples_cover_and_validate_shared_provider_settings() {
         }
     }
     let reference = std::fs::read_to_string(dir.join("reference.yaml")).unwrap();
-    let fragments = reference
-        .lines()
-        .filter_map(|line| line.strip_prefix("#> "))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let fragments = bruh_config::reference_fragments(&reference);
     let (mut keys, mut capped) = check(
         bruh_config::load(&dir.join("reference.yaml")).unwrap(),
         "reference.yaml",
     );
     let tmp = tempfile::tempdir().unwrap();
-    for (i, fragment) in fragments.split("\n---\n").enumerate() {
+    for (i, fragment) in fragments.iter().enumerate() {
         let path = tmp
             .path()
             .join(format!("reference-fragment-{}.yaml", i + 1));

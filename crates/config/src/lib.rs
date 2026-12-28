@@ -3,12 +3,17 @@
 //! Loaders own where values come from. The hub owns validation, last-known-good
 //! state, and process-local revisions. Consumers only see immutable snapshots.
 
+#[cfg(any(test, feature = "test-support"))]
+mod example_fragments;
 mod file;
 mod hub;
 mod memory;
 pub mod runtime;
 mod schema;
 
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use example_fragments::reference_fragments;
 pub use file::FileLoader;
 pub use hub::{
     ConfigHandle, ConfigHub, ConfigLoader, ConfigOrigin, ConfigSnapshot, Diagnostic,
