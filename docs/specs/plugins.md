@@ -334,12 +334,13 @@ explicit `null` means off. Remove any override that then sets nothing.
 Instance-only and model-only overrides can overlap. Suppose `anthropic/office`
 formerly set `tail_bytes: 4096` and the model `m` set `tail_items: 8` on all
 Anthropic instances. Give the model-wide entry `tail: {items: 8, bytes: 32768}`
-if other instances used the default byte limit. Also add an override matching
-both `provider: {type: anthropic, name: office}` and `model: m` with
-`tail: {items: 8, bytes: 4096}` under `checkpoint`. That intersection entry
-beats either broader entry and keeps the old combination. Do the same for
-other blocks if their effective options or whether they were on varied at the
-overlap.
+if other instances used the default byte limit. In the override matching
+both `provider: {type: anthropic, name: office}` and `model: m`, put
+`tail: {items: 8, bytes: 4096}` under `checkpoint`. Use the existing entry
+and retain its other settings, such as a trigger, or create it if absent.
+That intersection entry beats either broader entry and keeps the old
+combination. Do the same for other blocks if their effective options or
+whether they were on varied at the overlap.
 
 #### Automatic triggers
 

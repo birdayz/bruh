@@ -2054,7 +2054,7 @@ fn moved_key(root: &serde_yaml::Value) -> Option<String> {
                 _ => "",
             };
             return Some(format!(
-                "`{at}.{from}` is no longer accepted. New paths: {paths}.{note} Rebuild whole blocks from the old effective settings, including inherited values. See docs/specs/plugins.md#migrating-from-flat-compaction-options"
+                "`{at}.{from}` is no longer accepted. New paths: {paths}.{note} Rebuild whole blocks from the old effective settings, including inherited values. See https://github.com/birdayz/bruh/blob/main/docs/specs/plugins.md#migrating-from-flat-compaction-options"
             ));
         }
         None
@@ -2945,7 +2945,80 @@ mod tests {
                 assert!(
                     error.contains("whole blocks")
                         && error.contains("including inherited values")
-                        && error.contains("#migrating-from-flat-compaction-options"),
+                        && error.contains("https://github.com/birdayz/bruh/blob/main/docs/specs/plugins.md#migrating-from-flat-compaction-options"),
+                    "{error}"
+                );
+            }
+        }
+        std::fs::write(&path, "compaction: {checkpoint: {reattach: {bytes: 4096}}, overrides: [{provider: {type: anthropic}, reattach_bytes: 0}]}").unwrap();
+        let error = load(&path).unwrap_err().to_string();
+        assert!(
+            error.contains("Keep reattachment off in this scope")
+                && error.contains("compaction.overrides[0].checkpoint.reattach.bytes"),
+            "{error}"
+        );
+
+        for (setting, destinations) in [
+            (
+                "engine: chunked",
+                &["strategy", "strategies.mask.fallback.strategy"][..],
+            ),
+            (
+                "mask: true",
+                &[
+                    "strategy",
+                    "strategies.mask.min_freed_percent",
+                    "strategies.mask.fallback",
+                ],
+            ),
+            (
+                "mask_min_freed_percent: 60",
+                &[
+                    "strategies.mask.min_freed_percent",
+                    "strategies.mask.fallback",
+                ],
+            ),
+            (
+                "prompt: checkpoint",
+                &[
+                    "strategies.summary.prompt",
+                    "strategies.chunked.prompt",
+                    "strategies.mask.fallback.summary.prompt",
+                ],
+            ),
+            (
+                "summary_chars: 1000",
+                &[
+                    "strategies.summary.chars",
+                    "strategies.chunked.chars",
+                    "strategies.mask.fallback.summary.chars",
+                ],
+            ),
+            (
+                "structured_output: true",
+                &[
+                    "strategies.summary.structured_output",
+                    "strategies.chunked.structured_output",
+                    "strategies.mask.fallback.summary.structured_output",
+                ],
+            ),
+            (
+                "reattach_file_bytes: 512",
+                &[
+                    "checkpoint.reattach.file_bytes",
+                    "checkpoint.reattach.bytes",
+                ],
+            ),
+            (
+                "tail_items: 10",
+                &["checkpoint.tail.items", "checkpoint.tail.bytes"],
+            ),
+        ] {
+            std::fs::write(&path, format!("compaction: {{{setting}}}")).unwrap();
+            let error = load(&path).unwrap_err().to_string();
+            for destination in destinations {
+                assert!(
+                    error.contains(&format!("`compaction.{destination}`")),
                     "{error}"
                 );
             }
