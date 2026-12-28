@@ -1363,6 +1363,10 @@ export default function App() {
       try {
         await api("logout", { method: "POST" });
       } finally {
+        // Unsent drafts are conversation text kept on this device: signing
+        // out takes them along. An expired sign-in keeps them, to send later.
+        for (const key of Object.keys(localStorage))
+          if (key.startsWith("bruh-draft-")) localStorage.removeItem(key);
         setAuth("out");
       }
     })().catch((e) => notify(e.message));

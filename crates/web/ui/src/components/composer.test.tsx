@@ -101,6 +101,7 @@ it("turns Send into Stop while a response runs, and back into Send once somethin
   try {
     await act(async () => button().click());
     expect(options.onSend).toHaveBeenCalledWith({ text: "One more thing", files: [] });
+    expect(localStorage.getItem("bruh-draft-composer-test")).toBeNull();
     // Sent and the box is empty again, but a second tap on the same spot
     // cannot land on Stop for a moment: the button is a (disabled) Send.
     expect(button().type).toBe("submit");

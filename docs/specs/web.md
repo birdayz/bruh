@@ -701,9 +701,9 @@ enter transcript bubbles or exports.
 
 Unsent attachments belong to the selected conversation and are cleared when switching
 chats, including between empty conversations, but not by reconnecting. Text drafts
-remain scoped to each chat and are kept in localStorage until sent, so they survive
-a phone's browser restoring the page after the system ended it in the background,
-which empties sessionStorage.
+remain scoped to each chat and are kept in localStorage until sent or signing out
+(an expired sign-in keeps them), so they survive a phone's browser restoring the
+page after the system ended it in the background, which empties sessionStorage.
 A conversation works in the server's cwd or in a known project: the cwd of a
 conversation already listed. `CreateConversation` accepts no other directory, and
 not one that has since disappeared. A conversation takes no MCP commands of its

@@ -121,7 +121,10 @@ function ComposerInner({
   const textarea = useRef<HTMLTextAreaElement>(null);
   const draftKey = `bruh-draft-${key}`;
   useEffect(() => {
-    controller.textInput.setInput(localStorage.getItem(draftKey) ?? "");
+    // Earlier versions kept drafts in sessionStorage: an open tab's carries over.
+    controller.textInput.setInput(
+      localStorage.getItem(draftKey) ?? sessionStorage.getItem(draftKey) ?? "",
+    );
   }, [draftKey]); // state is local to each conversation
   const dictation = useDictation({
     textarea,

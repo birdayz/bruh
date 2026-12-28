@@ -177,8 +177,8 @@ still frames over the same HTTP connection instead.
   it in another tab to come back to that conversation, and use Back and Forward
   to move between the ones you opened.
 - Light/dark preference stays in your browser and also applies to standalone
-  widget previews. Draft text is retained in session storage. Reloading the
-  page clears unsent file selections.
+  widget previews. Draft text is kept in this browser's local storage until it
+  is sent or you sign out. Reloading the page clears unsent file selections.
 
 Chats live in the session store (`~/.bruh/sessions`). All sessions in the
 configured store are listed in the sidebar, restoring each conversation's saved

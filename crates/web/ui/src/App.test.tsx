@@ -1054,12 +1054,14 @@ it("streams the conversation list: changes and removals in place, a fresh list a
 it("closes the list stream when signing out, and signs out when it is no longer authenticated", async () => {
   window.history.replaceState(null, "", "/c/saved");
   vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })));
+  localStorage.setItem("bruh-draft-other", "Unsent elsewhere");
   await act(async () => root.render(<App />));
   await settle();
   expect(lists()).toHaveLength(1);
   await act(async () => button("Sign out").click());
   await settle();
   expect(container.querySelector('input[type="password"]')).not.toBeNull();
+  expect(localStorage.getItem("bruh-draft-other")).toBeNull();
   expect(lists()[0].signal.aborted).toBe(true);
   await act(async () => root.unmount());
   root = createRoot(container);
