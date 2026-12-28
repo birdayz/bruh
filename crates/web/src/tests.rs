@@ -866,6 +866,7 @@ async fn embedded_shell_auth_origin_cookie_and_limits() {
     assert_eq!(response.status(), StatusCode::OK);
     let cookie = response.headers()["set-cookie"].to_str().unwrap();
     assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+    assert!(cookie.contains("; Max-Age=34560000"), "{cookie}");
     let mut req = request("POST", "/api/uploads?name=large.txt");
     *req.body_mut() = Body::from(vec![0; uploads::MAX_UPLOAD + 1]);
     assert_eq!(

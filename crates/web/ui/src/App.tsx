@@ -722,9 +722,9 @@ export default function App() {
                   update.value.sessionSwitch.targetConversationId
                 ) {
                   const targetId = update.value.sessionSwitch.targetConversationId;
-                  const oldDraft = sessionStorage.getItem(`bruh-draft-${conversation}`);
-                  if (oldDraft && !sessionStorage.getItem(`bruh-draft-${targetId}`)) {
-                    sessionStorage.setItem(`bruh-draft-${targetId}`, oldDraft);
+                  const oldDraft = localStorage.getItem(`bruh-draft-${conversation}`);
+                  if (oldDraft && !localStorage.getItem(`bruh-draft-${targetId}`)) {
+                    localStorage.setItem(`bruh-draft-${targetId}`, oldDraft);
                   }
                   replaceAddress.current = true;
                   setViewing(null);
@@ -793,9 +793,9 @@ export default function App() {
                 const sw: SessionSwitch = update.value;
                 if (sw.state === SessionSwitchState.SWITCHED && sw.targetConversationId) {
                   const targetId = sw.targetConversationId;
-                  const oldDraft = sessionStorage.getItem(`bruh-draft-${conversation}`);
-                  if (oldDraft && !sessionStorage.getItem(`bruh-draft-${targetId}`)) {
-                    sessionStorage.setItem(`bruh-draft-${targetId}`, oldDraft);
+                  const oldDraft = localStorage.getItem(`bruh-draft-${conversation}`);
+                  if (oldDraft && !localStorage.getItem(`bruh-draft-${targetId}`)) {
+                    localStorage.setItem(`bruh-draft-${targetId}`, oldDraft);
                   }
                   flush();
                   replaceAddress.current = true;
@@ -1363,6 +1363,10 @@ export default function App() {
       try {
         await api("logout", { method: "POST" });
       } finally {
+        // Unsent drafts are conversation text kept on this device: signing
+        // out takes them along. An expired sign-in keeps them, to send later.
+        for (const key of Object.keys(localStorage))
+          if (key.startsWith("bruh-draft-")) localStorage.removeItem(key);
         setAuth("out");
       }
     })().catch((e) => notify(e.message));

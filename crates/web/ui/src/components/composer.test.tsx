@@ -10,6 +10,7 @@ let root: Root;
 let container: HTMLDivElement;
 
 beforeEach(() => {
+  localStorage.clear();
   sessionStorage.clear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class {
@@ -100,6 +101,7 @@ it("turns Send into Stop while a response runs, and back into Send once somethin
   try {
     await act(async () => button().click());
     expect(options.onSend).toHaveBeenCalledWith({ text: "One more thing", files: [] });
+    expect(localStorage.getItem("bruh-draft-composer-test")).toBeNull();
     // Sent and the box is empty again, but a second tap on the same spot
     // cannot land on Stop for a moment: the button is a (disabled) Send.
     expect(button().type).toBe("submit");
@@ -187,7 +189,7 @@ it("puts Attach beside the microphone, before Send", async () => {
 
 it("shows restore progress before connecting and keeps the draft editable until ready", async () => {
   const options = props();
-  sessionStorage.setItem("bruh-draft-composer-test", "Keep this draft");
+  localStorage.setItem("bruh-draft-composer-test", "Keep this draft");
   await act(async () => root.render(<Composer {...options} loading ready={false} connected={false} />));
   const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
   const send = container.querySelector<HTMLButtonElement>(".send-button")!;
@@ -212,12 +214,29 @@ it("shows restore progress before connecting and keeps the draft editable until 
   expect(send.querySelector(".animate-spin")).toBeNull();
 });
 
+it("keeps a typed draft where a restored page finds it: localStorage, not sessionStorage", async () => {
+  await act(async () => root.render(<Composer {...props()} />));
+  const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "Half written");
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(localStorage.getItem("bruh-draft-composer-test")).toBe("Half written");
+
+  // A phone's browser restores the page after the system ended it: sessionStorage is empty.
+  await act(async () => root.unmount());
+  sessionStorage.clear();
+  root = createRoot(container);
+  await act(async () => root.render(<Composer {...props()} />));
+  expect(container.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("Half written");
+});
+
 it.each([
   { connected: true, ready: true, draft: "" },
   { connected: false, ready: true, draft: "Keep this draft" },
   { connected: true, ready: false, draft: "Keep this draft" },
 ])("keeps Send disabled with connected=$connected, ready=$ready and draft='$draft'", async ({ connected, ready, draft }) => {
-  sessionStorage.setItem("bruh-draft-composer-test", draft);
+  localStorage.setItem("bruh-draft-composer-test", draft);
   await act(async () => root.render(<Composer {...props()} connected={connected} ready={ready} />));
   expect(container.querySelector<HTMLButtonElement>(".send-button")!.disabled).toBe(true);
 });

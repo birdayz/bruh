@@ -121,7 +121,7 @@ function ComposerInner({
   const textarea = useRef<HTMLTextAreaElement>(null);
   const draftKey = `bruh-draft-${key}`;
   useEffect(() => {
-    controller.textInput.setInput(sessionStorage.getItem(draftKey) ?? "");
+    controller.textInput.setInput(localStorage.getItem(draftKey) ?? "");
   }, [draftKey]); // state is local to each conversation
   const dictation = useDictation({
     textarea,
@@ -129,7 +129,7 @@ function ComposerInner({
     setValue: (value, final) => {
       controller.textInput.setInput(value);
       // Live updates come several times a second: keep the draft once final.
-      if (final) sessionStorage.setItem(draftKey, value);
+      if (final) localStorage.setItem(draftKey, value);
     },
     onError,
   });
@@ -196,7 +196,7 @@ function ComposerInner({
     try {
       await onSend(message);
       setSent((n) => n + 1);
-      sessionStorage.removeItem(draftKey);
+      localStorage.removeItem(draftKey);
     } catch (error) {
       onError(String(error instanceof Error ? error.message : error));
       throw error;
@@ -284,7 +284,7 @@ function ComposerInner({
               if (!connected || !ready) onInteract?.();
             }}
             onChange={(e) => {
-              sessionStorage.setItem(draftKey, e.target.value);
+              localStorage.setItem(draftKey, e.target.value);
               if (!connected || !ready) onInteract?.();
             }}
             className="composer-textarea"

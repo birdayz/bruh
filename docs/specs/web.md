@@ -701,7 +701,9 @@ enter transcript bubbles or exports.
 
 Unsent attachments belong to the selected conversation and are cleared when switching
 chats, including between empty conversations, but not by reconnecting. Text drafts
-remain scoped to each chat.
+remain scoped to each chat and are kept in localStorage until sent or signing out
+(an expired sign-in keeps them), so they survive a phone's browser restoring the
+page after the system ended it in the background, which empties sessionStorage.
 A conversation works in the server's cwd or in a known project: the cwd of a
 conversation already listed. `CreateConversation` accepts no other directory, and
 not one that has since disappeared. A conversation takes no MCP commands of its
@@ -999,7 +1001,8 @@ hosting/multi-user isolation are not part of this version. Everyone with access
 has the host account's tool authority: this is not a filesystem sandbox.
 
 The CLI creates an owner-only `~/.bruh/web-token` or accepts `BRUH_WEB_TOKEN`.
-Login exchanges it for a SameSite=Strict, HttpOnly cookie; the token is not stored
+Login exchanges it for a SameSite=Strict, HttpOnly cookie with a 400-day Max-Age
+(a phone's browser restoring a page the system ended in the background drops session cookies); the token is not stored
 in browser localStorage, URLs or logs. All HTTP API and RPC requests other than login
 are authenticated. Validate Host for every request and same-origin Origin for every
 HTTP RPC and every other browser write. The Unix socket instead checks the peer's
