@@ -161,7 +161,9 @@ arms = ["bruh-deepinfra", "opencode-deepinfra"]
 attempts = 1
 concurrency = 2
 
-# Build the pinned binary from the pre-fix parent and record both manifests.
+# Build the pre-fix control with:
+# BRUH_BUILD_REV=9f907b4b BRUH_BUILD_PIN_ONLY=1 ./bench/build.sh
+# Record both binaries' hashes and manifests before running.
 [suites.hlb-di-tb-images]
 dataset = "hlb-tb21"
 tasks = ["gcode-to-text", "install-windows-3.11"]
@@ -238,7 +240,7 @@ kwargs = { config = { providers = { deepseek = { deepinfra = { base_url = "https
 [arms.bruh-deepinfra-pinned]
 agent = "bench.harbor.bruh_agent:Bruh"
 env = { BRUH_PROVIDER = "deepseek/deepinfra" }
-kwargs = { binary = "bench/dist/bruh-baseline", config = { providers = { deepseek = { deepinfra = { base_url = "https://api.deepinfra.com/v1/openai", max_output_tokens = 393216 } } } } }
+kwargs = { binary = "bench/dist/bruh-9f907b4b", config = { providers = { deepseek = { deepinfra = { base_url = "https://api.deepinfra.com/v1/openai", max_output_tokens = 393216 } } } } }
 
 [arms.opencode-deepinfra]
 # The calibration arm: OpenCode at the version and settings the board pinned

@@ -1033,6 +1033,31 @@ pub(crate) fn request_bytes_of(
     (system.len() + history + tools) as u64
 }
 
+/// A more conservative estimate for deferring a byte refusal on the ordinary
+/// backstop. Use the existing JSON-aware measure for history, account for
+/// escaping in the system prompt and tool definitions, and reserve room for
+/// the provider's outer envelope and per-part wrappers. This is not a provider
+/// serialization; only image count is an exact bound here.
+fn fitted_request_bytes(
+    model: &str,
+    system: &str,
+    items: &[Item],
+    tools: &[crate::provider::ToolSpec],
+    images: u64,
+) -> u64 {
+    use crate::item::json_bytes;
+    let escaping = json_bytes(&system) - system.len()
+        + tools
+            .iter()
+            .map(|tool| {
+                json_bytes(&tool.name) - tool.name.len() + json_bytes(&tool.description)
+                    - tool.description.len()
+            })
+            .sum::<usize>();
+    let framing = 1024 + 128 * (items.len() as u64 + tools.len() as u64 + images);
+    request_bytes_of(model, system, items, tools) + escaping as u64 + framing
+}
+
 /// How much of a request limit an auxiliary request may fill: the estimate is
 /// within a few percent of the wire, and over it rather than under.
 const AUXILIARY_PERCENT: u64 = 95;
@@ -1130,7 +1155,7 @@ pub(crate) fn fit_ordinary_images(
     }
     if limits
         .bytes
-        .is_some_and(|max| request_bytes_of(model, system, items, tools) > max)
+        .is_some_and(|max| fitted_request_bytes(model, system, items, tools, count - omitted) > max)
     {
         anyhow::bail!(
             "request still exceeds the request size limit after fitting images; split the latest input/tool output"
@@ -2910,7 +2935,7 @@ mod tests {
             images: Some(30),
             ..Default::default()
         };
-        let mut req = with_images(33, 1000, limits);
+        let mut req = with_images(33, 3000, limits);
         let original = request_bytes(&req);
         let mut items = req.history.clone();
         let project = |items: &mut [Item], bytes| {
@@ -2926,10 +2951,40 @@ mod tests {
             )
         };
         assert_eq!(project(&mut items, original - 1000).unwrap(), 7);
-        let fitted = request_bytes_of(&req.model, &req.system, &items, &req.tools);
+        let fitted = fitted_request_bytes(&req.model, &req.system, &items, &req.tools, 26);
         let err = project(&mut req.history.clone(), fitted - 1).unwrap_err();
         assert!(err.to_string().contains("request size limit"));
         assert_eq!(project(&mut req.history, fitted).unwrap(), 7);
+    }
+
+    #[test]
+    fn image_backstop_counts_escaped_system_text_against_the_byte_limit() {
+        let mut call = with_images(33, 1000, Default::default());
+        call.system = "\\".repeat(15_000);
+        let model = call.model.clone();
+        let system = call.system.clone();
+        let tools = call.tools.clone();
+        let mut fitted = call.history.clone();
+        let limits = crate::provider::RequestLimits {
+            images: Some(30),
+            ..Default::default()
+        };
+        fit_ordinary_images(&mut fitted, &model, &system, &tools, limits).unwrap();
+        // The raw-text estimate passes, but the JSON-escaped prompt alone is
+        // 15 KB larger, even before framing.
+        let raw_estimate = request_bytes_of(&model, &system, &fitted, &tools);
+        let err = fit_ordinary_images(
+            &mut call.history,
+            &model,
+            &system,
+            &tools,
+            crate::provider::RequestLimits {
+                bytes: Some(raw_estimate + 1),
+                ..limits
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("request size limit"));
     }
 
     /// Text alone can fill a request too: a huge tool output weighs the same

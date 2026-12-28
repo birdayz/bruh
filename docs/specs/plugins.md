@@ -454,7 +454,8 @@ unchanged prefix is not rewritten for every additional image. Call IDs, result
 text, and all other inputs are preserved; core annotates the affected results
 and emits a notice with the omitted count. Neither live history nor the journal
 receives that projection. If protected inputs alone overflow, or if the fitted
-request with notices still exceeds its applicable byte limit, core stops
+request with notices still exceeds its applicable byte budget (estimated with
+JSON escaping and room for provider framing), core stops
 locally with advice to split the input rather than silently dropping more.
 
 One step can still carry history past a limit — a model reading two dozen large
