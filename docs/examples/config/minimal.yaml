@@ -1,9 +1,6 @@
 # Start with one provider and keep all other settings at their defaults.
 # Set ANTHROPIC_API_KEY in the environment that starts bruh. Do not put the
 # key in this file. Change the model if your account uses a different one.
-version: 1
 selection:
-  provider:
-    type: anthropic
-    name: default
+  provider: {type: anthropic, name: default}
   model: claude-opus-5-5

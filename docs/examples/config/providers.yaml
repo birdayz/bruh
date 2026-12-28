@@ -1,5 +1,5 @@
-# Run one model locally and keep a second named instance for a gateway.
-# Replace the gateway URL and model with values from your deployment.
+# Configure a local model, a gateway, and a separate provider.
+# Replace the gateway hostname, credential and model before using it.
 version: 1
 providers:
   # This list replaces the built-in openai-compat/default instance. Other
@@ -11,9 +11,13 @@ providers:
     gateway:
       base_url: https://gateway.example.com/v1
       model: model-served-by-gateway
+      api_key: replace-with-your-gateway-key  # Placeholder; never commit your key.
       max_request_bytes: 8388608  # Lower the request cap to the gateway's limit.
       extra_headers:
         X-Conversation-Id: "{conversation_id}"
+  anthropic:
+    direct:
+      model: claude-sonnet-4-6  # Reads ANTHROPIC_API_KEY from bruh’s environment.
 
 # Start on the local instance; select openai-compat/gateway to switch.
 selection:

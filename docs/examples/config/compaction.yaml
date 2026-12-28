@@ -1,16 +1,16 @@
 # Try cheaper masking first; summarize if previews do not free enough room.
 version: 1
 compaction:
-  trigger_percent: 75  # Use either trigger_percent or trigger_tokens per scope.
-  strategy: mask
+  trigger_percent: 80  # The default. Set only one trigger per scope.
+  strategy: mask  # The default is summary (one request).
   strategies:
     mask:
-      min_freed_percent: 30
+      min_freed_percent: 30  # Default share masking must free to skip the fallback.
       fallback:  # Set to null to disable the summary fallback.
-        strategy: summary
+        strategy: summary  # Default fallback, preserving the request prefix.
         summary:
           prompt: checkpoint
-          chars: 10000
+          chars: 12000  # Default requested maximum length.
           structured_output: false
     chunked:
       prompt: checkpoint
@@ -18,14 +18,16 @@ compaction:
       structured_output: false
   checkpoint:
     tail:
-      items: 24
-      bytes: 24576
+      items: 32  # Default tail limits; the newest exchange is always kept.
+      bytes: 32768
     file_ledger: {}  # List files touched by the built-in file tools.
     # Enable either only if you are allowed to retain the file contents or
     # conversation history it captures.
     reattach: null
     transcript: null
   overrides:
+    - provider: {type: anthropic}  # Every model and instance unless overridden.
+      trigger_tokens: 160000
     # For this provider instance and model, summarize in chunks instead.
     - provider: {type: anthropic, name: default}
       model: claude-opus-5-5

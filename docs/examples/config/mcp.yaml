@@ -1,15 +1,17 @@
 # Register one local stdio server and one remote HTTP server. Substitute the
-# installed executable, working directory, and service URL before using this.
+# installed executable, working directory and service URL, then enable each entry.
 version: 1
 mcp:
   max_output_bytes: 20000  # Long tool results spill to a file.
   catalog_ttl_seconds: 300
   servers:
     workspace:
+      enabled: false
       stdio:
         command: /usr/local/bin/workspace-mcp
         cwd: ./workspace  # Relative to this configuration file's directory.
     inventory:
+      enabled: false
       # Disable bruh's own timed catalog refresh for this server. Server hints
       # and reconnects can still refresh its tool list.
       catalog_ttl_seconds: never
