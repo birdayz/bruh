@@ -2155,13 +2155,6 @@ impl Browser {
         // the action's own part, then where the tab is and what happened on
         // the way, as fields rather than the lines below.
         let bounded = matches!(code, Some(Code::Eval(_) | Code::Text(_)));
-        let finish = |value| {
-            if bounded {
-                bound_eval_text_result(value)
-            } else {
-                value
-            }
-        };
         let mut value = match code {
             Some(Code::Eval(result)) => result.code(),
             Some(Code::Text(text)) => text_code(text),
@@ -2169,6 +2162,15 @@ impl Browser {
             Some(Code::Console(entries)) => json!({ "entries": entries }),
             Some(Code::Tabs(_)) => unreachable!("answered above"),
             None => json!({ "result": happened }),
+        };
+        // The action's bounded truncation diagnostic is independent of launch notes.
+        let cut_note = value["note"].as_str().map(str::to_owned);
+        let finish = |value| {
+            if bounded {
+                bound_eval_text_result(value, cut_note.as_deref())
+            } else {
+                value
+            }
         };
         let mut text = happened;
         if let Some(readiness) = &readiness {
@@ -3498,17 +3500,22 @@ fn cut_json_string(text: &mut String) -> bool {
     false
 }
 
-fn bound_eval_text_result(mut result: Value) -> Value {
+fn bound_eval_text_result(mut result: Value, cut_note: Option<&str>) -> Value {
     if result.to_string().len() > EVAL_TEXT_RESULT_MAX {
         if let Some(fields) = result.as_object_mut() {
-            fields.retain(|key, _| matches!(key.as_str(), "value" | "type" | "text" | "truncated"));
+            fields.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "value" | "type" | "text" | "truncated" | "readiness"
+                )
+            });
         }
         result["url"] = Value::Null;
         result["title"] = Value::Null;
-        result["note"] = if result["truncated"] == true {
-            json!("the value was cut; return less from the page (oversized reply metadata omitted)")
-        } else {
-            json!("oversized reply metadata omitted")
+        let note = "oversized reply metadata omitted";
+        result["note"] = match cut_note {
+            Some(cut) => json!(format!("{cut}\n{note}")),
+            None => json!(note),
         };
     }
     result

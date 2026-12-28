@@ -23,7 +23,8 @@ interface Page {
   // A value cut for serialized size (512 KiB) or depth rejects unless allowTruncated. Also evaluate.
   eval<A, T>(fn: (arg: A) => T, arg?: A, opts?: Options & { allowTruncated?: boolean }): Promise<Awaited<T>>;
   eval(expression: string, opts?: Options & { allowTruncated?: boolean }): Promise<unknown>;
-  text(opts?: Options & { filter?: 'page' | 'main' }): Promise<string>; // frames included, up to 4 MiB; 'main': article only
+  // Frames included unless 'main'. Returns a prefix if the text exceeds 512 KiB as a JSON string.
+  text(opts?: Options & { filter?: 'page' | 'main' }): Promise<string>;
   // ref(role, label): the ref of the first element with that role and accessible name
   // (exact string or RegExp), e.g. page.ref('button', 'Sign in'); throws listing the names seen.
   readPage(opts?: Options & { filter?: 'page' | 'viewport' | 'focused'; rootRef?: Ref; maxItems?: number; cursor?: string }): Promise<{ elements: string[]; truncated: boolean; nextCursor: string | null; blockedFrames?: number; url: string | null; title: string | null; ref(role: string, label: string | RegExp): Ref }>;

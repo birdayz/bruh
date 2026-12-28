@@ -229,6 +229,7 @@ struct State {
     throwing: Vec<(String, String)>,
     /// The `RemoteValue` an exact expression evaluates to.
     answers: HashMap<String, Value>,
+    fragment_answers: Vec<(String, Value)>,
     /// The stream manager script installed in the chrome context, whose
     /// methods are the only ones a call may name.
     manager: Option<String>,
@@ -417,6 +418,13 @@ impl FakeFirefox {
     /// as a caller's own `eval` script would in Firefox.
     pub fn answer(&self, expression: &str, result: Value) {
         lock(&self.state).answers.insert(expression.into(), result);
+    }
+
+    /// Answer a generated expression identified by a fixed fragment.
+    pub fn answer_containing(&self, fragment: &str, result: Value) {
+        lock(&self.state)
+            .fragment_answers
+            .push((fragment.into(), result));
     }
 
     /// Hold the reply to the next `method` until released, answering other
@@ -788,7 +796,11 @@ impl State {
         {
             return exception(message);
         }
-        if let Some(result) = self.answers.get(expression) {
+        if let Some(result) = self.answers.get(expression).or_else(|| {
+            self.fragment_answers.iter().find_map(|(fragment, value)| {
+                expression.contains(fragment.as_str()).then_some(value)
+            })
+        }) {
             return Ok(json!({ "type": "success", "realm": "realm", "result": result }));
         }
         if context == CHROME {

@@ -973,9 +973,9 @@ happened.
   observation ran and `note` when something was cut
   ([what code receives](#what-code-receives)); the script SDK's
   `browser.eval(fn, arg)` resolves to `value` itself. `value` is the same plain
-  JSON, unshortened up to 4 MiB serialized; `type` is the protocol type of the
-  result, so `"undefined"` and `"null"` stay distinguishable. Past 4 MiB a
-  string value is cut on a character boundary and any other value is `null`;
+  JSON, unshortened up to 512 KiB serialized; `type` is the protocol type of the
+  result, so `"undefined"` and `"null"` stay distinguishable. Past 512 KiB a
+  string value is cut on a character boundary to fit and any other value is `null`;
   either way `truncated` is `true` and `note` says why, so the caller asks the
   page for less instead of parsing a fragment. The 4,000-byte model cut never
   reaches code. Like every explicit value, it is never journaled and never
@@ -1156,7 +1156,8 @@ Then per action:
   returns the text prefix; the raw tool result exposes `truncated`.
 - For `eval` and `text`, if surrounding metadata would make the reply too
   large for the script host, optional metadata is omitted and `url` and
-  `title` are `null`; the payload and its truncation status are kept.
+  `title` are `null`; the payload, its truncation diagnostic and any readiness
+  outcome are kept.
 - `read_page` adds `elements` (every listed line), `truncated`,
   `next_cursor` (`null` on the last page) and, when cross-origin frames could
   not be listed, `blocked_frames`.
