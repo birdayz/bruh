@@ -278,7 +278,7 @@ fn check_coverage(docs: &[Value]) -> Vec<String> {
 }
 
 #[test]
-fn reference_shows_the_effective_compaction_defaults() {
+fn reference_shows_effective_defaults_for_optional_blocks() {
     use bruh_core::compaction;
     use bruh_core::provider::ProviderId;
 
@@ -319,12 +319,35 @@ fn reference_shows_the_effective_compaction_defaults() {
         .iter()
         .find(|doc| doc["speech"]["server"]["api_key_env"].is_string())
         .unwrap();
-    let value = speech["speech"]["server"].clone();
-    let mut implicit = value.clone();
-    implicit.as_mapping_mut().unwrap().remove("model");
+    assert_explicit_default::<super::SpeechServer>(&speech["speech"]["server"], "model");
+
+    let gce = docs
+        .iter()
+        .find_map(|doc| doc["computer_providers"].get("example-gce-adc"))
+        .unwrap();
+    let mut implicit = gce.clone();
+    assert!(
+        implicit["gce"]
+            .as_mapping_mut()
+            .unwrap()
+            .remove("credentials")
+            .is_some()
+    );
     assert_eq!(
-        serde_yaml::from_value::<super::SpeechServer>(value).unwrap(),
-        serde_yaml::from_value::<super::SpeechServer>(implicit).unwrap()
+        serde_yaml::from_value::<bruh_computers::ConfiguredProvider>(gce.clone()).unwrap(),
+        serde_yaml::from_value::<bruh_computers::ConfiguredProvider>(implicit).unwrap(),
+    );
+}
+
+fn assert_explicit_default<T: DeserializeOwned + std::fmt::Debug + PartialEq>(
+    value: &Value,
+    key: &str,
+) {
+    let mut implicit = value.clone();
+    assert!(implicit.as_mapping_mut().unwrap().remove(key).is_some());
+    assert_eq!(
+        serde_yaml::from_value::<T>(value.clone()).unwrap(),
+        serde_yaml::from_value::<T>(implicit).unwrap()
     );
 }
 
