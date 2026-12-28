@@ -113,6 +113,7 @@ fn configuration_examples_cover_and_validate_shared_provider_settings() {
     // without constructing providers or reading environment credentials.
     let check = |config: Config, example: &str| {
         let mut keys = BTreeSet::new();
+        let mut capped = BTreeSet::new();
         for (kind, instances) in config.providers {
             for (name, settings) in instances {
                 let value = serde_json::to_value(settings).unwrap();
@@ -121,12 +122,15 @@ fn configuration_examples_cover_and_validate_shared_provider_settings() {
                         .into_iter()
                         .filter(|key| value.get(*key).is_some()),
                 );
-                SharedSettings::split(value).unwrap_or_else(|error| {
+                let (shared, _) = SharedSettings::split(value).unwrap_or_else(|error| {
                     panic!("{example}: providers.{kind}.{name}: {error:#}")
                 });
+                if shared.max_request_bytes.is_some() {
+                    capped.insert(ProviderId::new(kind.clone(), name));
+                }
             }
         }
-        keys
+        (keys, capped)
     };
     let dir = Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -138,10 +142,16 @@ fn configuration_examples_cover_and_validate_shared_provider_settings() {
             path.extension().and_then(|ext| ext.to_str()),
             Some("yaml" | "yml")
         ) {
-            check(
+            let (_, capped) = check(
                 bruh_config::load(&path).unwrap(),
                 &path.display().to_string(),
             );
+            if path.file_name().unwrap() == "providers.yaml" {
+                assert!(
+                    capped.contains(&ProviderId::new("openai-compat", "gateway")),
+                    "providers.yaml: the gateway example sets a nonzero max_request_bytes"
+                );
+            }
         }
     }
     let reference = std::fs::read_to_string(dir.join("reference.yaml")).unwrap();
@@ -150,18 +160,28 @@ fn configuration_examples_cover_and_validate_shared_provider_settings() {
         .filter_map(|line| line.strip_prefix("#> "))
         .collect::<Vec<_>>()
         .join("\n");
-    let mut keys = check(
+    let (mut keys, mut capped) = check(
         bruh_config::load(&dir.join("reference.yaml")).unwrap(),
         "reference.yaml",
     );
     let tmp = tempfile::tempdir().unwrap();
     for (i, fragment) in fragments.split("\n---\n").enumerate() {
-        let path = tmp.path().join(format!("reference-fragment-{}.yaml", i + 1));
+        let path = tmp
+            .path()
+            .join(format!("reference-fragment-{}.yaml", i + 1));
         std::fs::write(&path, fragment).unwrap();
-        let config = bruh_config::load(&path).unwrap();
-        keys.extend(check(config, &format!("reference.yaml fragment {}", i + 1)));
+        let (fragment_keys, fragment_caps) = check(
+            bruh_config::load(&path).unwrap(),
+            &format!("reference.yaml fragment {}", i + 1),
+        );
+        keys.extend(fragment_keys);
+        capped.extend(fragment_caps);
     }
     assert_eq!(keys, BTreeSet::from(SharedSettings::KEYS));
+    assert!(
+        capped.contains(&ProviderId::new("anthropic", "work")),
+        "reference.yaml: the work example sets a nonzero max_request_bytes"
+    );
 }
 
 #[test]

@@ -14,16 +14,16 @@ compaction:
         strategy: summary  # Default fallback, preserving the request prefix.
         summary:
           prompt: checkpoint
-          chars: 12000  # Default requested maximum length.
+          chars: 12000  # Default requested summary length.
           structured_output: false
     chunked:
       prompt: checkpoint
       chars: 12000
       structured_output: false
   checkpoint:
-    tail:
-      items: 32  # Default tail limits; the newest exchange is always kept.
-      bytes: 32768
+    tail:  # Keep the newest exchange whole, even if it exceeds a target.
+      items: 32  # Default item target.
+      bytes: 32768  # Default serialized-byte target.
     file_ledger: {}  # List files touched by the built-in file tools.
     # Enable either only if you are allowed to retain the file contents or
     # conversation history it captures.

@@ -12,8 +12,9 @@ use crate::{ConfigHub, FileLoader};
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/examples/config");
 const PROBE: &str = "__bruh_config_docs_probe";
 const UNDOCUMENTED: &[&str] = &[
-    "computers",          // Removed; old values are ignored.
-    "script.cpu_time_ms", // Retired; there is no CPU budget.
+    "computers",                             // Removed; old values are ignored.
+    "script.cpu_time_ms",                    // Retired; there is no CPU budget.
+    "computer_providers.*.substrate.sizing", // Recorded by the provisioner; not a template setting.
 ];
 
 async fn load(path: &Path) -> Config {
@@ -311,7 +312,7 @@ fn check_coverage(docs: &[Value]) -> Vec<String> {
         "computer_providers.*.ssh",
         "computer_providers.*.docker",
         "computer_providers.*.gce",
-        "computer_providers.*.substrate.sizing",
+        "computer_providers.*.substrate",
         "computer_providers.*.sandbox_host",
     ] {
         if !coverage.mappings.contains(witness) {

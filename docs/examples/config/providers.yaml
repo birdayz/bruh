@@ -15,7 +15,9 @@ providers:
       base_url: https://gateway.example.com/v1
       model: model-served-by-gateway
       api_key: replace-with-your-gateway-key  # Placeholder; never commit your key.
-      max_request_bytes: 8388608  # Lower the request cap to the gateway's limit.
+      # The gateway accepts this body size. bruh uses it for request fitting
+      # and compaction; the transport does not enforce it.
+      max_request_bytes: 8388608
       extra_headers:
         X-Conversation-Id: "{conversation_id}"
   anthropic:

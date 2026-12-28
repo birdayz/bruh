@@ -116,7 +116,9 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #> providers:  # Configured instances by provider type; own settings vary by type.
 #>   anthropic:  # An explicit map replaces this type's built-in default instance.
 #>     work:  # A named instance that uses the provider's ambient credential.
-#>       max_request_bytes: 8388608  # Cap encoded requests at the gateway's limit.
+#>       # The gateway accepts this body size. bruh uses it for request fitting
+#>       # and compaction; the transport does not enforce it.
+#>       max_request_bytes: 8388608
 #> selection:  # Initial provider, model, and effort when not overridden on the CLI.
 #>   provider:  # Identity of the selected instance.
 #>     type: anthropic  # Compiled provider type.
@@ -219,9 +221,9 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>           chars: 12000  # Requested summary length in characters.
 #>           structured_output: false  # Use plain text for the fallback summary.
 #>   checkpoint:  # Shared by all strategies; an explicit null disables a block.
-#>     tail:  # Keep recent entries verbatim, bounded by both limits.
-#>       items: 32  # Maximum number of recent items.
-#>       bytes: 32768  # Maximum serialized bytes of recent items.
+#>     tail:  # Keep the newest exchange whole, even if it exceeds a target.
+#>       items: 32  # Target number of recent items kept verbatim.
+#>       bytes: 32768  # Target serialized bytes of recent items kept verbatim.
 #>     reattach:  # Attach current contents of recently modified local files.
 #>       bytes: 32768  # Maximum bytes across all reattached files.
 #>       file_bytes: 12288  # Maximum bytes from any one file.
@@ -252,9 +254,9 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>               chars: 10000  # Requested summary length in characters.
 #>               structured_output: false  # Use plain text for the fallback summary.
 #>       checkpoint:  # Same checkpoint blocks as the global section.
-#>         tail:  # Replace the inherited recent-history limits.
-#>           items: 24  # Maximum number of recent items.
-#>           bytes: 24576  # Maximum serialized bytes of recent items.
+#>         tail:  # Replace the inherited recent-history targets.
+#>           items: 24  # Target number of recent items.
+#>           bytes: 24576  # Target serialized bytes of recent items.
 #>         reattach:  # Replace the inherited file-content limits.
 #>           bytes: 16384  # Maximum bytes across all reattached files.
 #>           file_bytes: 8192  # Maximum bytes from any one file.
@@ -357,20 +359,12 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>       allow_http: false  # Require HTTPS for both endpoints.
 #>       connected_snapshots: false  # Do not enable live connected snapshots.
 #>       web_egress: false  # Do not add HTTP and TLS egress rules.
-#>       sizing:  # Frozen sizing selection recorded when a sandbox is created.
-#>         base_template: dev-template  # Template the resource override came from.
-#>         cpu_millis: 2000  # Recorded CPU sizing selection.
-#>         memory_bytes: 2147483648  # Recorded memory sizing selection.
+#>       # Pass cpu_millis and memory_bytes to compute.create for sizing overrides.
+#>       # The backend records the resolved sizing itself; do not set it here.
 #>       timeout_secs: 300  # Request timeout in seconds.
-#>   example-substrate-restore:  # Restore only; use example-substrate for fresh creation.
-#>     substrate:  # Replace the placeholder snapshot with one returned for this provider.
-#>       api_url: https://substrate.example.com  # Control-plane origin.
-#>       gateway_url: https://gateway.example.com  # Sandbox gateway origin.
-#>       atespace: example  # Substrate tenant namespace.
-#>       template: dev-template  # Existing actor template.
-#>       api_token_file: /etc/example/substrate-api-token  # Controller-only API token file.
-#>       sandbox_token_file: /etc/example/substrate-sandbox-token  # Separate actor token file.
-#>       snapshot: "substrate:example:bruh-bab6380614bc-demo:0123abcd"  # Omit for fresh creation.
+#>       # To restore, pass the returned snapshot ID to compute.create with the
+#>       # same provider name (example-substrate); do not add a restore alias.
+#>       snapshot: null  # Frozen restore origin; leave unset for fresh creation.
 #>   example-sandbox-host:  # Provision on a local sandbox host.
 #>     sandbox_host:  # Host endpoint and guest settings.
 #>       endpoint: unix:///run/example/sandbox.sock  # Socket on the controller.
@@ -406,13 +400,16 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>       reserved: true  # Marks this record as a frozen reservation.
 #> ---
 #> # GCE templates. Replace placeholder project IDs, key files, and resource names.
+#> # Build the bruh-sandbox guest image in your project before provisioning:
+#> # PROJECT=example-project ZONE=us-central1-a crates/compute-gce/image/build-image.sh
+#> # See ../../../crates/compute-gce/README.md#image-contract-and-build.
 #> computer_providers:  # Named GCE templates and their credential choices.
 #>   example-gce:  # Example GCE template with a service account file on the controller.
 #>     gce:  # GCE project, resources, access, and credentials.
 #>       project: example-project  # Project that owns the VMs and network.
 #>       zone: us-central1-a  # Zone for new instances.
 #>       machine_type: e2-standard-4  # Base machine type.
-#>       image: projects/debian-cloud/global/images/family/debian-12  # Example boot image.
+#>       image: projects/example-project/global/images/family/bruh-sandbox  # Example boot image.
 #>       disk_type: pd-balanced  # Persistent boot disk type.
 #>       disk_bytes: 21474836480  # Boot disk capacity in whole GiB (20 GiB here).
 #>       network: bruh-sandboxes  # Name of the shared network.
@@ -438,20 +435,14 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>       memory_bytes: 8589934592  # Override sizing with 8 GiB of RAM.
 #>       timeout_secs: 600  # Control operation timeout in seconds.
 #>       description: Example GCE development VM  # Displayed in the provider catalog.
-#>   example-gce-restore:  # Restore only; use example-gce for fresh creation.
-#>     gce:  # Clone a snapshot disk instead of booting from image.
-#>       project: example-project  # Project that owns the snapshot.
-#>       zone: us-central1-a  # Zone for the restored instance.
-#>       image: projects/debian-cloud/global/images/family/debian-12  # Required but not used on restore.
-#>       ssh_private_key_file: /etc/example/gce-ssh-key  # Controller SSH key path.
-#>       external_ip: false  # Use IAP rather than an external IPv4 address.
-#>       iap: true  # With no explicit ranges, use IAP's firewall source range.
-#>       snapshot: "gce:example-project:bruh-example-s-dev:123456"  # Omit for fresh creation.
+#>       # To restore, pass the returned snapshot ID to compute.create with the
+#>       # same provider name (example-gce); do not add a restore alias.
+#>       snapshot: null  # Frozen restore origin; leave unset for fresh creation.
 #>   example-gce-adc:  # Use the controller's Application Default Credentials.
 #>     gce:  # Minimum GCE settings with an explicit credential choice.
 #>       project: example-project  # Project ID.
 #>       zone: us-central1-a  # Instance zone.
-#>       image: projects/debian-cloud/global/images/family/debian-12  # Boot image.
+#>       image: projects/example-project/global/images/family/bruh-sandbox  # Boot image.
 #>       ssh_private_key_file: /etc/example/gce-ssh-key  # Controller SSH key path.
 #>       external_ip: false  # Use IAP rather than an external IPv4 address.
 #>       iap: true  # With no explicit ranges, use IAP's firewall source range.
@@ -463,7 +454,7 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>     gce:  # Minimum GCE settings with gcloud authentication.
 #>       project: example-project  # Project ID.
 #>       zone: us-central1-a  # Instance zone.
-#>       image: projects/debian-cloud/global/images/family/debian-12  # Boot image.
+#>       image: projects/example-project/global/images/family/bruh-sandbox  # Boot image.
 #>       ssh_private_key_file: /etc/example/gce-ssh-key  # Controller SSH key path.
 #>       external_ip: false  # Use IAP rather than an external IPv4 address.
 #>       iap: true  # With no explicit ranges, use IAP's firewall source range.
@@ -473,7 +464,7 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>     gce:  # Minimum GCE settings with metadata authentication.
 #>       project: example-project  # Project ID.
 #>       zone: us-central1-a  # Instance zone.
-#>       image: projects/debian-cloud/global/images/family/debian-12  # Boot image.
+#>       image: projects/example-project/global/images/family/bruh-sandbox  # Boot image.
 #>       ssh_private_key_file: /etc/example/gce-ssh-key  # Controller SSH key path.
 #>       external_ip: false  # Use IAP rather than an external IPv4 address.
 #>       iap: true  # With no explicit ranges, use IAP's firewall source range.
