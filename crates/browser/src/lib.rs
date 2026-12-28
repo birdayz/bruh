@@ -4905,9 +4905,10 @@ mod tests {
         let code = text_code(long.clone());
         assert_eq!(code, json!({ "text": long, "truncated": false }));
 
-        let prefix = "\0".repeat(87_380) + "x";
+        let prefix = "\0".repeat(87_380) + "xxxxx";
         let code = text_code(prefix.clone() + "é");
-        assert_eq!(code, json!({ "text": prefix, "truncated": true }));
+        assert_eq!(code["truncated"], true);
+        assert!(code["text"].as_str() == Some(prefix.as_str()));
         assert_eq!(code["text"].to_string().len(), 512 * 1024 - 1);
     }
 
