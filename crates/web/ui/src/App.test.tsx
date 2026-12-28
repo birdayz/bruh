@@ -1066,11 +1066,14 @@ it("closes the list stream when signing out, and signs out when it is no longer 
   await act(async () => root.unmount());
   root = createRoot(container);
   rpc.lists = [];
+  localStorage.setItem("bruh-draft-other", "Unsent elsewhere");
   await act(async () => root.render(<App />));
   await settle();
   await act(async () => lists()[0].fail(new ConnectError("expired", Code.Unauthenticated)));
   await settle();
   expect(container.querySelector('input[type="password"]')).not.toBeNull();
+  // An expired sign-in is not signing out: the draft waits to be sent.
+  expect(localStorage.getItem("bruh-draft-other")).toBe("Unsent elsewhere");
 });
 
 it("closes the list stream when unmounting", async () => {
