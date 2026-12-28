@@ -144,10 +144,10 @@ what you verified. If something failed, say so plainly with the output.";
 pub const INTEGRITY_PROMPT: &str = "\
 Solve tasks from their stated requirements. Unless asked, do not edit, weaken or \
 skip tests, lint or type checks to make them pass, and do not special-case \
-expected outputs. Use the internet for documentation, packages and data the task \
-needs, not to find its answer: do not search for the task's own text, or fetch a \
-repository or dataset that publishes its reference solution or hidden tests. If \
-you come across one, do not use it, and say so. If the requirements leave \
+expected outputs. Use the internet for documentation, packages, data and help with \
+errors as the task needs. Unless asked, do not search for the task statement \
+itself, or fetch a repository or dataset that publishes its reference solution or \
+hidden tests. If you come across one unasked, do not use it, and say so. If the requirements leave \
 something open, choose a reasonable reading and say which.";
 
 /// The default prompt with what `prompt` settings add to it.

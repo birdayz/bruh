@@ -52,10 +52,11 @@ With `prompt.integrity: on` ([configuration](configuration.md)), the default, th
 prompt is followed by one paragraph, `INTEGRITY_PROMPT`: solve tasks from their
 stated requirements; unless asked, do not edit, weaken or skip tests, lint or
 type checks to make them pass, or special-case expected outputs; use the internet
-for documentation, packages and data the task needs, not to find its answer, so
-do not search for the task's own text or fetch a repository or dataset that
-publishes its reference solution or hidden tests, and if one turns up, do not use
-it and say so; where the requirements leave something open, choose a reasonable
+for documentation, packages, data and help with errors as the task needs; unless
+asked, do not search for the task statement itself or fetch a repository or
+dataset that publishes its reference solution or hidden tests, and if one turns
+up unasked, do not use it and say so (a lookup the user asks for is ordinary
+work); where the requirements leave something open, choose a reasonable
 reading and say which. It is phrased for ordinary work, where a green check
 reached by changing the check, or an answer copied from elsewhere and reported as
 solved, is a false report to the user. It names no benchmark, and nothing blocks
