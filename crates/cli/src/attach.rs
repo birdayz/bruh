@@ -233,11 +233,13 @@ async fn run_on(
     channel: Channel,
     host: Host<'_>,
 ) -> Result<Option<bruh_tui::FinalSession>> {
+    // The full-screen terminal's colours come from it, before the first frame.
+    let config = bruh_config::load(&bruh_config::default_path())?;
     // Both hosts now have signal handlers. Paint before opening the conversation;
     // dropping the screen on any error or cancelled attach restores the terminal.
     let screen = opts
         .fullscreen
-        .then(bruh_tui_fullscreen_tachyonfx::early_frame)
+        .then(|| bruh_tui_fullscreen_tachyonfx::early_frame(crate::fullscreen_colours(&config)))
         .transpose()?;
     bruh_tui::prewarm_highlighting();
     let client = channel.client();
@@ -255,7 +257,6 @@ async fn run_on(
         .into_owned();
 
     let create = create_request(opts)?;
-    let config = bruh_config::load(&bruh_config::default_path())?;
     let scrollback_policy = crate::configuration::scrollback(&config.tui);
     let whole = scrollback_policy.items == 0;
     // The provider list does not depend on the conversation: fetch it while

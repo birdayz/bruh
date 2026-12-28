@@ -1,0 +1,70 @@
+
+┃ Why does the build fail on macOS?
+  ▸ Thought · 1 line
+▎ ▸ bash cargo build
+▎   error: linking with `cc` failed
+  Cause
+  The -z flag is GNU only; see ld64.
+  • drop it on macOS
+  • keep it on Linux
+    fn main() {                                                                                                 ⧉ copy
+        println!("linked");
+    }
+▎
+▎ Message bruh
+▎
+ idle  mock/mock-1 ❯ /work                                                                                  0↑ 0↓  ·  0
+--- styles
+ 1   0..1   #bb9af7 on #24283b
+ 1   1..2   Reset on #24283b
+ 1   2..35  #c0caf5 on #24283b
+ 1  35..119 Reset on #24283b
+ 3   2..4   #9aa5ce on Reset
+ 3   4..11  #9aa5ce on Reset italic
+ 3  11..20  #7d89b0 on Reset
+ 5   0..1   #627d4b on #1e2130
+ 5   1..2   Reset on #1e2130
+ 5   2..4   #9aa5ce on #1e2130
+ 5   4..8   #c0caf5 on #1e2130 bold
+ 5   8..9   Reset on #1e2130
+ 5   9..20  Reset on #1e2130 dim
+ 5  20..119 Reset on #1e2130
+ 6   0..1   #627d4b on #1e2130
+ 6   1..2   Reset on #1e2130
+ 6   2..35  Reset on #1e2130 dim
+ 6  35..119 Reset on #1e2130
+ 8   2..7   #c0caf5 on Reset bold
+10   6..8   #7dcfff on Reset
+10  17..25  Reset on Reset bold
+10  31..35  Blue on Reset underlined
+12   2..4   Reset on Reset dim
+13   2..4   Reset on Reset dim
+15   2..4   Reset on #202334
+15   4..6   #bb9af7 on #202334
+15   6..7   Reset on #202334
+15   7..11  #7aa2f7 on #202334
+15  11..112 Reset on #202334
+15 112..118 #7d89b0 on #202334
+16   2..8   Reset on #202334
+16   8..16  #7aa2f7 on #202334
+16  16..17  Reset on #202334
+16  17..25  #9ece6a on #202334
+16  25..118 Reset on #202334
+17   2..118 Reset on #202334
+28   0..1   #7aa2f7 on #24283b
+28   1..119 Reset on #24283b
+29   0..1   #7aa2f7 on #24283b
+29   1..2   Reset on #24283b
+29   2..14  #7d89b0 on #24283b
+29  14..119 Reset on #24283b
+30   0..1   #7aa2f7 on #24283b
+30   1..119 Reset on #24283b
+31   0..6   #1a1b26 on #7da159 bold
+31   7..11  #9aa5ce on Reset
+31  11..12  #7d89b0 on Reset
+31  12..18  #c0caf5 on Reset
+31  18..21  #7d89b0 on Reset
+31  21..26  #9aa5ce on Reset
+31 108..113 #9aa5ce on Reset
+31 113..118 #7d89b0 on Reset
+31 118..119 #9aa5ce on Reset

@@ -21,7 +21,7 @@ pub use schema::{
     ExposeUsernamesMode, FeatureFlags, Highlight, HttpMcpServer, HttpMcpTransport,
     MAX_SECRETS_TTL_SECS, MarkdownPalette, Mcp, McpServer, Palette, PromptSettings, ResizeScrollback, Retired, Rgb,
     ScriptSettings, SecretsSettings, Selection, SpeechServer, SpeechSettings, StatePalette,
-    StateStylePalette, StatusPalette, StdioMcpServer, SyntaxPalette, ToolMode, ToolsSettings, Tui,
+    StateStylePalette, StatusPalette, StdioMcpServer, SyntaxPalette, ToolMode, ToolsSettings, Tui, TuiColors, TuiTheme,
     TurnPalette, VaultSettings, WriteSettings, default_path, forget_sandbox, load, load_sandboxes,
     mcp_url, remove_computer_provider, reserve_sandbox, reserve_sandbox_with_spec,
     reserve_sandbox_with_spec_and_id, sandboxes_path, save_computer_provider, save_mcp_enabled,

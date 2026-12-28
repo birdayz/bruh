@@ -1,0 +1,70 @@
+
+┃ Why does the build fail on macOS?
+  ▸ Thought · 1 line
+▎ ▸ bash cargo build
+▎   error: linking with `cc` failed
+  Cause
+  The -z flag is GNU only; see ld64.
+  • drop it on macOS
+  • keep it on Linux
+    fn main() {                                                         ⧉ copy
+        println!("linked");
+    }
+▎
+▎ Message bruh
+▎
+ idle  mock/mock-1 ❯ /work                                          0↑ 0↓  ·  0
+--- styles
+ 1   0..1   #543185 on #d5dbf4
+ 1   1..2   Reset on #d5dbf4
+ 1   2..35  #262b4d on #d5dbf4
+ 1  35..79  Reset on #d5dbf4
+ 3   2..4   #444c70 on Reset
+ 3   4..11  #444c70 on Reset italic
+ 3  11..20  #5d688d on Reset
+ 5   0..1   #718d5a on #e1e6fa
+ 5   1..2   Reset on #e1e6fa
+ 5   2..4   #444c70 on #e1e6fa
+ 5   4..8   #262b4d on #e1e6fa bold
+ 5   8..9   Reset on #e1e6fa
+ 5   9..20  Reset on #e1e6fa dim
+ 5  20..79  Reset on #e1e6fa
+ 6   0..1   #718d5a on #e1e6fa
+ 6   1..2   Reset on #e1e6fa
+ 6   2..35  Reset on #e1e6fa dim
+ 6  35..79  Reset on #e1e6fa
+ 8   2..7   #262b4d on Reset bold
+10   6..8   #003a55 on Reset
+10  17..25  Reset on Reset bold
+10  31..35  Blue on Reset underlined
+12   2..4   Reset on Reset dim
+13   2..4   Reset on Reset dim
+15   2..4   Reset on #dde2f9
+15   4..6   #543185 on #dde2f9
+15   6..7   Reset on #dde2f9
+15   7..11  #2b4c99 on #dde2f9
+15  11..72  Reset on #dde2f9
+15  72..78  #5d688d on #dde2f9
+16   2..8   Reset on #dde2f9
+16   8..16  #2b4c99 on #dde2f9
+16  16..17  Reset on #dde2f9
+16  17..25  #2a4500 on #dde2f9
+16  25..78  Reset on #dde2f9
+17   2..78  Reset on #dde2f9
+20   0..1   #2b4c99 on #d5dbf4
+20   1..79  Reset on #d5dbf4
+21   0..1   #2b4c99 on #d5dbf4
+21   1..2   Reset on #d5dbf4
+21   2..14  #5d688d on #d5dbf4
+21  14..79  Reset on #d5dbf4
+22   0..1   #2b4c99 on #d5dbf4
+22   1..79  Reset on #d5dbf4
+23   0..6   #eceefe on #4c6d25 bold
+23   7..11  #444c70 on Reset
+23  11..12  #5d688d on Reset
+23  12..18  #262b4d on Reset
+23  18..21  #5d688d on Reset
+23  21..26  #444c70 on Reset
+23  68..73  #444c70 on Reset
+23  73..78  #5d688d on Reset
+23  78..79  #444c70 on Reset

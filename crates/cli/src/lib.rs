@@ -1097,6 +1097,68 @@ impl McpManagement {
     }
 }
 
+/// The full-screen terminal's colours as configured: `tui.theme`,
+/// `tui.colors`, and the colours `palette` sets for what it draws (code,
+/// syntax, agents), which it draws as written.
+fn fullscreen_colours(config: &bruh_config::Config) -> bruh_tui_fullscreen_tachyonfx::Colours {
+    use bruh_config::{TuiColors, TuiTheme};
+    use bruh_tui_fullscreen_tachyonfx::{Depth, Theme};
+    // Every `#rrggbb` in the parts it draws (not the inline status bar's),
+    // so an entry added to one of them later is kept without being listed.
+    fn walk(value: &serde_json::Value, kept: &mut Vec<[u8; 3]>) {
+        match value {
+            serde_json::Value::String(s) => {
+                if let Ok(rgb) = serde_json::from_value::<bruh_config::Rgb>(s.as_str().into()) {
+                    kept.push(rgb.components());
+                }
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|v| walk(v, kept)),
+            serde_json::Value::Object(map) => map.values().for_each(|v| walk(v, kept)),
+            _ => {}
+        }
+    }
+    let mut kept = Vec::new();
+    let palette = &config.palette;
+    for value in [
+        serde_json::to_value(&palette.markdown),
+        serde_json::to_value(&palette.syntax),
+        serde_json::to_value(&palette.agents),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        walk(&value, &mut kept);
+    }
+    // A colour the built-in scheme also uses turns with the scheme's cells:
+    // cells do not record where their colour came from.
+    let scheme = palette
+        .syntax
+        .colorscheme
+        .as_deref()
+        .unwrap_or(bruh_tui::DEFAULT_COLORSCHEME);
+    let built_in = bruh_tui::SyntaxPalette::colorscheme(scheme)
+        .unwrap_or_default()
+        .colours();
+    kept.retain(|c| !built_in.contains(c));
+    kept.sort_unstable();
+    kept.dedup();
+    bruh_tui_fullscreen_tachyonfx::Colours {
+        theme: match config.tui.theme {
+            TuiTheme::Auto => None,
+            TuiTheme::Dark => Some(Theme::Dark),
+            TuiTheme::Light => Some(Theme::Light),
+        },
+        depth: match config.tui.colors {
+            TuiColors::Auto => None,
+            TuiColors::TrueColor => Some(Depth::TrueColor),
+            TuiColors::Ansi256 => Some(Depth::Ansi256),
+            TuiColors::Ansi16 => Some(Depth::Ansi16),
+            TuiColors::None => Some(Depth::None),
+        },
+        kept,
+    }
+}
+
 fn palette(config: &bruh_config::Palette) -> bruh_tui::Palette {
     let mut palette = bruh_tui::Palette::default();
     let configured = &config.status;
@@ -3101,6 +3163,33 @@ mod effort_tests {
 #[cfg(test)]
 mod mcp_name_tests {
     use super::*;
+
+    #[test]
+    fn fullscreen_colours_carry_the_tui_settings_and_every_palette_colour() {
+        let unset = fullscreen_colours(&bruh_config::Config::default());
+        assert!(unset.theme.is_none() && unset.depth.is_none() && unset.kept.is_empty());
+
+        let mut config = bruh_config::Config::default();
+        config.tui.theme = bruh_config::TuiTheme::Light;
+        config.tui.colors = bruh_config::TuiColors::Ansi16;
+        config.palette.markdown.code = Some(bruh_config::Rgb::new(1, 2, 3));
+        // The inline status bar's colours are not the full-screen terminal's.
+        config.palette.status.background = Some(bruh_config::Rgb::new(7, 8, 9));
+        config.palette.syntax.highlights.insert(
+            "@keyword".into(),
+            bruh_config::Highlight {
+                fg: Some(bruh_config::Rgb::new(4, 5, 6)),
+                bg: Some(bruh_config::Rgb::new(1, 2, 3)),
+                ..Default::default()
+            },
+        );
+        // Tokyo Night's keyword colour: it turns with the scheme's keywords.
+        config.palette.agents.root = Some(bruh_config::Rgb::new(187, 154, 247));
+        let set = fullscreen_colours(&config);
+        assert_eq!(set.theme, Some(bruh_tui_fullscreen_tachyonfx::Theme::Light));
+        assert_eq!(set.depth, Some(bruh_tui_fullscreen_tachyonfx::Depth::Ansi16));
+        assert_eq!(set.kept, vec![[1, 2, 3], [4, 5, 6]]);
+    }
 
     #[tokio::test]
     async fn palette_projection_follows_accepted_config_revisions() {
