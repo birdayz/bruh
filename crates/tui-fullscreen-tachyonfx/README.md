@@ -67,8 +67,8 @@ to the terminal (`theme::Output`), detected once before the first frame:
 Named and indexed colours are the terminal's already and pass through.
 Colours the `palette` section configures for code, syntax and agents are
 drawn as written on a light background (`Output::kept`), only approximated
-with fewer colours. One equal to a built-in role's colour turns with that role:
-cells do not record where a colour came from.
+with fewer colours. One equal to a built-in role's or the colour scheme's
+colour turns with it: cells do not record where a colour came from.
 
 ## Panics
 

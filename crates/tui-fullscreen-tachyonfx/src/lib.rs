@@ -44,8 +44,9 @@ pub use theme::{Depth, Kind as Theme};
 pub struct Colours {
     pub theme: Option<Theme>,
     pub depth: Option<Depth>,
-    /// Every colour the palette configures: drawn as written, never turned
-    /// around for a light background.
+    /// The colours the palette configures for code, syntax and agents, other
+    /// than the built-in scheme's: drawn as written on a light background,
+    /// unless equal to a chrome role (which they then turn with).
     pub kept: Vec<[u8; 3]>,
 }
 

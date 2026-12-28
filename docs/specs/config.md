@@ -223,7 +223,7 @@ schemes included, are turned around in lightness. The colours `palette` sets
 for what it draws (`markdown`, `syntax`, `agents`) are drawn as written
 instead, so highlights chosen for a light terminal stay as chosen; fewer
 colours only approximate them. A configured colour equal to one of the
-built-in chrome colours turns with it. The `ansi`
+built-in colours (the chrome's or the colour scheme's) turns with them. The `ansi`
 scheme's colours are the terminal's own and pass through unchanged. The
 inline terminal does not read `theme` or `colors`.
 

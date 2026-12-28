@@ -1129,6 +1129,17 @@ fn fullscreen_colours(config: &bruh_config::Config) -> bruh_tui_fullscreen_tachy
     {
         walk(&value, &mut kept);
     }
+    // A colour the built-in scheme also uses turns with the scheme's cells:
+    // cells do not record where their colour came from.
+    let scheme = palette
+        .syntax
+        .colorscheme
+        .as_deref()
+        .unwrap_or(bruh_tui::DEFAULT_COLORSCHEME);
+    let built_in = bruh_tui::SyntaxPalette::colorscheme(scheme)
+        .unwrap_or_default()
+        .colours();
+    kept.retain(|c| !built_in.contains(c));
     kept.sort_unstable();
     kept.dedup();
     bruh_tui_fullscreen_tachyonfx::Colours {
@@ -3172,6 +3183,8 @@ mod mcp_name_tests {
                 ..Default::default()
             },
         );
+        // Tokyo Night's keyword colour: it turns with the scheme's keywords.
+        config.palette.agents.root = Some(bruh_config::Rgb::new(187, 154, 247));
         let set = fullscreen_colours(&config);
         assert_eq!(set.theme, Some(bruh_tui_fullscreen_tachyonfx::Theme::Light));
         assert_eq!(set.depth, Some(bruh_tui_fullscreen_tachyonfx::Depth::Ansi16));
