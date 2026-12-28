@@ -46,12 +46,16 @@ class CompactionMetricsTest(unittest.TestCase):
         ])
         journal = [
             record('usage', USAGE),
-            execution({'name': 'bash', 'arguments': '{"command":"cat ./src.py"}'},
+            execution({'name': 'bash', 'arguments': '{"command":"cat src.py"}'},
+                      {'name': 'bash', 'arguments': '{"command":"cat link/../different.py"}'},
+                      {'name': 'write', 'arguments': '{"path":"link/../different.py"}'},
                       pre_write, failed_write),
             record('compacted', []),  # mask before any summary
             execution({'name': 'read.lines', 'arguments': '{"path":"./src.py"}'},
                       {'name': 'readiness', 'arguments': '{"path":"src.py"}'},
-                      {**post_write, 'is_error': True}, post_write, {**failed_write, 'is_error': False}),
+                      {**post_write, 'is_error': True}, post_write, {**failed_write, 'is_error': False},
+                      {'name': 'read.lines', 'arguments': '{"path":"different.py"}'},
+                      {'name': 'write', 'arguments': '{"path":"different.py"}'}),
             summary,
             record('usage', USAGE),
             summary,  # a real subsequent summary may have identical text
@@ -92,7 +96,7 @@ class CompactionMetricsTest(unittest.TestCase):
             fixture(job / 'other-revision', 'base', journal, task_checksum='revision-b')
             fixture(job / 'another-revision', 'tail', journal, task_checksum='revision-c')
             fixture(job / 'unselected', 'stranger', journal)
-            result = cli(run, job, f'{run}/.', '--arms', 'base,tail', '--paired', '-k', '1')
+            result = cli(run, job, f'{run}/.', '--arms', 'base, tail', '--paired', '-k', '1')
             not_enough = cli(run, job, '--arms', 'base,tail', '--paired', '-k', '2')
 
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -107,11 +111,11 @@ class CompactionMetricsTest(unittest.TestCase):
 
     def test_paired_cli_rejects_missing_or_invalid_arguments(self):
         for args in (('-k', '1'), ('--arms', 'base,tail'), ('--arms', 'x,x', '-k', '1'),
-                     ('--arms', 'x,', '-k', '1'), ('--arms', 'x,y', '-k', '0')):
+                     ('--arms', 'x,', '-k', '1'), ('--arms', 'x', '-k', '1'), ('--arms', 'x,y', '-k', '0')):
             with self.subTest(args=args):
                 result = cli('run', '--paired', *args)
                 self.assertEqual(result.returncode, 2)
-                self.assertIn('--paired requires distinct --arms and a positive -k', result.stderr)
+                self.assertIn('--paired requires at least two distinct --arms and a positive -k', result.stderr)
 
 
 if __name__ == '__main__':

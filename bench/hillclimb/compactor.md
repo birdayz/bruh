@@ -113,11 +113,12 @@ The paired report includes loop and auxiliary tokens; uncached means input
 minus cache reads (including cache writes). Steps count loop model calls.
 Checkpoint chars are the median length of committed checkpoint messages,
 including any files and ledger, and cache hit is the mean read fraction over
-summary calls (no call is not a cache miss). Re-read attempts after the first
-compaction match file paths from earlier attempts; failed reads can count on
-either side. The trace covers file tools and simple shell reads. Rewrites
-count repeated successful full writes via `write` or `write.json`, not
-arbitrary shell commands.
+summary calls (no call is not a cache miss). Cross-boundary counts require
+one access before the first compaction and count matching attempts after
+it, not repeats that both occur after compaction. Read attempts can fail on
+either side; the trace covers file tools and simple shell reads. Rewrites
+require successful full writes via `write` or `write.json` on both sides;
+this metric does not trace arbitrary shell commands.
 
 Run `20261227-123445-cmp-tune4-r4` stopped after task 6, with six complete
 blocks (48 scored trials) and no leftover trial containers. At the five-task
@@ -125,7 +126,7 @@ checkpoint, seven arms had passed all five and mask-first was the only arm
 cheaper than control. We kept the running sixth block, then reduced the
 follow-up from the planned k=2 shortlist to two arms at k=1 to fit quota.
 
-| Arm | Pass | +/− tasks | Input | Uncached | Output | API $ | Steps | Compactions | Re-read attempts | Rewrites | Checkpoint chars | Summary cache hit |
+| Arm | Pass | +/− tasks | Input | Uncached | Output | API $ | Steps | Compactions | Cross-boundary re-read attempts | Cross-boundary rewrites | Checkpoint chars | Summary cache hit |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | control | 5/6 | +0/−0 | 2774.4k | 376.1k | 87.5k | 3.44 | 43.5 | 2.67 | 8.50 | 0.33 | 7316 | 91.9% |
 | tail-large | 5/6 | +0/−0 | 3127.3k | 381.8k | 89.0k | 3.59 | 43.3 | 2.83 | 9.33 | 0.00 | 7569 | 90.3% |
@@ -162,7 +163,7 @@ usage was 83.4% after the run. Two control trials did not compact
 so the primary comparison is by task, not by whether compaction happened.
 Results on the same 14 tasks for both arms:
 
-| Arm | Pass | +/− tasks | Input | Uncached | Output | API $ | Steps | Compactions | Re-read attempts | Rewrites | Checkpoint chars | Summary cache hit |
+| Arm | Pass | +/− tasks | Input | Uncached | Output | API $ | Steps | Compactions | Cross-boundary re-read attempts | Cross-boundary rewrites | Checkpoint chars | Summary cache hit |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | control | 12/14 | +0/−0 | 1404.2k | 185.2k | 55.3k | 1.89 | 24.9 | 1.07 | 1.29 | 0.57 | 6019 | 90.4% |
 | mask-first | 10/14 | +1/−3 | 1044.0k | 159.2k | 46.8k | 1.56 | 19.6 | 1.14 | 1.71 | 0.86 | 5153 | 96.0% |
@@ -188,5 +189,28 @@ that selected mask-first; it is not independent confirmation.
 
 Decision: do not promote mask-first. The observed pass loss is inconclusive,
 not a demonstrated regression, but the arm has not shown a clear win under
-the pass-rate goal. Re-read attempts and repeated full-file writes increased.
+the pass-rate goal. Cross-boundary re-read attempts and rewrites increased.
 Keep the default; do not advance this candidate to a 366k held-out run.
+
+To reproduce the pooled auxiliary-inclusive ratios, run the following from
+repo root with `runs` set to the two run directories named above. The
+ordinary `compare_arms.py` CLI gives the same pass comparison, but uses
+main-loop token totals for its ratios.
+
+```python
+from collections import defaultdict
+from bench.compare_arms import compare
+from bench.hillclimb.compaction_metrics import load
+
+base, variant = "cmp4-control", "cmp4-mask-first"
+by_task = defaultdict(lambda: defaultdict(list))
+for t in load(runs):
+    if t['reward'] is not None and t['arm'] in (base, variant):
+        by_task[t['task_key']][t['arm']].append({
+            **t['tokens'], 'ok': t['reward'] >= 0.999, 'cost': t['cost'],
+        })
+blocks = {task: rows for task, rows in by_task.items()
+          if all(len(rows.get(arm, [])) == 1 for arm in (base, variant))}
+result = compare(blocks, base, variant, seed=2, samples=4000)
+print(result['pass_diff'], result['ratios']['input'], result['ratios']['cost'])
+```

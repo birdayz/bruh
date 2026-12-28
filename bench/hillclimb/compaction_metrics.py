@@ -6,11 +6,12 @@ Usage: compaction_metrics.py RUN_DIR [RUN_DIR...] [--trials] [--arms a,b]
 
 Per trial: pass, main-loop and auxiliary tokens, $ at Sonnet API prices,
 compactions, summary size, the summary call's cache hit, steps after the first
-compaction, and post-compaction signs of lost context: reads of a file already
-read before the compaction, shell commands re-run verbatim from before it, and
-failing commands repeated (failed before, re-run after, failed again).
+compaction, and signs of lost context: matching file read attempts on both
+sides of that boundary, including failed reads; shell commands re-run
+verbatim from before it; and failing commands repeated.
 """
-import argparse, json, glob, os, posixpath, re, statistics, collections
+import argparse, json, glob, os, re, statistics, collections
+from pathlib import PurePosixPath
 
 PRICE_IN, PRICE_OUT = 3.0, 15.0  # $/M, Sonnet
 
@@ -61,7 +62,13 @@ def file_path(call, args):
                 p, _ = json.JSONDecoder().raw_decode(raw, match.end())
             except ValueError:
                 pass
-    return posixpath.normpath(p) if isinstance(p, str) and p else None
+    return path_key(p) if isinstance(p, str) and p else None
+
+
+def path_key(path):
+    # Drop redundant separators and '.' without traversing the guest disk
+    # or collapsing '..', which can cross a symlink.
+    return str(PurePosixPath(path))
 
 
 def failed(call):
@@ -84,7 +91,7 @@ def reads(call):
     if name == 'read' or name.startswith('read.'):
         return [p] if (p := file_path(call, a)) else []
     if name == 'bash' and isinstance(a.get('command'), str):
-        return [posixpath.normpath(p) for p in READ_CMD.findall(a['command'])]
+        return [path_key(p) for p in READ_CMD.findall(a['command'])]
     return []
 
 
@@ -231,7 +238,8 @@ def paired(trials, arms, k):
     if not complete:
         return
     columns = ('Arm', 'Pass', '+/− tasks', 'Input', 'Uncached', 'Output', 'API $', 'Steps',
-               'Compactions', 'Re-read attempts', 'Rewrites', 'Checkpoint chars', 'Summary cache hit')
+               'Compactions', 'Cross-boundary re-read attempts', 'Cross-boundary rewrites',
+               'Checkpoint chars', 'Summary cache hit')
     print('\n| ' + ' | '.join(columns) + ' |\n| ' + ' | '.join('---' for _ in columns) + ' |')
 
     def passes(v):
@@ -265,8 +273,9 @@ def main():
     parser.add_argument('-k', type=int, help='scored attempts per task and arm, for --paired')
     opts = parser.parse_args()
     arms = [arm.strip() for arm in opts.arms.split(',')] if opts.arms else None
-    if opts.paired and (not arms or not all(arms) or len(set(arms)) != len(arms) or not opts.k or opts.k < 1):
-        parser.error('--paired requires distinct --arms and a positive -k')
+    if opts.paired and (not arms or len(arms) < 2 or not all(arms) or len(set(arms)) != len(arms)
+                        or not opts.k or opts.k < 1):
+        parser.error('--paired requires at least two distinct --arms and a positive -k')
     ts = load(opts.runs)
     if arms:
         ts = [t for t in ts if t['arm'] in arms]
