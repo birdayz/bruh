@@ -318,8 +318,6 @@ async fn run_on(
         think: opts.think,
         palette,
         scrollback,
-        // The microphone is this terminal's; recognition is the host's.
-        speech_source: config.speech.source.clone(),
         owned,
         save_selection: match &host {
             Host::Daemon(_) => None,
@@ -340,7 +338,7 @@ async fn run_on(
             options: Some(conversation_options(opts)),
         },
     )?;
-    let mut options = startup.options(&view);
+    let mut options = startup.options(&view, &config);
     let View {
         start,
         root,
@@ -413,7 +411,6 @@ struct Startup {
     think: bool,
     palette: watch::Receiver<bruh_tui::Palette>,
     scrollback: watch::Receiver<bruh_tui::Scrollback>,
-    speech_source: String,
     /// On an embedded host an unopened journal is selected by a host switch,
     /// which tears down the conversation it leaves.
     owned: bool,
@@ -568,7 +565,7 @@ impl Startup {
     /// What the terminal is given to show `view`: everything over its
     /// connection. The owner's own parts (notices, exit, the daemon probe)
     /// are the caller's to add.
-    fn options(&self, view: &View) -> bruh_tui::Options {
+    fn options(&self, view: &View, config: &bruh_config::Config) -> bruh_tui::Options {
         let link = &view.link;
         bruh_tui::Options {
             providers: Some(link.clone()),
@@ -593,7 +590,8 @@ impl Startup {
             secrets: Some(link.clone()),
             speech: Some(Arc::new(DaemonDictation {
                 link: link.clone(),
-                source: self.speech_source.clone(),
+                // The microphone is this terminal's; recognition is the host's.
+                source: config.speech.capture.terminal.source.clone(),
             })),
             daemon: None,
             exit: None,

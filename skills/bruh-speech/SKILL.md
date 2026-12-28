@@ -48,7 +48,7 @@ audio's level (peak, median RMS, blocks above -50 dBFS), and what the page repor
 | check ok, slow (> 1 s) | server on a CPU or weak GPU | point at a GPU host's server |
 | log: no audio, page says context `suspended` | the browser did not start Web Audio | phone (Firefox for Android): tap the pulsing "Tap to start"; desktop: see the next row |
 | desktop browser fails, a fresh browser works | the host's audio service is stuck | `journalctl --user -u pipewire-pulse`; `systemctl --user restart pipewire pipewire-pulse wireplumber` |
-| audio arrives, median below -70 dBFS | microphone delivers near silence | wrong source (`speech.source`, `pactl list short sources`), muted, or Android's microphone access toggle |
+| audio arrives, median below -70 dBFS | microphone delivers near silence | wrong source (`speech.capture.terminal.source`, `pactl list short sources`), muted, or Android's microphone access toggle |
 | mic button greyed with a reason | page on plain http | open the HTTPS address |
 | text wrong on names | vocabulary | add the names to `speech.prompt`; avoid long generic lists, they hurt other words |
 
@@ -64,7 +64,9 @@ speech:
     # url: https://workstation.example.ts.net/v1/audio/transcriptions
     # api_key_file: ~/.bruh/speech-key   # that host's ~/.bruh/web-token, mode 0600
   languages: [de, en]   # candidates the language is detected among
-  source: ""            # PipeWire source for terminals; empty = default
+  capture:
+    terminal:
+      source: ""        # PipeWire source for terminals; empty = default
 ```
 
 The section is read when each dictation starts: no restart. A key belongs in a file or

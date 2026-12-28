@@ -49,7 +49,7 @@ impl Components {
         let retry = runtime
             .register(
                 "retry",
-                |c| c.retry,
+                |c| c.retry.policy(),
                 Values(|policy: RetryPolicy| {
                     policy.validate()?;
                     Ok(policy)
@@ -160,7 +160,7 @@ pub fn speech(settings: &bruh_config::SpeechSettings) -> bruh_speech::Settings {
     bruh_speech::Settings {
         languages: settings.languages.clone(),
         prompt: settings.prompt.clone(),
-        source: settings.source.clone(),
+        source: settings.capture.terminal.source.clone(),
         server: settings.server.as_ref().map(|server| bruh_speech::Server {
             url: server.url.clone(),
             model: server.model.clone(),

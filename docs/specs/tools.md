@@ -234,7 +234,7 @@ a benchmark arm is a configuration rather than a separate binary.
 
 The mechanism is general. The application's `tools` value carries
 `BuiltinSettings` (the edit strategy, `tools.write.existing`,
-`tools.read_max_bytes` and `tools.script.text`, on unless set to `off`) beside the
+`tools.read.max_bytes` and `tools.script.text`, on unless set to `off`) beside the
 exposure policy; the registry takes them up at its catalog boundary, as it does
 the policy, and asks every registered executor `Tool::configure(settings,
 def)`. An executor the settings concern returns a replacement executor and its

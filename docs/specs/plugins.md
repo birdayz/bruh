@@ -196,8 +196,8 @@ Core validates the latest user input and the newest complete exchange, rather
 than requiring the entire latest turn to survive every replacement.
 
 Core has one compaction dispatch and commit path through the selected `Compactor`
-trait implementation. `compaction.engine` selects `default` (the default) or
-`chunked`; engines never silently switch to one another on failure. Native plugins
+trait implementation. `compaction.strategy` selects how history is compacted;
+engines never silently switch to one another on failure. Native plugins
 can supply other implementations of the same trait.
 
 Application compactor instances are managed by the shared
@@ -207,7 +207,8 @@ operation. The managed value holds the triggers, the strategy settings and the
 engine's settings, not the engine: each agent owns its engine and builds it from
 the engine kind and output mode it pins. An engine/output-mode change replaces
 the agent's engine when its next compaction starts; in-flight fragments continue
-unchanged. Trigger, strategy and unrelated changes do not replace the engine.
+unchanged. Changes that leave the engine kind and resolved output mode unchanged do not
+replace the engine.
 Agents never share an engine, within a session or across sessions.
 
 The `default` engine makes **one logical auxiliary generation request**, subject
@@ -227,46 +228,55 @@ effort.
 
 ### Strategies
 
-Both engines take the same strategy settings. All are optional; unset, each
-keeps the behaviour the engines had before it existed. They are plain values in
-the managed compactor generation (`Strategies`), resolved per request for the
-provider and model it calls, like the triggers below; the state they need at run
-time (the file ledger) lives with each agent, not in the generation.
+`compaction.strategy` selects exactly one key in `compaction.strategies`:
+`summary` (the default, a cache-friendly single request), `chunked` (bounded
+requests), or `mask` (previews before falling back to summarization). An
+unknown selector is a configuration error that names the valid choices. The
+selected `strategies.<name>` block is optional; its defaults apply when absent.
+Other strategy blocks can be configured ahead of time; they are validated but
+do not affect a compaction run while inactive.
 
-- `prompt` picks the summary instruction: `default` (decisions, constraints,
-  paths, commands and results, open problems, the plan) or `checkpoint`
-  (sections for the requirements, what is verified and what is not, knowledge
-  needed verbatim, dead ends and the next steps).
-- `summary_chars` is the length the instruction asks for (12000; at most 24000,
-  since a checkpoint over 32 KiB is refused).
-- `tail_items` and `tail_bytes` bound the recent suffix kept verbatim after the
-  checkpoint (32 items, 32 KiB); the newest exchange is kept whatever its size.
-- `file_ledger: true` appends the files read and modified through the file
-  tools (`read`, `write`, `edit`, directly or nested in a script), oldest first,
-  built from the journal's tool calls rather than recalled by the summarizer
-  (the last 60 of each kind). A nested call's arguments are journaled as an
-  excerpt, so its path is read from the excerpt's leading `path` key; a call a
-  script made after its trace was full is not in the ledger.
-  Files touched only through shell commands are not in it. The list is
-  cumulative over the session, so it survives every later compaction.
-- `reattach_bytes: N` appends the current content of the most recently
-  modified files, read from disk when the checkpoint is made, up to N bytes in
-  all (at most 64 KiB) and `reattach_file_bytes` (12 KiB) of any one; 0 (the
-  default) is off.
-  Only files on this machine are read; a file modified on an attached computer
-  is listed, not attached.
-- `transcript: true` writes the replaced history as plain text (messages, tool
-  calls, tool output up to 64 KiB per result; no reasoning) to
-  `compaction/transcript-<ms>.md` in the session scratchpad, and the checkpoint
-  says to search it for exact code, error text or output instead of guessing or
-  redoing work. Without a local scratchpad there is no transcript.
-- `mask: true` first replaces tool results over 2000 bytes before the recent
-  suffix with the preview the chunked summarizer sees, keeping messages, tool
-  calls and replay data verbatim, and makes no model request. It is used only
-  when it frees at least `mask_min_freed_percent` (30) of history; otherwise the
-  engine summarizes as usual, so repeated masking ends in a summary once nothing
-  large is left. A masked history has no checkpoint, so the ledger, reattached
-  files and transcript come with the next summary.
+- `strategies.summary` and `strategies.chunked` each take `prompt` (`default`
+  or `checkpoint`), `chars` (12000, at most 24000), and `structured_output`
+  (false; strict JSON on supporting providers). The `checkpoint` prompt covers
+  requirements, verified and unverified state, knowledge needed verbatim, dead
+  ends and next steps.
+- `strategies.mask.min_freed_percent` (30, between 1 and 100) is the minimum
+  share of history masking must free to skip summarization. Masking previews
+  old tool results over 2000 bytes, retaining messages, calls and replay data.
+  If masking frees too little, `strategies.mask.fallback` controls the summary:
+  its `strategy` is `summary` (the default) or `chunked`, and its `summary`
+  block takes `prompt`, `chars`, and `structured_output` with their usual
+  defaults. `fallback: null` performs only masking; if it frees too little,
+  history is unchanged. Masking never adds a checkpoint on its own.
+
+`compaction.checkpoint` holds settings shared by all strategies. A shared key
+with a mapping (even `{}`) enables it, and `null` disables it. `tail` is on by
+default, and the other shared keys are off:
+
+- `tail.items` and `tail.bytes` bound the recent suffix kept verbatim (32 items,
+  32 KiB). `tail: null` keeps just the newest exchange and latest user
+  instruction, which are kept whatever their size. Masking respects this suffix.
+- `file_ledger: {}` appends the last 60 files read and the last 60 files modified
+  through the file tools, oldest first, from the session's tool calls rather
+  than the summarizer. Files touched only through shell commands, or after a
+  script's journal trace was full, are not in the ledger. The ledger is
+  cumulative over the session.
+- `reattach: {bytes: N}` appends current content of recently modified local
+  files, up to N bytes in all (32 KiB by default, at most 64 KiB) and
+  `reattach.file_bytes` of any one (12 KiB by default). A remote file is listed
+  in the ledger, not attached.
+- `transcript: {}` saves the replaced history (messages, tool calls and up to
+  64 KiB per tool result; no reasoning) to `compaction/transcript-<ms>.md` in
+  the local session scratchpad, and points to it from the checkpoint. Without
+  a local scratchpad there is no transcript.
+
+An override can set `strategy`, replace any `strategies.<name>` block, and
+replace or disable any `checkpoint.<name>` block. An omitted block inherits
+from the next wider matching override or the global config. Replacement is
+per block, not per field: omitted options inside a replacement use that
+block's defaults. These settings are resolved per request for its provider
+and model. State such as the file ledger lives with each agent.
 
 The ledger, reattached files and transcript pointer are appended after the
 summary's own 32 KiB check, so they are bounded by these limits instead, not by
@@ -296,6 +306,47 @@ compaction. Each summarizer request has a five-minute deadline; cancellation
 still drops it immediately. Failure or an oversized checkpoint aborts the
 operation without replacing history. Completed auxiliary work remains accounted
 when a later request is cancelled; incomplete summaries never enter history.
+
+#### Migrating from flat compaction options
+
+Keep a copy of the old configuration. The error lists destination paths, not
+values to copy one key at a time. Work out the old effective values for each
+match before assembling replacement blocks; formerly, individual fields
+could inherit from wider scopes. A legacy optional `null` meant unset: drop
+that key rather than copying the `null`. In the new checkpoint blocks, an
+explicit `null` means off. Remove any override that then sets nothing.
+
+- Where masking was off, select `summary` for the old `default` engine or
+  `chunked` for the old `chunked` engine. Put the effective prompt, character
+  limit, and output mode in that strategy's block.
+- Where masking was on, select `mask`. Each replacement mask block needs the
+  effective `min_freed_percent`, the old effective engine (named `summary`
+  or `chunked`) as `fallback.strategy`, and all three effective summary
+  options in `fallback.summary`. This applies even to a legacy override that
+  changed just the threshold or just the mask switch.
+- Carry both effective tail limits into a replacement `checkpoint.tail`.
+  Where the old effective reattachment total was positive, carry both the
+  total and per-file limits into `checkpoint.reattach`. Where it was zero,
+  leave reattachment off; use `null` to turn off a broader scope's enabled
+  block. For the ledger and transcript, replace `true` with `{}` and `false`
+  with `null` to keep their previous meaning.
+
+An instance-only and a model-only override may combine to give one match
+options that neither supplies on its own. Add or update the intersection
+entry (one that names both the instance and model) using that match's old
+effective options. Include any explicit old options already present in the
+intersection, and retain unrelated settings such as its trigger.
+
+For example, assume the old global tail used the defaults and the **only**
+old tail overrides were `tail_bytes: 4096` for `anthropic/office` and
+`tail_items: 8` for model `m` on all Anthropic instances. The migrated
+model-wide entry uses `checkpoint: {tail: {items: 8, bytes: 32768}}`; the
+`office` + `m` entry uses `checkpoint: {tail: {items: 8, bytes: 4096}}`.
+If the old intersection explicitly limited `tail_items` to 4, its block
+would instead use 4 items and 4096 bytes. Do the same for any other block
+whose old effective options or enablement varied at an overlap.
+
+#### Automatic triggers
 
 Automatic compaction always runs; only its limit is configurable. It runs when
 a level reaches its trigger: the last measured input against the model's window
@@ -358,10 +409,9 @@ compaction:
 An entry replaces the whole trigger, it does not combine with a less specific
 one. Matching is exact on type, instance name and model id; an entry needs a
 type and a trigger or a strategy setting, and may not repeat another entry's
-provider and model. Strategy settings (above) resolve the same way but field by
-field: each comes from the most specific matching entry that sets it, then the
-global section, then its default, so a provider entry can set the prompt and a
-model entry the trigger.
+provider and model. The selector and each strategy or checkpoint block
+resolve independently, so a model entry can change the trigger without
+replacing its provider’s strategy options.
 Providers do not supply triggers of their own: the defaults are the same for
 every provider. A session that switches provider or model gets the trigger for
 the new one from its next request.

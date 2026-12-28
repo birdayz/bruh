@@ -919,7 +919,7 @@ by their original byte spans. A terminal LF ends a line, not an extra empty one.
 Zero limit, empty files and offsets past EOF return empty content distinguished
 by explicit read metadata, not substitute prose.
 
-Returned text is capped at `tools.read_max_bytes` (default 150,000) bytes on a
+Returned text is capped at `tools.read.max_bytes` (default 150,000) bytes on a
 UTF-8 boundary, without splitting a CRLF pair. The cap is managed
 configuration carried in the catalog snapshot: a read uses the cap of the
 snapshot its call was routed through. A conversation takes up its own accepted

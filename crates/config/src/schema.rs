@@ -16,7 +16,7 @@ const MAX_MCP_SERVERS: usize = 64;
 pub struct Config {
     pub version: u32,
     pub selection: Option<Selection>,
-    pub retry: bruh_core::retry::RetryPolicy,
+    pub retry: RetrySettings,
     pub compaction: bruh_core::compaction::Config,
     pub agents: AgentSettings,
     pub script: ScriptSettings,
@@ -55,7 +55,7 @@ impl Default for Config {
         Self {
             version: 1,
             selection: None,
-            retry: bruh_core::retry::RetryPolicy::default(),
+            retry: RetrySettings::default(),
             compaction: bruh_core::compaction::Config::default(),
             agents: AgentSettings::default(),
             script: ScriptSettings::default(),
@@ -127,37 +127,109 @@ impl<'de> Deserialize<'de> for Retired {
     }
 }
 
+/// Retry settings for both provider calls and agent-level resampling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RetrySettings {
+    pub max_retries: u32,
+    pub backoff: RetryBackoffSettings,
+}
+
+impl Default for RetrySettings {
+    fn default() -> Self {
+        Self {
+            max_retries: bruh_core::retry::RetryPolicy::default().max_retries,
+            backoff: RetryBackoffSettings::default(),
+        }
+    }
+}
+
+impl RetrySettings {
+    pub fn policy(&self) -> bruh_core::retry::RetryPolicy {
+        bruh_core::retry::RetryPolicy {
+            max_retries: self.max_retries,
+            initial_backoff_ms: self.backoff.initial_ms,
+            max_backoff_ms: self.backoff.max_ms,
+        }
+    }
+}
+
+/// The retry schedule when there is no provider-supplied deadline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RetryBackoffSettings {
+    pub initial_ms: u64,
+    pub max_ms: u64,
+}
+
+impl Default for RetryBackoffSettings {
+    fn default() -> Self {
+        let policy = bruh_core::retry::RetryPolicy::default();
+        Self {
+            initial_ms: policy.initial_backoff_ms,
+            max_ms: policy.max_backoff_ms,
+        }
+    }
+}
+
 /// Model-facing tool surface. Capabilities and source exposure are unchanged.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ToolsSettings {
     pub mode: ToolMode,
-    /// The most text one `read` returns, in bytes.
-    #[serde(skip_serializing_if = "ToolsSettings::is_default_read_max_bytes")]
-    pub read_max_bytes: u64,
+    #[serde(skip_serializing_if = "ReadSettings::is_default")]
+    pub read: ReadSettings,
     #[serde(skip_serializing_if = "EditSettings::is_default")]
     pub edit: EditSettings,
     #[serde(skip_serializing_if = "WriteSettings::is_default")]
     pub write: WriteSettings,
     #[serde(skip_serializing_if = "ScriptToolSettings::is_default")]
     pub script: ScriptToolSettings,
-    /// How long a one-shot run (`-p`, `--prompt-stdin`) keeps waiting, once
-    /// the model is idle, for its own background tasks to finish and report
-    /// back, in seconds. `0` stops them at the final answer.
-    #[serde(skip_serializing_if = "ToolsSettings::is_default_one_shot_background_wait")]
-    pub one_shot_background_wait_secs: u64,
+    #[serde(skip_serializing_if = "OneShotSettings::is_default")]
+    pub one_shot: OneShotSettings,
 }
 
-impl Default for ToolsSettings {
+/// `tools.read`: the most text one `read` returns, in bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReadSettings {
+    pub max_bytes: u64,
+}
+
+impl Default for ReadSettings {
     fn default() -> Self {
         Self {
-            mode: ToolMode::default(),
-            read_max_bytes: bruh_core::tools::DEFAULT_READ_MAX_BYTES as u64,
-            edit: EditSettings::default(),
-            write: WriteSettings::default(),
-            script: ScriptToolSettings::default(),
-            one_shot_background_wait_secs: DEFAULT_ONE_SHOT_BACKGROUND_WAIT_SECS,
+            max_bytes: bruh_core::tools::DEFAULT_READ_MAX_BYTES as u64,
         }
+    }
+}
+
+impl ReadSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// `tools.one_shot`: settings for one-shot runs (`-p`, `--prompt-stdin`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OneShotSettings {
+    /// Seconds to wait for background tasks after the model goes idle.
+    /// `0` stops them at the final answer.
+    pub background_wait_secs: u64,
+}
+
+impl Default for OneShotSettings {
+    fn default() -> Self {
+        Self {
+            background_wait_secs: DEFAULT_ONE_SHOT_BACKGROUND_WAIT_SECS,
+        }
+    }
+}
+
+impl OneShotSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -275,17 +347,9 @@ impl ToolsSettings {
         *self == Self::default()
     }
 
-    fn is_default_read_max_bytes(bytes: &u64) -> bool {
-        *bytes == Self::default().read_max_bytes
-    }
-
-    fn is_default_one_shot_background_wait(secs: &u64) -> bool {
-        *secs == DEFAULT_ONE_SHOT_BACKGROUND_WAIT_SECS
-    }
-
     pub fn validate(&self) -> Result<(), String> {
-        if self.read_max_bytes == 0 {
-            return Err("tools.read_max_bytes must be positive".into());
+        if self.read.max_bytes == 0 {
+            return Err("tools.read.max_bytes must be positive".into());
         }
         Ok(())
     }
@@ -297,7 +361,7 @@ impl ToolsSettings {
                 edit: self.edit.strategy,
                 write: self.write.existing,
                 script_text: self.script.text,
-                read_max_bytes: usize::try_from(self.read_max_bytes).unwrap_or(usize::MAX),
+                read_max_bytes: usize::try_from(self.read.max_bytes).unwrap_or(usize::MAX),
             },
         }
     }
@@ -326,11 +390,32 @@ pub struct SpeechSettings {
     pub languages: Vec<String>,
     /// Vocabulary that helps spelling, such as project names.
     pub prompt: String,
-    /// The PipeWire source a terminal records from; empty is the default.
-    pub source: String,
+    #[serde(skip_serializing_if = "SpeechCaptureSettings::is_default")]
+    pub capture: SpeechCaptureSettings,
     /// Where speech is recognised; without one there is no dictation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<SpeechServer>,
+}
+
+/// The frontend captures audio before passing it on to the recognizer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SpeechCaptureSettings {
+    pub terminal: SpeechTerminalSettings,
+}
+
+impl SpeechCaptureSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Capture settings local to the terminal, not the recognizer or browser.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SpeechTerminalSettings {
+    /// The PipeWire source a terminal records from; empty is the default.
+    pub source: String,
 }
 
 /// A server speaking OpenAI's `/v1/audio/transcriptions`: another bruh's
@@ -358,7 +443,7 @@ impl Default for SpeechSettings {
         Self {
             languages: vec!["de".into(), "en".into()],
             prompt: String::new(),
-            source: String::new(),
+            capture: SpeechCaptureSettings::default(),
             server: None,
         }
     }
@@ -636,11 +721,7 @@ impl Default for AgentSettings {
 #[serde(default, deny_unknown_fields)]
 pub struct ScriptSettings {
     pub source: bruh_script::SourceLimits,
-    /// Whole-execution deadline, including host waits such as child processes.
-    pub wall_time_ms: u64,
-    /// The deadline of a script run as background tool work, in place of
-    /// `wall_time_ms`: long enough to await agents.
-    pub background_wall_time_ms: u64,
+    pub execution: ScriptExecutionSettings,
     /// Retired: scripts have no CPU budget. Accepted, kept when the file is
     /// saved, and ignored.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -658,12 +739,51 @@ impl Default for ScriptSettings {
         let limits = bruh_script::Limits::default();
         Self {
             source: limits.source,
-            wall_time_ms: duration_ms(limits.wall_time),
-            background_wall_time_ms: duration_ms(limits.background_wall_time),
+            execution: ScriptExecutionSettings::default(),
             cpu_time_ms: None,
             heap_bytes: limits.heap_bytes,
             result_bytes: limits.result_bytes,
             max_calls: limits.max_calls,
+        }
+    }
+}
+
+/// Deadlines vary by execution mode; other limits are shared.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScriptExecutionSettings {
+    pub foreground: ScriptForegroundSettings,
+    pub background: ScriptBackgroundSettings,
+}
+
+/// Scripts that run in the foreground with an explicit `timeout_ms`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScriptForegroundSettings {
+    /// Whole-execution deadline, including host waits such as child processes.
+    pub wall_time_ms: u64,
+}
+
+impl Default for ScriptForegroundSettings {
+    fn default() -> Self {
+        Self {
+            wall_time_ms: duration_ms(bruh_script::Limits::default().wall_time),
+        }
+    }
+}
+
+/// Background scripts, including foreground calls that may move there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScriptBackgroundSettings {
+    /// Whole-execution deadline: long enough to await agents.
+    pub wall_time_ms: u64,
+}
+
+impl Default for ScriptBackgroundSettings {
+    fn default() -> Self {
+        Self {
+            wall_time_ms: duration_ms(bruh_script::Limits::default().background_wall_time),
         }
     }
 }
@@ -677,8 +797,14 @@ impl ScriptSettings {
     pub fn validate(&self) -> Result<(), String> {
         self.source.validate()?;
         for (name, value) in [
-            ("wall_time_ms", self.wall_time_ms),
-            ("background_wall_time_ms", self.background_wall_time_ms),
+            (
+                "execution.foreground.wall_time_ms",
+                self.execution.foreground.wall_time_ms,
+            ),
+            (
+                "execution.background.wall_time_ms",
+                self.execution.background.wall_time_ms,
+            ),
             (
                 "heap_bytes",
                 u64::try_from(self.heap_bytes).unwrap_or(u64::MAX),
@@ -703,8 +829,10 @@ impl ScriptSettings {
     pub fn limits(&self) -> bruh_script::Limits {
         bruh_script::Limits {
             source: self.source.clone(),
-            wall_time: std::time::Duration::from_millis(self.wall_time_ms),
-            background_wall_time: std::time::Duration::from_millis(self.background_wall_time_ms),
+            wall_time: std::time::Duration::from_millis(self.execution.foreground.wall_time_ms),
+            background_wall_time: std::time::Duration::from_millis(
+                self.execution.background.wall_time_ms,
+            ),
             heap_bytes: self.heap_bytes,
             result_bytes: self.result_bytes,
             max_calls: self.max_calls,
@@ -1385,6 +1513,7 @@ pub fn validate(mut config: Config, origin: &ConfigOrigin) -> Result<Config, Val
     }
     config
         .retry
+        .policy()
         .validate()
         .map_err(|error| ValidationError::new(error.to_string()))?;
     config.script.validate().map_err(ValidationError::new)?;
@@ -1500,18 +1629,7 @@ pub fn load(path: &Path) -> Result<Config> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
         Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
     };
-    let config: Config =
-        serde_yaml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
-    if config.version != 1 {
-        bail!(
-            "{} has unsupported version {} (want 1)",
-            path.display(),
-            config.version
-        );
-    }
-    validate_provider_definitions(&config)
-        .with_context(|| format!("validate {}", path.display()))?;
-    Ok(config)
+    parse_config_text(path, &text)
 }
 
 pub fn save_selection(path: &Path, selection: Selection) -> Result<()> {
@@ -1872,9 +1990,158 @@ fn read_config_text(path: &Path) -> Result<Option<String>> {
     }
 }
 
+/// Use the typed decoder first, preserving its unknown/duplicate field errors.
+/// The second, untyped read only supplies migration help for rejected files.
+pub(crate) fn decode_yaml(bytes: &[u8]) -> Result<Config, String> {
+    serde_yaml::from_slice(bytes).map_err(|error| {
+        serde_yaml::from_slice(bytes)
+            .ok()
+            .and_then(|value| moved_key(&value))
+            .unwrap_or_else(|| error.to_string())
+    })
+}
+
+fn moved_key(root: &serde_yaml::Value) -> Option<String> {
+    for (section, from, to) in [
+        ("tools", "read_max_bytes", "read.max_bytes"),
+        (
+            "tools",
+            "one_shot_background_wait_secs",
+            "one_shot.background_wait_secs",
+        ),
+        ("retry", "initial_backoff_ms", "backoff.initial_ms"),
+        ("retry", "max_backoff_ms", "backoff.max_ms"),
+        (
+            "script",
+            "wall_time_ms",
+            "execution.foreground.wall_time_ms",
+        ),
+        (
+            "script",
+            "background_wall_time_ms",
+            "execution.background.wall_time_ms",
+        ),
+        ("speech", "source", "capture.terminal.source"),
+    ] {
+        if root
+            .get(section)
+            .and_then(|value| value.get(from))
+            .is_some()
+        {
+            return Some(format!("`{section}.{from}` has moved to `{section}.{to}`"));
+        }
+    }
+    fn compaction(scope: &serde_yaml::Value, at: &str) -> Option<String> {
+        let moves: &[(&str, &[&str])] = &[
+            ("engine", &["strategy", "strategies.mask.fallback.strategy"]),
+            (
+                "mask",
+                &[
+                    "strategy",
+                    "strategies.mask.min_freed_percent",
+                    "strategies.mask.fallback",
+                ],
+            ),
+            (
+                "prompt",
+                &[
+                    "strategies.summary.prompt",
+                    "strategies.chunked.prompt",
+                    "strategies.mask.fallback.summary.prompt",
+                ],
+            ),
+            (
+                "summary_chars",
+                &[
+                    "strategies.summary.chars",
+                    "strategies.chunked.chars",
+                    "strategies.mask.fallback.summary.chars",
+                ],
+            ),
+            (
+                "structured_output",
+                &[
+                    "strategies.summary.structured_output",
+                    "strategies.chunked.structured_output",
+                    "strategies.mask.fallback.summary.structured_output",
+                ],
+            ),
+            (
+                "mask_min_freed_percent",
+                &[
+                    "strategies.mask.min_freed_percent",
+                    "strategies.mask.fallback",
+                ],
+            ),
+            (
+                "tail_items",
+                &["checkpoint.tail.items", "checkpoint.tail.bytes"],
+            ),
+            (
+                "tail_bytes",
+                &["checkpoint.tail.bytes", "checkpoint.tail.items"],
+            ),
+            (
+                "reattach_bytes",
+                &[
+                    "checkpoint.reattach.bytes",
+                    "checkpoint.reattach.file_bytes",
+                ],
+            ),
+            (
+                "reattach_file_bytes",
+                &[
+                    "checkpoint.reattach.file_bytes",
+                    "checkpoint.reattach.bytes",
+                ],
+            ),
+            ("file_ledger", &["checkpoint.file_ledger"]),
+            ("transcript", &["checkpoint.transcript"]),
+        ];
+        for (from, paths) in moves {
+            let Some(value) = scope.get(from) else {
+                continue;
+            };
+            let paths = paths
+                .iter()
+                .map(|key| format!("`{at}.{key}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let note = match *from {
+                "engine" => " The old `default` engine is called `summary`.",
+                "structured_output" => " Use the option block of the effective summarizer.",
+                // These legacy optional settings used null to inherit. In the
+                // new checkpoint blocks, explicit null means off instead.
+                _ if value.is_null() => {
+                    " Old `null` meant unset: remove it without adding a replacement for this setting."
+                }
+                // Do not infer activation from a file limit or a strategy
+                // block from one scope; migration needs the effective values.
+                "reattach_bytes" if value.as_u64() == Some(0) => {
+                    " Keep reattachment off in this scope."
+                }
+                _ => "",
+            };
+            return Some(format!(
+                "`{at}.{from}` is no longer accepted. New paths: {paths}.{note} Rebuild whole blocks from the old effective settings, including inherited values. See https://github.com/birdayz/bruh/blob/main/docs/specs/plugins.md#migrating-from-flat-compaction-options"
+            ));
+        }
+        None
+    }
+    let value = root.get("compaction")?;
+    compaction(value, "compaction").or_else(|| {
+        value
+            .get("overrides")?
+            .as_sequence()?
+            .iter()
+            .enumerate()
+            .find_map(|(i, scope)| compaction(scope, &format!("compaction.overrides[{i}]")))
+    })
+}
+
 fn parse_config_text(path: &Path, text: &str) -> Result<Config> {
-    let config: Config =
-        serde_yaml::from_str(text).with_context(|| format!("parse {}", path.display()))?;
+    let config = decode_yaml(text.as_bytes())
+        .map_err(|error| anyhow::anyhow!("parse {}: {error}", path.display()))?;
     if config.version != 1 {
         bail!(
             "{} has unsupported version {} (want 1)",
@@ -2571,38 +2838,27 @@ mod tests {
     }
 
     #[test]
-    fn compaction_engine_defaults_and_explicit_selection_survive_saves() {
-        use bruh_core::compaction::{Config as Compaction, Engine};
-        assert_eq!(Config::default().compaction.engine, Engine::Default);
-        assert!(!Config::default().compaction.structured_output);
+    fn compaction_strategy_defaults_and_explicit_selection_survive_saves() {
+        use bruh_core::compaction::StrategyName;
+        assert_eq!(Config::default().compaction.strategy, StrategyName::Summary);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");
         std::fs::write(
             &path,
-            "compaction: {engine: chunked, structured_output: true, trigger_tokens: 366000, \
-             overrides: [{provider: {type: claude-subscription}, model: claude-sonnet-5-6, \
-             trigger_percent: 50}]}\n",
+            "compaction: {strategy: chunked, strategies: {chunked: {structured_output: true}}, \
+             checkpoint: {tail: null}, trigger_tokens: 366000, \
+             overrides: [{provider: {type: anthropic}, model: example-model, trigger_percent: 50, \
+             strategy: mask, strategies: {mask: {fallback: null}}}]}\n",
         )
         .unwrap();
-        assert_eq!(
-            load(&path).unwrap().compaction,
-            Compaction {
-                engine: Engine::Chunked,
-                structured_output: true,
-                trigger_percent: None,
-                trigger_tokens: Some(366_000),
-                overrides: vec![bruh_core::compaction::Override {
-                    provider: bruh_core::compaction::ProviderMatch {
-                        kind: "claude-subscription".into(),
-                        name: None,
-                    },
-                    model: Some("claude-sonnet-5-6".into()),
-                    trigger_percent: Some(50),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }
-        );
+        let before = load(&path).unwrap().compaction;
+        before.validate().unwrap();
+        assert_eq!(before.strategy, StrategyName::Chunked);
+        assert!(before.strategies.chunked.unwrap().structured_output);
+        assert_eq!(before.checkpoint.tail, Some(None));
+        assert_eq!(before.trigger_tokens, Some(366_000));
+        assert_eq!(before.overrides[0].strategy, Some(StrategyName::Mask));
+        assert_eq!(before.overrides[0].strategies.mask.unwrap().fallback, None);
         save_selection(
             &path,
             Selection {
@@ -2612,23 +2868,249 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(load(&path).unwrap().compaction.engine, Engine::Chunked);
-        assert!(load(&path).unwrap().compaction.structured_output);
+        assert_eq!(load(&path).unwrap().compaction, before);
         assert_eq!(
-            load(&path).unwrap().compaction.trigger_tokens,
-            Some(366_000)
+            decode_yaml(
+                &serde_yaml::to_string(&load(&path).unwrap())
+                    .unwrap()
+                    .into_bytes()
+            )
+            .unwrap()
+            .compaction,
+            before
         );
-        assert_eq!(load(&path).unwrap().compaction.trigger_percent, None);
-        assert_eq!(load(&path).unwrap().compaction.overrides.len(), 1);
-        for settings in [
-            "{engine: typo}",
-            "{engine: default, unexpected: true}",
-            "{overrides: [{provider: {type: x}, typo: 1}]}",
-            "{overrides: [{model: m}]}",
+        let error = decode_yaml(b"compaction: {strategy: typo}").unwrap_err();
+        assert!(
+            error.contains("summary") && error.contains("chunked") && error.contains("mask"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn moved_keys_are_rejected_with_their_replacement_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        for (yaml, old, new) in [
+            (
+                "tools: {read_max_bytes: 4096}",
+                "tools.read_max_bytes",
+                "tools.read.max_bytes",
+            ),
+            (
+                "tools: {one_shot_background_wait_secs: 1}",
+                "tools.one_shot_background_wait_secs",
+                "tools.one_shot.background_wait_secs",
+            ),
+            (
+                "retry: {initial_backoff_ms: 20}",
+                "retry.initial_backoff_ms",
+                "retry.backoff.initial_ms",
+            ),
+            (
+                "retry: {max_backoff_ms: 20}",
+                "retry.max_backoff_ms",
+                "retry.backoff.max_ms",
+            ),
+            (
+                "script: {wall_time_ms: 100}",
+                "script.wall_time_ms",
+                "script.execution.foreground.wall_time_ms",
+            ),
+            (
+                "script: {background_wall_time_ms: 100}",
+                "script.background_wall_time_ms",
+                "script.execution.background.wall_time_ms",
+            ),
+            (
+                "speech: {source: microphone}",
+                "speech.source",
+                "speech.capture.terminal.source",
+            ),
+            (
+                "compaction: {engine: default}",
+                "compaction.engine",
+                "compaction.strategy",
+            ),
+            (
+                "compaction: {prompt: checkpoint}",
+                "compaction.prompt",
+                "compaction.strategies.summary.prompt",
+            ),
+            (
+                "compaction: {strategy: chunked, structured_output: true}",
+                "compaction.structured_output",
+                "compaction.strategies.chunked.structured_output",
+            ),
+            (
+                "compaction: {strategy: mask, summary_chars: 1000}",
+                "compaction.summary_chars",
+                "compaction.strategies.mask.fallback.summary.chars",
+            ),
+            (
+                "compaction: {mask: true}",
+                "compaction.mask",
+                "compaction.strategies.mask.fallback",
+            ),
+            (
+                "compaction: {mask_min_freed_percent: 60}",
+                "compaction.mask_min_freed_percent",
+                "compaction.strategies.mask.min_freed_percent",
+            ),
+            (
+                "compaction: {strategy: chunked, strategies: {mask: {min_freed_percent: 60}}, overrides: [{provider: {type: anthropic}, mask: true}]}",
+                "compaction.overrides[0].mask",
+                "compaction.overrides[0].strategies.mask.min_freed_percent",
+            ),
+            (
+                "compaction: {strategy: mask, strategies: {mask: {fallback: {strategy: chunked}}}, overrides: [{provider: {type: anthropic}, mask_min_freed_percent: 60}]}",
+                "compaction.overrides[0].mask_min_freed_percent",
+                "compaction.overrides[0].strategies.mask.fallback",
+            ),
+            (
+                "compaction: {checkpoint: {reattach: {bytes: 4000, file_bytes: 512}}, overrides: [{provider: {type: anthropic}, reattach_bytes: 8192}]}",
+                "compaction.overrides[0].reattach_bytes",
+                "compaction.overrides[0].checkpoint.reattach.file_bytes",
+            ),
+            (
+                "compaction: {checkpoint: {tail: {items: 20, bytes: 100}}, overrides: [{provider: {type: anthropic}, tail_bytes: 10}]}",
+                "compaction.overrides[0].tail_bytes",
+                "compaction.overrides[0].checkpoint.tail.items",
+            ),
+            (
+                "compaction: {tail_bytes: 1000}",
+                "compaction.tail_bytes",
+                "compaction.checkpoint.tail.bytes",
+            ),
+            (
+                "compaction: {reattach_bytes: 2048}",
+                "compaction.reattach_bytes",
+                "compaction.checkpoint.reattach.bytes",
+            ),
+            (
+                "compaction: {reattach_file_bytes: 2048}",
+                "compaction.reattach_file_bytes",
+                "compaction.checkpoint.reattach.file_bytes",
+            ),
+            (
+                "compaction: {file_ledger: true}",
+                "compaction.file_ledger",
+                "compaction.checkpoint.file_ledger",
+            ),
+            (
+                "compaction: {transcript: false}",
+                "compaction.transcript",
+                "compaction.checkpoint.transcript",
+            ),
+            (
+                "compaction: {overrides: [{provider: {type: anthropic}, tail_items: 10}]}",
+                "compaction.overrides[0].tail_items",
+                "compaction.overrides[0].checkpoint.tail.items",
+            ),
         ] {
-            std::fs::write(&path, format!("compaction: {settings}\n")).unwrap();
-            assert!(load(&path).is_err());
+            std::fs::write(&path, yaml).unwrap();
+            let error = load(&path).unwrap_err().to_string();
+            assert!(error.contains(old) && error.contains(new), "{error}");
+            if old.starts_with("compaction.") {
+                assert!(
+                    error.contains("whole blocks")
+                        && error.contains("including inherited values")
+                        && error.contains("https://github.com/birdayz/bruh/blob/main/docs/specs/plugins.md#migrating-from-flat-compaction-options"),
+                    "{error}"
+                );
+            }
         }
+        std::fs::write(&path, "compaction: {checkpoint: {reattach: {bytes: 4096}}, overrides: [{provider: {type: anthropic}, reattach_bytes: 0}]}").unwrap();
+        let error = load(&path).unwrap_err().to_string();
+        assert!(
+            error.contains("Keep reattachment off in this scope")
+                && error.contains("compaction.overrides[0].checkpoint.reattach.bytes"),
+            "{error}"
+        );
+
+        for (setting, destinations) in [
+            (
+                "engine: chunked",
+                &["strategy", "strategies.mask.fallback.strategy"][..],
+            ),
+            (
+                "mask: true",
+                &[
+                    "strategy",
+                    "strategies.mask.min_freed_percent",
+                    "strategies.mask.fallback",
+                ],
+            ),
+            (
+                "mask_min_freed_percent: 60",
+                &[
+                    "strategies.mask.min_freed_percent",
+                    "strategies.mask.fallback",
+                ],
+            ),
+            (
+                "prompt: checkpoint",
+                &[
+                    "strategies.summary.prompt",
+                    "strategies.chunked.prompt",
+                    "strategies.mask.fallback.summary.prompt",
+                ],
+            ),
+            (
+                "summary_chars: 1000",
+                &[
+                    "strategies.summary.chars",
+                    "strategies.chunked.chars",
+                    "strategies.mask.fallback.summary.chars",
+                ],
+            ),
+            (
+                "structured_output: true",
+                &[
+                    "strategies.summary.structured_output",
+                    "strategies.chunked.structured_output",
+                    "strategies.mask.fallback.summary.structured_output",
+                ],
+            ),
+            (
+                "reattach_file_bytes: 512",
+                &[
+                    "checkpoint.reattach.file_bytes",
+                    "checkpoint.reattach.bytes",
+                ],
+            ),
+            (
+                "tail_items: 10",
+                &["checkpoint.tail.items", "checkpoint.tail.bytes"],
+            ),
+        ] {
+            std::fs::write(&path, format!("compaction: {{{setting}}}")).unwrap();
+            let error = load(&path).unwrap_err().to_string();
+            for destination in destinations {
+                assert!(
+                    error.contains(&format!("`compaction.{destination}`")),
+                    "{error}"
+                );
+            }
+        }
+        for key in [
+            "transcript",
+            "file_ledger",
+            "mask",
+            "tail_items",
+            "reattach_bytes",
+        ] {
+            std::fs::write(&path, format!("compaction: {{overrides: [{{provider: {{type: anthropic}}, {key}: null, trigger_tokens: 80000}}]}}")).unwrap();
+            let error = load(&path).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("compaction.overrides[0].{key}"))
+                    && error.contains("remove it without adding a replacement"),
+                "{error}"
+            );
+        }
+        assert!(
+            decode_yaml(b"compaction: {strategy: mask, checkpoint: {tail: {typo: 1}}}").is_err()
+        );
+        assert!(decode_yaml(b"compaction: {overrides: [{model: m}]}").is_err());
     }
 
     #[test]
@@ -2747,15 +3229,15 @@ mod tests {
                 assert!(result.is_err(), "accepted invalid script settings: {yaml}");
             }
         }
-        for field in [
-            "wall_time_ms",
-            "background_wall_time_ms",
-            "heap_bytes",
-            "result_bytes",
-            "max_calls",
+        for path in [
+            "  execution:\n    foreground:\n      wall_time_ms",
+            "  execution:\n    background:\n      wall_time_ms",
+            "  heap_bytes",
+            "  result_bytes",
+            "  max_calls",
         ] {
             for value in ["0", "-1", "1.5", "true", "'50'", "null"] {
-                let yaml = format!("script: {{{field}: {value}}}\n");
+                let yaml = format!("script:\n{path}: {value}\n");
                 let result = serde_yaml::from_str::<Config>(&yaml)
                     .map_err(anyhow::Error::from)
                     .and_then(|config| {
@@ -2768,7 +3250,9 @@ mod tests {
             "script: {unknown: true}",
             "script: {source: {unknown: 1}}",
             "script: {source: null}",
-            "script: {wall_time: 5}",
+            "script: {execution: {unknown: {wall_time_ms: 5}}}",
+            "script: {execution: {foreground: {unknown: 5}}}",
+            "script: {execution: {background: null}}",
         ] {
             assert!(serde_yaml::from_str::<Config>(yaml).is_err(), "{yaml}");
         }
@@ -2815,7 +3299,8 @@ mod tests {
         // Script is the default, so a config that names it saves without a tools section.
         let saved_script = serde_yaml::to_string(&script_only).unwrap();
         assert!(!saved_script.contains("tools:"), "{saved_script}");
-        assert_eq!(defaults.tools.read_max_bytes, 150_000);
+        assert_eq!(defaults.tools.read.max_bytes, 150_000);
+        assert_eq!(defaults.tools.one_shot.background_wait_secs, 600);
         assert_eq!(
             defaults.tools.edit.strategy,
             bruh_core::tools::EditStrategy::ExactFeedback
@@ -2877,12 +3362,23 @@ mod tests {
                 "{invalid}"
             );
         }
-        let read: Config = serde_yaml::from_str("tools: {read_max_bytes: 400000}\n").unwrap();
-        assert_eq!(read.tools.read_max_bytes, 400_000);
+        let read: Config = serde_yaml::from_str("tools: {read: {max_bytes: 400000}}\n").unwrap();
+        assert_eq!(read.tools.read.max_bytes, 400_000);
+        assert_eq!(read.tools.tool_settings().builtins.read_max_bytes, 400_000);
         assert_eq!(read.tools.mode, ToolMode::Script);
         assert!(read.tools.validate().is_ok());
-        let zero: Config = serde_yaml::from_str("tools: {read_max_bytes: 0}\n").unwrap();
-        assert!(zero.tools.validate().is_err());
+        let zero: Config = serde_yaml::from_str("tools: {read: {max_bytes: 0}}\n").unwrap();
+        assert_eq!(
+            zero.tools.validate().unwrap_err(),
+            "tools.read.max_bytes must be positive"
+        );
+        let one_shot: Config =
+            serde_yaml::from_str("tools: {one_shot: {background_wait_secs: 0}}\n").unwrap();
+        assert_eq!(one_shot.tools.one_shot.background_wait_secs, 0);
+        for config in [read, one_shot] {
+            let saved = serde_yaml::to_string(&config).unwrap();
+            assert_eq!(serde_yaml::from_str::<Config>(&saved).unwrap(), config);
+        }
         assert_eq!(
             serde_yaml::from_str::<Config>(&saved_script).unwrap(),
             script_only
@@ -2892,6 +3388,8 @@ mod tests {
             "tools: {mode: true}",
             "tools: {mode: null}",
             "tools: {unknown: minimal}",
+            "tools: {read: {unknown: 1}}",
+            "tools: {one_shot: {unknown: 1}}",
             "tools: minimal",
         ] {
             assert!(serde_yaml::from_str::<Config>(yaml).is_err(), "{yaml}");
@@ -2930,7 +3428,7 @@ mod tests {
         assert_eq!(config.script.limits().result_bytes, 32 * 1024);
         assert_eq!(config.script.limits().max_calls, 100_000);
         let config: Config = serde_yaml::from_str(
-            "script: {wall_time_ms: 1500, background_wall_time_ms: 9000, cpu_time_ms: 250, heap_bytes: 65536, result_bytes: 4096, max_calls: 7}\n",
+            "script:\n  execution: {foreground: {wall_time_ms: 1500}, background: {wall_time_ms: 9000}}\n  cpu_time_ms: 250\n  heap_bytes: 65536\n  result_bytes: 4096\n  max_calls: 7\n",
         )
         .unwrap();
         let config = validate(config, &ConfigOrigin::detached()).unwrap();
@@ -2946,6 +3444,36 @@ mod tests {
         assert_eq!(limits.max_calls, 7);
         assert_eq!(limits.source, bruh_script::SourceLimits::default());
         assert_eq!(limits.heap_bytes, 65536);
+        let saved = serde_yaml::to_string(&config).unwrap();
+        assert_eq!(serde_yaml::from_str::<Config>(&saved).unwrap(), config);
+        let foreground: Config = serde_yaml::from_str(
+            "script: {execution: {foreground: {wall_time_ms: 1500}, background: {}}}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            foreground.script.limits().background_wall_time,
+            defaults.background_wall_time
+        );
+    }
+
+    #[test]
+    fn speech_terminal_capture_is_scoped_and_round_trips() {
+        let defaults = Config::default();
+        assert!(defaults.speech.capture.terminal.source.is_empty());
+        assert!(
+            !serde_yaml::to_string(&defaults)
+                .unwrap()
+                .contains("speech:")
+        );
+        let config: Config =
+            serde_yaml::from_str("speech: {capture: {terminal: {source: default-mic}}}\n").unwrap();
+        assert_eq!(config.speech.capture.terminal.source, "default-mic");
+        let saved = serde_yaml::to_string(&config).unwrap();
+        assert_eq!(serde_yaml::from_str::<Config>(&saved).unwrap(), config);
+        assert!(serde_yaml::from_str::<Config>(
+            "speech: {capture: {browser: {source: default-mic}}}\n",
+        )
+        .is_err());
     }
 
     #[test]
@@ -2954,12 +3482,12 @@ mod tests {
         let path = dir.path().join("config.yaml");
         std::fs::write(
             &path,
-            "retry:\n  max_retries: 5\n  initial_backoff_ms: 250\n  max_backoff_ms: 4000\n",
+            "retry:\n  max_retries: 5\n  backoff: {initial_ms: 250, max_ms: 4000}\n",
         )
         .unwrap();
         let config = load(&path).unwrap();
         assert_eq!(
-            config.retry,
+            config.retry.policy(),
             bruh_core::retry::RetryPolicy {
                 max_retries: 5,
                 initial_backoff_ms: 250,
@@ -2979,10 +3507,11 @@ mod tests {
         for body in [
             "max_retries: 101",
             "max_retries: -1",
-            "initial_backoff_ms: 0",
-            "initial_backoff_ms: 30001",
-            "max_backoff_ms: 0",
-            "max_backoff_ms: 300001",
+            "backoff: {initial_ms: 0}",
+            "backoff: {initial_ms: 30001}",
+            "backoff: {max_ms: 0}",
+            "backoff: {max_ms: 300001}",
+            "backoff: {unknown: 30001}",
             "max_retry: 3",
         ] {
             std::fs::write(&path, format!("retry: {{{body}}}\n")).unwrap();
@@ -2995,7 +3524,15 @@ mod tests {
             );
         }
         std::fs::write(&path, "retry: {max_retries: 0}\n").unwrap();
-        assert_eq!(load(&path).unwrap().retry.max_retries, 0);
+        let retry = load(&path).unwrap().retry;
+        assert_eq!(retry.max_retries, 0);
+        assert_eq!(retry.backoff, RetryBackoffSettings::default());
+        let partial: Config =
+            serde_yaml::from_str("retry: {backoff: {initial_ms: 250}}\n").unwrap();
+        assert_eq!(
+            partial.retry.backoff.max_ms,
+            RetryBackoffSettings::default().max_ms
+        );
     }
 
     #[test]

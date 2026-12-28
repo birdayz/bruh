@@ -248,13 +248,62 @@ def source_state(*pathspec: str) -> dict[str, Any]:
 BINARY_PATHS = (".", ":!bench")
 
 
+def binary_digest(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    try:
+        with path.open("rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()
+    except (FileNotFoundError, IsADirectoryError):
+        return None  # the path changed between is_file and open
+
+
 def binary_state() -> dict[str, Any] | None:
-    if not BINARY.is_file():
+    if (digest := binary_digest(BINARY)) is None:
         return None
     info_path = BINARY.with_name("bruh.json")
     info = json.loads(info_path.read_text()) if info_path.is_file() else {}
-    info["sha256"] = hashlib.sha256(BINARY.read_bytes()).hexdigest()
+    info["sha256"] = digest
     return info
+
+
+def default_bruh_arms(arms: dict[str, Any]) -> dict[str, Any]:
+    return {arm: spec for arm, spec in arms.items()
+            if "bruh_agent:" in spec["agent"] and not (spec.get("kwargs") or {}).get("binary")
+            and not spec.get("env", {}).get("BRUH_BINARY")}
+
+
+def check_run_binary(manifest: dict[str, Any], env: dict[str, str]) -> str | None:
+    """Keep Harbor's dotenv from changing the checked path; report a mismatch."""
+    expected = (manifest.get("bruh_binary") or {}).get("sha256")
+    if not expected:
+        return None  # the run didn't record a default build (e.g. all arms are pinned)
+    if "BRUH_BINARY" not in env:
+        dotenv = ROOT / ".env.local"
+        if dotenv.is_file():
+            from dotenv import dotenv_values  # installed with Harbor
+
+            if dotenv_values(dotenv, interpolate=False).get("BRUH_BINARY") is not None:
+                return (f"{dotenv} defines BRUH_BINARY. Earlier trials may have used that binary "
+                        "instead of the one recorded in the manifest. Verify the prior trial binary "
+                        "before resuming with an explicit shell BRUH_BINARY matching the recorded "
+                        "digest, or start a fresh run with an explicit override.")
+    # Prevent Harbor from filling in the key after this check.
+    env.setdefault("BRUH_BINARY", "")
+    # Check what the formerly default arms will actually upload. An override
+    # supplied on resume is fine only if it points to the original build.
+    paths = set()
+    for spec in default_bruh_arms(manifest["arms"]).values():
+        override = spec.get("env", {}).get("BRUH_BINARY", env["BRUH_BINARY"])
+        # harbor() starts its process in ROOT; its adapter expands '~'.
+        paths.add(ROOT / Path(override).expanduser() if override else BINARY)
+    for path in sorted(paths):
+        actual = binary_digest(path)
+        if actual != expected:
+            found = f"has SHA-256 {actual}" if actual is not None else "is missing"
+            return (f"{path} {found}; this run recorded SHA-256 {expected}. "
+                    "Restore the original binary before resuming.")
+    return None
 
 
 def credential_source(arms: dict[str, Any], model: str, *, check: bool = True) -> str:
@@ -858,12 +907,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     plan = resolve(cfg, args)
     # Arms that pin a binary (the `binary` kwarg, or BRUH_BINARY for all) are
     # not checked against the checkout: they say which build they measure.
-    uses_bruh = any(":" in s["agent"] and "bruh_agent" in s["agent"] and not (s.get("kwargs") or {}).get("binary")
-                    for s in plan["arm_specs"].values()) and not os.environ.get("BRUH_BINARY")
+    default_arms = {} if os.environ.get("BRUH_BINARY") else default_bruh_arms(plan["arm_specs"])
 
     source = source_state()
-    binary = binary_state() if uses_bruh else None
-    if uses_bruh:
+    binary = binary_state() if default_arms else None
+    if default_arms:
         if binary is None:
             sys.exit(f"tbench: no {BINARY}; run bench/build.sh (`just bench` does both)")
         built = {k: binary.get(k) for k in ("commit", "dirty", "diff_sha256")}
@@ -882,6 +930,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         elif staleness == "stale" and not args.allow_stale:
             sys.exit(f"tbench: {BINARY} was built from {built}, the checkout is {now}. Rebuild "
                      "(bench/build.sh), or pass --allow-stale to measure the old binary on purpose.")
+        if not binary.get("extras") and claude_subscription(default_arms, plan["model"]):
+            sys.exit(f"tbench: {BINARY} needs the extras build for claude-subscription; "
+                     "run BRUH_BUILD_EXTRAS=<bruh-extras checkout> bench/build.sh")
 
     if not args.dry_run:
         require_guest_key_opt_in(args)
@@ -967,6 +1018,13 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
     manifest_path = run_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
     credential_source(manifest["arms"], manifest["model"])
+    # Reopen jobs with cancelled or credential-expired trials before deciding
+    # whether any work still needs this run's recorded binary.
+    for name in manifest["jobs"]:
+        drop_cancelled(run_dir / name)
+    pending = [name for name in manifest["jobs"] if not job_done(run_dir / name)]
+    if pending and (error := check_run_binary(manifest, harbor_env())):
+        sys.exit(f"tbench: {error}")
     stop_sync = None
     if claude_subscription(manifest["arms"], manifest["model"]):
         # The mounted copy exists before any trial and follows every refresh.
@@ -978,18 +1036,12 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
     lock = threading.Lock()
     # Decided here, one job after another: reading a job's tasks may download
     # its dataset, which two lanes must not do into one directory at once.
-    # Reopens jobs with cancelled or credential-expired trials before job_done is asked, by the
-    # egress gate here and by run_job.
-    for name in manifest["jobs"]:
-        drop_cancelled(run_dir / name)
     egress_jobs = {name: job_needs_egress_control(manifest, run_dir, name, harbor_env())
-                   for name in manifest["jobs"] if not job_done(run_dir / name)}
+                   for name in pending}
 
     def run_job(name: str) -> int:
         if STOPPING.is_set():
             return 128 + signal.SIGTERM
-        if job_done(run_dir / name):
-            return 0
         env = harbor_env()
         # Taken before this job's images are built, so its prune removes
         # exactly what this job pulled.
@@ -1014,7 +1066,11 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
         except EgressProbeError as e:
             print(f"tbench: {name} not run: {e}", file=sys.stderr)
             return 1
-        code = harbor(["run", "-c", str(run_dir / f"{name}.json"), "--yes"], env)
+        if error := check_run_binary(manifest, env):
+            print(f"tbench: {name} not run: {error}", file=sys.stderr)
+            code = 1
+        else:
+            code = harbor(["run", "-c", str(run_dir / f"{name}.json"), "--yes"], env)
         remove_trial_containers(trial_dirs(run_dir / name))
         if prune_images:
             # Only this job's trials: another lane may still need its images.
@@ -1045,7 +1101,7 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
         previous = signal.signal(signal.SIGTERM, lambda signum, frame: STOPPING.set())
     try:
         with ThreadPoolExecutor(lanes) as pool:
-            codes = list(pool.map(run_job, manifest["jobs"]))
+            codes = list(pool.map(run_job, pending))
     finally:
         remove_trial_containers(trial_dirs(run_dir))
         if previous is not None:

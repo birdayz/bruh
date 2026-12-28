@@ -6758,7 +6758,7 @@ fn provider_retries_update_the_diagnostics_panel_without_entering_chat_or_the_jo
     let mut pty = Session::new(script)
         .session()
         .size(110, 22)
-        .config("retry:\n  initial_backoff_ms: 10\n  max_backoff_ms: 10\n")
+        .config("retry: {backoff: {initial_ms: 10, max_ms: 10}}\n")
         .resume(vec![
             bruh_core::Item::user("old question"),
             bruh_core::Item::assistant("old answer"),

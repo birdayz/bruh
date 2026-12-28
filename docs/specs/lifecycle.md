@@ -602,7 +602,7 @@ finished with a completion notice not yet delivered, the run stays up, prints
 `waiting for N background tasks` to stderr, and delivers each notice as the
 next turn, exactly as an interactive session would. The model decides what
 follows; a turn that answers without collecting simply ends again. The wait
-is bounded by `tools.one_shot_background_wait_secs` (default 600, ten
+is bounded by `tools.one_shot.background_wait_secs` (default 600, ten
 minutes), restarted after every turn; `0` restores stopping at the final
 answer. It is an ending in waiting, not a nudge: nothing is sent to the model
 except the completion notices the session already produces. A service that

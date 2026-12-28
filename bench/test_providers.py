@@ -324,14 +324,17 @@ class HarborProviders(unittest.TestCase):
             home = Path(tmp) / "guest"
             home.mkdir()
             variant = Path(tmp) / "variant.yaml"
-            variant.write_text("compaction:\n  engine: default\ntools:\n  mode: minimal\n")
+            variant.write_text(
+                "compaction:\n  strategy: summary\n  strategies:\n    summary: {structured_output: true}\n"
+                "tools:\n  mode: minimal\n"
+            )
             agent, launched = self.guest_agent(
                 home, "openai-compat/work", tool_mode="script", config=str(variant), reasoning_effort="high", only="script")
             asyncio.run(agent.run("do the task", object(), types.SimpleNamespace()))
             config = json.loads(launched[0]["config"])
             self.assertEqual(config, {
                 "version": 1,
-                "compaction": {"engine": "default"},
+                "compaction": {"strategy": "summary", "strategies": {"summary": {"structured_output": True}}},
                 # tool_mode wins over the file: it is the arm's own setting.
                 "tools": {"mode": "script"},
                 "providers": {"openai-compat": {"default": {}, "work": {}}},

@@ -1,6 +1,6 @@
 """Offline tests for bench/tbench.py's reading and arithmetic.
 
-    uv run --offline --no-project python -m unittest bench.test_tbench
+    uv run --offline --no-project --with python-dotenv==1.2.4 python -m unittest bench.test_tbench
 
 Synthetic Harbor trial directories, shaped like the real ones: a bruh trial with
 the adapter's metadata, a Claude Code trial with an ATIF trajectory.
@@ -430,6 +430,175 @@ class Execute(unittest.TestCase):
                 self.assertEqual(tbench.execute(run, True), 0)
             self.assertEqual(sorted(c.args[0].name for c in prune.call_args_list), ["job-01", "job-02"])
 
+
+    def test_resume_checks_the_recorded_binary_before_launching_pending_jobs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            binary = repo / "bruh"
+            binary.write_bytes(b"first build")
+            source = {"commit": "abc", "dirty": False, "diff_sha256": None}
+            (repo / "bruh.json").write_text(json.dumps(source))
+            start = argparse.Namespace(**vars(Parts.args("tb-only")), dry_run=False, allow_stale=False,
+                                       label=None, note=None, no_ready=False, allow_key_in_guest=True,
+                                       model="anthropic/test")
+            start.prune = True
+
+            def ready(plan, tasks, env, parallel):
+                return {"recipe": "test", "images": {name: {"ready": f"ready:{name}"} for name in tasks}}
+
+            def first_job(argv, env):
+                self.assertEqual(env["BRUH_BINARY"], "")  # Harbor's dotenv cannot fill it.
+                job = Path(argv[2]).with_suffix("")
+                job.mkdir()
+                (job / "result.json").write_text(json.dumps({"finished_at": "t", "n_total_trials": 0}))
+                binary.write_bytes(b"replacement build")  # while a second job is queued
+                return 0
+
+            with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}, clear=True), \
+                 mock.patch.object(tbench, "ROOT", repo), \
+                 mock.patch.object(tbench, "RUNS", repo / "runs"), \
+                 mock.patch.object(tbench, "BINARY", binary), \
+                 mock.patch.object(tbench, "load_suites", return_value=Parts.CFG), \
+                 mock.patch.object(tbench, "dataset_tasks", return_value={}), \
+                 mock.patch.object(tbench, "source_state", return_value=source), \
+                 mock.patch.object(tbench, "check_nofile"), \
+                 mock.patch.object(tbench.subprocess, "run", return_value=mock.Mock(stdout="mock")), \
+                 mock.patch.object(tbench, "docker_images", return_value={}), \
+                 mock.patch.object(tbench, "harbor", side_effect=first_job) as harbor, \
+                 mock.patch.object(tbench, "prepare_images", side_effect=ready), \
+                 mock.patch.object(tbench, "prune"), \
+                 mock.patch.object(tbench, "prune_ready") as prune_ready, \
+                 mock.patch.object(tbench, "append_ledger"), \
+                 mock.patch("builtins.print") as output:
+                expected = tbench.binary_digest(binary)
+                self.assertEqual(tbench.cmd_run(start), 1)
+                run, = (repo / "runs").iterdir()
+                manifest = json.loads((run / "manifest.json").read_text())
+                self.assertEqual(manifest["bruh_binary"]["sha256"], expected)
+                self.assertEqual([c.args[0][2] for c in harbor.call_args_list], [str(run / "job-01.json")])
+                prune_ready.assert_any_call(["ready:c"], {})  # Job 02 didn't launch but still built images.
+                self.assertTrue(any("job-02 not run:" in c.args[0] and "Restore the original binary" in c.args[0]
+                                    for c in output.call_args_list))
+                args = argparse.Namespace(run=str(run), prune=False, lanes=None, allow_key_in_guest=True)
+                harbor.reset_mock()
+                harbor.side_effect = None
+                harbor.return_value = 0
+                with self.assertRaisesRegex(SystemExit, "has SHA-256.*Restore the original binary"):
+                    tbench.cmd_resume(args)
+                binary.unlink()
+                with self.assertRaisesRegex(SystemExit, "is missing.*Restore the original binary"):
+                    tbench.cmd_resume(args)
+                harbor.assert_not_called()
+
+                binary.write_bytes(b"first build")
+                override = repo / "saved-bruh"
+                override.write_bytes(b"replacement build")
+                with mock.patch.dict(os.environ, {"BRUH_BINARY": override.name}):
+                    with self.assertRaisesRegex(SystemExit, "saved-bruh has SHA-256"):
+                        tbench.cmd_resume(args)
+                    harbor.assert_not_called()
+                    override.write_bytes(b"first build")
+                    self.assertEqual(tbench.cmd_resume(args), 0)
+                self.assertEqual([c.args[0][2] for c in harbor.call_args_list], [str(run / "job-02.json")])
+                self.assertEqual(harbor.call_args.args[1]["BRUH_BINARY"], override.name)
+
+                # The build is not needed for reporting finished trials but is
+                # needed if a cancelled trial reopens a finished job.
+                harbor.reset_mock()
+                binary.unlink()
+                (run / "job-02").mkdir()
+                (run / "job-02/result.json").write_text(json.dumps({"finished_at": "t", "n_total_trials": 1}))
+                trial = run / "job-02/cancelled"
+                trial.mkdir()
+                trial_result = trial / "result.json"
+                trial_result.write_text("{}")
+                self.assertEqual(tbench.cmd_resume(args), 0)
+                trial_result.write_text(json.dumps({"exception_info": {"exception_type": "CancelledError"}}))
+                with self.assertRaisesRegex(SystemExit, "is missing.*Restore the original binary"):
+                    tbench.cmd_resume(args)
+                harbor.assert_not_called()
+
+    def test_resume_rejects_an_ambiguous_legacy_dotenv_binary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            binary = repo / "bruh"
+            binary.write_bytes(b"default build")
+            alternate = repo / "dotenv-binary-canary"
+            alternate.write_bytes(b"dotenv build")
+            dotenv = repo / ".env.local"
+            dotenv.write_text(f"export BRUH_BINARY='{alternate.name}'\n")
+            (repo / "manifest.json").write_text(json.dumps({
+                "jobs": ["job"], "suite": "core", "model": "anthropic/test", "effort": "medium",
+                "attempts": 1, "source": {"commit": "abc"}, "dataset": {"name": "tb", "version": "sha256:x"},
+                "arms": {"bruh": {"agent": "bench.harbor.bruh_agent:Bruh"}},
+                "bruh_binary": {"sha256": tbench.binary_digest(binary)},
+            }))
+            args = argparse.Namespace(run=str(repo), prune=False, lanes=None, allow_key_in_guest=True)
+            with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}, clear=True), \
+                 mock.patch.object(tbench, "ROOT", repo), \
+                 mock.patch.object(tbench, "BINARY", binary), \
+                 mock.patch.object(tbench, "docker_images", return_value={}), \
+                 mock.patch.object(tbench, "harbor", return_value=0) as harbor, \
+                 mock.patch.object(tbench, "append_ledger"), \
+                 mock.patch("builtins.print") as output:
+                with self.assertRaisesRegex(
+                    SystemExit, r"\.env\.local defines BRUH_BINARY.*Verify the prior trial binary"
+                ) as rejection:
+                    tbench.cmd_resume(args)
+                self.assertNotIn(alternate.name, str(rejection.exception))
+                self.assertNotIn(alternate.name, str(output.call_args_list))
+                self.assertNotIn("BRUH_BINARY", os.environ)
+                dotenv.write_text("BRUH_BINARY=\n")
+                with self.assertRaisesRegex(SystemExit, "defines BRUH_BINARY"):
+                    tbench.cmd_resume(args)
+                dotenv.write_text(f"BRUH_BINARY={alternate.name}\n")
+                harbor.assert_not_called()
+                with mock.patch.dict(os.environ, {"BRUH_BINARY": alternate.name}):
+                    with self.assertRaisesRegex(SystemExit, "dotenv-binary-canary has SHA-256"):
+                        tbench.cmd_resume(args)
+                    harbor.assert_not_called()
+                with mock.patch.dict(os.environ, {"BRUH_BINARY": binary.name}):
+                    self.assertEqual(tbench.cmd_resume(args), 0)
+                harbor.assert_called_once()
+                self.assertEqual(harbor.call_args.args[1]["BRUH_BINARY"], binary.name)
+
+                # Harbor ignores a bare declaration; unlike an empty assignment,
+                # it could not have overridden the binary in the original run.
+                harbor.reset_mock()
+                dotenv.write_text("BRUH_BINARY\n")
+                self.assertEqual(tbench.cmd_resume(args), 0)
+                harbor.assert_called_once()
+                self.assertEqual(harbor.call_args.args[1]["BRUH_BINARY"], "")
+
+    def test_shell_binary_exempts_runs_with_an_arm_using_the_default(self):
+        cfg = {**Parts.CFG, "arms": {**Parts.CFG["arms"], "default": {
+            "agent": "bench.harbor.bruh_agent:Bruh", "env": {"BRUH_BINARY": ""},
+        }}}
+        args = argparse.Namespace(**vars(Parts.args("tb-only", "a")), dry_run=False, allow_stale=False,
+                                  label=None, note=None, no_ready=True, allow_key_in_guest=True,
+                                  model="anthropic/test")
+        args.arms = "x,default"
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.dict(os.environ, {"BRUH_BINARY": "shell-bruh", "ANTHROPIC_API_KEY": "test-key"}, clear=True), \
+             mock.patch.object(tbench, "RUNS", Path(tmp)), \
+             mock.patch.object(tbench, "load_suites", return_value=cfg), \
+             mock.patch.object(tbench, "dataset_tasks", return_value={}), \
+             mock.patch.object(tbench, "binary_state") as binary_state, \
+             mock.patch.object(tbench, "source_state", return_value={"commit": "abc"}), \
+             mock.patch.object(tbench, "check_nofile"), \
+             mock.patch.object(tbench.subprocess, "run", return_value=mock.Mock(stdout="mock")), \
+             mock.patch.object(tbench, "docker_images", return_value={}), \
+             mock.patch.object(tbench, "harbor", return_value=0) as harbor, \
+             mock.patch.object(tbench, "append_ledger"), \
+             mock.patch("builtins.print"):
+            self.assertEqual(tbench.cmd_run(args), 0)
+            binary_state.assert_not_called()
+            run, = Path(tmp).iterdir()
+            self.assertIsNone(json.loads((run / "manifest.json").read_text())["bruh_binary"])
+            harbor.assert_called_once()
+            self.assertEqual(harbor.call_args.args[1]["BRUH_BINARY"], "shell-bruh")
+            job = json.loads((run / "job.json").read_text())
+            self.assertEqual(job["agents"][1]["env"]["BRUH_BINARY"], "")
 
     def test_a_finished_job_is_not_run_again(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1041,9 +1210,53 @@ class Parts(unittest.TestCase):
         self.assertFalse(set(tune) & set(held))
 
 
-    def test_compactor_screen_and_followup_are_task_major_on_one_pin(self):
+    def test_compactor_rounds_one_to_three_emit_nested_config_on_the_default_binary(self):
+        cfg = tbench.load_suites()
+        rounds = {
+            "cmp-tune": {
+                "cmp-off": None,
+                "cmp-default": {},
+                "cmp-chunked": {"strategy": "chunked"},
+                "cmp-structured": {"strategies": {"summary": {"structured_output": True}}},
+            },
+            "cmp-tune2": {
+                "cmp2-default": {},
+                "cmp2-checkpoint": {"strategies": {"summary": {"prompt": "checkpoint"}}},
+                "cmp2-tail": {"checkpoint": {"tail": {"items": 64, "bytes": 131072}}},
+            },
+            "cmp-tune3": {
+                "cmp3-default": {},
+                "cmp3-reground": {"checkpoint": {"file_ledger": {}, "reattach": {"bytes": 32768},
+                                                 "transcript": {}}},
+                "cmp3-mask": {"strategy": "mask"},
+            },
+        }
+        for suite, arms in rounds.items():
+            with self.subTest(suite=suite), mock.patch.object(tbench, "git_dataset", return_value=Path("/dataset")):
+                plan = tbench.resolve(cfg, self.args(suite))
+                job = tbench.job_config(plan, Path("/runs/r"), "job-01", plan["tasks"][:1])
+                self.assertEqual({a["env"]["BENCH_ARM"]: a["kwargs"] for a in job["agents"]}, {
+                    arm: {"reasoning_effort": "medium", "tool_mode": "script",
+                          **({"config": {"compaction": {"trigger_tokens": 100000, **options}}}
+                             if options is not None else {})}
+                    for arm, options in arms.items()
+                })
+
+    def test_compactor_screen_and_followup_are_task_major_on_one_binary(self):
         cfg = tbench.load_suites()
         full = cfg["suites"]["cmp-tune"]["tasks"]
+        tail = {"items": 64, "bytes": 131072}
+        grounding = {"file_ledger": {}, "reattach": {"bytes": 32768, "file_bytes": 12288}, "transcript": {}}
+        options = {
+            "control": {},
+            "tail-large": {"checkpoint": {"tail": tail}},
+            "reground": {"checkpoint": grounding},
+            "mask-first": {"strategy": "mask"},
+            "tail-reground": {"checkpoint": {"tail": tail, **grounding}},
+            "tail-reground-mask": {"strategy": "mask", "checkpoint": {"tail": tail, **grounding}},
+            "checkpoint-tail": {"checkpoint": {"tail": tail}, "strategies": {"summary": {"prompt": "checkpoint"}}},
+            "summary-large-tail": {"checkpoint": {"tail": tail}, "strategies": {"summary": {"chars": 24000}}},
+        }
         for followup in (False, True):
             args = self.args("cmp-tune4", ",".join(full[6:]) if followup else None)
             if followup:
@@ -1058,10 +1271,90 @@ class Parts(unittest.TestCase):
             self.assertEqual(job["datasets"][0]["task_names"], expected[:1])
             agents = job["agents"]
             self.assertEqual(len(agents), 2 if followup else 8)
-            self.assertEqual({a["kwargs"]["binary"] for a in agents}, {"bench/dist/bruh-4a220c8f-x"})
+            self.assertTrue(all("binary" not in a["kwargs"] for a in agents))
             self.assertTrue(all(a["kwargs"]["reasoning_effort"] == "medium" for a in agents))
+            selected = ("control", "mask-first") if followup else options
+            self.assertEqual(
+                {a["env"]["BENCH_ARM"]: a["kwargs"]["config"]["compaction"] for a in agents},
+                {f"cmp4-{name}": {"trigger_tokens": 100000, **options[name]} for name in selected},
+            )
+            args.dry_run = True
+            with mock.patch.dict(os.environ, {}, clear=True), \
+                 mock.patch.object(tbench, "source_state", return_value={}), \
+                 mock.patch.object(tbench, "binary_state", return_value=None), \
+                 self.assertRaisesRegex(SystemExit, "run bench/build.sh"):
+                tbench.cmd_run(args)
 
 class Staleness(unittest.TestCase):
+    @staticmethod
+    def compactor_args(suite="cmp-tune4"):
+        return argparse.Namespace(**vars(Parts.args(suite)), dry_run=True, allow_stale=False,
+                                  label=None, note=None)
+
+    def test_compactor_screen_rejects_an_existing_stale_build(self):
+        now = self.state("same", dirty=True)
+        built = {**now, "diff_sha256": "older-diff", "sha256": "old-build", "extras": "plugins"}
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(tbench, "source_state", return_value=now), \
+             mock.patch.object(tbench, "binary_state", return_value=built), \
+             mock.patch.object(tbench.subprocess, "run") as run, \
+             self.assertRaisesRegex(SystemExit, "was built from.*checkout.*Rebuild"):
+            tbench.cmd_run(self.compactor_args())
+        run.assert_not_called()
+
+    def test_default_subscription_arms_require_an_extras_build(self):
+        now = self.state("same")
+        built = {**now, "sha256": "public-build", "extras": ""}
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(tbench, "source_state", return_value=now), \
+             mock.patch.object(tbench, "binary_state", return_value=built) as binary_state, \
+             mock.patch.object(tbench, "git_dataset", return_value=Path("/dataset")), \
+             mock.patch.object(tbench.subprocess, "run", return_value=mock.Mock(stdout="mock")), \
+             mock.patch("builtins.print"):
+            for suite in ("cmp-tune", "cmp-tune2", "cmp-tune3", "cmp-tune4"):
+                with self.subTest(suite=suite), self.assertRaisesRegex(SystemExit, "claude-subscription.*BRUH_BUILD_EXTRAS"):
+                    tbench.cmd_run(self.compactor_args(suite))
+            binary_state.return_value = {**built, "extras": "plugins"}
+            self.assertEqual(tbench.cmd_run(self.compactor_args()), 0)
+            binary_state.reset_mock()
+            with mock.patch.dict(os.environ, {"BRUH_BINARY": "explicit-binary"}):
+                self.assertEqual(tbench.cmd_run(self.compactor_args()), 0)
+            cfg = tbench.load_suites()
+            cfg["arms"]["cmp4-control"]["kwargs"]["binary"] = "historical-pin"
+            args = self.compactor_args()
+            args.arms = "cmp4-control"
+            with mock.patch.object(tbench, "load_suites", return_value=cfg):
+                self.assertEqual(tbench.cmd_run(args), 0)
+            binary_state.assert_not_called()
+
+    def test_public_default_build_can_run_with_an_arm_local_subscription_binary(self):
+        cfg = tbench.load_suites()
+        cfg["arms"]["cmp4-control"]["env"]["BRUH_PROVIDER"] = "anthropic/default"
+        override = cfg["arms"]["cmp4-mask-first"]["env"]
+        override["BRUH_BINARY"] = "subscription-binary"
+        args = self.compactor_args()
+        args.arms = "cmp4-control,cmp4-mask-first"
+        now = self.state("same")
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(tbench, "load_suites", return_value=cfg), \
+             mock.patch.object(tbench, "source_state", return_value=now), \
+             mock.patch.object(tbench, "binary_state", return_value={**now, "extras": ""}), \
+             mock.patch.object(tbench, "git_dataset", return_value=Path("/dataset")), \
+             mock.patch.object(tbench.subprocess, "run", return_value=mock.Mock(stdout="mock")), \
+             mock.patch("builtins.print"):
+            self.assertEqual(tbench.cmd_run(args), 0)
+            del override["BRUH_BINARY"]
+            with self.assertRaisesRegex(SystemExit, "claude-subscription.*BRUH_BUILD_EXTRAS"):
+                tbench.cmd_run(args)
+
+    def test_digest_reports_a_binary_that_disappears_after_stat(self):
+        path = mock.Mock(spec=Path)
+        path.is_file.return_value = True
+        for error in (FileNotFoundError, IsADirectoryError):
+            with self.subTest(error=error):
+                path.open.side_effect = error
+                self.assertIsNone(tbench.binary_digest(path))
+
     def test_binary_paths_leave_bench_out(self):
         self.assertEqual(tbench.BINARY_PATHS, (".", ":!bench"))
 

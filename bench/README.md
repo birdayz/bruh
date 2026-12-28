@@ -245,7 +245,19 @@ it, and also writes `bench/dist/bruh-<commit>`; link that to
 `bench/dist/bruh-baseline` to run it as the `bruh-script-pinned` arm. The
 `bruh-lean-env` arm runs bruh in a container with only ripgrep and python3.
 `resume <run>` finishes an interrupted run: Harbor keeps finished trials and
-runs only the rest.
+runs only the rest. For runs using the default binary, including the compactor
+suites, keep the original `bench/dist/bruh` throughout the run. The runner
+checks the recorded digest before each Harbor job, including on resume, but
+cannot detect a replacement inside an active job. Restore the original build
+if the check fails. If Harbor's `.env.local` defines `BRUH_BINARY` and the
+shell leaves it unset, runs with a recorded digest refuse to launch: earlier
+trials may have used the dotenv binary instead. Verify the prior build before
+resuming with an explicit shell override that matches the recorded digest;
+otherwise start a fresh run with an explicit override. Runs started with a
+nonempty shell `BRUH_BINARY` remain exempt from
+default-build checks, even if an arm opts back into the default with an empty
+arm-local value. The Claude-subscription arms using the default binary
+require a build with `BRUH_BUILD_EXTRAS`.
 
 **Fix the general problem, never the task.** A failing task is a symptom; the
 change it leads to must make sense for a user who never heard of the task.

@@ -1,7 +1,23 @@
 use super::*;
-use crate::compaction::{Config, Engine};
+use crate::compaction::{
+    CheckpointSettings, Config, Enabled, Engine, StrategyName, StrategySettings, SummarySettings,
+    TailSettings,
+};
 use crate::plugin::{SessionCx, SessionPlugin};
 use crate::provider::ToolChoice;
+
+fn settings_for(engine: Engine, settings: SummarySettings) -> StrategySettings {
+    match engine {
+        Engine::Default => StrategySettings {
+            summary: Some(settings),
+            ..Default::default()
+        },
+        Engine::Chunked => StrategySettings {
+            chunked: Some(settings),
+            ..Default::default()
+        },
+    }
+}
 
 struct GeneratedContext;
 impl SessionPlugin for GeneratedContext {
@@ -58,7 +74,7 @@ async fn configured_engines_share_manual_and_automatic_compaction_and_commit() {
                     crate::compaction::install_with_config(
                         host,
                         Config {
-                            engine,
+                            strategy: engine.into(),
                             ..Default::default()
                         },
                     )
@@ -399,7 +415,7 @@ async fn both_engines_reject_invalid_summaries_without_a_compaction_record() {
                 crate::compaction::install_with_config(
                     host,
                     Config {
-                        engine,
+                        strategy: engine.into(),
                         ..Default::default()
                     },
                 )
@@ -437,8 +453,14 @@ async fn unsupported_structured_compaction_is_rejected_before_provider_io() {
                 crate::compaction::install_with_config(
                     host,
                     Config {
-                        engine,
-                        structured_output: true,
+                        strategy: engine.into(),
+                        strategies: settings_for(
+                            engine,
+                            SummarySettings {
+                                structured_output: true,
+                                ..Default::default()
+                            },
+                        ),
                         ..Default::default()
                     },
                 )
@@ -473,7 +495,7 @@ async fn cancelling_either_engine_preserves_history_and_journals_one_failed_atte
             crate::compaction::install_with_config(
                 host,
                 Config {
-                    engine,
+                    strategy: engine.into(),
                     ..Default::default()
                 },
             )
@@ -546,18 +568,33 @@ async fn an_override_shapes_automatic_compaction_with_the_agents_ledger_and_scra
                 crate::compaction::install_with_config(
                     host,
                     Config {
-                        engine,
+                        strategy: engine.into(),
                         trigger_tokens: Some(50),
-                        tail_items: Some(1),
+                        checkpoint: CheckpointSettings {
+                            tail: Some(Some(TailSettings {
+                                items: 1,
+                                ..Default::default()
+                            })),
+                            ..Default::default()
+                        },
                         overrides: vec![Override {
                             provider: ProviderMatch {
                                 kind: "script".into(),
                                 name: None,
                             },
                             model: Some("test-model".into()),
-                            prompt: Some(Prompt::Checkpoint),
-                            file_ledger: Some(true),
-                            transcript: Some(true),
+                            strategies: settings_for(
+                                engine,
+                                SummarySettings {
+                                    prompt: Prompt::Checkpoint,
+                                    ..Default::default()
+                                },
+                            ),
+                            checkpoint: CheckpointSettings {
+                                file_ledger: Some(Some(Enabled {})),
+                                transcript: Some(Some(Enabled {})),
+                                ..Default::default()
+                            },
                             ..Default::default()
                         }],
                         ..Default::default()
@@ -613,7 +650,7 @@ async fn automatic_compaction_resumes_a_manual_attempt_after_a_live_edit() {
         steps.extend((0..10).map(|_| vec![Item::assistant("next checkpoint")]));
         let provider = Script::new(steps);
         let mut config = Config {
-            engine: Engine::Chunked,
+            strategy: StrategyName::Chunked,
             trigger_tokens: Some(if prompt_edit { 50 } else { 80 }),
             ..Default::default()
         };
@@ -644,7 +681,13 @@ async fn automatic_compaction_resumes_a_manual_attempt_after_a_live_edit() {
                     name: None,
                 },
                 model: Some("test-model".into()),
-                prompt: Some(Prompt::Checkpoint),
+                strategies: settings_for(
+                    Engine::Chunked,
+                    SummarySettings {
+                        prompt: Prompt::Checkpoint,
+                        ..Default::default()
+                    },
+                ),
                 ..Default::default()
             });
         } else {
@@ -721,7 +764,7 @@ fn compactable(agent: &mut Agent) {
 async fn agents_sharing_the_compaction_section_compact_independently() {
     for engine in [Engine::Default, Engine::Chunked] {
         let shared = crate::managed::Managed::fixed(crate::compaction::build(Config {
-            engine,
+            strategy: engine.into(),
             ..Default::default()
         }));
         let held = Arc::new(HeldSummary {

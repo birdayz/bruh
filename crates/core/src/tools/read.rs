@@ -10,7 +10,7 @@ use crate::tool::{
     ToolPresentation, ToolRenderer,
 };
 
-/// The text cap when configuration says nothing (`tools.read_max_bytes`).
+/// The text cap when configuration says nothing (`tools.read.max_bytes`).
 pub const DEFAULT_MAX_BYTES: usize = 150_000;
 
 /// The largest image file attached. What reaches the model is fitted by the
@@ -28,7 +28,7 @@ struct Args {
 }
 
 /// `read` with its text cap. The cap is part of the catalog snapshot: the
-/// registry configures a new executor when `tools.read_max_bytes` changes
+/// registry configures a new executor when `tools.read.max_bytes` changes
 /// ([`BuiltinSettings::read_max_bytes`](crate::tool::BuiltinSettings)), so a
 /// call uses the cap of the snapshot it was routed through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

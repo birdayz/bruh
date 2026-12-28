@@ -124,6 +124,24 @@ to everything else. A terminal's provider list is a cache of its host's,
 re-listed with every readiness refresh, so an open picker adds instances
 configured since it was opened.
 
+## Mode-specific settings
+
+Settings for one execution mode, tool, or policy belong under that mode, tool,
+or policy. Overrides use the same sub-structs as the section they override.
+The already published `tui.theme` and `tui.colors` paths are retained for
+compatibility even though only full-screen terminals use them. New mode-only
+settings belong in a mode-specific block.
+`script.execution.foreground.wall_time_ms` caps foreground
+invocations with an explicit `timeout_ms`. `script.execution.background.wall_time_ms`
+caps background work, including invocations that may move there automatically;
+the other script limits are shared. `tools.read.max_bytes` belongs to `read`,
+and `tools.one_shot.background_wait_secs` applies only to one-shot runs.
+`retry.backoff.initial_ms` and `retry.backoff.max_ms` configure local exponential
+backoff; `retry.max_retries` also governs retries that follow provider advice.
+`speech.capture.terminal.source` selects the terminal microphone; browser
+capture never uses it. Omitted settings keep their defaults. The old flat keys
+are errors, and the configuration loader reports where to move them.
+
 ## Generations
 
 Managed components declare drain or revoke retirement and a cleanup hook. Each
@@ -147,7 +165,8 @@ clears that failure without rebuilding.
 Reload changes publication, never conversation history. Compaction engines know
 nothing about watchers or config updates. The `compaction` section is published
 as one managed value: the triggers, the strategy settings and their overrides,
-the engine kind, and the engine's output policy (`structured_output`).
+and the strategy selector. The engine kind and summary output policy are
+resolved from the selected strategy for the provider and model.
 Automatic and manual dispatch pin that value once per operation, so the trigger
 that decides and the engine kind, strategies and output policy that compact come
 from one generation, and a multi-request compaction keeps them until it
@@ -159,9 +178,9 @@ engine: one agent's compaction neither waits for another's nor touches its
 resumable state. An agent replaces its engine, and with it the engine's private
 resumable state, only when the engine kind or the output policy it pins differs
 from the one its engine was built for. It does so when it next starts a
-compaction, never during one. A change of a trigger, a strategy setting or an
-override alone publishes a new generation without replacing the engine or
-resetting its checkpoint. On retry, the chunked engine reuses completed
+compaction, never during one. A config change that leaves the resolved output
+policy and engine kind unchanged does not replace the engine or reset its
+checkpoint. On retry, the chunked engine reuses completed
 fragments only if the new operation still summarizes in fragments and the
 transcript begins with the completed prefix.
 
@@ -206,11 +225,11 @@ is present. The script tool explains built-in bindings, MCP nesting, discovery,
 task handles, skill loading and agent orchestration so hiding direct definitions
 does not hide how to reach them.
 
-`tools.one_shot_background_wait_secs` (default 600) bounds how long a one-shot
+`tools.one_shot.background_wait_secs` (default 600) bounds how long a one-shot
 run waits, once the model is idle, for its own background tasks to report back
 ([lifecycle](lifecycle.md)); `0` stops them at the final answer.
 
-`tools.read_max_bytes` (default 150,000, positive) caps the text one `read`
+`tools.read.max_bytes` (default 150,000, positive) caps the text one `read`
 returns, direct or nested; see [core tools](core-tools.md). It is published with
 the exposure policy and taken up at the same next model-step snapshot. It is
 part of the catalog snapshot: a read uses the cap of the snapshot its call was

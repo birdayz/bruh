@@ -559,7 +559,8 @@ env = { BRUH_PROVIDER = "claude-subscription/default" }
 # the DeepSWE tasks of script-tune-x2 whose median peak context in hc7 was over
 # ~115k (those with no pass in six hc7 trials left out), compacting at 100k
 # measured input to expose compaction before the task ends; some trials can
-# still finish below the cap.
+# still finish below the cap. Keep the same default build for the duration
+# of each round, including on resume (see bench/README.md).
 [suites.cmp-tune]
 dataset = "hlb-deepswe"
 tasks = ["scriggo-method-declarations", "dynamodb-toolbox-lazy-recursive-schemas", "wasmi-trap-coredumps", "dynamodb-toolbox-conditional-attribute-requirements", "boa-hierarchical-evaluation-cancellation", "expr-try-catch-errors", "python-statemachine-state-data-scoping", "opa-template-string-reconstruction", "koota-composite-trait-aspects", "optique-conditional-option-dependencies", "koota-deferred-mutation-buffer", "sqlite-utils-safe-import-checkpoints", "arcane-drift-detection-baselines", "effect-sse-httpapi-streaming", "eicrud-keyset-pagination-cursor", "pebble-durability-wait-apis", "valibot-recursive-schema-composition", "query-persist-restored-query-state", "happy-dom-abort-pending-body-reads", "prometheus-transactional-reload-status"]
@@ -570,28 +571,27 @@ attempts = 2
 prune = true
 chunk = 10
 
-# Round 1: one binary (71515000, PR #92 with the summary cache fix), config
-# arms. cmp-off never compacts on these tasks (80% of 1M): the reference for
-# what compaction costs. The others compact at 100k.
+# Round 1: run all arms with the same current extended binary (build with
+# BRUH_BUILD_EXTRAS; the old commit pins predate the nested config). cmp-off
+# never compacts on these tasks (80% of 1M); the others compact at 100k.
 [arms.cmp-off]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-71515000-x" }
+kwargs = { tool_mode = "script" }
 
 [arms.cmp-default]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-71515000-x", config = { compaction = { trigger_tokens = 100000 } } }
+kwargs = { tool_mode = "script", config = { compaction = { trigger_tokens = 100000 } } }
 
 [arms.cmp-chunked]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-71515000-x", config = { compaction = { trigger_tokens = 100000, engine = "chunked" } } }
+kwargs = { tool_mode = "script", config = { compaction = { trigger_tokens = 100000, strategy = "chunked" } } }
 
 [arms.cmp-structured]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-71515000-x", config = { compaction = { trigger_tokens = 100000, structured_output = true } } }
+kwargs = { tool_mode = "script", config = { compaction = { trigger_tokens = 100000, strategies = { summary = { structured_output = true } } } } }
 
-# Round 2: one binary (3dcc3480: main after #92 plus the shape settings), config
-# arms, all compacting at 100k with the default engine. cmp2-default is the
-# control on the same binary.
+# Round 2: one current extended binary, all compacting at 100k with the
+# summary strategy. cmp2-default is the control on the same binary.
 [suites.cmp-tune2]
 parts = [{ suite = "cmp-tune" }]
 model = "claude/claude-sonnet-5-6"
@@ -603,15 +603,15 @@ chunk = 10
 
 [arms.cmp2-default]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-3dcc3480-x", config = { compaction = { trigger_tokens = 100000 } } }
+kwargs = { tool_mode = "script", config = { compaction = { trigger_tokens = 100000 } } }
 
 [arms.cmp2-checkpoint]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-3dcc3480-x", config = { compaction = { trigger_tokens = 100000, prompt = "checkpoint" } } }
+kwargs = { tool_mode = "script", config = { compaction = { trigger_tokens = 100000, strategies = { summary = { prompt = "checkpoint" } } } } }
 
 [arms.cmp2-tail]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-3dcc3480-x", config = { compaction = { trigger_tokens = 100000, tail_items = 64, tail_bytes = 131072 } } }
+kwargs = { tool_mode = "script", config = { compaction = { trigger_tokens = 100000, checkpoint = { tail = { items = 64, bytes = 131072 } } } } }
 
 # Round 3 (prepared; started only on the user's word): one binary, config
 # arms at 100k. cmp3-reground appends a code-built file ledger, the current
@@ -629,19 +629,20 @@ chunk = 10
 
 [arms.cmp3-default]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-c0e11cd3-x", config = { compaction = { trigger_tokens = 100000 } } }
+kwargs = { tool_mode = "script", config = { compaction = { trigger_tokens = 100000 } } }
 
 [arms.cmp3-reground]
-# `reground` exists only in c0e11cd3; on a later build it is
-# file_ledger = true, reattach_bytes = 32768, transcript = true.
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-c0e11cd3-x", config = { compaction = { trigger_tokens = 100000, reground = true } } }
+kwargs = { tool_mode = "script", config = { compaction = { trigger_tokens = 100000, checkpoint = { file_ledger = {}, reattach = { bytes = 32768 }, transcript = {} } } } }
 
 [arms.cmp3-mask]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-c0e11cd3-x", config = { compaction = { trigger_tokens = 100000, mask = true } } }
+kwargs = { tool_mode = "script", config = { compaction = { trigger_tokens = 100000, strategy = "mask" } } }
 
-# Round 4: config-only screening on one current-main binary, paired by task.
+# Round 4: config-only screening on one current extended binary, paired by
+# task. Build the default binary with BRUH_BUILD_EXTRAS set. For the recorded
+# experiment use the suite definition at 19645152 (#258), with the binary
+# built from public 4a220c8f and extras ad300104 as documented in the report.
 [suites.cmp-tune4]
 parts = [{ suite = "cmp-tune" }]
 model = "claude/claude-sonnet-5-6"
@@ -655,40 +656,40 @@ chunk = 1
 
 [arms.cmp4-control]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-4a220c8f-x", config = { compaction = { trigger_tokens = 100000 } } }
+kwargs = { tool_mode = "script", config = { compaction = { trigger_tokens = 100000 } } }
 env = { BRUH_PROVIDER = "claude-subscription/default" }
 
 [arms.cmp4-tail-large]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-4a220c8f-x", config = { compaction = { trigger_tokens = 100000, tail_items = 64, tail_bytes = 131072 } } }
+kwargs = { tool_mode = "script", config = { compaction = { trigger_tokens = 100000, checkpoint = { tail = { items = 64, bytes = 131072 } } } } }
 env = { BRUH_PROVIDER = "claude-subscription/default" }
 
 [arms.cmp4-reground]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-4a220c8f-x", config = { compaction = { trigger_tokens = 100000, file_ledger = true, reattach_bytes = 32768, reattach_file_bytes = 12288, transcript = true } } }
+kwargs = { tool_mode = "script", config = { compaction = { trigger_tokens = 100000, checkpoint = { file_ledger = {}, reattach = { bytes = 32768, file_bytes = 12288 }, transcript = {} } } } }
 env = { BRUH_PROVIDER = "claude-subscription/default" }
 
 [arms.cmp4-mask-first]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-4a220c8f-x", config = { compaction = { trigger_tokens = 100000, mask = true } } }
+kwargs = { tool_mode = "script", config = { compaction = { trigger_tokens = 100000, strategy = "mask" } } }
 env = { BRUH_PROVIDER = "claude-subscription/default" }
 
 [arms.cmp4-tail-reground]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-4a220c8f-x", config = { compaction = { trigger_tokens = 100000, tail_items = 64, tail_bytes = 131072, file_ledger = true, reattach_bytes = 32768, reattach_file_bytes = 12288, transcript = true } } }
+kwargs = { tool_mode = "script", config = { compaction = { trigger_tokens = 100000, checkpoint = { tail = { items = 64, bytes = 131072 }, file_ledger = {}, reattach = { bytes = 32768, file_bytes = 12288 }, transcript = {} } } } }
 env = { BRUH_PROVIDER = "claude-subscription/default" }
 
 [arms.cmp4-tail-reground-mask]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-4a220c8f-x", config = { compaction = { trigger_tokens = 100000, tail_items = 64, tail_bytes = 131072, file_ledger = true, reattach_bytes = 32768, reattach_file_bytes = 12288, transcript = true, mask = true } } }
+kwargs = { tool_mode = "script", config = { compaction = { trigger_tokens = 100000, strategy = "mask", checkpoint = { tail = { items = 64, bytes = 131072 }, file_ledger = {}, reattach = { bytes = 32768, file_bytes = 12288 }, transcript = {} } } } }
 env = { BRUH_PROVIDER = "claude-subscription/default" }
 
 [arms.cmp4-checkpoint-tail]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-4a220c8f-x", config = { compaction = { trigger_tokens = 100000, tail_items = 64, tail_bytes = 131072, prompt = "checkpoint" } } }
+kwargs = { tool_mode = "script", config = { compaction = { trigger_tokens = 100000, checkpoint = { tail = { items = 64, bytes = 131072 } }, strategies = { summary = { prompt = "checkpoint" } } } } }
 env = { BRUH_PROVIDER = "claude-subscription/default" }
 
 [arms.cmp4-summary-large-tail]
 agent = "bench.harbor.bruh_agent:Bruh"
-kwargs = { tool_mode = "script", binary = "bench/dist/bruh-4a220c8f-x", config = { compaction = { trigger_tokens = 100000, tail_items = 64, tail_bytes = 131072, summary_chars = 24000 } } }
+kwargs = { tool_mode = "script", config = { compaction = { trigger_tokens = 100000, checkpoint = { tail = { items = 64, bytes = 131072 } }, strategies = { summary = { chars = 24000 } } } } }
 env = { BRUH_PROVIDER = "claude-subscription/default" }

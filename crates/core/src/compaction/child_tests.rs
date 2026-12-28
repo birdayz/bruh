@@ -88,7 +88,7 @@ fn agent(provider: Arc<RecordingProvider>, engine: Engine) -> Agent {
         install_with_config(
             host,
             Config {
-                engine,
+                strategy: engine.into(),
                 ..Default::default()
             },
         )

@@ -43,24 +43,17 @@ const RECENT_BYTES: usize = 32 * 1024;
 const SUMMARY_BYTES: usize = 64 * 1024;
 const SUMMARY_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// The strategy fields of a scope that has them all ([`Config`], [`Override`]).
-macro_rules! strategy_of {
-    ($scope:expr) => {
-        Strategy {
-            prompt: $scope.prompt,
-            summary_chars: $scope.summary_chars,
-            tail_items: $scope.tail_items,
-            tail_bytes: $scope.tail_bytes,
-            file_ledger: $scope.file_ledger,
-            reattach_bytes: $scope.reattach_bytes,
-            reattach_file_bytes: $scope.reattach_file_bytes,
-            transcript: $scope.transcript,
-            mask: $scope.mask,
-            mask_min_freed_percent: $scope.mask_min_freed_percent,
-        }
-    };
+/// The strategy selected for one compaction request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrategyName {
+    #[default]
+    Summary,
+    Chunked,
+    Mask,
 }
 
+/// The summarizer a strategy uses internally.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Engine {
@@ -69,11 +62,20 @@ pub enum Engine {
     Chunked,
 }
 
+#[cfg(test)]
+impl From<Engine> for StrategyName {
+    fn from(engine: Engine) -> Self {
+        match engine {
+            Engine::Default => Self::Summary,
+            Engine::Chunked => Self::Chunked,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    pub engine: Engine,
-    pub structured_output: bool,
+    pub strategy: StrategyName,
     /// The global trigger: at most one of `trigger_percent` and
     /// `trigger_tokens`. Nothing set means 80%.
     ///
@@ -87,41 +89,162 @@ pub struct Config {
     /// model.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<Override>,
-    /// The summary instruction; [`Prompt::Default`] when unset.
+    #[serde(skip_serializing_if = "is_default")]
+    pub strategies: StrategySettings,
+    #[serde(skip_serializing_if = "is_default")]
+    pub checkpoint: CheckpointSettings,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// Options for each strategy, whether selected or not.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StrategySettings {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub prompt: Option<Prompt>,
-    /// The summary length the instruction asks for, in characters (12000).
+    pub summary: Option<SummarySettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub summary_chars: Option<usize>,
-    /// Most items of recent history kept verbatim after the checkpoint (32).
+    pub chunked: Option<SummarySettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub tail_items: Option<usize>,
-    /// Most serialized bytes of recent history kept verbatim (32 KiB).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tail_bytes: Option<usize>,
-    /// List the files read and modified through the file tools after the
-    /// summary, built from the session's tool calls (off).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub file_ledger: Option<bool>,
-    /// Attach the current content of the most recently modified local files,
-    /// read from disk, up to this many bytes in all; 0 is off (the default).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reattach_bytes: Option<usize>,
-    /// The most bytes attached of any one file (12 KiB).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reattach_file_bytes: Option<usize>,
-    /// Write the replaced history to a transcript file in the session
-    /// scratchpad and point to it from the checkpoint (off).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub transcript: Option<bool>,
-    /// Replace large old tool results with previews before summarizing, and
-    /// summarize only when that frees too little (off).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mask: Option<bool>,
-    /// The share of history (1–100) masking must free to be used instead of a
-    /// summary (30).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mask_min_freed_percent: Option<u64>,
+    pub mask: Option<MaskSettings>,
+}
+
+/// The summary instruction and output format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SummarySettings {
+    pub prompt: Prompt,
+    pub chars: usize,
+    pub structured_output: bool,
+}
+
+impl Default for SummarySettings {
+    fn default() -> Self {
+        Self {
+            prompt: Prompt::default(),
+            chars: SUMMARY_CHARS,
+            structured_output: false,
+        }
+    }
+}
+
+/// The first pass that replaces large old tool results with previews.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MaskSettings {
+    /// Share of history (1–100) masking must free to skip the summary.
+    pub min_freed_percent: u64,
+    /// `null` allows masking only, without falling back to summarization.
+    pub fallback: Option<MaskFallback>,
+}
+
+impl Default for MaskSettings {
+    fn default() -> Self {
+        Self {
+            min_freed_percent: DEFAULT_MASK_MIN_FREED_PERCENT,
+            fallback: Some(MaskFallback::default()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MaskFallback {
+    pub strategy: SummaryStrategy,
+    pub summary: SummarySettings,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SummaryStrategy {
+    #[default]
+    Summary,
+    Chunked,
+}
+
+impl SummaryStrategy {
+    fn engine(self) -> Engine {
+        match self {
+            Self::Summary => Engine::Default,
+            Self::Chunked => Engine::Chunked,
+        }
+    }
+}
+
+/// Checkpoint options shared by all strategies. An absent key inherits, an
+/// explicit `null` disables, and a mapping enables with the given options.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CheckpointSettings {
+    #[serde(
+        deserialize_with = "checkpoint_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tail: Option<Option<TailSettings>>,
+    #[serde(
+        deserialize_with = "checkpoint_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reattach: Option<Option<ReattachSettings>>,
+    #[serde(
+        deserialize_with = "checkpoint_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub file_ledger: Option<Option<Enabled>>,
+    #[serde(
+        deserialize_with = "checkpoint_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub transcript: Option<Option<Enabled>>,
+}
+
+fn checkpoint_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// A strategy addition that has no settings of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Enabled {}
+
+/// Recent history kept verbatim after the checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TailSettings {
+    pub items: usize,
+    pub bytes: usize,
+}
+
+impl Default for TailSettings {
+    fn default() -> Self {
+        Self {
+            items: RECENT_ITEMS,
+            bytes: RECENT_BYTES,
+        }
+    }
+}
+
+/// Recently modified local files appended to the checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReattachSettings {
+    pub bytes: usize,
+    pub file_bytes: usize,
+}
+
+impl Default for ReattachSettings {
+    fn default() -> Self {
+        Self {
+            bytes: 32 * 1024,
+            file_bytes: DEFAULT_REATTACH_FILE_BYTES,
+        }
+    }
 }
 
 /// The summary instruction.
@@ -141,7 +264,9 @@ pub enum Prompt {
 /// what grounds the checkpoint, and whether masking comes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shape {
+    summary_engine: Option<Engine>,
     pub prompt: Prompt,
+    pub structured_output: bool,
     pub summary_chars: usize,
     pub tail_items: usize,
     pub tail_bytes: usize,
@@ -187,88 +312,125 @@ const DEFAULT_REATTACH_FILE_BYTES: usize = 12 * 1024;
 const MAX_REATTACH_BYTES: usize = SUMMARY_BYTES;
 const DEFAULT_MASK_MIN_FREED_PERCENT: u64 = 30;
 
-/// The strategy settings of one scope (the global section or an override);
-/// an unset field falls through to a wider scope, then to the default.
+/// One scope's selection and option blocks, before inheritance.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Strategy {
-    pub prompt: Option<Prompt>,
-    pub summary_chars: Option<usize>,
-    pub tail_items: Option<usize>,
-    pub tail_bytes: Option<usize>,
-    pub file_ledger: Option<bool>,
-    pub reattach_bytes: Option<usize>,
-    pub reattach_file_bytes: Option<usize>,
-    pub transcript: Option<bool>,
-    pub mask: Option<bool>,
-    pub mask_min_freed_percent: Option<u64>,
+struct Strategy {
+    name: Option<StrategyName>,
+    strategies: StrategySettings,
+    checkpoint: CheckpointSettings,
 }
 
 impl Strategy {
     fn is_empty(&self) -> bool {
-        *self == Strategy::default()
+        is_default(self)
     }
 
     fn validate(&self, at: &str) -> Result<()> {
-        for (name, value) in [
-            ("tail_items", self.tail_items),
-            ("tail_bytes", self.tail_bytes),
-            ("reattach_file_bytes", self.reattach_file_bytes),
+        let strategies = self.strategies;
+        for (name, summary) in [
+            ("summary", strategies.summary),
+            ("chunked", strategies.chunked),
+            (
+                "mask.fallback.summary",
+                strategies
+                    .mask
+                    .and_then(|mask| mask.fallback)
+                    .map(|fallback| fallback.summary),
+            ),
         ] {
-            anyhow::ensure!(value != Some(0), "{at}.{name} must be positive");
+            if let Some(summary) = summary {
+                anyhow::ensure!(
+                    (1..=MAX_SUMMARY_CHARS).contains(&summary.chars),
+                    "{at}.strategies.{name}.chars must be 1..={MAX_SUMMARY_CHARS}, not {}",
+                    summary.chars,
+                );
+            }
         }
-        if let Some(chars) = self.summary_chars {
+        if let Some(mask) = strategies.mask {
             anyhow::ensure!(
-                (1..=MAX_SUMMARY_CHARS).contains(&chars),
-                "{at}.summary_chars must be 1..={MAX_SUMMARY_CHARS}, not {chars}"
+                (1..=100).contains(&mask.min_freed_percent),
+                "{at}.strategies.mask.min_freed_percent must be 1..=100, not {}",
+                mask.min_freed_percent,
             );
         }
-        if let Some(bytes) = self.reattach_bytes {
+        if let Some(tail) = self.checkpoint.tail.flatten() {
             anyhow::ensure!(
-                bytes <= MAX_REATTACH_BYTES,
-                "{at}.reattach_bytes must be at most {MAX_REATTACH_BYTES}, not {bytes}"
+                tail.items > 0,
+                "{at}.checkpoint.tail.items must be positive"
+            );
+            anyhow::ensure!(
+                tail.bytes > 0,
+                "{at}.checkpoint.tail.bytes must be positive"
             );
         }
-        if let Some(percent) = self.mask_min_freed_percent {
+        if let Some(reattach) = self.checkpoint.reattach.flatten() {
             anyhow::ensure!(
-                (1..=100).contains(&percent),
-                "{at}.mask_min_freed_percent must be 1..=100, not {percent}"
+                (1..=MAX_REATTACH_BYTES).contains(&reattach.bytes),
+                "{at}.checkpoint.reattach.bytes must be 1..={MAX_REATTACH_BYTES}, not {}",
+                reattach.bytes,
+            );
+            anyhow::ensure!(
+                reattach.file_bytes > 0,
+                "{at}.checkpoint.reattach.file_bytes must be positive"
             );
         }
         Ok(())
     }
 
-    /// This scope's settings, with `wider`'s where this one sets none.
+    /// Inherit whole blocks, never individual fields within a block.
     fn over(self, wider: Strategy) -> Strategy {
         Strategy {
-            prompt: self.prompt.or(wider.prompt),
-            summary_chars: self.summary_chars.or(wider.summary_chars),
-            tail_items: self.tail_items.or(wider.tail_items),
-            tail_bytes: self.tail_bytes.or(wider.tail_bytes),
-            file_ledger: self.file_ledger.or(wider.file_ledger),
-            reattach_bytes: self.reattach_bytes.or(wider.reattach_bytes),
-            reattach_file_bytes: self.reattach_file_bytes.or(wider.reattach_file_bytes),
-            transcript: self.transcript.or(wider.transcript),
-            mask: self.mask.or(wider.mask),
-            mask_min_freed_percent: self.mask_min_freed_percent.or(wider.mask_min_freed_percent),
+            name: self.name.or(wider.name),
+            strategies: StrategySettings {
+                summary: self.strategies.summary.or(wider.strategies.summary),
+                chunked: self.strategies.chunked.or(wider.strategies.chunked),
+                mask: self.strategies.mask.or(wider.strategies.mask),
+            },
+            checkpoint: CheckpointSettings {
+                tail: self.checkpoint.tail.or(wider.checkpoint.tail),
+                reattach: self.checkpoint.reattach.or(wider.checkpoint.reattach),
+                file_ledger: self.checkpoint.file_ledger.or(wider.checkpoint.file_ledger),
+                transcript: self.checkpoint.transcript.or(wider.checkpoint.transcript),
+            },
         }
     }
 
     fn shape(self) -> Shape {
+        let name = self.name.unwrap_or_default();
+        let mask = self.strategies.mask.unwrap_or_default();
+        let (engine, summary) = match name {
+            StrategyName::Summary => (
+                Some(Engine::Default),
+                self.strategies.summary.unwrap_or_default(),
+            ),
+            StrategyName::Chunked => (
+                Some(Engine::Chunked),
+                self.strategies.chunked.unwrap_or_default(),
+            ),
+            StrategyName::Mask => match mask.fallback {
+                Some(fallback) => (Some(fallback.strategy.engine()), fallback.summary),
+                None => (None, SummarySettings::default()),
+            },
+        };
+        let tail = self
+            .checkpoint
+            .tail
+            .unwrap_or_else(|| Some(TailSettings::default()));
+        let reattach = self.checkpoint.reattach.flatten();
         Shape {
-            prompt: self.prompt.unwrap_or_default(),
-            summary_chars: self.summary_chars.unwrap_or(SUMMARY_CHARS),
-            tail_items: self.tail_items.unwrap_or(RECENT_ITEMS),
-            tail_bytes: self.tail_bytes.unwrap_or(RECENT_BYTES),
-            file_ledger: self.file_ledger.unwrap_or(false),
-            reattach_bytes: self.reattach_bytes.unwrap_or(0),
-            reattach_file_bytes: self
-                .reattach_file_bytes
-                .unwrap_or(DEFAULT_REATTACH_FILE_BYTES),
-            transcript: self.transcript.unwrap_or(false),
-            mask: self.mask.unwrap_or(false),
-            mask_min_freed_percent: self
-                .mask_min_freed_percent
-                .unwrap_or(DEFAULT_MASK_MIN_FREED_PERCENT),
+            summary_engine: engine,
+            prompt: summary.prompt,
+            structured_output: summary.structured_output,
+            summary_chars: summary.chars,
+            tail_items: tail.map_or(0, |tail| tail.items),
+            tail_bytes: tail.map_or(0, |tail| tail.bytes),
+            file_ledger: self.checkpoint.file_ledger.flatten().is_some(),
+            reattach_bytes: reattach.map_or(0, |reattach| reattach.bytes),
+            reattach_file_bytes: reattach
+                .map_or(DEFAULT_REATTACH_FILE_BYTES, |reattach| reattach.file_bytes),
+            transcript: self.checkpoint.transcript.flatten().is_some(),
+            mask: name == StrategyName::Mask,
+            mask_min_freed_percent: mask.min_freed_percent,
         }
     }
 }
@@ -316,7 +478,11 @@ impl Config {
     }
 
     fn strategy(&self) -> Strategy {
-        strategy_of!(self)
+        Strategy {
+            name: Some(self.strategy),
+            strategies: self.strategies,
+            checkpoint: self.checkpoint,
+        }
     }
 
     /// Everything that decides when this configuration compacts, validated.
@@ -382,30 +548,20 @@ pub struct Override {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt: Option<Prompt>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub summary_chars: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tail_items: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tail_bytes: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file_ledger: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reattach_bytes: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reattach_file_bytes: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transcript: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mask: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mask_min_freed_percent: Option<u64>,
+    pub strategy: Option<StrategyName>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub strategies: StrategySettings,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub checkpoint: CheckpointSettings,
 }
 
 impl Override {
     fn strategy(&self) -> Strategy {
-        strategy_of!(self)
+        Strategy {
+            name: self.strategy,
+            strategies: self.strategies,
+            checkpoint: self.checkpoint,
+        }
     }
 
     fn settings(&self) -> TriggerSettings {
@@ -480,8 +636,9 @@ pub struct Strategies {
 }
 
 impl Strategies {
-    /// Field by field, the most specific matching entry that sets it, then
-    /// the global section, then the default.
+    /// The selector and each whole option block come from the most specific
+    /// matching entry that sets them, then the global section. Fields omitted
+    /// from a replacement block use that block's defaults.
     pub fn resolve(&self, provider: &crate::provider::ProviderId, model: &str) -> Shape {
         let mut matching: Vec<_> = self
             .overrides
@@ -605,30 +762,17 @@ impl EngineSettings {
 }
 
 /// One managed compaction generation: a pure value, when compaction runs,
-/// how and with which engine. It holds no engine: each agent owns its engine
-/// and builds it from [`Instance::engine`] (see [`SharedCompactor`]).
+/// how and with which strategy. Each agent builds and owns its engine
+/// (see [`SharedCompactor`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instance {
     triggers: Triggers,
-    engine: EngineSettings,
     strategies: Strategies,
 }
 
 impl Instance {
-    pub fn new(engine: EngineSettings, triggers: Triggers) -> Self {
-        Instance {
-            triggers,
-            engine,
-            strategies: Strategies::default(),
-        }
-    }
-
     pub fn triggers(&self) -> &Triggers {
         &self.triggers
-    }
-
-    pub fn engine(&self) -> EngineSettings {
-        self.engine
     }
 
     /// Whether the engine reads [`InterceptorCx::grounding`], so the agent
@@ -669,10 +813,10 @@ impl SharedCompactor {
     /// An installation's own engine with a fixed trigger.
     pub(crate) fn new(compactor: impl Compactor + 'static, trigger: Trigger) -> Self {
         SharedCompactor {
-            generations: crate::managed::Managed::fixed(Instance::new(
-                EngineSettings::default(),
-                Triggers::fixed(trigger),
-            )),
+            generations: crate::managed::Managed::fixed(Instance {
+                triggers: Triggers::fixed(trigger),
+                strategies: Strategies::default(),
+            }),
             engine: std::sync::Arc::new(Mutex::new(Some(EngineSlot {
                 built_for: None,
                 engine: Box::new(compactor),
@@ -705,14 +849,18 @@ impl SharedCompactor {
         cx: &mut dyn InterceptorCx,
     ) -> Result<Option<Vec<Item>>> {
         let shape = instance.strategies.resolve(provider, model);
+        let engine = EngineSettings {
+            structured_output: shape.structured_output,
+            engine: shape.summary_engine.unwrap_or_default(),
+        };
         let mut slot = self.engine.lock().await;
         let current = slot
             .as_ref()
-            .is_some_and(|slot| slot.built_for.is_none_or(|built| built == instance.engine));
+            .is_some_and(|slot| slot.built_for.is_none_or(|built| built == engine));
         if !current {
             *slot = Some(EngineSlot {
-                built_for: Some(instance.engine),
-                engine: instance.engine.build(),
+                built_for: Some(engine),
+                engine: engine.build(),
             });
         }
         let slot = slot.as_mut().expect("the engine was just built");
@@ -994,15 +1142,10 @@ pub fn install_with_config(host: &mut crate::plugin::PluginHost, config: Config)
 /// Pure construction from one configuration snapshot, validated by
 /// [`Config::validate`]. Reload is runtime-owned.
 pub fn build(config: Config) -> Instance {
-    let mut instance = Instance::new(
-        EngineSettings {
-            engine: config.engine,
-            structured_output: config.structured_output,
-        },
-        config.triggers(),
-    );
-    instance.strategies = config.strategies();
-    instance
+    Instance {
+        triggers: config.triggers(),
+        strategies: config.strategies(),
+    }
 }
 
 /// One generation over the unchanged current conversation plus a summary request.
@@ -1035,6 +1178,9 @@ impl Compactor for LlmCompactor {
             && let Some(masked) = mask(history, tail_at, shape.mask_min_freed_percent)
         {
             return Ok(Some(masked));
+        }
+        if shape.summary_engine.is_none() {
+            return Ok(None);
         }
         let mut request = cx
             .conversation()
@@ -1104,6 +1250,10 @@ impl Compactor for ChunkedCompactor {
         {
             self.pending = None;
             return Ok(Some(masked));
+        }
+        if shape.summary_engine.is_none() {
+            self.pending = None;
+            return Ok(None);
         }
         let summary = self.summarize(&history[..tail_at], shape, cx).await?;
         let summary = ground(summary, &history[..tail_at], shape, cx.grounding().cloned()).await;

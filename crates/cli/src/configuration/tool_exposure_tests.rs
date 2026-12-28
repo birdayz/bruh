@@ -182,7 +182,7 @@ async fn file_reload_pins_read_caps_through_machine_routes_and_nested_calls() {
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.yaml");
-    std::fs::write(&path, "tools: {read_max_bytes: 1000}\n").unwrap();
+    std::fs::write(&path, "tools: {read: {max_bytes: 1000}}\n").unwrap();
     std::fs::write(dir.path().join("large.txt"), "x".repeat(10_000)).unwrap();
     let loader = FileLoader::yaml(&path);
     let hub = ConfigHub::start_validated(loader.clone(), bruh_config::validate)
@@ -218,7 +218,11 @@ async fn file_reload_pins_read_caps_through_machine_routes_and_nested_calls() {
     let reads = r#"
         const builtIn = await tools.read({path: 'large.txt'});
         const wrapped = await tools.call('plugin_read', {path: 'large.txt'});
-        return `caps:${builtIn.text.length},${wrapped.text.length}`;
+        const hint = await read.text('large.txt', {offset: 0}).then(
+            () => 'no truncation error',
+            error => error.message,
+        );
+        return `caps:${builtIn.text.length},${wrapped.text.length}:${hint}`;
     "#;
     let call = |id, source: String| json!({"calls": [{"id": id, "name": "script", "args": json!({"source": source}).to_string()}]});
     let spec: Script = serde_json::from_value(json!({"steps": [
@@ -269,7 +273,7 @@ async fn file_reload_pins_read_caps_through_machine_routes_and_nested_calls() {
     })
     .await;
     let replacement = dir.path().join("replacement.yaml");
-    std::fs::write(&replacement, "tools: {read_max_bytes: 2000}\n").unwrap();
+    std::fs::write(&replacement, "tools: {read: {max_bytes: 2000}}\n").unwrap();
     std::fs::rename(&replacement, &path).unwrap();
     timeout(handle.settle()).await.unwrap();
     timeout(components.runtime.settle(&handle)).await.unwrap();
@@ -278,7 +282,7 @@ async fn file_reload_pins_read_caps_through_machine_routes_and_nested_calls() {
     gate.release.notify_one();
     timeout(first).await.unwrap();
     timeout(agent.run("second script", &tx)).await.unwrap();
-    for (id, expected) in [("old", "caps:1000,1000"), ("new", "caps:2000,2000")] {
+    for (id, expected) in [("old", "caps:1000,1000:"), ("new", "caps:2000,2000:")] {
         let (output, error) = agent
             .items()
             .iter()
@@ -293,18 +297,19 @@ async fn file_reload_pins_read_caps_through_machine_routes_and_nested_calls() {
             })
             .expect("nested script result");
         assert!(!error, "{id}: {output}");
-        assert_eq!(output, expected, "{id}");
+        assert!(output.starts_with(expected), "{id}: {output}");
+        assert!(output.contains("tools.read.max_bytes"), "{id}: {output}");
     }
 
     let mut diagnostics = components.runtime.diagnostics();
-    std::fs::write(&replacement, "tools: {read_max_bytes: 0}\n").unwrap();
+    std::fs::write(&replacement, "tools: {read: {max_bytes: 0}}\n").unwrap();
     std::fs::rename(&replacement, &path).unwrap();
     timeout(handle.settle()).await.unwrap();
     let error = timeout(diagnostics.recv()).await.unwrap();
     // The hub loads the revision; the managed tools section rejects it and
     // leaves its last good executor active.
     assert_eq!(error.section, "tools");
-    assert!(error.message.contains("tools.read_max_bytes"), "{error:?}");
+    assert!(error.message.contains("tools.read.max_bytes"), "{error:?}");
     assert!(timeout(components.runtime.settle(&handle)).await.is_err());
     assert_eq!(read_len(&routed.snapshot()).await, 2_000);
 

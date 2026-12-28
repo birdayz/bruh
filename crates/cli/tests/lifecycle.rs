@@ -299,13 +299,13 @@ fn a_detached_script_launch_outlives_the_one_shot_run() {
     assert!(!traps.contains("__bruh_pipes"), "{traps}");
 }
 
-/// Set `tools.one_shot_background_wait_secs` in `home`'s config.
+/// Set `tools.one_shot.background_wait_secs` in `home`'s config.
 fn background_wait(home: &Path, secs: u64) {
     let path = home.join(".bruh/config.yaml");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(
         &path,
-        format!("tools:\n  one_shot_background_wait_secs: {secs}\n"),
+        format!("tools:\n  one_shot:\n    background_wait_secs: {secs}\n"),
     )
     .unwrap();
 }
@@ -562,7 +562,7 @@ fn a_one_shot_delivers_a_background_completion_before_it_exits() {
     );
 }
 
-/// The wait is bounded: past `tools.one_shot_background_wait_secs` the run
+/// The wait is bounded: past `tools.one_shot.background_wait_secs` the run
 /// stops what is left the ordinary way, `SIGINT` first.
 #[test]
 fn a_one_shot_stops_background_work_when_its_wait_runs_out() {

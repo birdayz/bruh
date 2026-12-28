@@ -2012,7 +2012,8 @@ async fn app(extensions: Extensions) -> Result<()> {
             .current()
             .value
             .tools
-            .one_shot_background_wait_secs,
+            .one_shot
+            .background_wait_secs,
     );
     let connector = Arc::new(
         connector

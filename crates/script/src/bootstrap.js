@@ -607,7 +607,7 @@
         try { return nodeFs.readFileSync(localPath(path), 'utf8'); } catch { /* the cap's error below */ }
       }
       if (res && res.read && res.read.truncated && !(opts && opts.allowTruncated === true)) {
-        throw new Error('read.text: content exceeded the ' + (res.read.end_byte - res.read.start_byte) + '-byte read cap (tools.read_max_bytes); pass { offset, limit } or { allowTruncated: true }');
+        throw new Error('read.text: content exceeded the ' + (res.read.end_byte - res.read.start_byte) + '-byte read cap (tools.read.max_bytes); pass { offset, limit } or { allowTruncated: true }');
       }
       return res && typeof res === 'object' && typeof res.text === 'string' ? res.text : String(res ?? '');
     });

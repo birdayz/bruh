@@ -142,7 +142,7 @@ where
 impl FileLoader<Config> {
     pub fn yaml(path: impl Into<PathBuf>) -> Arc<Self> {
         Self::new(path, Config::default(), |bytes| {
-            let config: Config = serde_yaml::from_slice(bytes)
+            let config = crate::schema::decode_yaml(bytes)
                 .map_err(|error| LoadError::new(format!("parse configuration: {error}")))?;
             if config.version != 1 {
                 return Err(LoadError::new(format!(
@@ -517,6 +517,39 @@ mod tests {
             crate::DiagnosticKind::Load
         );
 
+        hub.close().await;
+        loader.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_moved_key_is_rejected_with_its_new_path_and_reload_can_recover() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.yaml");
+        std::fs::write(&path, "compaction: {strategy: chunked}\n").unwrap();
+        let loader = FileLoader::yaml(&path);
+        let hub = ConfigHub::start_validated(loader.clone(), crate::validate)
+            .await
+            .unwrap();
+        let handle = hub.handle();
+        let mut diagnostics = handle.diagnostics();
+
+        std::fs::write(&path, "compaction: {engine: default}\n").unwrap();
+        handle.settle().await.unwrap();
+        assert_eq!(
+            handle.current().value.compaction.strategy,
+            bruh_core::compaction::StrategyName::Chunked
+        );
+        let diagnostic = diagnostics.try_recv().expect("moved key was not diagnosed");
+        assert_eq!(diagnostic.kind, crate::DiagnosticKind::Load);
+        assert!(diagnostic.summary.contains("compaction.engine"));
+        assert!(diagnostic.summary.contains("compaction.strategy"));
+
+        std::fs::write(&path, "compaction: {strategy: summary}\n").unwrap();
+        handle.settle().await.unwrap();
+        assert_eq!(
+            handle.current().value.compaction.strategy,
+            bruh_core::compaction::StrategyName::Summary
+        );
         hub.close().await;
         loader.close().await;
     }

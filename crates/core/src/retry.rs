@@ -38,11 +38,11 @@ impl RetryPolicy {
         );
         ensure!(
             (1..=300000).contains(&self.max_backoff_ms),
-            "retry.max_backoff_ms must be between 1 and 300000"
+            "retry.backoff.max_ms must be between 1 and 300000"
         );
         ensure!(
             (1..=self.max_backoff_ms).contains(&self.initial_backoff_ms),
-            "retry.initial_backoff_ms must be positive and no larger than max_backoff_ms"
+            "retry.backoff.initial_ms must be positive and no larger than retry.backoff.max_ms"
         );
         Ok(())
     }

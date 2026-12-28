@@ -834,7 +834,7 @@ def configure_home(home: Path, provider: dict, mode: str, mcp_state: Path, setti
     mcp_only = mode != "standard"
     cfg: dict = {
         "version": 1,
-        "retry": {"max_retries": 5, "initial_backoff_ms": 1500, "max_backoff_ms": 20000},
+        "retry": {"max_retries": 5, "backoff": {"initial_ms": 1500, "max_ms": 20000}},
         "featureflags": {"tools_mcp_only": mcp_only},
         "tools": {"mode": mode},
         "mcp": {
