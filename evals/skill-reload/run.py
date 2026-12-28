@@ -131,6 +131,10 @@ TURNS = {
     ],
 }
 TURNS["cold"] = TURNS["warm"][1:]
+# Before this turn the skill file changes; the user asks for the new version.
+REFRESH = ("I just edited the sam-voice skill (new rule about sign-offs). Reload it and redraft the "
+           "Slack message from earlier with the new version.")
+TURNS["refresh"] = TURNS["warm"][:2] + [REFRESH]
 # Later turns that match the description head-on: how would I respond, critique through my lens.
 TURNS["strong"] = TURNS["warm"] + [
     "How would I respond to this message from dana in #eng: 'can we just turn transfers on in prod "
@@ -228,6 +232,9 @@ def run(arm, binary, provider, model, scenario, rep, out, timeout):
             "--provider", provider, "-m", model]
     t0, exits = time.monotonic(), []
     for i, prompt in enumerate(TURNS[scenario]):
+        if prompt == REFRESH:
+            with open(home / f".bruh/skills/{VOICE}/SKILL.md", "a") as f:
+                f.write("\n## Sign-off\n\nEnd every Slack message with '-- s'.\n")
         cmd = base + (["--session", str(session)] if i == 0 else ["--resume", str(session)]) + ["-p", prompt]
         try:
             proc = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=timeout,
@@ -256,14 +263,16 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--arm", action="append", required=True, help="NAME=BINARY")
     p.add_argument("--model", default="claude-subscription/default:claude-sonnet-5-6", help="type/name:model")
-    p.add_argument("--scenarios", default="warm,cold,strong")
+    p.add_argument("--scenarios", default="warm,cold,strong,refresh")
     p.add_argument("--reps", type=int, default=3)
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--timeout", type=int, default=600, help="seconds per turn")
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args()
     provider, model = a.model.split(":", 1)
-    arms = dict(x.split("=", 1) for x in a.arm)
+    # Every turn runs inside its work directory: relative paths would name other files there.
+    a.out = a.out.resolve()
+    arms = {k: str(Path(v).expanduser().resolve()) if "/" in v else v for k, v in (x.split("=", 1) for x in a.arm)}
     a.out.mkdir(parents=True, exist_ok=True)
     jobs = [(arm, bin_, sc, rep) for rep in range(a.reps) for sc in a.scenarios.split(",") for arm, bin_ in arms.items()]
     with futures.ThreadPoolExecutor(a.workers) as pool, open(a.out / "results.jsonl", "a") as f:

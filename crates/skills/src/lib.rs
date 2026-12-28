@@ -110,7 +110,7 @@ impl Snapshot {
     }
     fn context(&self) -> String {
         format!(
-            "Loaded skill instructions, in effect for the rest of this chat: the skill is already loaded, so do not load it again (not a new request to repeat the original invocation):\nSource: {}\nName: {}\nResolve relative resources against: {}\nRevision: {}\n\n{}",
+            "Loaded skill instructions, in effect until the skill is unloaded: the skill is already loaded, so do not load it again unless the user asks for a reload (not a new request to repeat the original invocation):\nSource: {}\nName: {}\nResolve relative resources against: {}\nRevision: {}\n\n{}",
             json!(self.id),
             json!(self.name),
             json!(self.directory),
@@ -451,7 +451,7 @@ impl Catalog {
     }
     fn description(&self) -> String {
         let mut text = String::from(
-            "List or load installed skill instructions. Loading records a session-owned snapshot and supplies its instructions across compaction/resume; it does not run scripts or grant tools. A loaded skill stays loaded for the whole chat: its instructions are in your context, marked as loaded skill instructions, so never load it again on a later turn. Select by description. Use action=list with offset to find omitted entries; use the exact id to disambiguate names.\nAvailable skills:\n",
+            "List or load installed skill instructions. Loading records a session-owned snapshot and supplies its instructions across compaction/resume; it does not run scripts or grant tools. A loaded skill stays loaded until it is unloaded: its instructions are in your context, marked as loaded skill instructions, so do not load it again on a later turn unless it was unloaded or the user asks to reload it (for example to pick up an edited file). Select by description. Use action=list with offset to find omitted entries; use the exact id to disambiguate names.\nAvailable skills:\n",
         );
         let mut omitted = 0;
         for skill in self.skills.iter().filter(|s| s.automatic) {
@@ -717,7 +717,7 @@ impl Tool for SkillsTool {
                         .context("load requires `skill`")?;
                     let skill = self.catalog.resolve(id, true)?;
                     let mut done = Done::ok(format!(
-                        "Skill {} is loaded for this chat. It stays loaded; do not load it again.",
+                        "Skill {} is loaded for this chat. It stays loaded until it is unloaded; do not load it again unless the user asks for a reload.",
                         skill.snapshot.name
                     ))
                     .with_skills(vec![skill.load()], 0);
