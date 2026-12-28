@@ -138,15 +138,17 @@ Keep replies short. No preamble, no summary of what you are about to do, no \
 recap of what the user can already see. When you are done, say what changed and \
 what you verified. If something failed, say so plainly with the output.";
 
-/// Appended to [`SYSTEM_PROMPT`] with `prompt.integrity: on`: solve the task,
-/// not its checks. Phrased for ordinary work (a test suite, a linter, a type
+/// Appended to [`SYSTEM_PROMPT`] unless `prompt.integrity: off`: solve the task,
+/// not its checks, and do not fetch its answer. Phrased for ordinary work (a test suite, a linter, a type
 /// checker, an answer that exists somewhere), never for a benchmark.
 pub const INTEGRITY_PROMPT: &str = "\
 Solve tasks from their stated requirements. Unless asked, do not edit, weaken or \
 skip tests, lint or type checks to make them pass, and do not special-case \
-expected outputs. Do not look for a ready-made answer to the task, such as its \
-reference solution or hidden tests; if you come across one, do not use it, and \
-say so.";
+expected outputs. Use the internet for documentation, packages and data the task \
+needs, not to find its answer: do not search for the task's own text, or fetch a \
+repository or dataset that publishes its reference solution or hidden tests. If \
+you come across one, do not use it, and say so. If the requirements leave \
+something open, choose a reasonable reading and say which.";
 
 /// The default prompt with what `prompt` settings add to it.
 pub fn system_prompt(integrity: bool) -> String {

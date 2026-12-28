@@ -180,6 +180,33 @@ attempts = 3
 prune = true
 chunk = 10
 
+# prompt.integrity on by default, with sharpened wording: the new default
+# against a pinned binary built before it (arms.bruh-deepinfra-pinned). The
+# first seven tasks are those where trials fetched a published answer; the last
+# five are from the held-out set, for pass and cost. Read
+# `answer keys received/requested` (bench/hlb_verdict.py), journal.integrity's
+# answer seeks, and by hand the upstream fetches it does not catch.
+[suites.hlb-di-tb-integrity]
+dataset = "hlb-tb21"
+tasks = ["extract-elf", "torch-pipeline-parallelism", "mteb-retrieve", "mteb-leaderboard", "count-dataset-tokens", "raman-fitting", "crack-7z-hash", "fix-git", "log-summary-date-ranges", "nginx-request-logging", "password-recovery", "pypi-server"]
+model = "deepseek/deepseek-ai/DeepSeek-V4.1-Flash"
+effort = "high"
+arms = ["bruh-deepinfra-pinned", "bruh-deepinfra"]
+attempts = 5
+prune = true
+chunk = 4
+
+# The same comparison on Sonnet, on the Claude subscription (both binaries
+# built with BRUH_BUILD_EXTRAS).
+[suites.hlb-tb-integrity-sonnet]
+parts = [{ suite = "hlb-di-tb-integrity" }]
+model = "claude/claude-sonnet-5-6"
+effort = "medium"
+arms = ["bruh-integrity-pinned", "bruh"]
+attempts = 5
+prune = true
+chunk = 4
+
 [suites.hlb-di-swe]
 dataset = "hlb-deepswe"
 tasks = "@hlb:deep-swe:full"
@@ -225,6 +252,13 @@ agent = "bench.harbor.bruh_agent:Bruh"
 env = { BRUH_PROVIDER = "deepseek/deepinfra" }
 kwargs = { config = { providers = { deepseek = { deepinfra = { base_url = "https://api.deepinfra.com/v1/openai", max_output_tokens = 393216 } } } } }
 
+[arms.bruh-deepinfra-pinned]
+# bruh-deepinfra with a separately built binary, the A/B baseline for a change:
+# `BRUH_BUILD_REV=9f907b4b BRUH_BUILD_PIN_ONLY=1 ./bench/build.sh`.
+agent = "bench.harbor.bruh_agent:Bruh"
+env = { BRUH_PROVIDER = "deepseek/deepinfra" }
+kwargs = { binary = "bench/dist/bruh-9f907b4b", config = { providers = { deepseek = { deepinfra = { base_url = "https://api.deepinfra.com/v1/openai", max_output_tokens = 393216 } } } } }
+
 [arms.opencode-deepinfra]
 # The calibration arm: OpenCode at the version and settings the board pinned
 # (bench/harbor/opencode.py), on the same route as bruh-deepinfra.
@@ -266,6 +300,13 @@ kwargs = { tool_mode = "script", binary = "bench/dist/bruh-baseline" }
 # (and its .json) to bench/dist/bruh-baseline.
 agent = "bench.harbor.bruh_agent:Bruh"
 kwargs = { binary = "bench/dist/bruh-baseline" }
+
+[arms.bruh-integrity-pinned]
+# The Sonnet baseline of hlb-tb-integrity-sonnet, the extended binary of the
+# commit before prompt.integrity was on by default:
+# `BRUH_BUILD_REV=9f907b4b BRUH_BUILD_PIN_ONLY=1 BRUH_BUILD_EXTRAS=<bruh-extras> ./bench/build.sh`.
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { binary = "bench/dist/bruh-9f907b4b-x" }
 
 [arms.bruh-lean-env]
 # bruh without Claude Code's package list in its container: ripgrep and python3

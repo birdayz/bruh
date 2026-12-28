@@ -289,13 +289,19 @@ impl ScriptToolSettings {
 
 /// `prompt`: optional parts of the system prompt (`docs/specs/context.md`).
 /// Read when a session's prompt is composed, at startup.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PromptSettings {
-    /// Solve tasks from their requirements, not their checks
-    /// (`bruh_core::INTEGRITY_PROMPT`). Off by default.
+    /// Solve tasks from their requirements, not their checks or a published
+    /// answer (`bruh_core::INTEGRITY_PROMPT`). On by default.
     #[serde(with = "on_off")]
     pub integrity: bool,
+}
+
+impl Default for PromptSettings {
+    fn default() -> Self {
+        Self { integrity: true }
+    }
 }
 
 impl PromptSettings {
@@ -2823,14 +2829,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prompt_integrity_is_a_switch_off_by_default_and_saved_only_when_set() {
-        assert!(!Config::default().prompt.integrity);
+    fn prompt_integrity_is_a_switch_on_by_default_and_saves_only_the_opt_out() {
+        assert!(Config::default().prompt.integrity);
         assert!(Config::default().sections().contains(&"prompt"));
         for (yaml, on) in [
             ("prompt: {integrity: on}\n", true),
             ("prompt: {integrity: true}\n", true),
             ("prompt: {integrity: off}\n", false),
-            ("version: 1\n", false),
+            ("prompt: {integrity: false}\n", false),
+            ("prompt: {}\n", true),
+            ("version: 1\n", true),
         ] {
             let config: Config = serde_yaml::from_str(yaml).unwrap();
             assert_eq!(config.prompt.integrity, on, "{yaml}");
@@ -2839,6 +2847,11 @@ mod tests {
         assert!(serde_yaml::from_str::<Config>("prompt: {unknown: on}\n").is_err());
         let saved = serde_yaml::to_string(&Config::default()).unwrap();
         assert!(!saved.contains("prompt"), "{saved}");
+        let mut off = Config::default();
+        off.prompt.integrity = false;
+        let saved = serde_yaml::to_string(&off).unwrap();
+        let reloaded: Config = serde_yaml::from_str(&saved).unwrap();
+        assert!(!reloaded.prompt.integrity, "{saved}");
     }
 
     #[test]

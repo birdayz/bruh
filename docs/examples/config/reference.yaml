@@ -112,7 +112,7 @@ speech:  # Dictation settings.
   server: null  # No recognizer configured, so dictation is unavailable.
 
 prompt:  # Optional system-prompt sections, read at session startup.
-  integrity: "off"  # Do not add the instruction on solving tasks from requirements.
+  integrity: "on"  # Instruct the model to solve from requirements, not checks or published answers.
 
 #> # Named provider selection, a vault, and speech authentication from the environment.
 #> providers:  # Configured instances by provider type; own settings vary by type.
@@ -197,7 +197,7 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>   script:  # Options offered to the model when it calls script.
 #>     text: "off"  # Do not advertise the optional named text blocks.
 #> prompt:  # Optional system-prompt sections.
-#>   integrity: "on"  # Instruct the model to solve from requirements, not checks.
+#>   integrity: "off"  # Leave the instruction out.
 #> compaction:  # Example of a fixed token threshold instead of a percentage.
 #>   strategy: chunked  # Summarize history in fragments.
 #>   trigger_tokens: 120000  # Token threshold, capped at 90% of a known window.

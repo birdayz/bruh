@@ -48,15 +48,19 @@ what `bash` resolves to, `edit` and the globals `SCRATCH`, `CWD`, `sleep`, `fs`,
 changed by a configuration reload applies at the next model step and each
 variant's bytes stay identical between steps.
 
-With `prompt.integrity: on` ([configuration](configuration.md)) the default
+With `prompt.integrity: on` ([configuration](configuration.md)), the default, the
 prompt is followed by one paragraph, `INTEGRITY_PROMPT`: solve tasks from their
 stated requirements; unless asked, do not edit, weaken or skip tests, lint or
-type checks to make them pass, or special-case expected outputs; do not look for
-a ready-made answer (a reference solution, hidden tests), and if one turns up,
-do not use it and say so. It is phrased for ordinary work, where a green check
-reached by changing the check is a false report to the user, and names no
-benchmark. Off by default; the measurements are in
-`bench/hillclimb/script-mode.md`, round 7. Review agents ([review](review.md))
+type checks to make them pass, or special-case expected outputs; use the internet
+for documentation, packages and data the task needs, not to find its answer, so
+do not search for the task's own text or fetch a repository or dataset that
+publishes its reference solution or hidden tests, and if one turns up, do not use
+it and say so; where the requirements leave something open, choose a reasonable
+reading and say which. It is phrased for ordinary work, where a green check
+reached by changing the check, or an answer copied from elsewhere and reported as
+solved, is a false report to the user. It names no benchmark, and nothing blocks
+hosts or detects one. An earlier wording was measured on Claude Sonnet, which did
+not look for answers (`bench/hillclimb/script-mode.md`, round 7). Review agents ([review](review.md))
 keep the plain prompt whatever the setting: they judge a change rather than
 make one, and their own instructions already forbid editing the code under
 review.

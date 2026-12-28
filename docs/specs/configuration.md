@@ -248,8 +248,9 @@ the last accepted configuration.
 [scripting](scripting.md#text-blocks)). Only the opt-out is saved. It travels
 the same way.
 
-`prompt.integrity` (`on`/`off` or a boolean, `off` by default) adds the
-integrity paragraph to the system prompt ([context](context.md#prompt-shape)).
+`prompt.integrity` (`on`/`off` or a boolean, `on` by default) adds the
+integrity paragraph to the system prompt ([context](context.md#prompt-shape));
+`off` leaves it out. Only the opt-out is saved.
 The system prompt is composed when a session starts, so a change to `prompt`
 requires a restart.
 
