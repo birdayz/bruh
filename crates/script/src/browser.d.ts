@@ -20,10 +20,11 @@ interface Page {
   reload(opts?: Options): Promise<Done>;
   // Calls fn(arg) in the page and resolves to its (awaited) return value. fn crosses
   // as source: it sees the page, not this script, so pass what it needs as arg (JSON).
-  // A value cut for size (256 KiB) or depth rejects unless allowTruncated. Also evaluate.
+  // Size (512 KiB JSON) or depth cuts reject unless allowTruncated. Also evaluate.
   eval<A, T>(fn: (arg: A) => T, arg?: A, opts?: Options & { allowTruncated?: boolean }): Promise<Awaited<T>>;
   eval(expression: string, opts?: Options & { allowTruncated?: boolean }): Promise<unknown>;
-  text(opts?: Options & { filter?: 'page' | 'main' }): Promise<string>; // frames included, up to 256 KiB; 'main': article only
+  // 'main': article only. Prefix if cut (512 KiB as a JSON string).
+  text(opts?: Options & { filter?: 'page' | 'main' }): Promise<string>;
   // ref(role, label): the ref of the first element with that role and accessible name
   // (exact string or RegExp), e.g. page.ref('button', 'Sign in'); throws listing the names seen.
   readPage(opts?: Options & { filter?: 'page' | 'viewport' | 'focused'; rootRef?: Ref; maxItems?: number; cursor?: string }): Promise<{ elements: string[]; truncated: boolean; nextCursor: string | null; blockedFrames?: number; url: string | null; title: string | null; ref(role: string, label: string | RegExp): Ref }>;

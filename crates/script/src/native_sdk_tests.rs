@@ -702,6 +702,117 @@ async fn a_failed_script_shows_its_logs_apart_from_its_error_and_the_model_reads
     assert!(output.starts_with("before\nError: boom"), "{output}");
 }
 
+#[tokio::test]
+async fn browser_eval_and_text_fit_through_the_script_host() {
+    use bruh_core::tool::{Tool, ToolOut};
+
+    struct BrowserHost(bruh_browser::Browser);
+
+    #[async_trait::async_trait]
+    impl Host for BrowserHost {
+        fn operations(&self) -> Vec<Operation> {
+            FakeBrowser {
+                calls: Mutex::default(),
+            }
+            .operations()
+        }
+
+        async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+            assert_eq!(name, "browser");
+            match self.0.run(args, &ToolCtx { cwd: ".".into() }).await {
+                ToolOut::Done(done) => done.code_value(false),
+                _ => panic!("expected a browser result"),
+            }
+        }
+    }
+
+    let firefox = bruh_browser::testing::FakeFirefox::start().await;
+    let small = "a".repeat(300_000);
+    let huge = "\0".repeat(550_000);
+    let page_text = bruh_browser::testing::page_text_script();
+    firefox.answer("ordinary()", json!({ "type": "string", "value": small }));
+    firefox.answer("oversized()", json!({ "type": "string", "value": huge }));
+    for (expression, text) in [("structured()", &small), ("oversizedArray()", &huge)] {
+        firefox.answer(
+            expression,
+            json!({ "type": "array", "value": [
+            { "type": "string", "value": text }
+        ] }),
+        );
+    }
+    firefox.answer(&page_text, json!({ "type": "string", "value": small }));
+    firefox.set_page(
+        &firefox.tabs()[0],
+        "https://example.test/",
+        &"t".repeat(1_100_000),
+    );
+    firefox.answer_containing(
+        "const __bruhReadiness = true;",
+        json!({
+            "type": "string",
+            "value": json!({
+                "url": "https://example.test/", "ready_state": "complete", "content": true,
+                "busy": false, "redirect": false, "matched": false, "quiet_ms": 500, "age_ms": 500,
+            }).to_string(),
+        }),
+    );
+    let host = Arc::new(BrowserHost(firefox.browser()));
+
+    let result = execute(
+        r#"
+        const ordinary = await browser.eval('ordinary()');
+        let reason;
+        try { await browser.eval('oversized()'); } catch (e) { reason = e.message; }
+        const prefix = await browser.eval('oversized()', { allowTruncated: true });
+        const raw = await browser({ action: 'eval', script: 'structured()', screenshot: true });
+        const arrayCut = await browser.eval('oversizedArray()', { allowTruncated: true });
+        const page = await browser.text();
+        let waitError;
+        try { await browser.waitFor({ selector: '#missing' }, { timeoutMs: 250 }); }
+        catch (e) { waitError = e.message; }
+        return {
+            ordinary: ordinary.length, reason, prefix: prefix.length, page: page.length,
+            structured: raw.value[0].length, truncated: raw.truncated, url: raw.url,
+            title: raw.title, note: raw.note, arrayCut, waitError,
+        };
+        "#,
+        host.clone(),
+        Limits::default(),
+    )
+    .await
+    .unwrap();
+    let v = result.value;
+    assert_eq!(v["ordinary"], 300_000);
+    assert!(v["reason"].as_str().unwrap().contains("the string is cut"));
+    assert_eq!(v["prefix"], 87_381);
+    assert_eq!(v["page"], 300_000);
+    assert_eq!(v["structured"], 300_000);
+    assert_eq!(v["truncated"], false);
+    assert_eq!(v.get("url"), Some(&Value::Null));
+    assert_eq!(v.get("title"), Some(&Value::Null));
+    assert_eq!(v.get("arrayCut"), Some(&Value::Null));
+    assert_eq!(v["note"], "oversized reply metadata omitted");
+    assert!(v["waitError"].as_str().unwrap().contains("not ready"));
+    assert!(firefox.count("browsingContext.captureScreenshot") > 0);
+
+    firefox.answer(&page_text, json!({ "type": "string", "value": huge }));
+    firefox.fail("browsingContext.captureScreenshot", true);
+    let result = execute(
+        r#"
+        const raw = await browser({ action: 'text', screenshot: true });
+        return { len: raw.text.length, truncated: raw.truncated, url: raw.url, title: raw.title };
+        "#,
+        host,
+        Limits::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        result.value,
+        json!({ "len": 87_381, "truncated": true, "url": null, "title": null })
+    );
+}
+
 /// The browser's own SDK (docs/specs/scripting.md#the-browser): positional
 /// subjects, camelCase options and values, eval returning the value itself.
 struct FakeBrowser {
