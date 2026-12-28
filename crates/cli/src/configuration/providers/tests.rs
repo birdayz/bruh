@@ -150,9 +150,15 @@ fn configuration_examples_cover_and_validate_shared_provider_settings() {
         .filter_map(|line| line.strip_prefix("#> "))
         .collect::<Vec<_>>()
         .join("\n");
-    let mut keys = check(serde_yaml::from_str(&reference).unwrap(), "reference.yaml");
-    for (i, fragment) in serde_yaml::Deserializer::from_str(&fragments).enumerate() {
-        let config = Deserialize::deserialize(fragment).unwrap();
+    let mut keys = check(
+        bruh_config::load(&dir.join("reference.yaml")).unwrap(),
+        "reference.yaml",
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    for (i, fragment) in fragments.split("\n---\n").enumerate() {
+        let path = tmp.path().join(format!("reference-fragment-{}.yaml", i + 1));
+        std::fs::write(&path, fragment).unwrap();
+        let config = bruh_config::load(&path).unwrap();
         keys.extend(check(config, &format!("reference.yaml fragment {}", i + 1)));
     }
     assert_eq!(keys, BTreeSet::from(SharedSettings::KEYS));
