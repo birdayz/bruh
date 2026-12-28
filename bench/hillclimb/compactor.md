@@ -150,3 +150,26 @@ job per task with at most three trials in flight. It started at 80.6% weekly
 usage under the same 87% admission guard. This tests whether the cost gap
 and increase in re-reads generalize to different tune tasks, and checks for
 any loss of pass rate. It does not replace the natural-trigger holdout.
+
+All 14 blocks completed (28 scored trials, no leftover containers); weekly
+usage was 83.4% after the run. Results on the same 14 tasks for both arms:
+
+| Arm | Pass | +/− tasks | Input | Uncached | Output | API $ | Steps | Compactions | Re-reads | Rewrites | Checkpoint chars | Summary cache hit |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| control | 12/14 | +0/−0 | 1404.2k | 185.2k | 55.3k | 1.89 | 24.9 | 1.07 | 1.29 | 0.57 | 6019 | 90.4% |
+| mask-first | 10/14 | +1/−3 | 1044.0k | 159.2k | 46.8k | 1.56 | 19.6 | 1.14 | 1.71 | 0.86 | 5153 | 96.0% |
+
+Mask-first cut mean input by 26% and mean estimated API cost by 17% but
+lost three tasks that control passed (`optique-conditional-option-dependencies`,
+`sqlite-utils-safe-import-checkpoints`, `effect-sse-httpapi-streaming`) and
+won one (`prometheus-transactional-reload-status`). Both failed
+`eicrud-keyset-pagination-cursor`. The three losses each reached a masking-only
+compaction with no summary. That does not establish cause: on Optique the
+model wrote the faulty state guard at step 7 before masking, revisited source
+at steps 9 and 14, and missed the failing completion-suggestion case in its
+step-16 test. The verifier then failed inside that same guard's call to
+`option.complete` (35/36 new tests passed; all 2034 existing tests passed).
+
+Decision: do not promote mask-first. Re-reads and repeated full-file writes
+also increased. No new default and no 366k confirmation of this candidate;
+this run did not clear the pass guard.
