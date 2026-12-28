@@ -211,20 +211,12 @@ impl ReadSettings {
 }
 
 /// `tools.one_shot`: settings for one-shot runs (`-p`, `--prompt-stdin`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OneShotSettings {
     /// Seconds to wait for background tasks after the model goes idle.
-    /// `0` stops them at the final answer.
-    pub background_wait_secs: u64,
-}
-
-impl Default for OneShotSettings {
-    fn default() -> Self {
-        Self {
-            background_wait_secs: DEFAULT_ONE_SHOT_BACKGROUND_WAIT_SECS,
-        }
-    }
+    /// `None` waits indefinitely; `Some(0)` stops them at the final answer.
+    pub background_wait_secs: Option<u64>,
 }
 
 impl OneShotSettings {
@@ -232,10 +224,6 @@ impl OneShotSettings {
         *self == Self::default()
     }
 }
-
-/// Ten minutes: long enough for a typical build or test run, bounded for a
-/// service that never ends.
-pub const DEFAULT_ONE_SHOT_BACKGROUND_WAIT_SECS: u64 = 600;
 
 /// `tools.edit`: which design `edit` uses (`docs/specs/tools.md#strategies`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3304,7 +3292,7 @@ mod tests {
         let saved_script = serde_yaml::to_string(&script_only).unwrap();
         assert!(!saved_script.contains("tools:"), "{saved_script}");
         assert_eq!(defaults.tools.read.max_bytes, 150_000);
-        assert_eq!(defaults.tools.one_shot.background_wait_secs, 600);
+        assert_eq!(defaults.tools.one_shot.background_wait_secs, None);
         assert_eq!(
             defaults.tools.edit.strategy,
             bruh_core::tools::EditStrategy::ExactFeedback
@@ -3378,7 +3366,7 @@ mod tests {
         );
         let one_shot: Config =
             serde_yaml::from_str("tools: {one_shot: {background_wait_secs: 0}}\n").unwrap();
-        assert_eq!(one_shot.tools.one_shot.background_wait_secs, 0);
+        assert_eq!(one_shot.tools.one_shot.background_wait_secs, Some(0));
         for config in [read, one_shot] {
             let saved = serde_yaml::to_string(&config).unwrap();
             assert_eq!(serde_yaml::from_str::<Config>(&saved).unwrap(), config);

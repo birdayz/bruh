@@ -601,13 +601,15 @@ also waits for its own root background tasks: while one is still open, or has
 finished with a completion notice not yet delivered, the run stays up, prints
 `waiting for N background tasks` to stderr, and delivers each notice as the
 next turn, exactly as an interactive session would. The model decides what
-follows; a turn that answers without collecting simply ends again. The wait
-is bounded by `tools.one_shot.background_wait_secs` (default 600, ten
-minutes), restarted after every turn; `0` restores stopping at the final
-answer. It is an ending in waiting, not a nudge: nothing is sent to the model
-except the completion notices the session already produces. A service that
-must outlive the run uses `detach: true` (below); an ordinary background
-server left running simply holds the run until the bound.
+follows; a turn that answers without collecting simply ends again. By default
+(omitted or null), the wait has no deadline. If configured,
+`tools.one_shot.background_wait_secs` sets a deadline that restarts after each
+turn; `0` restores stopping at the final answer. This does not change any
+operation's own timeout (e.g. `bash.timeout_ms`); a task with no timeout can
+hold the run open until interrupted or killed by an outer timeout. It is an
+ending in waiting, not a nudge: nothing is sent to the model except the
+completion notices the session already produces. A service that must outlive
+the run uses `detach: true` (below).
 
 When nothing is awaited, or the bound expires, the run closes root task
 admission and gives its owned process groups `SIGINT` and

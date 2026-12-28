@@ -562,6 +562,29 @@ fn a_one_shot_delivers_a_background_completion_before_it_exits() {
     );
 }
 
+/// An unbounded one-shot wait does not disable a background tool's deadline.
+#[test]
+fn a_one_shot_delivers_a_background_timeout_before_it_exits() {
+    let dir = tempfile::tempdir().unwrap();
+    let command = "echo $$ > pgid.tmp; mv pgid.tmp pgid; sleep 40; touch finished";
+    let script = serde_json::json!({"steps": [
+        {"calls": [{"id": "b1", "name": "bash",
+            "args": serde_json::json!({"command": command, "background": true, "timeout_ms": 1000}).to_string()}]},
+        {"text": "started"},
+        {"calls": [{"id": "c1", "name": "bash",
+            "args": serde_json::json!({"command": "touch delivered"}).to_string()}]},
+        {"text": "done"},
+    ]});
+    let mut run = start_one_shot(dir, script, true);
+    let status = run.exit();
+    assert!(status.success(), "{status:?}");
+    assert!(marker(run.dir.path(), "delivered").exists());
+    assert!(!marker(run.dir.path(), "finished").exists());
+    wait_until("the process group is gone", Duration::from_secs(3), || {
+        !group_exists(run.pgid)
+    });
+}
+
 /// The wait is bounded: past `tools.one_shot.background_wait_secs` the run
 /// stops what is left the ordinary way, `SIGINT` first.
 #[test]
@@ -596,10 +619,16 @@ fn a_one_shot_stops_background_work_when_its_wait_runs_out() {
     );
 }
 
-/// Ctrl-C while the run waits for background work starts the graceful
-/// teardown at once; it does not sit out the wait.
+/// SIGINT and SIGTERM still start graceful teardown while the run waits
+/// indefinitely for background work.
 #[test]
-fn sigint_ends_a_one_shot_waiting_for_background_work() {
+fn signals_end_a_one_shot_waiting_for_background_work() {
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        signal_during_background_wait(signal);
+    }
+}
+
+fn signal_during_background_wait(signal: libc::c_int) {
     let dir = tempfile::tempdir().unwrap();
     let command = "trap 'touch interrupted; exit 130' INT; \
          echo $$ > pgid.tmp; mv pgid.tmp pgid; for i in {1..400}; do sleep 0.1; done";
@@ -617,8 +646,9 @@ fn sigint_ends_a_one_shot_waiting_for_background_work() {
     std::thread::sleep(Duration::from_millis(500));
     assert!(group_exists(run.pgid), "stopped without waiting");
     let started = Instant::now();
-    unsafe { libc::kill(run.child.id() as i32, libc::SIGINT) };
-    run.exit();
+    run.signal(signal);
+    let status = run.exit();
+    assert_eq!(status.code(), Some(128 + signal), "{status:?}");
     assert!(
         started.elapsed() < Duration::from_secs(6),
         "took {:?}",
