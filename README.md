@@ -82,20 +82,11 @@ Providers are configured per instance, as `type/name`:
 
 ### Configuration
 
-Configuration lives in `~/.bruh/config.yaml`; see [docs/specs/config.md](docs/specs/config.md).
-
-```yaml
-selection:
-  provider: { type: anthropic, name: default }
-  model: claude-opus-5-5
-  effort: high
-secrets:
-  vaults:
-    personal:
-      type: bitwarden
-      server: https://vault.example.com
-      email: you@example.com
-```
+Configuration lives in `~/.bruh/config.yaml`. Start with the
+[minimal config](docs/examples/config/minimal.yaml), or copy sections from the
+[configuration examples](docs/examples/config/) and the
+[annotated reference](docs/examples/config/reference.yaml). The
+[guide](docs/guide.md#configuration) explains when changes take effect.
 
 ## Script mode
 

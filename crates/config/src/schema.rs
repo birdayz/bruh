@@ -2815,6 +2815,10 @@ fn sync_parent(_parent: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
+#[path = "examples.rs"]
+mod examples;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

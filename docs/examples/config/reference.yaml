@@ -1,0 +1,482 @@
+# Active settings below are the built-in defaults. To use one of the examples,
+# strip the `#> ` prefix from each line. `#> ---` separates standalone fragments.
+# Copy only the settings you want to configure into your file.
+version: 1  # Configuration format version.
+selection: null  # No saved provider, model, or reasoning effort.
+
+retry:  # Retry policy for provider requests.
+  max_retries: 5  # Retries after the first attempt at a stage; 0 disables them.
+  backoff:  # Delay when the provider does not supply a deadline.
+    initial_ms: 200  # First backoff delay, in milliseconds.
+    max_ms: 30000  # Upper limit on the backoff delay, in milliseconds.
+
+compaction:  # Shorten long conversations while keeping recent context.
+  strategy: summary  # Other strategies are chunked and mask.
+  strategies: {}  # Use built-in settings for each strategy.
+  checkpoint: {}  # Use the built-in tail; no file ledger, attachments, or transcript.
+  overrides: []  # No provider- or model-specific settings.
+  # By default, compaction starts at 80% of any tracked limit: model context
+  # tokens, provider image count, or encoded request bytes. The trigger ceiling
+  # is 90% of each known limit. See ../../specs/plugins.md#derived-context-and-compaction.
+
+agents:  # Child-agent admission for each session.
+  max_live: 50  # Maximum live children, excluding the root agent.
+
+script:  # Source, time, and resource limits for each script invocation.
+  source:  # Limits checked before executing TypeScript.
+    bytes: 262144  # Maximum source bytes in one module.
+    modules: 256  # Maximum modules in the graph, including inline source.
+    total_bytes: 8388608  # Maximum source bytes across the module graph.
+    characters: 262144  # Maximum non-whitespace source characters in one module.
+    lexical_units: 32768  # Maximum lexical units in one module.
+    delimiter_depth: 256  # Maximum nesting of source delimiters.
+  execution:  # Wall time includes waits on tools and child processes.
+    foreground:  # Foreground calls with an explicit timeout_ms.
+      wall_time_ms: 86400000  # Use the shorter of this ceiling and timeout_ms.
+    background:  # Background calls and all calls without timeout_ms.
+      wall_time_ms: 86400000  # Applies from the start, even before auto-handoff.
+  heap_bytes: 1073741824  # Interpreter heap limit (1 GiB).
+  result_bytes: 32768  # Model-facing result cap; larger results spill to a file.
+  max_calls: 100000  # Backstop for runaway host calls in one execution.
+
+tools:  # Tool exposure and response settings.
+  mode: script  # Advertise only script directly; other tools remain inside it.
+  read:  # Settings for direct and nested file reads.
+    max_bytes: 150000  # Maximum text returned by one read.
+  edit:  # How edits match and report written changes.
+    strategy: exact-feedback  # Accept exact replacements, patches, or blocks.
+  write:  # What write reports about existing files.
+    existing: warn  # Give feedback when most of an existing file was unchanged.
+  script:  # Options offered to the model when it calls script.
+    text: "on"  # Accept named text blocks alongside TypeScript source.
+  one_shot:  # Settings for one-shot prompt runs.
+    background_wait_secs: 600  # Wait for background tasks after the model is idle.
+
+featureflags:  # Switches for behavior being rolled out.
+  tools_mcp_only: true  # Expose MCP tools through script rather than directly.
+
+palette:  # Null colors use the frontend's defaults.
+  status:  # Status-bar colors.
+    background: null  # Main bar background.
+    foreground: null  # Main bar text.
+    model-background: null  # Model segment background.
+    effort-background: null  # Reasoning-effort segment background.
+    segment-foreground: null  # Text on colored segments.
+  state:  # Colors for the current activity.
+    waiting:  # While the session is waiting.
+      background: null  # Waiting-state background.
+      foreground: null  # Waiting-state text.
+    provider:  # While a model request is running.
+      background: null  # Provider-state background.
+      foreground: null  # Provider-state text.
+    tool-call:  # While a tool call is running.
+      background: null  # Tool-state background.
+      foreground: null  # Tool-state text.
+  markdown:  # Markdown display overrides.
+    code: null  # Inline code color.
+  turns:  # Rotating background pools; [] disables shading for that role.
+    user: null  # Use default human-turn colors.
+    bruh: null  # Use default assistant-turn colors.
+  syntax:  # Syntax coloring uses the frontend scheme unless overridden.
+    highlights: {}  # No per-group highlight overrides.
+  agents:  # Colors used to distinguish agents.
+    root: null  # Use the default root-agent color.
+    pool: null  # Use the default pool of agent colors.
+
+tui:  # Terminal display policy, read when the terminal starts.
+  resize-scrollback: rebuild  # Reflow native scrollback on terminal resize.
+  scrollback-items: 30  # Max entries rebuilt or restored; 0 writes them all.
+  theme: auto  # Fullscreen background: auto (detect), dark, or light.
+  colors: auto  # Fullscreen depth: auto (detect), truecolor, 256, 16, or none.
+
+providers: {}  # Keep the built-in default instance for each compiled type.
+
+mcp:  # MCP discovery and tool results.
+  servers: {}  # No configured MCP servers.
+  max_output_bytes: 30000  # Tool result cap before large results spill to a file.
+  catalog_ttl_seconds: 300  # Catalog age limit checked before model steps.
+
+computer_providers: {}  # No fixed SSH hosts or sandbox templates.
+
+secrets:  # Password-manager integration.
+  enabled: true  # Allow configured vaults to be used.
+  default_ttl_secs: 300  # Default lifetime for an approved secret release.
+  vaults: {}  # No configured vaults.
+
+speech:  # Dictation settings.
+  languages: [de, en]  # Candidate Whisper language codes; [] allows any.
+  prompt: ""  # Optional vocabulary to help the recognizer spell names.
+  capture:  # Frontend audio capture settings.
+    terminal:  # Capture settings for the terminal.
+      source: ""  # Use the default PipeWire source.
+  server: null  # No recognizer configured, so dictation is unavailable.
+
+prompt:  # Optional system-prompt sections, read at session startup.
+  integrity: "off"  # Do not add the instruction on solving tasks from requirements.
+
+#> # Named provider selection, a vault, and speech authentication from the environment.
+#> providers:  # Configured instances by provider type; own settings vary by type.
+#>   anthropic:  # An explicit map replaces this type's built-in default instance.
+#>     work:  # A named instance that uses the provider's ambient credential.
+#>       # The gateway accepts this body size. bruh uses it for request fitting
+#>       # and compaction; the transport does not enforce it.
+#>       max_request_bytes: 8388608
+#> selection:  # Initial provider, model, and effort when not overridden on the CLI.
+#>   provider:  # Identity of the selected instance.
+#>     type: anthropic  # Compiled provider type.
+#>     name: work  # Name under that type's instance map.
+#>   model: claude-opus-5-5  # Model identifier offered by the provider.
+#>   effort: high  # Reasoning effort supported by this model.
+#> secrets:  # Access to self-hosted vaults.
+#>   vaults:  # Named vault connections.
+#>     work:  # Example vault name.
+#>       type: bitwarden  # Bitwarden-compatible, self-hosted vault.
+#>       server: https://vault.example.com  # Vault origin without credentials.
+#>       email: user@example.com  # Login identity; do not put a password here.
+#>       expose_usernames: masked  # Use false, masked, or true in search results.
+#>       enabled: true  # Enable this vault without changing the others.
+#> speech:  # Dictate through a compatible transcription endpoint.
+#>   server:  # Recognizer connection.
+#>     url: https://speech.example.com/v1/audio/transcriptions  # Transcription endpoint.
+#>     model: whisper-1  # Default transcription model when omitted.
+#>     api_key_env: EXAMPLE_SPEECH_API_KEY  # Read the Bearer key from this variable.
+#> tools:  # Alternative exposure policy for interactive work.
+#>   mode: minimal  # Advertise bash, write, read, edit, tasks, and script directly.
+#> ---
+#> # Terminal colors and speech authentication from a file instead of the environment.
+#> palette:  # Colors are quoted six-digit hex codes.
+#>   status:  # Status-bar style.
+#>     background: "#24283b"  # Main bar background.
+#>     foreground: "#c0caf5"  # Main bar text.
+#>     model-background: "#7aa2f7"  # Model segment background.
+#>     effort-background: "#bb9af7"  # Reasoning-effort segment background.
+#>     segment-foreground: "#1a1b26"  # Text on colored segments.
+#>   state:  # Activity indicators.
+#>     waiting:  # Waiting indicator.
+#>       background: "#24283b"  # Waiting-state background.
+#>       foreground: "#c0caf5"  # Waiting-state text.
+#>     provider:  # Model-request indicator.
+#>       background: "#7aa2f7"  # Provider-state background.
+#>       foreground: "#1a1b26"  # Provider-state text.
+#>     tool-call:  # Tool activity indicator.
+#>       background: "#9ece6a"  # Tool-state background.
+#>       foreground: "#1a1b26"  # Tool-state text.
+#>   markdown:  # Markdown style overrides.
+#>     code: "#9ece6a"  # Inline code color.
+#>   turns:  # Ordered turn background pools.
+#>     user: ["#24283b", "#29324e"]  # Rotate between human-turn colors.
+#>     bruh: ["#252b40"]  # Assistant-turn shading; use [] to disable it.
+#>   syntax:  # Base syntax scheme and highlight groups.
+#>     colorscheme: tokyonight  # Pick a built-in syntax scheme when overriding it.
+#>     highlights:  # Replace individual groups in the scheme.
+#>       "@keyword": "#bb9af7"  # A bare color sets only the foreground.
+#>       DiffAdd:  # Full style for added text.
+#>         fg: "#9ece6a"  # Highlight foreground.
+#>         bg: "#24283b"  # Highlight background.
+#>         bold: true  # Use bold type.
+#>         italic: false  # Use upright type.
+#>         underline: false  # Do not underline.
+#>   agents:  # Agent identity colors.
+#>     root: "#7aa2f7"  # Color for the root agent.
+#>     pool: ["#9ece6a", "#bb9af7"]  # Pick a stable child color from this pool.
+#> tui:  # Terminal layout and fullscreen color settings.
+#>   resize-scrollback: preserve  # Leave existing native scrollback alone on resize.
+#>   theme: dark  # Force a dark background for this palette in fullscreen.
+#>   colors: 256  # Force 256-color fullscreen output; "256" also works.
+#> speech:  # Dictate through a compatible transcription endpoint.
+#>   server:  # Recognizer connection.
+#>     url: https://speech.example.com/v1/audio/transcriptions  # Transcription endpoint.
+#>     model: whisper-1  # Transcription model.
+#>     api_key_file: ~/.config/example/speech-key  # Key file; ~/ expands to your home.
+#> tools:  # Alternative exposure policy.
+#>   mode: standard  # Honor the normal exposure policy of each tool source.
+#>   edit:  # Matching and output policy for file edits.
+#>     strategy: exact  # Require exact substring replacement.
+#>   write:  # Output policy for overwriting existing files.
+#>     existing: allow  # Report the write without an edit suggestion.
+#>   script:  # Options offered to the model when it calls script.
+#>     text: "off"  # Do not advertise the optional named text blocks.
+#> prompt:  # Optional system-prompt sections.
+#>   integrity: "on"  # Instruct the model to solve from requirements, not checks.
+#> compaction:  # Example of a fixed token threshold instead of a percentage.
+#>   strategy: chunked  # Summarize history in fragments.
+#>   trigger_tokens: 120000  # Token threshold, capped at 90% of a known window.
+#>   # The image and byte thresholds remain at the default 80%.
+#> ---
+#> # Explicit compaction settings. Set at most one trigger in a given scope.
+#> compaction:  # Tune the global strategy and individual provider/model overrides.
+#>   strategy: mask  # Try replacing large tool results with previews first.
+#>   trigger_percent: 80  # Default share of each tracked limit; capped at 90%.
+#>   strategies:  # Settings for each strategy, whether selected or not.
+#>     summary:  # Settings for the single-summary strategy.
+#>       prompt: default  # Summary instruction: default or checkpoint.
+#>       chars: 12000  # Requested summary length in characters.
+#>       structured_output: false  # Request plain text rather than strict JSON.
+#>     chunked:  # Settings for the fragment-by-fragment summarizer.
+#>       prompt: default  # Summary instruction: default or checkpoint.
+#>       chars: 12000  # Requested summary length in characters.
+#>       structured_output: false  # Use plain text for the summary.
+#>     mask:  # Settings for replacing large old tool results with previews.
+#>       min_freed_percent: 30  # Minimum share to free without using the fallback.
+#>       fallback:  # Set to null to disable fallback.
+#>         strategy: summary  # Use summary or chunked when masking frees too little.
+#>         summary:  # Summary settings used only by the fallback.
+#>           prompt: default  # Summary instruction.
+#>           chars: 12000  # Requested summary length in characters.
+#>           structured_output: false  # Use plain text for the fallback summary.
+#>   checkpoint:  # Shared by all strategies; an explicit null disables a block.
+#>     tail:  # Keep the newest exchange whole, even if it exceeds a target.
+#>       items: 32  # Target number of recent items kept verbatim.
+#>       bytes: 32768  # Target serialized bytes of recent items kept verbatim.
+#>     reattach:  # Attach current contents of recently modified local files.
+#>       bytes: 32768  # Maximum bytes across all reattached files.
+#>       file_bytes: 12288  # Maximum bytes from any one file.
+#>     file_ledger: {}  # Include a list of files read and modified by file tools.
+#>     transcript: {}  # Save replaced history in the session scratchpad.
+#>   overrides:  # More specific scopes can replace whole settings blocks.
+#>     - provider:  # Match this provider instance and model.
+#>         type: anthropic  # Provider type to match.
+#>         name: work  # Instance name; omit to match all instances of the type.
+#>       model: claude-opus-5-5  # Model selector; omit to match all models.
+#>       trigger_tokens: 110000  # Context threshold only; image and byte limits stay at 80%.
+#>       strategy: mask  # Use masking with its own fallback for this match.
+#>       strategies:  # Same strategy blocks as the global section.
+#>         summary:  # Replace the summary settings as a whole block.
+#>           prompt: checkpoint  # Summary instruction.
+#>           chars: 10000  # Requested summary length in characters.
+#>           structured_output: false  # Use plain text for the summary.
+#>         chunked:  # Replace the chunked settings as a whole block.
+#>           prompt: checkpoint  # Summary instruction.
+#>           chars: 10000  # Requested summary length in characters.
+#>           structured_output: false  # Use plain text for the summary.
+#>         mask:  # Replace masking settings for this match.
+#>           min_freed_percent: 35  # Minimum share freed before skipping fallback.
+#>           fallback:  # Use a distinct summarizer after masking.
+#>             strategy: chunked  # Summarize history in fragments.
+#>             summary:  # Settings for this fallback.
+#>               prompt: checkpoint  # Summary instruction.
+#>               chars: 10000  # Requested summary length in characters.
+#>               structured_output: false  # Use plain text for the fallback summary.
+#>       checkpoint:  # Same checkpoint blocks as the global section.
+#>         tail:  # Replace the inherited recent-history targets.
+#>           items: 24  # Target number of recent items.
+#>           bytes: 24576  # Target serialized bytes of recent items.
+#>         reattach:  # Replace the inherited file-content limits.
+#>           bytes: 16384  # Maximum bytes across all reattached files.
+#>           file_bytes: 8192  # Maximum bytes from any one file.
+#>         file_ledger: {}  # Include the file ledger for this match.
+#>         transcript: {}  # Save replaced history for this match.
+#>     - provider: {type: openai-compat}  # Match every instance of this type.
+#>       trigger_percent: 70  # Override the trigger with a percentage.
+#>       strategy: mask  # Mask only; do not make a summary request.
+#>       strategies:  # Replace the masking block for this provider type.
+#>         mask:  # Settings for the selected masking strategy.
+#>           min_freed_percent: 30  # Minimum share of history to free.
+#>           fallback: null  # Never fall back to a summary for this match.
+#>       checkpoint:  # Disable inherited checkpoint additions for this match.
+#>         tail: null  # Keep just the newest exchange and latest instruction.
+#>         reattach: null  # Do not attach file content.
+#>         file_ledger: null  # Do not include a file ledger.
+#>         transcript: null  # Do not save replaced history to the scratchpad.
+#> ---
+#> # MCP transport examples. Replace placeholder programs and endpoints before enabling.
+#> mcp:  # Server definitions and shared MCP settings.
+#>   servers:  # Add one entry per named server; choose stdio or http for each.
+#>     local:  # Server started as a child process.
+#>       enabled: false  # Keep this example inactive until configured.
+#>       catalog_ttl_seconds: 60  # Override the shared catalog TTL for this server.
+#>       stdio:  # Run an installed server over standard input and output.
+#>         command: /usr/local/bin/example-mcp  # Launch this executable without a shell.
+#>         args: [--workspace, /srv/example]  # Arguments passed verbatim.
+#>         cwd: ./workspace  # Relative paths are rooted at the config directory.
+#>         env:  # Extra environment variables for the child process.
+#>           EXAMPLE_LOG_LEVEL: warn  # Example server-specific setting.
+#>     remote:  # Streamable HTTP server.
+#>       enabled: false  # Keep this example inactive until configured.
+#>       catalog_ttl_seconds: never  # No configured age limit; server hints still apply.
+#>       http:  # Connect to a remote MCP endpoint.
+#>         url: https://mcp.example.com/mcp  # Use HTTPS for a remote server.
+#>         headers:  # Additional HTTP headers; do not embed credentials here.
+#>           X-Example-Client: bruh  # Example service-specific header.
+#>         transport: streamable_http  # Use the current MCP HTTP transport.
+#>         allow_insecure_http: false  # Do not opt in to plaintext non-loopback HTTP.
+#>     autodetect:  # Let bruh choose the remote transport.
+#>       enabled: false  # Keep this example inactive until configured.
+#>       http:  # Remote HTTP connection.
+#>         url: https://mcp.example.com/auto  # Example endpoint.
+#>         transport: auto  # Use automatic transport detection.
+#>     legacy:  # Older MCP HTTP server.
+#>       enabled: false  # Keep this example inactive until configured.
+#>       http:  # Remote HTTP connection.
+#>         url: https://mcp.example.com/sse  # Example legacy endpoint.
+#>         transport: sse  # Use the legacy SSE transport.
+#> ---
+#> # Fixed SSH hosts and sandbox templates. Substitute your own hosts and paths.
+#> # For Docker setup, see ../../compute.md; for Substrate and sandbox_host,
+#> # see ../../../crates/compute-substrate/README.md and
+#> # ../../../crates/compute-sandbox/README.md.
+#> computer_providers:  # Named SSH hosts and provisioning templates.
+#>   example-ssh:  # A fixed remote machine, not a sandbox template.
+#>     ssh:  # SSH destination and controller credentials.
+#>       host: dev.example.com  # Remote hostname.
+#>       user: developer  # Remote login user.
+#>       port: 22  # SSH port.
+#>       cwd: /srv/workspace  # Absolute working directory on the remote machine.
+#>       identity_file: ./keys/dev  # Controller key path, relative to this config.
+#>       known_hosts: ./keys/known_hosts  # Controller host-key file.
+#>   example-docker:  # Fresh Docker template with image-backed, snapshot-ready storage.
+#>     docker:  # Use an existing Docker context.
+#>       context: example-docker  # Docker context name.
+#>       image: bruh-sandbox:dev  # Image with the bruh sandbox guest daemon.
+#>       filesystem:  # Storage for the guest workspace.
+#>         type: image  # Use the container's writable layer.
+#>       cpu_millis: 2000  # Set a CPU quota of two cores.
+#>       memory_bytes: 2147483648  # Set a 2 GiB memory limit.
+#>       pids_limit: 4096  # Max guest processes.
+#>       privileged: false  # Keep normal Docker isolation.
+#>       dind: false  # Do not run a nested Docker daemon.
+#>       # To restore, pass the returned snapshot ID to compute.create with the
+#>       # same provider name (example-docker).
+#>       snapshot: null  # Frozen restore origin; leave unset for fresh creation.
+#>   example-docker-volume:  # Fresh Docker template using volume storage.
+#>     docker:  # Use an existing Docker context.
+#>       context: example-docker  # Docker context name.
+#>       filesystem:  # Volume-backed workspace.
+#>         type: volume  # Docker owns the workspace volume.
+#>   example-docker-tmpfs:  # Volatile Docker workspace.
+#>     docker:  # Docker template.
+#>       context: example-docker  # Docker context name.
+#>       filesystem:  # Memory-backed workspace.
+#>         type: tmpfs  # Discard workspace contents on stop.
+#>         size_bytes: 536870912  # Limit the workspace to 512 MiB.
+#>   example-docker-bind:  # Bind an explicit Docker-host path.
+#>     docker:  # Docker template.
+#>       context: example-docker  # Docker context name.
+#>       filesystem:  # Bind mount owned by the operator.
+#>         type: bind  # Use an existing host directory.
+#>         source: /srv/example-workspace  # Absolute directory on the Docker host.
+#>   example-substrate:  # Substrate provisioner.
+#>     substrate:  # Endpoints and credentials for the control plane and gateway.
+#>       api_url: https://substrate.example.com  # Control-plane origin.
+#>       gateway_url: https://gateway.example.com  # Sandbox gateway origin.
+#>       atespace: example  # Substrate tenant namespace.
+#>       template: dev-template  # Existing actor template.
+#>       api_token_file: /etc/example/substrate-api-token  # Controller-only API token file.
+#>       sandbox_token_file: /etc/example/substrate-sandbox-token  # Separate actor token file.
+#>       ca_file: /etc/example/substrate-ca.pem  # Optional controller CA bundle.
+#>       allow_http: false  # Require HTTPS for both endpoints.
+#>       connected_snapshots: false  # Do not enable live connected snapshots.
+#>       web_egress: false  # Do not add HTTP and TLS egress rules.
+#>       # Pass cpu_millis and memory_bytes to compute.create for sizing overrides.
+#>       # The backend records the resolved sizing itself; do not set it here.
+#>       timeout_secs: 300  # Request timeout in seconds.
+#>       # Restore with the same provider name and the source's cpu_millis and
+#>       # memory_bytes overrides, if any. See the Substrate README's snapshot section.
+#>       snapshot: null  # Frozen restore origin; leave unset for fresh creation.
+#>   example-sandbox-host:  # Provision on a local sandbox host.
+#>     sandbox_host:  # Host endpoint and guest settings.
+#>       endpoint: unix:///run/example/sandbox.sock  # Socket on the controller.
+#>       image: example/sandbox:dev  # Workload image.
+#>       platform: linux/amd64  # Guest platform currently supported by the host.
+#>       runtime: gvisor  # Lightweight userspace kernel.
+#>       network: none  # Loopback only.
+#>   example-sandbox-reservation:  # Illustration of saved reservation metadata, not a template to copy.
+#>     sandbox_host:  # These frozen values are normally written by the host and controller.
+#>       endpoint: ssh://developer@sandbox.example.com  # Host reached over SSH.
+#>       image: example/sandbox:dev  # Example workload image.
+#>       platform: linux/amd64  # Guest platform.
+#>       runtime: firecracker  # MicroVM with a Linux kernel.
+#>       cpu_millis: 2000  # Guest CPU limit.
+#>       memory_bytes: 2147483648  # Guest memory limit.
+#>       disk_bytes: 10737418240  # Requested Firecracker virtual disk capacity.
+#>       cpu_request_millis: 1000  # Admission CPU baseline, no greater than the limit.
+#>       memory_request_bytes: 1073741824  # Admission memory baseline.
+#>       effective_resources:  # Resource values resolved for this reservation.
+#>         cpu_millis: 2000  # Resolved CPU limit.
+#>         memory_bytes: 2147483648  # Resolved memory limit.
+#>         pids_limit: 4096  # Resolved process limit.
+#>         cpu_request_millis: 1000  # Resolved admission CPU baseline.
+#>         memory_request_bytes: 1073741824  # Resolved admission memory baseline.
+#>         disk_bytes: 10737418240  # Resolved virtual disk capacity.
+#>       pids_limit: 4096  # Requested process limit.
+#>       snapshot: 00000000-0000-0000-0000-000000000001  # Example snapshot UUID.
+#>       host_id: example-host  # Expected identity returned by the host.
+#>       network: full  # Allow outbound IPv4 when the host permits it.
+#>       remote_command: bruh sandbox  # Override the command on an SSH endpoint.
+#>       docker: true  # Run a Docker engine in the guest; requires network: full.
+#>       docker_storage_bytes: 1073741824  # RAM-backed Docker store size.
+#>       reserved: true  # Marks this record as a frozen reservation.
+#> ---
+#> # GCE templates. Replace placeholder project IDs, key files, and resource names.
+#> # Build the bruh-sandbox guest image in your project before provisioning;
+#> # see ../../../crates/compute-gce/README.md#image-contract-and-build.
+#> computer_providers:  # Named GCE templates and their credential choices.
+#>   example-gce:  # Example GCE template with a service account file on the controller.
+#>     gce:  # GCE project, resources, access, and credentials.
+#>       project: example-project  # Project that owns the VMs and network.
+#>       zone: us-central1-a  # Zone for new instances.
+#>       machine_type: e2-standard-4  # Base machine type.
+#>       image: projects/example-project/global/images/family/bruh-sandbox  # Example boot image.
+#>       disk_type: pd-balanced  # Persistent boot disk type.
+#>       disk_bytes: null  # Inherit the image or snapshot size. For a larger
+#>                         # boot disk, pass bytes in multiples of 1 GiB to
+#>                         # compute.create (e.g. disk_bytes: 21474836480 for 20 GiB).
+#>       network: bruh-sandboxes  # Name of the shared network.
+#>       subnetwork: example-subnet  # Existing subnet in the zone's region.
+#>       subnet_range: 10.210.0.0/24  # IPv4 range if creating the shared subnet.
+#>       ssh_source_ranges: [35.235.240.0/20]  # IAP's source range for the SSH firewall rule.
+#>       external_ip: false  # Do not attach an external IPv4 address.
+#>       iap: true  # Reach SSH through Identity-Aware Proxy.
+#>       spot: true  # Request Spot provisioning.
+#>       spot_termination_action: delete  # Delete rather than stop on preemption.
+#>       max_run_duration_secs: 3600  # Maximum VM run duration (one hour).
+#>       nested_virtualization: false  # Do not enable nested virtualization.
+#>       service_account: worker@example.com  # Example guest VM service account.
+#>       network_tags: [bruh-example]  # Network tags attached to each VM.
+#>       ssh_user: bruh  # Login user on the guest VM.
+#>       ssh_private_key_file: /etc/example/gce-ssh-key  # Absolute controller SSH key path.
+#>       credentials:  # Control-plane credentials on the controller, not the VM.
+#>         type: service_account_file  # Use a JSON key file for the controller.
+#>         path: /etc/example/gce-controller.json  # Absolute path to that key file.
+#>       snapshot_storage_location: us-central1  # Location for durable standard snapshots.
+#>       snapshot_promotion: eager  # Promote instant snapshots without waiting for source deletion.
+#>       # Pass sizing overrides to compute.create; the backend records them.
+#>       cpu_millis: null  # Frozen CPU override; leave unset in the template.
+#>       memory_bytes: null  # Frozen memory override; leave unset in the template.
+#>       timeout_secs: 600  # Control operation timeout in seconds.
+#>       description: Example GCE development VM  # Displayed in the provider catalog.
+#>       # To restore, pass the returned snapshot ID to compute.create with the
+#>       # same provider name (example-gce); do not add a restore alias.
+#>       snapshot: null  # Frozen restore origin; leave unset for fresh creation.
+#>   example-gce-adc:  # Use the controller's Application Default Credentials.
+#>     gce:  # Minimum GCE settings with an explicit credential choice.
+#>       project: example-project  # Project ID.
+#>       zone: us-central1-a  # Instance zone.
+#>       image: projects/example-project/global/images/family/bruh-sandbox  # Boot image.
+#>       ssh_private_key_file: /etc/example/gce-ssh-key  # Controller SSH key path.
+#>       external_ip: false  # Use IAP rather than an external IPv4 address.
+#>       iap: true  # With no explicit ranges, use IAP's firewall source range.
+#>       credentials:  # Default credential strategy if omitted.
+#>         type: application_default  # Use Google's Application Default Credentials.
+#>       spot_termination_action: stop  # Keep a Spot VM's disk on preemption.
+#>       snapshot_promotion: on_delete  # Promote when the source instance is deleted.
+#>   example-gce-gcloud:  # Use the active gcloud account on the controller.
+#>     gce:  # Minimum GCE settings with gcloud authentication.
+#>       project: example-project  # Project ID.
+#>       zone: us-central1-a  # Instance zone.
+#>       image: projects/example-project/global/images/family/bruh-sandbox  # Boot image.
+#>       ssh_private_key_file: /etc/example/gce-ssh-key  # Controller SSH key path.
+#>       external_ip: false  # Use IAP rather than an external IPv4 address.
+#>       iap: true  # With no explicit ranges, use IAP's firewall source range.
+#>       credentials:  # Invoke the local gcloud CLI for tokens.
+#>         type: gcloud  # Use gcloud auth print-access-token.
+#>   example-gce-metadata:  # Use the GCE metadata server when the controller runs on GCE.
+#>     gce:  # Minimum GCE settings with metadata authentication.
+#>       project: example-project  # Project ID.
+#>       zone: us-central1-a  # Instance zone.
+#>       image: projects/example-project/global/images/family/bruh-sandbox  # Boot image.
+#>       ssh_private_key_file: /etc/example/gce-ssh-key  # Controller SSH key path.
+#>       external_ip: false  # Use IAP rather than an external IPv4 address.
+#>       iap: true  # With no explicit ranges, use IAP's firewall source range.
+#>       credentials:  # Read an access token from the controller's metadata service.
+#>         type: metadata  # Only works when the controller has that service.

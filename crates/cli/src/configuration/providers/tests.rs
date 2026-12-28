@@ -104,6 +104,93 @@ async fn max_request_bytes_applies_to_every_kind_and_never_reaches_its_settings(
 }
 
 #[test]
+fn configuration_examples_cover_and_validate_shared_provider_settings() {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    // These keys belong to the CLI provider registry, not bruh-config's
+    // opaque provider payloads. Validate with the same decoder as the factory
+    // without constructing providers or reading environment credentials.
+    let check = |config: Config, example: &str| {
+        let mut keys = BTreeSet::new();
+        let mut capped = BTreeSet::new();
+        for (kind, instances) in config.providers {
+            for (name, settings) in instances {
+                let value = serde_json::to_value(settings).unwrap();
+                keys.extend(
+                    SharedSettings::KEYS
+                        .into_iter()
+                        .filter(|key| value.get(*key).is_some()),
+                );
+                let (shared, own) = SharedSettings::split(value).unwrap_or_else(|error| {
+                    panic!("{example}: providers.{kind}.{name}: {error:#}")
+                });
+                // The examples use these built-ins. Decode their own settings
+                // without running the constructors or accessing credentials.
+                match kind.as_str() {
+                    "anthropic" => decode_settings::<bruh_anthropic::Settings>(own).map(drop),
+                    "openai-compat" => {
+                        decode_settings::<bruh_openai_compat::Settings>(own).map(drop)
+                    }
+                    _ => panic!("{example}: no example decoder for provider kind {kind}"),
+                }
+                .unwrap_or_else(|error| panic!("{example}: providers.{kind}.{name}: {error:#}"));
+                if shared.max_request_bytes.is_some() {
+                    capped.insert(ProviderId::new(kind.clone(), name));
+                }
+            }
+        }
+        (keys, capped)
+    };
+    let dir = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/examples/config"
+    ));
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if matches!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some("yaml" | "yml")
+        ) {
+            let (_, capped) = check(
+                bruh_config::load(&path).unwrap(),
+                &path.display().to_string(),
+            );
+            if path.file_name().unwrap() == "providers.yaml" {
+                assert!(
+                    capped.contains(&ProviderId::new("openai-compat", "gateway")),
+                    "providers.yaml: the gateway example sets a nonzero max_request_bytes"
+                );
+            }
+        }
+    }
+    let reference = std::fs::read_to_string(dir.join("reference.yaml")).unwrap();
+    let fragments = bruh_config::reference_fragments(&reference);
+    let (mut keys, mut capped) = check(
+        bruh_config::load(&dir.join("reference.yaml")).unwrap(),
+        "reference.yaml",
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    for (i, fragment) in fragments.iter().enumerate() {
+        let path = tmp
+            .path()
+            .join(format!("reference-fragment-{}.yaml", i + 1));
+        std::fs::write(&path, fragment).unwrap();
+        let (fragment_keys, fragment_caps) = check(
+            bruh_config::load(&path).unwrap(),
+            &format!("reference.yaml fragment {}", i + 1),
+        );
+        keys.extend(fragment_keys);
+        capped.extend(fragment_caps);
+    }
+    assert_eq!(keys, BTreeSet::from(SharedSettings::KEYS));
+    assert!(
+        capped.contains(&ProviderId::new("anthropic", "work")),
+        "reference.yaml: the work example sets a nonzero max_request_bytes"
+    );
+}
+
+#[test]
 fn a_factory_cannot_supply_another_kinds_instance() {
     let mut extensions = crate::Extensions::default().initialize().unwrap().providers;
     extensions

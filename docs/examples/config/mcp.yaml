@@ -1,0 +1,20 @@
+# Register one local stdio server and one remote HTTP server. Substitute the
+# installed executable, working directory and service URL, then enable each entry.
+version: 1
+mcp:
+  max_output_bytes: 20000  # Long tool results spill to a file.
+  catalog_ttl_seconds: 300  # Catalog age limit checked before model steps.
+  servers:
+    workspace:
+      enabled: false
+      stdio:
+        command: /usr/local/bin/workspace-mcp
+        cwd: ./workspace  # Relative to this configuration file's directory.
+    inventory:
+      enabled: false
+      # Set no configured age limit for this server. Server freshness hints,
+      # change notifications and reconnects still apply.
+      catalog_ttl_seconds: never
+      http:
+        url: https://mcp.example.com/mcp
+        transport: streamable_http

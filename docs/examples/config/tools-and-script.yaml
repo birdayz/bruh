@@ -1,0 +1,28 @@
+# A short direct tool list for interactive work and tighter limits for scripts.
+version: 1
+tools:
+  mode: minimal  # Other tools are still reachable from script.
+  read:
+    max_bytes: 65536  # Per read result, direct or inside script.
+  edit:
+    strategy: exact  # Require an exact substring match.
+  script:
+    text: "on"  # Allow named text blocks alongside TypeScript source.
+  one_shot:
+    # Seconds to wait for background tasks after a one-shot answer.
+    background_wait_secs: 30
+
+script:
+  # Wall time includes waits on tools and child processes.
+  execution:
+    foreground:  # Foreground calls with an explicit timeout_ms.
+      wall_time_ms: 60000  # The shorter of this ceiling and timeout_ms applies.
+    background:  # Background calls and all calls without timeout_ms.
+      wall_time_ms: 300000  # Applies from the start, even before auto-handoff.
+  result_bytes: 16384
+
+retry:
+  max_retries: 3  # After the original attempt, per transport stage.
+  backoff:
+    initial_ms: 250
+    max_ms: 5000

@@ -1,0 +1,32 @@
+# Configure a local model, a gateway, and a separate provider.
+# Replace the gateway hostname, credential and model before using it.
+# Unset OPENAI_API_KEY in the environment that starts bruh (including the
+# daemon) so the unauthenticated local server does not receive a remote key.
+# Set the gateway key only on the gateway instance.
+version: 1
+providers:
+  # This list replaces the built-in openai-compat/default instance. Other
+  # provider types are unaffected.
+  openai-compat:
+    local:
+      base_url: http://127.0.0.1:11434/v1
+      model: qwen3.8:27b  # Must already be available in the local server.
+    gateway:
+      base_url: https://gateway.example.com/v1
+      model: model-served-by-gateway
+      api_key: replace-with-your-gateway-key  # Placeholder; never commit your key.
+      # The gateway accepts this body size. bruh uses it for request fitting
+      # and compaction; the transport does not enforce it.
+      max_request_bytes: 8388608
+      extra_headers:
+        X-Conversation-Id: "{conversation_id}"
+  anthropic:
+    direct:
+      model: claude-sonnet-4-6  # Reads ANTHROPIC_API_KEY from bruh’s environment.
+
+# Start on the local instance; select openai-compat/gateway to switch.
+selection:
+  provider:
+    type: openai-compat
+    name: local
+  model: qwen3.8:27b
