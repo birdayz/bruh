@@ -1,6 +1,6 @@
 """Offline tests for bench/tbench.py's reading and arithmetic.
 
-    uv run --offline --no-project python -m unittest bench.test_tbench
+    uv run --offline --no-project --with python-dotenv==1.2.4 python -m unittest bench.test_tbench
 
 Synthetic Harbor trial directories, shaped like the real ones: a bruh trial with
 the adapter's metadata, a Claude Code trial with an ATIF trajectory.
@@ -518,15 +518,15 @@ class Execute(unittest.TestCase):
                     tbench.cmd_resume(args)
                 harbor.assert_not_called()
 
-    @unittest.skipUnless(importlib.util.find_spec("dotenv"), "needs python-dotenv (Harbor dependency)")
     def test_resume_rejects_an_ambiguous_legacy_dotenv_binary(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             binary = repo / "bruh"
             binary.write_bytes(b"default build")
-            alternate = repo / "alternate"
+            alternate = repo / "dotenv-binary-canary"
             alternate.write_bytes(b"dotenv build")
-            (repo / ".env.local").write_text("export BRUH_BINARY='alternate'\n")
+            dotenv = repo / ".env.local"
+            dotenv.write_text(f"export BRUH_BINARY='{alternate.name}'\n")
             (repo / "manifest.json").write_text(json.dumps({
                 "jobs": ["job"], "suite": "core", "model": "anthropic/test", "effort": "medium",
                 "attempts": 1, "source": {"commit": "abc"}, "dataset": {"name": "tb", "version": "sha256:x"},
@@ -540,21 +540,35 @@ class Execute(unittest.TestCase):
                  mock.patch.object(tbench, "docker_images", return_value={}), \
                  mock.patch.object(tbench, "harbor", return_value=0) as harbor, \
                  mock.patch.object(tbench, "append_ledger"), \
-                 mock.patch("builtins.print"):
+                 mock.patch("builtins.print") as output:
                 with self.assertRaisesRegex(
                     SystemExit, r"\.env\.local defines BRUH_BINARY.*Verify the prior trial binary"
-                ):
+                ) as rejection:
                     tbench.cmd_resume(args)
+                self.assertNotIn(alternate.name, str(rejection.exception))
+                self.assertNotIn(alternate.name, str(output.call_args_list))
                 self.assertNotIn("BRUH_BINARY", os.environ)
+                dotenv.write_text("BRUH_BINARY=\n")
+                with self.assertRaisesRegex(SystemExit, "defines BRUH_BINARY"):
+                    tbench.cmd_resume(args)
+                dotenv.write_text(f"BRUH_BINARY={alternate.name}\n")
                 harbor.assert_not_called()
                 with mock.patch.dict(os.environ, {"BRUH_BINARY": alternate.name}):
-                    with self.assertRaisesRegex(SystemExit, "alternate has SHA-256"):
+                    with self.assertRaisesRegex(SystemExit, "dotenv-binary-canary has SHA-256"):
                         tbench.cmd_resume(args)
                     harbor.assert_not_called()
                 with mock.patch.dict(os.environ, {"BRUH_BINARY": binary.name}):
                     self.assertEqual(tbench.cmd_resume(args), 0)
                 harbor.assert_called_once()
                 self.assertEqual(harbor.call_args.args[1]["BRUH_BINARY"], binary.name)
+
+                # Harbor ignores a bare declaration; unlike an empty assignment,
+                # it could not have overridden the binary in the original run.
+                harbor.reset_mock()
+                dotenv.write_text("BRUH_BINARY\n")
+                self.assertEqual(tbench.cmd_resume(args), 0)
+                harbor.assert_called_once()
+                self.assertEqual(harbor.call_args.args[1]["BRUH_BINARY"], "")
 
     def test_shell_binary_exempts_runs_with_an_arm_using_the_default(self):
         cfg = {**Parts.CFG, "arms": {**Parts.CFG["arms"], "default": {

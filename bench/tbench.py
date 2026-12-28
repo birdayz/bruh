@@ -283,7 +283,7 @@ def check_run_binary(manifest: dict[str, Any], env: dict[str, str]) -> str | Non
         if dotenv.is_file():
             from dotenv import dotenv_values  # installed with Harbor
 
-            if "BRUH_BINARY" in dotenv_values(dotenv, interpolate=False):
+            if dotenv_values(dotenv, interpolate=False).get("BRUH_BINARY") is not None:
                 return (f"{dotenv} defines BRUH_BINARY. Earlier trials may have used that binary "
                         "instead of the one recorded in the manifest. Verify the prior trial binary "
                         "before resuming with an explicit shell BRUH_BINARY matching the recorded "
