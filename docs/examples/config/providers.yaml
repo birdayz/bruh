@@ -1,0 +1,23 @@
+# Run one model locally and keep a second named instance for a gateway.
+# Replace the gateway URL and model with values from your deployment.
+version: 1
+providers:
+  # This list replaces the built-in openai-compat/default instance. Other
+  # provider types are unaffected.
+  openai-compat:
+    local:
+      base_url: http://127.0.0.1:11434/v1
+      model: qwen3.8:27b  # Must already be available in the local server.
+    gateway:
+      base_url: https://gateway.example.com/v1
+      model: model-served-by-gateway
+      max_request_bytes: 8388608  # Lower the request cap to the gateway's limit.
+      extra_headers:
+        X-Conversation-Id: "{conversation_id}"
+
+# Start on the local instance; select openai-compat/gateway to switch.
+selection:
+  provider:
+    type: openai-compat
+    name: local
+  model: qwen3.8:27b
