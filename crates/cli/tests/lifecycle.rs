@@ -594,8 +594,8 @@ fn a_one_shot_delivers_a_background_timeout_before_it_exits() {
     });
 }
 
-/// The wait is bounded: past `tools.one_shot.background_wait_secs` the run
-/// stops what is left the ordinary way, `SIGINT` first.
+/// With `tools.one_shot.background_wait_secs` set, the run stops what is left
+/// once the limit passes, the ordinary way, `SIGINT` first.
 #[test]
 fn a_one_shot_stops_background_work_when_its_wait_runs_out() {
     let dir = tempfile::tempdir().unwrap();
@@ -658,6 +658,16 @@ fn signal_during_background_wait(signal: libc::c_int) {
     run.signal(signal);
     let status = run.exit();
     assert_eq!(status.code(), Some(128 + signal), "{status:?}");
+    // The binary only reports a bound when its effective config has one.
+    let stderr = std::fs::read_to_string(stderr_path).unwrap();
+    let announcement = stderr
+        .lines()
+        .find(|line| line.contains("waiting for 1 background task"))
+        .expect("the background wait was not announced");
+    assert!(
+        !announcement.contains("(up to"),
+        "the default one-shot wait must have no deadline: {announcement}"
+    );
     assert!(
         started.elapsed() < Duration::from_secs(6),
         "took {:?}",
