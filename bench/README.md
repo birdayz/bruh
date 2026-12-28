@@ -246,9 +246,13 @@ it, and also writes `bench/dist/bruh-<commit>`; link that to
 `bruh-lean-env` arm runs bruh in a container with only ripgrep and python3.
 `resume <run>` finishes an interrupted run: Harbor keeps finished trials and
 runs only the rest. For runs using the default binary, including the compactor
-suites, keep the original `bench/dist/bruh` throughout the run. Resume checks
-the recorded binary digest before launching pending jobs; restore the original
-build if the check fails. The Claude-subscription arms using the default binary
+suites, keep the original `bench/dist/bruh` throughout the run. The runner
+checks the recorded digest before each Harbor job, including on resume, but
+cannot detect a replacement inside an active job. Restore the original build
+if the check fails. Runs with a recorded digest ignore `BRUH_BINARY` from
+Harbor's `.env.local`; explicit arm and shell overrides still take precedence
+and a shell override for a previously default arm must match the recorded
+digest. The Claude-subscription arms using the default binary
 require a build with `BRUH_BUILD_EXTRAS`.
 
 **Fix the general problem, never the task.** A failing task is a symptom; the

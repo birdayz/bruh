@@ -251,8 +251,11 @@ BINARY_PATHS = (".", ":!bench")
 def binary_digest(path: Path) -> str | None:
     if not path.is_file():
         return None
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+    try:
+        with path.open("rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()
+    except (FileNotFoundError, IsADirectoryError):
+        return None  # the path changed between is_file and open
 
 
 def binary_state() -> dict[str, Any] | None:
@@ -270,23 +273,27 @@ def default_bruh_arms(arms: dict[str, Any], env_binary: str | None = None) -> di
             and not spec.get("env", {}).get("BRUH_BINARY", env_binary)}
 
 
-def check_run_binary(manifest: dict[str, Any]) -> None:
+def check_run_binary(manifest: dict[str, Any], env: dict[str, str]) -> str | None:
+    """Keep Harbor's dotenv from changing the checked path; report a mismatch."""
     expected = (manifest.get("bruh_binary") or {}).get("sha256")
     if not expected:
-        return  # the run didn't record a default build (e.g. all arms are pinned)
+        return None  # the run didn't record a default build (e.g. all arms are pinned)
+    # Harbor fills missing variables from .env.local, but leaves set ones alone.
+    env.setdefault("BRUH_BINARY", "")
     # Check what the formerly default arms will actually upload. An override
     # supplied on resume is fine only if it points to the original build.
     paths = set()
     for spec in default_bruh_arms(manifest["arms"]).values():
-        override = spec.get("env", {}).get("BRUH_BINARY", os.environ.get("BRUH_BINARY"))
+        override = spec.get("env", {}).get("BRUH_BINARY", env["BRUH_BINARY"])
         # harbor() starts its process in ROOT; its adapter expands '~'.
         paths.add(ROOT / Path(override).expanduser() if override else BINARY)
     for path in sorted(paths):
         actual = binary_digest(path)
         if actual != expected:
             found = f"has SHA-256 {actual}" if actual is not None else "is missing"
-            sys.exit(f"tbench: {path} {found}; this run recorded SHA-256 {expected}. "
-                     "Restore the original binary before resuming.")
+            return (f"{path} {found}; this run recorded SHA-256 {expected}. "
+                    "Restore the original binary before resuming.")
+    return None
 
 
 def credential_source(arms: dict[str, Any], model: str, *, check: bool = True) -> str:
@@ -1006,8 +1013,8 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
     for name in manifest["jobs"]:
         drop_cancelled(run_dir / name)
     pending = [name for name in manifest["jobs"] if not job_done(run_dir / name)]
-    if pending:
-        check_run_binary(manifest)
+    if pending and (error := check_run_binary(manifest, harbor_env())):
+        sys.exit(f"tbench: {error}")
     stop_sync = None
     if claude_subscription(manifest["arms"], manifest["model"]):
         # The mounted copy exists before any trial and follows every refresh.
@@ -1025,8 +1032,6 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
     def run_job(name: str) -> int:
         if STOPPING.is_set():
             return 128 + signal.SIGTERM
-        if job_done(run_dir / name):
-            return 0
         env = harbor_env()
         # Taken before this job's images are built, so its prune removes
         # exactly what this job pulled.
@@ -1050,6 +1055,9 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
                 env = {**env, EGRESS_ENV: "1" if egress_control_support() else "0"}
         except EgressProbeError as e:
             print(f"tbench: {name} not run: {e}", file=sys.stderr)
+            return 1
+        if error := check_run_binary(manifest, env):
+            print(f"tbench: {name} not run: {error}", file=sys.stderr)
             return 1
         code = harbor(["run", "-c", str(run_dir / f"{name}.json"), "--yes"], env)
         remove_trial_containers(trial_dirs(run_dir / name))
