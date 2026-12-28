@@ -339,8 +339,8 @@ Read these before quoting a number at anyone.
   projects named after a run's trials (including `infra-excluded/`) when a
   run or resume starts, after each job and when it ends. On Ctrl-C (SIGINT)
   or a stopped unit (SIGTERM), tbench stops starting jobs, cancels in-flight
-  Docker builds, and removes leftover trial containers and networks. Harbor
-  gets 10 seconds to respond to the original signal before tbench sends it
+  Docker builds, and removes leftover trial containers and networks. If
+  Harbor is still running after a 10-second grace period, tbench sends it
   SIGTERM. The run exits with 130 for SIGINT or 143 for SIGTERM; `tbench resume`
   continues it. `prepare` also cancels builds on either signal and returns the
   same exit status.
