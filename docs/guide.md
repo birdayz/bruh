@@ -150,6 +150,13 @@ detaching. Tools use the daemon's environment, not the attaching shell's.
 Automatic terminal reconnect and several host controls are not yet available;
 see [daemon behavior and limits](specs/daemon.md).
 
+### Configuration
+
+Copy the [minimal example](examples/config/minimal.yaml) to `~/.bruh/config.yaml`
+to select a provider and model. The [annotated reference](examples/config/reference.yaml)
+shows the built-in defaults and examples for optional sections. Copy only the
+sections you want to configure.
+
 `openai-compat` defaults to Ollama at `http://127.0.0.1:11434/v1`. Set
 `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `OPENAI_MODEL` for another compatible
 server. The API key is optional.
@@ -162,76 +169,27 @@ a successful response enters history or executes tools. Committed Items/tool
 activity and measured terminal failures still prevent replay. Eligible providers
 may offer one visible fallback stage after the primary budget is exhausted.
 Cancellation cancels the request/backoff, never starts another attempt.
-Configure this in `~/.bruh/config.yaml` (CLI/TUI and web):
-
-```yaml
-retry:
-  max_retries: 5         # additional attempts; 0 disables retries, maximum 100
-  backoff:
-    initial_ms: 200
-    max_ms: 30000  # local exponential cap; maximum 300000
-```
+Configure the retry count and local backoff in the
+[tools and script example](examples/config/tools-and-script.yaml).
 
 Compaction uses one summary request by default, preserving the conversation's
-system prompt, tools and history prefix for provider cache reuse. Cache hits are
-provider-controlled; generation still takes time. Select `strategy: chunked`
-for bounded summary requests, or `strategy: mask` to try previewing old tool
-results before summarizing. The same names select their blocks under `strategies`:
-
-```yaml
-compaction:
-  strategy: summary
-  trigger_percent: 80  # use trigger_tokens instead for an absolute threshold
-  strategies:
-    summary:
-      prompt: checkpoint
-      chars: 12000
-      structured_output: false
-    mask:
-      min_freed_percent: 30
-  checkpoint:
-    tail: {items: 32, bytes: 32768}
-  overrides:
-    - provider: {type: anthropic}
-      model: claude-sonnet-4-6
-      trigger_tokens: 100000
-      strategy: mask
-```
-
-[Strategy and checkpoint settings](specs/plugins.md#strategies) are optional.
-Overrides can replace a whole options block. Compaction preserves the latest
-instruction and newest exchange. A failed summary never silently switches
-engines. Structured output is opt-in because it can change prompt-cache behavior.
+system prompt, tools and history prefix for provider cache reuse. Use `chunked`
+for bounded summary requests, or `mask` to try previewing old tool results
+before summarizing. See the [compaction example](examples/config/compaction.yaml)
+for thresholds, checkpoint settings, and provider/model overrides. A failed
+summary never silently switches engines. Structured output is opt-in because it
+can change prompt-cache behavior.
 
 The TypeScript `script` tool checks source size and complexity before parsing.
 Scripts can also run child processes with Node's `node:child_process`
 (`exec`, `execFile`, `execSync`, `execFileSync`) and `node:util` `promisify`;
-each call is admitted and gated as the agent's `bash`. Configure its time and
-source budgets in `~/.bruh/config.yaml` (shown with defaults):
-
-```yaml
-script:
-  execution:
-    foreground:
-      wall_time_ms: 86400000  # caps foreground calls with an explicit timeout_ms
-    background:
-      wall_time_ms: 86400000  # caps background work, including auto-handoff
-  result_bytes: 32768      # model-facing result; the rest is saved to a file
-  max_calls: 100000        # host calls per script; a runaway-loop backstop
-  source:
-    bytes: 262144          # UTF-8 bytes, including whitespace
-    characters: 262144     # non-whitespace characters
-    lexical_units: 32768   # conservative units, not JavaScript tokens
-    delimiter_depth: 256   # nested parentheses, brackets and braces
-```
-
-All values must be positive integers; omitted fields use the defaults.
-Literal and comment contents also count toward these conservative checks.
-Raising limits permits more compiler work; the interpreter runs in-process, not
-in an OS sandbox. See [the script crate](../crates/script/README.md) for all
-configurable limits. Install the updated
-binary and restart existing processes once to pick up this configuration support;
-a running older binary does not acquire new code through config reloads.
+each call is admitted and gated as the agent's `bash`. The
+[tools and script example](examples/config/tools-and-script.yaml) shows how to
+change exposure, enable named text blocks, and set time and result budgets.
+Omitted limits keep their defaults; see the
+[configuration reference](examples/config/reference.yaml) for source and heap
+limits. Literal and comment contents count toward source limits. Raising limits
+permits more compiler work; the interpreter runs in-process, not in an OS sandbox.
 
 Compaction settings, retry policy and script time and source limits reload
 through the shared [component runtime](specs/configuration.md); the palette and
@@ -242,20 +200,8 @@ Unrelated edits do not reset compaction checkpoints. Startup-only sections repor
 
 Providers have a type and an instance name. Configure multiple accounts under
 their type and select an exact instance with `--provider type/name`, the TUI
-picker, or the web model selector:
-
-```yaml
-providers:
-  anthropic:
-    personal:
-      api_key: sk-ant-...   # or omit and set ANTHROPIC_API_KEY
-    work:
-      api_key: sk-ant-...
-      base_url: https://gateway.example/anthropic
-selection:
-  provider: {type: anthropic, name: personal}
-  model: claude-sonnet-4-6
-```
+picker, or the web model selector. See the [providers example](examples/config/providers.yaml)
+for named instances, credentials, and model selection.
 
 Provider references in config, sessions, agent settings and APIs are structured
 `{type, name}` objects; `type/name` is only the CLI/display spelling. Omitted
@@ -274,15 +220,9 @@ automatically. The
 [web UI](web.md#using-the-ui) offers the same data in its model popover.
 
 User and Bruh turns have full-width background colors, chosen from separate
-pools to avoid similar shades in adjacent blocks. Customize them in
-`~/.bruh/config.yaml` (these are the defaults):
-
-```yaml
-palette:
-  turns:
-    user: ['#24283b', '#183933', '#3d2436']
-    bruh: ['#141827', '#122316', '#2c181e']
-```
+pools to avoid similar shades in adjacent blocks. Customize the pools under
+`palette.turns`; the [configuration reference](examples/config/reference.yaml)
+has an example.
 
 Each human turn rotates the preferred starting point in both pools, skipping
 colors too similar to the neighboring block. If all candidates are similar, the
@@ -684,20 +624,9 @@ Tool approval: the model runs whatever it likes. WASM plugins.
 
 ## MCP servers
 
-Configure servers in `~/.bruh/config.yaml`. Each entry has exactly one transport:
-
-```yaml
-version: 1
-mcp:
-  local:
-    stdio:
-      command: your-mcp-server
-      args: []
-  weather:
-    http:
-      url: https://weather.example.com/mcp/v1/usa-national-weather-service
-      # headers: {Authorization: "Bearer your-provisioned-token"}
-```
+Use the [MCP example](examples/config/mcp.yaml) to add servers to
+`~/.bruh/config.yaml`. Choose exactly one transport per server: `stdio` starts
+an installed process; `http` connects to a service.
 
 Both transports use the official [`rmcp` Rust SDK](https://github.com/modelcontextprotocol/rust-sdk).
 HTTP means Streamable HTTP, not the older HTTP+SSE transport. HTTPS is required
