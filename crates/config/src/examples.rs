@@ -119,6 +119,7 @@ fn assert_fresh_compute_examples(config: &Config) {
                 );
                 assert!(
                     gce.snapshot.is_none()
+                        && gce.disk_bytes.is_none()
                         && gce.cpu_millis.is_none()
                         && gce.memory_bytes.is_none(),
                     "{name}: leave recorded values unset in the template"
