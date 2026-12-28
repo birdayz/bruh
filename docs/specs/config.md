@@ -199,6 +199,26 @@ the sign, and `LineNr` for the line-number gutter. A group entry takes `fg`,
 that group entirely, as `nvim_set_hl` does. Group names are not checked: a name
 no capture uses has no effect.
 
+### Full-screen colours
+
+The full-screen terminal (`--fullscreen`) draws Tokyo Night and adapts each
+frame to the terminal. `tui` says what to adapt to; `auto` (the default)
+detects it:
+
+```yaml
+tui:
+  theme: light      # auto | dark | light; auto asks the terminal (OSC 11)
+  colors: 256       # auto | truecolor | 256 | 16 | none
+```
+
+`BRUH_THEME` and `BRUH_COLORS` override these for one run; `colors` set here
+overrides `NO_COLOR`. On a light background the built-in colours, the syntax
+schemes included, are turned around in lightness. Every colour the `palette`
+section sets is drawn as written instead, so highlights chosen for a light
+terminal stay as chosen; fewer colours only approximate it. The `ansi`
+scheme's colours are the terminal's own and pass through unchanged. The
+inline terminal does not read `theme` or `colors`.
+
 **implemented.** A terminal reads the palette when it starts and keeps it: a
 change applies to the next terminal ([RFC 0037](../rfcs/0037-terminal-client.md#stage-2-as-built);
 until stage 2 the in-process terminal repainted live). A malformed colour or

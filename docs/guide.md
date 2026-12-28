@@ -111,8 +111,9 @@ sessions do not ask agents to publish sections automatically.
 
 Drag to copy via OSC 52, or press Alt-M to use your terminal's own selection.
 Colours follow the terminal: light backgrounds, 256 or 16 colours and
-`NO_COLOR` are detected; `BRUH_THEME=dark|light` and
-`BRUH_COLORS=truecolor|256|16|none` override.
+`NO_COLOR` are detected. `tui.theme` and `tui.colors` in the config, or
+`BRUH_THEME=dark|light` and `BRUH_COLORS=truecolor|256|16|none` for one run,
+override ([full-screen colours](specs/config.md#full-screen-colours)).
 Press F1 for the key map. The renderer is experimental: for sign-in, secrets,
 dictation or the full script call log, use inline. See the [renderer guide](../crates/tui-fullscreen-tachyonfx/README.md)
 for the remaining differences and scrollback options.
@@ -432,6 +433,8 @@ even while a response is streaming.
 tui:
   scrollback-items: 30          # 0 rewrites everything
   resize-scrollback: preserve   # default: rebuild; keeps earlier terminal history
+  theme: auto                   # --fullscreen only: auto | dark | light
+  colors: auto                  # --fullscreen only: auto | truecolor | 256 | 16 | none
 ```
 
 `preserve` only refits the live prompt; older transcript rows retain their original

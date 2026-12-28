@@ -83,6 +83,9 @@ pub enum Depth {
 pub struct Output {
     pub kind: Kind,
     pub depth: Depth,
+    /// Colours the user configured (`palette`), drawn as written: a light
+    /// page does not turn them around, only fewer colours approximate them.
+    pub kept: &'static [[u8; 3]],
 }
 
 static OUTPUT: OnceLock<Output> = OnceLock::new();
@@ -98,11 +101,11 @@ pub fn set_output(output: Output) {
     let _ = OUTPUT.set(output);
 }
 
-/// The colour depth from the environment, in order of authority:
-/// `BRUH_COLORS` (`truecolor`, `256`, `16`, `none`), `NO_COLOR`,
+/// The colour depth, in order of authority: `BRUH_COLORS` (`truecolor`,
+/// `256`, `16`, `none`), the configured `tui.colors`, `NO_COLOR`,
 /// `TERM=dumb`, `COLORTERM`, terminals known to have 24-bit colour, `TERM`.
 /// Anything unknown is 16 colours.
-pub fn depth_from(get: impl Fn(&str) -> Option<String>) -> Depth {
+pub fn depth_from(get: impl Fn(&str) -> Option<String>, configured: Option<Depth>) -> Depth {
     let set = |k: &str| get(k).filter(|v| !v.is_empty());
     match set("BRUH_COLORS").as_deref() {
         Some("truecolor" | "24bit") => return Depth::TrueColor,
@@ -110,6 +113,9 @@ pub fn depth_from(get: impl Fn(&str) -> Option<String>) -> Depth {
         Some("16") => return Depth::Ansi16,
         Some("none" | "0") => return Depth::None,
         _ => {}
+    }
+    if let Some(depth) = configured {
+        return depth;
     }
     if set("NO_COLOR").is_some() {
         return Depth::None;
@@ -143,13 +149,20 @@ pub fn depth_from(get: impl Fn(&str) -> Option<String>) -> Depth {
 }
 
 /// Dark or light: `BRUH_THEME` (`dark`, `light`; anything else is `auto`),
-/// then the background the terminal reported (OSC 11), then `COLORFGBG`,
-/// then dark.
-pub fn kind_from(get: impl Fn(&str) -> Option<String>, background: Option<[u8; 3]>) -> Kind {
+/// then the configured `tui.theme`, then the background the terminal
+/// reported (OSC 11), then `COLORFGBG`, then dark.
+pub fn kind_from(
+    get: impl Fn(&str) -> Option<String>,
+    configured: Option<Kind>,
+    background: Option<[u8; 3]>,
+) -> Kind {
     match get("BRUH_THEME").as_deref() {
         Some("dark") => return Kind::Dark,
         Some("light") => return Kind::Light,
         _ => {}
+    }
+    if let Some(kind) = configured {
+        return kind;
     }
     if let Some(rgb) = background {
         return if luminance(rgb) > 0.18 {
@@ -208,7 +221,7 @@ pub fn has_da1_reply(buf: &[u8]) -> bool {
 impl Output {
     /// Every cell of a finished frame, adapted to this terminal.
     pub fn apply(&self, buf: &mut Buffer) {
-        if *self == Output::default() {
+        if self.unchanged() {
             return;
         }
         for cell in buf.content.iter_mut() {
@@ -218,7 +231,7 @@ impl Output {
 
     /// A style written straight to the terminal (scrollback on exit).
     pub fn style(&self, style: Style) -> Style {
-        if *self == Output::default() {
+        if self.unchanged() {
             return style;
         }
         let mut cell = Cell::default();
@@ -230,6 +243,11 @@ impl Output {
             add_modifier: cell.modifier,
             ..style
         }
+    }
+
+    /// Dark and 24-bit: frames are drawn for that.
+    fn unchanged(&self) -> bool {
+        self.kind == Kind::Dark && self.depth == Depth::TrueColor
     }
 
     fn cell(&self, cell: &mut Cell) {
@@ -262,7 +280,7 @@ impl Output {
             return colour;
         };
         let mut lab = Lab::of([r, g, b]);
-        if self.kind == Kind::Light {
+        if self.kind == Kind::Light && !self.kept.contains(&[r, g, b]) {
             lab = lab.turned();
         }
         match self.depth {
@@ -488,6 +506,7 @@ mod tests {
             let o = Output {
                 kind,
                 depth: Depth::TrueColor,
+                ..Output::default()
             };
             for bg in [BG, PANEL, CARD, CODE] {
                 for (name, fg, min) in [
@@ -518,6 +537,7 @@ mod tests {
         let o = Output {
             kind: Kind::Light,
             depth: Depth::TrueColor,
+            ..Output::default()
         };
         assert!(luminance(shown(o, BG)) > 0.8);
         assert!(luminance(shown(o, TEXT)) < 0.05);
@@ -543,28 +563,28 @@ mod tests {
                     .map(|(_, v)| v.to_string())
             }
         };
-        assert_eq!(depth_from(env(&[])), Depth::Ansi16);
+        assert_eq!(depth_from(env(&[]), None), Depth::Ansi16);
         assert_eq!(
-            depth_from(env(&[("TERM", "xterm-256color")])),
+            depth_from(env(&[("TERM", "xterm-256color")]), None),
             Depth::Ansi256
         );
         assert_eq!(
-            depth_from(env(&[("TERM", "xterm-256color"), ("COLORTERM", "truecolor")])),
+            depth_from(env(&[("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]), None),
             Depth::TrueColor
         );
-        assert_eq!(depth_from(env(&[("TERM", "foot")])), Depth::TrueColor);
+        assert_eq!(depth_from(env(&[("TERM", "foot")]), None), Depth::TrueColor);
         assert_eq!(
-            depth_from(env(&[("COLORTERM", "truecolor"), ("NO_COLOR", "1")])),
+            depth_from(env(&[("COLORTERM", "truecolor"), ("NO_COLOR", "1")]), None),
             Depth::None
         );
         assert_eq!(
-            depth_from(env(&[("NO_COLOR", ""), ("COLORTERM", "24bit")])),
+            depth_from(env(&[("NO_COLOR", ""), ("COLORTERM", "24bit")]), None),
             Depth::TrueColor,
             "an empty NO_COLOR is unset"
         );
-        assert_eq!(depth_from(env(&[("TERM", "dumb")])), Depth::None);
+        assert_eq!(depth_from(env(&[("TERM", "dumb")]), None), Depth::None);
         assert_eq!(
-            depth_from(env(&[("NO_COLOR", "1"), ("BRUH_COLORS", "256")])),
+            depth_from(env(&[("NO_COLOR", "1"), ("BRUH_COLORS", "256")]), None),
             Depth::Ansi256
         );
     }
@@ -572,14 +592,56 @@ mod tests {
     #[test]
     fn kind_from_override_reply_or_colorfgbg() {
         let none = |_: &str| None;
-        assert_eq!(kind_from(none, None), Kind::Dark);
-        assert_eq!(kind_from(none, Some([250, 250, 245])), Kind::Light);
-        assert_eq!(kind_from(none, Some([30, 30, 40])), Kind::Dark);
+        assert_eq!(kind_from(none, None, None), Kind::Dark);
+        assert_eq!(kind_from(none, None, Some([250, 250, 245])), Kind::Light);
+        assert_eq!(kind_from(none, None, Some([30, 30, 40])), Kind::Dark);
         let fgbg = |v: &'static str| move |k: &str| (k == "COLORFGBG").then(|| v.to_string());
-        assert_eq!(kind_from(fgbg("0;15"), None), Kind::Light);
-        assert_eq!(kind_from(fgbg("15;default;0"), None), Kind::Dark);
+        assert_eq!(kind_from(fgbg("0;15"), None, None), Kind::Light);
+        assert_eq!(kind_from(fgbg("15;default;0"), None, None), Kind::Dark);
         let forced = |k: &str| (k == "BRUH_THEME").then(|| "light".to_string());
-        assert_eq!(kind_from(forced, Some([0, 0, 0])), Kind::Light);
+        assert_eq!(kind_from(forced, None, Some([0, 0, 0])), Kind::Light);
+    }
+
+    #[test]
+    fn configured_choices_yield_only_to_the_environment() {
+        let none = |_: &str| None;
+        assert_eq!(depth_from(none, Some(Depth::Ansi16)), Depth::Ansi16);
+        let no_color = |k: &str| (k == "NO_COLOR").then(|| "1".to_string());
+        assert_eq!(
+            depth_from(no_color, Some(Depth::TrueColor)),
+            Depth::TrueColor,
+            "an explicit setting beats NO_COLOR"
+        );
+        let forced = |k: &str| (k == "BRUH_COLORS").then(|| "none".to_string());
+        assert_eq!(depth_from(forced, Some(Depth::TrueColor)), Depth::None);
+        assert_eq!(
+            kind_from(none, Some(Kind::Light), Some([0, 0, 0])),
+            Kind::Light,
+            "the setting beats the terminal's reply"
+        );
+        let dark = |k: &str| (k == "BRUH_THEME").then(|| "dark".to_string());
+        assert_eq!(kind_from(dark, Some(Kind::Light), None), Kind::Dark);
+    }
+
+    #[test]
+    fn configured_colours_are_drawn_as_written_on_a_light_page() {
+        static KEPT: [[u8; 3]; 1] = [[0x7a, 0xa2, 0xf7]];
+        let o = Output {
+            kind: Kind::Light,
+            depth: Depth::TrueColor,
+            kept: &KEPT,
+        };
+        assert_eq!(shown(o, ACCENT), [0x7a, 0xa2, 0xf7]);
+        assert_ne!(shown(o, TEXT), rgb(TEXT), "the rest still turns");
+        let cube = Output {
+            depth: Depth::Ansi256,
+            ..o
+        };
+        assert_eq!(
+            cube.colour(ACCENT, false, false),
+            Color::Indexed(ansi256([0x7a, 0xa2, 0xf7])),
+            "approximated, not turned"
+        );
     }
 
     #[test]
@@ -602,6 +664,7 @@ mod tests {
         let o = |depth| Output {
             kind: Kind::Dark,
             depth,
+            ..Output::default()
         };
         assert_eq!(ansi256([0, 0, 0]), 16);
         assert_eq!(ansi256([255, 255, 255]), 231);
@@ -628,6 +691,7 @@ mod tests {
         let light = Output {
             kind: Kind::Light,
             depth: Depth::Ansi16,
+            ..Output::default()
         };
         assert_eq!(light.colour(ERR, false, false), Color::Red);
         assert_eq!(light.colour(SELECT, true, false), Color::LightBlue);
@@ -638,6 +702,7 @@ mod tests {
         let o = Output {
             kind: Kind::Dark,
             depth: Depth::None,
+            ..Output::default()
         };
         let mut buf = Buffer::empty(ratatui::layout::Rect::new(0, 0, 3, 1));
         buf[(0, 0)].set_fg(TEXT).set_bg(SELECT);

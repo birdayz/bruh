@@ -80,20 +80,23 @@ pub fn report_panics() {
     }
 }
 
-/// The terminal's colours: its depth from the environment and, unless
-/// `BRUH_THEME` says, whether its background is light, asked before
+/// The terminal's colours: its depth and, unless `BRUH_THEME` or the
+/// configuration says, whether its background is light, asked before
 /// anything else reads the terminal.
-fn detect_output() {
+fn detect_output(colours: crate::Colours) {
     let env = |k: &str| std::env::var(k).ok();
-    let forced = matches!(env("BRUH_THEME").as_deref(), Some("dark" | "light"));
+    let forced = colours.theme.is_some()
+        || matches!(env("BRUH_THEME").as_deref(), Some("dark" | "light"));
     let background = if forced {
         None
     } else {
         query_background(Duration::from_millis(250))
     };
     theme::set_output(theme::Output {
-        kind: theme::kind_from(env, background),
-        depth: theme::depth_from(env),
+        kind: theme::kind_from(env, colours.theme, background),
+        depth: theme::depth_from(env, colours.depth),
+        // Once a process: the palette a terminal starts with is the one it keeps.
+        kept: colours.kept.leak(),
     });
 }
 
@@ -176,9 +179,9 @@ fn restore(enhanced: bool) {
 }
 
 impl Guard {
-    pub fn enter() -> Result<Self> {
+    pub fn enter(colours: crate::Colours) -> Result<Self> {
         hold_panics();
-        detect_output();
+        detect_output(colours);
         let guard = Guard {
             enhanced: false,
             report_later: false,

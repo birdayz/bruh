@@ -185,6 +185,7 @@ fn check(file: &str, actual: String) {
 const DARK: Output = Output {
     kind: Kind::Dark,
     depth: Depth::TrueColor,
+    kept: &[],
 };
 
 fn name(output: Output) -> String {
@@ -213,7 +214,11 @@ fn every_scene_at_two_sizes() {
 fn the_conversation_on_every_kind_of_terminal() {
     for kind in [Kind::Dark, Kind::Light] {
         for depth in [Depth::TrueColor, Depth::Ansi256, Depth::Ansi16, Depth::None] {
-            let output = Output { kind, depth };
+            let output = Output {
+                kind,
+                depth,
+                kept: &[],
+            };
             if output == DARK {
                 continue;
             }
@@ -235,6 +240,7 @@ fn reduced_colour_frames_stay_in_their_palette() {
             Output {
                 kind: Kind::Dark,
                 depth: Depth::None,
+                kept: &[],
             },
             80,
             24,
@@ -251,6 +257,7 @@ fn reduced_colour_frames_stay_in_their_palette() {
                 Output {
                     kind,
                     depth: Depth::Ansi16,
+                    kept: &[],
                 },
                 80,
                 24,
@@ -265,6 +272,7 @@ fn reduced_colour_frames_stay_in_their_palette() {
                 Output {
                     kind,
                     depth: Depth::Ansi256,
+                    kept: &[],
                 },
                 80,
                 24,
@@ -289,6 +297,7 @@ fn tiny_and_odd_sizes_never_panic() {
                     Output {
                         kind: Kind::Light,
                         depth,
+                        kept: &[],
                     },
                     w,
                     h,

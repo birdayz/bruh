@@ -721,6 +721,73 @@ pub struct Tui {
     /// scrollback; 0 writes them all.
     #[serde(skip_serializing_if = "Tui::is_default_items")]
     pub scrollback_items: usize,
+    /// The full-screen terminal's background; `auto` asks the terminal.
+    #[serde(skip_serializing_if = "is_auto")]
+    pub theme: TuiTheme,
+    /// The colours the full-screen terminal draws with; `auto` reads the
+    /// environment.
+    #[serde(skip_serializing_if = "is_auto")]
+    pub colors: TuiColors,
+}
+
+fn is_auto<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TuiTheme {
+    #[default]
+    Auto,
+    Dark,
+    Light,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "ColorsShape")]
+pub enum TuiColors {
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "truecolor")]
+    TrueColor,
+    #[serde(rename = "256")]
+    Ansi256,
+    #[serde(rename = "16")]
+    Ansi16,
+    #[serde(rename = "none")]
+    None,
+}
+
+/// `colors: 256` is a number in YAML, `colors: "256"` a string: both.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ColorsShape {
+    Number(u64),
+    Name(String),
+}
+
+impl TryFrom<ColorsShape> for TuiColors {
+    type Error = String;
+
+    fn try_from(shape: ColorsShape) -> Result<Self, String> {
+        let name = match shape {
+            ColorsShape::Number(n) => n.to_string(),
+            ColorsShape::Name(name) => name,
+        };
+        Ok(match name.as_str() {
+            "auto" => Self::Auto,
+            "truecolor" => Self::TrueColor,
+            "256" => Self::Ansi256,
+            "16" => Self::Ansi16,
+            "none" => Self::None,
+            other => {
+                return Err(format!(
+                    "unknown colors `{other}`; one of auto, truecolor, 256, 16, none"
+                ));
+            }
+        })
+    }
 }
 
 impl Default for Tui {
@@ -728,6 +795,8 @@ impl Default for Tui {
         Self {
             resize_scrollback: ResizeScrollback::default(),
             scrollback_items: Self::DEFAULT_ITEMS,
+            theme: TuiTheme::default(),
+            colors: TuiColors::default(),
         }
     }
 }
@@ -2961,6 +3030,29 @@ mod tests {
                 .contains("scrollback-items")
         );
         assert!(serde_yaml::from_str::<Config>("tui: {scrollback-items: -1}").is_err());
+    }
+
+    #[test]
+    fn tui_theme_and_colors_default_to_auto_and_round_trip() {
+        let default: Config = serde_yaml::from_str("version: 1\n").unwrap();
+        assert_eq!(default.tui.theme, TuiTheme::Auto);
+        assert_eq!(default.tui.colors, TuiColors::Auto);
+        assert!(!serde_yaml::to_string(&default).unwrap().contains("theme"));
+        let set: Config = serde_yaml::from_str("tui:\n  theme: light\n  colors: 256\n").unwrap();
+        assert_eq!(set.tui.theme, TuiTheme::Light);
+        assert_eq!(set.tui.colors, TuiColors::Ansi256);
+        let saved = serde_yaml::to_string(&set).unwrap();
+        assert_eq!(serde_yaml::from_str::<Config>(&saved).unwrap(), set, "{saved}");
+        for (text, colors) in [
+            ("\"16\"", TuiColors::Ansi16),
+            ("truecolor", TuiColors::TrueColor),
+            ("none", TuiColors::None),
+        ] {
+            let parsed: Config = serde_yaml::from_str(&format!("tui: {{colors: {text}}}")).unwrap();
+            assert_eq!(parsed.tui.colors, colors);
+        }
+        assert!(serde_yaml::from_str::<Config>("tui: {colors: 8}").is_err());
+        assert!(serde_yaml::from_str::<Config>("tui: {theme: solarized}").is_err());
     }
 
     #[test]

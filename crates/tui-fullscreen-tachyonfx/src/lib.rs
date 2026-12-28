@@ -35,6 +35,19 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
 use app::{Action, App, Seed};
+pub use theme::{Depth, Kind as Theme};
+
+/// The colours the configuration asks for (`tui.theme`, `tui.colors`,
+/// `palette`); `BRUH_THEME` and `BRUH_COLORS` still win, and what is left
+/// unset is detected.
+#[derive(Clone, Debug, Default)]
+pub struct Colours {
+    pub theme: Option<Theme>,
+    pub depth: Option<Depth>,
+    /// Every colour the palette configures: drawn as written, never turned
+    /// around for a light background.
+    pub kept: Vec<[u8; 3]>,
+}
 
 /// The shortest time between two frames of streamed output: 60 a second.
 /// Keys and mouse draw at once.
@@ -353,8 +366,8 @@ pub struct Screen {
 
 /// Paint before the conversation opens. The next frame reuses the same terminal
 /// buffers, so only the newly available content needs painting.
-pub fn early_frame() -> Result<Screen> {
-    let guard = term::Guard::enter()?;
+pub fn early_frame(colours: Colours) -> Result<Screen> {
+    let guard = term::Guard::enter(colours)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
     terminal.clear()?;
     let mut app = App::new(Seed {

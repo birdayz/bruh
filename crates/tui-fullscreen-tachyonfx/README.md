@@ -47,14 +47,16 @@ Everything is drawn in Tokyo Night's dark 24-bit colours (`theme.rs`);
 the finished frame, and the scrollback written on exit, are then adapted
 to the terminal (`theme::Output`), detected once before the first frame:
 
-- **Light or dark**: `BRUH_THEME=dark|light`, else the background the
+- **Light or dark**: `BRUH_THEME=dark|light`, else `tui.theme` in the
+  config, else the background the
   terminal reports (OSC 11, followed by DA1 so a terminal that ignores it
   costs one round trip; at most 250 ms), else `COLORFGBG`, else dark. On a
   light background every colour keeps its hue and chroma and has its Oklab
   lightness turned around, so the page is light, text dark, and fades still
   run between the same roles. Unit tests hold text roles to WCAG AA on
   every surface in both themes.
-- **Depth**: `BRUH_COLORS=truecolor|256|16|none`, else `NO_COLOR` and
+- **Depth**: `BRUH_COLORS=truecolor|256|16|none`, else `tui.colors`, else
+  `NO_COLOR` and
   `TERM=dumb` (none), `COLORTERM`, terminals known to have 24-bit colour,
   `TERM` (`256`), else 16. 256 colours use the cube and grey ramp, never
   the themed 0–15. 16 colours use the terminal's own text and background
@@ -63,6 +65,8 @@ to the terminal (`theme::Output`), detected once before the first frame:
   is drawn in reverse video.
 
 Named and indexed colours are the terminal's already and pass through.
+Colours the `palette` section configures are drawn as written on a light
+background (`Output::kept`), only approximated with fewer colours.
 
 ## Panics
 
