@@ -847,6 +847,8 @@ async fn protect(
     }));
     response
 }
+/// How long a sign-in lasts, in seconds: 400 days, the longest browsers keep a cookie.
+const SESSION_MAX_AGE: u64 = 400 * 24 * 60 * 60;
 async fn login(State(server): State<Arc<Server>>, headers: HeaderMap) -> HttpResult<Response> {
     let token = headers
         .get("authorization")
@@ -863,8 +865,11 @@ async fn login(State(server): State<Arc<Server>>, headers: HeaderMap) -> HttpRes
         .get("origin")
         .and_then(|h| h.to_str().ok())
         .is_some_and(|o| o.starts_with("https://"));
+    // A lasting cookie, not a session cookie: a phone's browser restored after
+    // the system ended it in the background drops session cookies, and with
+    // them the sign-in. The access key itself does not expire.
     let cookie = format!(
-        "bruh-session={}; Path=/; HttpOnly; SameSite=Strict{}",
+        "bruh-session={}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_MAX_AGE}{}",
         server.options.token,
         if secure { "; Secure" } else { "" }
     );

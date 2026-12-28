@@ -49,6 +49,7 @@ let container: HTMLDivElement;
 beforeEach(() => {
   sessions.length = 0;
   unavailable = null;
+  localStorage.clear();
   sessionStorage.clear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class {
@@ -90,7 +91,7 @@ const box = () => container.querySelector<HTMLTextAreaElement>("textarea")!;
 const mic = () => container.querySelector<HTMLButtonElement>(".mic-button")!;
 
 it("puts dictated text at the caret, replacing itself until it is final", async () => {
-  sessionStorage.setItem("bruh-draft-dictation-test", "Fix this please");
+  localStorage.setItem("bruh-draft-dictation-test", "Fix this please");
   await act(async () => root.render(<Composer {...props()} />));
   box().setSelectionRange("Fix this".length, "Fix this".length);
   await act(async () => mic().click());
@@ -113,7 +114,7 @@ it("puts dictated text at the caret, replacing itself until it is final", async 
   await act(async () => session.handlers.onDone("und dann den Test."));
   expect(box().value).toBe("Fix this und dann den Test. please");
   expect(box().readOnly).toBe(false);
-  expect(sessionStorage.getItem("bruh-draft-dictation-test")).toBe("Fix this und dann den Test. please");
+  expect(localStorage.getItem("bruh-draft-dictation-test")).toBe("Fix this und dann den Test. please");
 });
 
 it("sends once the final text is in when Enter stops the dictation", async () => {

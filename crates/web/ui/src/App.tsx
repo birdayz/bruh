@@ -722,9 +722,9 @@ export default function App() {
                   update.value.sessionSwitch.targetConversationId
                 ) {
                   const targetId = update.value.sessionSwitch.targetConversationId;
-                  const oldDraft = sessionStorage.getItem(`bruh-draft-${conversation}`);
-                  if (oldDraft && !sessionStorage.getItem(`bruh-draft-${targetId}`)) {
-                    sessionStorage.setItem(`bruh-draft-${targetId}`, oldDraft);
+                  const oldDraft = localStorage.getItem(`bruh-draft-${conversation}`);
+                  if (oldDraft && !localStorage.getItem(`bruh-draft-${targetId}`)) {
+                    localStorage.setItem(`bruh-draft-${targetId}`, oldDraft);
                   }
                   replaceAddress.current = true;
                   setViewing(null);
@@ -793,9 +793,9 @@ export default function App() {
                 const sw: SessionSwitch = update.value;
                 if (sw.state === SessionSwitchState.SWITCHED && sw.targetConversationId) {
                   const targetId = sw.targetConversationId;
-                  const oldDraft = sessionStorage.getItem(`bruh-draft-${conversation}`);
-                  if (oldDraft && !sessionStorage.getItem(`bruh-draft-${targetId}`)) {
-                    sessionStorage.setItem(`bruh-draft-${targetId}`, oldDraft);
+                  const oldDraft = localStorage.getItem(`bruh-draft-${conversation}`);
+                  if (oldDraft && !localStorage.getItem(`bruh-draft-${targetId}`)) {
+                    localStorage.setItem(`bruh-draft-${targetId}`, oldDraft);
                   }
                   flush();
                   replaceAddress.current = true;

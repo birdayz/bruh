@@ -480,8 +480,8 @@ it("marks a commit card pushed when a later call's push sent it", async () => {
 });
 
 it("watches a fresh conversation and keeps each chat's draft but not its attachments", async () => {
-  sessionStorage.setItem("bruh-draft-new-1", "First chat draft");
-  sessionStorage.setItem("bruh-draft-new-2", "Second chat draft");
+  localStorage.setItem("bruh-draft-new-1", "First chat draft");
+  localStorage.setItem("bruh-draft-new-2", "Second chat draft");
   await renderNew();
   expect(live().map((s) => s.id)).toEqual(["new-1"]);
   expect(window.location.pathname).toBe("/c/new-1");
@@ -574,7 +574,7 @@ it.each([
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], shouldAdvanceTime: true });
   try {
     window.history.replaceState(null, "", "/c/saved");
-    sessionStorage.setItem("bruh-draft-saved", "Continue");
+    localStorage.setItem("bruh-draft-saved", "Continue");
     await act(async () => root.render(<App />));
     await settle();
     expect(live().map(stream => stream.id)).toEqual(["saved"]);
@@ -1081,7 +1081,7 @@ it("closes the list stream when unmounting", async () => {
 });
 
 it("forks while generating with a fresh composer and without sending or stopping", async () => {
-  sessionStorage.setItem("bruh-draft-new-1", "Unsent source thought");
+  localStorage.setItem("bruh-draft-new-1", "Unsent source thought");
   await renderNew();
   await snapshot([{ status: status("root", { state: AgentState.RUNNING }) }]);
   const fork = container.querySelector<HTMLButtonElement>('[aria-label="Fork conversation"]')!;
@@ -1101,7 +1101,7 @@ it("forks while generating with a fresh composer and without sending or stopping
   expect(live().map((stream) => stream.id)).toEqual(["fork-1"]);
   await snapshot();
   expect(container.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("");
-  expect(sessionStorage.getItem("bruh-draft-new-1")).toBe("Unsent source thought");
+  expect(localStorage.getItem("bruh-draft-new-1")).toBe("Unsent source thought");
   expect(vi.mocked(client.send).mock.calls.length).toBe(sends);
   expect(vi.mocked(client.stop).mock.calls.length).toBe(stops);
   expect(container.querySelector(".connection-banner")?.textContent).toContain("committed publication 7 (11 records)");
@@ -1147,7 +1147,7 @@ it("reuses the persisted fork key after a lost response", async () => {
 
 it("wakes offline backoff immediately on online or composer input and enables sending as soon as snapshot arrives", async () => {
   window.history.replaceState(null, "", "/c/saved");
-  sessionStorage.setItem("bruh-draft-saved", "ready to send");
+  localStorage.setItem("bruh-draft-saved", "ready to send");
   await act(async () => root.render(<App />));
   await settle();
   expect(live().map((s) => s.id)).toEqual(["saved"]);
@@ -1194,7 +1194,7 @@ it("keeps a slow restore read-only while heartbeats arrive before its first snap
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], shouldAdvanceTime: true });
   try {
     window.history.replaceState(null, "", "/c/large");
-    sessionStorage.setItem("bruh-draft-large", "Continue");
+    localStorage.setItem("bruh-draft-large", "Continue");
     await act(async () => root.render(<App />));
     await settle();
     const [stream] = live();
@@ -1290,12 +1290,12 @@ function seedTranscript(children: ReturnType<typeof create<typeof AgentSchema>>[
   }));
   cachedRows.set("saved", log.encode()!);
   window.history.replaceState(null, "", "/c/saved");
-  sessionStorage.setItem("bruh-draft-saved", "Continue");
+  localStorage.setItem("bruh-draft-saved", "Continue");
 }
 
 it("shows restore progress through authentication, cache reads and the first live snapshot", async () => {
   window.history.replaceState(null, "", "/c/saved");
-  sessionStorage.setItem("bruh-draft-saved", "Continue");
+  localStorage.setItem("bruh-draft-saved", "Continue");
   let authenticate!: (value: { cwd: string; maxUploadBytes: bigint }) => void;
   let readCache!: (value: undefined) => void;
   vi.mocked(client.getAccount).mockImplementationOnce(() => new Promise(resolve => { authenticate = value => resolve({ ...value, $typeName: "bruh.web.v1.GetAccountResponse" }); }));
@@ -2405,7 +2405,7 @@ it("keeps what is typed for the page out of the chat when the phone's sheet open
     });
     await settle();
     expect(composer.value).toBe("");
-    expect(sessionStorage.getItem("bruh-draft-saved")).toBeNull();
+    expect(localStorage.getItem("bruh-draft-saved")).toBeNull();
     const typed = vi.mocked(binaryClient.browserInput).mock.calls.flatMap(([request]) =>
       (request as { events: { kind: { case: string; value: unknown } }[] }).events.map((e) => e.kind),
     );
@@ -2615,7 +2615,7 @@ it("shows reverse 10s switch countdown after 300ms guard, supports Switch now, a
   });
   try {
     window.history.replaceState(null, "", "/c/src-chat");
-    sessionStorage.setItem("bruh-draft-src-chat", "carry me");
+    localStorage.setItem("bruh-draft-src-chat", "carry me");
     await act(async () => root.render(<App />));
     await settle();
     await snapshot([
@@ -2668,7 +2668,7 @@ it("shows reverse 10s switch countdown after 300ms guard, supports Switch now, a
     await settle();
     expect(window.location.pathname).toBe("/c/dst-chat");
     expect(replaceSpy).toHaveBeenCalled();
-    expect(sessionStorage.getItem("bruh-draft-dst-chat")).toBe("carry me");
+    expect(localStorage.getItem("bruh-draft-dst-chat")).toBe("carry me");
     expect(live().map((s) => s.id)).toEqual(["dst-chat"]);
     replaceSpy.mockRestore();
   } finally {
