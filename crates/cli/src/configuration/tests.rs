@@ -785,7 +785,10 @@ async fn a_running_multirequest_compaction_pins_its_engine_until_the_next_operat
     });
     timeout(fixture.entered.notified()).await;
     let mut next = Config::default();
-    next.compaction.structured_output = true;
+    next.compaction.strategies.summary = Some(compaction::SummarySettings {
+        structured_output: true,
+        ..Default::default()
+    });
     loader.publish(next);
     hub.handle().settle().await.unwrap();
     timeout(components.runtime.settle(&hub.handle()))
