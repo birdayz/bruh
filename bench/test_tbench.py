@@ -432,69 +432,97 @@ class Execute(unittest.TestCase):
             self.assertEqual(sorted(c.args[0].name for c in prune.call_args_list), ["job-01", "job-02"])
 
 
-    def test_pruning_waits_for_the_other_lanes_ready_build(self):
+    def test_ready_build_and_prune_never_overlap_across_lanes(self):
         import threading
 
-        with tempfile.TemporaryDirectory() as tmp:
-            run = Path(tmp)
-            jobs = ["job-01", "job-02"]
-            (run / "manifest.json").write_text(json.dumps({
-                "jobs": jobs, "ready": True, "lanes": 2, "suite": "full", "model": "m",
-                "effort": "medium", "attempts": 1, "source": {"commit": "abc"},
-                "dataset": {"name": "tb", "version": "sha256:x"}, "arms": {}}))
-            dirs = {}
-            for i, job in enumerate(jobs):
-                (run / f"{job}.json").write_text(json.dumps({"datasets": [{"task_names": [job]}]}))
-                dirs[job] = task = run / f"task-{i}"
-                task.mkdir()
-                (task / "task.toml").write_text(f'[environment]\ndocker_image = "base:{i}"\n')
-            events = []
-            first_trial = threading.Event()
-            building = threading.Event()
-            pruning = threading.Event()
-            recipe = tbench.recipe([])
+        for stage in ("trial", "cache prune"):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as tmp:
+                run = Path(tmp)
+                jobs = ["job-01", "job-02"]
+                (run / "manifest.json").write_text(json.dumps({
+                    "jobs": jobs, "ready": True, "lanes": 2, "suite": "full", "model": "m",
+                    "effort": "medium", "attempts": 1, "source": {"commit": "abc"},
+                    "dataset": {"name": "tb", "version": "sha256:x"}, "arms": {}}))
+                dirs = {}
+                for i, job in enumerate(jobs):
+                    (run / f"{job}.json").write_text(json.dumps({"datasets": [{"task_names": [job]}]}))
+                    dirs[job] = task = run / f"task-{i}"
+                    task.mkdir()
+                    (task / "task.toml").write_text(f'[environment]\ndocker_image = "base:{i}"\n')
+                events = []
+                first_stage = threading.Event()
+                building = threading.Event()
+                contended = threading.Event()
+                lock = threading.Lock()
+                recipe = tbench.recipe([])
 
-            def inspect(ref, fmt):
-                if 'tbench.recipe' in fmt:
-                    return recipe if ref.endswith(":0") else None
-                return "sha"
+                class ObservedLock:
+                    def __enter__(self):
+                        if not lock.acquire(blocking=False):
+                            contended.set()
+                            lock.acquire()
 
-            def dataset_tasks(dataset, env, tasks):
-                if tasks == [jobs[1]]:
-                    self.assertTrue(first_trial.wait(5))
-                return dirs
+                    def __exit__(self, *exc):
+                        lock.release()
 
-            def harbor(args, env):
-                if Path(args[2]).stem == jobs[0]:
-                    first_trial.set()
-                    self.assertTrue(building.wait(5))
-                return 0
+                def inspect(ref, fmt):
+                    if 'tbench.recipe' in fmt:
+                        return recipe if stage == "trial" and ref.endswith(":0") else None
+                    return "sha"
 
-            def build(cmd, timeout):
-                building.set()
-                # Lane 1 just ended its trials. Give it a chance to prune while
-                # lane 2 is still building; the prune must wait for this return.
-                pruning.wait(0.25)
-                events.append("build done")
-                return tbench.subprocess.CompletedProcess(cmd, 0, "", "")
+                def dataset_tasks(dataset, env, tasks):
+                    if tasks == [jobs[1]]:
+                        self.assertTrue(first_stage.wait(5))
+                    return dirs
 
-            def prune(job_dir, before):
-                events.append(f"task prune {job_dir.name}")
-                pruning.set()
+                def harbor(args, env):
+                    if stage == "trial" and Path(args[2]).stem == jobs[0]:
+                        first_stage.set()
+                        self.assertTrue(building.wait(5))
+                    return 0
 
-            with mock.patch.object(tbench, "dataset_tasks", side_effect=dataset_tasks), \
-                 mock.patch.object(tbench, "claude_versions", return_value=[]), \
-                 mock.patch.object(tbench, "docker_inspect", side_effect=inspect), \
-                 mock.patch.object(tbench, "run_docker_group", side_effect=build), \
-                 mock.patch.object(tbench, "harbor", side_effect=harbor), \
-                 mock.patch.object(tbench, "docker_images", return_value={}), \
-                 mock.patch.object(tbench, "prune", side_effect=prune), \
-                 mock.patch.object(tbench, "prune_ready", side_effect=lambda *args: events.append("ready prune")), \
-                 mock.patch.object(tbench, "prune_build_cache", side_effect=lambda: events.append("cache prune")), \
-                 mock.patch.object(tbench, "append_ledger"):
-                self.assertEqual(tbench.execute(run, True), 0)
-            self.assertEqual(events[:2], ["build done", "cache prune"])
-            self.assertCountEqual(events[2:], [f"task prune {job}" for job in jobs] + ["ready prune"] * 2)
+                def build(cmd, timeout):
+                    self.assertTrue(lock.locked())
+                    if stage == "trial":
+                        building.set()
+                        self.assertTrue(contended.wait(5), "trial lane never tried to acquire the image lock")
+                    events.append("build done")
+                    return tbench.subprocess.CompletedProcess(cmd, 0, "", "")
+
+                def cache_prune():
+                    self.assertTrue(lock.locked())
+                    if stage == "cache prune" and not first_stage.is_set():
+                        first_stage.set()
+                        self.assertTrue(contended.wait(5), "second lane never tried to acquire the image lock")
+                    events.append("cache prune")
+
+                def prune(job_dir, before):
+                    self.assertTrue(lock.locked())
+                    events.append(f"task prune {job_dir.name}")
+
+                def ready_prune(images, before):
+                    self.assertTrue(lock.locked())
+                    events.append("ready prune")
+                    if stage == "trial" and images == [tbench.ready_name("base:0")]:
+                        raise tbench.subprocess.TimeoutExpired(["docker", "image", "rm"], 120)
+
+                with mock.patch.object(tbench, "READY_IMAGE_LOCK", ObservedLock()), \
+                     mock.patch.object(tbench, "dataset_tasks", side_effect=dataset_tasks), \
+                     mock.patch.object(tbench, "claude_versions", return_value=[]), \
+                     mock.patch.object(tbench, "docker_inspect", side_effect=inspect), \
+                     mock.patch.object(tbench, "run_docker_group", side_effect=build), \
+                     mock.patch.object(tbench, "harbor", side_effect=harbor), \
+                     mock.patch.object(tbench, "docker_images", return_value={}), \
+                     mock.patch.object(tbench, "prune", side_effect=prune), \
+                     mock.patch.object(tbench, "prune_ready", side_effect=ready_prune), \
+                     mock.patch.object(tbench, "prune_build_cache", side_effect=cache_prune), \
+                     mock.patch.object(tbench, "append_ledger"):
+                    self.assertEqual(tbench.execute(run, True), 0)
+                self.assertEqual(events[:2], ["build done", "cache prune"])
+                expected = [f"task prune {job}" for job in jobs] + ["ready prune"] * 2
+                if stage == "cache prune":
+                    expected += ["build done", "cache prune"]
+                self.assertCountEqual(events[2:], expected)
 
 
     def test_resume_checks_the_recorded_binary_before_launching_pending_jobs(self):
@@ -690,30 +718,43 @@ class Execute(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in job.iterdir()), ["b__1", "c__1"])
 
 
-    def test_a_job_whose_image_will_not_build_does_not_stop_the_others(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            run = Path(tmp)
-            (run / "manifest.json").write_text(json.dumps({
-                "jobs": ["job-01", "job-02"], "ready": True, "ready_images": None, "suite": "full", "model": "m",
-                "effort": "medium", "attempts": 1, "source": {"commit": "abc"},
-                "dataset": {"name": "tb", "version": "sha256:x"}, "arms": {}}))
-            for name in ("job-01", "job-02"):
-                (run / f"{name}.json").write_text(json.dumps({"datasets": [{"task_names": [f"tb/{name}"]}]}))
-            ready = {"recipe": "r", "images": {}}
+    def test_a_job_whose_build_times_out_does_not_stop_the_others(self):
+        for second_timeout in (True, False):
+            with self.subTest(second_timeout=second_timeout), tempfile.TemporaryDirectory() as tmp:
+                run = Path(tmp)
+                (run / "manifest.json").write_text(json.dumps({
+                    "jobs": ["job-01", "job-02"], "ready": True, "ready_images": None, "suite": "full", "model": "m",
+                    "effort": "medium", "attempts": 1, "source": {"commit": "abc"},
+                    "dataset": {"name": "tb", "version": "sha256:x"}, "arms": {}}))
+                dirs = {}
+                for i, name in enumerate(("job-01", "job-02")):
+                    (run / f"{name}.json").write_text(json.dumps({"datasets": [{"task_names": [name]}]}))
+                    dirs[name] = task = run / f"task-{i}"
+                    task.mkdir()
+                    (task / "task.toml").write_text(f'[environment]\ndocker_image = "base:{i}"\n')
+                recipe = tbench.recipe([])
 
-            def prepare(plan, tasks, env, parallel):
-                if tasks == ["job-01"]:
-                    return tbench.build_with_timeout_retry(["docker", "build"], "ready:x")
-                return ready
-            with mock.patch.object(tbench, "prepare_images", side_effect=prepare), \
-                 mock.patch.object(tbench, "harbor", return_value=0) as harbor, \
-                 mock.patch.object(tbench, "run_docker_group", side_effect=tbench.subprocess.TimeoutExpired(
-                     ["docker", "build"], 900)) as build, \
-                 mock.patch.object(tbench, "docker_images", return_value={}), \
-                 mock.patch.object(tbench, "append_ledger"):
-                self.assertEqual(tbench.execute(run, False), 1)
-            self.assertEqual(build.call_count, 2)
-            self.assertEqual([c.args[0][2] for c in harbor.call_args_list], [str(run / "job-02.json")])
+                def inspect(ref, fmt):
+                    return (recipe if ref.endswith(":1") else None) if 'tbench.recipe' in fmt else "sha"
+
+                timeout = tbench.subprocess.TimeoutExpired(["docker", "build"], 900)
+                retry = timeout if second_timeout else tbench.subprocess.CompletedProcess([], 1, "", "bad mirror")
+                with mock.patch.object(tbench, "dataset_tasks", return_value=dirs), \
+                     mock.patch.object(tbench, "claude_versions", return_value=[]), \
+                     mock.patch.object(tbench, "docker_inspect", side_effect=inspect), \
+                     mock.patch.object(tbench.subprocess, "run") as docker, \
+                     mock.patch.object(tbench, "run_docker_group", side_effect=[timeout, retry]) as build, \
+                     mock.patch.object(tbench, "harbor", return_value=0) as harbor, \
+                     mock.patch.object(tbench, "docker_images", return_value={}), \
+                     mock.patch.object(tbench, "append_ledger"):
+                    self.assertEqual(tbench.execute(run, False), 1)
+                docker.assert_not_called()  # No fallback tag.
+                self.assertEqual(build.call_count, 2)
+                self.assertEqual(build.call_args_list[0], build.call_args_list[1])
+                command, budget = build.call_args.args
+                self.assertEqual(budget, 15 * 60)
+                self.assertEqual(command[:5], ["docker", "build", "-q", "-t", tbench.ready_name("base:0")])
+                self.assertEqual([c.args[0][2] for c in harbor.call_args_list], [str(run / "job-02.json")])
 
 
 class ReadyBuildTimeout(unittest.TestCase):
@@ -735,15 +776,23 @@ from pathlib import Path
 with open(sys.argv[2], 'w') as file:
     fcntl.flock(file, fcntl.LOCK_EX)
     Path(sys.argv[1]).touch()
-    time.sleep(8)
+    time.sleep(30)
 ''', str(marker), lock])
     # Exit before the grandchild, like a CLI that leaves its plugin's pipes open.
 """, str(Path(tmp) / "first"), str(Path(tmp) / "lock")]
-            with mock.patch.object(tbench, "READY_BUILD_TIMEOUT", 1), mock.patch("sys.stderr") as stderr:
-                started = time.monotonic()
+            # Advance the runner's clock only after the grandchild holds the
+            # lock. Later clock reads stay advanced for the retry's new budget.
+            fired = False
+
+            def clock():
+                nonlocal fired
+                fired |= Path(tmp, "first").exists()
+                return time.monotonic() + (60 if fired else 0)
+
+            with mock.patch.object(tbench, "time", mock.Mock(monotonic=clock)), \
+                 mock.patch.object(tbench, "READY_BUILD_TIMEOUT", 10), mock.patch("sys.stderr") as stderr:
                 done = tbench.build_with_timeout_retry(command, "ready:x")
             self.assertEqual(done.returncode, 0)
-            self.assertLess(time.monotonic() - started, 5)
             logged = "".join(c.args[0] for c in stderr.write.call_args_list)
             self.assertIn("building ready:x timed out after", logged)
             self.assertIn("retrying once", logged)
@@ -1056,13 +1105,13 @@ class LeftContainers(unittest.TestCase):
         self.assertEqual(self.run_jobs(lambda: 0), 0)
         self.assertEqual(self.swept, [["job-01-task__1"]] * 3)
 
-    def sigterm(self, times):
+    def stop_signal(self, times, signum=None):
         import signal
 
         def harbor():
             for _ in range(times):  # systemctl stop, and `uv run` forwarding it
-                os.kill(os.getpid(), signal.SIGTERM)
-            # harbor ends of its own SIGTERM, after tbench's handler has run
+                os.kill(os.getpid(), signum or signal.SIGTERM)
+            # harbor ends of its own signal, after tbench's handler has run
             self.assertTrue(tbench.STOPPING.wait(5))
             return 1
         return harbor
@@ -1073,13 +1122,37 @@ class LeftContainers(unittest.TestCase):
         for times in (1, 2, 5):
             with self.subTest(sigterms=times):
                 tbench.STOPPING.clear()
-                self.assertEqual(self.run_jobs(self.sigterm(times)), 143)
+                self.assertEqual(self.run_jobs(self.stop_signal(times)), 143)
                 # start, after the job (its lane), at the end, in that order
                 self.assertEqual(self.swept, [["job-01-task__1"]] * 3)
                 self.assertIs(signal.getsignal(signal.SIGTERM), before)
 
+    def test_interrupted_run_ends_130_without_starting_another_job(self):
+        import signal
+
+        before = signal.getsignal(signal.SIGINT)
+        code = self.run_jobs(self.stop_signal(1, signal.SIGINT), jobs=("job-01", "job-02"))
+        self.assertEqual(code, 130)
+        self.assertEqual(self.ran, ["job-01"])
+        self.assertIs(signal.getsignal(signal.SIGINT), before)
+
+    def test_interrupted_prepare_ends_130(self):
+        import signal
+
+        def prepare(*args, **kwargs):
+            os.kill(os.getpid(), signal.SIGINT)
+            self.assertTrue(tbench.STOPPING.is_set())
+            raise tbench.ReadyImageError("the run is stopping")
+
+        before = signal.getsignal(signal.SIGINT)
+        with mock.patch.object(tbench, "load_suites"), \
+             mock.patch.object(tbench, "resolve", return_value={"dataset": {}, "tasks": "*"}), \
+             mock.patch.object(tbench, "prepare_images", side_effect=prepare):
+            self.assertEqual(tbench.cmd_prepare(argparse.Namespace(parallel=1)), 130)
+        self.assertIs(signal.getsignal(signal.SIGINT), before)
+
     def test_no_job_starts_after_a_stop(self):
-        code = self.run_jobs(self.sigterm(1), jobs=("job-01", "job-02"))
+        code = self.run_jobs(self.stop_signal(1), jobs=("job-01", "job-02"))
         self.assertEqual(code, 143)
         self.assertEqual(self.ran, ["job-01"])
 

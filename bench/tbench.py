@@ -43,6 +43,7 @@ import sys
 import threading
 import tomllib
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -381,7 +382,7 @@ def harbor_env() -> dict[str, str]:
 
 def docker_images() -> dict[str, str]:
     out = subprocess.run(["docker", "image", "ls", "--no-trunc", "--format", "{{.ID}} {{.Repository}}:{{.Tag}}"],
-                         capture_output=True, text=True, check=True).stdout
+                         capture_output=True, text=True, check=True, timeout=DOCKER_CLEANUP_TIMEOUT).stdout
     images: dict[str, str] = {}
     for line in out.splitlines():
         image_id, _, ref = line.partition(" ")
@@ -465,7 +466,8 @@ def prune(run_dir: Path, before: dict[str, str]) -> None:
     doomed = [ref for image_id, ref in docker_images().items() if image_id not in before and ref in wanted]
     if doomed:
         print(f"tbench: pruning {len(doomed)} task image(s) this run pulled", file=sys.stderr)
-        subprocess.run(["docker", "image", "rm", *doomed], capture_output=True, text=True)
+        subprocess.run(["docker", "image", "rm", *doomed], capture_output=True, text=True,
+                       timeout=DOCKER_CLEANUP_TIMEOUT)
 
 
 # Harbor's Docker environment asks once per process whether the daemon's kernel
@@ -495,6 +497,28 @@ app()
 # Set when the run is being stopped (SIGTERM, see execute): no harbor starts after
 # it, and one that started as it was set is stopped like the ones before it.
 STOPPING = threading.Event()
+
+
+@contextmanager
+def stop_on_signal():
+    """Cancel workers before joining them, including Docker in its own session."""
+    STOPPING.clear()
+    received = []
+
+    def stop(signum, frame):
+        if not received:
+            received.append(signum)
+        STOPPING.set()
+
+    previous = {}
+    if threading.current_thread() is threading.main_thread():
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            previous[signum] = signal.signal(signum, stop)
+    try:
+        yield received
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
 
 
 # A harbor still running this long after the stop began missed the SIGTERM
@@ -699,7 +723,8 @@ def recipe(versions: list[str]) -> str:
 
 
 def docker_inspect(ref: str, template: str) -> str | None:
-    done = subprocess.run(["docker", "image", "inspect", "-f", template, ref], capture_output=True, text=True)
+    done = subprocess.run(["docker", "image", "inspect", "-f", template, ref], capture_output=True, text=True,
+                          timeout=DOCKER_CLEANUP_TIMEOUT)
     return done.stdout.strip() if done.returncode == 0 else None
 
 
@@ -715,7 +740,11 @@ def prune_build_cache() -> int:
     their content, and pruning these records deletes layers the task images
     (ready and base alike) still use, so trials then fail pulling an image
     that only ever existed locally. Prune by hand there (`docker buildx prune`)."""
-    if containerd_store():
+    try:
+        if containerd_store():
+            return 0
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as e:
+        print(f"tbench: skipping build-cache cleanup: {e}", file=sys.stderr)
         return 0
     listing = build_cache_command(["docker", "buildx", "du", "--verbose"])
     if listing is None or listing.returncode != 0:
@@ -751,14 +780,15 @@ def build_cache_command(command: list[str]) -> subprocess.CompletedProcess | Non
 def containerd_store() -> bool:
     """Whether Docker keeps images in the containerd image store."""
     info = subprocess.run(["docker", "info", "--format", "{{json .DriverStatus}}"],
-                          capture_output=True, text=True).stdout
+                          capture_output=True, text=True, check=True, timeout=DOCKER_CLEANUP_TIMEOUT).stdout
     return "io.containerd.snapshotter" in info
 
 
 def other_runs_active() -> bool:
     """Whether another tbench run or resume is going on this machine."""
     mine = os.getpid()
-    found = subprocess.run(["pgrep", "-f", r"tbench\.py (run|resume)"], capture_output=True, text=True)
+    found = subprocess.run(["pgrep", "-f", r"tbench\.py (run|resume)"], capture_output=True, text=True,
+                           timeout=DOCKER_CLEANUP_TIMEOUT)
     return any(int(pid) not in (mine, os.getppid()) for pid in found.stdout.split())
 
 
@@ -773,10 +803,12 @@ def prune_ready(images: list[str], before: dict[str, str]) -> None:
     current = docker_images()
     built = {ref for image_id, ref in current.items() if image_id not in before}
     running = set(subprocess.run(["docker", "ps", "--format", "{{.Image}}"],
-                                 capture_output=True, text=True).stdout.split())
+                                 capture_output=True, text=True, check=True,
+                                 timeout=DOCKER_CLEANUP_TIMEOUT).stdout.split())
     doomed = [image for image in images if image in built and image not in running]
     if doomed:
-        subprocess.run(["docker", "image", "rm", *doomed], capture_output=True, text=True)
+        subprocess.run(["docker", "image", "rm", *doomed], capture_output=True, text=True,
+                       timeout=DOCKER_CLEANUP_TIMEOUT)
 
 
 # Do not prune while another lane is preparing ready images. The workers
@@ -907,34 +939,38 @@ def prepare_images(plan: dict[str, Any], tasks: list[str] | None, env: dict[str,
         # with the recipe, so the next run tries to build it again.
         print(f"tbench: building {ready} failed; its trials use the task's own image and install "
               f"at trial start:\n{done.stderr[-600:]}", file=sys.stderr)
-        if subprocess.run(["docker", "tag", base, ready], capture_output=True).returncode != 0:
+        if subprocess.run(["docker", "tag", base, ready], capture_output=True,
+                          timeout=DOCKER_CLEANUP_TIMEOUT).returncode != 0:
             raise ReadyImageError(f"building {ready} failed, and so did tagging {base} in its place")
         return base, "fallback"
 
-    with READY_IMAGE_LOCK:
-        unique = sorted(set(bases.values()))
-        print(f"tbench: preparing {len(unique)} ready image(s)", file=sys.stderr)
-        with ThreadPoolExecutor(parallel) as pool:
-            outcome = dict(pool.map(build, unique))
-        built = sum(1 for v in outcome.values() if v != "cached")
-        print(f"tbench: ready images: {built} built, {len(unique) - built} cached", file=sys.stderr)
-        if built:
-            prune_build_cache()
-        # Every trial runs from its ready image, which exists only here: one that
-        # is gone (pruned by anyone) fails each of its trials as "pull access
-        # denied". Build again what is missing; a job that still lacks one is not run.
-        gone = [b for b in unique if docker_inspect(ready_name(b), "{{.Id}}") is None]
-        if gone:
-            print(f"tbench: {len(gone)} ready image(s) disappeared after preparing; building them again",
-                  file=sys.stderr)
-            for base in gone:
-                build(base)
-            still = [ready_name(b) for b in gone if docker_inspect(ready_name(b), "{{.Id}}") is None]
-            if still:
-                raise ReadyImageError(f"ready image(s) missing after a rebuild: {', '.join(still)}")
-        return {"recipe": label, "packages": list(READY_PACKAGES), "claude_versions": versions,
-                "images": {t: {"base": b, "ready": ready_name(b), "id": docker_inspect(ready_name(b), "{{.Id}}")}
-                           for t, b in bases.items()}}
+    try:
+        with READY_IMAGE_LOCK:
+            unique = sorted(set(bases.values()))
+            print(f"tbench: preparing {len(unique)} ready image(s)", file=sys.stderr)
+            with ThreadPoolExecutor(parallel) as pool:
+                outcome = dict(pool.map(build, unique))
+            built = sum(1 for v in outcome.values() if v != "cached")
+            print(f"tbench: ready images: {built} built, {len(unique) - built} cached", file=sys.stderr)
+            if built:
+                prune_build_cache()
+            # Every trial runs from its ready image, which exists only here: one that
+            # is gone (pruned by anyone) fails each of its trials as "pull access
+            # denied". Build again what is missing; a job that still lacks one is not run.
+            gone = [b for b in unique if docker_inspect(ready_name(b), "{{.Id}}") is None]
+            if gone:
+                print(f"tbench: {len(gone)} ready image(s) disappeared after preparing; building them again",
+                      file=sys.stderr)
+                for base in gone:
+                    build(base)
+                still = [ready_name(b) for b in gone if docker_inspect(ready_name(b), "{{.Id}}") is None]
+                if still:
+                    raise ReadyImageError(f"ready image(s) missing after a rebuild: {', '.join(still)}")
+            return {"recipe": label, "packages": list(READY_PACKAGES), "claude_versions": versions,
+                    "images": {t: {"base": b, "ready": ready_name(b), "id": docker_inspect(ready_name(b), "{{.Id}}")}
+                               for t, b in bases.items()}}
+    except subprocess.TimeoutExpired as e:
+        raise ReadyImageError(f"preparing ready images: {e}") from e
 
 
 def ready_wanted(plan: dict[str, Any], args: argparse.Namespace) -> bool:
@@ -952,10 +988,19 @@ def ready_wanted(plan: dict[str, Any], args: argparse.Namespace) -> bool:
 def cmd_prepare(args: argparse.Namespace) -> int:
     plan = resolve(load_suites(), args)
     images: dict[str, Any] = {}
-    for part in plan.get("parts") or [{"dataset": plan["dataset"], "tasks": plan["tasks"]}]:
-        tasks = None if part["tasks"] == "*" else list(part["tasks"])
-        images.update(prepare_images({**plan, "dataset": part["dataset"]}, tasks, harbor_env(),
-                                     parallel=args.parallel)["images"])
+    with stop_on_signal() as stopped:
+        try:
+            for part in plan.get("parts") or [{"dataset": plan["dataset"], "tasks": plan["tasks"]}]:
+                if stopped:
+                    break
+                tasks = None if part["tasks"] == "*" else list(part["tasks"])
+                images.update(prepare_images({**plan, "dataset": part["dataset"]}, tasks, harbor_env(),
+                                             parallel=args.parallel)["images"])
+        except ReadyImageError:
+            if not stopped:
+                raise
+    if stopped:
+        return 128 + stopped[0]
     for task, image in sorted(images.items()):
         print(f"{task:28} {image['ready']}  {(image['id'] or '')[:19]}")
     return 0
@@ -1120,7 +1165,11 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
         env = harbor_env()
         # Taken before this job's images are built, so its prune removes
         # exactly what this job pulled.
-        before = docker_images()
+        try:
+            before = docker_images()
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as e:
+            print(f"tbench: {name} not run: cannot list images: {e}", file=sys.stderr)
+            return 1
         if manifest.get("ready"):
             dataset, tasks = job_dataset_tasks(manifest, run_dir, name)
             plan = {"dataset": dataset, "arm_specs": manifest["arms"]}
@@ -1149,45 +1198,38 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
         remove_trial_containers(trial_dirs(run_dir / name))
         if prune_images:
             # Only this job's trials: another lane may still need its images.
-            with READY_IMAGE_LOCK:
-                prune(run_dir / name, before)
-            if manifest.get("ready"):
-                # A full sweep would otherwise keep ~1.7 GB per task for the
-                # next one; rebuilding a chunk overlaps the other lane's trials.
-                with lock:
-                    mine = (manifest.get("ready_images") or {}).get("images", {})
-                    job_tasks = {t.split("/")[-1] for t in
-                                 json.loads((run_dir / f"{name}.json").read_text())["datasets"][0]
-                                 .get("task_names") or []}
-                    images = sorted({v["ready"] for t, v in mine.items() if t in job_tasks})
+            try:
                 with READY_IMAGE_LOCK:
-                    prune_ready(images, before)
+                    prune(run_dir / name, before)
+                    if manifest.get("ready"):
+                        # Rebuilding a chunk overlaps the other lane's trials.
+                        with lock:
+                            mine = (manifest.get("ready_images") or {}).get("images", {})
+                            job_tasks = {t.split("/")[-1] for t in
+                                         json.loads((run_dir / f"{name}.json").read_text())["datasets"][0]
+                                         .get("task_names") or []}
+                            images = sorted({v["ready"] for t, v in mine.items() if t in job_tasks})
+                        prune_ready(images, before)
+            except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as e:
+                print(f"tbench: {name}: skipping image cleanup: {e}", file=sys.stderr)
         return code
 
     # Containers an earlier, killed attempt of this run left running.
     remove_trial_containers(trial_dirs(run_dir))
 
-    # A stopped unit sends SIGTERM to harbor and tbench alike (`uv run` forwards
-    # a second one). tbench does not die of it: the handler only marks the run as
-    # stopping, so no new job or harbor starts, the harbor jobs already running
-    # end of their own SIGTERM, each lane removes what its job left running, and
-    # then the run ends with 143. Any number of SIGTERMs mean the same.
-    STOPPING.clear()
-    previous = None
-    if threading.current_thread() is threading.main_thread():
-        previous = signal.signal(signal.SIGTERM, lambda signum, frame: STOPPING.set())
-    try:
-        with ThreadPoolExecutor(lanes) as pool:
-            codes = list(pool.map(run_job, pending))
-    finally:
-        remove_trial_containers(trial_dirs(run_dir))
-        if previous is not None:
-            signal.signal(signal.SIGTERM, previous)
-        if stop_sync:
-            stop_sync()
+    # Let Harbor receive the terminal/service signal as before, but cancel
+    # isolated Docker workers explicitly before waiting for the lanes to finish.
+    with stop_on_signal() as stopped:
+        try:
+            with ThreadPoolExecutor(lanes) as pool:
+                codes = list(pool.map(run_job, pending))
+        finally:
+            remove_trial_containers(trial_dirs(run_dir))
+            if stop_sync:
+                stop_sync()
     if STOPPING.is_set():
         print("tbench: stopped; `tbench resume` continues the run", file=sys.stderr)
-        return 128 + signal.SIGTERM
+        return 128 + (stopped[0] if stopped else signal.SIGTERM)
     status = next((c for c in codes if c), 0)
     report = build_report([run_dir])
     write_report(run_dir, report)
