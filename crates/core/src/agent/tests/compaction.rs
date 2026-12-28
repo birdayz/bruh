@@ -384,9 +384,6 @@ async fn mixed_limits_defer_byte_rejection_until_the_fitted_send() {
     }
 }
 
-/// The cap reaches a real run through the installed managed compactor: a
-/// measurement below 80% of the window but at the cap compacts, one token
-/// under it does not.
 #[tokio::test]
 async fn changed_compaction_still_over_the_byte_limit_stops_before_the_provider() {
     struct DropOldInstruction;
@@ -448,6 +445,9 @@ async fn changed_compaction_still_over_the_byte_limit_stops_before_the_provider(
     assert_eq!(p.requests(), 0, "oversized request never reached provider");
 }
 
+/// The cap reaches a real run through the installed managed compactor: a
+/// measurement below 80% of the window but at the cap compacts, one token
+/// under it does not.
 #[tokio::test]
 async fn a_configured_token_cap_compacts_a_run_below_the_window_percentage() {
     for (used, compacts) in [(49, false), (50, true)] {
