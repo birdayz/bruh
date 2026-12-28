@@ -64,6 +64,16 @@ is the window again, not a reply limit, so it is not read. No efforts.
 When the catalog is unreachable or omits a field: 1,048,576 tokens, those three
 efforts, and images only for ids containing `flash` (any case).
 
+## Image count limit
+
+Only the HTTPS `api.deepinfra.com/v1/openai` route for
+`deepseek-ai/DeepSeek-V4.1-Flash` declares 30 images per request. In a live
+Terminal-Bench run, after the agent read six PNG files, its next chat request
+carried 33 image parts across the conversation and received HTTP 400:
+`Too many images in request: 33 > 30`. This establishes the service's reported
+ceiling, not that a request at exactly 30 was accepted. No limit is inferred
+for other routes or model IDs.
+
 ## Output limit
 
 Each request sends the catalog's `max_output_tokens` for the model as

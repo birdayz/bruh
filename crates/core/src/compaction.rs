@@ -954,18 +954,21 @@ impl Level {
     }
 }
 
-/// Everything automatic compaction watches, the token level first: the last
-/// measured input against the window, and the request about to be sent against the provider's request
-/// limits. The request levels are counted from this call, so unlike the token
-/// level they are never stale.
-fn levels(call: &ModelCall, history: &[Item]) -> [Level; 3] {
-    let images = history
+fn image_count(items: &[Item]) -> u64 {
+    items
         .iter()
         .map(|item| match item {
             Item::ToolResult { images, .. } => images.len() as u64,
             _ => 0,
         })
-        .sum();
+        .sum()
+}
+
+/// Everything automatic compaction watches, the token level first: the last
+/// measured input against the window, and the request about to be sent against the provider's request
+/// limits. The request levels are counted from this call, so unlike the token
+/// level they are never stale.
+fn levels(call: &ModelCall, history: &[Item]) -> [Level; 3] {
     let info = call.model_info;
     [
         Level {
@@ -975,7 +978,7 @@ fn levels(call: &ModelCall, history: &[Item]) -> [Level; 3] {
         },
         Level {
             name: "image count",
-            used: Some(images),
+            used: Some(image_count(history)),
             limit: info.request_limits.images,
         },
         Level {
@@ -1054,13 +1057,7 @@ pub(crate) fn fit_auxiliary(
 ) -> Vec<Item> {
     let target = |limit: Option<u64>| limit.map(|l| l * AUXILIARY_PERCENT / 100);
     let (images_max, bytes_max) = (target(limits.images), target(limits.bytes));
-    let mut images: u64 = items
-        .iter()
-        .map(|item| match item {
-            Item::ToolResult { images, .. } => images.len() as u64,
-            _ => 0,
-        })
-        .sum();
+    let mut images = image_count(&items);
     let mut bytes = request_bytes_of(model, system, &items, tools);
     let fits = |images: u64, bytes: u64| {
         images_max.is_none_or(|max| images <= max) && bytes_max.is_none_or(|max| bytes <= max)
@@ -1087,6 +1084,59 @@ pub(crate) fn fit_auxiliary(
         }
     }
     items
+}
+
+/// Apply the hard image-count bound to the fitted ordinary request, not the
+/// conversation. Tool results are currently the only image-bearing items.
+pub(crate) fn fit_ordinary_images(
+    items: &mut [Item],
+    model: &str,
+    system: &str,
+    tools: &[crate::provider::ToolSpec],
+    limits: crate::provider::RequestLimits,
+) -> Result<u64> {
+    let Some(max) = limits.images else {
+        return Ok(0);
+    };
+    let count = image_count(items);
+    if count <= max {
+        return Ok(0);
+    }
+
+    // Replay the cuts from history, not from a mutable counter. On crossing
+    // the limit, drop enough to return to the default trigger's share. The
+    // same oldest prefix stays omitted until the next crossing.
+    let target = (u128::from(max) * u128::from(DEFAULT_TRIGGER_PERCENT) / 100) as u64;
+    let batch = max - target + 1;
+    let omitted = (count - max).div_ceil(batch) * batch;
+    let mut left = omitted;
+    for item in items.iter_mut() {
+        if left == 0 {
+            break;
+        }
+        if let Item::ToolResult { images, output, .. } = item {
+            let drop = left.min(images.len() as u64);
+            if drop > 0 {
+                images.drain(..drop as usize);
+                output.make_mut().push_str(&format!(
+                    "\n[images omitted: {drop}; provider request limit. Re-read the files if needed.]"
+                ));
+                left -= drop;
+            }
+        }
+    }
+    if left != 0 || image_count(items) > max {
+        anyhow::bail!("request exceeds the image count limit; split the latest input/tool output");
+    }
+    if limits
+        .bytes
+        .is_some_and(|max| request_bytes_of(model, system, items, tools) > max)
+    {
+        anyhow::bail!(
+            "request still exceeds the request size limit after fitting images; split the latest input/tool output"
+        );
+    }
+    Ok(omitted)
 }
 
 #[async_trait]
@@ -1116,13 +1166,27 @@ impl ModelInterceptor for CompactorInterceptor {
                 .filter(|history| history != &call.history);
             if let Some(history) = history {
                 call.history = history;
-            } else if let Some(level) = levels(&call, &sent).iter().find(|level| level.reaches(100))
-            {
-                anyhow::bail!(
-                    "automatic compaction could not reduce history at the {} limit; \
-                     reduce the latest input/tool output or start a new session",
-                    level.name
-                );
+            } else {
+                let [context, _, bytes] = levels(&call, &sent);
+                let count_overflows = call
+                    .model_info
+                    .request_limits
+                    .images
+                    .is_some_and(|max| image_count(&sent) > max);
+                let blocking = if context.reaches(100) {
+                    Some(context)
+                } else if !count_overflows && bytes.reaches(100) {
+                    Some(bytes)
+                } else {
+                    None
+                };
+                if let Some(level) = blocking {
+                    anyhow::bail!(
+                        "automatic compaction could not reduce history at the {} limit; \
+                         reduce the latest input/tool output or start a new session",
+                        level.name
+                    );
+                }
             }
         }
         next.run(call).await
@@ -2787,6 +2851,8 @@ mod tests {
             bytes: None,
             ..Default::default()
         };
+        assert!(!interceptor.should_compact(&with_images(23, 1, images(30))));
+        assert!(interceptor.should_compact(&with_images(24, 1, images(30))));
         assert!(!interceptor.should_compact(&with_images(79, 1, images(100))));
         assert!(interceptor.should_compact(&with_images(80, 1, images(100))));
 
@@ -2808,6 +2874,62 @@ mod tests {
             !interceptor.should_compact(&with_images(500, 500, Default::default())),
             "a provider without request limits never compacts for them"
         );
+    }
+
+    #[test]
+    fn image_backstop_reuses_its_oldest_cut_until_the_next_crossing() {
+        let limits = crate::provider::RequestLimits {
+            images: Some(30),
+            ..Default::default()
+        };
+        let project = |count| {
+            let mut req = with_images(count, 100, limits);
+            let omitted = fit_ordinary_images(
+                &mut req.history,
+                &req.model,
+                &req.system,
+                &req.tools,
+                limits,
+            )
+            .unwrap();
+            (req.history, omitted)
+        };
+        let (first, omitted) = project(31);
+        assert_eq!(omitted, 7);
+        let (extended, omitted) = project(37);
+        assert_eq!(omitted, 7);
+        assert_eq!(first, extended[..31]);
+        let (next, omitted) = project(38);
+        assert_eq!(omitted, 14);
+        assert_eq!(image_count(&next), 24);
+    }
+
+    #[test]
+    fn image_backstop_checks_request_bytes_after_adding_notices() {
+        let limits = crate::provider::RequestLimits {
+            images: Some(30),
+            ..Default::default()
+        };
+        let mut req = with_images(33, 1000, limits);
+        let original = request_bytes(&req);
+        let mut items = req.history.clone();
+        let project = |items: &mut [Item], bytes| {
+            fit_ordinary_images(
+                items,
+                &req.model,
+                &req.system,
+                &req.tools,
+                crate::provider::RequestLimits {
+                    bytes: Some(bytes),
+                    ..limits
+                },
+            )
+        };
+        assert_eq!(project(&mut items, original - 1000).unwrap(), 7);
+        let fitted = request_bytes_of(&req.model, &req.system, &items, &req.tools);
+        let err = project(&mut req.history.clone(), fitted - 1).unwrap_err();
+        assert!(err.to_string().contains("request size limit"));
+        assert_eq!(project(&mut req.history, fitted).unwrap(), 7);
     }
 
     /// Text alone can fill a request too: a huge tool output weighs the same

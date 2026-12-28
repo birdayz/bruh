@@ -590,6 +590,154 @@ mod tests {
         assert_eq!(vision[2]["content"][1]["type"], "image_url");
     }
 
+    #[tokio::test]
+    async fn fitted_requests_serialize_with_bounded_image_parts_and_valid_tool_order() {
+        use bruh_core::compaction::{CheckpointSettings, Config, TailSettings};
+        use bruh_core::provider::{Provider, RequestLimits, Response, ToolChoice};
+        use bruh_core::session::SessionRecord;
+        use std::sync::{Arc, Mutex};
+
+        struct Probe {
+            deepseek: crate::DeepSeek,
+            vision: bool,
+            sent: Mutex<Vec<(ToolChoice, Value)>>,
+        }
+
+        #[async_trait::async_trait]
+        impl Provider for Probe {
+            fn name(&self) -> &str {
+                "deepseek"
+            }
+            fn default_model(&self) -> &str {
+                "deepseek-ai/DeepSeek-V4.1-Flash"
+            }
+            async fn request_limits(&self, model: &str) -> RequestLimits {
+                self.deepseek.request_limits(model).await
+            }
+            async fn stream(&self, req: Request<'_>, _: &EventTx) -> Result<Response> {
+                let body = request_body(
+                    &req,
+                    Shape {
+                        vision: self.vision,
+                        ..TEXT
+                    },
+                );
+                self.sent
+                    .lock()
+                    .unwrap()
+                    .push((req.output.tool_choice, body));
+                Ok(Response {
+                    items: vec![Item::assistant("done")],
+                    usage: Default::default(),
+                    ttft: None,
+                })
+            }
+        }
+
+        for (capped, compact, vision, expected, marker) in [
+            (false, false, true, 33, "old files"),
+            (true, false, true, 26, "[images omitted: 7;"),
+            (true, true, true, 28, "[an image was here"),
+            (false, false, false, 0, "27 image(s) omitted"),
+        ] {
+            let base = if capped {
+                "https://api.deepinfra.com/v1/openai"
+            } else {
+                crate::DEFAULT_BASE_URL
+            };
+            let probe = Arc::new(Probe {
+                deepseek: crate::DeepSeek::new().with_base_url(base),
+                vision,
+                sent: Mutex::new(Vec::new()),
+            });
+            let mut agent = bruh_core::Agent::new(
+                probe.clone(),
+                bruh_core::mock::tools(),
+                bruh_core::tool::ToolCtx {
+                    cwd: std::env::temp_dir(),
+                },
+            );
+            if compact {
+                agent = agent
+                    .with_plugin("compaction", |host| {
+                        bruh_core::compaction::install_with_config(
+                            host,
+                            Config {
+                                checkpoint: CheckpointSettings {
+                                    tail: Some(Some(TailSettings {
+                                        items: 1,
+                                        ..Default::default()
+                                    })),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .unwrap();
+            }
+            let call = |id: &str| Item::ToolCall {
+                id: id.into(),
+                name: "browser".into(),
+                args: "{}".into(),
+                opaque: None,
+            };
+            let image = bruh_core::item::Image {
+                media_type: "image/png".into(),
+                data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==".into(),
+            };
+            agent
+                .resume(
+                    [
+                        Item::user("capture screenshots"),
+                        call("old"),
+                        call("new"),
+                        result("old", "old files", vec![image.clone(); 27]),
+                        result("new", "new files", vec![image; 6]),
+                        Item::assistant("ready"),
+                    ]
+                    .into_iter()
+                    .map(SessionRecord::Item)
+                    .collect(),
+                )
+                .unwrap();
+            let (tx, _rx) = bruh_core::event::channel();
+            agent.run("inspect the screenshots", &tx).await.unwrap();
+            let sent = probe.sent.lock().unwrap();
+            let count = |body: &Value| {
+                serde_json::to_string(body)
+                    .unwrap()
+                    .matches(r#""type":"image_url""#)
+                    .count()
+            };
+            assert_eq!(sent.len(), 1 + usize::from(compact));
+            for (choice, body) in sent.iter() {
+                if capped {
+                    assert!(count(body) <= if *choice == ToolChoice::None { 28 } else { 30 });
+                }
+            }
+            assert_eq!(count(&sent[0].1), expected);
+            let messages = sent[0].1["messages"].as_array().unwrap();
+            let assistant = messages
+                .iter()
+                .position(|m| m.get("tool_calls").is_some())
+                .unwrap();
+            assert_eq!(messages[assistant]["tool_calls"][0]["id"], "old");
+            assert_eq!(messages[assistant]["tool_calls"][1]["id"], "new");
+            assert_eq!(messages[assistant + 1]["tool_call_id"], "old");
+            assert_eq!(messages[assistant + 2]["tool_call_id"], "new");
+            assert!(
+                messages[assistant + 1]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains(marker)
+            );
+            if vision {
+                assert_eq!(messages[assistant + 3]["role"], "user");
+            }
+        }
+    }
+
     #[test]
     fn stream_keeps_reasoning_text_tools_and_cache_usage() {
         let (tx, _) = bruh_core::event::channel();

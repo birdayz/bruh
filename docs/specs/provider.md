@@ -626,10 +626,11 @@ within the floor, and a provider below it would move every click.
 *Limits on a whole request* are limits on the size of the conversation, like
 the token window, and belong to compaction. A provider declares them with
 `Provider::request_limits` — how many images, and how many bytes the encoded
-request may be, as fitted for it — and never drops anything to meet them: an old image quietly
-withheld is a conversation the model believes it can see and cannot, and an
-image withheld because a newer one arrived changes the prompt from that point
-on, losing the prompt cache every step. Automatic compaction runs when history
+request may be, as fitted for it — and the provider never drops anything to meet
+these limits. An image quietly withheld is evidence the model believes it can see
+and cannot; a rolling eviction also changes the cached prompt prefix every step.
+Core owns the explicit, batched image-count backstop on the request copy when
+compaction cannot satisfy the count limit. Automatic compaction runs when history
 reaches the trigger percentage of either, exactly as it does for the window
 (see [plugins](plugins.md)). The byte limit is the whole request, not just its
 images: a huge tool output fills it the same way.

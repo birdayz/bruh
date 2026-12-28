@@ -4181,6 +4181,19 @@ impl ModelNext for ModelChain<'_, '_> {
         }
         // Fitted to this provider, from the originals history keeps.
         sendable.items = crate::images::view(sendable.items, call.model_info.request_limits).await;
+        let omitted = crate::compaction::fit_ordinary_images(
+            &mut sendable.items,
+            &call.model,
+            &call.system,
+            &call.tools,
+            call.model_info.request_limits,
+        )?;
+        if omitted > 0 {
+            let _ = self.tx.send(Event::Notice {
+                source: "compaction".into(),
+                message: format!("Omitted {omitted} tool images from this request to fit the provider limit; history is unchanged."),
+            });
+        }
         let started = std::time::Instant::now();
         let stream = self.cx.retry.stream_observed(
             self.provider.as_ref(),
