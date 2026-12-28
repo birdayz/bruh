@@ -128,6 +128,9 @@ configured since it was opened.
 
 Settings for one execution mode, tool, or policy belong under that mode, tool,
 or policy. Overrides use the same sub-structs as the section they override.
+The already published `tui.theme` and `tui.colors` paths are retained for
+compatibility even though only full-screen terminals use them. New mode-only
+settings belong in a mode-specific block.
 `script.execution.foreground.wall_time_ms` caps foreground
 invocations with an explicit `timeout_ms`. `script.execution.background.wall_time_ms`
 caps background work, including invocations that may move there automatically;
