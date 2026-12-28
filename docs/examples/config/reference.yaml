@@ -86,6 +86,8 @@ palette:  # Null colors use the frontend's defaults.
 tui:  # Terminal display policy, read when the terminal starts.
   resize-scrollback: rebuild  # Reflow native scrollback on terminal resize.
   scrollback-items: 30  # Max entries rebuilt or restored; 0 writes them all.
+  theme: auto  # Fullscreen background: auto (detect), dark, or light.
+  colors: auto  # Fullscreen depth: auto (detect), truecolor, 256, 16, or none.
 
 providers: {}  # Keep the built-in default instance for each compiled type.
 
@@ -177,8 +179,10 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>   agents:  # Agent identity colors.
 #>     root: "#7aa2f7"  # Color for the root agent.
 #>     pool: ["#9ece6a", "#bb9af7"]  # Pick a stable child color from this pool.
-#> tui:  # Terminal-specific layout behavior.
+#> tui:  # Terminal layout and fullscreen color settings.
 #>   resize-scrollback: preserve  # Leave existing native scrollback alone on resize.
+#>   theme: dark  # Force a dark background for this palette in fullscreen.
+#>   colors: 256  # Force 256-color fullscreen output; "256" also works.
 #> speech:  # Dictate through a compatible transcription endpoint.
 #>   server:  # Recognizer connection.
 #>     url: https://speech.example.com/v1/audio/transcriptions  # Transcription endpoint.
