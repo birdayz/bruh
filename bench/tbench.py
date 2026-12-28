@@ -267,10 +267,10 @@ def binary_state() -> dict[str, Any] | None:
     return info
 
 
-def default_bruh_arms(arms: dict[str, Any], env_binary: str | None = None) -> dict[str, Any]:
+def default_bruh_arms(arms: dict[str, Any]) -> dict[str, Any]:
     return {arm: spec for arm, spec in arms.items()
             if "bruh_agent:" in spec["agent"] and not (spec.get("kwargs") or {}).get("binary")
-            and not spec.get("env", {}).get("BRUH_BINARY", env_binary)}
+            and not spec.get("env", {}).get("BRUH_BINARY")}
 
 
 def check_run_binary(manifest: dict[str, Any], env: dict[str, str]) -> str | None:
@@ -897,7 +897,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     plan = resolve(cfg, args)
     # Arms that pin a binary (the `binary` kwarg, or BRUH_BINARY for all) are
     # not checked against the checkout: they say which build they measure.
-    default_arms = default_bruh_arms(plan["arm_specs"], os.environ.get("BRUH_BINARY"))
+    default_arms = {} if os.environ.get("BRUH_BINARY") else default_bruh_arms(plan["arm_specs"])
 
     source = source_state()
     binary = binary_state() if default_arms else None
@@ -1058,8 +1058,9 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
             return 1
         if error := check_run_binary(manifest, env):
             print(f"tbench: {name} not run: {error}", file=sys.stderr)
-            return 1
-        code = harbor(["run", "-c", str(run_dir / f"{name}.json"), "--yes"], env)
+            code = 1
+        else:
+            code = harbor(["run", "-c", str(run_dir / f"{name}.json"), "--yes"], env)
         remove_trial_containers(trial_dirs(run_dir / name))
         if prune_images:
             # Only this job's trials: another lane may still need its images.

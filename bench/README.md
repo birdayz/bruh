@@ -252,7 +252,9 @@ cannot detect a replacement inside an active job. Restore the original build
 if the check fails. Runs with a recorded digest ignore `BRUH_BINARY` from
 Harbor's `.env.local`; explicit arm and shell overrides still take precedence
 and a shell override for a previously default arm must match the recorded
-digest. The Claude-subscription arms using the default binary
+digest. Runs started with a nonempty shell `BRUH_BINARY` remain exempt from
+default-build checks, even if an arm opts back into the default with an empty
+arm-local value. The Claude-subscription arms using the default binary
 require a build with `BRUH_BUILD_EXTRAS`.
 
 **Fix the general problem, never the task.** A failing task is a symptom; the
