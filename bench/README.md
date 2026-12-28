@@ -210,6 +210,11 @@ container is unchanged. `run` builds missing ones itself, `uv run
 bench/tbench.py prepare <suite>` builds them ahead, `--no-ready` (or `ready =
 false` in the suite) installs per trial as before. An image is rebuilt when its
 recipe (the Dockerfile, the package list, the Claude Code versions) changes.
+A build has 15 minutes per attempt. On timeout, tbench kills Docker and its
+buildx subprocesses, logs the image and elapsed time, and retries once. If
+that retry fails, only the job is skipped; a resume can retry it. Lanes take
+turns preparing and pruning images; their trials can still overlap each other
+and image preparation.
 
 `build.sh` options: `BRUH_BUILD_PROFILE=dev` builds unoptimized (an incremental
 rebuild in about a minute); `BRUH_BUILD_PIN_ONLY=1` writes only
@@ -318,7 +323,8 @@ Read these before quoting a number at anyone.
   actually on PATH.
 - **Disk.** Task images are pulled once and kept between runs (`--prune` deletes
   what a run pulled, never an image that was there before). `full` prunes by
-  itself; it would not fit otherwise. A failed pull is tried again after 15 s,
+  itself; it would not fit otherwise. Each pull has a 15-minute timeout.
+  A failed pull is tried again after 15 s,
   1 min and 3 min, each failure logged with docker's error; one that still fails
   skips only its job (a `tbench resume` runs it later), not the whole run.
 - **Egress control.** Harbor asks once per job whether Docker can enforce a

@@ -447,7 +447,12 @@ def remove_trial_containers(trials: list[Path]) -> None:
             continue
         print(f"tbench: removing {len(ids)} {kind}(s) left behind by this run's trials", file=sys.stderr)
         remove = ["rm", "-f"] if kind == "container" else ["network", "rm"]
-        subprocess.run(["docker", *remove, *ids], capture_output=True, text=True)
+        try:
+            subprocess.run(["docker", *remove, *ids], capture_output=True, text=True,
+                           timeout=DOCKER_CLEANUP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            print(f"tbench: removing leftover {kind}(s) timed out after {DOCKER_CLEANUP_TIMEOUT}s",
+                  file=sys.stderr)
 
 
 def prune(run_dir: Path, before: dict[str, str]) -> None:
@@ -712,7 +717,9 @@ def prune_build_cache() -> int:
     that only ever existed locally. Prune by hand there (`docker buildx prune`)."""
     if containerd_store():
         return 0
-    listing = subprocess.run(["docker", "buildx", "du", "--verbose"], capture_output=True, text=True)
+    listing = build_cache_command(["docker", "buildx", "du", "--verbose"])
+    if listing is None or listing.returncode != 0:
+        return 0
     steps = [line.strip() for line in (IMAGES / "Dockerfile").read_text().splitlines()
              if line.strip().startswith("RUN ")]
     marks = ("CLAUDE_VERSIONS", "/opt/tbench/claude", "tbench: no apt-get here", "${PACKAGES}")
@@ -723,10 +730,22 @@ def prune_build_cache() -> int:
         if (fields.get("ID") and fields.get("Shared") != "true"
                 and steps and any(mark in description for mark in marks)):
             ours.append(fields["ID"])
+    count = 0
     for record in ours:
-        subprocess.run(["docker", "buildx", "prune", "-f", "--filter", f"id={record}"],
-                       capture_output=True, text=True)
-    return len(ours)
+        done = build_cache_command(["docker", "buildx", "prune", "-f", "--filter", f"id={record}"])
+        if done is None or STOPPING.is_set():
+            break
+        count += done.returncode == 0
+    return count
+
+
+def build_cache_command(command: list[str]) -> subprocess.CompletedProcess | None:
+    try:
+        return run_docker_group(command, DOCKER_CLEANUP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        print(f"tbench: {' '.join(command)} timed out after {DOCKER_CLEANUP_TIMEOUT}s; skipping build-cache cleanup",
+              file=sys.stderr)
+        return None
 
 
 def containerd_store() -> bool:
@@ -760,6 +779,61 @@ def prune_ready(images: list[str], before: dict[str, str]) -> None:
         subprocess.run(["docker", "image", "rm", *doomed], capture_output=True, text=True)
 
 
+# Do not prune while another lane is preparing ready images. The workers
+# within a preparation still build in parallel, and Harbor never takes this lock.
+READY_IMAGE_LOCK = threading.Lock()
+# Per invocation, including time waiting for any Docker CLI plugin's output.
+READY_BUILD_TIMEOUT = 15 * 60
+PULL_TIMEOUT = 15 * 60
+DOCKER_CLEANUP_TIMEOUT = 120
+
+
+def run_docker_group(command: list[str], timeout: float) -> subprocess.CompletedProcess:
+    """Bound the whole invocation, even if a Docker CLI plugin holds a pipe open."""
+    started = time.monotonic()
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, start_new_session=True) as process:
+        try:
+            while not STOPPING.is_set():
+                remaining = timeout - (time.monotonic() - started)
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(command, time.monotonic() - started)
+                try:
+                    stdout, stderr = process.communicate(timeout=min(1, remaining))
+                    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+                except subprocess.TimeoutExpired:
+                    pass
+            return subprocess.CompletedProcess(command, 128 + signal.SIGTERM, "", "the run is stopping")
+        finally:
+            if process.returncode is None:
+                # Even if the leader exited, its group can still hold the pipes.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                # Popen's context manager closes the pipes before reaping the leader.
+
+
+def build_with_timeout_retry(command: list[str], image: str) -> subprocess.CompletedProcess:
+    for attempt in range(2):
+        if STOPPING.is_set():
+            raise ReadyImageError(f"building {image} stopped: the run is stopping")
+        try:
+            done = run_docker_group(command, READY_BUILD_TIMEOUT)
+        except subprocess.TimeoutExpired as e:
+            reason = f"building {image} timed out after {e.timeout:.1f}s"
+            if attempt:
+                raise ReadyImageError(f"{reason} on the retry") from e
+            print(f"tbench: {reason}; killed the build process group, retrying once", file=sys.stderr)
+        else:
+            if STOPPING.is_set():
+                raise ReadyImageError(f"building {image} stopped: the run is stopping")
+            if attempt and done.returncode:
+                raise ReadyImageError(f"building {image} failed on the retry after timeout: {failure_reason(done)}")
+            return done
+    raise AssertionError("unreachable")
+
+
 # Waits between tries of a failed `docker pull`: a registry or the network
 # fails for a moment now and then; a pull that still fails skips only its job.
 PULL_RETRY_DELAYS = (15, 60, 180)
@@ -769,7 +843,10 @@ def pull_image(base: str, delays: tuple[int, ...] = PULL_RETRY_DELAYS) -> None:
     """Pull a task's image, trying again after each delay; ReadyImageError (the job is not run,
     the others are) with the last error once every try has failed."""
     def attempt() -> tuple[bool, Any]:
-        done = subprocess.run(["docker", "pull", "-q", base], capture_output=True, text=True)
+        try:
+            done = run_docker_group(["docker", "pull", "-q", base], PULL_TIMEOUT)
+        except subprocess.TimeoutExpired as e:
+            return False, f"timed out after {e.timeout:.1f}s"
         return (True, None) if done.returncode == 0 else (False, failure_reason(done))
     retried(f"pulling {base}", attempt, delays, ReadyImageError)
 
@@ -810,22 +887,19 @@ def prepare_images(plan: dict[str, Any], tasks: list[str] | None, env: dict[str,
             pull_image(base)
         user = docker_inspect(base, "{{.Config.User}}") or "root"
         # Package mirrors fail for minutes at a time (a security pool that
-        # 404s while its index is already updated), so try a few times.
-        # Package mirrors fail for minutes at a time (a security pool that
         # 404s while its index is already updated), so try a few times. An
         # image whose Node.js does not come from Debian (NodeSource's) cannot
         # take Debian's npm; the last try leaves out what only Claude Code needs.
         lean = tuple(p for p in READY_PACKAGES if p not in ("nodejs", "npm"))
         for attempt, packages in enumerate((READY_PACKAGES, READY_PACKAGES, lean)):
-            # A stopping run builds nothing more (systemd's SIGTERM has just
-            # failed the build in flight); its job is not run anyway.
+            # A stopping run builds nothing more; its job is not run anyway.
             if STOPPING.is_set() or (attempt == 1 and STOPPING.wait(120)):
                 raise ReadyImageError(f"building {ready} stopped: the run is stopping")
-            done = subprocess.run(
-                ["docker", "build", "-q", "-t", ready, "--label", f"tbench.recipe={label}",
+            command = ["docker", "build", "-q", "-t", ready, "--label", f"tbench.recipe={label}",
                  "--build-arg", f"BASE={base}", "--build-arg", f"PACKAGES={' '.join(packages)}",
                  "--build-arg", f"CLAUDE_VERSIONS={' '.join(versions)}", "--build-arg", f"BASE_USER={user}",
-                 str(IMAGES)], capture_output=True, text=True)
+                 str(IMAGES)]
+            done = build_with_timeout_retry(command, ready)
             if done.returncode == 0:
                 return base, "built" if packages == READY_PACKAGES else "built without nodejs/npm"
         # The task's own image then: agents install at trial start, as they did
@@ -837,29 +911,30 @@ def prepare_images(plan: dict[str, Any], tasks: list[str] | None, env: dict[str,
             raise ReadyImageError(f"building {ready} failed, and so did tagging {base} in its place")
         return base, "fallback"
 
-    unique = sorted(set(bases.values()))
-    print(f"tbench: preparing {len(unique)} ready image(s)", file=sys.stderr)
-    with ThreadPoolExecutor(parallel) as pool:
-        outcome = dict(pool.map(build, unique))
-    built = sum(1 for v in outcome.values() if v != "cached")
-    print(f"tbench: ready images: {built} built, {len(unique) - built} cached", file=sys.stderr)
-    if built:
-        prune_build_cache()
-    # Every trial runs from its ready image, which exists only here: one that
-    # is gone (pruned by anyone) fails each of its trials as "pull access
-    # denied". Build again what is missing; a job that still lacks one is not run.
-    gone = [b for b in unique if docker_inspect(ready_name(b), "{{.Id}}") is None]
-    if gone:
-        print(f"tbench: {len(gone)} ready image(s) disappeared after preparing; building them again",
-              file=sys.stderr)
-        for base in gone:
-            build(base)
-        still = [ready_name(b) for b in gone if docker_inspect(ready_name(b), "{{.Id}}") is None]
-        if still:
-            raise ReadyImageError(f"ready image(s) missing after a rebuild: {', '.join(still)}")
-    return {"recipe": label, "packages": list(READY_PACKAGES), "claude_versions": versions,
-            "images": {t: {"base": b, "ready": ready_name(b), "id": docker_inspect(ready_name(b), "{{.Id}}")}
-                       for t, b in bases.items()}}
+    with READY_IMAGE_LOCK:
+        unique = sorted(set(bases.values()))
+        print(f"tbench: preparing {len(unique)} ready image(s)", file=sys.stderr)
+        with ThreadPoolExecutor(parallel) as pool:
+            outcome = dict(pool.map(build, unique))
+        built = sum(1 for v in outcome.values() if v != "cached")
+        print(f"tbench: ready images: {built} built, {len(unique) - built} cached", file=sys.stderr)
+        if built:
+            prune_build_cache()
+        # Every trial runs from its ready image, which exists only here: one that
+        # is gone (pruned by anyone) fails each of its trials as "pull access
+        # denied". Build again what is missing; a job that still lacks one is not run.
+        gone = [b for b in unique if docker_inspect(ready_name(b), "{{.Id}}") is None]
+        if gone:
+            print(f"tbench: {len(gone)} ready image(s) disappeared after preparing; building them again",
+                  file=sys.stderr)
+            for base in gone:
+                build(base)
+            still = [ready_name(b) for b in gone if docker_inspect(ready_name(b), "{{.Id}}") is None]
+            if still:
+                raise ReadyImageError(f"ready image(s) missing after a rebuild: {', '.join(still)}")
+        return {"recipe": label, "packages": list(READY_PACKAGES), "claude_versions": versions,
+                "images": {t: {"base": b, "ready": ready_name(b), "id": docker_inspect(ready_name(b), "{{.Id}}")}
+                           for t, b in bases.items()}}
 
 
 def ready_wanted(plan: dict[str, Any], args: argparse.Namespace) -> bool:
@@ -1074,7 +1149,8 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
         remove_trial_containers(trial_dirs(run_dir / name))
         if prune_images:
             # Only this job's trials: another lane may still need its images.
-            prune(run_dir / name, before)
+            with READY_IMAGE_LOCK:
+                prune(run_dir / name, before)
             if manifest.get("ready"):
                 # A full sweep would otherwise keep ~1.7 GB per task for the
                 # next one; rebuilding a chunk overlaps the other lane's trials.
@@ -1084,7 +1160,8 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
                                  json.loads((run_dir / f"{name}.json").read_text())["datasets"][0]
                                  .get("task_names") or []}
                     images = sorted({v["ready"] for t, v in mine.items() if t in job_tasks})
-                prune_ready(images, before)
+                with READY_IMAGE_LOCK:
+                    prune_ready(images, before)
         return code
 
     # Containers an earlier, killed attempt of this run left running.
