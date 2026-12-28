@@ -1002,7 +1002,7 @@ fn levels(call: &ModelCall, history: &[Item]) -> [Level; 3] {
 /// provider demotes foreign reasoning to its text — so it does not count.
 /// Counting another provider's encrypted reasoning made a session switched
 /// mid-way measure half again its real size; without it, every session in the lab was
-/// within 2.1% of the body actually sent, and never under it. Matched by model
+/// within 2.1% of the body actually sent in that sample. Matched by model
 /// rather than provider name, so a payload tagged under a provider's former
 /// name still counts.
 #[cfg(test)]
@@ -1033,11 +1033,11 @@ pub(crate) fn request_bytes_of(
     (system.len() + history + tools) as u64
 }
 
-/// A more conservative estimate for deferring a byte refusal on the ordinary
-/// backstop. Use the existing JSON-aware measure for history, account for
-/// escaping in the system prompt and tool definitions, and reserve room for
-/// the provider's outer envelope and per-part wrappers. This is not a provider
-/// serialization; only image count is an exact bound here.
+/// A conservative estimate when the ordinary backstop would otherwise turn
+/// a byte refusal into permission to send. Keep the existing trigger estimate
+/// calibrated for routine compaction (which already reserves a percentage of
+/// the limit); add JSON escaping and framing headroom only to this final check.
+/// This is not a provider serialization; only the image count is exact here.
 fn fitted_request_bytes(
     model: &str,
     system: &str,
@@ -1150,9 +1150,8 @@ pub(crate) fn fit_ordinary_images(
             }
         }
     }
-    if left != 0 || image_count(items) > max {
-        anyhow::bail!("request exceeds the image count limit; split the latest input/tool output");
-    }
+    debug_assert_eq!(left, 0);
+    debug_assert!(image_count(items) <= max);
     if limits
         .bytes
         .is_some_and(|max| fitted_request_bytes(model, system, items, tools, count - omitted) > max)

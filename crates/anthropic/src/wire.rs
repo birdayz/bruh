@@ -1393,6 +1393,130 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn ordinary_image_backstop_honors_both_anthropic_request_limits() {
+        use bruh_core::compaction::{Config, MaskSettings, StrategyName, StrategySettings};
+        use bruh_core::provider::{Provider, RequestLimits};
+        use bruh_core::session::SessionRecord;
+        use std::sync::{Arc, Mutex};
+
+        struct Probe {
+            window: u64,
+            sent: Mutex<Vec<(usize, bool, usize)>>,
+        }
+
+        #[async_trait::async_trait]
+        impl Provider for Probe {
+            fn name(&self) -> &str {
+                "anthropic"
+            }
+            fn default_model(&self) -> &str {
+                MODEL
+            }
+            async fn request_limits(&self, _: &str) -> RequestLimits {
+                request_limits(Some(self.window))
+            }
+            async fn stream(&self, req: Request<'_>, _: &EventTx) -> Result<Response> {
+                let body = request_body(&req, Thinking::Off, 1024);
+                let (images, _) = image_blocks(body["messages"].as_array().unwrap());
+                let encoded = serde_json::to_string(&body)?;
+                self.sent.lock().unwrap().push((
+                    images,
+                    encoded.contains("images omitted:"),
+                    encoded.len(),
+                ));
+                Ok(Response {
+                    items: vec![Item::assistant("done")],
+                    usage: Default::default(),
+                    ttft: None,
+                })
+            }
+        }
+
+        for (window, incoming, fitted) in [
+            (200_000, 101, Some(80)),
+            (1_000_000, 601, Some(480)),
+            (200_000, 101, None),
+        ] {
+            let limits = request_limits(Some(window));
+            let max_bytes = limits.bytes.unwrap() as usize;
+            let probe = Arc::new(Probe {
+                window,
+                sent: Mutex::new(Vec::new()),
+            });
+            let system = if fitted.is_none() {
+                // Below the cap as raw text, above it after JSON escaping,
+                // even if the request contained no images at all.
+                "\\".repeat(max_bytes / 2 + 1024)
+            } else {
+                String::new()
+            };
+            let mut agent = bruh_core::Agent::new(
+                probe.clone(),
+                bruh_core::mock::tools(),
+                bruh_core::tool::ToolCtx {
+                    cwd: std::env::temp_dir(),
+                },
+            )
+            .with_system(system)
+            .with_plugin("compaction", |host| {
+                bruh_core::compaction::install_with_config(
+                    host,
+                    Config {
+                        strategy: StrategyName::Mask,
+                        strategies: StrategySettings {
+                            mask: Some(MaskSettings {
+                                min_freed_percent: 100,
+                                fallback: None,
+                            }),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+            let mut result = sized("capture", 1, 1);
+            let Item::ToolResult { images, .. } = &mut result else {
+                unreachable!()
+            };
+            images.resize(incoming, images[0].clone());
+            agent
+                .resume(
+                    [
+                        Item::user("capture screenshots"),
+                        Item::ToolCall {
+                            id: "capture".into(),
+                            name: "browser".into(),
+                            args: "{}".into(),
+                            opaque: None,
+                        },
+                        result.clone(),
+                    ]
+                    .into_iter()
+                    .map(SessionRecord::Item)
+                    .collect(),
+                )
+                .unwrap();
+            let (tx, _rx) = bruh_core::event::channel();
+            let run = agent.run("inspect the screenshots", &tx).await;
+            let sent = probe.sent.lock().unwrap();
+            if let Some(expected) = fitted {
+                run.unwrap();
+                let [(images, noted, bytes)] = sent.as_slice() else {
+                    panic!("expected one request")
+                };
+                assert_eq!(*images, expected);
+                assert!(*bytes <= max_bytes);
+                assert!(*noted);
+            } else {
+                assert!(format!("{:#}", run.unwrap_err()).contains("request size limit"));
+                assert!(sent.is_empty());
+            }
+            assert!(agent.items().contains(&result));
+        }
+    }
+
     /// Nothing to go on is not a reason to withhold: the API decides.
     #[test]
     fn an_image_whose_size_cannot_be_read_is_sent() {

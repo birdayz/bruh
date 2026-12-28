@@ -629,9 +629,11 @@ the token window, and belong to compaction. A provider declares them with
 request may be, as fitted for it — and the provider never drops anything to meet
 these limits. An image quietly withheld is evidence the model believes it can see
 and cannot; a rolling eviction also changes the cached prompt prefix every step.
-Core owns the explicit, batched image-count backstop on the request copy when
-compaction cannot satisfy the count limit. Automatic compaction runs when history
-reaches the trigger percentage of either, exactly as it does for the window
+Core owns the explicit, batched image-count backstop on the request copy for
+every provider that declares an image-count limit. When compaction cannot
+satisfy that limit, core trims tool images with notices rather than stopping
+solely on count; the byte limit still applies. Automatic compaction runs when
+history reaches the trigger percentage of either, exactly as it does for the window
 (see [plugins](plugins.md)). The byte limit is the whole request, not just its
 images: a huge tool output fills it the same way.
 
