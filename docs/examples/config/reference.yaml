@@ -50,7 +50,7 @@ tools:  # Tool exposure and response settings.
   script:  # Options offered to the model when it calls script.
     text: "on"  # Accept named text blocks alongside TypeScript source.
   one_shot:  # Settings for one-shot prompt runs.
-    background_wait_secs: 600  # Wait for background tasks after the model is idle.
+    background_wait_secs: null  # No deadline; set seconds to cap the wait after the model is idle.
 
 featureflags:  # Switches for behavior being rolled out.
   tools_mcp_only: true  # Expose MCP tools through script rather than directly.
