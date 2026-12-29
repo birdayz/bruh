@@ -16,6 +16,8 @@ mkdir -p "$out" "$cache/cargo"
 
 # One build at a time: builds of the same kind share a target directory,
 # and a second build could replace an artifact before it is copied out.
+# Take the lock before exporting a revision so its files are newer than any
+# earlier pin that used the revision cache.
 exec 9>"$cache/build.lock"
 flock 9
 
@@ -127,7 +129,9 @@ check_unique() {
 		[ "$other_short" = "$1" ] && continue
 		[ "$(sha256sum "$other" | cut -d' ' -f1)" = "$new_sum" ] || continue
 		other_rev=$(git -C "$root" rev-parse -q --verify "${other_short%$pin_suffix}^{commit}" 2>/dev/null) || continue
-		if [ -n "$(git -C "$root" diff --name-only "$other_rev" "$commit" -- . ':!bench' ':!docs' ':!*.md')" ]; then
+		if ! git -C "$root" diff --quiet "$other_rev" "$commit" -- \
+			Cargo.toml Cargo.lock src crates third_party \
+			':(exclude,glob)crates/*/tests/**' ':(exclude,glob)crates/*/examples/**' ':!*.md'; then
 			echo "bench/build.sh: the build of $1 is byte-identical to bench/dist/bruh-$other_short, though compiled sources differ: a stale build" >&2
 			exit 1
 		fi
