@@ -1147,6 +1147,113 @@ mod nested {
     }
 
     #[tokio::test]
+    async fn cancelling_an_acknowledged_hidden_job_settles_it_even_after_completion() {
+        for finished in [false, true] {
+            let session = Session::new();
+            let (mut agent, _) = session.agent(vec![vec![Item::assistant("done")]]);
+            let (finish, release) = tokio::sync::oneshot::channel();
+            let journal =
+                crate::process::Journal::new(Some(&session.path)).with_nested_job("hidden");
+            let id = agent.tasks().reserve_nested(
+                journal,
+                "bash",
+                r#"{"command":"true"}"#,
+                async move {
+                    release.await.unwrap();
+                    Done::ok("unconsumed output")
+                },
+                tokio::time::Instant::now(),
+                None,
+            );
+            let start = agent.tasks().nested_start(id).unwrap();
+            let spool = spool_of(&session.path, &start.fact);
+            agent
+                .record_fact(Fact::TaskStarted(start.fact.clone()))
+                .unwrap();
+            start.confirm();
+            std::fs::create_dir_all(&spool).unwrap();
+            let state = if finished {
+                finish.send(()).unwrap();
+                std::fs::write(spool.join("exit"), "0\n").unwrap();
+                crate::task::State::Finished
+            } else {
+                crate::task::State::Running
+            };
+            eventually("the confirmed job must reach the requested state", || {
+                agent.tasks().state(id) == Some(state)
+            })
+            .await;
+            assert!(
+                agent.tasks().listing().is_empty(),
+                "the job must still be hidden"
+            );
+            agent.tasks().cancel_attached(id);
+            assert!(agent.tasks().state(id).is_none());
+            assert!(
+                session.open(&start.fact.id) && spool.exists(),
+                "settlement must wait for append"
+            );
+
+            let (tx, _rx) = crate::event::channel();
+            agent.run("commit the cancellation", &tx).await.unwrap();
+            assert!(!session.open(&start.fact.id));
+            assert!(!spool.exists());
+            let (mut next, _) = session.agent(vec![]);
+            next.recover(session.records()).unwrap();
+            assert!(next.tasks().parse_public_id(&start.fact.id).is_err());
+            assert!(next.tasks().listing().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_matching_spool_requires_an_exact_argument_on_the_group_leader() {
+        use std::{
+            io::Read,
+            os::unix::process::CommandExt,
+            process::{Child, Command, Stdio},
+        };
+
+        struct Reap(Child);
+        impl Drop for Reap {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let spool = tmp.path().join("job");
+        std::fs::create_dir(&spool).unwrap();
+        for (leader, arg) in [(true, tmp.path().join("job-other")), (false, spool.clone())] {
+            let mut command = Command::new("/bin/sh");
+            command
+                .args(["-c", "printf r; read -r line", "fake-supervisor"])
+                .arg(arg)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped());
+            if leader {
+                command.process_group(0);
+            }
+            let mut child = Reap(command.spawn().unwrap());
+            let mut ready = [0];
+            child
+                .0
+                .stdout
+                .as_mut()
+                .unwrap()
+                .read_exact(&mut ready)
+                .unwrap();
+            assert_eq!(ready, [b'r']);
+            std::fs::write(spool.join("pid"), child.0.id().to_string()).unwrap();
+            assert_eq!(
+                crate::spool::found(&spool),
+                crate::spool::Found::CutOff,
+                "spool accepted a partial path or a nonleader (leader={leader})"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn replay_of_a_nested_start_without_a_spool_does_not_run_the_command() {
         let session = Session::new();
         let (mut agent, _) = session.agent(vec![]);
