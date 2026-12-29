@@ -583,7 +583,10 @@ are rejected. `allowed-tools` never grants permissions. Hidden automatic skills
 are also rejected by model load. Tool snapshots own advertised document revisions.
 
 Documents and aggregate generated context have explicit byte limits; admission
-failure is an ordinary error result, not truncation. Catalog descriptions are
+failure is an ordinary error result, not truncation. The context limit applies when
+a record is accepted, never when a saved one is replayed: a release that words
+the same skills at greater length must still open the session. A session that is
+over the limit can compact and unload, but not add context. Catalog descriptions are
 bounded, with list/pagination guidance. Skill activation changes neither the system
 prompt nor tool schema. A loaded skill stays loaded until `:skill unload` removes it,
 and the model is told so where it looks: the retained context names the skill as

@@ -777,3 +777,60 @@ fn a_command_is_recognized_without_running_it() {
     assert!(commands.prepare(":ping").unwrap().is_some());
     assert_eq!(runs.load(Ordering::SeqCst), 1);
 }
+
+/// Renders each fact at `width` bytes, as a release that rewords its context does.
+struct Reworded {
+    width: usize,
+    facts: BTreeSet<String>,
+}
+impl SessionPlugin for Reworded {
+    fn on_record(&mut self, record: &SessionRecord, cx: &mut SessionCx<'_>) -> Result<()> {
+        if let SessionRecord::Plugin(record) = record {
+            let key = record.payload.as_str().context("expected text")?;
+            if let Some(key) = key.strip_prefix('-') {
+                self.facts.remove(key);
+            } else {
+                self.facts.insert(key.into());
+            }
+        }
+        cx.set_user_context(
+            self.facts
+                .iter()
+                .map(|key| (key.clone(), "x".repeat(self.width))),
+        )
+    }
+}
+
+#[test]
+fn a_saved_session_over_the_context_budget_reopens_and_can_only_shrink() {
+    let runtime = |width| {
+        let mut runtime = PluginRuntime::default();
+        let mut host = PluginHost::new("reworded").unwrap();
+        host.on_record(move || Reworded {
+            width,
+            facts: BTreeSet::new(),
+        })
+        .unwrap();
+        runtime.install(&mut host, &Registry::new()).unwrap();
+        runtime
+    };
+    let half = MAX_CONTEXT_BYTES / 2;
+    let mut saved = runtime(half);
+    for name in ["one", "two"] {
+        saved.apply(fact("reworded", name)).unwrap();
+    }
+    let records = saved.records.to_vec();
+
+    let mut resumed = runtime(half + 1).replay(records).unwrap();
+    let grow = [fact("reworded", "three")];
+    let error = resumed.preflight(&grow).unwrap_err();
+    assert!(error.to_string().contains("context exceeds"));
+    resumed
+        .preflight(&[SessionRecord::Compacted(vec![Item::user("summary")])])
+        .unwrap();
+    resumed
+        .apply(SessionRecord::Compacted(vec![Item::user("summary")]))
+        .unwrap();
+    resumed.apply(fact("reworded", "-one")).unwrap();
+    assert_eq!(resumed.contexts.len(), 1);
+}
