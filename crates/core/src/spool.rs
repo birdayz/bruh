@@ -67,10 +67,10 @@ if mkfifo "$d/out" "$d/err" 2>/dev/null; then
   p="$p $!"
   trap 'kill $p 2>/dev/null' EXIT
   echo $$ > "$d/pid.tmp" && mv "$d/pid.tmp" "$d/pid"
-  exec "$@" </dev/null >"$d/out" 2>"$d/err"
+  exec "$@" 9<&0 </dev/null >"$d/out" 2>"$d/err"
 fi
 echo $$ > "$d/pid.tmp" && mv "$d/pid.tmp" "$d/pid"
-exec "$@" </dev/null >"$d/stdout" 2>"$d/stderr"
+exec "$@" 9<&0 </dev/null >"$d/stdout" 2>"$d/stderr"
 "#;
 
 /// How often a tail that has caught up looks again.

@@ -986,9 +986,11 @@ habit where it pays it, without a refusal that would cost a round trip.
 
 ## bash
 
-**implemented.** Runs a command with `bash -lc` in the session working
-directory, returns stdout and stderr combined. On the first ordinary bash call,
-the CLI asks the user's shell (named by `SHELL`) for its interactive login
+**implemented.** Runs a command in a Bash login shell in the session working
+directory, returns stdout and stderr combined. For local calls, the shell reads
+the command from a private file, not its argument list, so process searches
+like `pgrep -f` do not match the shell on the text it is running. On the first
+ordinary bash call, the CLI asks the user's shell (named by `SHELL`) for its interactive login
 `PATH`, falling back to the inherited `PATH` if that fails. Every bash-tool clone
 shares that one answer. The lookup is lazy so shell startup files do not delay a
 session that never needs bash, while commands still receive Fish-, Zsh-, or
