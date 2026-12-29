@@ -294,14 +294,14 @@ inductive Step (T : Tools) : St → St → Prop
       Step T s { s with
         v := { s.v with launched := upd s.v.launched c true, sup := upd s.v.sup c true } }
   /-- A supervised command whose spool has neither is reported cut off, and is
-  not started (`crates/core/src/tools/bash.rs:518-519`, `bash.rs:947-955`). -/
+  not started (`crates/core/src/tools/bash.rs:518-519`, `bash.rs:1000-1008`). -/
   | foundCutOff (s : St) (c : Id) (ha : s.v.alive = true) (hf : s.v.flying c = true)
       (hl : s.v.launched c = false) (hloc : ¬ (T.routed c = true ∧ s.v.att = true))
       (he : T.loc c = .detached) (hs : s.w.spool c = .cutOff) :
       Step T s { s with
         v := { s.v with launched := upd s.v.launched c true, ret := upd s.v.ret c (some .cutOff) } }
   /-- A supervised command ends and records its exit (`supervised_script`,
-  `crates/core/src/tools/bash.rs:910-917`). It needs no executor. -/
+  `crates/core/src/tools/bash.rs:955-962`). It needs no executor. -/
   | procExit (s : St) (c : Id) (hs : s.w.spool c = .running) :
       Step T s { s with w := { s.w with spool := upd s.w.spool c .exited } }
   /-- A tool returns; a supervised one only once its exit is recorded

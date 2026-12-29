@@ -44,7 +44,9 @@ use crate::process::Journal;
 
 /// POSIX sh, as the crash reaper is, so it needs no entry point in whichever
 /// binary embeds core. Run as `sh -c SUPERVISOR bruh-supervisor <spool> <argv…>`
-/// in its own process group. It sets up the spool — the pumps below, and
+/// in its own process group, the script source of its command on stdin, which it
+/// moves to fd 9, leaving stdin at `/dev/null` (the bash tool's
+/// `SOURCE_TO_FD9`). It sets up the spool — the pumps below, and
 /// `pid`, written before the command starts — and then *becomes* the command
 /// (`exec`), so the process group is led by the shell itself and `$$` is the
 /// group id, as when bruh spawned it directly. The command's script writes

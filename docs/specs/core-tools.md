@@ -988,8 +988,13 @@ habit where it pays it, without a refusal that would cost a round trip.
 
 **implemented.** Runs a command in a Bash login shell in the session working
 directory, returns stdout and stderr combined. For local calls, the shell reads
-the command from a private file, not its argument list, so process searches
-like `pgrep -f` do not match the shell on the text it is running. On the first
+the command from an inherited descriptor, not its argument list, so process
+searches like `pgrep -f` do not match the shell on the text it is running. No
+file holds the command: a missing, read-only or full temporary directory does
+not stop it from running. On Linux the descriptor is a `memfd`; on macOS, or
+where `memfd` is refused, a pipe. An elevation broker gets it as stdin, and a
+shell behind the broker moves it before the login shell starts. A shell that
+cannot read the whole command runs none of it and exits 125. On the first
 ordinary bash call, the CLI asks the user's shell (named by `SHELL`) for its
 interactive login `PATH`, falling back to the inherited `PATH` if that fails.
 Every bash-tool clone shares that one answer. The lookup is lazy so shell
