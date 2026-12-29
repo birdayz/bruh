@@ -312,9 +312,11 @@ has the rest.
 
 ## Races, completion and failure
 
-Foreground and blocking collection observers settle only with their final result
-or their explicit cancellation outcome, never because an inbox notification
-arrived. Success and failure are treated identically for waiting and batch order.
+Only eligible human input can hand off an interactive coordinator, even with
+an explicit deadline. If its result is ready at the same time, the result wins.
+Feedback never triggers a handoff. Queued input does not release direct Bash
+calls, inline-only work or blocking collections. Success and failure are treated
+identically for waiting and batch order.
 
 - Explicit background admission commits one receipt even if completion follows
   immediately. Retain the final result and publish completion through the normal

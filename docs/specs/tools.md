@@ -334,8 +334,10 @@ limits and short internal-state synchronization remain separate concerns.
 [Agent scheduling](scheduling.md) uses a typed tool/runtime seam separating
 accepted work from observing its result. Registration and, where needed,
 per-invocation admission declare whether an operation permits explicit background
-execution. Foreground work waits for its completed result; queued input never
-settles its observer early. Only explicit background execution and the
+execution. Eligible human input can hand off an interactive coordinator even
+with an explicit deadline; feedback cannot. Queued input does not release
+direct Bash calls, inline-only work or blocking collections. Only explicit
+background execution and the
 documented [foreground handoff](scheduling.md#foreground-background-and-wait-deadlines)
 return an operation receipt without dropping, cancelling or rerunning the work. An opaque
 awaited `Tool::run` future and `Async` metadata alone do not provide this ownership.

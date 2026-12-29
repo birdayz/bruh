@@ -335,11 +335,12 @@ configuration. Removing the section restores defaults. Diagnostics report the
 limits actually applied rather than a hardcoded bound in the tool description.
 The retired `cpu_time_ms` is accepted, kept when the file is saved, and ignored.
 Embedders can set `Limits::source`, `Limits::wall_time` and `Limits::heap_bytes`, or
-supply `TypeScriptTool::with_managed_limits`. Foreground tool calls with an
-explicit `timeout_ms` are capped by `script.execution.foreground.wall_time_ms`
-(`Limits::wall_time`). Background calls and calls that can move there
-without an explicit timeout use `script.execution.background.wall_time_ms`
-(`Limits::background_wall_time`). A script holds one of the four interpreter admissions while
+supply `TypeScriptTool::with_managed_limits`. The foreground default is
+`script.execution.foreground.wall_time_ms` (`Limits::wall_time`). A positive
+`timeout_ms` replaces the default. `script.execution.background.wall_time_ms`
+(`Limits::background_wall_time`) is both the background default and the maximum
+for all scripts. A handoff for human input keeps the original deadline.
+A script holds one of the four interpreter admissions while
 guest code runs or results are delivered, and gives it up whenever it only waits
 for host responses or agents' answers, taking one again, in turn, when one
 arrives: a long wait never keeps other scripts from running.

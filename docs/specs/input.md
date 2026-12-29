@@ -344,7 +344,9 @@ limit, so an oversized message cannot block its class forever. Remaining entries
 retain per-class order for the next boundary.
 
 Enqueueing wakes an idle agent; during an active step it leaves input queued for
-the next safe boundary without releasing foreground or blocking collection waits.
+the next safe boundary. Only eligible human input can hand off an interactive
+script, even with a deadline. Feedback cannot. Direct Bash calls, inline-only
+work and blocking collections keep waiting regardless of queued input.
 The wake is only a scheduling signal: authoritative queue state, not a
 notification edge, decides what input is eligible at that boundary.
 Duplicate/stale wakes, consumed task markers and ineligible commands cannot create
