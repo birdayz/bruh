@@ -94,15 +94,14 @@ thinking shape it refuses until the background refresh landed.
 
 ## Output ceiling
 
-**implemented.** A reply's output ceiling is the model's, not the provider's.
-The provider sends each model the `max_tokens` its `/v1/models` entry
-advertises (128000 for the 5 family, 64000 for Haiku 4.5), and 32000 only when
+By default, Anthropic requests use the `max_tokens` advertised by the model's
+`/v1/models` entry (128000 for the 5 family, 64000 for Haiku 4.5), or 32000 if
 the catalog does not say. `with_max_tokens` pins one instead.
 
 Thinking is spent inside that ceiling, and at a high effort adaptive thinking
 can spend all of it. A reply that reaches `max_tokens` with nothing but thinking
 is unusable. Sending the same request again without feedback can hit the same
-limit, so a ceiling below the model's own buys no saving. Seen live: at `max`
+limit, so a lower ceiling does not necessarily save tokens. Seen live: at `max`
 effort and a fixed 32000, a request that had to rebuild a 65-step loop's plan
 thought for five minutes, was cut off, and did exactly that again on the next
 message.
