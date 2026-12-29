@@ -573,20 +573,20 @@ fn a_one_shot_delivers_a_background_completion_before_it_exits() {
     );
 }
 
-/// The one-shot check-in and idle wait do not disable a tool's deadline.
+/// An explicit one-shot wait limit does not disable a tool's own deadline.
 #[test]
 fn a_one_shot_delivers_a_background_timeout_before_it_exits() {
     let dir = tempfile::tempdir().unwrap();
     let command = "echo $$ > pgid.tmp; mv pgid.tmp pgid; sleep 40; touch finished";
     let script = serde_json::json!({"steps": [
         {"calls": [{"id": "b1", "name": "bash",
-            "args": serde_json::json!({"command": command, "background": true, "timeout_ms": 2000}).to_string()}]},
+            "args": serde_json::json!({"command": command, "background": true, "timeout_ms": 1000}).to_string()}]},
         {"text": "started"},
-        {"text": "I'll wait for its result."},
         {"calls": [{"id": "c1", "name": "bash",
             "args": serde_json::json!({"command": "touch delivered"}).to_string()}]},
         {"text": "done"},
     ]});
+    background_wait(dir.path(), 10);
     let mut run = start_one_shot(dir, script, true);
     let status = run.exit();
     assert!(status.success(), "{status:?}");

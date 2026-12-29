@@ -1535,6 +1535,9 @@ impl Tasks {
             task.observers += 1;
             id
         });
+        if id.is_some() {
+            self.changed();
+        }
         Observation {
             tasks: self.clone(),
             id,

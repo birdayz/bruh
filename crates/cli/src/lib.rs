@@ -2418,10 +2418,14 @@ async fn finish_agent_work(
             let running = tasks.running_descriptions();
             if !running.is_empty() {
                 checked_in = true;
+                // A pending collect before the check-in does not opt in. Live
+                // observers keep their own count and are unaffected.
+                tasks.activity().forget_waits();
                 inbox.push_plugin(bruh_core::plugin::PluginInput::runtime(
                     format!("{ONE_SHOT_CHECK_IN}\n{}\n\nCollect the tasks whose results you still need \
                         (for example, `tasks.collect(id, {{ now: true }})` in script), and cancel \
-                        any you no longer need. The rest are stopped after the {ONE_SHOT_IDLE_SECS}-second idle limit.",
+                        any you no longer need. Once no explicitly awaited work remains, the run stops \
+                        any remaining tasks after {ONE_SHOT_IDLE_SECS} seconds idle.",
                         running.join("\n")),
                     Vec::new(),
                 ));
@@ -2508,8 +2512,49 @@ mod one_shot_wait_tests {
         }
     }
 
+    // A coordinator uses the same nested collection path as a real script,
+    // without an engine thread that could race Tokio's paused-clock advance.
+    struct ScriptCollector;
+
+    impl ScriptCollector {
+        fn definition() -> bruh_core::tool::ToolDef {
+            bruh_core::tool::ToolDef {
+                name: "collector".into(),
+                description: "Collect with a script host".into(),
+                parameters: serde_json::json!({"type":"object"}),
+                asyncness: bruh_core::tool::Async::Sometimes,
+                concurrency: bruh_core::tool::Concurrency::Parallel,
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl bruh_core::execution::Coordinator for ScriptCollector {
+        async fn execute(
+            &self,
+            args: serde_json::Value,
+            host: Arc<dyn bruh_core::execution::Host>,
+        ) -> Result<serde_json::Value, String> {
+            host.call("tasks", args["collect"].clone()).await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl bruh_core::tool::Tool for ScriptCollector {
+        fn coordinator(&self) -> Option<&dyn bruh_core::execution::Coordinator> {
+            Some(self)
+        }
+
+        async fn run(&self, _: serde_json::Value, _: &ToolCtx) -> bruh_core::tool::ToolOut {
+            unreachable!("dispatched as a coordinator")
+        }
+    }
+
     fn setup(dir: &Path) -> (Agent, bruh_agents::Agents) {
         let tools = bruh_core::mock::tools();
+        tools
+            .register(Arc::new(ScriptCollector), ScriptCollector::definition())
+            .unwrap();
         let agents = bruh_agents::Agents::new(
             Arc::new(NoChildren),
             tools.clone(),
@@ -2553,18 +2598,17 @@ mod one_shot_wait_tests {
     async fn default_wait_checks_in_once_then_stops_leftovers() {
         let dir = tempfile::tempdir().unwrap();
         let (mut agent, agents) = setup(dir.path());
-        answer(
-            &mut agent,
-            serde_json::json!([
-                {"text":"started"}, {"text":"no more work"}, {"text":"other task finished"},
-            ]),
-        )
-        .await;
         let id = agent.tasks().spawn(
             "bash",
             r#"{"command":"leftover build"}"#,
             std::future::pending(),
         );
+        let handle = agent.tasks().public_id(id);
+        answer(&mut agent, serde_json::json!([
+            {"calls":[{"id":"c1", "name":"tasks", "args":serde_json::json!({"action":"collect", "id":handle, "now":true}).to_string()}]},
+            {"text":"started"}, {"text":"no more work"}, {"text":"other task finished"},
+        ])).await;
+        assert_eq!(agent.tasks().pending_collections(), [id]);
         agent.tasks().spawn("short", "{}", async {
             tokio::time::sleep(Duration::from_secs(5)).await;
             bruh_core::tool::Done::ok("finished")
@@ -2599,12 +2643,61 @@ mod one_shot_wait_tests {
             bruh_core::tool::Done::ok("built")
         });
         let handle = agent.tasks().public_id(id);
+        agent
+            .tasks()
+            .spawn("leftover", "{}", std::future::pending());
+        agent.tasks().spawn("unrelated", "{}", async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            bruh_core::tool::Done::ok("other work finished")
+        });
         answer(&mut agent, serde_json::json!([
             {"text":"started"},
             {"calls":[{"id":"c1", "name":"tasks", "args":serde_json::json!({"action":"collect", "id":handle, "now":true}).to_string()}]},
             {"text":"waiting for build"},
+            {"text":"unrelated task finished"},
             {"text":"build finished"},
         ])).await;
+        let start = tokio::time::Instant::now();
+        tokio::time::timeout(
+            Duration::from_secs(1220),
+            finish_agent_work(&mut agent, &agents, false, None),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(start.elapsed(), Duration::from_secs(1210));
+        assert_eq!(notices(&agent).len(), 1);
+        assert_eq!(
+            agent.tasks().running(),
+            1,
+            "only the leftover should still be open"
+        );
+        assert!(agent.items().iter().any(|item| matches!(item,
+            bruh_core::item::Item::Message { text, .. } if text == "build finished"
+        )));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_live_background_script_collection_can_wait_past_the_idle_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut agent, agents) = setup(dir.path());
+        let id = agent.tasks().spawn("build", "{}", async {
+            tokio::time::sleep(Duration::from_secs(610)).await;
+            bruh_core::tool::Done::ok("built")
+        });
+        let handle = agent.tasks().public_id(id);
+        answer(
+            &mut agent,
+            serde_json::json!([
+                {"text":"started"},
+                {"calls":[{"id":"c1", "name":"collector", "args":serde_json::json!({
+                    "background":true, "collect":{"action":"collect", "id":handle}
+                }).to_string()}]},
+                {"text":"script is collecting"},
+                {"text":"script delivered the build"},
+            ]),
+        )
+        .await;
         let start = tokio::time::Instant::now();
         tokio::time::timeout(
             Duration::from_secs(620),
@@ -2617,7 +2710,7 @@ mod one_shot_wait_tests {
         assert_eq!(notices(&agent).len(), 1);
         assert_eq!(agent.tasks().awaited(), 0);
         assert!(agent.items().iter().any(|item| matches!(item,
-            bruh_core::item::Item::Message { text, .. } if text == "build finished"
+            bruh_core::item::Item::Message { text, .. } if text == "script delivered the build"
         )));
     }
 
