@@ -37,7 +37,7 @@ inductive Outcome where
 * `interrupted`: a repair invented for a turn that was ended, not continued
   (`State::repair_with`, `crates/core/src/state.rs:488-510`).
 * `cutOff`: a supervised command's own report that it started and never
-  finished (`crates/core/src/tools/bash.rs:1000-1008`).
+  finished (`crates/core/src/tools/bash.rs:1012-1020`).
 * `refused`: the router's report that the call did not run, because the
   computer the agent is attached to is not connected (`Routed::target`,
   `crates/computers/src/lib.rs:1414`). -/

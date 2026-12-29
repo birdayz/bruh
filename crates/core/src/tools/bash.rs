@@ -629,6 +629,9 @@ impl Tool for Bash {
                     let body = format!("{restore_path}{}{watch}{command}", exported(&journal));
                     let script = match spooled {
                         Some(spool) => supervised_script(&body, spool.dir()),
+                        None if pipe_log.is_some() && takes_exit_trailer(&command) => {
+                            body + EXIT_TRAILER
+                        }
                         None => body,
                     };
                     source = match super::bash_source::script_source(&script) {
@@ -779,9 +782,18 @@ fi
 exec 9<&-
 set --
 builtin eval 'builtin unset __bruh_source
-'"$__bruh_source"'
+'"$__bruh_source""#;
 
-builtin exit'"#;
+/// `eval` replaces `PIPESTATUS` with its own status before the EXIT trap of
+/// [`pipe_watch`] sees it, so a watched shell without a supervisor's subshell
+/// exits from inside the script.
+const EXIT_TRAILER: &str = "\n\nbuiltin exit";
+
+/// Whether [`EXIT_TRAILER`] after `command` is a command of its own. Errs on
+/// the side of no: that costs only the note on the last pipeline.
+fn takes_exit_trailer(command: &str) -> bool {
+    !command.contains("<<") && !command.contains('#') && !command.trim_end().ends_with(['&', '|'])
+}
 
 fn bash_script_command(spool: Option<&Path>) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new("bash");
@@ -1794,6 +1806,61 @@ mod tests {
         assert_eq!(out.status.code(), Some(125));
         assert!(out.stdout.is_empty());
         assert!(String::from_utf8_lossy(&out.stderr).contains("could not read the Bash script"));
+    }
+
+    /// A startup file that reads stdin finds `/dev/null`, not the script.
+    #[tokio::test]
+    async fn shell_startup_cannot_consume_the_script_from_stdin() {
+        let dir = tempfile::tempdir().unwrap();
+        let startup = dir.path().join("startup");
+        std::fs::write(&startup, "cat >/dev/null\n").unwrap();
+        for spool in [None, Some(dir.path())] {
+            let mut inner = bash_script_command(spool);
+            inner.env("BASH_ENV", &startup);
+            let out = shell_launcher(&inner, spool)
+                .stdin(script_source("printf ran >&2").unwrap())
+                .output()
+                .await
+                .unwrap();
+            assert!(out.status.success());
+            let stderr = match spool {
+                Some(dir) => std::fs::read(dir.join("stderr")).unwrap(),
+                None => out.stderr,
+            };
+            assert_eq!(stderr, b"ran");
+        }
+    }
+
+    /// Nothing bruh adds may become part of an unfinished command.
+    #[tokio::test]
+    async fn an_unfinished_command_takes_in_nothing_of_bruhs() {
+        let (_dir, ctx) = fixture();
+        let bash = Bash::with_elevation(Elevation {
+            program: "/usr/bin/env".into(),
+            args: vec![],
+            shell: "/bin/bash".into(),
+        });
+        for (sudo, withheld) in [(false, false), (false, true), (true, false)] {
+            let call = async |command: &str| {
+                let args = json!({ "command": command, "sudo": sudo });
+                if withheld {
+                    crate::task::output::withhold(run(&bash, &ctx, args)).await
+                } else {
+                    run(&bash, &ctx, args).await
+                }
+            };
+            // The supervisor's subshell has always made this a syntax error.
+            if sudo || withheld {
+                call("cat >heredoc <<EOF\nhello").await;
+                assert_eq!(read(&ctx, "heredoc"), "hello\n");
+                std::fs::remove_file(ctx.cwd.join("heredoc")).unwrap();
+            }
+            for operator in ["&&", "||", "|"] {
+                let out = call(&format!("touch ran {operator}")).await;
+                assert!(out.is_error, "{}", out.text);
+                assert!(!ctx.cwd.join("ran").exists());
+            }
+        }
     }
 
     #[tokio::test]
