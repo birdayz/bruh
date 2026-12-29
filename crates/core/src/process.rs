@@ -100,6 +100,8 @@ pub struct Journal {
     /// made itself: a call a script makes is part of the script's call, and
     /// sharing its id would make two commands one.
     call: Option<Arc<str>>,
+    nested_job: Option<Arc<str>>,
+    reattach_only: bool,
     /// The agent invocation whose result this work's outcome reaches: the
     /// call itself, or the script whose host call this is. Unlike `call` it
     /// is kept for a script's calls, which can settle tasks (see `task`).
@@ -112,6 +114,8 @@ impl Journal {
             path: path.map(Arc::from),
             scratchpad: None,
             call: None,
+            nested_job: None,
+            reattach_only: false,
             result_gate: None,
         }
     }
@@ -138,6 +142,25 @@ impl Journal {
     }
 
     /// The agent's tool call this work belongs to, if it is one.
+    pub(crate) fn with_nested_job(mut self, job: &str) -> Self {
+        self.call = None;
+        self.nested_job = Some(Arc::from(job));
+        self
+    }
+
+    pub(crate) fn nested_job(&self) -> Option<&str> {
+        self.nested_job.as_deref()
+    }
+
+    pub(crate) fn reattaching(mut self) -> Self {
+        self.reattach_only = true;
+        self
+    }
+
+    pub(crate) fn reattach_only(&self) -> bool {
+        self.reattach_only
+    }
+
     pub fn call(&self) -> Option<&str> {
         self.call.as_deref()
     }

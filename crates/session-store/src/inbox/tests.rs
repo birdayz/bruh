@@ -298,6 +298,7 @@ fn forgetting_rechecks_replies_and_task_notices_even_with_no_running_turn() {
                     tool: "wait".into(),
                     args: "{}".into(),
                     call: None,
+                    nested_job: None,
                     journal: path.to_string_lossy().into_owned(),
                 }),
                 Fact::TaskNotified {

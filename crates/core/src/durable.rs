@@ -98,9 +98,26 @@ pub struct StartedTask {
     /// The agent's tool call that started it; none for work a script started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<String>,
+    /// A supervised nested command's independent spool key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_job: Option<String>,
     /// The journal that wrote this fact. A fork copies its source's history,
     /// and with it these facts: they are not the fork's tasks.
     pub journal: String,
+}
+
+impl StartedTask {
+    pub(crate) fn spool_dirs(&self) -> Vec<String> {
+        if let Some(job) = &self.nested_job {
+            vec![crate::spool::nested_dir_name(job)]
+        } else {
+            self.call
+                .as_deref()
+                .map(crate::spool::task_spools)
+                .map(Vec::from)
+                .unwrap_or_default()
+        }
+    }
 }
 
 /// A recorded background task that was not settled.

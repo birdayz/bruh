@@ -24,7 +24,8 @@
 //! A background task (`background: true`) keeps its spool beside its call's,
 //! at `<journal>.calls/<call dir>.task/` ([`task_dir_name`]), because the
 //! call's result is only the task's receipt. A command moved to the
-//! background after its foreground wait stays in its call's spool.
+//! background after its foreground wait stays in its call's spool. A nested
+//! job uses the disjoint `.job-<key>` namespace for either wait mode.
 //!
 //! The directory is not removed when the result is returned: the result must
 //! survive until the journal has it. [`collect`] removes the spools of calls
@@ -144,6 +145,19 @@ pub fn task_spools(call_id: &str) -> [String; 2] {
     [dir_name(call_id), task_dir_name(call_id)]
 }
 
+/// Recovery must be able to distinguish the spool's original supervisor from
+/// an unrelated process that reused its PID.
+#[cfg(target_os = "linux")]
+pub(crate) const NESTED_RECOVERY: bool = true;
+// Without a supervisor identity check, PID reuse is not safe to adopt.
+#[cfg(not(target_os = "linux"))]
+pub(crate) const NESTED_RECOVERY: bool = false;
+
+/// Nested job keys live outside the direct call and direct task namespaces.
+pub(crate) fn nested_dir_name(job: &str) -> String {
+    format!(".job-{}", dir_name(job))
+}
+
 /// What an earlier run of a call left behind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Found {
@@ -181,7 +195,11 @@ impl Spool {
     }
 
     fn named(journal: &Journal, name: fn(&str) -> String) -> Option<Spool> {
-        if let (Some(path), Some(call)) = (journal.path(), journal.call()) {
+        let dir_name = journal
+            .nested_job()
+            .map(nested_dir_name)
+            .or_else(|| journal.call().map(name));
+        if let (Some(path), Some(dir_name)) = (journal.path(), dir_name) {
             let mut dir = calls_dir(path);
             // Absolute: it is also a command-line argument other bruhs
             // compare against, and the key of the /proc scan.
@@ -191,7 +209,7 @@ impl Spool {
                 dir = parent.join(name);
             }
             return Some(Spool {
-                dir: dir.join(name(call)),
+                dir: dir.join(dir_name),
                 durable: true,
                 _temp: None,
             });
@@ -230,7 +248,8 @@ impl Spool {
             if let Some(parent) = self.dir.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::create_dir(&self.dir)?;
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().mode(0o700).create(&self.dir)?;
         }
         for name in ["stdout", "stderr"] {
             std::fs::File::create(self.dir.join(name))?;
@@ -298,9 +317,12 @@ fn read_pid(dir: &Path) -> Option<i32> {
 #[cfg(target_os = "linux")]
 pub(crate) fn supervisor_alive(pgid: i32, dir: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
+    if pgid <= 1 || unsafe { libc::getpgid(pgid) } != pgid {
+        return false;
+    }
     std::fs::read(format!("/proc/{pgid}/cmdline")).is_ok_and(|argv| {
         let dir = dir.as_os_str().as_bytes();
-        argv.windows(dir.len()).any(|window| window == dir)
+        argv.split(|&byte| byte == 0).any(|arg| arg == dir)
     })
 }
 
