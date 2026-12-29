@@ -11,6 +11,9 @@ use std::time::Duration;
 use crate::task::Tasks;
 use crate::tool::{Async, Concurrency, Done, Tool, ToolCtx, ToolDef, ToolOut};
 
+const DEFAULT_TAIL_LINES: usize = 40;
+const MAX_TAIL_LINES: usize = 200;
+
 #[derive(Deserialize)]
 struct Args {
     action: String,
@@ -20,6 +23,7 @@ struct Args {
     #[serde(default)]
     now: bool,
     wait_ms: Option<u64>,
+    lines: Option<usize>,
 }
 
 pub struct TasksTool(pub Tasks);
@@ -30,7 +34,7 @@ impl TasksTool {
             name: "tasks".into(),
             description: "Inspect and collect work started in the background. \
                  `list` shows what is open; `status` inspects one task without consuming its result; \
-                 `collect` returns a task's result, \
+                 `tail` reads recent retained output without waiting; `collect` returns a task's result, \
                  including its duration. It waits until ready by default. `wait_ms` limits only \
                  the wait, not the work; `now: true` checks immediately. A pending result keeps \
                  the original ID. `cancel` stops the named work."
@@ -40,12 +44,19 @@ impl TasksTool {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "status", "collect", "cancel"],
+                        "enum": ["list", "status", "tail", "collect", "cancel"],
                         "description": "What to do."
                     },
                     "id": {
                         "type": "string",
-                        "description": "The owner-qualified future_id string, for status, collect and cancel. Legacy numeric IDs are not accepted."
+                        "description": "The owner-qualified future_id string, for status, tail, collect and cancel. Legacy numeric IDs are not accepted."
+                    },
+                    "lines": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_TAIL_LINES,
+                        "default": DEFAULT_TAIL_LINES,
+                        "description": "For tail: at most this many lines of retained live output."
                     },
                     "now": {
                         "type": "boolean",
@@ -105,6 +116,29 @@ impl Tool for TasksTool {
                     Some(entry) => ToolOut::Done(Done::json(entry)),
                     None => ToolOut::err(format!("no task {}", self.0.public_id(id))),
                 }
+            }
+
+            "tail" => {
+                let Some(handle) = args.id else {
+                    return ToolOut::err("tail needs an id");
+                };
+                let id = match parse_id(&self.0, &handle) {
+                    Ok(id) => id,
+                    Err(error) => return ToolOut::err(error),
+                };
+                let lines = args.lines.unwrap_or(DEFAULT_TAIL_LINES);
+                if !(1..=MAX_TAIL_LINES).contains(&lines) {
+                    return ToolOut::err(format!("tail needs 1 to {MAX_TAIL_LINES} lines"));
+                }
+                let Some(output) = self.0.activity().output(id) else {
+                    return ToolOut::err(format!(
+                        "no live output for task {}",
+                        self.0.public_id(id)
+                    ));
+                };
+                let text = output.tail(lines);
+                // An explicit value preserves text even when it is empty.
+                ToolOut::Done(Done::ok(text.clone()).with_value(serde_json::Value::String(text)))
             }
 
             "collect" => {
@@ -207,6 +241,76 @@ mod tests {
         let out = call(&t, json!({ "action": "list" })).await;
         assert!(!out.is_error);
         assert!(out.text.contains("no background tasks"), "{}", out.text);
+    }
+
+    #[tokio::test]
+    async fn tail_reads_live_output_as_text_without_observing_the_result() {
+        use crate::task::output::{Stream, Writer};
+
+        let tasks = Tasks::new();
+        let (printed, ready) = tokio::sync::oneshot::channel();
+        let (finish, finished) = tokio::sync::oneshot::channel();
+        let id = tasks.spawn("script", "{}", async move {
+            Writer::current(Stream::Stdout).write(b"discard\n");
+            Writer::current(Stream::Stderr).write("猫\n".repeat(40).as_bytes());
+            printed.send(()).unwrap();
+            finished.await.unwrap();
+            Done::ok("not live output")
+        });
+        ready.await.unwrap();
+        let activity = tasks.activity();
+        let t = TasksTool(tasks.clone());
+        let handle = tasks.public_id(id);
+        let out = call(&t, json!({"action": "tail", "id": handle})).await;
+        assert_eq!(out.text, "猫\n".repeat(40));
+        assert_eq!(out.code_value(true).unwrap(), json!(out.text));
+        let out = call(&t, json!({"action": "tail", "id": handle, "lines": 1})).await;
+        assert_eq!(out.text, "猫\n");
+        assert_eq!(activity.waited_on(), None);
+        for invalid in [0, MAX_TAIL_LINES + 1] {
+            let invalid_args = json!({"action": "tail", "id": handle, "lines": invalid});
+            assert!(call(&t, invalid_args).await.is_error);
+        }
+        finish.send(()).unwrap();
+        let result = call(&t, json!({"action": "collect", "id": handle})).await;
+        assert!(result.text.starts_with("not live output"));
+    }
+
+    #[tokio::test]
+    async fn tail_returns_empty_text_for_withheld_output_and_rejects_other_owners() {
+        use crate::task::output::{Stream, Writer, withhold};
+
+        let tasks = Tasks::new();
+        let (printed, ready) = tokio::sync::oneshot::channel();
+        let id = withhold(async {
+            tasks.spawn("script", "{}", async move {
+                Writer::current(Stream::Stdout).write(b"secret");
+                printed.send(()).unwrap();
+                Done::ok("checked result")
+            })
+        })
+        .await;
+        ready.await.unwrap();
+        let args = json!({"action": "tail", "id": tasks.public_id(id)});
+        let out = call(&TasksTool(tasks), args.clone()).await;
+        assert_eq!(out.text, "");
+        assert_eq!(out.code_value(true).unwrap(), json!(""));
+        let foreign = call(&TasksTool(Tasks::new()), args).await;
+        assert!(foreign.is_error);
+    }
+
+    #[tokio::test]
+    async fn tail_does_not_expose_invisible_foreground_tasks() {
+        let tasks = Tasks::new();
+        let id = tasks.spawn_foreground(
+            "bash",
+            "{}",
+            std::future::pending(),
+            tokio::time::Instant::now(),
+        );
+        let handle = tasks.public_id(id);
+        let out = call(&TasksTool(tasks), json!({"action": "tail", "id": handle})).await;
+        assert!(out.is_error);
     }
 
     #[tokio::test]
