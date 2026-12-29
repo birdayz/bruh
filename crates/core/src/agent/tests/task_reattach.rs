@@ -5,6 +5,8 @@ use super::*;
 use crate::durable::{Durable, Fact, StartedTask};
 use std::time::Duration;
 
+type AppendProbe = Arc<dyn Fn(&[SessionRecord]) -> Result<()> + Send + Sync>;
+
 /// A journal that keeps its batches, at a real path, so spools sit beside it,
 /// and whether it is listed in the working index.
 struct Kept {
@@ -13,6 +15,7 @@ struct Kept {
     listed: Arc<std::sync::atomic::AtomicBool>,
     parallel: Arc<Parallel>,
     fail_mark: Arc<std::sync::atomic::AtomicBool>,
+    append_probe: Option<AppendProbe>,
 }
 
 impl SessionWriter for Kept {
@@ -20,6 +23,9 @@ impl SessionWriter for Kept {
         &self.path
     }
     fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+        if let Some(probe) = &self.append_probe {
+            probe(records)?;
+        }
         self.batches.lock().unwrap().push(records.to_vec());
         self.parallel.appended(records);
         Ok(())
@@ -75,44 +81,6 @@ impl crate::execution::Coordinator for Code {
 
 #[async_trait]
 impl Tool for Code {
-    fn coordinator(&self) -> Option<&dyn crate::execution::Coordinator> {
-        Some(self)
-    }
-    async fn run(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
-        unreachable!("a coordinator runs through its host")
-    }
-}
-
-#[cfg(target_os = "linux")]
-struct NestedCommands(Option<Arc<tokio::sync::Notify>>);
-
-#[cfg(target_os = "linux")]
-#[async_trait]
-impl crate::execution::Coordinator for NestedCommands {
-    async fn execute(
-        &self,
-        _args: serde_json::Value,
-        host: Arc<dyn crate::execution::Host>,
-    ) -> Result<serde_json::Value, String> {
-        if let Some(release) = &self.0 {
-            release.notified().await;
-        }
-        let started = host.call(
-            "bash",
-            serde_json::json!({"command": HELD, "background": true}),
-        );
-        let awaited = host.call(
-            "bash",
-            serde_json::json!({"command": HELD.replace("counter", "awaited")}),
-        );
-        let (receipt, result) = tokio::join!(started, awaited);
-        Ok(serde_json::json!([receipt?, result?]))
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[async_trait]
-impl Tool for NestedCommands {
     fn coordinator(&self) -> Option<&dyn crate::execution::Coordinator> {
         Some(self)
     }
@@ -207,6 +175,7 @@ struct Session {
     listed: Arc<std::sync::atomic::AtomicBool>,
     parallel: Arc<Parallel>,
     fail_mark: Arc<std::sync::atomic::AtomicBool>,
+    append_probe: Option<AppendProbe>,
 }
 
 impl Session {
@@ -220,6 +189,7 @@ impl Session {
             listed: Arc::default(),
             parallel: Arc::default(),
             fail_mark: Arc::default(),
+            append_probe: None,
             _dir: dir,
         }
     }
@@ -237,13 +207,6 @@ impl Session {
         tools
             .register(Arc::new(Code), definition("code", Async::Never))
             .unwrap();
-        #[cfg(target_os = "linux")]
-        tools
-            .register(
-                Arc::new(NestedCommands(None)),
-                definition("nested_commands", Async::Never),
-            )
-            .unwrap();
         let provider = Script::new(steps);
         let agent = Agent::new(
             provider.clone(),
@@ -258,6 +221,7 @@ impl Session {
             listed: self.listed.clone(),
             parallel: self.parallel.clone(),
             fail_mark: self.fail_mark.clone(),
+            append_probe: self.append_probe.clone(),
         }));
         (agent, provider)
     }
@@ -759,143 +723,463 @@ async fn background_work_a_script_started_is_reported_lost() {
 }
 
 #[cfg(target_os = "linux")]
-#[tokio::test]
-async fn nested_bash_jobs_survive_without_their_scripts_result() {
-    if !in_own_process(
-        "agent::tests::task_reattach::nested_bash_jobs_survive_without_their_scripts_result",
-        ("BRUH_TEST_SUSPENDS", "1"),
-    ) {
-        return;
+mod nested {
+    use super::*;
+
+    struct NestedCommands(Option<Arc<tokio::sync::Notify>>, Option<bool>);
+
+    fn nested_starts(records: &[SessionRecord]) -> impl Iterator<Item = &StartedTask> {
+        records.iter().filter_map(|record| match record {
+            SessionRecord::Durable(Fact::TaskStarted(start)) if start.nested_job.is_some() => {
+                Some(start)
+            }
+            _ => None,
+        })
     }
-    let session = Session::new();
-    let (mut first, _) = session.agent(vec![vec![call("s1", "nested_commands", "{}")]]);
-    let (tx, _rx) = crate::event::channel();
-    {
-        let run = first.run("go", &tx);
-        tokio::pin!(run);
-        tokio::select! {
-            result = &mut run => panic!("the script finished before release: {result:?}"),
-            _ = eventually("both nested commands must run", || {
-                session.counter() == "ran\n" && session.cwd.join("awaited").exists()
-            }) => {}
+
+    fn spool_of(path: &Path, start: &StartedTask) -> PathBuf {
+        crate::spool::calls_dir(path).join(&start.spool_dirs()[0])
+    }
+
+    #[async_trait]
+    impl crate::execution::Coordinator for NestedCommands {
+        async fn execute(
+            &self,
+            _args: serde_json::Value,
+            host: Arc<dyn crate::execution::Host>,
+        ) -> Result<serde_json::Value, String> {
+            if let Some(release) = &self.0 {
+                release.notified().await;
+            }
+            if let Some(background) = self.1 {
+                return host
+                    .call(
+                        "bash",
+                        serde_json::json!({
+                            "command": "echo ran >> counter; echo finished",
+                            "background": background,
+                        }),
+                    )
+                    .await;
+            }
+            let started = host.call(
+                "bash",
+                serde_json::json!({"command": HELD, "background": true}),
+            );
+            let awaited = host.call(
+                "bash",
+                serde_json::json!({"command": HELD.replace("counter", "awaited")}),
+            );
+            let (receipt, result) = tokio::join!(started, awaited);
+            Ok(serde_json::json!([receipt?, result?]))
         }
-        crate::process::suspend_detached();
     }
-    first.suspend();
-    let tasks = first.tasks().clone();
-    drop(first);
-    tasks.shutdown(Duration::from_millis(500)).await;
-    drop(tasks);
 
-    let records = session.records();
-    assert!(!records.iter().any(|record| matches!(record,
-        SessionRecord::Item(Item::ToolResult { id, .. }) if id == "s1")));
-    let starts = session.started();
-    assert_eq!(starts.len(), 2);
-    let mut keys = std::collections::BTreeSet::new();
-    for start in &starts {
-        assert_eq!(start.call, None);
-        assert!(keys.insert(start.nested_job.as_deref().unwrap()));
-        let spool = crate::spool::calls_dir(&session.path).join(&start.spool_dirs()[0]);
-        assert!(matches!(
-            crate::spool::found(&spool),
-            crate::spool::Found::Alive(_)
-        ));
+    #[async_trait]
+    impl Tool for NestedCommands {
+        fn coordinator(&self) -> Option<&dyn crate::execution::Coordinator> {
+            Some(self)
+        }
+        async fn run(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
+            unreachable!("a coordinator runs through its host")
+        }
     }
-    assert!(!session.call_spool("s1").exists());
 
-    let (mut next, _) = session.agent(vec![]);
-    next.recover(records).unwrap();
-    session.release();
-    for start in &starts {
-        let id = next
-            .tasks()
-            .parse_public_id(&start.id)
-            .expect("the original handle");
-        let done = tokio::time::timeout(Duration::from_secs(20), next.tasks().wait_result(id))
-            .await
+    fn register(agent: &Agent, name: &str, gate: Option<Arc<tokio::sync::Notify>>) {
+        agent
+            .tool_registry()
+            .register(
+                Arc::new(NestedCommands(gate, None)),
+                definition(name, Async::Sometimes),
+            )
             .unwrap();
-        assert!(done.text.contains("finished"), "{}", done.text);
     }
-    assert_eq!(session.counter(), "ran\n");
-    assert_eq!(
-        std::fs::read_to_string(session.cwd.join("awaited")).unwrap(),
-        "ran\n"
-    );
-}
 
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn an_idle_agent_acknowledges_late_nested_job_starts() {
-    let session = Session::new();
-    let release = Arc::new(tokio::sync::Notify::new());
-    let (mut agent, provider) = session.agent(vec![
-        vec![call("s1", "nested_late", r#"{"background":true}"#)],
-        vec![Item::assistant("started")],
-    ]);
-    agent
-        .tool_registry()
-        .register(
-            Arc::new(NestedCommands(Some(release.clone()))),
-            definition("nested_late", Async::Sometimes),
-        )
-        .unwrap();
-    // Like a one-shot, drive pending inbox work but do not add a working marker.
-    agent.set_working_index(false);
-    let (tx, _rx) = crate::event::channel();
-    agent.run("go", &tx).await.unwrap();
-    let inbox = agent.inbox();
-    release.notify_one();
-    tokio::time::timeout(Duration::from_secs(20), async {
-        while session
-            .started()
-            .iter()
-            .filter(|start| start.nested_job.is_some())
-            .count()
-            < 2
+    #[tokio::test]
+    async fn nested_bash_jobs_survive_without_their_scripts_result() {
+        if !in_own_process(
+            "agent::tests::task_reattach::nested::nested_bash_jobs_survive_without_their_scripts_result",
+            ("BRUH_TEST_SUSPENDS", "1"),
+        ) {
+            return;
+        }
+        let session = Session::new();
+        let (mut first, _) = session.agent(vec![vec![call("s1", "nested_commands", "{}")]]);
+        register(&first, "nested_commands", None);
+        let (tx, _rx) = crate::event::channel();
         {
-            inbox.notified().await;
-            if !inbox.is_empty() {
-                assert!(!agent.run_pending(&tx).await.unwrap());
+            let run = first.run("go", &tx);
+            tokio::pin!(run);
+            tokio::select! {
+                result = &mut run => panic!("the script finished before release: {result:?}"),
+                _ = eventually("both nested commands must run", || {
+                    session.counter() == "ran\n" && session.cwd.join("awaited").exists()
+                }) => {}
+            }
+            crate::process::suspend_detached();
+        }
+        first.suspend();
+        let tasks = first.tasks().clone();
+        drop(first);
+        tasks.shutdown(Duration::from_millis(500)).await;
+        drop(tasks);
+
+        let mut records = session.records();
+        assert!(!records.iter().any(|record| matches!(record,
+            SessionRecord::Item(Item::ToolResult { id, .. }) if id == "s1")));
+        let starts = session.started();
+        assert_eq!(starts.len(), 2);
+        let mut keys = std::collections::BTreeSet::new();
+        let mut live_groups = Vec::new();
+        for start in &starts {
+            assert_eq!(start.call, None);
+            assert!(keys.insert(start.nested_job.as_deref().unwrap()));
+            let spool = crate::spool::calls_dir(&session.path).join(&start.spool_dirs()[0]);
+            let crate::spool::Found::Alive(pgid) = crate::spool::found(&spool) else {
+                panic!("the supervisor was not preserved");
+            };
+            live_groups.push(pgid);
+        }
+        assert!(!session.call_spool("s1").exists());
+
+        // Model the router's saved explicit selector: execution used local Bash,
+        // but the ledger retains the original arguments, including the selector.
+        for record in &mut records {
+            if let SessionRecord::Durable(Fact::TaskStarted(start)) = record {
+                let mut args: serde_json::Value = serde_json::from_str(&start.args).unwrap();
+                if args["background"] == true {
+                    args["computer"] = "local".into();
+                    start.args = args.to_string();
+                }
             }
         }
-    })
-    .await
-    .unwrap();
-    assert_eq!(
-        provider.requests(),
-        2,
-        "acknowledging a start does not ask the model again"
-    );
-    assert!(!session.listed.load(Ordering::SeqCst));
-    let tasks = agent.tasks().clone();
-    drop(agent);
-    tasks.shutdown(Duration::from_millis(500)).await;
-}
+        let (mut next, _) = session.agent(vec![vec![Item::assistant("recovered")]]);
+        register(&next, "nested_commands", None);
+        let blockers = (0..crate::task::MAX_RUNNING)
+            .map(|_| next.tasks().spawn("blocker", "{}", std::future::pending()))
+            .collect::<Vec<_>>();
+        eventually("the background pool must be full", || {
+            blockers
+                .iter()
+                .all(|id| next.tasks().state(*id) == Some(crate::task::State::Running))
+        })
+        .await;
+        let recovery = next.recover(records).unwrap();
+        let groups = next.tasks().scope().groups();
+        assert!(
+            live_groups.iter().all(|pgid| groups.contains(pgid)),
+            "recovery did not immediately adopt its supervisors: {groups:?}"
+        );
+        assert!(recovery.lost.iter().any(|call| call.id == "s1"));
+        assert!(!recovery.rerun.iter().any(|call| call.id == "s1"));
+        assert!(next.run_pending(&tx).await.unwrap());
+        assert_eq!(session.records().iter().filter(|record| matches!(record,
+            SessionRecord::Item(Item::ToolResult { id, synthetic: Some(_), .. }) if id == "s1"
+        )).count(), 1);
+        session.release();
+        for start in &starts {
+            let id = next
+                .tasks()
+                .parse_public_id(&start.id)
+                .expect("the original handle");
+            let done = tokio::time::timeout(Duration::from_secs(20), next.tasks().wait_result(id))
+                .await
+                .unwrap();
+            assert!(done.text.contains("finished"), "{}", done.text);
+        }
+        assert_eq!(session.counter(), "ran\n");
+        assert_eq!(
+            std::fs::read_to_string(session.cwd.join("awaited")).unwrap(),
+            "ran\n"
+        );
+    }
 
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn replay_of_a_nested_start_without_a_spool_does_not_run_the_command() {
-    let session = Session::new();
-    let (mut agent, _) = session.agent(vec![]);
-    let id = format!("{}:1", uuid::Uuid::new_v4());
-    let records = vec![SessionRecord::Durable(Fact::TaskStarted(StartedTask {
-        id: id.clone(),
-        tool: "bash".into(),
-        args: serde_json::json!({"command": "echo ran >> counter", "background": true}).to_string(),
-        call: None,
-        nested_job: Some(uuid::Uuid::new_v4().to_string()),
-        journal: session.path.to_string_lossy().into_owned(),
-    }))];
-    agent.recover(records).unwrap();
-    let id = agent.tasks().parse_public_id(&id).unwrap();
-    let done = agent.tasks().wait_result(id).await;
-    assert!(
-        done.text.contains(crate::durable::TASK_LOST),
-        "{}",
-        done.text
-    );
-    assert!(session.counter().is_empty());
+    #[tokio::test]
+    async fn an_idle_agent_acknowledges_late_nested_job_starts() {
+        let session = Session::new();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (mut agent, provider) = session.agent(vec![
+            vec![call("s1", "nested_late", r#"{"background":true}"#)],
+            vec![Item::assistant("started")],
+        ]);
+        agent
+            .tool_registry()
+            .register(
+                Arc::new(NestedCommands(Some(release.clone()), None)),
+                definition("nested_late", Async::Sometimes),
+            )
+            .unwrap();
+        // Like a one-shot, drive pending inbox work but do not add a working marker.
+        agent.set_working_index(false);
+        let (tx, _rx) = crate::event::channel();
+        agent.run("go", &tx).await.unwrap();
+        let inbox = agent.inbox();
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while session
+                .started()
+                .iter()
+                .filter(|start| start.nested_job.is_some())
+                .count()
+                < 2
+            {
+                inbox.notified().await;
+                if !inbox.is_empty() {
+                    assert!(!agent.run_pending(&tx).await.unwrap());
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            provider.requests(),
+            2,
+            "acknowledging a start does not ask the model again"
+        );
+        assert!(!session.listed.load(Ordering::SeqCst));
+        let tasks = agent.tasks().clone();
+        drop(agent);
+        tasks.shutdown(Duration::from_millis(500)).await;
+    }
+
+    fn register_one(agent: &Agent, gate: Option<Arc<tokio::sync::Notify>>, background: bool) {
+        agent
+            .tool_registry()
+            .register(
+                Arc::new(NestedCommands(gate, Some(background))),
+                definition("nested_commands", Async::Sometimes),
+            )
+            .unwrap();
+    }
+
+    fn assert_not_launched(session: &Session, parent_has_receipt: bool) {
+        assert!(session.counter().is_empty());
+        assert!(!crate::spool::calls_dir(&session.path).exists());
+        assert!(
+            session
+                .started()
+                .iter()
+                .all(|start| start.nested_job.is_none())
+        );
+        if !parent_has_receipt {
+            assert!(!session.records().iter().any(|record| matches!(record,
+                SessionRecord::Item(Item::ToolResult { id, output, .. }) if id == "s1" && output.contains("future_id")
+            )));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_nested_start_append_cannot_launch_bash() {
+        for background in [false, true] {
+            let mut session = Session::new();
+            let rejected = Arc::new(Mutex::new(None));
+            let captured = rejected.clone();
+            session.append_probe = Some(Arc::new(move |records| {
+                if let Some(start) = nested_starts(records).next() {
+                    *captured.lock().unwrap() = Some(start.id.clone());
+                    anyhow::bail!("injected nested start refusal");
+                }
+                Ok(())
+            }));
+            let (mut agent, _) = session.agent(vec![vec![call("s1", "nested_commands", "{}")]]);
+            register_one(&agent, None, background);
+            let (tx, _rx) = crate::event::channel();
+            let error = tokio::time::timeout(Duration::from_secs(10), agent.run("go", &tx))
+                .await
+                .unwrap()
+                .unwrap_err();
+            assert!(format!("{error:#}").contains("injected nested start refusal"));
+            let handle = rejected.lock().unwrap().clone().expect("attempted start");
+            let id = handle.rsplit_once(':').unwrap().1.parse().unwrap();
+            eventually("the unused reservation must be removed", || {
+                agent.tasks().state(id).is_none()
+            })
+            .await;
+            assert_not_launched(&session, false);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_start_with_a_refused_working_marker_does_not_launch_bash() {
+        for background in [false, true] {
+            let session = Session::new();
+            let gate = Arc::new(tokio::sync::Notify::new());
+            let (mut agent, _) = session.agent(vec![
+                vec![call("s1", "nested_commands", r#"{"background":true}"#)],
+                vec![Item::assistant("started")],
+            ]);
+            register_one(&agent, Some(gate.clone()), background);
+            let (tx, _rx) = crate::event::channel();
+            agent.run("go", &tx).await.unwrap();
+            let parent = agent
+                .tasks()
+                .parse_public_id(&session.started()[0].id)
+                .unwrap();
+            // A live background coordinator itself normally keeps the marker.
+            // Simulate the unlisted idle state so this start must make it durable again.
+            agent.set_listed(false).unwrap();
+            session.fail_mark.store(true, Ordering::SeqCst);
+            let inbox = agent.inbox();
+            gate.notify_one();
+            eventually("the start must reach the idle inbox", || !inbox.is_empty()).await;
+            let error = agent.run_pending(&tx).await.unwrap_err();
+            assert!(format!("{error:#}").contains("index unavailable"));
+            let done =
+                tokio::time::timeout(Duration::from_secs(10), agent.tasks().wait_result(parent))
+                    .await
+                    .unwrap();
+            assert!(
+                done.is_error && done.text.contains("working marker failed"),
+                "{}",
+                done.text
+            );
+            assert_eq!(agent.tasks().listing().len(), 1);
+            assert!(
+                agent.tasks().state(parent + 1).is_none(),
+                "unused nested reservation survived"
+            );
+            assert_not_launched(&session, true);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_awaited_job_settles_only_with_its_parent_result() {
+        for refuse_result in [false, true] {
+            let mut session = Session::new();
+            let slot = Arc::new(Mutex::new(None));
+            let path = session.path.clone();
+            let captured = slot.clone();
+            session.append_probe = Some(Arc::new(move |records| {
+                if let Some(start) = nested_starts(records).next() {
+                    assert!(
+                        !spool_of(&path, start).exists(),
+                        "Bash ran before the journal accepted its start"
+                    );
+                    *captured.lock().unwrap() = Some(start.clone());
+                }
+                if records.iter().any(|record| {
+                    matches!(record,
+                        SessionRecord::Item(Item::ToolResult { id, .. }) if id == "s1"
+                    )
+                }) {
+                    let start = captured
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .expect("start before parent result");
+                    assert!(spool_of(&path, &start).join("exit").exists());
+                    assert!(records.iter().any(|record| matches!(record,
+                        SessionRecord::Durable(Fact::TaskSettled { ids }) if ids.contains(&start.id)
+                    )));
+                    anyhow::ensure!(!refuse_result, "injected parent result refusal");
+                }
+                Ok(())
+            }));
+            let (mut agent, _) = session.agent(vec![
+                vec![call("s1", "nested_commands", "{}")],
+                vec![Item::assistant("done")],
+            ]);
+            register_one(&agent, None, false);
+            let (tx, _rx) = crate::event::channel();
+            let result = tokio::time::timeout(Duration::from_secs(10), agent.run("go", &tx))
+                .await
+                .unwrap();
+            if refuse_result {
+                assert!(
+                    format!("{:#}", result.unwrap_err()).contains("injected parent result refusal")
+                );
+            } else {
+                result.unwrap();
+            }
+            let start = slot.lock().unwrap().clone().unwrap();
+            assert_eq!(session.open(&start.id), refuse_result);
+            let spool = spool_of(&session.path, &start);
+            assert_eq!(spool.exists(), refuse_result);
+            drop(agent);
+            session.append_probe = None;
+            let (mut next, _) = session.agent(vec![]);
+            register_one(&next, None, false);
+            next.recover(session.records()).unwrap();
+            if refuse_result {
+                let id = next.tasks().parse_public_id(&start.id).unwrap();
+                let done =
+                    tokio::time::timeout(Duration::from_secs(10), next.tasks().wait_result(id))
+                        .await
+                        .unwrap();
+                assert!(done.text.contains("finished"));
+            } else {
+                assert!(next.tasks().parse_public_id(&start.id).is_err());
+                assert!(next.tasks().listing().is_empty());
+            }
+            assert_eq!(session.counter(), "ran\n");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_cancelled_during_start_append_is_settled_without_running() {
+        let mut session = Session::new();
+        let slot: Arc<Mutex<Option<crate::task::Tasks>>> = Arc::default();
+        let captured = slot.clone();
+        session.append_probe = Some(Arc::new(move |records| {
+            if let Some(start) = nested_starts(records).next() {
+                let tasks = captured.lock().unwrap().take().expect("only one start");
+                let id = start.id.rsplit_once(':').unwrap().1.parse().unwrap();
+                assert!(tasks.cancel(id));
+            }
+            Ok(())
+        }));
+        let (mut agent, _) = session.agent(vec![
+            vec![call("s1", "nested_commands", "{}")],
+            vec![Item::assistant("done")],
+        ]);
+        register_one(&agent, None, false);
+        *slot.lock().unwrap() = Some(agent.tasks().clone());
+        let (tx, _rx) = crate::event::channel();
+        tokio::time::timeout(Duration::from_secs(10), agent.run("go", &tx))
+            .await
+            .unwrap()
+            .unwrap();
+        let start = session.started().pop().unwrap();
+        assert!(!session.open(&start.id));
+        assert!(session.counter().is_empty());
+        assert!(!spool_of(&session.path, &start).exists());
+        assert!(agent.tasks().listing().is_empty());
+    }
+
+    #[tokio::test]
+    async fn replay_of_a_nested_start_without_a_spool_does_not_run_the_command() {
+        let session = Session::new();
+        let (mut agent, _) = session.agent(vec![]);
+        let id = format!("{}:1", uuid::Uuid::new_v4());
+        let start = StartedTask {
+            id: id.clone(),
+            tool: "bash".into(),
+            args: serde_json::json!({"command": "echo ran >> counter", "background": true})
+                .to_string(),
+            call: None,
+            nested_job: Some(uuid::Uuid::new_v4().to_string()),
+            journal: session.path.to_string_lossy().into_owned(),
+        };
+        let spool = crate::spool::calls_dir(&session.path).join(&start.spool_dirs()[0]);
+        std::fs::create_dir_all(&spool).unwrap();
+        agent
+            .recover(vec![SessionRecord::Durable(Fact::TaskStarted(start))])
+            .unwrap();
+        // Current-thread runtime: recovery selected the local executor but its
+        // worker has not been polled yet.
+        std::fs::remove_dir(&spool).unwrap();
+        let id = agent.tasks().parse_public_id(&id).unwrap();
+        let done = tokio::time::timeout(Duration::from_secs(10), agent.tasks().wait_result(id))
+            .await
+            .unwrap();
+        assert!(
+            done.text.contains("the command was not restarted"),
+            "{}",
+            done.text
+        );
+        assert!(session.counter().is_empty());
+        assert!(!spool.exists());
+    }
 }
 
 /// A notice delivered before the restart is not delivered again; the result
