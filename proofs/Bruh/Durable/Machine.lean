@@ -29,7 +29,7 @@ Code modelled:
   `crates/computers/src/lib.rs:701-732` `Attachment::restore`
 * `crates/core/src/tools/bash.rs:471-526` a supervised command and its spool;
   `spawn` models only the spooled path, not calls whose output is withheld
-* `crates/core/src/spool.rs:266-277` `spool::found`
+* `crates/core/src/spool.rs:264-275` `spool::found`
 -/
 import Bruh.Durable.Fold
 
@@ -41,10 +41,10 @@ inductive Effect where
   deriving DecidableEq, Repr
 
 /-- What a supervised command's spool says (`spool::Found`,
-`crates/core/src/spool.rs:149-158`): no spool, a live supervisor, a recorded
+`crates/core/src/spool.rs:147-156`): no spool, a live supervisor, a recorded
 exit, or neither (cut off). A call has one spool here; in the code it is the
 call's own directory or its task's (`spool::task_spools`,
-`crates/core/src/spool.rs:143`). -/
+`crates/core/src/spool.rs:141`). -/
 inductive Spool where
   | none | running | exited | cutOff
   deriving DecidableEq, Repr
@@ -130,7 +130,7 @@ def Vol.restored (remote : Bool) : Vol :=
 how many were starts of a machine tool on the controller (`here`), whether the
 agent's target changed while the call was in flight (`moved`, a ghost), and the
 spools of supervised commands (`<journal>.calls/<call id>/`,
-`crates/core/src/spool.rs:87`). -/
+`crates/core/src/spool.rs:85`). -/
 structure World where
   runs : Id → Nat
   remote : Id → Nat
@@ -196,7 +196,7 @@ def D.noPending (d : D) : Prop := ∀ c, d.called c = true → d.answer c ≠ no
 (`crates/core/src/durable.rs:274-281`), with the effect class the catalog
 reports on the restored target: a started effectful call, or a started
 supervised command whose spool is not there (`crates/core/src/agent.rs:1285-1289`,
-`spool::ran_here`, `crates/core/src/spool.rs:124-129`). -/
+`spool::ran_here`, `crates/core/src/spool.rs:122-127`). -/
 def lostNow (T : Tools) (d : D) (sp : Id → Spool) (c : Id) : Bool :=
   d.started c && (decide (effOf T d.computer c = .effectful)
     || (decide (effOf T d.computer c = .detached) && decide (sp c = .none)))
@@ -294,14 +294,14 @@ inductive Step (T : Tools) : St → St → Prop
       Step T s { s with
         v := { s.v with launched := upd s.v.launched c true, sup := upd s.v.sup c true } }
   /-- A supervised command whose spool has neither is reported cut off, and is
-  not started (`crates/core/src/tools/bash.rs:518-519`, `bash.rs:1038-1046`). -/
+  not started (`crates/core/src/tools/bash.rs:518-519`, `bash.rs:947-955`). -/
   | foundCutOff (s : St) (c : Id) (ha : s.v.alive = true) (hf : s.v.flying c = true)
       (hl : s.v.launched c = false) (hloc : ¬ (T.routed c = true ∧ s.v.att = true))
       (he : T.loc c = .detached) (hs : s.w.spool c = .cutOff) :
       Step T s { s with
         v := { s.v with launched := upd s.v.launched c true, ret := upd s.v.ret c (some .cutOff) } }
   /-- A supervised command ends and records its exit (`supervised_script`,
-  `crates/core/src/tools/bash.rs:993-1000`). It needs no executor. -/
+  `crates/core/src/tools/bash.rs:910-917`). It needs no executor. -/
   | procExit (s : St) (c : Id) (hs : s.w.spool c = .running) :
       Step T s { s with w := { s.w with spool := upd s.w.spool c .exited } }
   /-- A tool returns; a supervised one only once its exit is recorded
