@@ -53,6 +53,7 @@ const POLL: Duration = Duration::from_millis(20);
 tokio::task_local! {
     static SCOPE: Scope;
     static JOURNAL: Journal;
+    static REATTACHED: std::cell::RefCell<Option<Group>>;
 }
 
 /// The environment variable naming the journal of the agent whose tool started
@@ -604,7 +605,26 @@ impl Group {
     /// with a temporary spool is adopted as an ordinary group ([`Group::adopt`]):
     /// nothing could reattach it.
     pub fn adopt_detached(pid: Option<u32>) -> Group {
+        if let Ok(Some(group)) = REATTACHED.try_with(|slot| slot.take()) {
+            if group.pgid == pid.and_then(|pid| i32::try_from(pid).ok()) {
+                return group;
+            }
+            // The supervisor exited between replay and reading the spool.
+            group.release();
+        }
         Self::adopt_with(pid, &Scope::current(), true)
+    }
+
+    /// Take ownership synchronously, before publishing a restored handle.
+    /// Even if cancelled before its first poll, the watcher owns the group.
+    /// The Bash executor takes the guard when it rechecks the spool.
+    pub(crate) fn watching<F: Future>(
+        scope: &Scope,
+        supervisor: Option<u32>,
+        work: F,
+    ) -> impl Future<Output = F::Output> + use<F> {
+        let group = supervisor.map(|pid| Self::adopt_with(Some(pid), scope, true));
+        REATTACHED.scope(std::cell::RefCell::new(group), work)
     }
 
     fn adopt_with(pid: Option<u32>, scope: &Scope, detached: bool) -> Group {

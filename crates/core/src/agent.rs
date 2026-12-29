@@ -936,9 +936,16 @@ impl Agent {
             // was attached to, or one its arguments named), and a spool that
             // never existed proves nothing about a remote run. Running such a
             // call again could run its command twice: it is reported lost.
-            let args: serde_json::Value =
+            let mut args: serde_json::Value =
                 serde_json::from_str(&open.task.args).unwrap_or(serde_json::Value::Null);
-            let ran_here = args.get("computer").is_none()
+            let nested = open.task.nested_job.is_some();
+            // Only a supervised local executor can have supplied a job key.
+            // The local router stripped its selector on the original call.
+            if nested && args["computer"] == "local" {
+                args.as_object_mut().unwrap().remove("computer");
+            }
+            let ran_here = (!nested || crate::spool::NESTED_RECOVERY)
+                && args.get("computer").is_none()
                 && open
                     .task
                     .spool_dirs()
@@ -963,10 +970,10 @@ impl Agent {
             };
             match tool {
                 Some(tool) => {
-                    let args = args.clone();
                     let ctx = ToolCtx {
                         cwd: self.ctx.cwd.clone(),
                     };
+                    let background = args["background"] == true;
                     let work = async move {
                         match tool.run(args, &ctx).await {
                             crate::tool::ToolOut::Done(done) => done,
@@ -976,6 +983,17 @@ impl Agent {
                             }
                         }
                     };
+                    let spool = if background {
+                        crate::spool::Spool::for_task(&journal)
+                    } else {
+                        crate::spool::Spool::for_call(&journal)
+                    };
+                    let supervisor = spool.and_then(|spool| match spool.found() {
+                        crate::spool::Found::Alive(pid) => u32::try_from(pid).ok(),
+                        _ => None,
+                    });
+                    let work =
+                        crate::process::Group::watching(self.tasks.scope(), supervisor, work);
                     self.tasks.reattach(&open, journal.reattaching(), work);
                 }
                 None => {

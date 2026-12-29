@@ -115,15 +115,7 @@ pub struct Task {
 
 impl Task {
     fn spool_dirs(&self) -> Vec<String> {
-        if let Some(job) = self.journal.nested_job() {
-            vec![crate::spool::nested_dir_name(job)]
-        } else {
-            self.journal
-                .call()
-                .map(crate::spool::task_spools)
-                .map(Vec::from)
-                .unwrap_or_default()
-        }
+        crate::spool::job_spools(self.journal.call(), self.journal.nested_job())
     }
 
     /// A one-line summary for `tasks list` and for the view.
@@ -682,6 +674,8 @@ enum Pool {
     /// A coordinator: it holds no execution permit. Its handoff to the
     /// background is signalled to the calls it awaits.
     Coordinator(tokio::sync::watch::Sender<bool>),
+    /// Replaying a supervisor starts no new execution.
+    Watcher,
     /// Foreground work. A handoff to the background gives its permit back.
     Foreground,
     /// Foreground work a coordinator awaits: it gives its permit back when
@@ -975,7 +969,7 @@ impl Tasks {
             fut,
             Instant::now(),
             true,
-            Pool::Background,
+            Pool::Watcher,
             Origin {
                 journal: Some(journal),
                 handle: Some(open.task.id.clone()),
@@ -1285,6 +1279,7 @@ impl Tasks {
             Pool::Awaited(rx) => (None, Some(rx), Some(self.slots.clone())),
             Pool::Background => (None, None, Some(self.background_slots.clone())),
             Pool::Coordinator(tx) => (Some(tx), None, None),
+            Pool::Watcher => (None, None, None),
         };
         let background_slots = self.background_slots.clone();
         // Reserve the entry before polling, including its foreground ownership.
@@ -1749,7 +1744,9 @@ impl Tasks {
     }
 
     fn pending_receipt(task: &Task, requests: &[u64], reason: &str) -> Done {
-        let hint = if requests.is_empty() {
+        let hint = if task.service {
+            "Session-owned service. Check readiness separately; inspect job.status() and job.tail(40). Do not wait for exit to verify startup. Cancel with job.cancel(); one-shot shutdown stops it.".to_owned()
+        } else if requests.is_empty() {
             "Work is running. Continue independent work, or wait for the result with tasks collect (in script: return await tasks.get(id).result()). No polling is needed.".to_owned()
         } else {
             // Ending a turn answers the requests it serves: say so, or an

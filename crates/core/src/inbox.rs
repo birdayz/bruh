@@ -252,6 +252,46 @@ impl Queue {
         action
     }
 
+    /// Queue positions the next boundary can take, respecting both budgets
+    /// and command ordering. Waiting for input must not consume the slice.
+    fn next_slice(&self) -> Vec<usize> {
+        let mut user_blocked = self.user_intents_blocked();
+        let generation = self.generation;
+        let entries = &self.entries;
+        let mut out = Vec::new();
+        let mut bytes: usize = 0;
+        let mut index = 0;
+
+        while out.len() < MAX_DRAIN_ENTRIES {
+            let Some(next) = entries.get(index) else {
+                break;
+            };
+            if matches!(next.entry, Entry::Action(_)) {
+                user_blocked = true;
+                index += 1;
+                continue;
+            }
+            let stale = next.is_stale(generation);
+            if user_blocked && !next.is_feedback() && !stale {
+                index += 1;
+                continue;
+            }
+            let next_bytes = match &next.entry {
+                Entry::User(text) => text.len(),
+                Entry::Plugin { input, .. } if !stale => input.text.as_ref().map_or(0, String::len),
+                Entry::Plugin { .. } | Entry::TaskFinished(_) => 0,
+                Entry::Action(_) => unreachable!(),
+            };
+            if !out.is_empty() && bytes.saturating_add(next_bytes) > MAX_DRAIN_BYTES {
+                break;
+            }
+            bytes = bytes.saturating_add(next_bytes);
+            out.push(index);
+            index += 1;
+        }
+        out
+    }
+
     fn user_intents_blocked(&self) -> bool {
         self.running
             .as_ref()
@@ -1951,27 +1991,22 @@ impl Inbox {
         loop {
             {
                 let queue = self.inner.queue.lock().unwrap();
-                if !queue.user_intents_blocked()
-                    && queue
-                        .entries
-                        .iter()
-                        .take_while(|entry| !matches!(entry.entry, Entry::Action(_)))
-                        .any(|entry| {
-                            !entry.is_stale(queue.generation)
-                                && matches!(
-                                    &entry.entry,
-                                    Entry::User(_)
-                                        | Entry::Plugin {
-                                            input: PluginInput {
-                                                origin: None,
-                                                text: Some(_),
-                                                ..
-                                            },
-                                            ..
-                                        }
-                                )
-                        })
-                {
+                if queue.next_slice().into_iter().any(|i| {
+                    let entry = &queue.entries[i];
+                    !entry.is_stale(queue.generation)
+                        && matches!(
+                            &entry.entry,
+                            Entry::User(_)
+                                | Entry::Plugin {
+                                    input: PluginInput {
+                                        origin: None,
+                                        text: Some(_),
+                                        ..
+                                    },
+                                    ..
+                                }
+                        )
+                }) {
                     return;
                 }
             }
@@ -2171,42 +2206,13 @@ impl Inbox {
     /// first entry always moves even if it alone exceeds the byte budget.
     pub(crate) fn drain_tracked(&self) -> Drained {
         let mut queue = self.inner.queue.lock().unwrap();
-        let mut user_blocked = queue.user_intents_blocked();
-        let generation = queue.generation;
-        let entries = &mut queue.entries;
         let mut out = Vec::new();
-        let mut bytes: usize = 0;
-        let mut index = 0;
-
-        while out.len() < MAX_DRAIN_ENTRIES {
-            let Some(next) = entries.get(index) else {
-                break;
-            };
-            if matches!(next.entry, Entry::Action(_)) {
-                user_blocked = true;
-                index += 1;
-                continue;
-            }
-            let stale = next.is_stale(generation);
-            if user_blocked && !next.is_feedback() && !stale {
-                index += 1;
-                continue;
-            }
-            let next_bytes = match &next.entry {
-                Entry::User(text) => text.len(),
-                Entry::Plugin { input, .. } if !stale => input.text.as_ref().map_or(0, String::len),
-                Entry::Plugin { .. } | Entry::TaskFinished(_) => 0,
-                Entry::Action(_) => unreachable!(),
-            };
-            if !out.is_empty() && bytes.saturating_add(next_bytes) > MAX_DRAIN_BYTES {
-                break;
-            }
-            bytes = bytes.saturating_add(next_bytes);
-            out.push(entries.remove(index).unwrap());
+        for index in queue.next_slice() {
+            out.push(queue.entries.remove(index - out.len()).unwrap());
         }
         // Re-arm only after making progress. An ineligible command/human tail
         // must not manufacture an endless stream of observer wakeups.
-        let has_tail = !entries.is_empty();
+        let has_tail = !queue.entries.is_empty();
         drop(queue);
         if !out.is_empty() {
             self.notify_changed();

@@ -108,15 +108,7 @@ pub struct StartedTask {
 
 impl StartedTask {
     pub(crate) fn spool_dirs(&self) -> Vec<String> {
-        if let Some(job) = &self.nested_job {
-            vec![crate::spool::nested_dir_name(job)]
-        } else {
-            self.call
-                .as_deref()
-                .map(crate::spool::task_spools)
-                .map(Vec::from)
-                .unwrap_or_default()
-        }
+        crate::spool::job_spools(self.call.as_deref(), self.nested_job.as_deref())
     }
 }
 

@@ -740,6 +740,27 @@ async fn foreground_work_outliving_its_wait_moves_to_the_background_without_stop
 }
 
 #[tokio::test]
+async fn human_handoff_respects_the_next_input_slice() {
+    for by_bytes in [false, true] {
+        let inbox = Inbox::new();
+        if by_bytes {
+            feedback(&inbox, &"x".repeat(crate::inbox::MAX_DRAIN_BYTES));
+        } else {
+            for _ in 0..crate::inbox::MAX_DRAIN_ENTRIES {
+                feedback(&inbox, "feedback");
+            }
+        }
+        inbox.push_user("question");
+        let ready = inbox.wait_for_human();
+        tokio::pin!(ready);
+        assert!(ready.as_mut().now_or_never().is_none());
+        assert!(!inbox.drain().is_empty());
+        assert!(ready.now_or_never().is_some());
+        assert_eq!(inbox.pending_users(), ["question"]);
+    }
+}
+
+#[tokio::test]
 async fn only_eligible_human_input_hands_off_an_interactive_coordinator() {
     for mode in ["queued", "new", "prepared", "blocked", "inline"] {
         let (inbox, tasks, batch) = setup(1);

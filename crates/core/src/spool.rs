@@ -145,13 +145,16 @@ pub fn task_spools(call_id: &str) -> [String; 2] {
     [dir_name(call_id), task_dir_name(call_id)]
 }
 
-/// Recovery must be able to distinguish the spool's original supervisor from
-/// an unrelated process that reused its PID.
-#[cfg(target_os = "linux")]
-pub(crate) const NESTED_RECOVERY: bool = true;
-// Without a supervisor identity check, PID reuse is not safe to adopt.
-#[cfg(not(target_os = "linux"))]
-pub(crate) const NESTED_RECOVERY: bool = false;
+/// Live settlement and replay clean the same disjoint spool namespace.
+pub(crate) fn job_spools(call: Option<&str>, nested: Option<&str>) -> Vec<String> {
+    match nested {
+        Some(key) => vec![nested_dir_name(key)],
+        None => call.map(task_spools).map(Vec::from).unwrap_or_default(),
+    }
+}
+
+mod sys;
+pub(crate) use sys::{NESTED_RECOVERY, supervisor_alive};
 
 /// Nested job keys live outside the direct call and direct task namespaces.
 pub(crate) fn nested_dir_name(job: &str) -> String {
@@ -248,8 +251,7 @@ impl Spool {
             if let Some(parent) = self.dir.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new().mode(0o700).create(&self.dir)?;
+            sys::private_dir(&self.dir)?;
         }
         for name in ["stdout", "stderr"] {
             std::fs::File::create(self.dir.join(name))?;
@@ -309,26 +311,6 @@ fn read_pid(dir: &Path) -> Option<i32> {
         .trim()
         .parse()
         .ok()
-}
-
-/// Whether `pgid` is still the supervisor of the spool at `dir`. A pid that
-/// has since been reused by something else is not: on Linux the supervisor is
-/// recognised by its command line, whose argv names its spool.
-#[cfg(target_os = "linux")]
-pub(crate) fn supervisor_alive(pgid: i32, dir: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    if pgid <= 1 || unsafe { libc::getpgid(pgid) } != pgid {
-        return false;
-    }
-    std::fs::read(format!("/proc/{pgid}/cmdline")).is_ok_and(|argv| {
-        let dir = dir.as_os_str().as_bytes();
-        argv.split(|&byte| byte == 0).any(|arg| arg == dir)
-    })
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn supervisor_alive(pgid: i32, _dir: &Path) -> bool {
-    crate::process::group_exists(pgid)
 }
 
 /// Whether a process other than this one has any of `paths` open. Only Linux can say;
