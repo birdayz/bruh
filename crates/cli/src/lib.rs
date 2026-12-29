@@ -2479,6 +2479,64 @@ mod one_shot_wait_tests {
         }
     }
 
+    #[tokio::test]
+    async fn one_shot_exits_without_waiting_for_a_service_and_stops_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = serde_json::json!({
+            "command": "touch ready; exec sleep 60",
+            "background": true,
+            "service": true,
+        });
+        let script = serde_json::from_value(serde_json::json!({"steps": [
+            {"calls": [{"id": "server", "name": "bash", "args": args.to_string()}]},
+            {"text": "started"},
+        ]}))
+        .unwrap();
+        let tools = bruh_core::mock::tools();
+        let agents = bruh_agents::Agents::new(
+            Arc::new(NoChildren),
+            tools.clone(),
+            vec![],
+            bruh_agents::Limits::default(),
+        );
+        let mut agent = Agent::new(
+            Arc::new(Mock::new(script)),
+            tools,
+            ToolCtx {
+                cwd: dir.path().into(),
+            },
+        );
+        agent.set_local_scratchpad_enabled(false);
+        prompt_turn(&mut agent, "Start a service", false, false)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !dir.path().join("ready").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the service did not start");
+        assert!(agent.inbox().is_empty(), "service activity woke the agent");
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            finish_agent_work(&mut agent, &agents, false, None),
+        )
+        .await
+        .expect("the service blocked one-shot exit")
+        .unwrap();
+        assert_eq!(agent.tasks().running(), 1);
+        assert_eq!(agent.tasks().entries()[0]["args"], args);
+        assert_eq!(agent.tasks().active_process_count(), 1);
+
+        agent
+            .tasks()
+            .interrupt_and_shutdown(bruh_core::process::GRACE)
+            .await;
+        assert_eq!(agent.tasks().running(), 0);
+        assert_eq!(agent.tasks().active_process_count(), 0);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn default_background_wait_outlasts_the_old_limit() {
         for config in [

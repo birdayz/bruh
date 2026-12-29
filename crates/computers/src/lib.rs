@@ -1672,6 +1672,8 @@ async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) ->
         #[serde(default)]
         detach: bool,
         #[serde(default)]
+        service: bool,
+        #[serde(default)]
         sudo: bool,
     }
     let args: Args = match serde_json::from_value(args) {
@@ -1680,6 +1682,9 @@ async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) ->
     };
     if args.detach {
         return ToolOut::err("detached launch is only supported on the local computer");
+    }
+    if args.service {
+        return ToolOut::err("service launch is only supported on the local computer");
     }
     if args.sudo {
         return ToolOut::err("native sudo authentication is not supported on remote computers");
