@@ -292,7 +292,7 @@ fn read_pid(dir: &Path) -> Option<i32> {
 
 /// Whether `pgid` is still the supervisor of the spool at `dir`. A pid that
 /// has since been reused by something else is not: on Linux the supervisor is
-/// recognised by its command line, whose script names its spool.
+/// recognised by its command line, whose argv names its spool.
 #[cfg(target_os = "linux")]
 pub(crate) fn supervisor_alive(pgid: i32, dir: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;

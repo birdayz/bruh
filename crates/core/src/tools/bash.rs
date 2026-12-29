@@ -599,21 +599,21 @@ impl Tool for Bash {
                     // the login shell restore the journal and change directory
                     // rather than relying on pkexec's version-specific --keep-cwd.
                     let script = format!("{}cd {} && {command}", exported(&journal), quoted(&cwd));
-                    let file = match elevated_command_file(&script) {
+                    // The broker may close inherited fds and change cwd.
+                    // Do not open the elevated script through the user's TMPDIR.
+                    let file = match named_command_file(&script, Path::new("/tmp")) {
                         Ok(file) => file,
                         Err(e) => return Done::err(format!("preparing bash script failed: {e}")),
                     };
                     let mut cmd = tokio::process::Command::new(elevation.program);
                     cmd.args(elevation.args)
                         .arg(&elevation.shell)
-                        .arg("-lc")
-                        .arg(format!("exec 9<\"$1\" || exit $?\n{READ_COMMAND}"))
-                        .arg(elevation.shell)
+                        .arg("-l")
                         .arg(file.path());
                     _elevated_script = Some(file);
                     cmd
                 } else {
-                    let mut cmd = tokio::process::Command::new("bash");
+                    let mut cmd = bash_script_command(spooled.map(|spool| spool.dir()));
                     let restore_path = if let Some(path) = path {
                         // `-l` may read bash profiles that replace the environment
                         // inherited from the user's actual shell. Restore the
@@ -633,12 +633,6 @@ impl Tool for Bash {
                         Ok(file) => file,
                         Err(e) => return Done::err(format!("preparing bash script failed: {e}")),
                     };
-                    cmd.arg("-lc").arg(READ_COMMAND);
-                    if let Some(spool) = spooled {
-                        // Recovery identifies the live group by the spool path
-                        // in argv. The bootstrap discards this argument.
-                        cmd.arg("bash").arg(spool.dir());
-                    }
                     script_file = Some(file);
                     cmd
                 };
@@ -768,42 +762,57 @@ impl Tool for Bash {
     }
 }
 
-/// Use Bash's normal `-c` evaluation semantics (including `$0` and empty
-/// positional parameters), but get the source from a dedicated descriptor.
-/// Unlike command substitution, `read -d ''` retains trailing newlines; it
-/// returns nonzero at EOF, which is expected. Close the descriptor and unset
-/// the source before the command can start other processes.
-const READ_COMMAND: &str = "IFS= builtin read -r -d '' __bruh_source <&9 || :\n\
-                            exec 9<&-\n\
-                            set --\n\
-                            builtin eval 'builtin unset __bruh_source\n'\"$__bruh_source\"";
+/// Read the anonymous file via a dedicated descriptor, not stdin. A NUL
+/// terminator distinguishes a complete script (including trailing newlines)
+/// from a descriptor closed or redirected by Bash's startup files. Exit from
+/// inside the eval so an EXIT trap still sees the final command's PIPESTATUS.
+const READ_COMMAND: &str = r#"if ! IFS= builtin read -r -d '' __bruh_source <&9; then
+    builtin printf '%s\n' 'bruh: could not read the Bash script from fd 9' >&2
+    exit 125
+fi
+exec 9<&-
+set --
+builtin eval 'builtin unset __bruh_source
+'"$__bruh_source"'
 
-fn write_command(mut file: &std::fs::File, script: &str) -> io::Result<()> {
+builtin exit'"#;
+
+fn bash_script_command(spool: Option<&Path>) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new("bash");
+    cmd.args(["-lc", READ_COMMAND]);
+    if let Some(dir) = spool {
+        // Recovery identifies the live group by its spool path in argv.
+        cmd.arg("bash").arg(dir);
+    }
+    cmd
+}
+
+fn checked_script(script: &str) -> io::Result<&[u8]> {
     if script.contains('\0') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "script contains a NUL byte",
         ));
     }
-    file.write_all(script.as_bytes())?;
-    file.rewind()
+    Ok(script.as_bytes())
 }
 
 fn command_file(script: &str) -> io::Result<std::fs::File> {
-    let file = tempfile::tempfile()?;
-    write_command(&file, script)?;
+    let mut file = tempfile::tempfile()?;
+    file.write_all(checked_script(script)?)?;
+    file.write_all(b"\0")?;
+    file.rewind()?;
     Ok(file)
 }
 
-/// The elevation broker need not preserve open descriptors. Keep a private
-/// named file alive until the inline elevated call completes instead.
-fn elevated_command_file(script: &str) -> io::Result<tempfile::NamedTempFile> {
-    // Use an absolute name because the broker changes working directory.
-    let dir = std::path::absolute(std::env::temp_dir())?;
-    let file = tempfile::Builder::new()
+/// The broker need not preserve open descriptors. Keep a private named file
+/// alive until the inline call completes; use the sticky, absolute `/tmp`
+/// for elevation rather than the caller's TMPDIR.
+fn named_command_file(script: &str, dir: &Path) -> io::Result<tempfile::NamedTempFile> {
+    let mut file = tempfile::Builder::new()
         .prefix("bruh-script-")
         .tempfile_in(dir)?;
-    write_command(file.as_file(), script)?;
+    file.write_all(checked_script(script)?)?;
     Ok(file)
 }
 
@@ -819,12 +828,15 @@ async fn run_git_script(
     path: Option<std::ffi::OsString>,
     left: Duration,
 ) -> Option<String> {
+    // Keep stdin at EOF during startup, even if BASH_ENV reads from it.
+    let dir = std::path::absolute(std::env::temp_dir()).ok()?;
+    let script = named_command_file(&script, &dir).ok()?;
     let request = crate::process_run::Request {
         file: "bash".into(),
-        args: vec!["-s".into()],
+        args: vec![script.path().to_str()?.into()],
         cwd: None,
         env: None,
-        input: Some(script.into_bytes()),
+        input: None,
         timeout: Some(left),
         kill_signal: libc::SIGTERM,
         max_buffer: super::commit::MAX_SHOW_BYTES,
@@ -1756,18 +1768,54 @@ mod tests {
     use crate::tool::ShellExit;
     use serde_json::json;
 
+    // Apple's process search excludes ancestors unless explicitly enabled.
+    #[cfg(target_os = "macos")]
+    const MATCH_ANCESTORS: &str = "-a";
+    #[cfg(not(target_os = "macos"))]
+    const MATCH_ANCESTORS: &str = "";
+
     fn process_search_script() -> String {
         let marker = format!("bruh-shell-search-{}", uuid::Uuid::new_v4());
         format!(
             "sleep 30 >/dev/null 2>&1 &\njob=$!\ntrap 'kill \"$job\" 2>/dev/null || :' EXIT\n\
-             pgrep -f {marker}; search=$?\n\
+             pgrep {MATCH_ANCESTORS} -f {marker}; search=$?\n\
              [ \"$search\" = 1 ] || {{ printf 'search=%s shell=%s\\n' \"$search\" \"$$\"; exit 97; }}\n\
-             pkill -f {marker}; [ \"$?\" = 1 ] || exit 98\n\
+             pkill {MATCH_ANCESTORS} -f {marker}; [ \"$?\" = 1 ] || exit 98\n\
              shopt -q login_shell || exit 90\n\
              [ \"$#\" = 0 ] || exit 91\n\
              if IFS= read -r line; then exit 92; fi\n\
              test -f cwd-probe || exit 93\n"
         )
+    }
+
+    #[tokio::test]
+    async fn shell_startup_cannot_silently_discard_the_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let startup = dir.path().join("startup");
+        std::fs::write(&startup, "exec 9</dev/null\n").unwrap();
+        let mut inner = bash_script_command(None);
+        inner.env("BASH_ENV", startup);
+        let out = shell_launcher(&inner, None)
+            .stdin(Stdio::from(command_file("printf ran").unwrap()))
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(out.status.code(), Some(125));
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("could not read the Bash script"));
+    }
+
+    #[tokio::test]
+    async fn unspooled_shell_preserves_final_pipeline_status_in_exit_trap() {
+        let (_dir, ctx) = fixture();
+        let bash = Bash::default();
+        let out = crate::task::output::withhold(run(
+            &bash,
+            &ctx,
+            json!({ "command": "trap 'echo \"${PIPESTATUS[*]}\"' EXIT; false | true" }),
+        ))
+        .await;
+        assert_eq!(out.text, "1 0\n");
     }
 
     #[tokio::test]
@@ -3392,11 +3440,11 @@ mod tests {
     /// did: in its own group, owned by no one.
     fn start_orphan(spool: &Path, command: &str, cwd: &Path) -> std::process::Child {
         use std::os::unix::process::CommandExt;
-        let mut inner = tokio::process::Command::new("bash");
-        inner.arg("-c").arg(supervised_script(command, spool));
+        let inner = bash_script_command(Some(spool));
+        let script = command_file(&supervised_script(command, spool)).unwrap();
         let mut cmd = shell_launcher(&inner, Some(spool)).into_std();
         cmd.current_dir(cwd)
-            .stdin(Stdio::null())
+            .stdin(Stdio::from(script))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .process_group(0);
