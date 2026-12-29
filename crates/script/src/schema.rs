@@ -122,6 +122,25 @@ fn supports_background(op: &crate::Operation) -> bool {
     op.input_schema["x-bruh-background"] == true
 }
 
+// Matches bootstrap.js's normIdent.
+fn normalized_member(name: &str) -> String {
+    let mut alias = String::new();
+    let mut separator = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$') {
+            if alias.is_empty() && ch.is_ascii_digit() {
+                alias.push('_');
+            }
+            alias.push(ch);
+            separator = false;
+        } else if !separator {
+            alias.push('_');
+            separator = true;
+        }
+    }
+    alias
+}
+
 fn has_member(operations: &[&crate::Operation], op: &crate::Operation, member: &str) -> bool {
     op.mcp.is_none()
         && (op.input_schema["properties"]["action"]["enum"]
@@ -239,7 +258,7 @@ pub fn declarations(operations: &[crate::Operation]) -> String {
         ]
         .contains(server)
         {
-            let server_alias = server.replace('-', "_");
+            let server_alias = normalized_member(server);
             if server_alias != *server
                 && identifier(&server_alias)
                 && ![
@@ -255,7 +274,7 @@ pub fn declarations(operations: &[crate::Operation]) -> String {
                 .contains(&server_alias.as_str())
                 && mcp_servers
                     .keys()
-                    .filter(|name| name.replace('-', "_") == server_alias)
+                    .filter(|name| normalized_member(name) == server_alias)
                     .count()
                     == 1
             {
@@ -281,7 +300,7 @@ pub fn declarations(operations: &[crate::Operation]) -> String {
                         quoted(&op.name),
                         can_start(op)
                     ));
-                    let tool_alias = mcp.tool.replace('-', "_");
+                    let tool_alias = normalized_member(&mcp.tool);
                     if tool_alias != mcp.tool
                         && identifier(&tool_alias)
                         && !["__proto__", "constructor", "prototype"].contains(&tool_alias.as_str())
@@ -290,7 +309,7 @@ pub fn declarations(operations: &[crate::Operation]) -> String {
                             .filter(|op| {
                                 op.mcp
                                     .as_ref()
-                                    .is_some_and(|mcp| mcp.tool.replace('-', "_") == tool_alias)
+                                    .is_some_and(|mcp| normalized_member(&mcp.tool) == tool_alias)
                             })
                             .count()
                             == 1
@@ -354,6 +373,9 @@ pub fn declarations(operations: &[crate::Operation]) -> String {
 "#);
         if bash.is_some_and(supports_background) {
             out.push_str("    start(target: typeof bash, args: Inputs[\"bash\"]): Promise<TaskReceipt<BashResult>>;\n");
+        }
+        if operations.iter().any(|op| op.name == "tasks" && has_member(&operations, op, "tail")) {
+            out.push_str("    tail(args: { id: string; lines?: number }): Promise<string>;\n");
         }
         out.push_str("  };\n");
     }
@@ -1032,11 +1054,13 @@ mod tests {
             "command":{"type":"string"}, "service":{"type":"boolean"}, "background":{"type":"boolean"}
         }, "required":["command"], "additionalProperties":false});
         ops.push(bash);
-        ops.push(operation("tasks"));
-        for (tool, background) in [("request-job", true), ("start", false)] {
-            let mut op = operation(&format!("my-mcp.{tool}"));
+        let mut tasks = operation("tasks");
+        tasks.input_schema = json!({"type":"object","properties":{"action":{"enum":["tail"]}}});
+        ops.push(tasks);
+        for (tool, background) in [("request--job", true), ("start", false)] {
+            let mut op = operation(&format!("my--mcp.{tool}"));
             op.mcp = Some(bruh_core::execution::McpTool {
-                server: "my-mcp".into(),
+                server: "my--mcp".into(),
                 tool: tool.into(),
             });
             op.input_schema = json!({"type":"object","x-bruh-background":background,"properties":{
@@ -1057,8 +1081,11 @@ async function check() {
     const service = await bash.service({command: 'run-service'});
     const exit: number = (await tasks.get(finite).result()).exitCode;
     const tail: string = await service.tail(2);
+    const sameTail: string = await tasks.tail({id: service.id, lines: 2});
     const started: number = await (await mcp.my_mcp.tools.request_job.start({name: 'job'})).result();
-    const byName: number = await (await tools.get('my-mcp.request-job').start({name: 'job'})).result();
+    const byName: number = await (await tools.get('my--mcp.request--job').start({name: 'job'})).result();
+    // @ts-expect-error a separator run collapses to one underscore
+    await mcp.my__mcp.tools.request__job.start({name: 'job'});
     const direct: number = await mcp.my_mcp.tools.start({name: 'unrelated', background: true});
     // @ts-expect-error a tool argument named background does not grant SDK start
     await mcp.my_mcp.tools.start.start({name: 'unrelated'});

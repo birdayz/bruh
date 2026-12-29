@@ -25,6 +25,9 @@ impl Host for McpCatalog {
             .lock()
             .unwrap()
             .push((name.to_owned(), args.clone()));
+        if name == "my-mcp.app-receipt" {
+            return Ok(json!({"future_id":"task:mock","result":42,"tail":"app log"}));
+        }
         Ok(json!({ "called": name, "args": args }))
     }
 }
@@ -45,14 +48,14 @@ async fn task_sdk_uses_runtime_actions_and_respects_start_action_collisions() {
         ops: vec![
             Operation {
                 name: "tasks".into(),
-                input_schema: json!({"type":"object"}),
+                input_schema: json!({"type":"object","properties":{"action":{"enum":["tail"]}}}),
                 ..Operation::default()
             },
             Operation {
                 name: "bash".into(),
                 input_schema: json!({"type":"object","x-bruh-background":true,"properties":{
                     "command":{"type":"string"}, "background":{"type":"boolean"},
-                    "service":{"type":"boolean"}, "timeout_ms":{"type":"integer"}
+                    "service":{"type":"boolean"}, "timeout_ms":{"type":"integer"}, "computer":{"type":"string"}
                 }}),
                 ..Operation::default()
             },
@@ -65,26 +68,32 @@ async fn task_sdk_uses_runtime_actions_and_respects_start_action_collisions() {
             },
             mcp_op("request-job", true),
             mcp_op("start", false),
+            mcp_op("app-receipt", false),
         ],
         calls: Mutex::default(),
     });
     let exec = execute(
         r#"
         import { bash, tasks, mcp, tools, describe } from 'bruh';
-        const finite = await bash.start('finite', {timeoutMs: 42, background: false});
-        const service = await bash.service('service');
+        const finite = await bash.start({command: 'finite', timeoutMs: 9}, {timeoutMs: 42, background: false, computer: 'sample'});
+        const service = await bash.service({command: 'service', timeout_ms: 9}, {timeoutMs: 21});
+        const legacy = await bash.bg({command: 'legacy'}, {timeoutMs: 23});
         const start = mcp.my_mcp.tools.request_job.start;
         const remote = await start({});
         const standalone = await mcp.my_mcp.start({background: false});
         const action = await tools.worker.start({});
         const unsupported = await tasks.start(mcp.my_mcp.start, {}).catch(e => e.message);
         const revived = tasks.get({future_id: 'task:mock'});
-        return { finite, service, remote, standalone, action, unsupported,
+        const appReceipt = await mcp.my_mcp.app_receipt({});
+        return { finite, service, legacy, remote, standalone, action, unsupported,
+            appReceipt, wrappedReceipt: tasks.get(appReceipt),
             supports: 'start' in mcp.my_mcp.start,
             tail: await revived.tail(3),
+            tailAlias: await tasks.tail({id: revived.id, lines: 4}),
             result: await revived.result(),
             discovered: describe(start).includes('Promise<TaskReceipt>') &&
                 describe('bash.service').includes('TaskReceipt') &&
+                describe('tasks.tail').includes('function tail(') &&
                 describe('tasks.get').includes('.result()'),
         };
         "#,
@@ -99,23 +108,40 @@ async fn task_sdk_uses_runtime_actions_and_respects_start_action_collisions() {
         vec![
             (
                 "bash".into(),
-                json!({"command":"finite","background":true,"timeout_ms":42})
+                json!({"command":"finite","background":true,"timeout_ms":42,"computer":"sample"})
             ),
             (
                 "bash".into(),
-                json!({"command":"service","background":true,"service":true})
+                json!({"command":"service","background":true,"service":true,"timeout_ms":21})
+            ),
+            (
+                "bash".into(),
+                json!({"command":"legacy","background":true,"timeout_ms":23})
             ),
             ("my-mcp.request-job".into(), json!({"background":true})),
             ("my-mcp.start".into(), json!({"background":false})),
             ("worker".into(), json!({"action":"start"})),
+            ("my-mcp.app-receipt".into(), json!({})),
             (
                 "tasks".into(),
                 json!({"action":"tail","id":"task:mock","lines":3})
+            ),
+            (
+                "tasks".into(),
+                json!({"action":"tail","id":"task:mock","lines":4})
             ),
             ("tasks".into(), json!({"action":"collect","id":"task:mock"})),
         ]
     );
     assert_eq!(exec.value["supports"], false);
+    assert_eq!(
+        exec.value["appReceipt"],
+        json!({"future_id":"task:mock","result":42,"tail":"app log"})
+    );
+    assert_eq!(
+        exec.value["wrappedReceipt"],
+        json!({"future_id":"task:mock","id":"task:mock","result":42,"tail":"app log"})
+    );
     assert!(
         exec.value["unsupported"]
             .as_str()
@@ -454,6 +480,69 @@ async fn script_only_mode_exposes_one_tool_and_runs_builtins_tasks_and_diffs_nat
         "{result_text}"
     );
     agent.tasks().shutdown(bruh_core::process::GRACE).await;
+}
+
+#[tokio::test]
+async fn task_handle_reconstructs_real_bash_work_across_scripts() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    let registry = tools::builtin();
+    let script = Arc::new(TypeScriptTool::default());
+    registry
+        .register(script.clone(), script.definition())
+        .unwrap();
+    let launch = r#"
+        const job = await bash.start(
+            "printf 'waiting\\n'; while [ ! -f release ]; do sleep 0.02; done; printf done; exit 7",
+            {timeoutMs: 10000},
+        );
+        await write('job-id', job.id);
+        return 'launched';
+    "#;
+    let inspect = r#"
+        const job = tasks.get(await read.text('job-id'));
+        const status = await job.status();
+        if (status.tool !== 'bash' || status.ready) throw new Error('expected pending Bash job');
+        let output = '';
+        for (let i = 0; i < 100 && !output.includes('waiting'); i++) {
+            output = await job.tail(3).catch(() => '');
+            if (!output.includes('waiting')) await sleep(20);
+        }
+        if (!output.includes('waiting')) throw new Error('no live Bash output');
+        await write('release', 'go');
+        const result = await job.result();
+        if (result.exitCode !== 7 || result.stdout !== 'waiting\ndone') {
+            throw new Error('wrong Bash result: ' + JSON.stringify(result));
+        }
+        return 'recovered';
+    "#;
+    let spec: Script = serde_json::from_value(json!({"steps":[
+        {"calls":[{"id":"launch", "name":"script", "args":json!({"source":launch}).to_string()}]},
+        {"calls":[{"id":"inspect", "name":"script", "args":json!({"source":inspect}).to_string()}]},
+        {"text":"done"}
+    ]}))
+    .unwrap();
+    let mut agent = Agent::new(Arc::new(Mock::new(spec)), registry, ToolCtx { cwd });
+    let (tx, _rx) = bruh_core::event::channel();
+    agent
+        .run("Observe unfinished work in a second script.", &tx)
+        .await
+        .unwrap();
+    agent.tasks().shutdown(bruh_core::process::GRACE).await;
+    let items = agent.items();
+    let results: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::ToolResult {
+                output, is_error, ..
+            } => {
+                assert!(!is_error, "{output}");
+                Some(output.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results, ["launched", "recovered"]);
 }
 
 /// Runs one script through an agent in script-only mode with the real

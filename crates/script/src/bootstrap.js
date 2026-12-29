@@ -144,14 +144,15 @@
 
   function attachTaskMethods(obj, id) {
     if (!obj || typeof obj !== 'object' || typeof id !== 'string' || !named('tasks')) return obj;
-    if (!own.call(obj, 'id')) hide(obj, 'id', id);
-    hide(obj, 'status', () => call('tasks', { action: 'status', id }));
+    const add = (key, value) => { if (!own.call(obj, key)) hide(obj, key, value); };
+    add('id', id);
+    add('status', () => call('tasks', { action: 'status', id }));
     const collect = opts => call('tasks', taskCollectArgs(id, opts));
-    hide(obj, 'collect', collect);
-    hide(obj, 'wait', collect);
-    hide(obj, 'result', () => collect());
-    hide(obj, 'tail', lines => call('tasks', { action: 'tail', id, lines }));
-    hide(obj, 'cancel', () => call('tasks', { action: 'cancel', id }));
+    add('collect', collect);
+    add('wait', collect);
+    add('result', () => collect());
+    add('tail', lines => call('tasks', { action: 'tail', id, lines }));
+    add('cancel', () => call('tasks', { action: 'cancel', id }));
     return obj;
   }
 
@@ -981,23 +982,22 @@
       return Promise.reject(new TypeError('bash: expected (command, options?), bash`...`, or { command, ... }'));
     };
     decorateHandle(bashFn, op);
-    hide(bashFn, 'bg', (cmd, opts = {}) => {
-      if (typeof cmd === 'string') return bashFn(cmd, { ...(opts ?? {}), background: true });
-      if (cmd !== null && typeof cmd === 'object' && !Array.isArray(cmd)) return bashFn({ ...cmd, background: true });
-      return Promise.reject(new TypeError('bash.bg: expected command string or { command }'));
-    });
-    const launch = (method, service) => (cmd, opts = {}) => {
-      const requested = typeof cmd === 'string' ? opts : cmd;
-      if (!service && requested?.service === true) {
+    const launch = method => (cmd, opts) => {
+      let payload;
+      if (typeof cmd === 'string') payload = buildBashPayload(cmd, opts);
+      else if (cmd !== null && typeof cmd === 'object' && !Array.isArray(cmd)) {
+        payload = { ...cmd, ...buildBashPayload(cmd.command, opts) };
+      } else return Promise.reject(new TypeError('bash.' + method + ': expected command string or { command }'));
+      if (method === 'start' && payload.service === true) {
         return Promise.reject(new TypeError('bash.start: use bash.service() to start a session-owned process'));
       }
-      const flags = service ? { background: true, service: true } : { background: true };
-      if (typeof cmd === 'string') return bashFn(cmd, { ...(opts ?? {}), ...flags });
-      if (cmd !== null && typeof cmd === 'object' && !Array.isArray(cmd)) return bashFn({ ...cmd, ...flags });
-      return Promise.reject(new TypeError('bash.' + method + ': expected command string or { command }'));
+      payload.background = true;
+      if (method === 'service') payload.service = true;
+      return bashFn(payload);
     };
-    if (canStart(op)) hide(bashFn, 'start', launch('start', false));
-    if (canService(op)) hide(bashFn, 'service', launch('service', true));
+    hide(bashFn, 'bg', launch('bg'));
+    if (canStart(op)) hide(bashFn, 'start', launch('start'));
+    if (canService(op)) hide(bashFn, 'service', launch('service'));
     handleCache.set('bash', bashFn);
     sdk.bash = bashFn;
     tools.bash = bashFn;
@@ -1049,6 +1049,8 @@
       }
     });
     hide(tasksFn, 'wait', tasksFn.collect);
+    const tailOp = resolveOp('tasks.tail');
+    if (tailOp) hide(tasksFn, 'tail', makeToolHandle(tailOp));
     hide(tasksFn, 'cancel', target => {
       try {
         const id = extractTaskId(target);
@@ -1464,7 +1466,7 @@
       if (!op.alias) node(opPath(op), { kind: 'fn', op, doc: op.summary });
       continue;
     }
-    if (NATIVE[op.name.split('.')[0]] && !['bash.start', 'bash.service'].includes(op.name)) continue;
+    if (NATIVE[op.name.split('.')[0]] && !['bash.start', 'bash.service', 'tasks.tail'].includes(op.name)) continue;
     if (op.name === 'browser') continue;
     if (op.alias) {
       node(op.name, { kind: 'fn', op, doc: op.description && op.description.split(';')[0] });
