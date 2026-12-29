@@ -73,7 +73,7 @@ async fn root_outline_lists_functions_namespaces_and_mcp_servers() {
     let text = value.as_str().expect("a string");
     eprintln!("{text}");
     assert!(text.contains("function read(path: string"), "{text}");
-    assert!(text.contains("namespace tasks { /* list, status, collect, cancel, start */ }"), "{text}");
+    assert!(text.contains("namespace tasks { /* get, handle, list, status, collect, cancel, start */ }"), "{text}");
     assert!(text.contains("namespace sessions { /* search */ }"), "{text}");
     assert!(text.contains("namespace mcp { /* 2 servers, 3 functions: zigbee(2), order_hub(1) */ }"), "{text}");
     assert!(!text.contains("namespace zigbee"), "{text}");
@@ -149,6 +149,6 @@ fn compact_types_are_printed_for_reading() {
 async fn namespaces_enumerate_their_functions() {
     let value = run("return { zigbee: Object.keys(mcp.zigbee), tasks: Object.keys(tasks), read: Object.keys(read) };").await;
     assert_eq!(value["zigbee"], json!(["name", "tools", "set_light"]));
-    assert_eq!(value["tasks"], json!(["name", "handle", "list", "status", "collect", "wait", "cancel", "start"]));
+    assert_eq!(value["tasks"], json!(["name", "handle", "get", "list", "status", "collect", "wait", "cancel", "start"]));
     assert_eq!(value["read"], json!(["name", "text", "json", "lines"]));
 }

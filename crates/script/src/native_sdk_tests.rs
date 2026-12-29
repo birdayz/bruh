@@ -45,6 +45,7 @@ async fn task_sdk_uses_runtime_actions_and_respects_start_action_collisions() {
         ops: vec![
             Operation {
                 name: "tasks".into(),
+                input_schema: json!({"type":"object"}),
                 ..Operation::default()
             },
             Operation {
