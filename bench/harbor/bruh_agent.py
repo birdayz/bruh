@@ -95,6 +95,11 @@ class BruhOptions(InstalledAgentOptions):
         default=False,
         description="Check the task as a session goal before stopping (bruh --goal).",
     )
+    instructions: str | None = Field(
+        default=None,
+        description="Text for the guest's ~/.bruh/AGENTS.md, which bruh adds to its "
+        "system prompt: a prompt variant as a config arm of one binary.",
+    )
     toolchain: Literal["claude-code", "minimal", "none"] = Field(
         default="claude-code",
         description="Packages installed before bruh: claude-code matches what Harbor's "
@@ -451,6 +456,28 @@ class Bruh(BaseInstalledAgent):
                 f"this trial did not write"
             )
 
+    async def _install_instructions(
+        self, environment: BaseEnvironment, home: str, text: str
+    ) -> None:
+        """Write the guest's ~/.bruh/AGENTS.md, refusing to replace one the
+        image ships, as _install_config does."""
+        target = f"{home}/.bruh/AGENTS.md"
+        staged = f"{target}.tbench"
+        await self._upload_home_file(environment, home, ".bruh/AGENTS.md.tbench", text.strip() + "\n")
+        t, s = shlex.quote(target), shlex.quote(staged)
+        result = await self.exec_as_agent(
+            environment,
+            command=(
+                f"if [ -e {t} ] || [ -L {t} ]; then rm -f {s}; echo exists; "
+                f"else mv {s} {t} && echo installed; fi"
+            ),
+        )
+        if "installed" not in result.stdout.splitlines():
+            raise RuntimeError(
+                f"the guest already has {target}; refusing to replace instructions "
+                f"this trial did not write"
+            )
+
     def _skills_flag(self) -> str:
         """`--skills-dir <dir> ` for the task's skills, or nothing.
 
@@ -483,6 +510,8 @@ class Bruh(BaseInstalledAgent):
             await self._link_claude_auth(environment, home)
         if (config := self.guest_config()) is not None:
             await self._install_config(environment, home, config)
+        if self.options.instructions is not None:
+            await self._install_instructions(environment, home, self.options.instructions)
 
         load_env = ""
         if self.options.provider_env is not None and env:

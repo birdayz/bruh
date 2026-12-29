@@ -303,6 +303,21 @@ class HarborProviders(unittest.TestCase):
                 for call in agent.exec_as_agent.call_args_list:
                     self.assertNotIn("test-secret", call.kwargs["command"])
 
+    def test_instructions_reach_the_guest_and_never_replace_shipped_ones(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "guest"
+            home.mkdir()
+            agent, launched = self.guest_agent(home, "anthropic/default", instructions="Act.\n")
+            asyncio.run(agent.run("do the task", object(), types.SimpleNamespace()))
+            self.assertEqual((home / ".bruh/AGENTS.md").read_text(), "Act.\n")
+            self.assertEqual(len(launched), 1)
+            agent, launched = self.guest_agent(home, "anthropic/default", instructions="Other.")
+            with self.assertRaisesRegex(RuntimeError, "refusing to replace"):
+                asyncio.run(agent.run("do the task", object(), types.SimpleNamespace()))
+            self.assertEqual(launched, [])
+            self.assertEqual((home / ".bruh/AGENTS.md").read_text(), "Act.\n")
+            self.assertFalse((home / ".bruh/AGENTS.md.tbench").exists())
+
     def test_default_guest_setup_leaves_config_alone(self):
         for original in (None, "tools:\n  mode: minimal\n"):
             with self.subTest(original=original), tempfile.TemporaryDirectory() as tmp:

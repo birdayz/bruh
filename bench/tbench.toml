@@ -710,3 +710,85 @@ env = { BRUH_PROVIDER = "claude-subscription/default" }
 agent = "bench.harbor.bruh_agent:Bruh"
 kwargs = { tool_mode = "script", config = { compaction = { trigger_tokens = 100000, checkpoint = { tail = { items = 64, bytes = 131072 } }, strategies = { summary = { chars = 24000 } } } } }
 env = { BRUH_PROVIDER = "claude-subscription/default" }
+
+# Output tokens per trial (reasoning and tool arguments): prompt variants as
+# config arms of one binary (`instructions` is the guest's ~/.bruh/AGENTS.md),
+# none of them lowering effort. Tasks: 12 per benchmark that the full run
+# hlb-di-*-hz-full solved at least 2 of 3 times without an agent exception, at
+# the 30th-90th percentile of output tokens among them. act: less deliberation;
+# steps: less planning ahead; lean: shorter scripts; direct: the standard tool
+# set instead of `script`.
+[suites.out-tokens]
+parts = [
+  { dataset = "hlb-tb21", tasks = ["sqlite-with-gcov", "build-pov-ray", "large-scale-text-editing", "distribution-search", "sanitize-git-repo", "custom-memory-heap-crash", "regex-log", "polyglot-rust-c", "reshard-c4-data", "headless-terminal", "llm-inference-batching-scheduler", "write-compressor"] },
+  { dataset = "hlb-deepswe", tasks = ["fd-deterministic-multi-key-sorting", "httpx-multipart-response-parsing", "mnamer-daemon-watch-lifecycle", "tomlkit-toml-table-converters", "cattrs-partial-structuring-recovery", "scc-bounded-memory-spilling", "kysely-window-grouping-helpers", "mobly-grouped-test-barriers", "python-statemachine-state-data-scoping", "boa-hierarchical-evaluation-cancellation", "go-git-worktree-merge-conflicts", "textual-richlog-follow-state"] },
+]
+model = "deepseek/deepseek-ai/DeepSeek-V4.1-Flash"
+effort = "high"
+arms = ["ot-control", "ot-act", "ot-direct", "ot-steps", "ot-lean"]
+attempts = 2
+prune = true
+chunk = 6
+
+[suites.out-tokens-sonnet]
+parts = [
+  { dataset = "hlb-tb21", tasks = ["sqlite-with-gcov", "build-pov-ray", "large-scale-text-editing", "distribution-search", "sanitize-git-repo", "custom-memory-heap-crash", "regex-log", "polyglot-rust-c", "reshard-c4-data", "headless-terminal", "llm-inference-batching-scheduler", "write-compressor"] },
+  { dataset = "hlb-deepswe", tasks = ["fd-deterministic-multi-key-sorting", "httpx-multipart-response-parsing", "mnamer-daemon-watch-lifecycle", "tomlkit-toml-table-converters", "cattrs-partial-structuring-recovery", "scc-bounded-memory-spilling", "kysely-window-grouping-helpers", "mobly-grouped-test-barriers", "python-statemachine-state-data-scoping", "boa-hierarchical-evaluation-cancellation", "go-git-worktree-merge-conflicts", "textual-richlog-follow-state"] },
+]
+model = "claude/claude-sonnet-5-6"
+effort = "medium"
+arms = ["ots-control", "ots-act", "ots-direct", "ots-steps", "ots-lean"]
+attempts = 2
+prune = true
+chunk = 6
+
+# DeepSeek arms: bruh-deepinfra plus the variant.
+[arms.ot-control]
+agent = "bench.harbor.bruh_agent:Bruh"
+env = { BRUH_PROVIDER = "deepseek/deepinfra" }
+kwargs = { config = { providers = { deepseek = { deepinfra = { base_url = "https://api.deepinfra.com/v1/openai", max_output_tokens = 393216 } } } } }
+
+[arms.ot-act]
+agent = "bench.harbor.bruh_agent:Bruh"
+env = { BRUH_PROVIDER = "deepseek/deepinfra" }
+kwargs = { config = { providers = { deepseek = { deepinfra = { base_url = "https://api.deepinfra.com/v1/openai", max_output_tokens = 393216 } } } }, instructions = "Think briefly, then act. Decide the next step and take it, and let running code answer what you would otherwise work out at length. Do not simulate execution in your head, do not draft code or file contents before writing them in the tool call, and do not re-derive what you have already concluded. This changes how long you deliberate, not how carefully you verify." }
+
+[arms.ot-direct]
+agent = "bench.harbor.bruh_agent:Bruh"
+env = { BRUH_PROVIDER = "deepseek/deepinfra" }
+kwargs = { tool_mode = "standard", config = { providers = { deepseek = { deepinfra = { base_url = "https://api.deepinfra.com/v1/openai", max_output_tokens = 393216 } } } } }
+
+[arms.ot-steps]
+agent = "bench.harbor.bruh_agent:Bruh"
+env = { BRUH_PROVIDER = "deepseek/deepinfra" }
+kwargs = { config = { providers = { deepseek = { deepinfra = { base_url = "https://api.deepinfra.com/v1/openai", max_output_tokens = 393216 } } } }, instructions = "Work in short steps. Do not plan the whole solution before acting: look, run something, then decide what comes next. A script should do what you are already sure of; another call is cheap. Prefer a small experiment over reasoning about what it would print." }
+
+[arms.ot-lean]
+agent = "bench.harbor.bruh_agent:Bruh"
+env = { BRUH_PROVIDER = "deepseek/deepinfra" }
+kwargs = { config = { providers = { deepseek = { deepinfra = { base_url = "https://api.deepinfra.com/v1/openai", max_output_tokens = 393216 } } } }, instructions = "Keep scripts short. Change an existing file with edit(), also a file you wrote earlier; do not write() a whole file again to change part of it. Prefer a shell command over a throwaway program. `${await bash(cmd)}` is a command's stdout: leave out separators, stderr plumbing and comments you do not need." }
+
+# Sonnet arms, on the Claude subscription: build with BRUH_BUILD_EXTRAS.
+[arms.ots-control]
+agent = "bench.harbor.bruh_agent:Bruh"
+env = { BRUH_PROVIDER = "claude-subscription/default" }
+
+[arms.ots-act]
+agent = "bench.harbor.bruh_agent:Bruh"
+env = { BRUH_PROVIDER = "claude-subscription/default" }
+kwargs = { instructions = "Think briefly, then act. Decide the next step and take it, and let running code answer what you would otherwise work out at length. Do not simulate execution in your head, do not draft code or file contents before writing them in the tool call, and do not re-derive what you have already concluded. This changes how long you deliberate, not how carefully you verify." }
+
+[arms.ots-direct]
+agent = "bench.harbor.bruh_agent:Bruh"
+env = { BRUH_PROVIDER = "claude-subscription/default" }
+kwargs = { tool_mode = "standard" }
+
+[arms.ots-steps]
+agent = "bench.harbor.bruh_agent:Bruh"
+env = { BRUH_PROVIDER = "claude-subscription/default" }
+kwargs = { instructions = "Work in short steps. Do not plan the whole solution before acting: look, run something, then decide what comes next. A script should do what you are already sure of; another call is cheap. Prefer a small experiment over reasoning about what it would print." }
+
+[arms.ots-lean]
+agent = "bench.harbor.bruh_agent:Bruh"
+env = { BRUH_PROVIDER = "claude-subscription/default" }
+kwargs = { instructions = "Keep scripts short. Change an existing file with edit(), also a file you wrote earlier; do not write() a whole file again to change part of it. Prefer a shell command over a throwaway program. `${await bash(cmd)}` is a command's stdout: leave out separators, stderr plumbing and comments you do not need." }

@@ -94,8 +94,9 @@ An arm is one agent configuration. `bruh`, `bruh-script` (`tools.mode: script`),
 `bruh-minimal` and `claude-code` are defined; a new variant is a new
 `[arms.<name>]` entry with `kwargs`: `tool_mode`, `only` (an `--only` tool list),
 `config` (a bruh config file or inline object, written to the guest's
-`~/.bruh/config.yaml`), `binary` (a different static build), or `toolchain`
-(below). Several arms of
+`~/.bruh/config.yaml`), `instructions` (text for the guest's
+`~/.bruh/AGENTS.md`: a prompt variant without a rebuild), `binary` (a
+different static build), or `toolchain` (below). Several arms of
 one agent in one job is how a variant is measured against its baseline.
 
 A task that ships skills (`skills_dir` in its `task.toml`, a directory in the
