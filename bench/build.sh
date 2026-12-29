@@ -119,9 +119,26 @@ docker run --rm \
 # Stripped: it is uploaded into every trial's container.
 # BRUH_BUILD_PIN_ONLY=1 writes only bench/dist/bruh-<commit>, leaving
 # bench/dist/bruh to whatever sweep is uploading it right now.
-short=$(printf %s "$commit" | cut -c1-8)
+# A pin identical to another commit's pin is a stale build, unless nothing
+# compiled differs between the two commits: refuse it rather than mislabel it.
+check_unique() {
+	new_sum=$(sha256sum "$target/$PROFILE_DIR/bruh.stripped" | cut -d' ' -f1)
+	for other in "$out"/bruh-????????; do
+		[ -f "$other" ] || continue
+		other_short=${other##*/bruh-}
+		[ "$other_short" = "$1" ] && continue
+		[ "$(sha256sum "$other" | cut -d' ' -f1)" = "$new_sum" ] || continue
+		other_rev=$(git -C "$root" rev-parse -q --verify "$other_short^{commit}" 2>/dev/null) || continue
+		if [ -n "$(git -C "$root" diff --name-only "$other_rev" "$commit" -- . ':!bench' ':!docs' ':!*.md')" ]; then
+			echo "bench/build.sh: the build of $1 is byte-identical to bench/dist/bruh-$other_short, though compiled sources differ: a stale build" >&2
+			exit 1
+		fi
+	done
+}
 
 if [ "${BRUH_BUILD_PIN_ONLY:-0}" = 1 ] && [ "$dirty" = false ]; then
+	short=$(printf %s "$commit" | cut -c1-8)
+	check_unique "$short$pin_suffix"
 	cp "$target/$PROFILE_DIR/bruh.stripped" "$out/bruh-$short$pin_suffix.tmp" && mv "$out/bruh-$short$pin_suffix.tmp" "$out/bruh-$short$pin_suffix"
 	printf '{"commit": "%s", "dirty": false, "diff_sha256": null, "image": "%s", "profile": "%s", "extras": "%s", "built": "%s"}\n' \
 		"$commit" "$IMAGE" "$PROFILE" "$extras_commit" "$(date -Iseconds)" >"$out/bruh-$short$pin_suffix.json"
@@ -134,6 +151,7 @@ printf '{"commit": "%s", "dirty": %s, "diff_sha256": %s, "image": "%s", "profile
 # A clean build is also kept under its commit, so an arm can pin it
 # (`binary = "bench/dist/bruh-<commit>"`) while later builds replace bruh.
 if [ "$dirty" = false ]; then
+	short=$(printf %s "$commit" | cut -c1-8)
 	cp "$out/bruh" "$out/bruh-$short$pin_suffix.tmp" && mv "$out/bruh-$short$pin_suffix.tmp" "$out/bruh-$short$pin_suffix"
 	cp "$out/bruh.json" "$out/bruh-$short$pin_suffix.json"
 fi

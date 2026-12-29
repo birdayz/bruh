@@ -46,7 +46,7 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 # Python put this script's directory first, where bench/harbor/ would shadow the
@@ -272,37 +272,6 @@ def default_bruh_arms(arms: dict[str, Any]) -> dict[str, Any]:
     return {arm: spec for arm, spec in arms.items()
             if "bruh_agent:" in spec["agent"] and not (spec.get("kwargs") or {}).get("binary")
             and not spec.get("env", {}).get("BRUH_BINARY")}
-
-
-def check_distinct_bruh_arms(arms: dict[str, Any], env: Mapping[str, str]) -> str | None:
-    """Reject different recorded revisions resolving to identical bytes in one run."""
-    seen: dict[str, tuple[str, str]] = {}
-    cached: dict[Path, tuple[str, str] | None] = {}
-    for arm, spec in arms.items():
-        if "bruh_agent:" not in spec["agent"]:
-            continue
-        # Same precedence as the adapter: binary kwarg, arm env, host env, default.
-        override = (spec.get("kwargs") or {}).get("binary") or spec.get("env", {}).get(
-            "BRUH_BINARY", env.get("BRUH_BINARY"))
-        path = ROOT / Path(override).expanduser() if override else BINARY
-        if path not in cached:
-            try:
-                build = json.loads(path.with_name(path.name + ".json").read_text())
-                commit = build.get("commit") if isinstance(build, dict) else None
-                digest = binary_digest(path) if commit else None
-            except (OSError, ValueError):
-                commit = digest = None
-            cached[path] = (commit, digest) if commit and digest else None
-        if recorded := cached[path]:
-            commit, digest = recorded
-            earlier_arm, earlier_commit = seen.setdefault(digest, (arm, commit))
-            # An A/B of revisions measures no binary change when the bytes
-            # match, even if the commits differ only in non-code files.
-            if commit != earlier_commit:
-                return (f"bruh arms {earlier_arm!r} ({earlier_commit}) and {arm!r} ({commit}) "
-                        f"run the same binary (SHA-256 {digest}); this comparison measures nothing "
-                        "about the binary. If intended, pass --allow-identical-binaries.")
-    return None
 
 
 def check_run_binary(manifest: dict[str, Any], env: dict[str, str]) -> str | None:
@@ -1084,10 +1053,6 @@ def cmd_run(args: argparse.Namespace) -> int:
         if not binary.get("extras") and claude_subscription(default_arms, plan["model"]):
             sys.exit(f"tbench: {BINARY} needs the extras build for claude-subscription; "
                      "run BRUH_BUILD_EXTRAS=<bruh-extras checkout> bench/build.sh")
-
-    if not getattr(args, "allow_identical_binaries", False):
-        if error := check_distinct_bruh_arms(plan["arm_specs"], os.environ):
-            sys.exit(f"tbench: {error}")
 
     if not args.dry_run:
         require_guest_key_opt_in(args)
@@ -2080,8 +2045,6 @@ def main() -> int:
     r.add_argument("--label", help="suffix for the run directory, e.g. a branch name")
     r.add_argument("--note", help="free text kept in the manifest and ledger")
     r.add_argument("--allow-stale", action="store_true", help="run a bruh binary not built from this checkout")
-    r.add_argument("--allow-identical-binaries", action="store_true",
-                   help="allow bruh arms from different recorded commits to run the same binary")
     r.add_argument("--no-ready", action="store_true",
                    help="install the agents' packages at every trial start instead of using ready images")
     r.add_argument("--dry-run", action="store_true", help="print the manifest and job files, run nothing")

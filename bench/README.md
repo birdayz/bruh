@@ -247,12 +247,7 @@ than the working tree: an old commit as a baseline, or HEAD while the checkout
 has uncommitted work that a benchmark binary should not carry. Revision exports
 and working trees use separate Cargo target caches so a baseline build cannot
 be reused for the checkout. The old shared `bench/.cache/target` directory
-can be removed. An A/B run rejects bruh arms that record different commits but
-run identical binaries: it measures no binary difference, even when the
-commits differ only in non-code files. If identical binaries are intentional
-(for example, to compare other arm settings), use `--allow-identical-binaries`.
-A clean build of
-HEAD passes the staleness check, with a note that uncommitted changes are not in
+can be removed. A clean build of HEAD passes the staleness check, with a note that uncommitted changes are not in
 it, and also writes `bench/dist/bruh-<commit>`; link that to
 `bench/dist/bruh-baseline` to run it as the `bruh-script-pinned` arm. The
 `bruh-lean-env` arm runs bruh in a container with only ripgrep and python3.
