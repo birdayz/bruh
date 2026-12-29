@@ -818,6 +818,36 @@ async fn only_eligible_human_input_hands_off_an_interactive_coordinator() {
     }
 }
 
+#[tokio::test]
+async fn an_inline_result_wins_when_human_input_is_also_ready() {
+    let (inbox, tasks, batch) = setup(1);
+    let (finish_tx, finish_rx) = oneshot::channel::<()>();
+    let (handoff, handed_off) = tokio::sync::watch::channel(false);
+    let out = ToolOut::coordinate(
+        tokio::time::Instant::now(),
+        false,
+        true,
+        None,
+        handoff,
+        async move {
+            finish_rx.await.unwrap();
+            Done::ok("ran")
+        },
+    );
+    let waiting = batch.resolve("script", "{}", out);
+    tokio::pin!(waiting);
+    assert!(waiting.as_mut().now_or_never().is_none());
+
+    finish_tx.send(()).unwrap();
+    finished(&tasks, 1).await;
+    inbox.push_user("question");
+    assert!(inbox.wait_for_human().now_or_never().is_some());
+
+    assert_eq!(waiting.now_or_never().expect("result is ready").text, "ran");
+    assert!(!*handed_off.borrow());
+    assert_eq!(inbox.pending_users(), ["question"]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_during_result_preparation_releases_a_taken_handoff() {
     use crate::execution::{Ending, Handoffs, Settle};

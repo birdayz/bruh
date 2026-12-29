@@ -506,6 +506,25 @@ mod tests {
         assert_eq!(activity.waited_on(), None, "collected");
     }
 
+    #[tokio::test]
+    async fn a_service_receipt_guides_readiness_even_with_an_outstanding_request() {
+        let tasks = Tasks::new();
+        tasks.activity().set_requests(vec![7]);
+        let id = tasks.spawn(
+            "bash",
+            r#"{"command":"server","background":true,"service":true}"#,
+            std::future::pending(),
+        );
+        let receipt = tasks.promote(id);
+        assert!(!receipt.is_error);
+        let value: serde_json::Value = serde_json::from_str(&receipt.text).unwrap();
+        assert_eq!(value["future_id"], tasks.public_id(id));
+        let hint = value["hint"].as_str().unwrap();
+        assert!(hint.contains("Check readiness"), "{hint}");
+        assert!(hint.contains("job.status()") && hint.contains("job.tail(40)"), "{hint}");
+        assert!(!hint.contains("collect this task before answering"), "{hint}");
+    }
+
     /// A failed task collects as an error, so the model reacts to it rather
     /// than reading a failure as prose.
     #[tokio::test]
@@ -627,7 +646,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn copied_receipts_cannot_collect_or_cancel_colliding_fork_tasks() {
+    async fn copied_receipts_cannot_access_colliding_fork_tasks() {
         let source = TasksTool(Tasks::new());
         let fork = TasksTool(Tasks::new());
         let source_id = source.0.spawn("bash", "source", std::future::pending());
@@ -644,6 +663,7 @@ mod tests {
                 json!({"action": "collect", "id": foreign}),
                 json!({"action": "collect", "id": foreign, "now": true}),
                 json!({"action": "cancel", "id": foreign}),
+                json!({"action": "tail", "id": foreign}),
             ] {
                 let ToolOut::Done(out) = owner.run(args, &ctx()).await else {
                     panic!("foreign receipt started waiting for unrelated work");
