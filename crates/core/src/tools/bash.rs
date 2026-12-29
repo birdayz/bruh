@@ -636,9 +636,7 @@ impl Tool for Bash {
                     let body = format!("{restore_path}{}{watch}{command}", exported(&journal));
                     let script = match spooled {
                         Some(spool) => supervised_script(&body, spool.dir()),
-                        None if pipe_log.is_some() && takes_exit_trailer(&command) => {
-                            body + EXIT_TRAILER
-                        }
+                        None if pipe_log.is_some() => watched_script(&body),
                         None => body,
                     };
                     source = match super::bash_source::script_source(&script) {
@@ -781,7 +779,7 @@ const SOURCE_TO_FD9: &str = r#"exec "$@" 9<&0 </dev/null"#;
 /// terminator distinguishes a complete script (including trailing newlines)
 /// from a descriptor closed or redirected by Bash's startup files. Nothing
 /// follows the script in the eval: a here-document it leaves open would take it
-/// in, and a trailing `&&` or `|` would run it (see [`EXIT_TRAILER`]).
+/// in, and a trailing `&&` or `|` would run it.
 const READ_COMMAND: &str = r#"if ! IFS= builtin read -r -d '' __bruh_source <&9; then
     builtin printf '%s\n' 'bruh: could not read the Bash script from fd 9' >&2
     exit 125
@@ -791,34 +789,14 @@ set --
 builtin eval 'builtin unset __bruh_source
 '"$__bruh_source""#;
 
-/// `eval` replaces `PIPESTATUS` with its own status before the EXIT trap of
-/// [`pipe_watch`] sees it, so a watched shell without a supervisor's subshell
-/// exits from inside the script.
-const EXIT_TRAILER: &str = "\n\nbuiltin exit";
-
-/// Whether [`EXIT_TRAILER`] after `command` is a command of its own: not after
-/// a here-document it may leave open, a line continuation, or an operator that
-/// waits for its right-hand side, with or without a comment behind it. Errs on
-/// the side of no: that costs only the note on the last pipeline.
-fn takes_exit_trailer(command: &str) -> bool {
-    if command.contains("<<") || command.trim_end().ends_with('\\') {
-        return false;
-    }
-    for line in command.lines().rev() {
-        // Any `#` may start the comment, so try the line up to each of them.
-        let ends = line.match_indices('#').map(|(at, _)| at).chain([line.len()]);
-        for end in ends {
-            if line[..end].trim_end().ends_with(['&', '|']) {
-                return false;
-            }
-        }
-        // A blank or comment line leaves the line above waiting.
-        let code = line.trim_start();
-        if !code.is_empty() && !code.starts_with('#') {
-            break;
-        }
-    }
-    true
+/// `eval` replaces `PIPESTATUS` with its own status before an EXIT trap sees it,
+/// so a watched shell without a supervisor runs its script in a subshell, as
+/// [`supervised_script`] does, and [`pipe_watch`] checks the last pipeline as
+/// that ends. Not by an `exit` appended to the script: in a login shell it runs
+/// `~/.bash_logout`, which replaces `PIPESTATUS` too.
+fn watched_script(body: &str) -> String {
+    // Two newlines: a last backslash continues into the first.
+    format!("(\n{body}\n\n)")
 }
 
 fn bash_script_command(spool: Option<&Path>) -> tokio::process::Command {
@@ -1878,8 +1856,9 @@ mod tests {
             // Nor does a last backslash continue into anything.
             let out = call("echo end \\").await;
             assert!(out.text.contains("end"), "{}", out.text);
-            // The supervisor's subshell has always made this a syntax error.
-            if sudo || withheld {
+            // A subshell around the command, the supervisor's or the watched
+            // one, makes this a syntax error.
+            if sudo {
                 call("cat >heredoc <<EOF\nhello").await;
                 assert_eq!(read(&ctx, "heredoc"), "hello\n");
                 std::fs::remove_file(ctx.cwd.join("heredoc")).unwrap();
@@ -1892,17 +1871,41 @@ mod tests {
         }
     }
 
+    /// In a process of its own, for its `HOME`: `~/.bash_logout` must not come
+    /// between the last pipeline and the trap. Ubuntu's ends in a failing test.
     #[tokio::test]
     async fn unspooled_shell_preserves_final_pipeline_status_in_exit_trap() {
+        const HOME: &str = "BRUH_TEST_LOGOUT_HOME";
+        if std::env::var_os(HOME).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            std::fs::write(home.path().join(".bash_logout"), "false\n").unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tools::bash::tests::unspooled_shell_preserves_final_pipeline_status_in_exit_trap",
+                ])
+                .env(HOME, "1")
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
         let (_dir, ctx) = fixture();
         let bash = Bash::default();
-        let out = crate::task::output::withhold(run(
-            &bash,
-            &ctx,
-            json!({ "command": "trap 'echo \"${PIPESTATUS[*]}\"' EXIT; false | true" }),
-        ))
-        .await;
-        assert_eq!(out.text, "1 0\n");
+        for command in [
+            "trap 'echo \"${PIPESTATUS[*]}\"' EXIT; false | true",
+            "trap 'echo \"${PIPESTATUS[*]}\"' EXIT; false | true # why",
+        ] {
+            let args = json!({ "command": command });
+            let out = crate::task::output::withhold(run(&bash, &ctx, args)).await;
+            assert_eq!(out.text, "1 0\n");
+        }
     }
 
     #[tokio::test]
@@ -1970,33 +1973,6 @@ mod tests {
         let out = run(&bash, &ctx, args).await;
         assert!(out.text.starts_with("/bin/bash\n-lc\n"), "{}", out.text);
         assert!(out.text.contains("&& echo approve-me\n"), "{}", out.text);
-    }
-
-    #[test]
-    fn the_exit_trailer_is_left_off_an_unfinished_command() {
-        for command in [
-            "a | b",
-            "a # why",
-            "echo $# ${#x[@]}",
-            "a 2>&1",
-            "# c\na | b\n# d",
-        ] {
-            assert!(takes_exit_trailer(command), "{command}");
-        }
-        for command in [
-            "a &&",
-            "a ||",
-            "a |",
-            "a &",
-            "a \\",
-            "cat <<EOF",
-            "a && # why",
-            "a |# why # more",
-            "a &&\n\n# why\n",
-            "echo \" # \" &&",
-        ] {
-            assert!(!takes_exit_trailer(command), "{command}");
-        }
     }
 
     #[tokio::test]
