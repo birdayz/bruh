@@ -111,7 +111,6 @@ const TASK_TYPES: &str = r#"  export type TaskTarget = string | { id: string } |
     wait(opts: TaskWaitOptions): Promise<O | PendingTask>;
     cancel(): Promise<{ id: string; cancelled: true; state: 'cancelled' }>;
   }
-  export type TaskReceipt<O = unknown> = TaskHandle<O> & { readonly future_id: string };
   export type BashResult = { exitCode: number; stdout: string; stderr: string };
   export type BashServiceOptions = { timeoutMs?: number; timeout_ms?: number };
   export type BashJobOptions = BashServiceOptions & { computer?: string };
@@ -196,6 +195,11 @@ pub fn declarations(operations: &[crate::Operation]) -> String {
     }
     out.push_str("  }\n");
     out.push_str(TASK_TYPES);
+    out.push_str(if tasks {
+        "  export type TaskReceipt<O = unknown> = TaskHandle<O> & { readonly future_id: string };\n"
+    } else {
+        "  export type TaskReceipt<O = unknown> = { readonly future_id: string };\n"
+    });
     for (name, keys) in [
         (
             "BackgroundTools",
@@ -386,7 +390,7 @@ pub fn declarations(operations: &[crate::Operation]) -> String {
     wait: typeof tasks.collect;
     cancel(target: TaskTarget): ReturnType<TaskHandle['cancel']>;
     start<N extends BackgroundTools>(target: N, args: Inputs[N]): Promise<TaskReceipt<Outputs[N]>>;
-    start<I, O>(target: ToolHandle<I, O, true>, args: I): Promise<TaskReceipt<O>>;
+    start<I, O>(target: ToolHandle<I, O, boolean, true>, args: I): Promise<TaskReceipt<O>>;
 "#);
         if bash.is_some_and(supports_background) {
             out.push_str("    start(target: typeof bash, args: Inputs[\"bash\"]): Promise<TaskReceipt<BashResult>>;\n");
@@ -1042,6 +1046,12 @@ mod tests {
         let mut tasks = operation("tasks");
         tasks.input_schema = json!({"type":"object","properties":{"action":{"enum":["tail"]}}});
         ops.push(tasks);
+        let mut worker = operation("worker");
+        worker.input_schema = json!({"type":"object","x-bruh-background":true,"properties":{
+            "action":{"enum":["start"]}, "background":{"type":"boolean"}
+        }});
+        worker.output_schema = Some(json!({"type":"number"}));
+        ops.push(worker);
         for (tool, background) in [("request--job", true), ("start", false)] {
             let mut op = operation(&format!("my--mcp.{tool}"));
             op.mcp = Some(bruh_core::execution::McpTool {
@@ -1059,13 +1069,19 @@ mod tests {
 
     #[test]
     fn task_handles_and_normalized_aliases_are_declared() {
-        let sdk = declarations(&task_operations());
+        let mut operations = task_operations();
+        let sdk = declarations(&operations);
+        operations.retain(|op| op.name != "tasks");
+        let bare = declarations(&operations);
+        assert!(bare.contains("type TaskReceipt<O = unknown> = { readonly future_id: string }"));
         for signature in [
             "BashJobOptions = BashServiceOptions & { computer?: string };",
             "opts?: BashJobOptions & { sudo?: boolean; background?: false;",
             "opts?: BashJobOptions): Promise<TaskReceipt<BashResult>>",
             "call<N extends BackgroundTools>(name: N, args: Inputs[N] & { background: true })",
             "invoke: ToolCall<I, O, Background>",
+            "bg(command: string | (BackgroundBashOptions",
+            "type BackgroundBashOptions = BashJobOptions & { sudo?: false;",
             "result(): Promise<O>",
             "tail(lines?: number): Promise<string>",
             "start(command: string | (BashJobOptions",
@@ -1130,6 +1146,10 @@ async function check() {
     const worker = tools.get('my--mcp.request--job');
     const raw = await tools.call('my--mcp.request--job', {name: 'job', background: true});
     const rawValue: number = await raw.result();
+    const collision = tools.get('worker');
+    const viaHelper: number = await (await tasks.start(collision, {action:'start'})).result();
+    // @ts-expect-error the action occupies .start, not the SDK helper
+    await collision.start({});
     // @ts-expect-error the receipt is not the eventual number
     raw.toFixed();
     const callable: number = await (await worker({name: 'job', background: true})).result();

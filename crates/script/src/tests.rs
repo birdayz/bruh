@@ -1336,6 +1336,18 @@ async fn public_host_contracts_are_validated() {
             Ok(json!("not a number"))
         }
     }
+    let bare = execute(
+        r#"
+        const value = await tools.invalid({x:2, background:true});
+        return [typeof value.result, ...[describe('invalid'), search('invalid'),
+            tools.get('invalid').signature].map(s => s.includes('number | { future_id: string }'))];
+        "#,
+        Arc::new(Invalid),
+        Limits::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bare.value, json!(["undefined", true, true, true]));
     for source in [
         "return await tools.invalid({x:1})",
         "return await tools.invalid({x:1, background:true})",

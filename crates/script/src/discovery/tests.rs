@@ -370,13 +370,13 @@ fn agent_signatures_keep_sdk_returns_when_inputs_are_widened() {
             .zip([SPAWN_RETURN, "Promise<string>"])
         {
             operation.input_schema["properties"]["name"]["enum"] = json!(["x".repeat(length)]);
-            let signature = search_signature(&operation, &operation.name);
+            let signature = search_signature(&operation, &operation.name, false);
             assert_eq!(
                 signature,
                 format!("{}(args: unknown): {output}", operation.name)
             );
             assert!(signature.chars().count() <= SIGNATURE_CHARS);
-            let declaration = declaration(&operation, &operation.name, None);
+            let declaration = declaration(&operation, &operation.name, None, false);
             assert!(declaration.len() <= DECLARATION_BYTES);
             assert!(!declaration.contains("handoff"), "{declaration}");
             if length == DECLARATION_BYTES {
@@ -394,7 +394,7 @@ fn raw_signatures_keep_output_first_truncation_and_alias_return_types() {
     let mut operation = read();
     operation.output_schema =
         Some(json!({"type": "string", "enum": ["x".repeat(SIGNATURE_CHARS)]}));
-    let signature = search_signature(&operation, "tools.read");
+    let signature = search_signature(&operation, "tools.read", false);
     assert_eq!(
         signature,
         format!(
@@ -403,11 +403,11 @@ fn raw_signatures_keep_output_first_truncation_and_alias_return_types() {
         )
     );
     operation.input_schema["properties"]["path"]["enum"] = json!(["é".repeat(SIGNATURE_CHARS)]);
-    let signature = search_signature(&operation, "tools.read");
+    let signature = search_signature(&operation, "tools.read", false);
     assert_eq!(signature.chars().count(), SIGNATURE_CHARS);
     assert!(signature.ends_with('…'));
     for operation in agent_operations() {
-        let declaration = alias_declaration(&operation, None, "spawn", &operation.name);
+        let declaration = alias_declaration(&operation, None, "spawn", &operation.name, false);
         assert!(declaration.contains("handoff"), "{declaration}");
         assert!(declaration.contains("Promise<{"), "{declaration}");
         assert!(!declaration.ends_with("Promise<string>"), "{declaration}");

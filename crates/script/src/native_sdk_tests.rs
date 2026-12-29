@@ -603,9 +603,11 @@ async fn typed_start_validates_the_result_not_the_receipt() {
         r#"
         const worker = tools.get('counted');
         const job = await worker.start({});
-        if (!worker.signature.includes('number | TaskReceipt<number>') ||
-            !worker.describe().declaration.includes('number | TaskReceipt<number>')) {
-            throw new Error('missing background variant in discovery: ' + worker.signature);
+        for (const signature of [worker.signature, worker.describe().declaration,
+                describe('counted'), search('counted')]) {
+            if (!signature.includes('number | TaskReceipt<number>')) {
+                throw new Error('missing background variant in discovery: ' + signature);
+            }
         }
         const raw = await tools.call('counted', {background: true});
         if (await raw.result() !== 42) throw new Error('bad raw launch');

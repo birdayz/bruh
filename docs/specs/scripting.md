@@ -681,6 +681,8 @@ try { await tools.bash({ command: 'false' }); } catch (e) { e.message; } // fail
   For tools supporting background execution, `background: true` returns a
   receipt instead, and a dynamic flag can return either. This applies to
   `tools.call`, callable handles and `.invoke`. Discovery shows both outcomes.
+  Without a `tasks` operation a standalone host's receipt has only a
+  `future_id` guarantee, not live methods.
   Explicit SDK `agents.spawn` and `agents.ask`
   bindings instead declare their final string result, not their internal handoff
   receipt; `'schema'` still shows the raw tool contract used by `tools.call`.

@@ -18,6 +18,9 @@ pub(crate) fn catalog(
     routes: &Routes,
     namespaces: &BTreeSet<String>,
 ) -> Vec<Value> {
+    let tasks = operations
+        .iter()
+        .any(|op| op.name == "tasks" && op.mcp.is_none());
     let mut actions: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (parent, action) in routes.values() {
         actions.entry(parent).or_default().push(action);
@@ -52,22 +55,26 @@ pub(crate) fn catalog(
                     parent_op,
                     action,
                     &callee,
+                    tasks,
                 ));
             } else {
                 let own = actions.get(operation.name.as_str());
                 entry["alias"] = Value::Bool(false);
                 entry["description"] = Value::String(operation.description.clone());
                 entry["summary"] = Value::String(summary(&operation.description));
-                entry["signature"] = Value::String(search_signature(operation, &callee));
+                entry["signature"] = Value::String(search_signature(operation, &callee, tasks));
                 entry["properties"] = json!(properties(&operation.input_schema));
                 if own.is_some() {
                     // Every action, including any whose name cannot be an alias.
                     entry["actions"] = json!(action_names(&operation.input_schema));
                 }
-                entry["declaration"] = Value::String(declaration(operation, &callee, own));
-                if let Some(output) = &operation.output_schema {
-                    entry["ts_out"] = Value::String(schema::compact_type(output, usize::MAX));
-                    entry["ts_out1"] = Value::String(schema::compact_type(output, 1));
+                entry["declaration"] = Value::String(declaration(operation, &callee, own, tasks));
+                if operation.output_schema.is_some() || operation.input_schema["x-bruh-background"] == true {
+                    for (field, depth) in [("ts_out", usize::MAX), ("ts_out1", 1)] {
+                        entry[field] = Value::String(output_type(operation, tasks, |schema| {
+                            schema::compact_type(schema, depth)
+                        }));
+                    }
                 }
                 entry["param_docs"] = param_docs(&operation.input_schema);
                 if let Some((signature, declaration)) = native(operation) {
@@ -353,12 +360,12 @@ pub(crate) const SIGNATURE_CHARS: usize = 400;
 
 /// How to call an operation and what it returns, on one line: enough to call
 /// it without a describe round trip. A long output type gives way first.
-fn search_signature(operation: &Operation, callee: &str) -> String {
+fn search_signature(operation: &Operation, callee: &str, tasks: bool) -> String {
     let input = schema::schema_type(&operation.input_schema);
     let sdk_output = sdk_return_type(callee);
     let output = sdk_output
         .map(str::to_owned)
-        .unwrap_or_else(|| output_type(operation));
+        .unwrap_or_else(|| promise_type(operation, tasks));
     let full = signature(callee, &input, &output);
     let line = if full.chars().count() <= SIGNATURE_CHARS {
         full
@@ -377,16 +384,29 @@ fn search_signature(operation: &Operation, callee: &str) -> String {
     cut
 }
 
-fn output_type(operation: &Operation) -> String {
+fn promise_type(operation: &Operation, tasks: bool) -> String {
+    format!(
+        "Promise<{}>",
+        output_type(operation, tasks, schema::schema_type)
+    )
+}
+
+fn output_type(
+    operation: &Operation,
+    tasks: bool,
+    render: impl FnOnce(&Value) -> String,
+) -> String {
     let output = operation
         .output_schema
         .as_ref()
-        .map(schema::schema_type)
+        .map(render)
         .unwrap_or_else(|| "unknown".into());
-    if operation.input_schema["x-bruh-background"] == true {
-        format!("Promise<{output} | TaskReceipt<{output}>>")
+    if operation.input_schema["x-bruh-background"] != true {
+        output
+    } else if tasks {
+        format!("{output} | TaskReceipt<{output}>")
     } else {
-        format!("Promise<{output}>")
+        format!("{output} | {{ future_id: string }}")
     }
 }
 
@@ -407,11 +427,16 @@ fn capped(declaration: String, callee: &str, name: &str, output: &str) -> String
 }
 
 /// The signature, then for a parent with actions one compact line per action.
-fn declaration(operation: &Operation, callee: &str, actions: Option<&Vec<&str>>) -> String {
+fn declaration(
+    operation: &Operation,
+    callee: &str,
+    actions: Option<&Vec<&str>>,
+    tasks: bool,
+) -> String {
     let sdk_output = sdk_return_type(callee);
     let output = sdk_output
         .map(str::to_owned)
-        .unwrap_or_else(|| output_type(operation));
+        .unwrap_or_else(|| promise_type(operation, tasks));
     let mut out = signature(
         callee,
         &schema::schema_type(&operation.input_schema),
@@ -466,6 +491,7 @@ fn alias_declaration(
     parent: Option<&Operation>,
     action: &str,
     callee: &str,
+    tasks: bool,
 ) -> String {
     let attribution = parent
         .map(|parent| attribute(&parent.input_schema))
@@ -483,7 +509,7 @@ fn alias_declaration(
     } else {
         schema::schema_type(&operation.input_schema)
     };
-    let mut out = signature(callee, &input, &output_type(operation));
+    let mut out = signature(callee, &input, &promise_type(operation, tasks));
     if narrowed {
         out.push_str(&format!(
             "\n// Narrowed to `{action}` by property descriptions; tools.describe({}, {{ format: 'schema' }}) lists every accepted property.",
