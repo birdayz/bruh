@@ -1126,7 +1126,11 @@ login shell's `PATH` rather than trusting user-writable directories as root.
   can generate extra `SIGCHLD` events. A DEBUG trap makes
   bash several times slower per command, so it removes itself after the first
   1000 top-level commands; a tight loop then runs at full speed and the EXIT
-  trap still checks the last pipeline. Only the shell that installed the traps
+  trap still checks the last pipeline. So that the EXIT trap sees that pipeline,
+  a watched command without a supervisor (secrets in its command, or a temporary
+  spool that could not be created) also runs in a subshell: `BASH_SUBSHELL` is 1,
+  and a syntax error anywhere in it stops it before its first command. Only the
+  shell that installed the traps
   records, through a file bruh created and reads back by descriptor, so a
   subshell that inherits them (`set -T`) and outlives the call writes nothing.
   Not watched: pipelines in functions, subshells, `&` jobs and scripts the
