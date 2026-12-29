@@ -221,7 +221,7 @@ notice is accepted into history, and `TaskSettled` once nothing more can be
 asked of it (its result was collected, it was cancelled, or its loss was
 reported).
 
-Each fact rides a batch the agent commits anyway, chosen by what justifies it:
+The agent commits each fact at the boundary that justifies it:
 
 - `TaskStarted` is committed with the result of the owning invocation (its
   receipt for a direct background call). A script can consume a nested

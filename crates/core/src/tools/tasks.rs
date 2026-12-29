@@ -182,7 +182,7 @@ impl Tool for TasksTool {
             }
 
             other => ToolOut::err(format!(
-                "unknown action `{other}` (list, status, collect, cancel)"
+                "unknown action `{other}` (list, status, tail, collect, cancel)"
             )),
         }
     }
@@ -190,7 +190,13 @@ impl Tool for TasksTool {
 
 fn parse_id(tasks: &Tasks, value: &serde_json::Value) -> Result<u64, String> {
     match value {
-        serde_json::Value::String(handle) => tasks.parse_public_id(handle),
+        serde_json::Value::String(handle) => {
+            let id = tasks.parse_public_id(handle)?;
+            if !tasks.visible(id) {
+                return Err(format!("no task {handle}"));
+            }
+            Ok(id)
+        }
         serde_json::Value::Number(_) => Err("task id must be an owner-qualified future_id string; legacy numeric IDs cannot identify their owner".into()),
         _ => Err("task id must be an owner-qualified future_id string".into()),
     }
@@ -300,7 +306,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tail_does_not_expose_invisible_foreground_tasks() {
+    async fn a_guessed_foreground_id_cannot_be_observed_or_cancelled() {
         let tasks = Tasks::new();
         let id = tasks.spawn_foreground(
             "bash",
@@ -309,8 +315,12 @@ mod tests {
             tokio::time::Instant::now(),
         );
         let handle = tasks.public_id(id);
-        let out = call(&TasksTool(tasks), json!({"action": "tail", "id": handle})).await;
-        assert!(out.is_error);
+        let tool = TasksTool(tasks);
+        for action in ["tail", "status", "cancel", "collect"] {
+            let out = call(&tool, json!({"action": action, "id": handle, "now": true})).await;
+            assert!(out.is_error && out.text.contains("no task"), "{}", out.text);
+        }
+        assert!(tool.0.cancel(id));
     }
 
     #[tokio::test]

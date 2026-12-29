@@ -495,7 +495,8 @@ admission with a `future_id`. This is an opaque owner-qualified string
 clones of the same live table retain that scope. Receipts, task list entries and
 model completion notices name that same scoped handle. `tasks status`,
 `tasks tail`, `tasks collect` and `tasks cancel` accept it as a string and
-verify the scope before looking up work. `tasks status` inspects a task's state, readiness,
+verify the scope before looking up work. These operations only accept visible
+tasks; guessing a foreground ID never grants access. `tasks status` inspects a task's state, readiness,
 collection state and elapsed time without consuming its result. For nested
 callers (`script`), `list` and `cancel` also carry structured JSON values via
 `Done::with_value` while keeping compact text for direct model responses.

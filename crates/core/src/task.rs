@@ -1631,7 +1631,12 @@ impl Tasks {
         if let Some(before) = &task.collected {
             let mut again = before.clone();
             // JSON and raw reads depend on the exact body bytes.
-            if again.output_kind == OutputKind::Text {
+            if again.output_kind == OutputKind::Text && !before.is_error {
+                // The direct-call note is presentation, not part of the value
+                // returned to a program observing the same result again.
+                if again.value.is_none() {
+                    again.value = before.code_value(false).ok().map(Box::new);
+                }
                 again.text = format!(
                     "(task {} was collected before; this is its result again)\n{}",
                     task.public_id, before.text
@@ -1987,6 +1992,11 @@ impl Tasks {
             .filter(|t| t.visible)
             .map(Task::entry)
             .collect()
+    }
+
+    pub(crate) fn visible(&self, id: u64) -> bool {
+        let g = self.inner.lock().unwrap();
+        g.tasks.get(&id).is_some_and(|task| task.visible)
     }
 
     /// Non-consuming structured snapshot of one task.
@@ -3220,6 +3230,7 @@ mod tests {
             again.text
         );
         assert!(again.text.ends_with("\nbuilt"), "{}", again.text);
+        assert_eq!(again.code_value(true).unwrap(), "built");
     }
 
     #[tokio::test]
