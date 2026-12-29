@@ -159,6 +159,8 @@ jobs:
         run: |
           python3 scripts/test_check_personal_data.py
           python3 scripts/check-personal-data.py
+      - name: Benchmark pins and checkout binaries stay distinct
+        run: python3 -m unittest bench.test_build
       - name: The installer installs a local release and uninstalls it
         run: scripts/release/test-installer.sh
       - name: actionlint

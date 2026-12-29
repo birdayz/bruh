@@ -12,12 +12,12 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 out=$root/bench/dist
 cache=$root/bench/.cache
 
-mkdir -p "$out" "$cache/target" "$cache/cargo"
+mkdir -p "$out" "$cache/cargo"
 
-# One build at a time: builds share the target directory, and a second one
-# would strip its binary over the first one's before that is copied out. Taken
-# before the source is exported, so the exported files are newer than any
-# build that ran while this one waited.
+# One build at a time: builds of the same kind share a target directory,
+# and a second build could replace an artifact before it is copied out.
+# Take the lock before exporting a revision so its files are newer than any
+# earlier pin that used the revision cache.
 exec 9>"$cache/build.lock"
 flock 9
 
@@ -25,15 +25,16 @@ flock 9
 # working tree: a baseline for an A/B, or HEAD while someone has uncommitted
 # work in the checkout that a benchmark binary should not carry.
 src=$root
+target=$cache/target-checkout
 if [ -n "${BRUH_BUILD_REV:-}" ]; then
 	rev=$(git -C "$root" rev-parse --verify "$BRUH_BUILD_REV^{commit}")
 	src=$(mktemp -d)
 	trap 'rm -rf "$src"' EXIT
-	# -m: extracted files get the current time, not the commit's. Builds share
-	# one target directory under one mount path, and cargo decides what to
-	# rebuild by mtime: with commit times, building an older commit after a
-	# newer one reused the newer build, and pins of different commits came out
-	# byte-identical.
+	# Cargo uses mtimes for rebuilds; never reuse this cache for a checkout
+	# whose files can be older than a just-exported pin. The separate target
+	# also preserves incremental checkout builds. Stamp each export fresh
+	# so pins of different revisions rebuild within the pin cache.
+	target=$cache/target-revision
 	git -C "$root" archive "$rev" | tar -x -m -C "$src"
 fi
 
@@ -96,10 +97,12 @@ fi
 # Pins of the extended binary are kept apart from the public binary's.
 pin_suffix=${EXTRAS:+-x}
 
+mkdir -p "$target"
+
 # shellcheck disable=SC2086
 docker run --rm \
 	$mount_args \
-	-v "$cache/target:/target" \
+	-v "$target:/target" \
 	-v "$cache/cargo:/cargo" \
 	-e CARGO_TARGET_DIR=/target \
 	-e CARGO_HOME=/cargo \
@@ -119,7 +122,7 @@ docker run --rm \
 # A pin identical to another commit's pin is a stale build, unless nothing
 # compiled differs between the two commits: refuse it rather than mislabel it.
 check_unique() {
-	new_sum=$(sha256sum "$cache/target/$PROFILE_DIR/bruh.stripped" | cut -d' ' -f1)
+	new_sum=$(sha256sum "$target/$PROFILE_DIR/bruh.stripped" | cut -d' ' -f1)
 	for other in "$out"/bruh-????????; do
 		[ -f "$other" ] || continue
 		other_short=${other##*/bruh-}
@@ -136,13 +139,13 @@ check_unique() {
 if [ "${BRUH_BUILD_PIN_ONLY:-0}" = 1 ] && [ "$dirty" = false ]; then
 	short=$(printf %s "$commit" | cut -c1-8)
 	check_unique "$short$pin_suffix"
-	cp "$cache/target/$PROFILE_DIR/bruh.stripped" "$out/bruh-$short$pin_suffix.tmp" && mv "$out/bruh-$short$pin_suffix.tmp" "$out/bruh-$short$pin_suffix"
+	cp "$target/$PROFILE_DIR/bruh.stripped" "$out/bruh-$short$pin_suffix.tmp" && mv "$out/bruh-$short$pin_suffix.tmp" "$out/bruh-$short$pin_suffix"
 	printf '{"commit": "%s", "dirty": false, "diff_sha256": null, "image": "%s", "profile": "%s", "extras": "%s", "built": "%s"}\n' \
 		"$commit" "$IMAGE" "$PROFILE" "$extras_commit" "$(date -Iseconds)" >"$out/bruh-$short$pin_suffix.json"
 	echo "$out/bruh-$short$pin_suffix"
 	exit 0
 fi
-cp "$cache/target/$PROFILE_DIR/bruh.stripped" "$out/bruh"
+cp "$target/$PROFILE_DIR/bruh.stripped" "$out/bruh"
 printf '{"commit": "%s", "dirty": %s, "diff_sha256": %s, "image": "%s", "profile": "%s", "extras": "%s", "built": "%s"}\n' \
 	"$commit" "$dirty" "$diff_sha256" "$IMAGE" "$PROFILE" "$extras_commit" "$(date -Iseconds)" >"$out/bruh.json"
 # A clean build is also kept under its commit, so an arm can pin it
