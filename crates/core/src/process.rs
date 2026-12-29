@@ -21,11 +21,11 @@
 //! groups still listed (`SIGTERM`, then `SIGKILL` after [`GRACE`]). On a normal
 //! exit the list is already empty. See `docs/specs/lifecycle.md`.
 //!
-//! A group can also be *detached* (RFC 0035): a `bash` command run under the
-//! supervisor in [`crate::spool`] with a durable spool (beside a session
-//! journal, named by a call of the agent) keeps running when bruh goes away and
-//! is reattached by call id. One with a temporary spool (no session, or a
-//! command a script started) is an ordinary group. A detached group is owned like any other — a stop, a
+//! A group can also be *detached* (RFC 0035): a supervised `bash` command
+//! with a durable [`crate::spool`] beside a session journal can be reattached
+//! by its direct call id or, on Linux, its nested job key. The key covers both
+//! awaited and background jobs. A temporary spool leaves the group attached.
+//! A detached group is owned like any other — a stop, a
 //! cancelled task, a closed session, a one-shot exit and a crash (the reaper)
 //! all kill it — with one exception that makes it survive: once
 //! [`suspend_detached`] has been called (a host handing its work to the next

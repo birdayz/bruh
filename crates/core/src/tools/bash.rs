@@ -384,8 +384,8 @@ impl Tool for Bash {
         Some(self)
     }
 
-    /// A local command runs under a supervisor that outlives bruh and is
-    /// reattached by call id ([`crate::spool`]). A computer-scoped wrapper
+    /// A supervised local command with a durable spool can be reattached by
+    /// direct call id or, on Linux, nested job key ([`crate::spool`]). A wrapper
     /// that routes the call elsewhere does not forward this.
     fn effect(&self) -> crate::tool::Effect {
         if cfg!(unix) {
@@ -478,11 +478,10 @@ impl Tool for Bash {
             // theirs only ever says "cut off".
             let supervised = cfg!(unix) && !detach && elevation.is_none();
             //
-            // Not the call's spool for a background command: the call's result
-            // is its receipt, and once that is journaled the call's spool is
-            // collected while the command still runs. The task has a spool of
-            // its own, keyed by the call, which a restart reattaches by
-            // running the call again (docs/specs/lifecycle.md).
+            // A direct background task has its own spool keyed by the call:
+            // the call's spool is collected once its receipt is journaled.
+            // A nested job key selects the same spool in either wait mode
+            // (docs/specs/lifecycle.md).
             let spool = if background {
                 crate::spool::Spool::for_task(&journal)
             } else {
@@ -3813,10 +3812,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_call_with_no_call_id_does_not_use_the_journals_spool() {
+    async fn a_journal_without_a_call_id_or_job_key_uses_a_temporary_spool() {
         let (dir, ctx) = fixture();
         let journal = dir.path().join("session.jsonl");
-        // No call id: a temporary spool each time, never the journal's.
+        // A journal alone does not give the command a durable spool.
         let out = crate::process::Journal::new(Some(&journal))
             .enter(run(&Bash::default(), &ctx, json!({ "command": "echo hi" })))
             .await;
@@ -4240,9 +4239,9 @@ mod tests {
         eventually("the group survived", || !crate::process::group_exists(pgid)).await;
     }
 
-    /// A supervised command with a temporary spool (no session, or started by
-    /// a script) could never be reattached, so a suspend stops it rather than
-    /// leaving it orphaned. Process-wide state: run alone.
+    /// Without a journal, the command's temporary spool cannot be reattached,
+    /// so a suspend stops it rather than leaving it orphaned. Process-wide
+    /// state: run alone.
     #[tokio::test]
     async fn suspending_stops_a_command_with_a_temporary_spool() {
         const HELPER: &str = "BRUH_TEST_SUSPEND_TEMPORARY";

@@ -3,7 +3,8 @@
 //! A local `bash` command does not run as a child bruh waits on through pipes:
 //! those die with bruh. It runs under [`SUPERVISOR`], a tiny POSIX `sh` that
 //! leads the command's process group and writes everything a later bruh needs
-//! into a directory, the *spool*, `<journal>.calls/<call id>/`:
+//! into a directory, the *spool* (`<journal>.calls/<call id>/` for a direct
+//! foreground call with a journal):
 //!
 //! - `stdout`, `stderr`: the command's output, as it is produced;
 //! - `pid`: the supervisor's pid, which is its process group, written before
@@ -21,19 +22,20 @@
 //! it as lost though it ran here. A tool reads the output by tailing the files
 //! ([`Tail`]) instead of pipes, which is why a restart does not lose it.
 //!
-//! A background task (`background: true`) keeps its spool beside its call's,
+//! A direct background task (`background: true`) keeps its spool beside its call's,
 //! at `<journal>.calls/<call dir>.task/` ([`task_dir_name`]), because the
 //! call's result is only the task's receipt. A command moved to the
-//! background after its foreground wait stays in its call's spool. A nested
-//! job uses the disjoint `.job-<key>` namespace for either wait mode.
+//! background after its foreground wait stays in its call's spool. On Linux,
+//! a supervised nested job uses `.job-<key>` for either wait mode.
 //!
 //! The directory is not removed when the result is returned: the result must
 //! survive until the journal has it. [`collect`] removes the spools of calls
 //! whose results are journaled, except one an unsettled background task still
 //! runs in; [`collect_dirs`] removes the spools of background tasks once
 //! their `TaskSettled` fact is journaled. The whole `.calls` directory goes
-//! with its session ([`remove_all`]). Without a session (or a call id) the spool
-//! is a temporary directory that is removed with its [`Spool`].
+//! with its session ([`remove_all`]). Without a session journal or with neither
+//! a call id nor a nested job key, the spool is a temporary directory removed
+//! with its [`Spool`].
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -183,16 +185,15 @@ pub struct Spool {
 }
 
 impl Spool {
-    /// The spool for the call `journal` is running: durable, beside the
-    /// session's journal, when it has both the journal and a call; otherwise a
-    /// temporary directory, so a command with no session behaves as it always
-    /// did. `None` when not even that can be made.
+    /// A journal path and either a direct call id or a nested job key give
+    /// the command a durable spool. Otherwise use a temporary directory, or
+    /// return `None` if one cannot be made.
     pub fn for_call(journal: &Journal) -> Option<Spool> {
         Self::named(journal, dir_name)
     }
 
-    /// The spool of the background task the call `journal` is running
-    /// started ([`task_dir_name`]), as [`Spool::for_call`] otherwise.
+    /// Direct background tasks use [`task_dir_name`]. Nested jobs and
+    /// temporary spools follow the same rules as [`Spool::for_call`].
     pub fn for_task(journal: &Journal) -> Option<Spool> {
         Self::named(journal, task_dir_name)
     }
