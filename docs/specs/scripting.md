@@ -6,6 +6,32 @@ Direct tools remain available. This implements the initial execution slice of
 [RFC 0017](../rfcs/0017-typescript-host.md); it is not a persistent notebook or a
 complete implementation of every future capability proposed there.
 
+## Runtime-owned work
+
+A JavaScript promise observes work; it does not own it. The harness allocates
+identities, runs operations, retains outcomes, publishes progress, enforces
+lifetimes and cancels work. A script is a client of that runtime, not a
+persistent VM. A suspended continuation is never replayed after a restart.
+Recover a supervised local command by its own identity, never by running its
+parent script again. Report unrecoverable work explicitly.
+
+- `await bash(command)` waits for the result. Elapsed time alone never asks the
+  model to decide whether to keep waiting. A foreground script gives way to
+  incoming human input without stopping its work. A deadline limits execution,
+  not how long to hold the conversation. Waiting frees interpreter capacity.
+- `await bash.start(command)` starts a finite job and returns a handle. Use it
+  for independent work. `await bash.service(command)` starts a session-owned
+  process whose exit is not a prerequisite for finishing a one-shot request.
+  Neither is an unmanaged shell detach.
+- `tasks.get(id)` reconstructs a handle in the same agent. `await job.result()`
+  waits on the original operation, including across script calls, without
+  allocating a separate waiter task on a timer. Results can be observed again.
+  `status()` and `tail(lines)` inspect state and bounded live output without
+  taking the result. `cancel()` explicitly stops the operation.
+- SDK handles for tools supporting background execution expose `start(args)`.
+  Existing task receipts, background launches and collection calls remain usable.
+  A completion notice is for work not already observed, not a polling prompt.
+
 ## Boundaries
 
 Core knows no JavaScript engine, TypeScript compiler, interpreter thread or JS
