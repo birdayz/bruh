@@ -346,15 +346,16 @@ async fn a_second_refusal_and_other_400s_are_terminal() {
 }
 
 #[tokio::test]
-async fn a_window_refusal_without_a_limit_is_not_resent() {
-    let (result, bodies) = stream_with_limit(
-        vec![http("400 Bad Request", "application/json", WINDOW_REFUSAL)],
-        None,
-    )
-    .await;
-    assert!(result.is_err());
+async fn an_unconfigured_instance_sends_the_default_budget() {
+    let sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let (result, bodies) =
+        stream_with_limit(vec![http("200 OK", "text/event-stream", sse)], None).await;
+    assert!(result.is_ok());
     assert_eq!(bodies.len(), 1);
-    assert!(bodies[0].get("max_tokens").is_none());
+    assert_eq!(bodies[0]["max_tokens"], 128_000);
 }
 
 #[tokio::test]

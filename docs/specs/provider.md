@@ -696,12 +696,17 @@ mapping existing ids at encode, not minting.
 
 ## Output ceiling
 
-**implemented.** A reply's output ceiling is the model's, not the provider's:
-a provider sends each model the most its catalog says that model may reply, and
-a fixed fallback only when the catalog does not say. Thinking is spent inside
-that ceiling, and a reply that reaches it with nothing but thinking is unusable
-— the same request with the same ceiling fails the same way again — so a
-ceiling below the model's own buys no saving; it manufactures that failure.
+**implemented.** Providers own the per-request reply budget and encode it in
+the upstream request where supported. When a provider offers a configurable
+budget, the instance setting replaces its default, and the budget can be
+bounded by the selected model's advertised maximum. A context window is not
+an output limit. Providers document their defaults, thinking-token semantics,
+and any cases where they defer to the upstream service instead.
+
+When thinking is spent inside the reply budget, a reply can reach it without
+producing any usable output. Lowering the budget reduces the cost of a single
+runaway reply, but can truncate legitimate work and make resampling more likely;
+it does not bound the combined cost of retries.
 
 ## Provider-specific behaviour lives with its provider
 
