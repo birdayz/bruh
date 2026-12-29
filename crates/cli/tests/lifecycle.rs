@@ -541,17 +541,19 @@ fn slow_trap(dir: &Path) -> String {
     )
 }
 
-/// Once the model is idle, a one-shot run waits for its own background task
-/// and hands the completion notice to the model as another turn, as an
-/// interactive session would.
+/// The first answer triggers a check-in even though the task cannot yet finish.
+/// The task then completes and starts its own, separate completion turn.
 #[test]
 fn a_one_shot_delivers_a_background_completion_before_it_exits() {
     let dir = tempfile::tempdir().unwrap();
-    let command = "echo $$ > pgid.tmp; mv pgid.tmp pgid; sleep 1; echo built";
+    let command = "echo $$ > pgid.tmp; mv pgid.tmp pgid; while [ ! -e noticed ]; do sleep 0.1; done; echo built";
     let script = serde_json::json!({"steps": [
         {"calls": [{"id": "b1", "name": "bash",
             "args": serde_json::json!({"command": command, "background": true}).to_string()}]},
         {"text": "The build is still running; I'll check it when it finishes."},
+        {"calls": [{"id": "n1", "name": "bash",
+            "args": serde_json::json!({"command": "touch noticed"}).to_string()}]},
+        {"text": "Waiting for the build."},
         {"calls": [{"id": "c1", "name": "bash",
             "args": serde_json::json!({"command": "touch delivered"}).to_string()}]},
         {"text": "built"},
@@ -571,15 +573,16 @@ fn a_one_shot_delivers_a_background_completion_before_it_exits() {
     );
 }
 
-/// An unbounded one-shot wait does not disable a background tool's deadline.
+/// The one-shot check-in and idle wait do not disable a tool's deadline.
 #[test]
 fn a_one_shot_delivers_a_background_timeout_before_it_exits() {
     let dir = tempfile::tempdir().unwrap();
     let command = "echo $$ > pgid.tmp; mv pgid.tmp pgid; sleep 40; touch finished";
     let script = serde_json::json!({"steps": [
         {"calls": [{"id": "b1", "name": "bash",
-            "args": serde_json::json!({"command": command, "background": true, "timeout_ms": 1000}).to_string()}]},
+            "args": serde_json::json!({"command": command, "background": true, "timeout_ms": 2000}).to_string()}]},
         {"text": "started"},
+        {"text": "I'll wait for its result."},
         {"calls": [{"id": "c1", "name": "bash",
             "args": serde_json::json!({"command": "touch delivered"}).to_string()}]},
         {"text": "done"},
@@ -628,8 +631,7 @@ fn a_one_shot_stops_background_work_when_its_wait_runs_out() {
     );
 }
 
-/// SIGINT and SIGTERM still start graceful teardown while the run waits
-/// indefinitely for background work.
+/// SIGINT and SIGTERM still start graceful teardown during an idle wait.
 #[test]
 fn signals_end_a_one_shot_waiting_for_background_work() {
     for signal in [libc::SIGINT, libc::SIGTERM] {
@@ -645,6 +647,7 @@ fn signal_during_background_wait(signal: libc::c_int) {
         {"calls": [{"id": "b1", "name": "bash",
             "args": serde_json::json!({"command": command, "background": true}).to_string()}]},
         {"text": "started"},
+        {"text": "No further work."},
     ]});
     let stderr_path = marker(dir.path(), "stderr");
     let stderr = std::fs::File::create(&stderr_path).unwrap();
@@ -658,15 +661,14 @@ fn signal_during_background_wait(signal: libc::c_int) {
     run.signal(signal);
     let status = run.exit();
     assert_eq!(status.code(), Some(128 + signal), "{status:?}");
-    // The binary only reports a bound when its effective config has one.
     let stderr = std::fs::read_to_string(stderr_path).unwrap();
     let announcement = stderr
         .lines()
         .find(|line| line.contains("waiting for 1 background task"))
         .expect("the background wait was not announced");
     assert!(
-        !announcement.contains("(up to"),
-        "the default one-shot wait must have no deadline: {announcement}"
+        announcement.contains("(up to"),
+        "the default one-shot wait must be bounded: {announcement}"
     );
     assert!(
         started.elapsed() < Duration::from_secs(6),

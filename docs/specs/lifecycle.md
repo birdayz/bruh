@@ -168,9 +168,8 @@ never adopted into bruh's scopes or crash reaper. It has no pipes to bruh, no
 background task, and a shutdown or crash of bruh does not signal it. A launch
 is refused if its owner or the process-wide scope is closing when it begins.
 This is not a guarantee against container, service manager, or system shutdown. The
-ordinary `background: true` mode keeps ownership; a one-shot run waits for
-remaining root background work by default, or stops it when a configured
-wait limit expires.
+ordinary `background: true` mode keeps ownership; a one-shot run follows the
+background wait policy below for remaining root work.
 
 ## Detached commands
 
@@ -597,20 +596,27 @@ returns from that turn, then flushes the events it already buffered. It does
 not wait for background operations to drop their event senders.
 
 A one-shot run (started with a prompt argument or `--prompt-stdin`) drains accepted inbox
-work and still waits for pending child-agent turns. Once the model is idle, it
-also waits for its own root background tasks: while one is still open, or has
-finished with a completion notice not yet delivered, the run stays up, prints
-`waiting for N background tasks` to stderr, and delivers each notice as the
-next turn, exactly as an interactive session would. The model decides what
-follows; a turn that answers without collecting simply ends again. By default
-(omitted or null), the wait has no deadline. If configured,
-`tools.one_shot.background_wait_secs` sets a deadline that restarts after each
-turn; `0` restores stopping at the final answer. This does not change any
-operation's own timeout (e.g. `bash.timeout_ms`); a task with no timeout can
-hold the run open until interrupted or killed by an outer timeout. It is an
-ending in waiting, not a nudge: nothing is sent to the model except the
-completion notices the session already produces. A service that must outlive
-the run uses `detach: true` (below).
+work and still waits for pending child-agent turns. Once idle, it waits for
+its own root background tasks and delivers their completion notices as turns,
+exactly as an interactive session would. It reports the wait on stderr.
+
+By default (omitted or null), the first time it would wait for still-running
+root background tasks, the runtime sends one more input through the normal
+inbox. The notice lists these tasks by ID, kind, description and age. The
+model can cancel them or collect the ones whose results it needs. A collect
+in the notice turn that returns pending is enough to keep that task awaited
+across later turns of this invocation. An active collection by a running
+script also keeps the task awaited while that observation lasts. There is no
+idle deadline while such work is outstanding. Otherwise the wait has a
+600-second idle limit, starting when the model goes idle or when awaited
+work stops keeping the run open. No second check-in is sent, even if a later
+turn starts more work. The notice is input in the ordinary journal, not a
+new kind of task fact.
+
+An explicit `tools.one_shot.background_wait_secs` skips the check-in and sets
+an overall background wait window that restarts after each turn, even for
+collected tasks; `0` stops them at the final answer. Neither policy changes
+an operation's own timeout (e.g. `bash.timeout_ms`).
 
 When nothing is awaited, or the bound expires, the run closes root task
 admission and gives its owned process groups `SIGINT` and

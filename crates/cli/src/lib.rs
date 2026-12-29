@@ -2384,10 +2384,11 @@ async fn compact(agent: &mut Agent, think: bool) -> Result<()> {
     }
 }
 
-/// Run what is left for the model before an ending: queued input, replies
-/// from child agents, and completion notices of its own background tasks
-/// (`docs/specs/lifecycle.md`). If configured, the background wait window
-/// restarts after each turn; once it expires the caller stops what is still running.
+const ONE_SHOT_IDLE_SECS: u64 = 600;
+const ONE_SHOT_CHECK_IN: &str = "These background tasks are still running:";
+
+/// Drain queued input and wait for remaining one-shot work. The caller stops
+/// anything still running when the idle window expires.
 async fn finish_agent_work(
     agent: &mut Agent,
     agents: &bruh_agents::Agents,
@@ -2399,17 +2400,45 @@ async fn finish_agent_work(
     let mut activity = agents.subscribe();
     let mut task_changes = tasks.subscribe_changes();
     let new_deadline = || {
-        background_wait_secs
-            .map(|secs| tokio::time::Instant::now() + std::time::Duration::from_secs(secs))
+        tokio::time::Instant::now()
+            + std::time::Duration::from_secs(background_wait_secs.unwrap_or(ONE_SHOT_IDLE_SECS))
     };
-    let mut deadline = new_deadline();
+    let mut deadline = Some(new_deadline());
     let mut announced = false;
+    let mut checked_in = false;
+    let mut retained = std::collections::BTreeSet::new();
     loop {
         if !inbox.is_empty() {
             pending_turn(agent, think).await?;
-            deadline = new_deadline();
+            deadline = Some(new_deadline());
             announced = false;
             continue;
+        }
+        if background_wait_secs.is_none() && !checked_in && !agents.has_pending_turns() {
+            let running = tasks.running_descriptions();
+            if !running.is_empty() {
+                checked_in = true;
+                inbox.push_plugin(bruh_core::plugin::PluginInput::runtime(
+                    format!("{ONE_SHOT_CHECK_IN}\n{}\n\nCollect the tasks whose results you still need \
+                        (for example, `tasks.collect(id, {{ now: true }})` in script), and cancel \
+                        any you no longer need. The rest are stopped after the {ONE_SHOT_IDLE_SECS}-second idle limit.",
+                        running.join("\n")),
+                    Vec::new(),
+                ));
+                pending_turn(agent, think).await?;
+                retained.extend(tasks.pending_collections());
+                deadline = Some(new_deadline());
+                announced = false;
+                continue;
+            }
+        }
+        if background_wait_secs.is_none() {
+            if tasks.has_background_waiters(&retained) {
+                deadline = None;
+            } else if deadline.is_none() {
+                deadline = Some(new_deadline());
+                announced = false;
+            }
         }
         let awaited = if deadline.is_some_and(|at| tokio::time::Instant::now() >= at) {
             0
@@ -2479,60 +2508,140 @@ mod one_shot_wait_tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn default_background_wait_outlasts_the_old_limit() {
-        for config in [
-            "{}",
-            r#"{"tools":{"one_shot":{"background_wait_secs":null}}}"#,
-        ] {
-            let config: bruh_config::Config = serde_json::from_str(config).unwrap();
-            let dir = tempfile::tempdir().unwrap();
-            let script =
-                serde_json::from_str(r#"{"steps":[{"text":"started"},{"text":"build finished"}]}"#)
-                    .unwrap();
-            let tools = bruh_core::mock::tools();
-            let agents = bruh_agents::Agents::new(
-                Arc::new(NoChildren),
-                tools.clone(),
-                vec![],
-                bruh_agents::Limits::default(),
-            );
-            let mut agent = Agent::new(
-                Arc::new(Mock::new(script)),
-                tools,
-                ToolCtx {
-                    cwd: dir.path().into(),
-                },
-            );
-            agent.set_local_scratchpad_enabled(false);
-            prompt_turn(&mut agent, "Build it", false, false)
-                .await
-                .unwrap();
-            agent.tasks().spawn("build", "{}", async {
-                tokio::time::sleep(Duration::from_secs(601)).await;
-                bruh_core::tool::Done::ok("built")
-            });
+    fn setup(dir: &Path) -> (Agent, bruh_agents::Agents) {
+        let tools = bruh_core::mock::tools();
+        let agents = bruh_agents::Agents::new(
+            Arc::new(NoChildren),
+            tools.clone(),
+            vec![],
+            bruh_agents::Limits::default(),
+        );
+        let mut agent = Agent::new(
+            Arc::new(Mock::new(serde_json::from_str(r#"{"steps":[]}"#).unwrap())),
+            tools,
+            ToolCtx { cwd: dir.into() },
+        );
+        agent.set_local_scratchpad_enabled(false);
+        (agent, agents)
+    }
 
+    async fn answer(agent: &mut Agent, steps: serde_json::Value) {
+        agent
+            .switch_provider(Arc::new(Mock::new(
+                serde_json::from_value(serde_json::json!({ "steps": steps })).unwrap(),
+            )))
+            .unwrap();
+        prompt_turn(agent, "Build it", false, false).await.unwrap();
+    }
+
+    fn notices(agent: &Agent) -> Vec<&str> {
+        agent
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                bruh_core::item::Item::Message {
+                    text,
+                    origin: Some(bruh_core::item::MessageOrigin::Runtime),
+                    ..
+                } if text.starts_with(ONE_SHOT_CHECK_IN) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn default_wait_checks_in_once_then_stops_leftovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut agent, agents) = setup(dir.path());
+        answer(
+            &mut agent,
+            serde_json::json!([
+                {"text":"started"}, {"text":"no more work"}, {"text":"other task finished"},
+            ]),
+        )
+        .await;
+        let id = agent.tasks().spawn(
+            "bash",
+            r#"{"command":"leftover build"}"#,
+            std::future::pending(),
+        );
+        agent.tasks().spawn("short", "{}", async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            bruh_core::tool::Done::ok("finished")
+        });
+        let start = tokio::time::Instant::now();
+        tokio::time::timeout(
+            Duration::from_secs(620),
+            finish_agent_work(&mut agent, &agents, false, None),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(start.elapsed(), Duration::from_secs(605));
+        let notices = notices(&agent);
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains(&agent.tasks().public_id(id)));
+        assert!(notices[0].contains("leftover build"));
+        assert!(notices[0].contains("short"));
+        agent
+            .tasks()
+            .interrupt_and_shutdown(bruh_core::process::GRACE)
+            .await;
+        assert_eq!(agent.tasks().running(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn collecting_in_the_notice_turn_can_wait_past_the_idle_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut agent, agents) = setup(dir.path());
+        let id = agent.tasks().spawn("build", "{}", async {
+            tokio::time::sleep(Duration::from_secs(610)).await;
+            bruh_core::tool::Done::ok("built")
+        });
+        let handle = agent.tasks().public_id(id);
+        answer(&mut agent, serde_json::json!([
+            {"text":"started"},
+            {"calls":[{"id":"c1", "name":"tasks", "args":serde_json::json!({"action":"collect", "id":handle, "now":true}).to_string()}]},
+            {"text":"waiting for build"},
+            {"text":"build finished"},
+        ])).await;
+        let start = tokio::time::Instant::now();
+        tokio::time::timeout(
+            Duration::from_secs(620),
+            finish_agent_work(&mut agent, &agents, false, None),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(start.elapsed() > Duration::from_secs(600));
+        assert_eq!(notices(&agent).len(), 1);
+        assert_eq!(agent.tasks().awaited(), 0);
+        assert!(agent.items().iter().any(|item| matches!(item,
+            bruh_core::item::Item::Message { text, .. } if text == "build finished"
+        )));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_check_in_without_work_or_with_explicit_limits() {
+        for (limit, has_work, expected_secs) in
+            [(None, false, 0), (Some(0), true, 0), (Some(2), true, 2)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut agent, agents) = setup(dir.path());
+            answer(&mut agent, serde_json::json!([{"text":"started"}])).await;
+            if has_work {
+                agent.tasks().spawn("build", "{}", std::future::pending());
+            }
+            let start = tokio::time::Instant::now();
             tokio::time::timeout(
-                Duration::from_secs(620),
-                finish_agent_work(
-                    &mut agent,
-                    &agents,
-                    false,
-                    config.tools.one_shot.background_wait_secs,
-                ),
+                Duration::from_secs(5),
+                finish_agent_work(&mut agent, &agents, false, limit),
             )
             .await
-            .expect("one-shot did not end after completion")
+            .unwrap()
             .unwrap();
-            assert_eq!(agent.tasks().awaited(), 0, "exited with work still pending");
-            assert!(
-                agent.items().iter().any(|item| matches!(
-                    item,
-                    bruh_core::item::Item::Message { text, .. } if text == "build finished"
-                )),
-                "completion did not reach a follow-up turn"
-            );
+            assert_eq!(start.elapsed(), Duration::from_secs(expected_secs));
+            assert!(notices(&agent).is_empty());
         }
     }
 }

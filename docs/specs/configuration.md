@@ -227,8 +227,11 @@ does not hide how to reach them.
 
 `tools.one_shot.background_wait_secs` optionally bounds how long a one-shot
 run waits, once the model is idle, for its own background tasks to report back
-([lifecycle](lifecycle.md)). Omitted or null (the default) means no deadline;
-`0` stops them at the final answer.
+([lifecycle](lifecycle.md)). Omitted or null (the default) sends one check-in
+about still-running tasks, then uses a 600-second idle limit that does not
+apply while explicitly awaited work remains. An explicit number skips the
+check-in and bounds all background waits after each turn; `0` stops them at
+the final answer.
 
 `tools.read.max_bytes` (default 150,000, positive) caps the text one `read`
 returns, direct or nested; see [core tools](core-tools.md). It is published with
