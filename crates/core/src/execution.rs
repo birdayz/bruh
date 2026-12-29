@@ -1606,7 +1606,10 @@ impl Host for InvocationHost {
                         let work =
                             async move { crate::scheduling::apply_maps(future.await, maps).await };
                         let tasks = &self.invocation.tasks;
+                        // An environment path alone does not imply a journal
+                        // writer. The agent supplies a gate when it owns one.
                         if supervised
+                            && journal.result_gate().is_some()
                             && journal.path().is_some()
                             && !crate::task::output::withheld()
                         {
