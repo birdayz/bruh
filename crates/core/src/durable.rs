@@ -76,8 +76,8 @@ pub enum Fact {
     /// a later turn, once that task is no longer outstanding. Written after
     /// that turn ended; cleared by `Replied`.
     RequestHeld { id: String, task: String },
-    /// A background task was handed a receipt. Committed in the same batch as
-    /// the result that names it, so a journaled receipt always has its task.
+    /// A supervised nested job is reserved before launch. Other tasks are
+    /// recorded with the receipt, so a journaled receipt always has its task.
     TaskStarted(StartedTask),
     /// The completion notices of these tasks were accepted into history.
     TaskNotified { ids: Vec<String> },

@@ -510,10 +510,9 @@ async fn a_background_script_waits_past_the_foreground_wall_time() {
         limits: bruh_core::managed::Managed::fixed(limits),
         ..Default::default()
     };
-    // (background, timeout_ms): only a foreground script with its own deadline
-    // is held to the foreground wall time; one without may move to the
-    // background, so it has the background deadline from the start.
-    for (background, timeout_ms) in [(false, Some(3_000)), (false, None), (true, None)] {
+    // A requested longer duration and a background launch both outlive
+    // the foreground default. Neither needs a timer-driven handoff.
+    for (background, timeout_ms) in [(false, Some(30_000)), (false, None), (true, None)] {
         let host = Handing::new();
         let opener = host.clone();
         let open = tokio::spawn(async move {
@@ -530,7 +529,7 @@ async fn a_background_script_waits_past_the_foreground_wall_time() {
         }
         let result = engine.execute(args, host).await;
         open.await.unwrap();
-        if timeout_ms.is_none() {
+        if background || timeout_ms.is_some() {
             assert_eq!(result.unwrap()["value"], json!("answer"));
         } else {
             assert!(

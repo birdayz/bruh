@@ -463,21 +463,25 @@ foreground, rather than detachment with `&`, `nohup`, `disown`, or `setsid`, unl
 the user explicitly requests shell detachment. This applies to dev servers and
 jobs the user asks to start without waiting. The runtime tracks the job through
 its `future_id`; it runs until it ends, is cancelled, or loses its owner. A
-one-shot run waits for unfinished root tasks and delivers their completion
+one-shot run waits for unfinished finite root tasks and delivers their completion
 notices as further turns ([lifecycle](lifecycle.md)). If a wait limit is
-configured, it stops what is left at the limit. For a service the user wants
-to keep running after the run, use local Bash's explicit `detach: true` instead.
-Ordinary dev servers used during a session remain owned background work. Where
-Bash offers `detach`, the `background` field description points to local
-detachment only for services that must outlive the session.
+configured, it stops what is left at the limit.
+
+Use `bash.service(command)` (local Bash with `background: true, service: true`)
+for a session-owned process such as a dev server. It remains inspectable and
+cancellable like other background work, but does not keep a one-shot run
+waiting. Orderly shutdown stops it. Run the server in the foreground of its
+shell; this is not shell detachment. For a service the user wants to outlive
+its owner, use local Bash's explicit `detach: true` instead. Where Bash offers
+`detach`, the `background` field description points to local detachment only
+for services that must outlive the session.
 This is guidance, not enforcement: no runtime heuristic overrides `background: true`.
 
 [Agent scheduling](scheduling.md) separates operation ownership from foreground
 observation. `background: false` waits for the completed result or a documented
-foreground handoff (as with `bash` and `script`). Queued human, agent or runtime
-input, task completions and control wakeups do not release that wait or change its
-result into a receipt. Only explicit `background: true` returns an immediate
-ID-based receipt for work that permits background execution. Queued
+foreground handoff (as with `bash` and `script`). Only eligible human
+input can hand off an interactive coordinator. Agent or runtime input, task
+completions and control wakeups do not change its result into a receipt. Queued
 input enters the next provider request after every call in the current response
 has one committed result. This is not a requirement to background
 every slow call; execution deadlines, explicit interruption/cancellation and
@@ -490,12 +494,23 @@ admission with a `future_id`. This is an opaque owner-qualified string
 (`<uuid>:<local-id>`), not a numeric table index. Every new task table receives a fresh UUID scope;
 clones of the same live table retain that scope. Receipts, task list entries and
 model completion notices name that same scoped handle. `tasks status`,
-`tasks collect` and `tasks cancel` accept it as a string and verify the scope
-before looking up work. `tasks status` inspects a task's state, readiness,
+`tasks tail`, `tasks collect` and `tasks cancel` accept it as a string and
+verify the scope before looking up work. `tasks status` inspects a task's state, readiness,
 collection state and elapsed time without consuming its result. For nested
 callers (`script`), `list` and `cancel` also carry structured JSON values via
 `Done::with_value` while keeping compact text for direct model responses.
 `status` and pending `collect` return JSON in both modes.
+
+`tasks tail` takes a task ID and an optional `lines` count (default 40, range
+1–200). It returns the most recent retained live output from a visible task,
+without waiting for it, taking its result or changing completion delivery. It is
+plain text in both modes, including an empty string in scripts when nothing has
+been published yet. It preserves write order across stdout and stderr, and
+marks a retention gap if the selected text reaches one. It reads the same
+bounded UTF-8 output as the live view; output withheld from the live view is
+not available through `tail`. A foreign, invisible, or expired task output is
+not accessible.
+
 A handle copied into another task table or an independently owned fork fails
 explicitly, never collecting or cancelling a coincident local task. A restart
 keeps the handles of the same session: a new runtime has a new owner scope for

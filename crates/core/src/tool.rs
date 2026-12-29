@@ -1322,6 +1322,8 @@ pub(crate) enum WaitMode {
     /// the background it is promoted at once, like any background call.
     Coordinate {
         background: bool,
+        /// May give the turn back for a queued human request.
+        interactive: bool,
         ending: Option<crate::execution::Ending>,
         /// Signalled when the coordinator is handed off to the background,
         /// so the calls it awaits give their foreground permits back.
@@ -1333,13 +1335,14 @@ pub(crate) enum WaitMode {
     Collect {
         tasks: crate::task::Tasks,
         id: u64,
-        limit: Option<std::time::Duration>,
     },
 }
 
 /// Owned continuation plus its observation contract. Awaiting it directly is
 /// useful to tool tests; the agent instead admits it to the operation manager.
 pub struct Pending {
+    /// Granted by the local executor, never inferred from caller arguments.
+    pub(crate) supervised: bool,
     pub(crate) future: Work,
     pub(crate) mode: WaitMode,
     pub(crate) started: tokio::time::Instant,
@@ -1354,6 +1357,7 @@ impl Pending {
     /// ([`crate::task::output::withhold`]), for work whose output is only
     /// safe once checked as a whole.
     pub fn withhold_output(mut self) -> Self {
+        self.supervised = false;
         self.future = Box::pin(crate::task::output::withhold(self.future));
         self
     }
@@ -1436,12 +1440,11 @@ impl ToolOut {
         Self::Deferred(pending)
     }
 
-    /// A coordinator's execution. In the foreground it may move to the
-    /// background after `yield_after`, as a direct call's yielding work does.
+    /// A coordinator yields for human input, never for elapsed time.
     pub(crate) fn coordinate(
         started: tokio::time::Instant,
         background: bool,
-        yield_after: Option<std::time::Duration>,
+        interactive: bool,
         ending: Option<crate::execution::Ending>,
         handoff: tokio::sync::watch::Sender<bool>,
         f: impl Future<Output = Done> + Send + 'static,
@@ -1451,16 +1454,17 @@ impl ToolOut {
         };
         pending.mode = WaitMode::Coordinate {
             background,
+            interactive,
             ending,
             handoff,
         };
         pending.started = started;
-        pending.yield_after = yield_after.filter(|_| !background);
         Self::Deferred(pending)
     }
 
     fn owned(f: impl Future<Output = Done> + Send + 'static, background: bool) -> Self {
         Self::Deferred(Pending {
+            supervised: false,
             future: Box::pin(f),
             mode: WaitMode::New { background },
             started: tokio::time::Instant::now(),
@@ -1476,13 +1480,14 @@ impl ToolOut {
     ) -> Self {
         let observed = tasks.clone();
         Self::Deferred(Pending {
+            supervised: false,
             future: Box::pin(async move {
                 match limit {
                     Some(limit) => observed.collect_for(id, limit).await,
                     None => observed.wait_result(id).await,
                 }
             }),
-            mode: WaitMode::Collect { tasks, id, limit },
+            mode: WaitMode::Collect { tasks, id },
             started: tokio::time::Instant::now(),
             maps: Default::default(),
             yield_after: None,

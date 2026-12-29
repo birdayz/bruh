@@ -258,8 +258,8 @@ pub(crate) struct Invocation {
     /// Where a foreground coordinator execution reports its nested calls as
     /// they start and settle ([`crate::event::Event::NestedCall`]).
     pub progress: Option<crate::event::EventTx>,
-    /// True when this coordinator execution is detached into the background.
-    pub background: bool,
+    /// Tracks the coordinator even when its foreground observer leaves.
+    pub background: Option<tokio::sync::watch::Receiver<bool>>,
     /// Where its nested calls go as they settle, on their way to the
     /// journal's call log.
     pub calls: crate::call_log::CallQueue,
@@ -300,7 +300,11 @@ struct Collected {
     trace_bytes: usize,
     omitted: OmittedCalls,
     /// The outer call ID and where its itemized calls are reported live.
-    progress: Option<(String, crate::event::EventTx)>,
+    progress: Option<(
+        String,
+        crate::event::EventTx,
+        tokio::sync::watch::Receiver<bool>,
+    )>,
     /// Schedule changes, at most [`crate::tool::MAX_SCHEDULE_CHANGES`].
     schedules: Kept<crate::tool::ScheduleChange>,
     /// Skill loads, at most [`crate::tool::MAX_SKILL_LOADS`].
@@ -457,8 +461,6 @@ impl Traced {
 
 struct InvocationHost {
     invocation: Invocation,
-    /// Automatic handoff time shared with the coordinator observation.
-    foreground_handoff: Option<tokio::time::Instant>,
     /// `true` once the execution is in the background (handed off, or started
     /// there): the calls it awaits then hold no foreground permit.
     handoff: tokio::sync::watch::Receiver<bool>,
@@ -471,10 +473,6 @@ struct InvocationHost {
     /// Files it may have changed, as they were before; diffed at its end.
     changes: Mutex<crate::fs_op::changes::Changes>,
 }
-
-/// Allow host delivery, guest promise settlement, and result publication before
-/// the outer foreground timer. This is not a deadline on the work collected.
-const COLLECT_RETURN_MARGIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl Collected {
     fn settle(&mut self, traced: Traced, result: &str, is_error: bool, computer: Option<String>) {
@@ -517,9 +515,13 @@ impl Collected {
 
 impl Collected {
     fn report(&self, index: usize, state: crate::event::NestedState) {
-        let (Some((id, tx)), Some(call)) = (&self.progress, self.trace.get(index)) else {
+        let (Some((id, tx, background)), Some(call)) = (&self.progress, self.trace.get(index))
+        else {
             return;
         };
+        if *background.borrow() {
+            return;
+        }
         let _ = tx.send(crate::event::Event::NestedCall {
             id: id.clone(),
             index,
@@ -744,26 +746,27 @@ impl Invocation {
                 .get(crate::tool::BACKGROUND_ARG)
                 .and_then(Value::as_bool)
                 == Some(true);
-            // Without a deadline of its own, a foreground execution that is
-            // still running after the foreground wait becomes a task, as a
-            // direct bash call does, rather than holding the turn for hours.
-            let yield_after = (!background && parsed.get("timeout_ms").is_none())
-                .then_some(crate::tool::FOREGROUND_WAIT);
+            // An interactive coordinator may yield for the human, not a timer.
+            // Inline-only coordinators never acquire this permission.
+            let interactive = self.catalog.asyncness(&name) == Some(crate::tool::Async::Sometimes);
             let started = tokio::time::Instant::now();
             let handoffs = Handoffs::new();
             // `tx` signals the handoff of this execution; its nested calls watch it.
-            let (tx, handed_off) = tokio::sync::watch::channel(false);
+            let (tx, handed_off) = tokio::sync::watch::channel(background);
             let host = Arc::new(InvocationHost {
-                foreground_handoff: yield_after.map(|after| started + after),
-                handoff: handed_off,
+                handoff: handed_off.clone(),
                 invocation: Invocation {
                     handoffs: Some(handoffs.clone()),
-                    background,
+                    background: Some(handed_off.clone()),
                     ..self.clone()
                 },
                 collected: Arc::new(Mutex::new(Collected {
                     progress: (!background)
-                        .then(|| self.progress.clone().map(|tx| (self.call_id.clone(), tx)))
+                        .then(|| {
+                            self.progress
+                                .clone()
+                                .map(|tx| (self.call_id.clone(), tx, handed_off))
+                        })
                         .flatten(),
                     handoffs: Some(handoffs.clone()),
                     log: Some(CallLogging {
@@ -779,7 +782,7 @@ impl Invocation {
             });
             // The whole execution, not each host await, owns the detachable task.
             let ending = Some(Ending::new(handoffs.clone()));
-            return ToolOut::coordinate(started, background, yield_after, ending, tx, async move {
+            return ToolOut::coordinate(started, background, interactive, ending, tx, async move {
                 let _ = host.scope.set(crate::process::Scope::current());
                 // Its call log starts afresh: a call id can repeat, and an
                 // earlier script's calls under it must not mix with these.
@@ -932,7 +935,7 @@ impl Invocation {
         let handoffs = self.handoffs.clone();
         let inbox = self.inbox.clone();
         let self_call_id = self.call_id.clone();
-        let self_background = self.background;
+        let self_background = self.background.clone();
         // A process the tool starts while it runs belongs to the agent's
         // scope, as one started by the work it hands back does.
         let scope = self.tasks.scope().clone();
@@ -986,7 +989,7 @@ impl Invocation {
                 } else {
                     let call_cx = CallContext {
                         call_id: self_call_id,
-                        foreground: !self_background,
+                        foreground: !self_background.is_some_and(|rx| *rx.borrow()),
                     };
                     let (result, effects) = CURRENT_CALL
                         .scope(
@@ -1435,6 +1438,64 @@ fn validate_done(mut done: Done, catalog: &CatalogSnapshot, name: &str) -> Done 
     done
 }
 
+impl InvocationHost {
+    async fn run_nested_job(
+        &self,
+        journal: crate::process::Journal,
+        name: &str,
+        args: &str,
+        work: impl std::future::Future<Output = Done> + Send + 'static,
+        started: tokio::time::Instant,
+        background: bool,
+    ) -> Done {
+        let (run, permission) = tokio::sync::oneshot::channel();
+        let tasks = &self.invocation.tasks;
+        let id = tasks.reserve_nested(
+            journal.clone(),
+            name,
+            args,
+            async move {
+                if permission.await.is_err() {
+                    return Done::err("nested command start was cancelled");
+                }
+                work.await
+            },
+            started,
+            (!background).then(|| self.handoff.clone()),
+        );
+        let mut attached = NestedWork {
+            tasks: tasks.clone(),
+            id,
+            armed: true,
+        };
+        if let Err(error) = facts::FactSettlement::start_task(
+            &self.invocation.inbox,
+            self.invocation.generation,
+            tasks,
+            id,
+        )
+        .await
+        {
+            return Done::err(error);
+        }
+        if background {
+            let receipt = tasks.promote(id);
+            if !receipt.is_error {
+                let _ = run.send(());
+                attached.armed = false;
+            }
+            receipt
+        } else {
+            let observer = tasks.observe(id);
+            let _ = run.send(());
+            let done = journal.enter(tasks.wait_result(id)).await;
+            attached.armed = false;
+            drop(observer);
+            done
+        }
+    }
+}
+
 #[async_trait]
 impl Host for InvocationHost {
     fn scratchpad(&self) -> Option<std::path::PathBuf> {
@@ -1476,6 +1537,18 @@ impl Host for InvocationHost {
                 .filter(|operation| self.invocation.catalog.get(&operation.name).is_none())
                 .cloned(),
         );
+        // A tool can have its own argument called "background". Only the
+        // captured runtime catalog can authorize the SDK's .start() sugar.
+        for op in &mut operations {
+            if let Some(schema) = op.input_schema.as_object_mut() {
+                schema.remove("x-bruh-background");
+                if self.invocation.catalog.asyncness(&op.name)
+                    == Some(crate::tool::Async::Sometimes)
+                {
+                    schema.insert("x-bruh-background".into(), Value::Bool(true));
+                }
+            }
+        }
         operations
     }
 
@@ -1515,6 +1588,7 @@ impl Host for InvocationHost {
                 // Nested calls ignore `yield_after`: a script cannot use a
                 // receipt where it awaited output.
                 let crate::tool::Pending {
+                    supervised,
                     future,
                     mode,
                     started,
@@ -1525,66 +1599,56 @@ impl Host for InvocationHost {
                 // journal: carry it into the operation this call becomes.
                 let journal = self.invocation.journal.clone();
                 match mode {
-                    WaitMode::New { background: true } => {
-                        let work = journal.clone().enter(async move {
-                            crate::scheduling::apply_maps(future.await, maps).await
-                        });
-                        // Recorded as this agent's (with no call of its own),
-                        // so a restart reports it rather than forgets it.
-                        let id = self.invocation.tasks.spawn_in(
-                            journal.clone(),
-                            name,
-                            &args,
-                            work,
-                            started,
-                        );
-                        self.invocation.tasks.promote(id)
-                    }
                     WaitMode::Coordinate { .. } => {
                         Done::err("nested coordinators are not permitted")
                     }
-                    WaitMode::New { background: false } => {
-                        let work = journal.enter(async move {
-                            crate::scheduling::apply_maps(future.await, maps).await
-                        });
+                    WaitMode::New { background } => {
+                        let work =
+                            async move { crate::scheduling::apply_maps(future.await, maps).await };
                         let tasks = &self.invocation.tasks;
-                        // Awaited by an execution that may be handed off: then
-                        // it must not keep a foreground permit (#129).
-                        let id =
-                            tasks.spawn_awaited(name, &args, work, started, self.handoff.clone());
-                        let mut attached = NestedWork {
-                            tasks: tasks.clone(),
-                            id,
-                            armed: true,
-                        };
-                        let _observer = tasks.observe(id);
-                        let done = tasks.wait_result(id).await;
-                        attached.armed = false;
-                        done
+                        if supervised
+                            && journal.path().is_some()
+                            && !crate::task::output::withheld()
+                        {
+                            let journal =
+                                journal.with_nested_job(&uuid::Uuid::new_v4().to_string());
+                            self.run_nested_job(journal, name, &args, work, started, background)
+                                .await
+                        } else if background {
+                            let id = tasks.spawn_in(
+                                journal.clone(),
+                                name,
+                                &args,
+                                journal.enter(work),
+                                started,
+                            );
+                            tasks.promote(id)
+                        } else {
+                            // A handoff releases this call's foreground permit (#129).
+                            let id = tasks.spawn_awaited(
+                                name,
+                                &args,
+                                journal.enter(work),
+                                started,
+                                self.handoff.clone(),
+                            );
+                            let mut attached = NestedWork {
+                                tasks: tasks.clone(),
+                                id,
+                                armed: true,
+                            };
+                            let _observer = tasks.observe(id);
+                            let done = tasks.wait_result(id).await;
+                            attached.armed = false;
+                            done
+                        }
                     }
-                    WaitMode::Collect { tasks, id, limit } => {
-                        let cutoff =
-                            limit
-                                .zip(self.foreground_handoff)
-                                .and_then(|(limit, handoff)| {
-                                    let now = tokio::time::Instant::now();
-                                    let cutoff = handoff - COLLECT_RETURN_MARGIN;
-                                    (now < handoff && limit > cutoff.saturating_duration_since(now))
-                                        .then_some(cutoff)
-                                });
-                        // The script transport can run a host request on a
-                        // fresh task. Carry the collecting invocation's gate
-                        // past admission too, through settlement.
+                    WaitMode::Collect { .. } => {
+                        // Preserve the caller's settlement gate, but never put a
+                        // second deadline on an observation of an existing task.
                         journal
                             .enter(async {
-                                let done = match cutoff {
-                                    Some(cutoff) => {
-                                        drop(future);
-                                        tasks.collect_before_handoff(id, cutoff).await
-                                    }
-                                    None => future.await,
-                                };
-                                crate::scheduling::apply_maps(done, maps).await
+                                crate::scheduling::apply_maps(future.await, maps).await
                             })
                             .await
                     }

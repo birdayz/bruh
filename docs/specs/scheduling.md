@@ -1,7 +1,6 @@
 # Agent scheduling
 
-**Status: implemented foreground-completion contract.** Queued input never releases
-foreground work or blocking collection. Core-owned delivery diagnostics identify
+**Foreground completion with interactive script handoff.** Core-owned delivery diagnostics identify
 queued, durably accepted, submitted and discarded input, with active blockers and
 original operation IDs. TUI, web and plain event consumers share that authority;
 submission is never a read receipt.
@@ -15,14 +14,15 @@ model request to run concurrently for the same agent.
 
 ## The decision
 
-**Foreground means wait for the result. Background is explicit.** Queued human
-messages, agent notes/requests/replies, runtime input, task completion markers and
-plugin-control next-step requests never turn foreground work into background work.
-There is no automatic input-driven handoff or conditional foreground receipt.
+**Foreground means wait for the result.** A coordinator that supports background
+work can yield its foreground observation for eligible human input, including a
+prepared human message, already queued or newly arrived. It transfers the same
+operation to the background and returns its receipt. A ready result wins when
+both are observed together. An idle-only command blocks human input behind it.
+Agent feedback, runtime notices, task markers and control wakeups never trigger
+this transition. Inline-only tools and direct blocking collections stay attached.
 
-A foreground call and a blocking collection remain attached to the current step
-until they finish or explicit interruption/cancellation applies. An explicit
-background invocation returns an operation receipt once ownership is secured,
+An explicit background invocation returns an operation receipt once ownership is secured,
 leaving later model steps free for useful independent work. Queued inputs enter
 the next provider request only after every call in the current response batch has
 one committed result. Input arriving during a provider request
@@ -40,7 +40,7 @@ contract applies to the root and every child, in every frontend.
 - **Invocation:** one model-issued tool call, identified by its tool-call ID.
   It receives exactly one tool result: a completed result, or a background
   receipt when background execution was requested or the
-  [foreground handoff](#foreground-background-and-wait-deadlines) came due.
+  [foreground handoff](#foreground-background-and-wait-deadlines) occurred.
 - **Wait:** observation of an operation, not execution of that operation.
   Cancelling an observer of an existing task does not cancel that task.
   Proved: an observation that ends leaves the operation's state, worker and
@@ -60,7 +60,7 @@ contract applies to the root and every child, in every frontend.
 
 At most one provider request runs for an agent. No ordinary message is inserted
 between a tool call and its result. Queuing input is neither cancellation nor a
-reason to synthesize a failure, a pending receipt, or a `NeverRan`/`MayHaveRun`
+reason to synthesize a failure or a `NeverRan`/`MayHaveRun`
 result. No operation is executed again merely to resume observation.
 
 ## Work admission and ownership
@@ -172,26 +172,19 @@ receipt triggered by incoming feedback.
 `background:true` returns an operation receipt promptly after ownership is secured.
 Its result is retrieved through the same operation ID even if it becomes ready
 immediately. Work is not detached from the runtime or moved into an unmanaged
-shell process. Some foreground calls (such as `bash` and `script` without an
-explicit deadline) also hand off unfinished work to the background after a
-foreground wait, returning the same kind of receipt. Collection never creates
-a receipt of its own. A script that calls collection is still subject to the
-script's own wait and handoff policy.
+shell process. Direct Bash still supports a timed foreground handoff.
+A foreground script has no handoff timer. Only eligible human input hands it off;
+the harness keeps the entire coordinator running, including any nested observation.
+The receipt identifies the coordinator, not any job it may be observing. Input
+cannot change the execution deadline. A collection itself never creates a receipt.
 
 An operation execution deadline, such as `bash.timeout_ms`, remains an execution
 deadline. Queued input and collection do not extend, reset or reinterpret it.
 Agent messages have no wait timeout because sends never wait for an answer.
 
-An explicitly bounded collection inside a coordinator with an automatic
-foreground handoff uses the earlier of its requested wait and a cutoff just
-before that handoff. Both use the same monotonic start and window; the cutoff
-leaves time to deliver the observed state. Ending at the cutoff while work is
-pending reports the original ID, the foreground-window reason and advice to
-wait for the completion notice. It does not consume, restart or stop the work.
-The cutoff applies only during the automatic foreground window, not to
-unbounded collection, direct collection, explicit background work, or an
-explicit coordinator execution deadline. The coordinator can still hand off
-if it continues running after the cutoff.
+Bounded observations use the requested interval, even inside a coordinator.
+A script may finish or reach its own deadline first. Neither a bounded wait
+nor an unbounded wait schedules another operation to check on the first.
 
 A background receipt identifies the same operation throughout its life and
 clearly says that it acknowledges ownership, not completed work. For the existing
@@ -230,7 +223,7 @@ For each model step:
    concurrency rules. [Malformed duplicate IDs](provider.md#tool-call-ids)
    cause rejection before dispatch.
    Consecutive parallel calls share a batch; exclusive calls retain their ordered
-   boundaries. Do not skip, cancel or background calls to reach input sooner.
+   boundaries. Do not skip or cancel calls to reach input sooner.
 4. Wait for every foreground invocation and blocking collection to settle.
    Explicit background calls settle with receipts after admission. Input remains
    queued even if one parallel result is ready, another task completes, or a
@@ -243,7 +236,7 @@ For each model step:
    markers whose results were collected, then accept an eligible input slice and
    construct the next provider request containing those results and messages.
 
-No queued input source can release a foreground wait. There is no wall-clock
+Only eligible human input can release a foreground script wait. There is no wall-clock
 promise that a note interrupts a provider stream or tool operation. The liveness
 guarantee is boundary-based: once the current response's calls have settled,
 eligible input enters the next request rather than waiting for the whole tool
@@ -461,9 +454,10 @@ The implementation is incomplete until these pass:
 
 1. **Foreground queueing:** human text, prepared human plugin input, child
    notes/requests/replies, runtime input, task completions and accepted control
-   wakeups do not release a foreground tool or blocking collection. Cover input
-   queued before admission, during waiting and racing completion. Queued input
-   never turns the result into a pending receipt.
+   wakeups do not release an inline-only tool or direct blocking collection. Cover input
+   queued before admission, during waiting and racing completion. Test separately
+   that only eligible human input hands off an interactive coordinator, and
+   that the original work runs once and remains observable by the returned ID.
 2. **Batches:** parallel A/B waits remain open until both settle. Completing A
    cannot release B, including through A's completion marker. Exclusive and later
    parallel batches still run in declared order despite queued input. Every call

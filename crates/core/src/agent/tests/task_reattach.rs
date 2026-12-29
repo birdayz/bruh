@@ -97,8 +97,14 @@ impl crate::execution::Coordinator for NestedCommands {
         if let Some(release) = &self.0 {
             release.notified().await;
         }
-        let started = host.call("bash", serde_json::json!({"command": HELD, "background": true}));
-        let awaited = host.call("bash", serde_json::json!({"command": HELD.replace("counter", "awaited")}));
+        let started = host.call(
+            "bash",
+            serde_json::json!({"command": HELD, "background": true}),
+        );
+        let awaited = host.call(
+            "bash",
+            serde_json::json!({"command": HELD.replace("counter", "awaited")}),
+        );
         let (receipt, result) = tokio::join!(started, awaited);
         Ok(serde_json::json!([receipt?, result?]))
     }
@@ -232,7 +238,12 @@ impl Session {
             .register(Arc::new(Code), definition("code", Async::Never))
             .unwrap();
         #[cfg(target_os = "linux")]
-        tools.register(Arc::new(NestedCommands(None)), definition("nested_commands", Async::Never)).unwrap();
+        tools
+            .register(
+                Arc::new(NestedCommands(None)),
+                definition("nested_commands", Async::Never),
+            )
+            .unwrap();
         let provider = Script::new(steps);
         let agent = Agent::new(
             provider.clone(),
@@ -786,7 +797,10 @@ async fn nested_bash_jobs_survive_without_their_scripts_result() {
         assert_eq!(start.call, None);
         assert!(keys.insert(start.nested_job.as_deref().unwrap()));
         let spool = crate::spool::calls_dir(&session.path).join(&start.spool_dirs()[0]);
-        assert!(matches!(crate::spool::found(&spool), crate::spool::Found::Alive(_)));
+        assert!(matches!(
+            crate::spool::found(&spool),
+            crate::spool::Found::Alive(_)
+        ));
     }
     assert!(!session.call_spool("s1").exists());
 
@@ -794,13 +808,20 @@ async fn nested_bash_jobs_survive_without_their_scripts_result() {
     next.recover(records).unwrap();
     session.release();
     for start in &starts {
-        let id = next.tasks().parse_public_id(&start.id).expect("the original handle");
+        let id = next
+            .tasks()
+            .parse_public_id(&start.id)
+            .expect("the original handle");
         let done = tokio::time::timeout(Duration::from_secs(20), next.tasks().wait_result(id))
-            .await.unwrap();
+            .await
+            .unwrap();
         assert!(done.text.contains("finished"), "{}", done.text);
     }
     assert_eq!(session.counter(), "ran\n");
-    assert_eq!(std::fs::read_to_string(session.cwd.join("awaited")).unwrap(), "ran\n");
+    assert_eq!(
+        std::fs::read_to_string(session.cwd.join("awaited")).unwrap(),
+        "ran\n"
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -812,10 +833,13 @@ async fn an_idle_agent_acknowledges_late_nested_job_starts() {
         vec![call("s1", "nested_late", r#"{"background":true}"#)],
         vec![Item::assistant("started")],
     ]);
-    agent.tool_registry().register(
-        Arc::new(NestedCommands(Some(release.clone()))),
-        definition("nested_late", Async::Sometimes),
-    ).unwrap();
+    agent
+        .tool_registry()
+        .register(
+            Arc::new(NestedCommands(Some(release.clone()))),
+            definition("nested_late", Async::Sometimes),
+        )
+        .unwrap();
     // Like a one-shot, drive pending inbox work but do not add a working marker.
     agent.set_working_index(false);
     let (tx, _rx) = crate::event::channel();
@@ -823,14 +847,26 @@ async fn an_idle_agent_acknowledges_late_nested_job_starts() {
     let inbox = agent.inbox();
     release.notify_one();
     tokio::time::timeout(Duration::from_secs(20), async {
-        while session.started().iter().filter(|start| start.nested_job.is_some()).count() < 2 {
+        while session
+            .started()
+            .iter()
+            .filter(|start| start.nested_job.is_some())
+            .count()
+            < 2
+        {
             inbox.notified().await;
             if !inbox.is_empty() {
                 assert!(!agent.run_pending(&tx).await.unwrap());
             }
         }
-    }).await.unwrap();
-    assert_eq!(provider.requests(), 2, "acknowledging a start does not ask the model again");
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        provider.requests(),
+        2,
+        "acknowledging a start does not ask the model again"
+    );
     assert!(!session.listed.load(Ordering::SeqCst));
     let tasks = agent.tasks().clone();
     drop(agent);
@@ -854,7 +890,11 @@ async fn replay_of_a_nested_start_without_a_spool_does_not_run_the_command() {
     agent.recover(records).unwrap();
     let id = agent.tasks().parse_public_id(&id).unwrap();
     let done = agent.tasks().wait_result(id).await;
-    assert!(done.text.contains(crate::durable::TASK_LOST), "{}", done.text);
+    assert!(
+        done.text.contains(crate::durable::TASK_LOST),
+        "{}",
+        done.text
+    );
     assert!(session.counter().is_empty());
 }
 

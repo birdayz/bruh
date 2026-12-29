@@ -46,9 +46,7 @@ pub struct Limits {
     pub max_calls: usize,
     pub max_pending_calls: usize,
     pub wall_time: Duration,
-    /// The wall deadline of a script run as background tool work, in place of
-    /// `wall_time`: the task's, long enough to await agents for hours. A
-    /// backstop against a forgotten task, not a work budget.
+    /// Maximum lifetime of an execution and default for background jobs.
     pub background_wall_time: Duration,
 }
 impl Default for Limits {
@@ -160,7 +158,7 @@ fn wall_time_exceeded(limit: Duration) -> String {
         "script wall time limit exceeded ({}); anything it logged is above. \
          The deadline comes from script.execution.foreground.wall_time_ms, \
          script.execution.background.wall_time_ms, or timeout_ms. \
-         For a longer command, use bash.bg(cmd) and collect it later.",
+         For a longer job, use await bash.start(cmd) and keep its ID.",
         bruh_core::fmt::duration(limit)
     )
 }
@@ -309,23 +307,16 @@ impl bruh_core::execution::Coordinator for TypeScriptEngine {
             .ok_or("source must be a string")?;
         let cap = limits.result_bytes;
         let mut limits = (*limits).clone();
-        // Background tool work holds no turn; its deadline is the task's. So
-        // is the deadline of a foreground script without `timeout_ms`: still
-        // running after the foreground wait, it becomes a task too.
-        if args
-            .get(bruh_core::tool::BACKGROUND_ARG)
-            .and_then(Value::as_bool)
-            == Some(true)
-            || args.get("timeout_ms").is_none()
-        {
-            limits.wall_time = limits.background_wall_time;
-        }
-        if let Some(timeout_ms) = args.get("timeout_ms").and_then(Value::as_u64) {
-            if timeout_ms == 0 {
-                return Err("timeout_ms must be positive".into());
-            }
-            limits.wall_time = limits.wall_time.min(Duration::from_millis(timeout_ms));
-        }
+        // A timeout replaces the foreground default. Both forms of execution
+        // have the same maximum, unchanged by later observation or handoff.
+        let maximum = limits.background_wall_time;
+        let requested = match args.get("timeout_ms").and_then(Value::as_u64) {
+            Some(0) => return Err("timeout_ms must be positive".into()),
+            Some(ms) => Duration::from_millis(ms),
+            None if args[bruh_core::tool::BACKGROUND_ARG] == true => maximum,
+            None => limits.wall_time,
+        };
+        limits.wall_time = requested.min(maximum);
         let text = text_blocks(&args, self.text)?;
         let logs = Logs::default();
         let scratchpad = host.scratchpad();

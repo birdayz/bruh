@@ -210,6 +210,13 @@ return it;
 - write a file and run it in the same script; make several edits, then run the \
 build or test that checks them.
 
+For a long command use `await bash(cmd)` normally. Waiting costs no model \
+turns. Only if you have independent work to do, `const job = await \
+bash.start(cmd); return job.id` and later `return await tasks.get(id).result()`. \
+Do not wait for your commands by polling, sleeping, watching marker files or \
+using shell detachment. Use `await bash.service(cmd)` for a session server; \
+check readiness separately.
+
 Return what you need to see, not everything: filter, slice or count inside the \
 script. Console output comes first, then the returned value: a string verbatim, \
 anything else as YAML-like text, with multi-line strings unindented between \

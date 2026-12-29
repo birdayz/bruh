@@ -8,9 +8,9 @@ a message in its inbox starts a turn. The design and its alternatives are
 argued in [RFC 0016](../rfcs/0016-agents.md). Agent communication is asynchronous
 inbox messaging: sending never waits for a reply. Native code and scripts may
 await an answer instead ([Awaiting an answer](#awaiting-an-answer), RFC 0022).
-Foreground awaiting holds the current model step until completion; explicit
+Foreground awaiting normally holds the current model step until completion; explicit
 background execution does not. Input follows the [scheduling contract](scheduling.md):
-queued messages never release a foreground tool or blocking collection.
+eligible human input can hand off a foreground script; agent messages cannot.
 Core-owned delivery diagnostics distinguish per-input state and active blockers
 in the TUI and web.
 

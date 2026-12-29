@@ -744,7 +744,7 @@ pub struct ScriptExecutionSettings {
     pub background: ScriptBackgroundSettings,
 }
 
-/// Scripts that run in the foreground with an explicit `timeout_ms`.
+/// Defaults when a foreground script does not request a timeout.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ScriptForegroundSettings {
@@ -760,7 +760,7 @@ impl Default for ScriptForegroundSettings {
     }
 }
 
-/// Background scripts, including foreground calls that may move there.
+/// Maximum task lifetime, also the default for background scripts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ScriptBackgroundSettings {

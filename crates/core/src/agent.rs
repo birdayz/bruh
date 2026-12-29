@@ -739,6 +739,7 @@ impl Agent {
             &mut self.plugins,
             &self.inbox,
             &crate::event::channel().0,
+            (&mut self.listed, self.index_working),
         )?;
         // A caller may have captured this session just before native work
         // submitted facts. Keep the accepted tail in its replacement projection.
@@ -810,6 +811,7 @@ impl Agent {
             &mut self.plugins,
             &self.inbox,
             &crate::event::channel().0,
+            (&mut self.listed, self.index_working),
         )?;
         let model = self.state.model().to_owned();
         let effort = self.state.effort().map(String::from);
@@ -910,8 +912,7 @@ impl Agent {
         let settled: Vec<String> = issued
             .iter()
             .filter(|task| !fold.tasks.iter().any(|open| open.task.id == task.id))
-            .filter_map(|task| task.call.as_deref())
-            .flat_map(crate::spool::task_spools)
+            .flat_map(crate::durable::StartedTask::spool_dirs)
             .collect();
         if !settled.is_empty() {
             crate::spool::collect_dirs(&path, &settled);
@@ -937,8 +938,12 @@ impl Agent {
             // call again could run its command twice: it is reported lost.
             let args: serde_json::Value =
                 serde_json::from_str(&open.task.args).unwrap_or(serde_json::Value::Null);
-            let ran_here =
-                |call: &str| args.get("computer").is_none() && crate::spool::ran_here(&path, call);
+            let ran_here = args.get("computer").is_none()
+                && open
+                    .task
+                    .spool_dirs()
+                    .iter()
+                    .any(|dir| crate::spool::calls_dir(&path).join(dir).exists());
             // It ran here, so it is reattached here: through the tool's local
             // executor, not wherever the agent is attached now (a computer
             // restored from the journal, not connected, would refuse it).
@@ -948,9 +953,16 @@ impl Agent {
                 .get(&open.task.tool)
                 .map(|tool| tool.local_executor().unwrap_or(tool))
                 .filter(|tool| tool.effect() == crate::tool::Effect::Detached)
-                .filter(|_| open.task.call.as_deref().is_some_and(ran_here));
-            match (tool, open.task.call.as_deref()) {
-                (Some(tool), Some(call)) => {
+                .filter(|_| ran_here);
+            let journal = if let Some(job) = &open.task.nested_job {
+                base.clone().with_nested_job(job)
+            } else if let Some(call) = &open.task.call {
+                base.clone().with_call(call)
+            } else {
+                base.clone()
+            };
+            match tool {
+                Some(tool) => {
                     let args = args.clone();
                     let ctx = ToolCtx {
                         cwd: self.ctx.cwd.clone(),
@@ -964,14 +976,9 @@ impl Agent {
                             }
                         }
                     };
-                    self.tasks
-                        .reattach(&open, base.clone().with_call(call), work);
+                    self.tasks.reattach(&open, journal.reattaching(), work);
                 }
-                _ => {
-                    let journal = match open.task.call.as_deref() {
-                        Some(call) => base.clone().with_call(call),
-                        None => base.clone(),
-                    };
+                None => {
                     self.tasks.restore_lost(&open, journal);
                 }
             }
@@ -1116,6 +1123,7 @@ impl Agent {
             &mut self.plugins,
             &self.inbox,
             &crate::event::channel().0,
+            (&mut self.listed, self.index_working),
         )?;
         // A caller may have captured this session just before native work
         // submitted facts. Keep the accepted tail in its replacement projection.
@@ -1894,7 +1902,13 @@ impl Agent {
             self.run_calls(&catalog, calls, tx).await?;
         }
         loop {
-            accept_controls(&mut self.session, &mut self.plugins, &self.inbox, tx)?;
+            accept_controls(
+                &mut self.session,
+                &mut self.plugins,
+                &self.inbox,
+                tx,
+                (&mut self.listed, self.index_working),
+            )?;
             if let Some(action) = self.inbox.start_context_compaction() {
                 let running = RunningAction::new(self.inbox.clone(), action, tx.clone());
                 let result = self
@@ -2065,7 +2079,13 @@ impl Agent {
                     let ModelHost {
                         session, plugins, ..
                     } = &mut *host;
-                    accept_controls(session, plugins, &self.inbox, tx)
+                    accept_controls(
+                        session,
+                        plugins,
+                        &self.inbox,
+                        tx,
+                        (&mut self.listed, self.index_working),
+                    )
                 })
                 .await?
             };
@@ -2670,7 +2690,7 @@ impl Agent {
                 .with_scratchpad(self.scratchpad())
                 .with_result_gate(self.session.as_ref().map(|_| self.tasks.begin_result(call_id))),
             handoffs: None,
-            background: false,
+            background: None,
             calls: self.execution_calls.clone(),
         };
         let name = name.to_owned();
@@ -3010,7 +3030,13 @@ impl Agent {
         tx: &EventTx,
     ) -> Result<F::Output> {
         poll_controls(future, &self.inbox, || {
-            accept_controls(&mut self.session, &mut self.plugins, &self.inbox, tx)
+            accept_controls(
+                &mut self.session,
+                &mut self.plugins,
+                &self.inbox,
+                tx,
+                (&mut self.listed, self.index_working),
+            )
         })
         .await
     }
@@ -3210,7 +3236,7 @@ impl Agent {
 
         let mut message = String::from(
             "Background task notification. The following tasks you started have finished. \
-             Collect a result by ID with the `tasks` action `collect` or `return await tasks.collect(id)` \
+             Collect a result by ID with the `tasks` action `collect` or `return await tasks.get(id).result()` \
              inside a script.\n",
         );
         for (_, task) in ready.iter() {
@@ -3267,7 +3293,13 @@ impl Agent {
     }
 
     fn flush_auxiliary(&mut self, tx: &EventTx) -> Result<()> {
-        accept_settlements(&mut self.session, &mut self.plugins, &self.inbox, tx)?;
+        accept_settlements(
+            &mut self.session,
+            &mut self.plugins,
+            &self.inbox,
+            tx,
+            (&mut self.listed, self.index_working),
+        )?;
         let records = std::mem::take(&mut *self.auxiliary.lock().unwrap());
         self.record_auxiliary(records, tx)?;
         let audit = self.execution_audit.drain(self.inbox.generation());
@@ -3658,6 +3690,7 @@ fn accept_settlements(
     plugins: &mut PluginRuntime,
     inbox: &Inbox,
     tx: &EventTx,
+    (listed, index_working): (&mut Option<bool>, bool),
 ) -> Result<()> {
     // Bound each synchronous service pass even if other runtime threads keep
     // producing. Unprocessed requests remain owned by the mailbox on failure.
@@ -3682,7 +3715,23 @@ fn accept_settlements(
                 continue;
             }
         };
-        match commit_records(session, plugins, &records, tx) {
+        if let Some(journal) = settlement.task_journal() {
+            let Some(writer) = session.as_mut().filter(|writer| writer.path() == journal) else {
+                settlement.finish(Err("nested command's journal changed".into()));
+                continue;
+            };
+            if index_working && *listed != Some(true) {
+                if let Err(error) = writer.prepare_working() {
+                    settlement.finish(Err(format!(
+                        "nested command's working marker failed: {}",
+                        model_error(&error)
+                    )));
+                    return Err(error);
+                }
+                *listed = Some(true);
+            }
+        }
+        match commit_records_with(session, plugins, &records, tx, |_| settlement.committed()) {
             Ok(()) => settlement.finish(Ok(())),
             Err(error) => {
                 settlement.finish(Err(format!(
@@ -3701,8 +3750,9 @@ fn accept_controls(
     plugins: &mut PluginRuntime,
     inbox: &Inbox,
     tx: &EventTx,
+    marker: (&mut Option<bool>, bool),
 ) -> Result<()> {
-    accept_settlements(session, plugins, inbox, tx)?;
+    accept_settlements(session, plugins, inbox, tx, marker)?;
     for control in inbox.drain_controls() {
         if control.generation != inbox.generation() {
             continue;
@@ -7607,7 +7657,10 @@ mod tests {
             )),
             "{text}"
         );
-        assert!(text.contains("`return await tasks.collect(id)`"), "{text}");
+        assert!(
+            text.contains("`return await tasks.get(id).result()`"),
+            "{text}"
+        );
         assert_eq!(
             p.request(2),
             a.items()[..6],
@@ -7648,7 +7701,7 @@ mod tests {
         let notification = Item::user_from(
             format!(
                 "Background task notification. The following tasks you started have finished. \
-                 Collect a result by ID with the `tasks` action `collect` or `return await tasks.collect(id)` \
+                 Collect a result by ID with the `tasks` action `collect` or `return await tasks.get(id).result()` \
                  inside a script.\n\n- Task {id} (`bash`) failed."
             ),
             Some(crate::item::MessageOrigin::Runtime),

@@ -610,7 +610,7 @@ not wait for background operations to drop their event senders.
 
 A one-shot run (started with a prompt argument or `--prompt-stdin`) drains accepted inbox
 work and still waits for pending child-agent turns. Once the model is idle, it
-also waits for its own root background tasks: while one is still open, or has
+also waits for its own finite root background tasks: while one is still open, or has
 finished with a completion notice not yet delivered, the run stays up, prints
 `waiting for N background tasks` to stderr, and delivers each notice as the
 next turn, exactly as an interactive session would. The model decides what
@@ -621,8 +621,9 @@ turn; `0` restores stopping at the final answer. This does not change any
 operation's own timeout (e.g. `bash.timeout_ms`); a task with no timeout can
 hold the run open until interrupted or killed by an outer timeout. It is an
 ending in waiting, not a nudge: nothing is sent to the model except the
-completion notices the session already produces. A service that must outlive
-the run uses `detach: true` (below).
+completion notices the session already produces. Session-owned `bash.service`
+processes do not count toward this wait and stop at shutdown. A service that
+must outlive the run uses `detach: true` (below).
 
 When nothing is awaited, or the bound expires, the run closes root task
 admission and gives its owned process groups `SIGINT` and

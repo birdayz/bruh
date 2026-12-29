@@ -198,17 +198,12 @@ a `future_id` at once, the agent's turn is free, and a task notification says wh
 the result is ready to collect. A background script's wall deadline is the task's, not the turn's:
 `script.execution.background.wall_time_ms` (default 24 hours) is a backstop
 against a forgotten task, not a work budget; `tasks cancel` ends one sooner.
-Foreground is the default. With an explicit `timeout_ms`, a foreground call
-waits for the final result until the smaller of that timeout and
-`script.execution.foreground.wall_time_ms` (default 24 hours). Without it,
-a script still running after 120 s moves
-to the background exactly as a direct `bash` call does
-([core tools](core-tools.md#bash)): the call returns a task receipt saying it
-was moved, the script keeps running, and a task notification tells the caller
-when its result is ready to collect. Its wall deadline is therefore the background
-one from the start.
-Nothing is stopped by that move. Queued input never changes a foreground
-script into a background receipt; only the clock does.
+Foreground is the default. With `timeout_ms`, the requested
+execution deadline applies up to the configured task maximum. Without it, a
+foreground script uses its configured default. A script waits for its result
+without a handoff timer. Eligible human input can hand the same operation to
+the background without stopping it or resetting its deadline. Feedback alone
+cannot release the foreground wait.
 
 An interpreter admission (at most four interpreters execute at once, process
 wide) is held while guest code runs or results are delivered, not while a script
@@ -536,26 +531,24 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
   or throws its failure. If it is not ready by `waitMs`, or immediately with
   `now: true`, it returns `{id, state, ready: false}` without changing the task
   or cancelling its completion notice. Use the full `future_id` from the receipt,
-  which stays valid across scripts of the same live agent. If waiting outlasts
-  the foreground window, the *collecting script* can get its own receipt. Prefer
-  collecting after the original task's notice or using a short bounded wait when
-  its result is still pending. During the automatic foreground window, an
-  explicit `waitMs` is bounded by the remaining time less a short allowance
-  to deliver the result.
-  If still pending at that cutoff, the result also has
-  `reason: "foreground_window"` and a hint to wait for the completion notice.
-  This does not shorten the work or change collection without a bound. Explicit
-  background execution and explicit script deadlines keep their own policies.
-  `tasks.cancel(idOrHandle)`
-  cancels; `tasks.handle(idOrReceipt)`
-  wraps an owner-qualified `future_id`; and `tasks.start(toolOrHandle, args?)`
-  launches background work returning a `TaskHandle`. Any `{future_id}` receipt
-  returned inside `script` also receives `.id`, `.status()`, `.collect()`,
-  `.wait()` and `.cancel()` methods while preserving its JSON receipt shape.
+  which stays valid across scripts of the same live agent. `await job.result()` waits
+  on the original operation. Use `waitMs` or `now` only for an explicitly
+  bounded observation.
+  `tasks.cancel(idOrHandle)` cancels; `tasks.get(idOrReceipt)` (also
+  `tasks.handle`) reconstructs a handle. `job.tail(lines?)` reads bounded
+  live output as a string without observing the result.
+  `tasks.start(toolOrHandle, args?)` remains available for operations that
+  support background execution. Any `{future_id}` receipt returned inside
+  `script` also receives `.id`, `.status()`, `.result()`, `.tail()`,
+  `.collect()`, `.wait()` and `.cancel()` while preserving its JSON shape.
 - **`skills`**: `skills.list(opts?)` attaches `.load()` onto each returned skill
   entry; `skills.load(nameOrArgs)` accepts a skill ID string or `{skill}`.
 - **Action tools (`desktop`, `widgets`, …)**: exposed as callable
   `ToolHandle`s with their schema-derived `.action(args)` methods attached directly.
+  Handles for operations that advertise background execution, including eligible
+  MCP handles, expose `.start(args)` unless an existing action has that name.
+  `bash.start(command, opts?)` starts a finite job; `bash.service(command, opts?)`
+  starts a process owned by the session. Both return task handles.
   `browser` has its own API instead ([below](#the-browser)).
 - **`mcp`**: every operation carrying `McpTool {server, tool}` origin metadata is
   mounted at `mcp[server].tools[tool]` as a callable `ToolHandle` (for example
@@ -806,10 +799,8 @@ still wait on a task that waits on it.
 The coordinator's foreground observation waits for its final result even when
 current-work feedback is queued. A task receipt is returned while the owned
 continuation keeps executing as host operations complete only for an explicit
-background invocation, or by the foreground handoff: a script without
-`timeout_ms` that is still running after 120 s
-([scheduling](scheduling.md#foreground-background-and-wait-deadlines)).
-Queued input never restarts or detaches it. There is one result per
+background invocation or a [handoff for eligible human input](scheduling.md#foreground-background-and-wait-deadlines).
+There is one result per
 provider-issued script invocation. Nested calls are not fabricated provider tool
 calls. A frozen host catalog cannot
 silently retarget a name after tool publication changes, and stale session
@@ -1210,10 +1201,8 @@ is deleted or paused. Later unread requests that Stop does not cover stay queued
   ordinary `[reply from NAME to #N]`, subject to that same exception.
   `agents.send` queues a follow-up without awaiting its answer.
 - **Time.** Awaiting is a wait: it costs wall time, never active time. A foreground
-  script with `timeout_ms` may await within it; it holds the model step until the
-  script finishes or is explicitly interrupted/cancelled, even when feedback is
-  queued. Without `timeout_ms` it holds the step for 120 s, then moves to the
-  background.
+  script holds the model step until completion, interruption, a deadline or
+  handoff for eligible human input, not for feedback alone.
   A script explicitly invoked with `background: true` uses the background wall
   deadline above and holds no turn while waiting. Neither form holds interpreter
   admission while only awaiting host calls or answers.

@@ -1614,7 +1614,7 @@ async fn bootstrap_tokens_in_tool_descriptions_do_not_break_scripts() {
 }
 
 #[tokio::test]
-async fn timeout_ms_can_narrow_wall_time_but_cannot_extend_configured_deadline() {
+async fn timeout_ms_replaces_default_up_to_task_maximum() {
     use bruh_core::execution::Coordinator as _;
 
     let engine = TypeScriptEngine {
@@ -1627,7 +1627,7 @@ async fn timeout_ms_can_narrow_wall_time_but_cannot_extend_configured_deadline()
         text: false,
     };
 
-    // Larger timeout_ms is clamped to the configured foreground wall_time.
+    // A longer request can exceed the foreground default.
     let err = tokio::time::timeout(
         Duration::from_secs(60),
         engine.execute(
@@ -1636,15 +1636,18 @@ async fn timeout_ms_can_narrow_wall_time_but_cannot_extend_configured_deadline()
         ),
     )
     .await
-    .expect("timeout_ms must not extend past configured wall_time")
+    .expect("timeout_ms must not extend past the task maximum")
     .unwrap_err();
-    assert!(err.contains("wall time"), "{err}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&err).unwrap()["error"],
+        wall_time_exceeded(Duration::from_millis(180))
+    );
 
     // Larger timeout_ms in background mode is clamped to background_wall_time.
     let err = tokio::time::timeout(
         Duration::from_secs(60),
         engine.execute(
-            json!({"source": "while (true) {}", "__background": true, "timeout_ms": 60_000}),
+            json!({"source": "while (true) {}", "background": true, "timeout_ms": 60_000}),
             host(),
         ),
     )
@@ -1694,7 +1697,7 @@ async fn shorter_background_deadline_replaces_the_default_wall_time() {
         (json!({"source": source, (background): true}), 120),
         (json!({"source": source, (background): true, "timeout_ms": 1000}), 120),
         (json!({"source": source}), 120),
-        (json!({"source": source, "timeout_ms": 1000}), 240),
+        (json!({"source": source, "timeout_ms": 1000}), 120),
         (json!({"source": source, (background): true, "timeout_ms": 60}), 60),
     ] {
         let err = engine.execute(args, host()).await.unwrap_err();

@@ -433,13 +433,8 @@ async fn execute_script(
     timeout(
         tool.coordinator()
             .unwrap()
-            // With a deadline of its own, a foreground script is held to the
-            // configured wall time; without one it may move to the background
-            // and gets the background deadline instead.
-            .execute(
-                serde_json::json!({"source": SCRIPT_SOURCE, "timeout_ms": 3_600_000}),
-                fixture,
-            ),
+            // Omit timeout_ms to exercise the configured foreground default.
+            .execute(serde_json::json!({"source": SCRIPT_SOURCE}), fixture),
     )
     .await
 }

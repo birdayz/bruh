@@ -1943,6 +1943,43 @@ impl Inbox {
         }
     }
 
+    /// Wait for human input that can actually enter the next model step.
+    /// Subscribe before checking so an enqueue can never slip between the
+    /// eligibility check and the wait. Do not consume a producer's wakeup.
+    pub(crate) async fn wait_for_human(&self) {
+        let mut changes = self.subscribe_changes();
+        loop {
+            {
+                let queue = self.inner.queue.lock().unwrap();
+                if !queue.user_intents_blocked()
+                    && queue
+                        .entries
+                        .iter()
+                        .take_while(|entry| !matches!(entry.entry, Entry::Action(_)))
+                        .any(|entry| {
+                            !entry.is_stale(queue.generation)
+                                && matches!(
+                                    &entry.entry,
+                                    Entry::User(_)
+                                        | Entry::Plugin {
+                                            input: PluginInput {
+                                                origin: None,
+                                                text: Some(_),
+                                                ..
+                                            },
+                                            ..
+                                        }
+                                )
+                        })
+                {
+                    return;
+                }
+            }
+            // This inbox holds the sender for the lifetime of the wait.
+            changes.changed().await.expect("inbox still open");
+        }
+    }
+
     /// Human messages waiting to be delivered, for frontend projection.
     pub fn pending_users(&self) -> Vec<String> {
         let queue = self.inner.queue.lock().unwrap();

@@ -12,18 +12,16 @@ use crate::tool::{Done, Pending, ResultMap, ToolOut, WaitMode};
 pub(crate) struct Batch {
     remaining: Arc<AtomicUsize>,
     admitted: watch::Sender<bool>,
-    #[cfg(test)]
     inbox: Inbox,
     tasks: Tasks,
 }
 
 impl Batch {
-    pub(crate) fn new(count: usize, _inbox: Inbox, tasks: Tasks) -> Self {
+    pub(crate) fn new(count: usize, inbox: Inbox, tasks: Tasks) -> Self {
         Self {
             remaining: Arc::new(AtomicUsize::new(count)),
             admitted: watch::channel(false).0,
-            #[cfg(test)]
-            inbox: _inbox,
+            inbox,
             tasks,
         }
     }
@@ -58,15 +56,18 @@ impl Batch {
         // particular a Collect mode owns a Tasks handle; retaining one in a
         // managed future would keep its own task table alive indefinitely.
         let Pending {
+            supervised: _,
             future,
             mode,
             started,
             maps,
             yield_after,
         } = work;
+        let mut yield_for_input = false;
         let (tasks, id, owned, maps, collection) = match mode {
             WaitMode::Coordinate {
                 background,
+                interactive,
                 ending,
                 handoff,
             } => {
@@ -78,6 +79,7 @@ impl Batch {
                     self.arrived();
                     return self.tasks.promote(id);
                 }
+                yield_for_input = interactive;
                 (self.tasks.clone(), id, true, Default::default(), None)
             }
             WaitMode::New { background } => {
@@ -109,6 +111,19 @@ impl Batch {
 
         let done = match (collection, yield_after) {
             (Some(wait), _) => wait.await,
+            (None, None) if yield_for_input => {
+                tokio::select! {
+                    biased;
+                    done = tasks.wait_result(id) => done,
+                    _ = self.inbox.wait_for_human() => {
+                        // The operation (including its continuation) keeps its
+                        // identity. Only its foreground observation ends here.
+                        cancellation.armed = false;
+                        waiting.preparing();
+                        return tasks.promote_with_reason(id, "human input arrived; work continues in the background");
+                    }
+                }
+            }
             (None, None) => tasks.wait_result(id).await,
             (None, Some(after)) => {
                 let remaining = after.saturating_sub(started.elapsed());

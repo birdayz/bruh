@@ -274,10 +274,9 @@ async fn all_frontend_builds_apply_script_mode_exposing_only_script() {
                     script.description
                 );
                 assert!(
-                    script.description.contains(
-                        "bash.bg(cmd) (stops at one-shot exit; use bash(cmd, {detach: true}) on \
-                         local Unix only if the service must outlive the session)"
-                    ),
+                    script
+                        .description
+                        .contains("await bash.service(cmd) for a session-owned process"),
                     "{}",
                     script.description
                 );

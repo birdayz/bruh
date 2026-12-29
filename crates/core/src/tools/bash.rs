@@ -346,7 +346,7 @@ impl Bash {
             parameters: {
                 let mut properties = serde_json::json!({
                     "command": { "type": "string", "description": "Shell command to run." },
-                    "timeout_ms": { "type": "integer", "description": "When to stop the command, in milliseconds. Omitted, there is no command deadline: the call waits 2 minutes, and a command still running then keeps running as a background task (the call returns its receipt). Given, the command is stopped at that time and its output so far returned. A command that exits while something it started (a server, a daemon) still holds its output returns at once and leaves that running." }
+                    "timeout_ms": { "type": "integer", "description": "When to stop the command, in milliseconds. Omitted, there is no command deadline. A script awaits the result; a direct tool call hands back a background receipt after 2 minutes. Given, the command is stopped at that time and its output so far returned. A command that exits while something it started (a server, a daemon) still holds its output returns at once and leaves that running." }
                 });
                 if cfg!(unix) {
                     properties["service"] = serde_json::json!({
@@ -776,7 +776,7 @@ impl Tool for Bash {
             done.with_commits(git.commits).with_pushes(git.pushes)
         };
 
-        if args.background {
+        let mut out = if args.background {
             ToolOut::deferred(work)
         } else if args.sudo {
             // Native authentication is deliberately non-detachable.
@@ -785,7 +785,11 @@ impl Tool for Bash {
             ToolOut::foreground_yielding(work, foreground_wait())
         } else {
             ToolOut::foreground(work)
+        };
+        if let ToolOut::Deferred(pending) = &mut out {
+            pending.supervised = crate::spool::NESTED_RECOVERY && !detach && !withheld;
         }
+        out
     }
 }
 

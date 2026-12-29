@@ -141,7 +141,7 @@ impl Journal {
         self.result_gate.as_ref()
     }
 
-    /// The agent's tool call this work belongs to, if it is one.
+    /// Give a nested command its own spool identity, keeping the result gate.
     pub(crate) fn with_nested_job(mut self, job: &str) -> Self {
         self.call = None;
         self.nested_job = Some(Arc::from(job));
@@ -161,6 +161,7 @@ impl Journal {
         self.reattach_only
     }
 
+    /// The agent's tool call this work belongs to, if it is one.
     pub fn call(&self) -> Option<&str> {
         self.call.as_deref()
     }
