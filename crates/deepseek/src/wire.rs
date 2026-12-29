@@ -23,8 +23,7 @@ pub const NO_THINKING: &str = "none";
 pub struct Shape {
     /// Whether the model accepts `image_url` parts.
     pub vision: bool,
-    /// The model's longest reply, sent as `max_tokens`. Without it the API
-    /// applies a much shorter default, and a long stretch of thinking is cut.
+    /// The provider-selected budget sent as `max_tokens` on the initial request.
     pub max_output: Option<u64>,
 }
 

@@ -81,10 +81,8 @@ is inferred for other routes or model IDs.
 ## Output limit
 
 The request sends `max_tokens`, including thinking and visible output. The
-budget defaults to 128,000 tokens. In the 1,169-trial Terminal-Bench and DeepSWE
-sample on DeepInfra with DeepSeek-V4.1-Flash, no usable reply exceeded 115,000
-and a 64,000 cap would have cut nine usable replies. Three reasoning-only
-replies reached 393,216 tokens and had to be resampled.
+budget defaults to 128,000 tokens. This leaves room for long reasoning while
+limiting how much one reply can spend before it has to produce usable output.
 
 Set `providers.deepseek.<name>.max_output_tokens` to a positive integer to
 replace the default for that instance, including to request the full model
