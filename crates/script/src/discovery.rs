@@ -383,7 +383,11 @@ fn output_type(operation: &Operation) -> String {
         .as_ref()
         .map(schema::schema_type)
         .unwrap_or_else(|| "unknown".into());
-    format!("Promise<{output}>")
+    if operation.input_schema["x-bruh-background"] == true {
+        format!("Promise<{output} | TaskReceipt<{output}>>")
+    } else {
+        format!("Promise<{output}>")
+    }
 }
 
 fn widened(callee: &str, name: &str, output: &str) -> String {

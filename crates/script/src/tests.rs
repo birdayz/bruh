@@ -1324,26 +1324,28 @@ async fn public_host_contracts_are_validated() {
             vec![Operation {
                 name: "invalid".into(),
                 description: String::new(),
-                input_schema: json!({"type":"object","required":["x"]}),
+                input_schema: json!({"type":"object","x-bruh-background":true,"required":["x"]}),
                 output_schema: Some(json!({"type":"number"})),
                 mcp: None,
             }]
         }
-        async fn call(&self, _: &str, _: Value) -> Result<Value, String> {
+        async fn call(&self, _: &str, args: Value) -> Result<Value, String> {
+            if args["x"] == 2 {
+                return Ok(json!({"future_id":"application-data"}));
+            }
             Ok(json!("not a number"))
         }
     }
-    assert!(
-        execute(
-            "import {tools} from 'bruh';export default await tools.invalid({x:1})",
-            Arc::new(Invalid),
-            Limits::default()
-        )
-        .await
-        .unwrap_err()
-        .0
-        .contains("invalid host output")
-    );
+    for source in [
+        "return await tools.invalid({x:1})",
+        "return await tools.invalid({x:1, background:true})",
+        "return await tools.invalid({x:2})",
+    ] {
+        let error = execute(source, Arc::new(Invalid), Limits::default())
+            .await
+            .unwrap_err();
+        assert!(error.0.contains("invalid host output"), "{error}");
+    }
     assert!(
         execute(
             "import {tools} from 'bruh';export default await tools.invalid({})",

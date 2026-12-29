@@ -26,7 +26,9 @@ impl Host for McpCatalog {
             .unwrap()
             .push((name.to_owned(), args.clone()));
         if name == "my-mcp.app-receipt" {
-            return Ok(json!({"future_id":"task:mock","result":42,"tail":"app log"}));
+            return Ok(
+                json!({"future_id":"task:mock","status":"approved","result":42,"tail":"app log"}),
+            );
         }
         Ok(json!({ "called": name, "args": args }))
     }
@@ -85,6 +87,9 @@ async fn task_sdk_uses_runtime_actions_and_respects_start_action_collisions() {
         const unsupported = await tasks.start(mcp.my_mcp.start, {}).catch(e => e.message);
         const revived = tasks.get({future_id: 'task:mock'});
         const appReceipt = await mcp.my_mcp.app_receipt({});
+        if (appReceipt.status !== 'approved' || tasks.get(appReceipt).status !== 'approved') {
+            throw new Error('an application status was replaced');
+        }
         return { finite, service, legacy, remote, standalone, action, unsupported,
             appReceipt, wrappedReceipt: tasks.get(appReceipt),
             supports: 'start' in mcp.my_mcp.start,
@@ -136,11 +141,11 @@ async fn task_sdk_uses_runtime_actions_and_respects_start_action_collisions() {
     assert_eq!(exec.value["supports"], false);
     assert_eq!(
         exec.value["appReceipt"],
-        json!({"future_id":"task:mock","result":42,"tail":"app log"})
+        json!({"future_id":"task:mock","status":"approved","result":42,"tail":"app log"})
     );
     assert_eq!(
         exec.value["wrappedReceipt"],
-        json!({"future_id":"task:mock","id":"task:mock","result":42,"tail":"app log"})
+        json!({"future_id":"task:mock","id":"task:mock","status":"approved","result":42,"tail":"app log"})
     );
     assert!(
         exec.value["unsupported"]
@@ -598,6 +603,12 @@ async fn typed_start_validates_the_result_not_the_receipt() {
         r#"
         const worker = tools.get('counted');
         const job = await worker.start({});
+        if (!worker.signature.includes('number | TaskReceipt<number>') ||
+            !worker.describe().declaration.includes('number | TaskReceipt<number>')) {
+            throw new Error('missing background variant in discovery: ' + worker.signature);
+        }
+        const raw = await tools.call('counted', {background: true});
+        if (await raw.result() !== 42) throw new Error('bad raw launch');
         const text = await tools.get('literal').start({});
         const invalid = await worker.start({invalid: true});
         const error = await invalid.result().then(() => '', e => e.message);

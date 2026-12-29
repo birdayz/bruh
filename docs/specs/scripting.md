@@ -677,8 +677,11 @@ try { await tools.bash({ command: 'false' }); } catch (e) { e.message; } // fail
   fails the script, which the model sees. If Bash supplied a reliable nonzero
   exit status, it is accessible at `error.details.exitCode`. Either way the
   audit records the failure.
-- A call's TypeScript type is its declared output schema, or `unknown`.
-  `tools.describe` shows it. Explicit SDK `agents.spawn` and `agents.ask`
+- A foreground call's TypeScript type is its declared output schema, or `unknown`.
+  For tools supporting background execution, `background: true` returns a
+  receipt instead, and a dynamic flag can return either. This applies to
+  `tools.call`, callable handles and `.invoke`. Discovery shows both outcomes.
+  Explicit SDK `agents.spawn` and `agents.ask`
   bindings instead declare their final string result, not their internal handoff
   receipt; `'schema'` still shows the raw tool contract used by `tools.call`.
 - Attachments (images) never enter the value. They are collected, in call order,
