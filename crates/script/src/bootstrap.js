@@ -110,6 +110,19 @@
     return catalog.find(o => o.name === target || (o.mcp && o.mcp.path === target)) ?? null;
   }
 
+  const supportsBackground = op => op?.input_schema?.['x-bruh-background'] === true;
+  const hasMember = (op, member) => !op.mcp && catalog.some(o => o.name === op.name + '.' + member && !o.mcp);
+  const canStart = op => named('tasks') && supportsBackground(op) && !hasMember(op, 'start');
+  const canService = op => named('tasks') && supportsBackground(op) &&
+    op.input_schema.properties.service?.type === 'boolean' && !hasMember(op, 'service');
+  const startTool = (op, args) => {
+    args = coerce(op, args ?? {});
+    if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+      return Promise.reject(new TypeError('start: expected tool arguments as an object'));
+    }
+    return call(op.name, { ...args, background: true });
+  };
+
   function extractTaskId(target) {
     if (typeof target === 'string' && target.length > 0) return target;
     if (target !== null && typeof target === 'object') {
@@ -136,6 +149,8 @@
     const collect = opts => call('tasks', taskCollectArgs(id, opts));
     hide(obj, 'collect', collect);
     hide(obj, 'wait', collect);
+    hide(obj, 'result', () => collect());
+    hide(obj, 'tail', lines => call('tasks', { action: 'tail', id, lines }));
     hide(obj, 'cancel', () => call('tasks', { action: 'cancel', id }));
     return obj;
   }
@@ -314,6 +329,7 @@
     hide(fn, 'schema', () => tools.describe(op.name, { format: 'schema' }));
     hide(fn, 'invoke', (args = {}) => call(op.name, args ?? {}));
     hide(fn, 'run', (args = {}) => call(op.name, args ?? {}));
+    if (canStart(op)) hide(fn, 'start', (args = {}) => startTool(op, args));
     hide(fn, 'toJSON', () => ({ ...snap }));
     handleSnapshots.set(fn, snap);
     handleOps.set(fn, op);
@@ -433,7 +449,11 @@
       return null;
     }
     const entry = { name: op.name, description: op.description, catalog_revision: revision };
-    if (format === 'ts') entry.declaration = op.declaration;
+    if (format === 'ts') {
+      entry.declaration = op.declaration;
+      if (canStart(op)) entry.declaration += '\n// This ToolHandle also supports .start(args): Promise<TaskReceipt>.';
+      if (op.name === 'bash' && canService(op)) entry.declaration += '\n// bash.service(command, opts?): Promise<TaskReceipt>.';
+    }
     else { entry.input_schema = parse(stringify(op.input_schema)); entry.output_schema = parse(stringify(op.output_schema ?? null)); }
     return entry;
   };
@@ -904,6 +924,7 @@
         const timeout = opts.timeout_ms !== undefined ? opts.timeout_ms : opts.timeoutMs;
         if (timeout !== undefined) payload.timeout_ms = timeout;
         if (opts.background !== undefined) payload.background = opts.background;
+        if (opts.service !== undefined) payload.service = opts.service;
         if (opts.detach !== undefined) payload.detach = opts.detach;
         if (opts.sudo !== undefined) payload.sudo = opts.sudo;
         if (opts.computer !== undefined) payload.computer = opts.computer;
@@ -965,6 +986,18 @@
       if (cmd !== null && typeof cmd === 'object' && !Array.isArray(cmd)) return bashFn({ ...cmd, background: true });
       return Promise.reject(new TypeError('bash.bg: expected command string or { command }'));
     });
+    const launch = (method, service) => (cmd, opts = {}) => {
+      const requested = typeof cmd === 'string' ? opts : cmd;
+      if (!service && requested?.service === true) {
+        return Promise.reject(new TypeError('bash.start: use bash.service() to start a session-owned process'));
+      }
+      const flags = service ? { background: true, service: true } : { background: true };
+      if (typeof cmd === 'string') return bashFn(cmd, { ...(opts ?? {}), ...flags });
+      if (cmd !== null && typeof cmd === 'object' && !Array.isArray(cmd)) return bashFn({ ...cmd, ...flags });
+      return Promise.reject(new TypeError('bash.' + method + ': expected command string or { command }'));
+    };
+    if (canStart(op)) hide(bashFn, 'start', launch('start', false));
+    if (canService(op)) hide(bashFn, 'service', launch('service', true));
     handleCache.set('bash', bashFn);
     sdk.bash = bashFn;
     tools.bash = bashFn;
@@ -974,11 +1007,13 @@
     const op = findPrimary('tasks');
     const tasksFn = (args = {}) => call('tasks', args ?? {});
     decorateHandle(tasksFn, op);
-    hide(tasksFn, 'handle', target => {
+    const getTask = target => {
       const id = extractTaskId(target);
       const base = target !== null && typeof target === 'object' ? { ...target, id } : { id };
       return attachTaskMethods(base, id);
-    });
+    };
+    hide(tasksFn, 'handle', getTask);
+    hide(tasksFn, 'get', getTask);
     hide(tasksFn, 'list', (args = {}) => call('tasks', { ...(args ?? {}), action: 'list' }).then(res => {
       if (Array.isArray(res)) {
         for (const item of res) {
@@ -1023,9 +1058,11 @@
       }
     });
     hide(tasksFn, 'start', (target, args = {}) => {
-      const opEntry = resolveOp(target);
-      const opName = opEntry ? opEntry.name : String(target);
-      return call(opName, { ...(args ?? {}), background: true });
+      const opEntry = resolveOp(target) ?? resolveAlias(target);
+      if (!supportsBackground(opEntry)) {
+        return Promise.reject(new TypeError('tasks.start: background execution is not advertised for ' + (opEntry?.name ?? String(target))));
+      }
+      return startTool(opEntry, args);
     });
     sdk.tasks = tasksFn;
     // Keep tools.tasks accepting raw { action, id?, now? } directly, with the
@@ -1362,12 +1399,16 @@
       ['write.json', '(path: string, value: unknown, opts?: { indent?: number }): Promise<string>', 'Write a value as JSON.']],
     edit: [['edit', '(path: string, oldText: string, newText: string, opts?: { all?: boolean }): Promise<string>', 'Replace exact text in a file; edit(path, [[old, new], ...]) applies several in order.']],
     bash: [['bash', '(command: string, opts?: { timeoutMs?: number; background?: boolean; detach?: boolean }): Promise<{ exitCode: number; stdout: string; stderr: string }>', 'Run a shell command. A nonzero exit is data, not a rejection: check exitCode. Its string form is stdout. Rejects only without an exit status: refusal, timeout, signal. bash\x60cmd $' + '{x}\x60 shell-quotes interpolations.'],
-      ['bash.bg', '(command: string): Promise<{ future_id: string }>', 'Start a command as a background task; see tasks.']],
-    tasks: [['tasks.list', '(): Promise<{ id: string; state: string }[]>', 'Background tasks of this session.'],
+      ['bash.bg', '(command: string, opts?: BashJobOptions): Promise<TaskReceipt>', 'Legacy background launch; see bash.start.'],
+      ['bash.start', '(command: string, opts?: BashJobOptions): Promise<TaskReceipt<BashResult>>', 'Start a finite job; await job.result() for the shell result.'],
+      ['bash.service', '(command: string, opts?: BashServiceOptions): Promise<TaskReceipt<BashResult>>', 'Start a session-owned local process; use job.tail(lines?) and job.cancel().']],
+    tasks: [['tasks.get', '(id: TaskTarget): TaskHandle', 'Reconstruct a handle in the same agent: job.result(), job.status(), job.tail(lines?), job.cancel(). Also tasks.handle.'],
+      ['tasks.handle', '(id: TaskTarget): TaskHandle', 'Alias for tasks.get.'],
+      ['tasks.list', '(): Promise<TaskHandle[]>', 'Background tasks of this agent.'],
       ['tasks.status', '(id: string): Promise<{ id: string; state: string }>', 'One task\'s state.'],
       ['tasks.collect', '(id: string, opts?: { now?: boolean; waitMs?: number }): Promise<unknown>', 'Wait for a task and return its result (also tasks.wait).'],
       ['tasks.cancel', '(id: string): Promise<unknown>', 'Stop a task.'],
-      ['tasks.start', '(fn: string, args: object): Promise<{ future_id: string }>', 'Run any SDK function, by path, as a background task.']],
+      ['tasks.start', '(fn: string | ToolHandle, args?: object): Promise<TaskReceipt>', 'Start an operation that advertises background execution.']],
     skills: [['skills.list', '(): Promise<{ skills: { skill: string; description: string }[] }>', 'Installed skills.'],
       ['skills.load', '(id: string): Promise<string>', 'Load a skill\'s instructions; return them to read them.']],
   };
@@ -1412,7 +1453,9 @@
   const mcpPrefix = 'mcp';
   for (const entries of Object.values(NATIVE)) {
     for (const [path, sig, doc] of entries) {
-      if (!named(path.split('.')[0])) continue;
+      const op = findPrimary(path.split('.')[0]);
+      if (!op) continue;
+      if ((path === 'bash.start' && !canStart(op)) || (path === 'bash.service' && !canService(op))) continue;
       node(path, { kind: 'fn', sig, doc, native: true });
     }
   }
@@ -1421,13 +1464,19 @@
       if (!op.alias) node(opPath(op), { kind: 'fn', op, doc: op.summary });
       continue;
     }
-    if (NATIVE[op.name.split('.')[0]]) continue;
+    if (NATIVE[op.name.split('.')[0]] && !['bash.start', 'bash.service'].includes(op.name)) continue;
     if (op.name === 'browser') continue;
     if (op.alias) {
       node(op.name, { kind: 'fn', op, doc: op.description && op.description.split(';')[0] });
       continue;
     }
     node(op.name, { kind: 'fn', op, doc: op.summary });
+  }
+  for (const op of catalog) {
+    const path = opPath(op);
+    if (!canStart(op) || !nodes.has(path) || path === 'bash') continue;
+    const sig = '(args: ' + (op.ts_in ?? 'object') + '): Promise<TaskReceipt>';
+    node(path + '.start', { kind: 'fn', sig, doc: 'Start background work and return a task handle.', native: true });
   }
   // The browser's page API, from the declaration written beside its code.
   const browserOp = catalog.find(o => o.name === 'browser' && !o.alias && !o.mcp);
@@ -1574,6 +1623,11 @@
       const path = opPath(op);
       const server = join('mcp', op.mcp.server);
       for (const k of [op.name, 'mcp.' + op.mcp.server + '.' + op.mcp.tool, op.mcp.server + '.' + op.mcp.tool, op.mcp.path]) aliases.set(k, path);
+      if (nodes.has(path + '.start')) {
+        for (const k of [op.mcp.path, server + '.tools.' + segment(op.mcp.tool), 'mcp[' + stringify(op.mcp.server) + '].tools[' + stringify(op.mcp.tool) + ']']) {
+          aliases.set(k + '.start', path + '.start');
+        }
+      }
       for (const k of ['mcp.' + op.mcp.server, op.mcp.server, 'mcp.' + op.mcp.server + '.tools']) if (!aliases.has(k) || k.startsWith('mcp.')) aliases.set(k, server);
     }
   }

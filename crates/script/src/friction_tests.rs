@@ -175,6 +175,30 @@ async fn shell_commands_keep_the_backslashes_javascript_would_drop() {
 }
 
 #[tokio::test]
+async fn task_launch_command_literals_keep_shell_backslashes() {
+    let mut ops = host().operations();
+    ops[0].input_schema["x-bruh-background"] = json!(true);
+    ops[0].input_schema["properties"]["service"] = json!({"type":"boolean"});
+    ops.push(op("tasks", json!({}), &[]));
+    let value = execute(
+        r#"
+        const job = await bash.start(`grep "x\|y" f`);
+        const service = await tools.bash.service({ command: "grep 'a\.b' f" });
+        return { job, service };
+        "#,
+        Arc::new(Echo(ops)),
+        Limits::default(),
+    )
+    .await
+    .unwrap()
+    .value;
+    assert_eq!(value["job"]["args"]["command"], r#"grep "x\|y" f"#);
+    assert_eq!(value["job"]["args"]["background"], true);
+    assert_eq!(value["service"]["args"]["command"], r"grep 'a\.b' f");
+    assert_eq!(value["service"]["args"]["service"], true);
+}
+
+#[tokio::test]
 async fn a_template_value_goes_only_where_quoting_keeps_it_data() {
     let value = run(r#"
         const v = '; echo marker';

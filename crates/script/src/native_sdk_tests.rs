@@ -30,6 +30,101 @@ impl Host for McpCatalog {
 }
 
 #[tokio::test]
+async fn task_sdk_uses_runtime_actions_and_respects_start_action_collisions() {
+    let mcp_op = |tool: &str, startable: bool| Operation {
+        name: format!("my-mcp.{tool}"),
+        mcp: Some(McpTool {
+            server: "my-mcp".into(),
+            tool: tool.into(),
+        }),
+        input_schema: json!({"type":"object","x-bruh-background":startable,
+            "properties":{"background":{"type":"boolean"}}}),
+        ..Operation::default()
+    };
+    let host = Arc::new(McpCatalog {
+        ops: vec![
+            Operation {
+                name: "tasks".into(),
+                ..Operation::default()
+            },
+            Operation {
+                name: "bash".into(),
+                input_schema: json!({"type":"object","x-bruh-background":true,"properties":{
+                    "command":{"type":"string"}, "background":{"type":"boolean"},
+                    "service":{"type":"boolean"}, "timeout_ms":{"type":"integer"}
+                }}),
+                ..Operation::default()
+            },
+            Operation {
+                name: "worker".into(),
+                input_schema: json!({"type":"object","x-bruh-background":true,"properties":{
+                    "action":{"enum":["start"]}, "background":{"type":"boolean"}
+                }}),
+                ..Operation::default()
+            },
+            mcp_op("request-job", true),
+            mcp_op("start", false),
+        ],
+        calls: Mutex::default(),
+    });
+    let exec = execute(
+        r#"
+        import { bash, tasks, mcp, tools, describe } from 'bruh';
+        const finite = await bash.start('finite', {timeoutMs: 42, background: false});
+        const service = await bash.service('service');
+        const start = mcp.my_mcp.tools.request_job.start;
+        const remote = await start({});
+        const standalone = await mcp.my_mcp.start({background: false});
+        const action = await tools.worker.start({});
+        const unsupported = await tasks.start(mcp.my_mcp.start, {}).catch(e => e.message);
+        const revived = tasks.get({future_id: 'task:mock'});
+        return { finite, service, remote, standalone, action, unsupported,
+            supports: 'start' in mcp.my_mcp.start,
+            tail: await revived.tail(3),
+            result: await revived.result(),
+            discovered: describe(start).includes('Promise<TaskReceipt>') &&
+                describe('bash.service').includes('TaskReceipt') &&
+                describe('tasks.get').includes('.result()'),
+        };
+        "#,
+        host.clone(),
+        Limits::default(),
+    )
+    .await
+    .unwrap();
+    let calls = host.calls.lock().unwrap();
+    assert_eq!(
+        *calls,
+        vec![
+            (
+                "bash".into(),
+                json!({"command":"finite","background":true,"timeout_ms":42})
+            ),
+            (
+                "bash".into(),
+                json!({"command":"service","background":true,"service":true})
+            ),
+            ("my-mcp.request-job".into(), json!({"background":true})),
+            ("my-mcp.start".into(), json!({"background":false})),
+            ("worker".into(), json!({"action":"start"})),
+            (
+                "tasks".into(),
+                json!({"action":"tail","id":"task:mock","lines":3})
+            ),
+            ("tasks".into(), json!({"action":"collect","id":"task:mock"})),
+        ]
+    );
+    assert_eq!(exec.value["supports"], false);
+    assert!(
+        exec.value["unsupported"]
+            .as_str()
+            .unwrap()
+            .contains("not advertised")
+    );
+    assert_eq!(exec.value["discovered"], true);
+}
+
+#[tokio::test]
 async fn mcp_hierarchy_nests_hyphenated_servers_and_search_returns_callable_handles() {
     let host = Arc::new(McpCatalog {
         ops: vec![
@@ -214,6 +309,14 @@ async fn script_only_mode_exposes_one_tool_and_runs_builtins_tasks_and_diffs_nat
         const listed = await tasks.list();
         const peek = await bg.status();
         const bgOut = await bg.wait();
+        const finite = await bash.start('printf partial; exit 7');
+        const recovered = tasks.get(JSON.parse(JSON.stringify(finite)));
+        const firstResult = await recovered.result();
+        const repeatedResult = await finite.result();
+        if (firstResult.exitCode !== 7 || firstResult.stdout !== 'partial' ||
+            JSON.stringify(firstResult) !== JSON.stringify(repeatedResult)) {
+            throw new Error('task result did not preserve the nonzero shell exit');
+        }
 
         const longJob = await tasks.start(bash, { command: 'sleep 30' });
         const pending = await Promise.all([

@@ -96,6 +96,42 @@ fn combine(parts: Vec<String>, separator: &str, empty: &str) -> String {
     format!("({})", parts.join(separator))
 }
 
+const TASK_TYPES: &str = r#"  export type TaskTarget = string | { id: string } | { future_id: string };
+  export type TaskWaitOptions = { now?: boolean; waitMs?: number; wait_ms?: number };
+  export type PendingTask = { id: string; state: string; ready: false; reason?: string; hint?: string };
+  export type TaskStatus = { id: string; tool: string; state: string; ready: boolean; collected: boolean; elapsed_ms: number; args: unknown };
+  export interface TaskHandle<O = unknown> {
+    readonly id: string;
+    status(): Promise<TaskStatus>;
+    tail(lines?: number): Promise<string>;
+    result(): Promise<O>;
+    collect(): Promise<O>;
+    collect(opts: TaskWaitOptions): Promise<O | PendingTask>;
+    wait(): Promise<O>;
+    wait(opts: TaskWaitOptions): Promise<O | PendingTask>;
+    cancel(): Promise<{ id: string; cancelled: true; state: 'cancelled' }>;
+  }
+  export type TaskReceipt<O = unknown> = TaskHandle<O> & { readonly future_id: string };
+  export type BashResult = { exitCode: number; stdout: string; stderr: string };
+  export type BashServiceOptions = { timeoutMs?: number; timeout_ms?: number };
+  export type BashJobOptions = BashServiceOptions & { sudo?: boolean; computer?: string };
+  export type BashOptions = BashJobOptions & { background?: boolean; detach?: boolean; service?: boolean };
+"#;
+
+fn supports_background(op: &crate::Operation) -> bool {
+    op.input_schema["x-bruh-background"] == true
+}
+
+fn has_member(operations: &[&crate::Operation], op: &crate::Operation, member: &str) -> bool {
+    op.mcp.is_none()
+        && (op.input_schema["properties"]["action"]["enum"]
+            .as_array()
+            .is_some_and(|actions| actions.iter().any(|action| action == member))
+            || operations.iter().any(|candidate| {
+                candidate.mcp.is_none() && candidate.name == format!("{}.{member}", op.name)
+            }))
+}
+
 /// Generate virtual module declarations from the unexpanded [`crate::Host::operations`]
 /// catalog. Pass original operations, not synthetic action aliases: [`crate::Operation`]
 /// carries no alias provenance, so every supplied name is treated as explicit.
@@ -107,6 +143,16 @@ fn combine(parts: Vec<String>, separator: &str, empty: &str) -> String {
 pub fn declarations(operations: &[crate::Operation]) -> String {
     let mut operations: Vec<_> = operations.iter().collect();
     operations.sort_by(|a, b| a.name.cmp(&b.name));
+    let tasks = operations
+        .iter()
+        .any(|op| op.name == "tasks" && op.mcp.is_none());
+    let bash = operations
+        .iter()
+        .find(|op| op.name == "bash" && op.mcp.is_none())
+        .copied();
+    let can_start = |op: &crate::Operation| {
+        tasks && supports_background(op) && !has_member(&operations, op, "start")
+    };
     let mut out = String::from(
         "declare module \"bruh\" {\n  export interface Operation { name: string; description: string; input_schema: unknown; output_schema?: unknown; }\n  export interface Inputs {\n",
     );
@@ -128,14 +174,46 @@ pub fn declarations(operations: &[crate::Operation]) -> String {
             .unwrap_or_else(|| "unknown".into());
         out.push_str(&format!("    {}: {ty};\n", quoted(&op.name)));
     }
-    out.push_str("  }\n  export type ToolHandle<I = unknown, O = unknown> = ((args: I) => Promise<O>) & {\n    readonly name: string;\n    readonly path: string;\n    readonly signature: string;\n    readonly summary: string;\n    describe(options?: { format?: \"ts\" | \"schema\" }): { name: string; description: string; catalog_revision: string; declaration?: string; input_schema?: unknown; output_schema?: unknown } | null;\n    schema(): { name: string; description: string; catalog_revision: string; input_schema?: unknown; output_schema?: unknown } | null;\n    invoke(args: I): Promise<O>;\n  };\n  export const tools: {\n    call<N extends keyof Inputs>(name: N, args: Inputs[N]): Promise<Outputs[N]>;\n    get<N extends keyof Inputs>(name: N): ToolHandle<Inputs[N], Outputs[N]>;\n    search(query?: string, options?: { limit?: number }): { results: ToolHandle[]; total: number; truncated: boolean } & Iterable<ToolHandle>;\n    describe(name: string | ToolHandle<any, any>, options?: { format?: \"ts\" | \"schema\" }): { name: string; description: string; catalog_revision: string; declaration?: string; input_schema?: unknown; output_schema?: unknown } | null;\n");
+    out.push_str("  }\n");
+    out.push_str(TASK_TYPES);
+    for (name, keys) in [
+        (
+            "BackgroundTools",
+            operations
+                .iter()
+                .filter(|op| supports_background(op))
+                .map(|op| quoted(&op.name))
+                .collect::<Vec<_>>(),
+        ),
+        (
+            "StartableTools",
+            operations
+                .iter()
+                .filter(|op| can_start(op))
+                .map(|op| quoted(&op.name))
+                .collect::<Vec<_>>(),
+        ),
+    ] {
+        let union = if keys.is_empty() {
+            "never".into()
+        } else {
+            keys.join(" | ")
+        };
+        out.push_str(&format!("  type {name} = {union};\n"));
+    }
+    out.push_str("  export type ToolHandle<I = unknown, O = unknown, Start extends boolean = boolean> = ((args: I) => Promise<O>) & {\n    readonly name: string;\n    readonly path: string;\n    readonly signature: string;\n    readonly summary: string;\n    describe(options?: { format?: \"ts\" | \"schema\" }): { name: string; description: string; catalog_revision: string; declaration?: string; input_schema?: unknown; output_schema?: unknown } | null;\n    schema(): { name: string; description: string; catalog_revision: string; input_schema?: unknown; output_schema?: unknown } | null;\n    invoke(args: I): Promise<O>;\n  } & (boolean extends Start ? { start?: (args: I) => Promise<TaskReceipt<O>> } : Start extends true ? { start(args: I): Promise<TaskReceipt<O>> } : {});\n  export const tools: {\n    call<N extends keyof Inputs>(name: N, args: Inputs[N]): Promise<Outputs[N]>;\n    get<N extends keyof Inputs>(name: N): ToolHandle<Inputs[N], Outputs[N], N extends StartableTools ? true : false>;\n    search(query?: string, options?: { limit?: number }): { results: ToolHandle[]; total: number; truncated: boolean } & Iterable<ToolHandle>;\n    describe(name: string | ToolHandle<any, any>, options?: { format?: \"ts\" | \"schema\" }): { name: string; description: string; catalog_revision: string; declaration?: string; input_schema?: unknown; output_schema?: unknown } | null;\n");
     for op in &operations {
-        if alias_name(&op.name) && !["call", "search", "describe"].contains(&op.name.as_str()) {
+        if op.name == "bash" && bash.is_some() || op.name == "tasks" && tasks {
+            out.push_str(&format!("    {}: typeof {};\n", quoted(&op.name), op.name));
+        } else if alias_name(&op.name)
+            && !["call", "search", "describe", "get"].contains(&op.name.as_str())
+        {
             out.push_str(&format!(
-                "    {}: (args: Inputs[{}]) => Promise<Outputs[{}]>;\n",
+                "    {}: ToolHandle<Inputs[{}], Outputs[{}], {}>;\n",
                 quoted(&op.name),
                 quoted(&op.name),
-                quoted(&op.name)
+                quoted(&op.name),
+                can_start(op)
             ));
         }
     }
@@ -161,6 +239,32 @@ pub fn declarations(operations: &[crate::Operation]) -> String {
         ]
         .contains(server)
         {
+            let server_alias = server.replace('-', "_");
+            if server_alias != *server
+                && identifier(&server_alias)
+                && ![
+                    "search",
+                    "servers",
+                    "list",
+                    "get",
+                    "describe",
+                    "__proto__",
+                    "constructor",
+                    "prototype",
+                ]
+                .contains(&server_alias.as_str())
+                && mcp_servers
+                    .keys()
+                    .filter(|name| name.replace('-', "_") == server_alias)
+                    .count()
+                    == 1
+            {
+                out.push_str(&format!(
+                    "    {}: typeof mcp[{}];\n",
+                    quoted(&server_alias),
+                    quoted(server)
+                ));
+            }
             out.push_str(&format!(
                 "    {}: {{\n      readonly name: {};\n      search(query?: string, options?: {{ limit?: number }}): ToolHandle[] & {{ results: ToolHandle[]; total: number; truncated: boolean }};\n      readonly tools: {{\n",
                 quoted(server),
@@ -171,21 +275,96 @@ pub fn declarations(operations: &[crate::Operation]) -> String {
                     && !["__proto__", "constructor", "prototype"].contains(&mcp.tool.as_str())
                 {
                     out.push_str(&format!(
-                        "        {}: ToolHandle<Inputs[{}], Outputs[{}]>;\n",
+                        "        {}: ToolHandle<Inputs[{}], Outputs[{}], {}>;\n",
                         quoted(&mcp.tool),
                         quoted(&op.name),
-                        quoted(&op.name)
+                        quoted(&op.name),
+                        can_start(op)
                     ));
+                    let tool_alias = mcp.tool.replace('-', "_");
+                    if tool_alias != mcp.tool
+                        && identifier(&tool_alias)
+                        && !["__proto__", "constructor", "prototype"].contains(&tool_alias.as_str())
+                        && server_ops
+                            .iter()
+                            .filter(|op| {
+                                op.mcp
+                                    .as_ref()
+                                    .is_some_and(|mcp| mcp.tool.replace('-', "_") == tool_alias)
+                            })
+                            .count()
+                            == 1
+                    {
+                        out.push_str(&format!(
+                            "        {}: ToolHandle<Inputs[{}], Outputs[{}], {}>;\n",
+                            quoted(&tool_alias),
+                            quoted(&op.name),
+                            quoted(&op.name),
+                            can_start(op)
+                        ));
+                    }
                 }
             }
             out.push_str("      };\n    };\n");
         }
     }
     out.push_str("  };\n");
+    if let Some(op) = bash {
+        let receipt = if tasks {
+            "TaskReceipt<BashResult>"
+        } else {
+            "{ future_id: string }"
+        };
+        out.push_str(&format!(r#"  export const bash: {{
+    (command: string, opts?: BashJobOptions & {{ background?: false; detach?: false }}): Promise<BashResult>;
+    (command: string, opts: BashOptions & {{ background: true }}): Promise<{receipt}>;
+    (command: string, opts: BashOptions & {{ detach: true }}): Promise<{{ pgid: number }}>;
+    (command: string, opts: BashOptions): Promise<BashResult | {receipt} | {{ pgid: number }}>;
+    (args: Inputs["bash"]): Promise<BashResult | {receipt} | {{ pgid: number }}>;
+    (template: TemplateStringsArray, ...values: unknown[]): Promise<BashResult>;
+    bg(command: string | (BashOptions & {{ command: string }}), opts?: BashOptions): Promise<{receipt}>;
+"#));
+        if can_start(op) {
+            out.push_str("    start(command: string | (BashJobOptions & { command: string }), opts?: BashJobOptions): Promise<TaskReceipt<BashResult>>;\n");
+        }
+        if tasks
+            && supports_background(op)
+            && !has_member(&operations, op, "service")
+            && op.input_schema["properties"]["service"]["type"] == "boolean"
+        {
+            out.push_str("    service(command: string | (BashServiceOptions & { command: string }), opts?: BashServiceOptions): Promise<TaskReceipt<BashResult>>;\n");
+        }
+        out.push_str("  };\n");
+    }
+    if tasks {
+        out.push_str(r#"  export const tasks: {
+    (args: Inputs["tasks"]): Promise<Outputs["tasks"]>;
+    get<O>(target: TaskHandle<O>): TaskHandle<O>;
+    get(target: TaskTarget): TaskHandle;
+    handle<O>(target: TaskHandle<O>): TaskHandle<O>;
+    handle(target: TaskTarget): TaskHandle;
+    list(): Promise<(TaskHandle & TaskStatus)[]>;
+    status(target: TaskTarget): Promise<TaskStatus>;
+    collect<O = unknown>(target: TaskTarget & Partial<TaskHandle<O>>, opts?: TaskWaitOptions): Promise<O | PendingTask>;
+    collect(target: TaskTarget & TaskWaitOptions, opts?: TaskWaitOptions): Promise<unknown>;
+    wait: typeof tasks.collect;
+    cancel(target: TaskTarget): ReturnType<TaskHandle['cancel']>;
+    start<N extends BackgroundTools>(target: N, args: Inputs[N]): Promise<TaskReceipt<Outputs[N]>>;
+    start<I, O>(target: ToolHandle<I, O, true>, args: I): Promise<TaskReceipt<O>>;
+"#);
+        if bash.is_some_and(supports_background) {
+            out.push_str("    start(target: typeof bash, args: Inputs[\"bash\"]): Promise<TaskReceipt<BashResult>>;\n");
+        }
+        out.push_str("  };\n");
+    }
     let mut namespaces = BTreeSet::from(["models", "context", "sessions", "agents", "self"]);
     for op in &operations {
-        if let Some((namespace, _)) = op.name.split_once('.')
+        if op.mcp.is_none()
+            && let Some((namespace, _)) = op.name.split_once('.')
             && crate::aliases::identifier(namespace)
+            && !(namespace == "bash" && bash.is_some()
+                || namespace == "tasks" && tasks
+                || namespace == "mcp")
         {
             namespaces.insert(namespace);
         }
@@ -196,14 +375,16 @@ pub fn declarations(operations: &[crate::Operation]) -> String {
             if let Some(name) = op.name.strip_prefix(&format!("{namespace}."))
                 && alias_name(name)
             {
-                let output = crate::discovery::sdk_return_type(&op.name)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("Promise<Outputs[{}]>", quoted(&op.name)));
-                out.push_str(&format!(
-                    "    {}: (args: Inputs[{}]) => {output};\n",
-                    quoted(name),
-                    quoted(&op.name)
-                ));
+                let ty = match crate::discovery::sdk_return_type(&op.name) {
+                    Some(output) => format!("(args: Inputs[{}]) => {output}", quoted(&op.name)),
+                    None => format!(
+                        "ToolHandle<Inputs[{}], Outputs[{}], {}>",
+                        quoted(&op.name),
+                        quoted(&op.name),
+                        can_start(op)
+                    ),
+                };
+                out.push_str(&format!("    {}: {ty};\n", quoted(name)));
             }
         }
         out.push_str("  };\n");
@@ -281,6 +462,7 @@ impl<'a> Renderer<'a> {
         const SUPPORTED: &[&str] = &[
             "$schema",
             "$id",
+            "x-bruh-background",
             "$anchor",
             "$comment",
             "$defs",
@@ -845,14 +1027,43 @@ mod tests {
             );
             ops.push(op);
         }
+        let mut bash = operation("bash");
+        bash.input_schema = json!({"type":"object","x-bruh-background":true,"properties":{
+            "command":{"type":"string"}, "service":{"type":"boolean"}, "background":{"type":"boolean"}
+        }, "required":["command"], "additionalProperties":false});
+        ops.push(bash);
+        ops.push(operation("tasks"));
+        for (tool, background) in [("request-job", true), ("start", false)] {
+            let mut op = operation(&format!("my-mcp.{tool}"));
+            op.mcp = Some(bruh_core::execution::McpTool {
+                server: "my-mcp".into(),
+                tool: tool.into(),
+            });
+            op.input_schema = json!({"type":"object","x-bruh-background":background,"properties":{
+                "background":{"type":"boolean"}, "name":{"type":"string"}
+            }, "required":["name"], "additionalProperties":false});
+            op.output_schema = Some(json!({"type":"number"}));
+            ops.push(op);
+        }
         let file = dir.join("bruh.d.ts");
         std::fs::write(&file, declarations(&ops)).unwrap();
         let client = dir.join("client.ts");
         std::fs::write(
             &client,
             r#"
-import { tools, models, agents, custom_namespace } from "bruh";
+import { bash, tasks, mcp, tools, models, agents, custom_namespace } from "bruh";
 async function check() {
+    const finite = await bash.start('exit 7', {timeoutMs: 200});
+    const service = await bash.service({command: 'run-service'});
+    const exit: number = (await tasks.get(finite).result()).exitCode;
+    const tail: string = await service.tail(2);
+    const started: number = await (await mcp.my_mcp.tools.request_job.start({name: 'job'})).result();
+    const byName: number = await (await tools.get('my-mcp.request-job').start({name: 'job'})).result();
+    const direct: number = await mcp.my_mcp.tools.start({name: 'unrelated', background: true});
+    // @ts-expect-error a tool argument named background does not grant SDK start
+    await mcp.my_mcp.tools.start.start({name: 'unrelated'});
+    // @ts-expect-error starting work still requires the tool's arguments
+    await mcp.my_mcp.tools.request_job.start({});
     const work: Promise<string> = agents.spawn({name: "worker", task: "Work."});
     const answer: string = await work;
     const together: string[] = await Promise.all([work, work.then(value => value)]);

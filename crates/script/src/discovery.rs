@@ -31,6 +31,7 @@ pub(crate) fn catalog(
                 "callee": callee,
                 "input_schema": operation.input_schema,
                 "output_schema": operation.output_schema,
+                "ts_in": schema::compact_type(&operation.input_schema, usize::MAX),
             });
             if let Some(mcp) = &operation.mcp {
                 entry["mcp"] = json!({
@@ -64,7 +65,6 @@ pub(crate) fn catalog(
                     entry["actions"] = json!(action_names(&operation.input_schema));
                 }
                 entry["declaration"] = Value::String(declaration(operation, &callee, own));
-                entry["ts_in"] = Value::String(schema::compact_type(&operation.input_schema, usize::MAX));
                 if let Some(output) = &operation.output_schema {
                     entry["ts_out"] = Value::String(schema::compact_type(output, usize::MAX));
                     entry["ts_out1"] = Value::String(schema::compact_type(output, 1));
