@@ -51,8 +51,9 @@ fn spawn(home: &Path) -> Child {
 }
 
 /// `count` conversations; in each, the model's one `script` call (script mode,
-/// the product default) runs in the background and waits on a command that
-/// ignores SIGTERM. Returns how long the daemon took to exit after SIGTERM,
+/// the product default) runs in the background and waits on a Node child that
+/// ignores SIGTERM. Unlike supervised Bash jobs, these children belong to the
+/// script and cannot survive daemon suspension. Returns how long exit took,
 /// its exit status, what it printed, and how many of the commands outlived it.
 async fn stop_with(count: usize) -> (Duration, Option<i32>, String, usize) {
     let home = tempfile::Builder::new().prefix("shutdown-").tempdir().unwrap();
@@ -60,7 +61,9 @@ async fn stop_with(count: usize) -> (Duration, Option<i32>, String, usize) {
     let mut steps = Vec::new();
     for i in 0..count {
         let source = format!(
-            "await bash(\"trap '' TERM; echo $$ > pgid-{i}; touch started-{i}; while :; do sleep 1; done\");"
+            r#"import {{ spawn }} from 'node:child_process';
+            const child = spawn('/bin/sh', ['-c', "trap '' TERM; echo $$ > pgid-{i}; touch started-{i}; exec sleep 120"]);
+            await new Promise(resolve => child.on('close', resolve));"#
         );
         steps.push(json!({"calls":[{
             "id": format!("s{i}"),
