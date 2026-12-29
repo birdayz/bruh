@@ -119,29 +119,7 @@ docker run --rm \
 # Stripped: it is uploaded into every trial's container.
 # BRUH_BUILD_PIN_ONLY=1 writes only bench/dist/bruh-<commit>, leaving
 # bench/dist/bruh to whatever sweep is uploading it right now.
-# A build identical to another commit's pin is stale, unless nothing
-# compiled differs between the two commits: refuse it rather than mislabel it.
-check_unique() {
-	new_sum=$(sha256sum "$target/$PROFILE_DIR/bruh.stripped" | cut -d' ' -f1)
-	for other in "$out"/bruh-????????"$pin_suffix"; do
-		[ -f "$other" ] || continue
-		other_short=${other##*/bruh-}
-		[ "$other_short" = "$1" ] && continue
-		[ "$(sha256sum "$other" | cut -d' ' -f1)" = "$new_sum" ] || continue
-		other_rev=$(git -C "$root" rev-parse -q --verify "${other_short%$pin_suffix}^{commit}" 2>/dev/null) || continue
-		if ! git -C "$root" diff --quiet "$other_rev" "$commit" -- \
-			Cargo.toml Cargo.lock src crates third_party \
-			':(exclude,glob)crates/*/tests/**' ':(exclude,glob)crates/*/examples/**' ':!*.md'; then
-			echo "bench/build.sh: the build of $1 is byte-identical to bench/dist/bruh-$other_short, though compiled sources differ: a stale build" >&2
-			exit 1
-		fi
-	done
-}
-
-if [ "$dirty" = false ]; then
-	short=$(printf %s "$commit" | cut -c1-8)
-	check_unique "$short$pin_suffix"
-fi
+short=$(printf %s "$commit" | cut -c1-8)
 
 if [ "${BRUH_BUILD_PIN_ONLY:-0}" = 1 ] && [ "$dirty" = false ]; then
 	cp "$target/$PROFILE_DIR/bruh.stripped" "$out/bruh-$short$pin_suffix.tmp" && mv "$out/bruh-$short$pin_suffix.tmp" "$out/bruh-$short$pin_suffix"

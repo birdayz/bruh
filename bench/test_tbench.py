@@ -1517,6 +1517,35 @@ class Staleness(unittest.TestCase):
         return argparse.Namespace(**vars(Parts.args(suite)), dry_run=True, allow_stale=False,
                                   label=None, note=None)
 
+    def test_run_rejects_identical_binaries_from_different_commits(self):
+        agent = "bench.harbor.bruh_agent:Bruh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            baseline = root / "baseline"
+            candidate = root / "bruh"
+            for path, commit in ((baseline, "old-revision"), (candidate, "new-revision")):
+                path.write_bytes(b"same binary")
+                path.with_name(path.name + ".json").write_text(json.dumps({"commit": commit}))
+            plan = {"arm_specs": {
+                "base": {"agent": agent, "kwargs": {"binary": "baseline"}},
+                "candidate": {"agent": agent, "env": {"BRUH_BINARY": "bruh"}},
+            }}
+            with mock.patch.object(tbench, "ROOT", root), \
+                 mock.patch.object(tbench, "BINARY", candidate), \
+                 mock.patch.dict(os.environ, {"BRUH_BINARY": "not-used"}, clear=True), \
+                 mock.patch.object(tbench, "resolve", return_value=plan), \
+                 mock.patch.object(tbench, "load_suites"), \
+                 mock.patch.object(tbench, "source_state"), \
+                 self.assertRaisesRegex(SystemExit, "base.*old-revision.*candidate.*new-revision.*byte-identical"):
+                tbench.cmd_run(self.compactor_args())
+
+            with mock.patch.object(tbench, "ROOT", root), mock.patch.object(tbench, "BINARY", candidate):
+                candidate.with_name("bruh.json").write_text(json.dumps({"commit": "old-revision"}))
+                self.assertIsNone(tbench.check_distinct_bruh_arms(plan["arm_specs"], {}))
+                candidate.with_name("bruh.json").write_text(json.dumps({"commit": "new-revision"}))
+                candidate.write_bytes(b"different binary")
+                self.assertIsNone(tbench.check_distinct_bruh_arms(plan["arm_specs"], {}))
+
     def test_compactor_screen_rejects_an_existing_stale_build(self):
         now = self.state("same", dirty=True)
         built = {**now, "diff_sha256": "older-diff", "sha256": "old-build", "extras": "plugins"}

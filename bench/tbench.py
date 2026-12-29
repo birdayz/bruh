@@ -46,7 +46,7 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 ROOT = Path(__file__).resolve().parents[1]
 # Python put this script's directory first, where bench/harbor/ would shadow the
@@ -272,6 +272,35 @@ def default_bruh_arms(arms: dict[str, Any]) -> dict[str, Any]:
     return {arm: spec for arm, spec in arms.items()
             if "bruh_agent:" in spec["agent"] and not (spec.get("kwargs") or {}).get("binary")
             and not spec.get("env", {}).get("BRUH_BINARY")}
+
+
+def check_distinct_bruh_arms(arms: dict[str, Any], env: Mapping[str, str]) -> str | None:
+    """Reject different recorded revisions resolving to identical bytes in one run."""
+    seen: dict[str, tuple[str, str]] = {}
+    cached: dict[Path, tuple[str, str] | None] = {}
+    for arm, spec in arms.items():
+        if "bruh_agent:" not in spec["agent"]:
+            continue
+        # Same precedence as the adapter: binary kwarg, arm env, host env, default.
+        override = (spec.get("kwargs") or {}).get("binary") or spec.get("env", {}).get(
+            "BRUH_BINARY", env.get("BRUH_BINARY"))
+        path = ROOT / Path(override).expanduser() if override else BINARY
+        if path not in cached:
+            try:
+                build = json.loads(path.with_name(path.name + ".json").read_text())
+                commit = build.get("commit") if isinstance(build, dict) else None
+                digest = binary_digest(path) if commit else None
+            except (OSError, ValueError):
+                commit = digest = None
+            cached[path] = (commit, digest) if commit and digest else None
+        if recorded := cached[path]:
+            commit, digest = recorded
+            earlier_arm, earlier_commit = seen.setdefault(digest, (arm, commit))
+            if commit != earlier_commit:
+                return (f"bruh arms {earlier_arm!r} ({earlier_commit}) and {arm!r} ({commit}) "
+                        f"have byte-identical binaries (SHA-256 {digest}). Rebuild the binaries "
+                        "with bench/build.sh and verify the arm paths before running this comparison.")
+    return None
 
 
 def check_run_binary(manifest: dict[str, Any], env: dict[str, str]) -> str | None:
@@ -1053,6 +1082,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         if not binary.get("extras") and claude_subscription(default_arms, plan["model"]):
             sys.exit(f"tbench: {BINARY} needs the extras build for claude-subscription; "
                      "run BRUH_BUILD_EXTRAS=<bruh-extras checkout> bench/build.sh")
+
+    if error := check_distinct_bruh_arms(plan["arm_specs"], os.environ):
+        sys.exit(f"tbench: {error}")
 
     if not args.dry_run:
         require_guest_key_opt_in(args)

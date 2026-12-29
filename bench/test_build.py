@@ -24,7 +24,7 @@ mkdir -p "$(dirname "$out")"
 if [ ! -f "$out" ] || [ "$src/src/main.rs" -nt "$out" ]; then
     cp "$src/src/main.rs" "$out"
 fi
-cp "${FORCE_BINARY:-$out}" "$out.stripped"
+cp "$out" "$out.stripped"
 """
 
 
@@ -81,19 +81,3 @@ class BenchmarkBuildTest(unittest.TestCase):
             self.assertEqual((dist / "bruh").read_text(), "checkout\n")
             self.assertEqual(json.loads((dist / "bruh.json").read_text())["commit"], checkout)
             self.assertEqual(pinned.read_text(), "baseline\n")
-            stale = run(FORCE_BINARY=str(pinned))
-            self.assertNotEqual(stale.returncode, 0)
-            self.assertIn("byte-identical", stale.stderr)
-            self.assertEqual((dist / "bruh").read_text(), "checkout\n")
-
-            # CI and integration tests aren't inputs to cargo build --bin bruh.
-            for path in (".github/workflows/ci.yml", "crates/cli/tests/fixture.rs", "proofs/example.lean", "scripts/check.sh"):
-                file = repo / path
-                file.parent.mkdir(parents=True, exist_ok=True)
-                file.write_text("not compiled into bruh\n")
-            git("add", ".")
-            git("commit", "-qm", "Non-binary changes")
-            metadata_only = run()
-            self.assertEqual(metadata_only.returncode, 0, metadata_only.stderr)
-            self.assertEqual((dist / "bruh").read_text(), "checkout\n")
-            self.assertEqual(json.loads((dist / "bruh.json").read_text())["commit"], git("rev-parse", "HEAD"))
