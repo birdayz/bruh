@@ -244,7 +244,9 @@ refuses such an arm with `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or
 
 `BRUH_BUILD_REV=<commit> ./bench/build.sh` builds a commit exported clean rather
 than the working tree: an old commit as a baseline, or HEAD while the checkout
-has uncommitted work that a benchmark binary should not carry. A clean build of
+has uncommitted work that a benchmark binary should not carry. Revision exports
+and working trees use separate Cargo target caches so a baseline build cannot
+be reused for the checkout. A clean build of
 HEAD passes the staleness check, with a note that uncommitted changes are not in
 it, and also writes `bench/dist/bruh-<commit>`; link that to
 `bench/dist/bruh-baseline` to run it as the `bruh-script-pinned` arm. The
