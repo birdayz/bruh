@@ -2406,9 +2406,10 @@ async fn finish_agent_work(
     let mut announced = false;
     loop {
         if !inbox.is_empty() {
-            pending_turn(agent, think).await?;
-            deadline = new_deadline();
-            announced = false;
+            if pending_turn(agent, think).await? {
+                deadline = new_deadline();
+                announced = false;
+            }
             continue;
         }
         let awaited = if deadline.is_some_and(|at| tokio::time::Instant::now() >= at) {
@@ -2535,6 +2536,54 @@ mod one_shot_wait_tests {
             .await;
         assert_eq!(agent.tasks().running(), 0);
         assert_eq!(agent.tasks().active_process_count(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn settlement_only_wakeups_do_not_extend_the_background_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = serde_json::from_str(r#"{"steps":[{"text":"started"}]}"#).unwrap();
+        let tools = bruh_core::mock::tools();
+        let agents = bruh_agents::Agents::new(
+            Arc::new(NoChildren),
+            tools.clone(),
+            vec![],
+            bruh_agents::Limits::default(),
+        );
+        let mut agent = Agent::new(
+            Arc::new(Mock::new(script)),
+            tools,
+            ToolCtx {
+                cwd: dir.path().into(),
+            },
+        );
+        agent.set_local_scratchpad_enabled(false);
+        prompt_turn(&mut agent, "Build it", false, false)
+            .await
+            .unwrap();
+        agent.tasks().spawn("build", "{}", std::future::pending());
+
+        let inbox = agent.inbox();
+        let start = tokio::time::Instant::now();
+        let producer = tokio::spawn(async move {
+            for secs in [3, 6] {
+                tokio::time::sleep_until(start + Duration::from_secs(secs)).await;
+                // Like a nested Bash start acknowledgement, this control wakes
+                // the idle driver to settle facts without asking the model.
+                inbox.push_control(bruh_core::plugin::PluginControl::new(vec![], false, ""));
+                assert!(!inbox.is_empty(), "the control did not queue");
+            }
+        });
+        tokio::time::timeout(
+            Duration::from_secs(9),
+            finish_agent_work(&mut agent, &agents, false, Some(8)),
+        )
+        .await
+        .expect("settlement-only wakeups extended the one-shot wait")
+        .unwrap();
+        producer.await.unwrap();
+        assert!(agent.inbox().is_empty(), "the controls were not drained");
+        assert!(start.elapsed() >= Duration::from_secs(8));
+        assert_eq!(agent.tasks().awaited(), 1, "the job is still unfinished");
     }
 
     #[tokio::test(start_paused = true)]

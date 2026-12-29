@@ -2984,8 +2984,8 @@ const SOMETIMES_ADVERTISED: &str = "With \"background\": true this returns \
     {\"future_id\": \"<id>\"} immediately instead of a result. A \
     user message notifies you when it finishes; collect the result with that future_id. \
     Input arriving during a foreground wait queues for the next model request \
-    after the current tool batch results. A one-shot run waits for unfinished work \
-    to report back, with no deadline unless a wait limit is configured.";
+    after the current tool batch results. A one-shot run waits for unfinished finite \
+    work to report back, with no deadline unless a wait limit is configured.";
 
 /// Turn a definition into what the provider is told.
 ///
@@ -3017,11 +3017,18 @@ fn advertise(def: &ToolDef) -> ToolSpec {
                      response already run concurrently. Example: to run tests and lint, \
                      call bash twice with background=false in one response, then read \
                      both results; do NOT use background=true followed by tasks collect. \
-                     Slow commands alone do not need background mode. Use true only \
-                     when another model step must do useful independent work before \
-                     this result is needed (such as reading code and deciding on an \
-                     edit), or to run a service used during the session.",
+                     Slow commands alone do not need background mode. For finite work, \
+                     opt in only when another model step must do useful independent work \
+                     before the result is needed (such as reading code and deciding on \
+                     an edit).",
                 );
+                if def.name == "bash" && props.contains_key("service") {
+                    background_description.push_str(
+                        " For a local session-owned service, use background: true and service: true; \
+                         one-shot runs do not wait for the service to exit. Inspect its status or \
+                         recent output to check readiness rather than collecting its exit result.",
+                    );
+                }
                 if def.name == "bash" && props.contains_key("detach") {
                     background_description.push_str(
                         " Stops at one-shot exit; use detach: true on local Unix only if \
@@ -4301,6 +4308,8 @@ mod tests {
         let mut bash = crate::tools::Bash::default().definition();
         let spec = advertise(&bash);
         let description = background_description(&spec);
+        assert!(description.contains("use background: true and service: true"));
+        assert!(description.contains("one-shot runs do not wait for the service to exit"));
         if cfg!(unix) {
             assert!(description.contains(
                 "Stops at one-shot exit; use detach: true on local Unix only if \

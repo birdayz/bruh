@@ -181,15 +181,17 @@ Tool execution: Default false. Independent foreground tool calls in the same \
 response already run concurrently. Example: to run tests and lint, call bash \
 twice with background=false in one response, then read both results; do NOT \
 use background=true followed by tasks collect. Slow commands alone do not need \
-background mode. Use true only when another model step must do useful independent \
-work before this result is needed (such as reading code and deciding on an edit), \
-or to keep a service running.
+background mode. For finite work, opt in only when another model step must do \
+useful independent work before the result is needed (such as reading code and \
+deciding on an edit).
 
-Set background=true with the command itself in the foreground. One-shot runs \
-stop background work at exit; collect any results you still need before your \
-final answer. If the user wants a service to outlive the run, use local Bash \
-with detach: true and check readiness separately. Do not use &, nohup, disown, \
-or setsid unless the user explicitly asks for shell detachment.";
+Keep a background command itself in the foreground of its shell. For a local \
+session-owned service, set background: true and service: true. Check readiness \
+with status or recent output rather than waiting for its exit. One-shot runs \
+wait for finite jobs, not session services, and stop owned work at exit. If \
+the user wants a service to outlive the run, use local Bash with detach: true \
+and check readiness separately. Do not use &, nohup, disown, or setsid unless \
+the user explicitly asks for shell detachment.";
 
 /// How to use the tools when `script` is the only direct one (script mode).
 pub const SCRIPT_TOOLS_PROMPT: &str = "\

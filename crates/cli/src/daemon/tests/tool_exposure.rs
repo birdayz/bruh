@@ -280,6 +280,10 @@ async fn all_frontend_builds_apply_script_mode_exposing_only_script() {
                     "{}",
                     script.description
                 );
+                assert!(script.description.contains("stops at one-shot exit"));
+                assert!(script.description.contains(
+                    "use bash(cmd, {detach: true}) on local Unix only for a service that must outlive the session"
+                ));
             }
         }
         built

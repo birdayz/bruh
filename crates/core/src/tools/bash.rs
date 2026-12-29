@@ -346,13 +346,10 @@ impl Bash {
             parameters: {
                 let mut properties = serde_json::json!({
                     "command": { "type": "string", "description": "Shell command to run." },
-                    "timeout_ms": { "type": "integer", "description": "When to stop the command, in milliseconds. Omitted, there is no command deadline. A script awaits the result; a direct tool call hands back a background receipt after 2 minutes. Given, the command is stopped at that time and its output so far returned. A command that exits while something it started (a server, a daemon) still holds its output returns at once and leaves that running." }
+                    "timeout_ms": { "type": "integer", "description": "When to stop the command, in milliseconds. Omitted, there is no command deadline. A script awaits the result; a direct tool call hands back a background receipt after 2 minutes. Given, the command is stopped at that time and its output so far returned. A command that exits while something it started (a server, a daemon) still holds its output returns at once and leaves that running." },
+                    "service": { "type": "boolean", "description": "Local Unix only. Run a session-owned service in the foreground of its shell. Requires background: true; incompatible with detach or sudo. The service is inspectable and cancellable, but one-shot runs do not wait for it to exit." }
                 });
                 if cfg!(unix) {
-                    properties["service"] = serde_json::json!({
-                        "type": "boolean",
-                        "description": "Local Unix only. Run a session-owned service in the foreground of its shell. Requires background: true; incompatible with detach or sudo. The service is inspectable and cancellable, but one-shot runs do not wait for it to exit."
-                    });
                     properties["detach"] = serde_json::json!({
                         "type": "boolean",
                         "description": "Only for a service the user wants to outlive bruh. Local Unix only. Start in a separate OS session and return the process group ID, not a task ID. Output goes to the null device unless redirected in the command. Verify readiness separately. Incompatible with background: true, timeout_ms or sudo: true."
@@ -404,15 +401,10 @@ impl Tool for Bash {
             Err(e) => return ToolOut::err(format!("bad arguments: {e}")),
         };
 
-        if args.service {
-            if !cfg!(unix) {
-                return ToolOut::err("service launch is only supported on Unix");
-            }
-            if !args.background || args.detach || args.sudo {
-                return ToolOut::err(
-                    "service requires background: true and cannot be combined with detach or sudo",
-                );
-            }
+        if args.service && (!args.background || args.detach || args.sudo) {
+            return ToolOut::err(
+                "service requires background: true and cannot be combined with detach or sudo",
+            );
         }
         if args.detach {
             if !cfg!(unix) {
@@ -2416,7 +2408,6 @@ mod tests {
         assert_eq!(out.text, "/from/user-shell:/bin");
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn service_requires_owned_background_execution() {
         let (_d, ctx) = fixture();
