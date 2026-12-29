@@ -296,10 +296,12 @@ def check_distinct_bruh_arms(arms: dict[str, Any], env: Mapping[str, str]) -> st
         if recorded := cached[path]:
             commit, digest = recorded
             earlier_arm, earlier_commit = seen.setdefault(digest, (arm, commit))
+            # An A/B of revisions measures no binary change when the bytes
+            # match, even if the commits differ only in non-code files.
             if commit != earlier_commit:
                 return (f"bruh arms {earlier_arm!r} ({earlier_commit}) and {arm!r} ({commit}) "
-                        f"have byte-identical binaries (SHA-256 {digest}). Rebuild the binaries "
-                        "with bench/build.sh and verify the arm paths before running this comparison.")
+                        f"run the same binary (SHA-256 {digest}); this comparison measures nothing "
+                        "about the binary. If intended, pass --allow-identical-binaries.")
     return None
 
 
@@ -1083,8 +1085,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             sys.exit(f"tbench: {BINARY} needs the extras build for claude-subscription; "
                      "run BRUH_BUILD_EXTRAS=<bruh-extras checkout> bench/build.sh")
 
-    if error := check_distinct_bruh_arms(plan["arm_specs"], os.environ):
-        sys.exit(f"tbench: {error}")
+    if not getattr(args, "allow_identical_binaries", False):
+        if error := check_distinct_bruh_arms(plan["arm_specs"], os.environ):
+            sys.exit(f"tbench: {error}")
 
     if not args.dry_run:
         require_guest_key_opt_in(args)
@@ -2077,6 +2080,8 @@ def main() -> int:
     r.add_argument("--label", help="suffix for the run directory, e.g. a branch name")
     r.add_argument("--note", help="free text kept in the manifest and ledger")
     r.add_argument("--allow-stale", action="store_true", help="run a bruh binary not built from this checkout")
+    r.add_argument("--allow-identical-binaries", action="store_true",
+                   help="allow bruh arms from different recorded commits to run the same binary")
     r.add_argument("--no-ready", action="store_true",
                    help="install the agents' packages at every trial start instead of using ready images")
     r.add_argument("--dry-run", action="store_true", help="print the manifest and job files, run nothing")

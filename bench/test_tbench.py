@@ -1526,7 +1526,7 @@ class Staleness(unittest.TestCase):
             for path, commit in ((baseline, "old-revision"), (candidate, "new-revision")):
                 path.write_bytes(b"same binary")
                 path.with_name(path.name + ".json").write_text(json.dumps({"commit": commit}))
-            plan = {"arm_specs": {
+            plan = {"model": "deepseek/fixture", "arm_specs": {
                 "base": {"agent": agent, "kwargs": {"binary": "baseline"}},
                 "candidate": {"agent": agent, "env": {"BRUH_BINARY": "bruh"}},
             }}
@@ -1536,8 +1536,14 @@ class Staleness(unittest.TestCase):
                  mock.patch.object(tbench, "resolve", return_value=plan), \
                  mock.patch.object(tbench, "load_suites"), \
                  mock.patch.object(tbench, "source_state"), \
-                 self.assertRaisesRegex(SystemExit, "base.*old-revision.*candidate.*new-revision.*byte-identical"):
-                tbench.cmd_run(self.compactor_args())
+                 mock.patch.object(tbench.shutil, "which", return_value="docker"), \
+                 mock.patch.object(tbench, "credential_source", side_effect=SystemExit("passed binary preflight")):
+                with mock.patch.object(sys, "argv", ["tbench", "run", "--dry-run"]), \
+                     self.assertRaisesRegex(SystemExit, "base.*candidate.*same binary.*SHA-256.*measures nothing.*--allow-identical-binaries"):
+                    tbench.main()
+                with mock.patch.object(sys, "argv", ["tbench", "run", "--dry-run", "--allow-identical-binaries"]), \
+                     self.assertRaisesRegex(SystemExit, "passed binary preflight"):
+                    tbench.main()
 
             with mock.patch.object(tbench, "ROOT", root), mock.patch.object(tbench, "BINARY", candidate):
                 candidate.with_name("bruh.json").write_text(json.dumps({"commit": "old-revision"}))
