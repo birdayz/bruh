@@ -986,13 +986,22 @@ habit where it pays it, without a refusal that would cost a round trip.
 
 ## bash
 
-**implemented.** Runs a command with `bash -lc` in the session working
-directory, returns stdout and stderr combined. On the first ordinary bash call,
-the CLI asks the user's shell (named by `SHELL`) for its interactive login
-`PATH`, falling back to the inherited `PATH` if that fails. Every bash-tool clone
-shares that one answer. The lookup is lazy so shell startup files do not delay a
-session that never needs bash, while commands still receive Fish-, Zsh-, or
-other user-shell-specific paths. Bash restores that value after its own login
+**implemented.** Runs a command in a Bash login shell in the session working
+directory, returns stdout and stderr combined. For local calls, the shell reads
+the command from an inherited descriptor, not its argument list, so process
+searches like `pgrep -f` do not match the shell on the text it is running. No
+file holds the command: a missing, read-only or full temporary directory does
+not stop it from running. On Linux the descriptor is a `memfd`; on macOS, or
+where `memfd` is refused, a pipe. A shell that cannot read the whole command
+runs none of it and exits 125. An elevated command is the exception: it stays in
+the broker's arguments, because the authentication prompt shows those and the
+user must see what they approve, so a process search in it can match its own
+shell. On the first
+ordinary bash call, the CLI asks the user's shell (named by `SHELL`) for its
+interactive login `PATH`, falling back to the inherited `PATH` if that fails.
+Every bash-tool clone shares that one answer. The lookup is lazy so shell
+startup files do not delay a session that never needs bash, while commands
+still receive Fish-, Zsh-, or other user-shell-specific paths. Bash restores that value after its own login
 files run; tool commands still run in bash. Elevated commands retain the root
 login shell's `PATH` rather than trusting user-writable directories as root.
 

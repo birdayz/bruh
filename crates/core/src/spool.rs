@@ -44,7 +44,9 @@ use crate::process::Journal;
 
 /// POSIX sh, as the crash reaper is, so it needs no entry point in whichever
 /// binary embeds core. Run as `sh -c SUPERVISOR bruh-supervisor <spool> <argv…>`
-/// in its own process group. It sets up the spool — the pumps below, and
+/// in its own process group, the script source of its command on stdin, which it
+/// moves to fd 9, leaving stdin at `/dev/null` (the bash tool's
+/// `SOURCE_TO_FD9`). It sets up the spool — the pumps below, and
 /// `pid`, written before the command starts — and then *becomes* the command
 /// (`exec`), so the process group is led by the shell itself and `$$` is the
 /// group id, as when bruh spawned it directly. The command's script writes
@@ -67,10 +69,10 @@ if mkfifo "$d/out" "$d/err" 2>/dev/null; then
   p="$p $!"
   trap 'kill $p 2>/dev/null' EXIT
   echo $$ > "$d/pid.tmp" && mv "$d/pid.tmp" "$d/pid"
-  exec "$@" </dev/null >"$d/out" 2>"$d/err"
+  exec "$@" 9<&0 </dev/null >"$d/out" 2>"$d/err"
 fi
 echo $$ > "$d/pid.tmp" && mv "$d/pid.tmp" "$d/pid"
-exec "$@" </dev/null >"$d/stdout" 2>"$d/stderr"
+exec "$@" 9<&0 </dev/null >"$d/stdout" 2>"$d/stderr"
 "#;
 
 /// How often a tail that has caught up looks again.
@@ -292,7 +294,7 @@ fn read_pid(dir: &Path) -> Option<i32> {
 
 /// Whether `pgid` is still the supervisor of the spool at `dir`. A pid that
 /// has since been reused by something else is not: on Linux the supervisor is
-/// recognised by its command line, whose script names its spool.
+/// recognised by its command line, whose argv names its spool.
 #[cfg(target_os = "linux")]
 pub(crate) fn supervisor_alive(pgid: i32, dir: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;

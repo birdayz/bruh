@@ -592,7 +592,12 @@ impl Tool for Bash {
                 // bash rather than /bin/sh: the model writes bashisms, and the tool
                 // is called bash. For elevation the native broker starts that same
                 // shell; no password or PAM conversation passes through bruh.
+                let source;
                 let mut cmd = if let Some(elevation) = elevation {
+                    // The command stays in the arguments here, unlike below:
+                    // the authentication prompt shows what the broker is
+                    // asked to run, and the user must see what they approve.
+                    //
                     // The shell changes directory itself rather than trusting the
                     // broker to preserve it. pkexec resets the child's working
                     // directory to the target user's home, and the option that
@@ -605,6 +610,7 @@ impl Tool for Bash {
                     //
                     // The journal is set by the shell for the same reason: pkexec
                     // resets the environment it was given.
+                    source = Stdio::null();
                     let mut cmd = tokio::process::Command::new(elevation.program);
                     cmd.args(elevation.args)
                         .arg(elevation.shell)
@@ -616,35 +622,40 @@ impl Tool for Bash {
                         ));
                     cmd
                 } else {
-                    let mut cmd = tokio::process::Command::new("bash");
-                    let script = |body: String| match spooled {
-                        Some(spool) => supervised_script(&body, spool.dir()),
-                        None => body,
-                    };
-                    if let Some(path) = path {
+                    let mut cmd = bash_script_command(spooled.map(|spool| spool.dir()));
+                    let restore_path = if let Some(path) = path {
                         // `-l` may read bash profiles that replace the environment
                         // inherited from the user's actual shell. Restore the
                         // detected value afterwards without interpolating it into
                         // shell source (PATH may contain shell metacharacters).
-                        cmd.env(DETECTED_PATH_ENV, path).arg("-lc").arg(script(format!(
-                            "export PATH=\"${DETECTED_PATH_ENV}\"\nunset {DETECTED_PATH_ENV}\n{}{watch}{command}",
-                            exported(&journal)
-                        )));
+                        cmd.env(DETECTED_PATH_ENV, path);
+                        format!("export PATH=\"${DETECTED_PATH_ENV}\"\nunset {DETECTED_PATH_ENV}\n")
                     } else {
-                        cmd.arg("-lc")
-                            .arg(script(format!("{}{watch}{command}", exported(&journal))));
-                    }
+                        String::new()
+                    };
+                    let body = format!("{restore_path}{}{watch}{command}", exported(&journal));
+                    let script = match spooled {
+                        Some(spool) => supervised_script(&body, spool.dir()),
+                        None if pipe_log.is_some() => watched_script(&body),
+                        None => body,
+                    };
+                    source = match super::bash_source::script_source(&script) {
+                        Ok(source) => source,
+                        Err(e) => return Done::err(format!("preparing bash script failed: {e}")),
+                    };
                     cmd
                 };
                 journal.apply(&mut cmd);
-                if let Some(spool) = spooled {
-                    cmd = supervised_command(&cmd, spool.dir());
+                // An elevated command's broker is its own launcher.
+                if !elevated {
+                    cmd = shell_launcher(&cmd, spooled.map(|spool| spool.dir()));
                 }
-                cmd.current_dir(&cwd).stdin(Stdio::null());
+                cmd.stdin(source);
+                cmd.current_dir(&cwd);
                 // The OOM killer's first choice, before bruh: a command that
                 // runs out of memory must not take the session with it. A
                 // supervised command's shell sets that itself (see
-                // `supervised_command`), and is spawned without a fork.
+                // `shell_launcher`), and is spawned without a fork.
                 if spooled.is_none() {
                     crate::process::oom::prefer(&mut cmd);
                 }
@@ -759,6 +770,45 @@ impl Tool for Bash {
     }
 }
 
+/// The `sh` script that execs its arguments with the script source, arriving on
+/// stdin (see [`super::bash_source::script_source`]), moved to fd 9 for
+/// [`READ_COMMAND`] and stdin at `/dev/null` before Bash loads any startup file. [`crate::spool::SUPERVISOR`] does the same for a supervised command.
+const SOURCE_TO_FD9: &str = r#"exec "$@" 9<&0 </dev/null"#;
+
+/// Read the script source via a dedicated descriptor, not stdin. A NUL
+/// terminator distinguishes a complete script (including trailing newlines)
+/// from a descriptor closed or redirected by Bash's startup files. Nothing
+/// follows the script in the eval: a here-document it leaves open would take it
+/// in, and a trailing `&&` or `|` would run it.
+const READ_COMMAND: &str = r#"if ! IFS= builtin read -r -d '' __bruh_source <&9; then
+    builtin printf '%s\n' 'bruh: could not read the Bash script from fd 9' >&2
+    exit 125
+fi
+exec 9<&-
+set --
+builtin eval 'builtin unset __bruh_source
+'"$__bruh_source""#;
+
+/// `eval` replaces `PIPESTATUS` with its own status before an EXIT trap sees it,
+/// so a watched shell without a supervisor runs its script in a subshell, as
+/// [`supervised_script`] does, and [`pipe_watch`] checks the last pipeline as
+/// that ends. Not by an `exit` appended to the script: in a login shell it runs
+/// `~/.bash_logout`, which replaces `PIPESTATUS` too.
+fn watched_script(body: &str) -> String {
+    // Two newlines: a last backslash continues into the first.
+    format!("(\n{body}\n\n)")
+}
+
+fn bash_script_command(spool: Option<&Path>) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new("bash");
+    cmd.args(["-lc", READ_COMMAND]);
+    if let Some(dir) = spool {
+        // Recovery identifies the live group by its spool path in argv.
+        cmd.arg("bash").arg(dir);
+    }
+    cmd
+}
+
 /// What a read-only git script printed in `cwd` within `left`, for
 /// [`super::commit::watch`] (the snapshot before a command) and
 /// [`super::commit::describe`] (the snapshot after it, each commit's
@@ -771,12 +821,23 @@ async fn run_git_script(
     path: Option<std::ffi::OsString>,
     left: Duration,
 ) -> Option<String> {
+    // On stdin, not in the arguments, and moved away before Bash starts so
+    // that `BASH_ENV` cannot consume it.
     let request = crate::process_run::Request {
-        file: "bash".into(),
-        args: vec!["-c".into(), script],
+        file: "/bin/sh".into(),
+        args: [
+            "-c",
+            SOURCE_TO_FD9,
+            "bruh-launcher",
+            "bash",
+            "-c",
+            READ_COMMAND,
+        ]
+        .map(String::from)
+        .to_vec(),
         cwd: None,
         env: None,
-        input: None,
+        input: Some(super::bash_source::source_bytes(&script).ok()?),
         timeout: Some(left),
         kill_signal: libc::SIGTERM,
         max_buffer: super::commit::MAX_SHOW_BYTES,
@@ -916,23 +977,31 @@ fn supervised_script(body: &str, dir: &Path) -> String {
     )
 }
 
-/// `inner` run under [`crate::spool::SUPERVISOR`], with its environment. The
-/// supervisor first makes itself, and so the whole command, the OOM killer's
-/// first choice over bruh ([`crate::process::oom::SHELL_PREFIX`]).
-fn supervised_command(inner: &tokio::process::Command, dir: &Path) -> tokio::process::Command {
+/// `inner` behind a launcher that hands it the script source on fd 9 (see
+/// [`SOURCE_TO_FD9`]); the caller sets the source as the launcher's stdin. With
+/// a spool the launcher is the supervisor, which also wires the spool and makes
+/// the group the OOM killer's first choice over bruh
+/// ([`crate::process::oom::SHELL_PREFIX`]).
+fn shell_launcher(
+    inner: &tokio::process::Command,
+    spool: Option<&Path>,
+) -> tokio::process::Command {
     let inner = inner.as_std();
-    crate::process::oom::below_children();
     let mut cmd = tokio::process::Command::new("/bin/sh");
-    cmd.arg("-c")
-        .arg(format!(
-            "{}{}",
-            crate::process::oom::SHELL_PREFIX,
-            crate::spool::SUPERVISOR
-        ))
-        .arg("bruh-supervisor")
-        .arg(dir)
-        .arg(inner.get_program())
-        .args(inner.get_args());
+    if let Some(dir) = spool {
+        crate::process::oom::below_children();
+        cmd.arg("-c")
+            .arg(format!(
+                "{}{}",
+                crate::process::oom::SHELL_PREFIX,
+                crate::spool::SUPERVISOR
+            ))
+            .arg("bruh-supervisor")
+            .arg(dir);
+    } else {
+        cmd.args(["-c", SOURCE_TO_FD9, "bruh-launcher"]);
+    }
+    cmd.arg(inner.get_program()).args(inner.get_args());
     for (name, value) in inner.get_envs() {
         match value {
             Some(value) => cmd.env(name, value),
@@ -1699,10 +1768,289 @@ impl crate::process_run::Runner for Bash {
 
 #[cfg(test)]
 mod tests {
+    use super::super::bash_source::script_source;
     use super::super::test_support::*;
     use super::*;
     use crate::tool::ShellExit;
     use serde_json::json;
+
+    // Apple's process search excludes ancestors unless explicitly enabled.
+    #[cfg(target_os = "macos")]
+    const MATCH_ANCESTORS: &str = "-a";
+    #[cfg(not(target_os = "macos"))]
+    const MATCH_ANCESTORS: &str = "";
+
+    fn process_search_script() -> String {
+        let marker = format!("bruh-shell-search-{}", uuid::Uuid::new_v4());
+        format!(
+            "sleep 30 >/dev/null 2>&1 &\njob=$!\ntrap 'kill \"$job\" 2>/dev/null || :' EXIT\n\
+             pgrep {MATCH_ANCESTORS} -f {marker}; search=$?\n\
+             [ \"$search\" = 1 ] || {{ printf 'search=%s shell=%s\\n' \"$search\" \"$$\"; exit 97; }}\n\
+             pkill {MATCH_ANCESTORS} -f {marker}; [ \"$?\" = 1 ] || exit 98\n\
+             shopt -q login_shell || exit 90\n\
+             [ \"$#\" = 0 ] || exit 91\n\
+             [ -c /dev/stdin ] || exit 92\n\
+             if {{ : <&9; }} 2>/dev/null; then exit 94; fi\n\
+             test -f cwd-probe || exit 93\n"
+        )
+    }
+
+    #[tokio::test]
+    async fn shell_startup_cannot_silently_discard_the_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let startup = dir.path().join("startup");
+        std::fs::write(&startup, "exec 9</dev/null\n").unwrap();
+        let mut inner = bash_script_command(None);
+        inner.env("BASH_ENV", startup);
+        let out = shell_launcher(&inner, None)
+            .stdin(script_source("printf ran").unwrap())
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(out.status.code(), Some(125));
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("could not read the Bash script"));
+    }
+
+    /// A startup file that reads stdin finds `/dev/null`, not the script.
+    #[tokio::test]
+    async fn shell_startup_cannot_consume_the_script_from_stdin() {
+        let dir = tempfile::tempdir().unwrap();
+        let startup = dir.path().join("startup");
+        std::fs::write(&startup, "cat >/dev/null\n").unwrap();
+        for spool in [None, Some(dir.path())] {
+            let mut inner = bash_script_command(spool);
+            inner.env("BASH_ENV", &startup);
+            let out = shell_launcher(&inner, spool)
+                .stdin(script_source("printf ran >&2").unwrap())
+                .output()
+                .await
+                .unwrap();
+            assert!(out.status.success());
+            let stderr = match spool {
+                Some(dir) => std::fs::read(dir.join("stderr")).unwrap(),
+                None => out.stderr,
+            };
+            assert_eq!(stderr, b"ran");
+        }
+    }
+
+    /// Nothing bruh adds may become part of an unfinished command.
+    #[tokio::test]
+    async fn an_unfinished_command_takes_in_nothing_of_bruhs() {
+        let (_dir, ctx) = fixture();
+        let bash = Bash::with_elevation(Elevation {
+            program: "/usr/bin/env".into(),
+            args: vec![],
+            shell: "/bin/bash".into(),
+        });
+        for (sudo, withheld) in [(false, false), (false, true), (true, false)] {
+            let call = async |command: &str| {
+                let args = json!({ "command": command, "sudo": sudo });
+                if withheld {
+                    crate::task::output::withhold(run(&bash, &ctx, args)).await
+                } else {
+                    run(&bash, &ctx, args).await
+                }
+            };
+            // Nor does a last backslash continue into anything.
+            let out = call("echo end \\").await;
+            assert!(out.text.contains("end"), "{}", out.text);
+            // A subshell around the command, the supervisor's or the watched
+            // one, makes this a syntax error.
+            if sudo {
+                call("cat >heredoc <<EOF\nhello").await;
+                assert_eq!(read(&ctx, "heredoc"), "hello\n");
+                std::fs::remove_file(ctx.cwd.join("heredoc")).unwrap();
+            }
+            for operator in ["&&", "||", "|", "&& # then"] {
+                let out = call(&format!("touch ran {operator}")).await;
+                assert!(out.is_error, "{}", out.text);
+                assert!(!ctx.cwd.join("ran").exists());
+            }
+        }
+    }
+
+    /// In a process of its own, for its `HOME`: `~/.bash_logout` must not come
+    /// between the last pipeline and the trap. Ubuntu's ends in a failing test.
+    #[tokio::test]
+    async fn unspooled_shell_preserves_final_pipeline_status_in_exit_trap() {
+        const HOME: &str = "BRUH_TEST_LOGOUT_HOME";
+        if std::env::var_os(HOME).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            std::fs::write(home.path().join(".bash_logout"), "false\n").unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tools::bash::tests::unspooled_shell_preserves_final_pipeline_status_in_exit_trap",
+                ])
+                .env(HOME, "1")
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        let (_dir, ctx) = fixture();
+        let bash = Bash::default();
+        for command in [
+            "trap 'echo \"${PIPESTATUS[*]}\"' EXIT; false | true",
+            "trap 'echo \"${PIPESTATUS[*]}\"' EXIT; false | true # why",
+        ] {
+            let args = json!({ "command": command });
+            let out = crate::task::output::withhold(run(&bash, &ctx, args)).await;
+            assert_eq!(out.text, "1 0\n");
+        }
+    }
+
+    #[tokio::test]
+    async fn process_search_does_not_match_the_tool_shell() {
+        let (_dir, ctx) = fixture();
+        std::fs::write(ctx.cwd.join("cwd-probe"), "").unwrap();
+        let bash = Bash {
+            path: ToolPath::Fixed(Some("/bruh/test-path:/usr/bin:/bin".into())),
+            ..Bash::default()
+        };
+        for background in [false, true] {
+            let command = format!(
+                "{}printf '%s\\n' \"$PATH\"; printf 'stderr\\n' >&2; exit 23",
+                process_search_script()
+            );
+            let out = run(
+                &bash,
+                &ctx,
+                json!({ "command": command, "background": background }),
+            )
+            .await;
+            assert_eq!(
+                out.value.as_deref(),
+                Some(
+                    &json!({"exitCode":23, "stdout":"/bruh/test-path:/usr/bin:/bin\n", "stderr":"stderr\n"})
+                ),
+                "{}",
+                out.text
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_detached_shell_also_avoids_process_self_matches() {
+        let (_dir, ctx) = fixture();
+        std::fs::write(ctx.cwd.join("cwd-probe"), "").unwrap();
+        let command = format!(
+            "{}printf ready > ready.tmp; mv ready.tmp ready",
+            process_search_script()
+        );
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": command, "detach": true }),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.text);
+        eventually("the detached command did not finish", || {
+            ctx.cwd.join("ready").exists()
+        })
+        .await;
+        assert_eq!(read(&ctx, "ready"), "ready");
+    }
+
+    /// The authentication prompt shows the broker's arguments.
+    #[tokio::test]
+    async fn the_elevation_broker_is_given_the_command_to_show() {
+        let (_dir, ctx) = fixture();
+        let bash = Bash::with_elevation(Elevation {
+            program: "/usr/bin/printf".into(),
+            args: vec!["%s\\n".into()],
+            shell: "/bin/bash".into(),
+        });
+        let args = json!({ "command": "echo approve-me", "sudo": true });
+        let out = run(&bash, &ctx, args).await;
+        assert!(out.text.starts_with("/bin/bash\n-lc\n"), "{}", out.text);
+        assert!(out.text.contains("&& echo approve-me\n"), "{}", out.text);
+    }
+
+    #[tokio::test]
+    async fn git_shells_avoid_process_self_matches_too() {
+        let (_dir, ctx) = fixture();
+        // Not a login shell, so only the search itself.
+        let marker = format!("bruh-git-search-{}", uuid::Uuid::new_v4());
+        let out = run_git_script(
+            // More than one argument could hold, and than a pipe buffers.
+            format!(
+                ": '{}'\npgrep {MATCH_ANCESTORS} -f {marker}; [ \"$?\" = 1 ] && echo ran",
+                "x".repeat(200_000)
+            ),
+            &ctx.cwd,
+            None,
+            Duration::from_secs(20),
+        )
+        .await;
+        assert_eq!(out.as_deref(), Some("ran\n"));
+    }
+
+    /// In a process of its own: `TMPDIR` is the whole process's.
+    #[tokio::test]
+    async fn commands_run_without_a_usable_temporary_directory() {
+        const CWD: &str = "BRUH_TEST_NO_TMPDIR_CWD";
+        let Some(cwd) = std::env::var_os(CWD) else {
+            let (_dir, ctx) = fixture();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tools::bash::tests::commands_run_without_a_usable_temporary_directory",
+                ])
+                .env(CWD, &ctx.cwd)
+                .env("TMPDIR", ctx.cwd.join("missing"))
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        };
+        let ctx = ToolCtx { cwd: cwd.into() };
+        assert!(tempfile::tempfile().is_err());
+        let bash = Bash::with_elevation(Elevation {
+            program: "/usr/bin/env".into(),
+            args: vec![],
+            shell: "/bin/bash".into(),
+        });
+        for extra in [
+            json!({}),
+            json!({ "background": true }),
+            json!({ "sudo": true }),
+        ] {
+            let mut args = extra;
+            args["command"] = json!("echo ran");
+            let out = run(&bash, &ctx, args).await;
+            assert!(!out.is_error && out.text.contains("ran"), "{}", out.text);
+        }
+        let left = Duration::from_secs(20);
+        let out = run_git_script("echo ran".into(), &ctx.cwd, None, left).await;
+        assert_eq!(out.as_deref(), Some("ran\n"));
+    }
+
+    #[tokio::test]
+    async fn a_command_with_a_nul_byte_is_refused() {
+        let (_dir, ctx) = fixture();
+        let command = "touch ran\n\0echo b";
+        let out = run(&Bash::default(), &ctx, json!({ "command": command })).await;
+        assert!(
+            out.is_error && out.text.contains("NUL byte"),
+            "{}",
+            out.text
+        );
+        assert!(!ctx.cwd.join("ran").exists());
+    }
 
     #[test]
     fn finds_path_after_shell_startup_chatter() {
@@ -2102,7 +2450,7 @@ mod tests {
         let score = || std::fs::read_to_string("/proc/self/oom_score_adj").unwrap();
         assert_eq!(score().trim(), "1000");
         let dir = tempfile::tempdir().unwrap();
-        let _ = supervised_command(&tokio::process::Command::new("true"), dir.path());
+        let _ = shell_launcher(&tokio::process::Command::new("true"), Some(dir.path()));
         assert_eq!(
             score().trim(),
             crate::process::oom::NESTED_SCORE.to_string()
@@ -3274,11 +3622,11 @@ mod tests {
     /// did: in its own group, owned by no one.
     fn start_orphan(spool: &Path, command: &str, cwd: &Path) -> std::process::Child {
         use std::os::unix::process::CommandExt;
-        let mut inner = tokio::process::Command::new("bash");
-        inner.arg("-c").arg(supervised_script(command, spool));
-        let mut cmd = supervised_command(&inner, spool).into_std();
+        let inner = bash_script_command(Some(spool));
+        let script = script_source(&supervised_script(command, spool)).unwrap();
+        let mut cmd = shell_launcher(&inner, Some(spool)).into_std();
         cmd.current_dir(cwd)
-            .stdin(Stdio::null())
+            .stdin(script)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .process_group(0);
