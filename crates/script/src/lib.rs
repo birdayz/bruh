@@ -710,8 +710,16 @@ pub async fn execute_with_text(
                     let call=async move {
                         let (input,output)=contract.ok_or_else(|| "operation absent from snapshot".to_owned())?;
                         bruh_core::execution::validation::validate(&input,&args).map_err(|e|format!("invalid host input: {e}"))?;
+                        let starting = input["x-bruh-background"] == true && args["background"] == true;
                         let value=host.call_with_details(&name,args).await?;
-                        if let Some(output)=output {bruh_core::execution::validation::validate(&output,&value).map_err(|e|format!("invalid host output: {e}"))?;}
+                        // A launch returns the runtime's receipt. Core validates the
+                        // deferred tool's output when its work finishes.
+                        if let Some(output) = output
+                            && !(starting && value["future_id"].is_string())
+                        {
+                            bruh_core::execution::validation::validate(&output, &value)
+                                .map_err(|e| format!("invalid host output: {e}"))?;
+                        }
                         Ok(value)
                     };
                     let value=live.scope(call).await;

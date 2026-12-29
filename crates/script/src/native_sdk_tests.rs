@@ -552,9 +552,68 @@ async fn task_handle_reconstructs_real_bash_work_across_scripts() {
 /// Runs one script through an agent in script-only mode with the real
 /// builtins in a fresh directory: the model-facing result and whether it failed.
 async fn script_result(source: &str) -> (String, bool) {
+    script_with_registry(source, tools::builtin()).await
+}
+
+#[tokio::test]
+async fn typed_start_validates_the_result_not_the_receipt() {
+    use bruh_core::tool::{Async, Done, Tool, ToolDef, ToolOut};
+
+    struct Typed(&'static str);
+    #[async_trait::async_trait]
+    impl Tool for Typed {
+        fn output_schema(&self) -> Option<Value> {
+            Some(json!({"type": self.0}))
+        }
+
+        async fn run(&self, args: Value, _: &ToolCtx) -> ToolOut {
+            assert_eq!(args["background"], true);
+            let text = self.0 == "string";
+            ToolOut::deferred(async move {
+                if text || args["invalid"] == true {
+                    Done::ok("[42]")
+                } else {
+                    Done::json(json!(42))
+                }
+            })
+        }
+    }
+
+    let registry = tools::builtin();
+    for (name, kind) in [("counted", "number"), ("literal", "string")] {
+        registry
+            .register(
+                Arc::new(Typed(kind)),
+                ToolDef {
+                    name: name.into(),
+                    description: "Typed worker".into(),
+                    parameters: json!({"type":"object","properties":{"invalid":{"type":"boolean"}}}),
+                    asyncness: Async::Sometimes,
+                    concurrency: Default::default(),
+                },
+            )
+            .unwrap();
+    }
+    let (output, failed) = script_with_registry(
+        r#"
+        const worker = tools.get('counted');
+        const job = await worker.start({});
+        const text = await tools.get('literal').start({});
+        const invalid = await worker.start({invalid: true});
+        const error = await invalid.result().then(() => '', e => e.message);
+        return JSON.stringify([await job.result(), await tasks.get(job.id).result(),
+            await text.result(), await text.result(), error.includes('invalid tool output')]);
+        "#,
+        registry,
+    )
+    .await;
+    assert!(!failed, "{output}");
+    assert_eq!(output, r#"[42,42,"[42]","[42]",true]"#);
+}
+
+async fn script_with_registry(source: &str, registry: bruh_core::tool::Registry) -> (String, bool) {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path().canonicalize().unwrap();
-    let registry = tools::builtin();
     let script = Arc::new(TypeScriptTool::default());
     registry
         .register(script.clone(), script.definition())

@@ -521,8 +521,14 @@ mod tests {
         assert_eq!(value["future_id"], tasks.public_id(id));
         let hint = value["hint"].as_str().unwrap();
         assert!(hint.contains("Check readiness"), "{hint}");
-        assert!(hint.contains("job.status()") && hint.contains("job.tail(40)"), "{hint}");
-        assert!(!hint.contains("collect this task before answering"), "{hint}");
+        assert!(
+            hint.contains("job.status()") && hint.contains("job.tail(40)"),
+            "{hint}"
+        );
+        assert!(
+            !hint.contains("collect this task before answering"),
+            "{hint}"
+        );
     }
 
     /// A failed task collects as an error, so the model reacts to it rather

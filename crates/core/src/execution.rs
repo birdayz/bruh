@@ -977,6 +977,16 @@ impl Invocation {
                         ToolOut::Deferred(work) => {
                             ToolOut::Deferred(work.map(move |done| async move {
                                 let mut done = validate_done(done, &catalog, &name);
+                                // Collection has no access to the original schema. Preserve
+                                // declared text before the collector adds its duration or
+                                // tries to interpret undeclared text as JSON.
+                                if !done.is_error
+                                    && done.value.is_none()
+                                    && done.output_kind == crate::tool::OutputKind::Text
+                                    && catalog.output_schema(&name).is_some()
+                                {
+                                    done.value = done.code_value(true).ok().map(Box::new);
+                                }
                                 if let Some(renderer) = tool.renderer() {
                                     done.presentation = renderer
                                         .render(&parsed, &done)

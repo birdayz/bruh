@@ -1756,16 +1756,14 @@ impl Tasks {
                 requests_named(requests)
             )
         };
-        Done::ok(
-            serde_json::json!({
-                "future_id": task.public_id,
-                "status": task.state.to_string(),
-                "reason": reason,
-                "notification": "You will receive a user message when this task finishes.",
-                "hint": hint,
-            })
-            .to_string(),
-        )
+        let receipt = serde_json::json!({
+            "future_id": task.public_id,
+            "status": task.state.to_string(),
+            "reason": reason,
+            "notification": "You will receive a user message when this task finishes.",
+            "hint": hint,
+        });
+        Done::ok(receipt.to_string()).with_value(receipt)
     }
 
     /// Make explicitly backgrounded work visible, without a second admission or
@@ -3239,7 +3237,12 @@ mod tests {
         let first = tasks.wait_result(id).await;
         let second = tasks.wait_result(id).await;
         assert!(first.is_error && second.is_error);
-        assert!(second.text.ends_with(&first.text), "{}", second.text);
+        for result in [first, second] {
+            assert_eq!(
+                result.code_value(true).unwrap_err(),
+                "timed out after 5ms and was stopped"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]

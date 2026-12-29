@@ -114,8 +114,8 @@ const TASK_TYPES: &str = r#"  export type TaskTarget = string | { id: string } |
   export type TaskReceipt<O = unknown> = TaskHandle<O> & { readonly future_id: string };
   export type BashResult = { exitCode: number; stdout: string; stderr: string };
   export type BashServiceOptions = { timeoutMs?: number; timeout_ms?: number };
-  export type BashJobOptions = BashServiceOptions & { sudo?: boolean; computer?: string };
-  export type BashOptions = BashJobOptions & { background?: boolean; detach?: boolean; service?: boolean };
+  export type BashJobOptions = BashServiceOptions & { computer?: string };
+  export type BashOptions = BashJobOptions & { sudo?: boolean; background?: boolean; detach?: boolean; service?: boolean };
 "#;
 
 fn supports_background(op: &crate::Operation) -> bool {
@@ -335,7 +335,7 @@ pub fn declarations(operations: &[crate::Operation]) -> String {
             "{ future_id: string }"
         };
         out.push_str(&format!(r#"  export const bash: {{
-    (command: string, opts?: BashJobOptions & {{ background?: false; detach?: false }}): Promise<BashResult>;
+    (command: string, opts?: BashJobOptions & {{ sudo?: boolean; background?: false; detach?: false }}): Promise<BashResult>;
     (command: string, opts: BashOptions & {{ background: true }}): Promise<{receipt}>;
     (command: string, opts: BashOptions & {{ detach: true }}): Promise<{{ pgid: number }}>;
     (command: string, opts: BashOptions): Promise<BashResult | {receipt} | {{ pgid: number }}>;
@@ -374,7 +374,10 @@ pub fn declarations(operations: &[crate::Operation]) -> String {
         if bash.is_some_and(supports_background) {
             out.push_str("    start(target: typeof bash, args: Inputs[\"bash\"]): Promise<TaskReceipt<BashResult>>;\n");
         }
-        if operations.iter().any(|op| op.name == "tasks" && has_member(&operations, op, "tail")) {
+        if operations
+            .iter()
+            .any(|op| op.name == "tasks" && has_member(&operations, op, "tail"))
+        {
             out.push_str("    tail(args: { id: string; lines?: number }): Promise<string>;\n");
         }
         out.push_str("  };\n");
@@ -1018,6 +1021,48 @@ mod tests {
     }
 
     /// Explicit offline integration check; no compiler dependency for cargo test.
+    fn task_operations() -> Vec<crate::Operation> {
+        let mut ops = Vec::new();
+        let mut bash = operation("bash");
+        bash.input_schema = json!({"type":"object","x-bruh-background":true,"properties":{
+            "command":{"type":"string"}, "service":{"type":"boolean"}, "background":{"type":"boolean"}
+        }, "required":["command"], "additionalProperties":false});
+        ops.push(bash);
+        let mut tasks = operation("tasks");
+        tasks.input_schema = json!({"type":"object","properties":{"action":{"enum":["tail"]}}});
+        ops.push(tasks);
+        for (tool, background) in [("request--job", true), ("start", false)] {
+            let mut op = operation(&format!("my--mcp.{tool}"));
+            op.mcp = Some(bruh_core::execution::McpTool {
+                server: "my--mcp".into(),
+                tool: tool.into(),
+            });
+            op.input_schema = json!({"type":"object","x-bruh-background":background,"properties":{
+                "background":{"type":"boolean"}, "name":{"type":"string"}
+            }, "required":["name"], "additionalProperties":false});
+            op.output_schema = Some(json!({"type":"number"}));
+            ops.push(op);
+        }
+        ops
+    }
+
+    #[test]
+    fn task_handles_and_normalized_aliases_are_declared() {
+        let sdk = declarations(&task_operations());
+        for signature in [
+            "result(): Promise<O>",
+            "tail(lines?: number): Promise<string>",
+            "start(command: string | (BashJobOptions",
+            "service(command: string | (BashServiceOptions",
+            "tail(args: { id: string; lines?: number })",
+            "my_mcp",
+            "request_job",
+        ] {
+            assert!(sdk.contains(signature), "missing {signature} in {sdk}");
+        }
+        assert!(!sdk.contains("request__job"));
+    }
+
     #[test]
     #[ignore = "requires locally installed TypeScript tsc; run explicitly offline"]
     fn generated_declarations_compile_with_tsc() {
@@ -1049,26 +1094,7 @@ mod tests {
             );
             ops.push(op);
         }
-        let mut bash = operation("bash");
-        bash.input_schema = json!({"type":"object","x-bruh-background":true,"properties":{
-            "command":{"type":"string"}, "service":{"type":"boolean"}, "background":{"type":"boolean"}
-        }, "required":["command"], "additionalProperties":false});
-        ops.push(bash);
-        let mut tasks = operation("tasks");
-        tasks.input_schema = json!({"type":"object","properties":{"action":{"enum":["tail"]}}});
-        ops.push(tasks);
-        for (tool, background) in [("request--job", true), ("start", false)] {
-            let mut op = operation(&format!("my--mcp.{tool}"));
-            op.mcp = Some(bruh_core::execution::McpTool {
-                server: "my--mcp".into(),
-                tool: tool.into(),
-            });
-            op.input_schema = json!({"type":"object","x-bruh-background":background,"properties":{
-                "background":{"type":"boolean"}, "name":{"type":"string"}
-            }, "required":["name"], "additionalProperties":false});
-            op.output_schema = Some(json!({"type":"number"}));
-            ops.push(op);
-        }
+        ops.extend(task_operations());
         let file = dir.join("bruh.d.ts");
         std::fs::write(&file, declarations(&ops)).unwrap();
         let client = dir.join("client.ts");
@@ -1079,6 +1105,8 @@ import { bash, tasks, mcp, tools, models, agents, custom_namespace } from "bruh"
 async function check() {
     const finite = await bash.start('exit 7', {timeoutMs: 200});
     const service = await bash.service({command: 'run-service'});
+    // @ts-expect-error native elevation is foreground-only
+    await bash.start('job', {sudo: true});
     const exit: number = (await tasks.get(finite).result()).exitCode;
     const tail: string = await service.tail(2);
     const sameTail: string = await tasks.tail({id: service.id, lines: 2});

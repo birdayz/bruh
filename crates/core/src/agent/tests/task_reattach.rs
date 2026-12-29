@@ -666,8 +666,8 @@ async fn reloading_the_live_history_does_not_take_a_running_task_twice() {
     assert_eq!(session.counter(), "ran\n", "it ran a second time");
 }
 
-/// Background work a script started is recorded without a call of its own
-/// and is reported lost after a restart, not met with an owner error.
+/// The script's unsupervised hang tool has no spool of its own. Recovery
+/// reports its work lost rather than returning an owner error.
 #[tokio::test]
 async fn background_work_a_script_started_is_reported_lost() {
     let session = Session::new();

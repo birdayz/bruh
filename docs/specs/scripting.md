@@ -547,6 +547,8 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
   `ToolHandle`s with their schema-derived `.action(args)` methods attached directly.
   Handles for operations that advertise background execution, including eligible
   MCP handles, expose `.start(args)` unless an existing action has that name.
+  The tool's output schema applies to the eventual result, not the runtime's
+  launch receipt. A declared string stays a string even when it looks like JSON.
   `bash.start(command, opts?)` starts a finite job; `bash.service(command, opts?)`
   starts a process owned by the session. Both return task handles.
   `browser` has its own API instead ([below](#the-browser)).

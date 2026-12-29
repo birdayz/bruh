@@ -552,8 +552,9 @@ It does not consume an outcome or suppress its later completion notice. Queued
 input never ends the wait, and collection itself creates no new task. Waiting
 uses versioned state notifications, not polling. Result consumption stays atomic
 and suppresses the collected operation's redundant notification. Collecting a
-background task again returns the same result. Ordinary text gets a line saying
-it was collected before; declared JSON and raw text bodies are unchanged. A
+background task again returns the same result. Successful model-facing ordinary
+text gets a line saying it was collected before; failures, programmatic values,
+declared JSON and raw text bodies are unchanged. A
 model that retries a collect, typically after a failed result it took for a
 transient error, gets the answer it needs rather than a second error about
 collection itself. Only visible (background) tasks keep that
