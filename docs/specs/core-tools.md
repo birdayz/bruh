@@ -992,9 +992,11 @@ the command from an inherited descriptor, not its argument list, so process
 searches like `pgrep -f` do not match the shell on the text it is running. No
 file holds the command: a missing, read-only or full temporary directory does
 not stop it from running. On Linux the descriptor is a `memfd`; on macOS, or
-where `memfd` is refused, a pipe. An elevation broker gets it as stdin, and a
-shell behind the broker moves it before the login shell starts. A shell that
-cannot read the whole command runs none of it and exits 125. On the first
+where `memfd` is refused, a pipe. A shell that cannot read the whole command
+runs none of it and exits 125. An elevated command is the exception: it stays in
+the broker's arguments, because the authentication prompt shows those and the
+user must see what they approve, so a process search in it can match its own
+shell. On the first
 ordinary bash call, the CLI asks the user's shell (named by `SHELL`) for its
 interactive login `PATH`, falling back to the inherited `PATH` if that fails.
 Every bash-tool clone shares that one answer. The lookup is lazy so shell
@@ -1132,7 +1134,10 @@ login shell's `PATH` rather than trusting user-writable directories as root.
   when `FUNCNEST` is set (the recorder itself uses a function frame), a trap
   that login files already set (it is kept), commands that set their own
   DEBUG or EXIT trap (theirs replaces the watch), elevated and detached
-  commands, commands routed to another computer, and Bash before 4.2 (including macOS's
+  commands, the last pipeline of a command without a supervisor (one with
+  withheld output, or whose temporary spool failed) that holds `<<` or ends in
+  `&`, `|` or `\`, also before a comment, commands routed to another computer,
+  and Bash before 4.2 (including macOS's
   `/bin/bash` 3.2). The note names at most three stages and counts the rest,
   so it adds a few hundred bytes to the 60 KB cap. In `script`, the note is
   part of the result text: `bash()` then returns a string rather than parsed

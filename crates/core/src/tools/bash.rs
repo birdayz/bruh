@@ -10,8 +10,8 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use crate::tool::{
-    Async, Command, Concurrency, Done, Tool, ToolCtx, ToolDef, ToolOut, ToolPresentation,
-    ToolRenderer,
+    Async, Command, Concurrency, Done, Tool, ToolCtx, ToolDef, ToolOut,
+    ToolPresentation, ToolRenderer,
 };
 
 const MAX_BYTES: usize = 60_000;
@@ -594,25 +594,32 @@ impl Tool for Bash {
                 // shell; no password or PAM conversation passes through bruh.
                 let source;
                 let mut cmd = if let Some(elevation) = elevation {
-                    // pkexec resets the environment and working directory. Have
-                    // the login shell restore the journal and change directory
-                    // rather than relying on pkexec's version-specific --keep-cwd.
-                    let script = format!("{}cd {} && {command}", exported(&journal), quoted(&cwd));
-                    // The broker may close inherited descriptors, but keeps
-                    // stdin: the script goes there, and a shell behind the
-                    // broker moves it to fd 9.
-                    source = match super::bash_source::script_source(&script) {
-                        Ok(source) => source,
-                        Err(e) => return Done::err(format!("preparing bash script failed: {e}")),
-                    };
+                    // The command stays in the arguments here, unlike below:
+                    // the authentication prompt shows what the broker is
+                    // asked to run, and the user must see what they approve.
+                    //
+                    // The shell changes directory itself rather than trusting the
+                    // broker to preserve it. pkexec resets the child's working
+                    // directory to the target user's home, and the option that
+                    // stops it — `--keep-cwd` — only exists in polkit 0.118 and
+                    // later. On an older one it is read as the *program name* and
+                    // every elevated command dies with "Cannot run program
+                    // --keep-cwd: No such file or directory", which is a confusing
+                    // way to learn about a version skew. Measured on Ubuntu 22.04
+                    // (polkit 0.105), where it cost a benchmark task.
+                    //
+                    // The journal is set by the shell for the same reason: pkexec
+                    // resets the environment it was given.
+                    source = Stdio::null();
                     let mut cmd = tokio::process::Command::new(elevation.program);
-                    // `-p`: this shell reads no startup file, `BASH_ENV`
-                    // included, which could consume the script.
                     cmd.args(elevation.args)
-                        .arg(&elevation.shell)
-                        .args(["-p", "-c", SOURCE_TO_FD9, "bruh-launcher"])
-                        .arg(&elevation.shell)
-                        .args(["-l", "-c", READ_COMMAND]);
+                        .arg(elevation.shell)
+                        .arg("-lc")
+                        .arg(format!(
+                            "{}cd {} && {command}",
+                            exported(&journal),
+                            quoted(&cwd)
+                        ));
                     cmd
                 } else {
                     let mut cmd = bash_script_command(spooled.map(|spool| spool.dir()));
@@ -765,16 +772,16 @@ impl Tool for Bash {
     }
 }
 
-/// The `sh` script (also run by `bash -p`) that execs its arguments with the
-/// script source, arriving on stdin (see [`script_source`]), moved to fd 9
-/// for [`READ_COMMAND`] and stdin at `/dev/null` before Bash loads any startup
-/// file. [`crate::spool::SUPERVISOR`] does the same for a supervised command.
+/// The `sh` script that execs its arguments with the script source, arriving on
+/// stdin (see [`super::bash_source::script_source`]), moved to fd 9 for
+/// [`READ_COMMAND`] and stdin at `/dev/null` before Bash loads any startup file. [`crate::spool::SUPERVISOR`] does the same for a supervised command.
 const SOURCE_TO_FD9: &str = r#"exec "$@" 9<&0 </dev/null"#;
 
 /// Read the script source via a dedicated descriptor, not stdin. A NUL
 /// terminator distinguishes a complete script (including trailing newlines)
-/// from a descriptor closed or redirected by Bash's startup files. Exit from
-/// inside the eval so an EXIT trap still sees the final command's PIPESTATUS.
+/// from a descriptor closed or redirected by Bash's startup files. Nothing
+/// follows the script in the eval: a here-document it leaves open would take it
+/// in, and a trailing `&&` or `|` would run it (see [`EXIT_TRAILER`]).
 const READ_COMMAND: &str = r#"if ! IFS= builtin read -r -d '' __bruh_source <&9; then
     builtin printf '%s\n' 'bruh: could not read the Bash script from fd 9' >&2
     exit 125
@@ -789,10 +796,29 @@ builtin eval 'builtin unset __bruh_source
 /// exits from inside the script.
 const EXIT_TRAILER: &str = "\n\nbuiltin exit";
 
-/// Whether [`EXIT_TRAILER`] after `command` is a command of its own. Errs on
+/// Whether [`EXIT_TRAILER`] after `command` is a command of its own: not after
+/// a here-document it may leave open, a line continuation, or an operator that
+/// waits for its right-hand side, with or without a comment behind it. Errs on
 /// the side of no: that costs only the note on the last pipeline.
 fn takes_exit_trailer(command: &str) -> bool {
-    !command.contains("<<") && !command.contains('#') && !command.trim_end().ends_with(['&', '|'])
+    if command.contains("<<") || command.trim_end().ends_with('\\') {
+        return false;
+    }
+    for line in command.lines().rev() {
+        // Any `#` may start the comment, so try the line up to each of them.
+        let ends = line.match_indices('#').map(|(at, _)| at).chain([line.len()]);
+        for end in ends {
+            if line[..end].trim_end().ends_with(['&', '|']) {
+                return false;
+            }
+        }
+        // A blank or comment line leaves the line above waiting.
+        let code = line.trim_start();
+        if !code.is_empty() && !code.starts_with('#') {
+            break;
+        }
+    }
+    true
 }
 
 fn bash_script_command(spool: Option<&Path>) -> tokio::process::Command {
@@ -1849,13 +1875,16 @@ mod tests {
                     run(&bash, &ctx, args).await
                 }
             };
+            // Nor does a last backslash continue into anything.
+            let out = call("echo end \\").await;
+            assert!(out.text.contains("end"), "{}", out.text);
             // The supervisor's subshell has always made this a syntax error.
             if sudo || withheld {
                 call("cat >heredoc <<EOF\nhello").await;
                 assert_eq!(read(&ctx, "heredoc"), "hello\n");
                 std::fs::remove_file(ctx.cwd.join("heredoc")).unwrap();
             }
-            for operator in ["&&", "||", "|"] {
+            for operator in ["&&", "||", "|", "&& # then"] {
                 let out = call(&format!("touch ran {operator}")).await;
                 assert!(out.is_error, "{}", out.text);
                 assert!(!ctx.cwd.join("ran").exists());
@@ -1928,26 +1957,59 @@ mod tests {
         assert_eq!(read(&ctx, "ready"), "ready");
     }
 
+    /// The authentication prompt shows the broker's arguments.
     #[tokio::test]
-    async fn elevated_and_git_shells_avoid_process_self_matches_too() {
+    async fn the_elevation_broker_is_given_the_command_to_show() {
         let (_dir, ctx) = fixture();
-        std::fs::write(ctx.cwd.join("cwd-probe"), "").unwrap();
         let bash = Bash::with_elevation(Elevation {
-            program: "/usr/bin/env".into(),
-            args: vec![],
+            program: "/usr/bin/printf".into(),
+            args: vec!["%s\\n".into()],
             shell: "/bin/bash".into(),
         });
-        // More than one argument could hold, and than a pipe buffers.
-        let padding = format!(": '{}'\n", "x".repeat(200_000));
-        for sudo in [false, true] {
-            let command = format!("{padding}{}echo ran", process_search_script());
-            let out = run(&bash, &ctx, json!({ "command": command, "sudo": sudo })).await;
-            assert!(!out.is_error && out.text.contains("ran"), "{}", out.text);
+        let args = json!({ "command": "echo approve-me", "sudo": true });
+        let out = run(&bash, &ctx, args).await;
+        assert!(out.text.starts_with("/bin/bash\n-lc\n"), "{}", out.text);
+        assert!(out.text.contains("&& echo approve-me\n"), "{}", out.text);
+    }
+
+    #[test]
+    fn the_exit_trailer_is_left_off_an_unfinished_command() {
+        for command in [
+            "a | b",
+            "a # why",
+            "echo $# ${#x[@]}",
+            "a 2>&1",
+            "# c\na | b\n# d",
+        ] {
+            assert!(takes_exit_trailer(command), "{command}");
         }
+        for command in [
+            "a &&",
+            "a ||",
+            "a |",
+            "a &",
+            "a \\",
+            "cat <<EOF",
+            "a && # why",
+            "a |# why # more",
+            "a &&\n\n# why\n",
+            "echo \" # \" &&",
+        ] {
+            assert!(!takes_exit_trailer(command), "{command}");
+        }
+    }
+
+    #[tokio::test]
+    async fn git_shells_avoid_process_self_matches_too() {
+        let (_dir, ctx) = fixture();
         // Not a login shell, so only the search itself.
         let marker = format!("bruh-git-search-{}", uuid::Uuid::new_v4());
         let out = run_git_script(
-            format!("pgrep {MATCH_ANCESTORS} -f {marker}; [ \"$?\" = 1 ] && echo ran"),
+            // More than one argument could hold, and than a pipe buffers.
+            format!(
+                ": '{}'\npgrep {MATCH_ANCESTORS} -f {marker}; [ \"$?\" = 1 ] && echo ran",
+                "x".repeat(200_000)
+            ),
             &ctx.cwd,
             None,
             Duration::from_secs(20),
@@ -2516,12 +2578,7 @@ mod tests {
             Ok(json!({"exitCode": 3, "stdout": "out\n", "stderr": "err\n"}))
         );
 
-        let out = run(
-            &Bash::default(),
-            &ctx,
-            json!({ "command": "printf '{\"a\":1}'" }),
-        )
-        .await;
+        let out = run(&Bash::default(), &ctx, json!({ "command": "printf '{\"a\":1}'" })).await;
         assert!(!out.is_error);
         assert_eq!(
             out.code_value(false),
@@ -2951,11 +3008,7 @@ mod tests {
         let out = stream(Stream::Stdout);
         // stdout's first bytes are in the head and its last in the tail:
         // stderr is too small to push either out.
-        assert!(
-            out.starts_with("out 000001\nout 000002\n"),
-            "{}",
-            &out[..40]
-        );
+        assert!(out.starts_with("out 000001\nout 000002\n"), "{}", &out[..40]);
         assert!(out.ends_with("out 200000\n"), "{}", &out[out.len() - 40..]);
         // Exactly one gap, after the head.
         let gaps: Vec<usize> = read
@@ -2985,14 +3038,8 @@ mod tests {
         for (stream, prefix, step) in [(Stream::Stdout, "out ", 1), (Stream::Stderr, "err ", 100)] {
             let (before, after) = (lines(head, stream, prefix), lines(tail, stream, prefix));
             for kept in [&before, &after] {
-                assert!(
-                    kept.windows(2).all(|w| w[1] == w[0] + step),
-                    "{prefix}{kept:?}"
-                );
-                assert!(
-                    kept.iter().all(|n| n % step == 0 && *n <= 200_000),
-                    "{prefix}{kept:?}"
-                );
+                assert!(kept.windows(2).all(|w| w[1] == w[0] + step), "{prefix}{kept:?}");
+                assert!(kept.iter().all(|n| n % step == 0 && *n <= 200_000), "{prefix}{kept:?}");
             }
             if let (Some(last), Some(first)) = (before.last(), after.first()) {
                 assert!(last < first, "{prefix}{last} then {first}");
@@ -3819,10 +3866,7 @@ mod tests {
         }
         std::fs::write(&go, "").unwrap();
         eventually("the command never ended", || spool.join("exit").exists()).await;
-        assert!(
-            started.elapsed() < timeout,
-            "the command ended too late to test"
-        );
+        assert!(started.elapsed() < timeout, "the command ended too late to test");
         let cont = (tokio::time::Instant::now() + EXIT_DRAIN + Duration::from_secs(1))
             .max(started + timeout + Duration::from_secs(1));
         tokio::time::sleep_until(cont).await;
