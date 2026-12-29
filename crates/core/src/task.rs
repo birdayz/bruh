@@ -808,6 +808,57 @@ impl Tasks {
             .count()
     }
 
+    /// One-line descriptions of running background work, newest last.
+    pub fn running_descriptions(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .tasks
+            .values()
+            .filter(|task| task.visible && is_open(task.state))
+            .map(|task| {
+                // Prefer the command over the JSON wrapper for Bash.
+                let args: Option<serde_json::Value> = serde_json::from_str(&task.args).ok();
+                let description = args
+                    .as_ref()
+                    .and_then(|args| args.get("command").or_else(|| args.get("source"))?.as_str())
+                    .unwrap_or(&task.args);
+                let description: String = description
+                    .chars()
+                    .take(240)
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect();
+                format!(
+                    "- {} {} ({}): {}",
+                    task.public_id,
+                    task.tool,
+                    crate::fmt::tool_duration(task.started.elapsed()),
+                    description
+                )
+            })
+            .collect()
+    }
+
+    /// Capture pending collections before the next turn clears the turn's waits.
+    pub fn pending_collections(&self) -> Vec<u64> {
+        self.inner
+            .lock()
+            .unwrap()
+            .tasks
+            .values()
+            .filter(|task| task.awaited && Self::outstanding(task))
+            .map(|task| task.id)
+            .collect()
+    }
+
+    /// Does explicitly awaited work still need time? A script's live observer
+    /// counts even before its collection has returned a pending result.
+    pub fn has_background_waiters(&self, retained: &std::collections::BTreeSet<u64>) -> bool {
+        self.inner.lock().unwrap().tasks.values().any(|task| {
+            Self::outstanding(task) && (retained.contains(&task.id) || task.observers != 0)
+        })
+    }
+
     /// Take ownership of a tool's unfinished work and return its id.
     pub fn spawn(
         &self,
@@ -1484,6 +1535,9 @@ impl Tasks {
             task.observers += 1;
             id
         });
+        if id.is_some() {
+            self.changed();
+        }
         Observation {
             tasks: self.clone(),
             id,

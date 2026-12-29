@@ -463,9 +463,11 @@ foreground, rather than detachment with `&`, `nohup`, `disown`, or `setsid`, unl
 the user explicitly requests shell detachment. This applies to dev servers and
 jobs the user asks to start without waiting. The runtime tracks the job through
 its `future_id`; it runs until it ends, is cancelled, or loses its owner. A
-one-shot run waits for unfinished root tasks and delivers their completion
-notices as further turns ([lifecycle](lifecycle.md)). If a wait limit is
-configured, it stops what is left at the limit. For a service the user wants
+one-shot run delivers root task completion notices as further turns. By
+default it checks in once about work still running at turn end and bounds the
+remaining idle wait, except for work it is explicitly waiting on
+([lifecycle](lifecycle.md)). A configured wait limit skips the check-in and
+applies to all remaining tasks. For a service the user wants
 to keep running after the run, use local Bash's explicit `detach: true` instead.
 Ordinary dev servers used during a session remain owned background work. Where
 Bash offers `detach`, the `background` field description points to local

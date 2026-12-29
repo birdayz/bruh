@@ -215,7 +215,9 @@ impl ReadSettings {
 #[serde(default, deny_unknown_fields)]
 pub struct OneShotSettings {
     /// Seconds to wait for background tasks after the model goes idle.
-    /// `None` waits indefinitely; `Some(0)` stops them at the final answer.
+    /// `None` checks in once and starts a 600-second idle limit once no
+    /// explicitly awaited work remains.
+    /// Explicit values skip the check-in; `Some(0)` stops at the final answer.
     pub background_wait_secs: Option<u64>,
 }
 

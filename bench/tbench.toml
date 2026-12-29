@@ -173,6 +173,27 @@ arms = ["bruh-deepinfra-pinned", "bruh-deepinfra"]
 attempts = 10
 concurrency = 2
 
+# Build the pre-check-in control, then build the PR from a clean checkout:
+# BRUH_BUILD_REV=9fdb4eb9e94317369e1dd4b79bb585e0bcc31b1c BRUH_BUILD_PIN_ONLY=1 ./bench/build.sh
+# ./bench/build.sh
+[suites.hlb-di-tb-bg-wait]
+dataset = "hlb-tb21"
+tasks = ["compile-compcert", "caffe-cifar-10", "fix-ocaml-gc", "train-fasttext", "mcmc-sampling-stan", "rstan-to-pystan"]
+model = "deepseek/deepseek-ai/DeepSeek-V4.1-Flash"
+effort = "high"
+arms = ["bruh-deepinfra-bg-wait-baseline", "bruh-deepinfra"]
+attempts = 3
+concurrency = 2
+
+[suites.hlb-di-swe-bg-wait]
+dataset = "hlb-deepswe"
+tasks = ["abs-stepped-slices", "gql-incremental-graphql-delivery", "textual-kitty-key-phases"]
+model = "deepseek/deepseek-ai/DeepSeek-V4.1-Flash"
+effort = "high"
+arms = ["bruh-deepinfra-bg-wait-baseline", "bruh-deepinfra"]
+attempts = 3
+concurrency = 2
+
 [suites.hlb-di-swe-smoke]
 dataset = "hlb-deepswe"
 tasks = "@hlb:deep-swe:smoke"
@@ -241,6 +262,11 @@ kwargs = { config = { providers = { deepseek = { deepinfra = { base_url = "https
 agent = "bench.harbor.bruh_agent:Bruh"
 env = { BRUH_PROVIDER = "deepseek/deepinfra" }
 kwargs = { binary = "bench/dist/bruh-9f907b4b", config = { providers = { deepseek = { deepinfra = { base_url = "https://api.deepinfra.com/v1/openai", max_output_tokens = 393216 } } } } }
+
+[arms.bruh-deepinfra-bg-wait-baseline]
+agent = "bench.harbor.bruh_agent:Bruh"
+env = { BRUH_PROVIDER = "deepseek/deepinfra" }
+kwargs = { binary = "bench/dist/bruh-9fdb4eb9", config = { providers = { deepseek = { deepinfra = { base_url = "https://api.deepinfra.com/v1/openai", max_output_tokens = 393216 } } } } }
 
 [arms.opencode-deepinfra]
 # The calibration arm: OpenCode at the version and settings the board pinned

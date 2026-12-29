@@ -1563,6 +1563,7 @@ impl Host for InvocationHost {
                         done
                     }
                     WaitMode::Collect { tasks, id, limit } => {
+                        let _observer = tasks.observe(id);
                         let cutoff =
                             limit
                                 .zip(self.foreground_handoff)
