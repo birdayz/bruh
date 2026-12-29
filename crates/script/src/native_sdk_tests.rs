@@ -48,7 +48,7 @@ async fn task_sdk_uses_runtime_actions_and_respects_start_action_collisions() {
         ops: vec![
             Operation {
                 name: "tasks".into(),
-                input_schema: json!({"type":"object","properties":{"action":{"enum":["tail"]}}}),
+                input_schema: json!({"type":"object","properties":{"action":{"enum":["tail","collect"]}}}),
                 ..Operation::default()
             },
             Operation {
@@ -337,7 +337,11 @@ async fn script_only_mode_exposes_one_tool_and_runs_builtins_tasks_and_diffs_nat
         const peek = await bg.status();
         const bgOut = await bg.wait();
         const finite = await bash.start('printf partial; exit 7');
-        const recovered = tasks.get(JSON.parse(JSON.stringify(finite)));
+        const receipt = JSON.parse(JSON.stringify(finite));
+        const recovered = tasks.get(receipt);
+        if (typeof receipt.status !== 'string' || (await recovered.status()).id !== finite.id) {
+            throw new Error('task receipt did not round-trip its status');
+        }
         const firstResult = await recovered.result();
         const repeatedResult = await finite.result();
         if (firstResult.exitCode !== 7 || firstResult.stdout !== 'partial' ||

@@ -146,7 +146,15 @@
     if (!obj || typeof obj !== 'object' || typeof id !== 'string' || !named('tasks')) return obj;
     const add = (key, value) => { if (!own.call(obj, key)) hide(obj, key, value); };
     add('id', id);
-    add('status', () => call('tasks', { action: 'status', id }));
+    const status = () => call('tasks', { action: 'status', id });
+    // Runtime receipts include a status snapshot. Keep that string on the
+    // wire, while status() always asks the owner for the current state.
+    if (obj.future_id === id && typeof obj.status === 'string' &&
+        typeof obj.reason === 'string' && typeof obj.notification === 'string' && typeof obj.hint === 'string') {
+      const snapshot = obj.status;
+      hide(obj, 'status', status);
+      add('toJSON', () => ({ ...obj, status: snapshot }));
+    } else add('status', status);
     const collect = opts => call('tasks', taskCollectArgs(id, opts));
     add('collect', collect);
     add('wait', collect);
