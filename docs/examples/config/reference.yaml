@@ -121,6 +121,10 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>       # The gateway accepts this body size. bruh uses it for request fitting
 #>       # and compaction; the transport does not enforce it.
 #>       max_request_bytes: 8388608
+#>   deepseek:
+#>     long-replies:  # A separate instance for this model using the ambient key.
+#>       model: deepseek-flash
+#>       max_output_tokens: 393216  # Overrides 128000; still bounded by the advertised model limit.
 #> selection:  # Initial provider, model, and effort when not overridden on the CLI.
 #>   provider:  # Identity of the selected instance.
 #>     type: anthropic  # Compiled provider type.

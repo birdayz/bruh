@@ -80,6 +80,10 @@ gateway, accepts. It is written beside the kind's own settings and lowers the
 provider's own byte limit, never raises it; compaction and image fitting stay
 under the result.
 
+Where a provider exposes an output token limit, configure it under
+`providers.<kind>.<name>`; it is not a shared setting. See the owning provider's
+README for the key, default, and how the model limit constrains it.
+
 The remaining instance settings are opaque to the shared configuration schema and
 decoded by the owning provider's typed schema during startup. Null instance settings mean
 an empty settings object. Settings reject unknown keys, and explicitly selected

@@ -219,10 +219,17 @@ fn max_output_tokens_is_a_positive_integer() {
     }
 }
 
-/// A loopback host that answers `GET` with 404 (no catalog) and each `POST`
-/// with the next scripted response, reporting every `POST` body.
-fn scripted_host(responses: Vec<String>) -> (String, std::sync::mpsc::Receiver<serde_json::Value>) {
+/// A loopback host that serves an optional catalog on `GET` and reports
+/// each `POST` body before sending the next scripted response.
+fn scripted_host(
+    responses: Vec<String>,
+    catalog: Option<&str>,
+) -> (String, std::sync::mpsc::Receiver<serde_json::Value>) {
     use std::io::{BufRead, Read, Write};
+    let catalog = match catalog {
+        Some(body) => http("200 OK", "application/json", body),
+        None => http("404 Not Found", "application/json", "{}"),
+    };
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let (sent, seen) = std::sync::mpsc::channel();
@@ -250,7 +257,7 @@ fn scripted_host(responses: Vec<String>) -> (String, std::sync::mpsc::Receiver<s
                 let _ = sent.send(serde_json::from_slice(&body).unwrap_or_default());
                 responses.next().unwrap_or_default()
             } else {
-                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()
+                catalog.clone()
             };
             let _ = reader.into_inner().write_all(reply.as_bytes());
         }
@@ -268,14 +275,15 @@ fn http(status: &str, content_type: &str, body: &str) -> String {
 const WINDOW_REFUSAL: &str = r#"{"error":{"message":"This model configuration accepts at most 1048576 combined input and output tokens. However, your request has 700010 input tokens and asks for 393216 output tokens (1093226 tokens total). Please reduce the input length or requested output length.","type":"invalid_request_error"}}"#;
 
 async fn stream_against(responses: Vec<String>) -> (Result<Response>, Vec<serde_json::Value>) {
-    stream_with_limit(responses, Some(393_216)).await
+    stream_with_limit(responses, Some(393_216), None).await
 }
 
 async fn stream_with_limit(
     responses: Vec<String>,
     max_output_tokens: Option<u64>,
+    catalog: Option<&str>,
 ) -> (Result<Response>, Vec<serde_json::Value>) {
-    let (origin, seen) = scripted_host(responses);
+    let (origin, seen) = scripted_host(responses, catalog);
     let mut provider = DeepSeek::from_settings(Settings {
         base_url: Some(format!("{origin}/v1/openai")),
         api_key: Some("synthetic-key".into()),
@@ -345,16 +353,48 @@ async fn a_second_refusal_and_other_400s_are_terminal() {
     assert_eq!(bodies.len(), 1);
 }
 
+const COMPLETE_SSE: &str = concat!(
+    "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\n",
+    "data: [DONE]\n\n",
+);
+
 #[tokio::test]
-async fn a_window_refusal_without_a_limit_is_not_resent() {
+async fn the_default_budget_is_sent_and_removed_only_on_window_refusal() {
+    let refusal = r#"{"error":{"message":"This model's maximum context length is 1048576 tokens. However, you requested 1128000 tokens (1000000 in the messages, 128000 in the completion)."}}"#;
     let (result, bodies) = stream_with_limit(
-        vec![http("400 Bad Request", "application/json", WINDOW_REFUSAL)],
+        vec![
+            http("400 Bad Request", "application/json", refusal),
+            http("200 OK", "text/event-stream", COMPLETE_SSE),
+        ],
+        None,
         None,
     )
     .await;
-    assert!(result.is_err());
-    assert_eq!(bodies.len(), 1);
-    assert!(bodies[0].get("max_tokens").is_none());
+    result.unwrap();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0]["max_tokens"], 128_000);
+    assert!(bodies[1].get("max_tokens").is_none());
+}
+
+#[tokio::test]
+async fn configured_budgets_are_sent_up_to_the_catalog_limit() {
+    let catalog =
+        r#"{"data":[{"id":"deepseek-ai/DeepSeek-V4.1-Flash","max_output_tokens":65536}]}"#;
+    for (configured, expected) in [
+        (None, 65_536),
+        (Some(32_000), 32_000),
+        (Some(393_216), 65_536),
+    ] {
+        let (result, bodies) = stream_with_limit(
+            vec![http("200 OK", "text/event-stream", COMPLETE_SSE)],
+            configured,
+            Some(catalog),
+        )
+        .await;
+        result.unwrap();
+        assert_eq!(bodies.len(), 1);
+        assert_eq!(bodies[0]["max_tokens"], expected);
+    }
 }
 
 #[tokio::test]

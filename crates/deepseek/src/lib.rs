@@ -24,6 +24,8 @@ use futures_util::StreamExt;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.deepseek.com";
 pub const DEFAULT_MODEL: &str = "deepseek-v4-pro";
+/// Default per-request reply budget, including thinking. See the provider README.
+const DEFAULT_MAX_OUTPUT_TOKENS: u64 = 128_000;
 /// Used only when the catalog is unreachable or omits a model's window.
 const FALLBACK_WINDOW: u64 = 1_048_576;
 /// Used only when the catalog omits a model's efforts.
@@ -56,8 +58,8 @@ pub struct Settings {
     /// Headers sent on every completion request. A value may use
     /// `{conversation_id}`; see [`HeaderTemplates`].
     pub extra_headers: std::collections::BTreeMap<String, String>,
-    /// The reply limit sent as `max_tokens` for a model whose catalog entry
-    /// has no `max_output_tokens` (DeepInfra's catalog never has one).
+    /// Per-request `max_tokens`, including thinking. Defaults to 128,000;
+    /// the provider sends at most the model's advertised output limit.
     pub max_output_tokens: Option<u64>,
 }
 
@@ -82,7 +84,7 @@ pub struct DeepSeek {
     api_key: Option<String>,
     default_model: String,
     extra_headers: HeaderTemplates,
-    /// Sent when the catalog has no reply limit for the model.
+    /// An explicit instance budget in place of `DEFAULT_MAX_OUTPUT_TOKENS`.
     max_output: Option<u64>,
     models: tokio::sync::Mutex<Option<Vec<ModelEntry>>>,
 }
@@ -221,15 +223,20 @@ impl DeepSeek {
 
     /// Whether `model` takes images: from the catalog's `input_modalities`
     /// (or tags); where it says nothing, only Flash is known to. The reply
-    /// limit is the catalog's, else this instance's setting.
+    /// limit is the instance budget, clamped to the model limit when known.
     async fn shape(&self, model: &str) -> wire::Shape {
         let entry = self.model(model).await;
+        let budget = self.max_output.unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS);
         wire::Shape {
             vision: entry
                 .as_ref()
                 .and_then(|entry| entry.vision)
                 .unwrap_or_else(|| model.to_ascii_lowercase().contains("flash")),
-            max_output: entry.and_then(|entry| entry.max_output).or(self.max_output),
+            max_output: Some(
+                entry
+                    .and_then(|entry| entry.max_output)
+                    .map_or(budget, |limit| limit.min(budget)),
+            ),
         }
     }
 
@@ -704,9 +711,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_setting_fills_a_reply_limit_the_catalog_lacks() {
+    async fn reply_budget_is_bounded_by_the_catalog() {
         let mut provider = DeepSeek::new();
-        provider.max_output = Some(393_216);
         let entry = |id: &str, max_output| ModelEntry {
             id: id.into(),
             name: None,
@@ -718,18 +724,35 @@ mod tests {
         };
         *provider.models.lock().await = Some(vec![
             entry("deepseek-ai/DeepSeek-V4.1-Flash", None),
-            entry("deepseek-flash", Some(1000)),
+            entry("deepseek-flash", Some(393_216)),
+            entry("small-model", Some(1000)),
         ]);
+        for model in [
+            "deepseek-ai/DeepSeek-V4.1-Flash",
+            "deepseek-flash",
+            "unlisted",
+        ] {
+            assert_eq!(provider.shape(model).await.max_output, Some(128_000));
+        }
+        assert_eq!(provider.shape("small-model").await.max_output, Some(1000));
+
+        provider.max_output = Some(393_216);
         let shape = provider.shape("deepseek-ai/DeepSeek-V4.1-Flash").await;
         assert_eq!(shape.max_output, Some(393_216));
         // Silent catalog entry: the id decides, in any case.
         assert!(shape.vision);
         assert_eq!(
             provider.shape("deepseek-flash").await.max_output,
-            Some(1000)
+            Some(393_216)
         );
+        assert_eq!(provider.shape("small-model").await.max_output, Some(1000));
         assert_eq!(provider.shape("unlisted").await.max_output, Some(393_216));
-        assert_eq!(DeepSeek::new().shape("unlisted").await.max_output, None);
+
+        provider.max_output = Some(32_000);
+        assert_eq!(
+            provider.shape("deepseek-flash").await.max_output,
+            Some(32_000)
+        );
     }
 
     #[tokio::test]
@@ -790,8 +813,14 @@ mod tests {
         assert_eq!(options.default.as_deref(), Some("max"));
         assert_eq!(provider.context_window("deepseek-v4-pro").await, Some(1000));
         assert!(!provider.shape("deepseek-v4-pro").await.vision);
-        assert_eq!(provider.shape("deepseek-v4-pro").await.max_output, Some(4096));
-        assert_eq!(provider.shape("deepseek-flash").await.max_output, None);
+        assert_eq!(
+            provider.shape("deepseek-v4-pro").await.max_output,
+            Some(4096)
+        );
+        assert_eq!(
+            provider.shape("deepseek-flash").await.max_output,
+            Some(128_000)
+        );
         // Not in the catalog: only Flash is known to take images.
         assert!(provider.shape("deepseek-flash").await.vision);
     }

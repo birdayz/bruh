@@ -80,12 +80,17 @@ is inferred for other routes or model IDs.
 
 ## Output limit
 
-Each request sends the catalog's `max_output_tokens` for the model as
-`max_tokens` (393,216 for `deepseek-flash`, observed 2026-12-19); without it the
-API cuts a reply at 65,536 tokens, which a long stretch of thinking reaches.
-Where the catalog has none for the model (DeepInfra's never does), the
-instance's `max_output_tokens` setting is sent; without either, the host's
-default applies.
+The request sends `max_tokens`, including thinking and visible output. The
+budget defaults to 128,000 tokens. This leaves room for long reasoning while
+limiting how much one reply can spend before it has to produce usable output.
+
+Set `providers.deepseek.<name>.max_output_tokens` to a positive integer to
+replace the default for that instance, including to request the full model
+budget. The request never asks for more than the model's advertised
+`max_output_tokens` (393,216 for `deepseek-flash`, observed 2026-12-19). If the
+catalog lacks that field (as on DeepInfra), the instance budget is sent as-is.
+The host may still impose a lower limit. To set a different budget for one
+model, give it a named instance with that model and budget.
 
 A host may refuse a request whose input plus `max_tokens` passes the window
 (DeepInfra: `400`, "accepts at most N combined input and output tokens",

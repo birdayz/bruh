@@ -129,6 +129,7 @@ fn configuration_examples_cover_and_validate_shared_provider_settings() {
                 // without running the constructors or accessing credentials.
                 match kind.as_str() {
                     "anthropic" => decode_settings::<bruh_anthropic::Settings>(own).map(drop),
+                    "deepseek" => decode_settings::<bruh_deepseek::Settings>(own).map(drop),
                     "openai-compat" => {
                         decode_settings::<bruh_openai_compat::Settings>(own).map(drop)
                     }
