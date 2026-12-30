@@ -695,6 +695,39 @@ async fn promise_all_over_several_agents_and_asking_one_again() {
 }
 
 #[tokio::test]
+async fn a_timed_handoff_returns_the_script_receipt_and_keeps_its_awaited_answer() {
+    let args = serde_json::json!({
+        "source": "return await agents.spawn({name: 'helper', wait: true, task: 'Work.'});",
+        "background_after_ms": 20,
+        "timeout_ms": 30000,
+    });
+    let (provider, mut rounds) = Gated::new(
+        serde_json::json!([
+            {"calls": [{"id": "fg", "name": "script", "args": args.to_string()}]},
+            {"text": "Waiting."},
+            {"agent": "helper", "text": "Work done."},
+            collect("c1", "fg"),
+            {"text": "done"},
+        ]),
+        &["helper"],
+    );
+    let mut s = scripted(provider.clone(), bruh_script::Limits::default());
+    let (tx, _rx) = bruh_core::event::channel();
+    tokio::time::timeout(Duration::from_secs(10), s.root.run("go", &tx))
+        .await
+        .expect("foreground did not hand off")
+        .unwrap();
+    let task = task_of(&s, "fg");
+    entered(&mut rounds, "helper").await;
+    provider.open("helper");
+    finished(&s, task).await;
+    idle(&s.agents).await;
+    s.root.run_pending(&tx).await.unwrap();
+    assert_eq!(script_value(&s.root, "c1"), "Work done.");
+    assert!(replies_anywhere(&s).is_empty());
+}
+
+#[tokio::test]
 async fn a_background_script_awaits_longer_than_the_foreground_default() {
     // Without `timeout_ms` the foreground script gets 10 s and the background
     // script gets 60 s. The foreground budget includes interpreter startup,

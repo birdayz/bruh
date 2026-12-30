@@ -1627,6 +1627,33 @@ async fn bootstrap_tokens_in_tool_descriptions_do_not_break_scripts() {
     );
 }
 
+#[test]
+fn script_advertises_separate_foreground_and_execution_limits() {
+    use bruh_core::tool::Tool as _;
+
+    let tool = TypeScriptTool::default();
+    let schema = tool.definition().parameters;
+    let fields = &schema["properties"];
+    assert_eq!(fields["background_after_ms"]["minimum"], 0);
+    assert_eq!(fields["timeout_ms"]["minimum"], 1);
+    let coordinator = tool.coordinator().unwrap();
+    let wait = |args: Value| coordinator.background_after(&args);
+    assert_eq!(wait(json!({})).unwrap(), Some(Duration::from_secs(120)));
+    assert_eq!(
+        wait(json!({"background_after_ms": 30, "timeout_ms": 90})).unwrap(),
+        Some(Duration::from_millis(30))
+    );
+    for args in [
+        json!({"background_after_ms": 0}),
+        json!({"background": true, "background_after_ms": 30}),
+        json!({"timeout_ms": 500}),
+        json!({"background_after_ms": 30, "timeout_ms": 30}),
+    ] {
+        assert_eq!(wait(args).unwrap(), None);
+    }
+    assert!(wait(json!({"background_after_ms": -1})).is_err());
+}
+
 #[tokio::test]
 async fn timeout_ms_replaces_default_up_to_task_maximum() {
     use bruh_core::execution::Coordinator as _;

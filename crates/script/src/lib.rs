@@ -288,6 +288,26 @@ pub(crate) fn sdk_namespaces(operations: &[Operation]) -> std::collections::BTre
 }
 #[async_trait::async_trait]
 impl bruh_core::execution::Coordinator for TypeScriptEngine {
+    fn background_after(&self, args: &Value) -> Result<Option<Duration>, String> {
+        let wait = match args.get("background_after_ms") {
+            None => bruh_core::tool::FOREGROUND_WAIT,
+            Some(value) => Duration::from_millis(
+                value
+                    .as_u64()
+                    .ok_or("background_after_ms must be a non-negative integer")?,
+            ),
+        };
+        if wait.is_zero()
+            || args[bruh_core::tool::BACKGROUND_ARG] == true
+            || args["timeout_ms"]
+                .as_u64()
+                .is_some_and(|ms| Duration::from_millis(ms) <= wait)
+        {
+            return Ok(None);
+        }
+        Ok(Some(wait))
+    }
+
     fn describe_nested(&self, operations: &[Operation]) -> String {
         discovery::nested_pointer(operations)
     }

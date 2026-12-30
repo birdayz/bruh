@@ -109,34 +109,33 @@ impl Batch {
             }
         }
 
-        let done = match (collection, yield_after) {
-            (Some(wait), _) => wait.await,
-            (None, None) if yield_for_input => {
-                tokio::select! {
-                    biased;
-                    done = tasks.wait_result(id) => done,
-                    _ = self.inbox.wait_for_human() => {
-                        // The operation (including its continuation) keeps its
-                        // identity. Only its foreground observation ends here.
-                        cancellation.armed = false;
-                        waiting.preparing();
-                        return tasks.promote_with_reason(id, "human input arrived; work continues in the background");
-                    }
+        let done = if let Some(wait) = collection {
+            wait.await
+        } else if !yield_for_input && yield_after.is_none() {
+            tasks.wait_result(id).await
+        } else {
+            tokio::select! {
+                biased;
+                done = tasks.wait_result(id) => done,
+                _ = self.inbox.wait_for_human(), if yield_for_input => {
+                    cancellation.armed = false;
+                    waiting.preparing();
+                    return tasks.promote_with_reason(id, "human input arrived; work continues in the background");
                 }
-            }
-            (None, None) => tasks.wait_result(id).await,
-            (None, Some(after)) => {
-                let remaining = after.saturating_sub(started.elapsed());
-                tokio::select! {
-                    done = tasks.wait_result(id) => done,
-                    _ = tokio::time::sleep(remaining) => {
-                        // Not finished (running, or still queued for a slot):
-                        // hand it to the background rather than stop it, and
-                        // tell the model so.
-                        cancellation.armed = false;
-                        waiting.preparing();
-                        return moved_to_background(tasks.promote(id), after);
+                after = async {
+                    let after = yield_after.expect("timed handoff");
+                    tokio::time::sleep(after.saturating_sub(started.elapsed())).await;
+                    after
+                }, if yield_after.is_some() => {
+                    cancellation.armed = false;
+                    waiting.preparing();
+                    if yield_for_input {
+                        return tasks.promote_with_reason(id, &format!(
+                            "foreground wait ended after {}; the same work continues in the background with its original deadline. Do not start it again",
+                            crate::fmt::tool_duration(after)
+                        ));
                     }
+                    return moved_to_background(tasks.promote(id), after);
                 }
             }
         };
