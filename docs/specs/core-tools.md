@@ -502,6 +502,15 @@ callers (`script`), `list` and `cancel` also carry structured JSON values via
 `Done::with_value` while keeping compact text for direct model responses.
 `status` and pending `collect` return JSON in both modes.
 
+For a running local Bash command, `status` and structured `list` entries include
+`pid` and `pgid` while bruh waits for the shell. The shell leads its process
+group, so these numbers match; its workers can have different PIDs. A script's
+entry reports the pair when it has exactly one such live awaited command.
+Explicit background jobs report their own IDs, not the script's. Omit unknown
+IDs, including for remote and elevated commands, withheld live output and
+queued or completed work. These are snapshots, not handles: use `cancel` to
+stop work, since the OS can reuse IDs.
+
 `tasks tail` takes a task ID and an optional `lines` count (default 40, range
 1–200). It returns the most recent retained live output from a visible task,
 without waiting for it, taking its result or changing completion delivery. It is

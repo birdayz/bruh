@@ -731,7 +731,11 @@ impl Tool for Bash {
                     let stdout = child.stdout.take();
                     let stderr = child.stderr.take();
                     run_bounded(
-                        Waiter::Child(child),
+                        if elevated {
+                            Waiter::Broker(child)
+                        } else {
+                            Waiter::Child(child)
+                        },
                         group,
                         stdout,
                         stderr,
@@ -940,6 +944,8 @@ const COPY_DRAIN: Duration = Duration::from_secs(60);
 /// supervisor of an earlier run of the call, which is not.
 enum Waiter {
     Child(tokio::process::Child),
+    /// Never report the elevation broker as the shell.
+    Broker(tokio::process::Child),
     /// `pgid` is the supervisor's process group while it still runs, and
     /// `dir` its spool, where its exit status appears.
     Adopted {
@@ -953,7 +959,7 @@ impl Waiter {
     /// was killed.
     async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
         match self {
-            Waiter::Child(child) => child.wait().await,
+            Waiter::Child(child) | Waiter::Broker(child) => child.wait().await,
             #[cfg(unix)]
             Waiter::Adopted { pgid, dir } => {
                 use std::os::unix::process::ExitStatusExt;
@@ -1322,6 +1328,11 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
         crate::task::output::Stream::Stderr,
     );
 
+    // process_group(0) makes the shell both the process and group leader.
+    let leader = match child {
+        Waiter::Broker(_) => None,
+        _ => group.pgid(),
+    };
     let mut timed_out = false;
     // Scoped, so the borrow of `child` ends with the race and the output-cap
     // path below can still reap it.
@@ -1330,6 +1341,7 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
             let captures = async { tokio::join!(cap_out, cap_err) };
             tokio::pin!(captures);
             let status = async {
+                let _live = leader.and_then(crate::task::output::live_shell);
                 tokio::select! {
                     res = child.wait() => Some(res),
                     _ = exceeded_notify.notified() => None,
@@ -1471,7 +1483,7 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
         .filter(|_| !timed_out && !hit_cap)
         .and_then(|code| u32::try_from(code).ok());
     let settle = |done: Done, stdout: String, stderr: String| match exit_code {
-        Some(code) => done.with_shell_result(code, stdout, stderr),
+        Some(code) => done.with_shell_result_from(code, stdout, stderr, leader),
         None => done,
     };
 
@@ -1794,6 +1806,15 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     const MATCH_ANCESTORS: &str = "";
 
+    // Check the process metadata separately from the deterministic result.
+    fn check_shell_ids(mut out: Done) -> Done {
+        let fields = out.value.as_deref_mut().unwrap().as_object_mut().unwrap();
+        let pid = fields.remove("pid").unwrap();
+        assert!(pid.as_u64().unwrap() > 1);
+        assert_eq!(fields.remove("pgid"), Some(pid));
+        out
+    }
+
     fn process_search_script() -> String {
         let marker = format!("bruh-shell-search-{}", uuid::Uuid::new_v4());
         format!(
@@ -1941,6 +1962,7 @@ mod tests {
                 json!({ "command": command, "background": background }),
             )
             .await;
+            let out = check_shell_ids(out);
             assert_eq!(
                 out.value.as_deref(),
                 Some(
@@ -2109,7 +2131,7 @@ mod tests {
             }
         ));
         assert_eq!(
-            work.await,
+            check_shell_ids(work.await),
             Done::ok("foreground").with_shell_result(0, "foreground".into(), String::new())
         );
     }
@@ -2583,14 +2605,14 @@ mod tests {
         assert!(out.is_error);
         assert_eq!(out.text, "out\nerr\n(exit 3)");
         assert_eq!(
-            out.code_value(false),
+            check_shell_ids(out).code_value(false),
             Ok(json!({"exitCode": 3, "stdout": "out\n", "stderr": "err\n"}))
         );
 
         let out = run(&Bash::default(), &ctx, json!({ "command": "printf '{\"a\":1}'" })).await;
         assert!(!out.is_error);
         assert_eq!(
-            out.code_value(false),
+            check_shell_ids(out).code_value(false),
             Ok(json!({"exitCode": 0, "stdout": "{\"a\":1}", "stderr": ""}))
         );
     }

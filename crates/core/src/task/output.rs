@@ -119,6 +119,7 @@ pub struct Read {
 
 #[derive(Default)]
 struct Log {
+    shell_leaders: Vec<i32>,
     head: Vec<Chunk>,
     head_bytes: usize,
     tail: VecDeque<Chunk>,
@@ -241,6 +242,33 @@ fn last_lines(text: &str, lines: usize) -> &str {
         .map_or(text, |(at, _)| &text[at + 1..])
 }
 
+/// A shell is live only until its wait ends, even if its pipes are still
+/// draining. Dropping the wait on cancellation clears the ID too.
+pub(crate) struct LiveShell {
+    output: Arc<Output>,
+    pid: i32,
+}
+
+pub(crate) fn live_shell(pid: i32) -> Option<LiveShell> {
+    let mut output = current()?;
+    // An awaited call has no public handle: its script is what can be
+    // inspected. Explicit jobs have their own handle even inside a script.
+    if output.awaited
+        && let Some(parent) = output.parent.as_ref().and_then(Weak::upgrade)
+    {
+        output = parent;
+    }
+    output.log.lock().unwrap().shell_leaders.push(pid);
+    Some(LiveShell { output, pid })
+}
+
+impl Drop for LiveShell {
+    fn drop(&mut self) {
+        let mut log = self.output.log.lock().unwrap();
+        log.shell_leaders.retain(|pid| *pid != self.pid);
+    }
+}
+
 /// One operation's output so far.
 pub struct Output {
     log: Mutex<Log>,
@@ -248,6 +276,7 @@ pub struct Output {
     /// Weak: a child that outlives its parent's entry must not keep its
     /// output alive.
     parent: Option<Weak<Output>>,
+    awaited: bool,
     changes: tokio::sync::watch::Sender<()>,
 }
 
@@ -264,7 +293,19 @@ impl std::fmt::Debug for Output {
 impl Output {
     /// A new output, also written to the current operation's if there is one.
     pub fn new() -> Arc<Self> {
+        Self::for_task(false)
+    }
+
+    pub(super) fn shell_leader(&self) -> Option<i32> {
+        match self.log.lock().unwrap().shell_leaders.as_slice() {
+            [pid] => Some(*pid),
+            _ => None,
+        }
+    }
+
+    pub(super) fn for_task(awaited: bool) -> Arc<Self> {
         Arc::new(Self {
+            awaited,
             log: Mutex::default(),
             parent: current().map(|parent| Arc::downgrade(&parent)),
             changes: tokio::sync::watch::channel(()).0,
@@ -501,6 +542,31 @@ mod tests {
         // Resuming inside a two-byte char starts at the next one.
         let from = HEAD as u64;
         assert_eq!(text(&output.read(from)), "éé");
+    }
+
+    #[tokio::test]
+    async fn only_a_single_awaited_shell_identifies_the_script() {
+        let script = Output::new();
+        let first = script.scope(async { Output::for_task(true) }).await;
+        let second = script.scope(async { Output::for_task(true) }).await;
+        let job = script.scope(async { Output::new() }).await;
+        let _job = job.scope(async { live_shell(10) }).await;
+        assert_eq!(job.shell_leader(), Some(10));
+        assert_eq!(script.shell_leader(), None);
+        let one = first.scope(async { live_shell(11) }).await;
+        assert_eq!(script.shell_leader(), Some(11));
+        let two = second.scope(async { live_shell(12) }).await;
+        assert_eq!(script.shell_leader(), None);
+        drop(one);
+        assert_eq!(script.shell_leader(), Some(12));
+        drop(two);
+        assert_eq!(script.shell_leader(), None);
+        assert!(
+            first
+                .scope(withhold(async { live_shell(13) }))
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]

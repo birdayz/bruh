@@ -1839,12 +1839,28 @@ impl Done {
     /// text: `{exitCode, stdout, stderr}`. Only for a status the shell itself
     /// exited with; a nonzero one on a failed result makes the failure data
     /// for code (see [`Done::code_value`]), not a rejection.
-    pub fn with_shell_result(mut self, exit_code: u32, stdout: String, stderr: String) -> Self {
-        self.value = Some(Box::new(serde_json::json!({
+    pub fn with_shell_result(self, exit_code: u32, stdout: String, stderr: String) -> Self {
+        self.with_shell_result_from(exit_code, stdout, stderr, None)
+    }
+
+    /// A known local shell was started as its own process group leader.
+    pub(crate) fn with_shell_result_from(
+        mut self,
+        exit_code: u32,
+        stdout: String,
+        stderr: String,
+        leader: Option<i32>,
+    ) -> Self {
+        let mut value = serde_json::json!({
             "exitCode": exit_code,
             "stdout": stdout,
             "stderr": stderr,
-        })));
+        });
+        if let Some(pid) = leader {
+            value["pid"] = pid.into();
+            value["pgid"] = pid.into();
+        }
+        self.value = Some(Box::new(value));
         self.shell_exit = std::num::NonZeroU32::new(exit_code)
             .filter(|_| self.is_error)
             .map(ShellExit::Known);

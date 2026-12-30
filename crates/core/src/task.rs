@@ -148,7 +148,7 @@ impl Task {
         let args = serde_json::from_str::<serde_json::Value>(&self.args)
             .unwrap_or_else(|_| serde_json::Value::String(self.args.clone()));
         let finished = !is_open(self.state);
-        serde_json::json!({
+        let mut entry = serde_json::json!({
             "id": self.public_id,
             "tool": self.tool,
             "state": self.state.to_string(),
@@ -156,7 +156,17 @@ impl Task {
             "collected": finished && self.state != State::Cancelled && self.result.is_none(),
             "elapsed_ms": elapsed_ms,
             "args": args,
-        })
+        });
+        if self.state == State::Running
+            && let Some(pid) = self
+                .output
+                .as_ref()
+                .and_then(|output| output.shell_leader())
+        {
+            entry["pid"] = pid.into();
+            entry["pgid"] = pid.into();
+        }
+        entry
     }
 }
 
@@ -1265,7 +1275,7 @@ impl Tasks {
         let service = is_service(&tool, &args);
         // Created here, where the admitting operation is still current, so a
         // nested call's output reaches its parent's too.
-        let output = output::Output::new();
+        let output = output::Output::for_task(matches!(pool, Pool::Awaited(_)));
         let journal = origin
             .journal
             .unwrap_or_else(crate::process::Journal::current);

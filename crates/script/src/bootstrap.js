@@ -945,7 +945,10 @@
     const shellResult = (value, local) => {
       if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
       const fields = keys(value);
-      if (fields.length !== 3 || !['exitCode', 'stdout', 'stderr'].every(k => fields.includes(k))) return value;
+      if (!['exitCode', 'stdout', 'stderr'].every(k => fields.includes(k)) ||
+          fields.some(k => !['exitCode', 'stdout', 'stderr', 'pid', 'pgid'].includes(k))) return value;
+      // Historical IDs are available to code without changing printed results.
+      for (const k of ['pid', 'pgid']) if (fields.includes(k)) hide(value, k, value[k]);
       if (local) {
         value.stdout = unspill(value.stdout);
         value.stderr = unspill(value.stderr);
@@ -1408,14 +1411,14 @@
     write: [['write', '(path: string, content: string): Promise<string>', 'Create or overwrite a file.'],
       ['write.json', '(path: string, value: unknown, opts?: { indent?: number }): Promise<string>', 'Write a value as JSON.']],
     edit: [['edit', '(path: string, oldText: string, newText: string, opts?: { all?: boolean }): Promise<string>', 'Replace exact text in a file; edit(path, [[old, new], ...]) applies several in order.']],
-    bash: [['bash', '(command: string, opts?: { timeoutMs?: number; background?: boolean; detach?: boolean }): Promise<{ exitCode: number; stdout: string; stderr: string }>', 'Run a shell command. A nonzero exit is data, not a rejection: check exitCode. Its string form is stdout. Rejects only without an exit status: refusal, timeout, signal. bash\x60cmd $' + '{x}\x60 shell-quotes interpolations.'],
+    bash: [['bash', '(command: string, opts?: { timeoutMs?: number; background?: boolean; detach?: boolean }): Promise<{ exitCode: number; stdout: string; stderr: string; pid?: number; pgid?: number }>', 'Run a shell command. Local pid and pgid are historical. A nonzero exit is data, not a rejection: check exitCode. Its string form is stdout. Rejects only without an exit status: refusal, timeout, signal. bash\x60cmd $' + '{x}\x60 shell-quotes interpolations.'],
       ['bash.bg', '(command: string, opts?: BashJobOptions): Promise<TaskReceipt>', 'Legacy background launch; see bash.start.'],
-      ['bash.start', '(command: string, opts?: BashJobOptions): Promise<TaskReceipt<BashResult>>', 'Start a finite job; await job.result() for the shell result.'],
+      ['bash.start', '(command: string, opts?: BashJobOptions): Promise<TaskReceipt<BashResult>>', 'Start a finite job; await job.status() for live local pid and pgid when known, job.result() for the shell result.'],
       ['bash.service', '(command: string, opts?: BashServiceOptions): Promise<TaskReceipt<BashResult>>', 'Start a session-owned local process; use job.tail(lines?) and job.cancel().']],
     tasks: [['tasks.get', '(id: TaskTarget): TaskHandle', 'Reconstruct a handle in the same agent: job.result(), job.status(), job.tail(lines?), job.cancel(). Also tasks.handle.'],
       ['tasks.handle', '(id: TaskTarget): TaskHandle', 'Alias for tasks.get.'],
-      ['tasks.list', '(): Promise<TaskHandle[]>', 'Background tasks of this agent.'],
-      ['tasks.status', '(id: string): Promise<{ id: string; state: string }>', 'One task\'s state.'],
+      ['tasks.list', '(): Promise<(TaskHandle & TaskStatus)[]>', 'Background tasks of this agent.'],
+      ['tasks.status', '(id: string): Promise<{ id: string; state: string; pid?: number; pgid?: number }>', 'One task\'s state and live local shell IDs when known.'],
       ['tasks.collect', '(id: string, opts?: { now?: boolean; waitMs?: number }): Promise<unknown>', 'Wait for a task and return its result (also tasks.wait).'],
       ['tasks.cancel', '(id: string): Promise<unknown>', 'Stop a task.'],
       ['tasks.start', '(fn: string | ToolHandle, args?: object): Promise<TaskReceipt>', 'Start an operation that advertises background execution.']],

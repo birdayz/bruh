@@ -502,7 +502,7 @@ async fn task_handle_reconstructs_real_bash_work_across_scripts() {
         .unwrap();
     let launch = r#"
         const job = await bash.start(
-            "printf 'waiting\\n'; while [ ! -f release ]; do sleep 0.02; done; printf done; exit 7",
+            "echo $$ > leader; printf 'waiting\\n'; while [ ! -f release ]; do sleep 0.02; done; printf done; exit 7",
             {timeoutMs: 10000},
         );
         await write('job-id', job.id);
@@ -518,8 +518,18 @@ async fn task_handle_reconstructs_real_bash_work_across_scripts() {
             if (!output.includes('waiting')) await sleep(20);
         }
         if (!output.includes('waiting')) throw new Error('no live Bash output');
+        const pid = Number(await read.text('leader'));
+        const live = await job.status();
+        const listed = (await tasks.list()).find(t => t.id === job.id);
+        if (!(pid > 1) || live.pid !== pid || live.pgid !== pid || listed?.pid !== pid || listed.pgid !== pid) {
+            throw new Error('wrong live shell IDs: ' + JSON.stringify({pid, live, listed}));
+        }
         await write('release', 'go');
         const result = await job.result();
+        const done = await job.status();
+        if (result.pid !== pid || result.pgid !== pid || 'pid' in done || 'pgid' in done) {
+            throw new Error('wrong historical IDs: ' + JSON.stringify({pid, result, done}));
+        }
         if (result.exitCode !== 7 || result.stdout !== 'waiting\ndone') {
             throw new Error('wrong Bash result: ' + JSON.stringify(result));
         }
@@ -677,6 +687,10 @@ async fn bash_resolves_the_exit_status_and_both_streams() {
         const json = JSON.parse((await bash(`printf '{"n":[1,2]}'`)).stdout);
         const unparsed = await bash(`printf '[1]'`);
         const dir = await bash('pwd');
+        const shell = await bash('echo $$');
+        if (shell.pid !== Number(shell.stdout) || shell.pgid !== shell.pid || !(failed.pid > 1)) {
+            throw new Error('missing shell IDs');
+        }
         const chained = await bash`printf '%s' ${dir.stdout.trim()} | wc -c`;
         const rejected = async f => { try { await f(); return null; } catch (e) { return e.message; } };
         const bigOut = await bash('head -c 100000 /dev/zero | tr "\\0" o; echo tail >&2; exit 5');
