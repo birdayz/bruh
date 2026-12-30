@@ -187,10 +187,16 @@ finding list, and a review only for new inline findings. It hides nothing.
   when no reviewer has its rule.
 - **While a run works** (`execute` with `post: true`): the summary shows the run's checklist,
   spend so far and the history, and holds it with `<!-- bruh-code-review live run=<id>
-  since=<unix> -->`, refreshed with every update; the first update sets `pending` on the
-  reviewed head. Another run that finds the summary held, written within the hold limit
-  (default two hours, `Hold`), waits (polling) until it is released, then holds it itself.
-  A hold not refreshed within the limit is a gone run's and is ignored.
+  since=<unix> -->`; the first update sets `pending` on the reviewed head. Another run that
+  finds the summary held, written within the hold limit (default two hours, `Hold`), waits
+  until it is released, then holds it itself. It polls that one comment, after 30 s and then
+  backing off to 2 min. A hold not refreshed within the limit is a gone run's and is ignored.
+  - **Progress updates** (GitHub). The first one reads the PR and keeps the summary's node
+    id in `status.json`. A later one does nothing within 60 s of the last edit. After that
+    it skips an edit that would change only times and spend, unless a quarter of the hold
+    limit has passed; otherwise it reads that one comment (to keep its history, and to wait
+    if another run holds it) and edits it. A deleted summary is created again. The post at
+    the end writes the last state whatever the throttle skipped.
 - **Post** (end of `execute`, or `review.post`): refuse a stale head first — nothing is
   posted, no status set, no thread changed; a summary this run holds is released, saying
   the review was not posted. Otherwise wait out another run's hold and take it, delete any
@@ -230,12 +236,25 @@ finding list, and a review only for new inline findings. It hides nothing.
   the hold sets `error` and says so in the summary. A run's `status.json` marks it done, so
   a late progress update leaves the outcome alone. `--allow-stale` (library only) posts the
   summary and the reviewed commit's status, no review and no thread change.
-- **Calls.** On GitHub — REST: `GET pulls/{n}`, `pulls/{n}/files`, `pulls/{n}/reviews`,
-  `issues/{n}/comments`; `POST pulls/{n}/reviews`, `issues/{n}/comments`,
-  `pulls/{n}/comments/{id}/replies`, `statuses/{sha}`; `PATCH issues/comments/{id}`;
-  `DELETE issues/comments/{id}` (a duplicate summary). GraphQL: the review-threads query and
-  `resolveReviewThread`. The token needs
-  `pull-requests: write` and `statuses: write` (Actions' `GITHUB_TOKEN` can have both).
+- **Calls.** On GitHub everything is GraphQL except the commit status: GraphQL has no
+  mutation for one, so `POST statuses/{sha}` stays REST, at most twice per run (`pending`,
+  then the outcome). The token needs `pull-requests: write` and `statuses: write`
+  (Actions' `GITHUB_TOKEN` can have both).
+  - **Read.** One query returns the PR's node id, head and base, the issue comments, the
+    reviews, the review threads and `rateLimit`. Only connections with more pages are asked
+    again. Planning asks for the threads alone.
+  - **Write.** `addComment`, `updateIssueComment`, `deleteIssueComment`,
+    `addPullRequestReview` (event `COMMENT`, `threads`), and per finished thread one request
+    with `addPullRequestReviewThreadReply` and `resolveReviewThread`.
+  - **Commentable lines.** GraphQL has no file patches, so they come from local git: the
+    diff of the merge base of the PR's base and head with the head, rename aware, three
+    lines of context. Only when those commits are not available locally does REST
+    `GET pulls/{n}/files` answer.
+  - **Rate limits.** A rate-limit answer (REST 403 or 429, GraphQL `RATE_LIMITED`, primary
+    or secondary) is an error that names the limit and when it resets; nothing is retried.
+    A commit status refused for that reason only warns: the summary and review stand, and
+    the status stays missing or `pending`. With fewer than 200 GraphQL points left,
+    progress edits are skipped (the hold is still refreshed, and the outcome still posted).
   On GitLab — REST API v4 under `/api/v4/projects/:id`: `GET merge_requests/{iid}`,
   `merge_requests/{iid}/diffs`, `merge_requests/{iid}/notes`,
   `merge_requests/{iid}/discussions`; `POST merge_requests/{iid}/notes`,
