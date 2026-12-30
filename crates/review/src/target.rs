@@ -431,6 +431,61 @@ pub(crate) fn parse_numstat(out: &str) -> Result<Vec<FileChange>, String> {
     Ok(files)
 }
 
+/// The patch of each of `paths` that the change from the merge base of `base` and `head`
+/// touches, rename aware, with GitHub's three lines of context; `None` when those commits
+/// are not in the repository at `root`.
+pub(crate) fn local_patches(
+    root: Option<&Path>,
+    base: &str,
+    head: &str,
+    paths: &[&str],
+) -> Option<Vec<(String, String)>> {
+    let base = git(root, &["merge-base", base, head]).ok()?;
+    let base = base.trim();
+    let renames = git(
+        root,
+        &[
+            "diff",
+            "--numstat",
+            "-z",
+            "--find-renames",
+            "--no-relative",
+            base,
+            head,
+        ],
+    )
+    .ok()?;
+    let changes = parse_numstat(&renames).ok()?;
+    let mut patches = Vec::new();
+    for change in changes
+        .iter()
+        .filter(|c| paths.contains(&c.path.as_str()))
+    {
+        let specs: Vec<String> = change
+            .paths()
+            .map(|p| format!(":(top,literal){p}"))
+            .collect();
+        let mut args = vec![
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-relative",
+            "--find-renames",
+            "--diff-algorithm=myers",
+            "--indent-heuristic",
+            "--unified=3",
+            "--inter-hunk-context=0",
+            base,
+            head,
+            "--",
+        ];
+        args.extend(specs.iter().map(String::as_str));
+        patches.push((change.path.clone(), git(root, &args).ok()?));
+    }
+    Some(patches)
+}
+
 /// The command a reviewer runs to read its scope, with both names of each rename.
 pub(crate) fn diff_command(t: &Target, paths: &[String]) -> String {
     let mut cmd = format!("git diff {} --find-renames", diff_args(t).join(" "));

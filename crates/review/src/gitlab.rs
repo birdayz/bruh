@@ -663,7 +663,7 @@ impl GitLabClient {
 pub(crate) fn gitlab_error(e: CallError) -> Error {
     match e {
         CallError::Api { status, body } => Error::from(format!("GitLab API {status}: {body}")),
-        CallError::Other(m) => Error::from(m),
+        other => other.into(),
     }
 }
 
@@ -922,6 +922,7 @@ pub(crate) async fn list_mr_comments(
             id: n.id,
             body: n.body,
             html_url: note_url(web_url, project, &g.api, mr, n.id),
+            ..IssueComment::default()
         })
         .collect())
 }
@@ -945,6 +946,7 @@ pub(crate) async fn put_mr_summary(
                 return Ok(Comment {
                     id: n.id,
                     html_url: note_url(web_url, project, &g.api, mr, n.id),
+                    ..Comment::default()
                 });
             }
             Err(CallError::Api { status: 404, .. }) => {}
@@ -959,6 +961,7 @@ pub(crate) async fn put_mr_summary(
     Ok(Comment {
         id: n.id,
         html_url: note_url(web_url, project, &g.api, mr, n.id),
+        ..Comment::default()
     })
 }
 
@@ -1102,7 +1105,6 @@ pub(crate) fn bruh_gitlab_threads(
         out.push(BruhThread {
             id: d.id,
             comment: first.id.to_string(),
-            comment_id: first.id,
             url: note_url(web_url, project, api, mr, first.id),
             resolved,
             outdated: false,

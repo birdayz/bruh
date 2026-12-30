@@ -18,17 +18,19 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::github::{
-    CallError, Client, CommitStatus, GitHub, PostedReview, PrFile, Pull, RESOLVE_MUTATION,
-    ReplyComment, ReviewComment, THREADS_QUERY, Thread, badge, build_review, commentable,
-    each_page, env_repository, fenced_text, finding_text, github, inline_comment, is_bruh_review,
-    markdown_details, neutralize, parse_finding_marker, repo_for, review_marker,
+    ADD_COMMENT_MUTATION, ADD_REVIEW_MUTATION, AddedComment, AddedReview, CallError, Client,
+    CommitStatus, DELETE_COMMENT_MUTATION, FINISH_THREAD_MUTATION, FinishedThread, GitHub, PrFile,
+    PullRequest, ReviewComment, ReviewRequest, Thread, UPDATE_COMMENT_MUTATION, UpdatedComment,
+    Want, badge, build_review, commentable, env_repository, fenced_text, finding_text, github,
+    inline_comment, is_bruh_review, markdown_details, neutralize, parse_finding_marker,
+    read_comment, read_pull_request, repo_for, review_marker,
 };
 use crate::json::{nullable, to_vec_indent};
 use crate::model::{Finding, Report, Run, short};
 use crate::report::{carried_note, one_line};
 use crate::spend::Usage;
 use crate::status::{StatusFile, live_body};
-use crate::target::hex;
+use crate::target::{hex, local_patches};
 use crate::{Error, Result, gofmt, read_file, read_json, write_json};
 
 /// Ends the summary comment.
@@ -43,9 +45,10 @@ const FIXED_MARKER: &str = "<!-- bruh-code-review fixed -->";
 /// The commit status bruh sets on the reviewed head.
 pub const STATUS_CONTEXT: &str = "bruh/review";
 
-/// How long another run's live checklist holds the summary, and how often a waiting run
-/// looks again. A run refreshes its hold with every update, so `limit` is how long a run may
-/// go without one before it counts as gone.
+/// How long another run's live checklist holds the summary, and how long a waiting run
+/// waits before it first looks again (then backing off to four times that). A run refreshes
+/// its hold well within `limit`, so that is how long it may go without before it counts as
+/// gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hold {
     pub limit: Duration,
@@ -56,30 +59,44 @@ impl Default for Hold {
     fn default() -> Self {
         Hold {
             limit: Duration::from_secs(2 * 60 * 60),
-            poll: Duration::from_secs(15),
+            poll: Duration::from_secs(30),
         }
     }
 }
 
+/// GitLab's waiting runs look no less often than this.
+const GITLAB_POLL: Duration = Duration::from_secs(15);
+
 /// The answer to creating or editing an issue comment.
-#[derive(Deserialize, Default, Debug)]
-#[serde(default)]
+#[derive(Default, Debug)]
 pub(crate) struct Comment {
-    #[serde(deserialize_with = "nullable")]
     pub id: i64,
-    #[serde(deserialize_with = "nullable")]
+    /// GitHub's GraphQL id; empty on GitLab.
+    pub node_id: String,
     pub html_url: String,
 }
 
-/// An item of `GET issues/{n}/comments`.
+impl From<IssueComment> for Comment {
+    fn from(c: IssueComment) -> Comment {
+        Comment {
+            id: c.id,
+            node_id: c.node_id,
+            html_url: c.html_url,
+        }
+    }
+}
+
+/// An issue comment of a pull request.
 #[derive(Deserialize, Default, Debug, Clone)]
 #[serde(default)]
 pub(crate) struct IssueComment {
-    #[serde(deserialize_with = "nullable")]
+    #[serde(rename = "databaseId", deserialize_with = "nullable")]
     pub id: i64,
+    #[serde(rename = "id", deserialize_with = "nullable")]
+    pub node_id: String,
     #[serde(deserialize_with = "nullable")]
     pub body: String,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(rename = "url", deserialize_with = "nullable")]
     pub html_url: String,
 }
 
@@ -151,75 +168,110 @@ fn now_when() -> String {
     when(&gofmt::rfc3339(gofmt::now().0))
 }
 
-async fn list_comments(g: &Client, repo: &str, pr: i64) -> Result<Vec<IssueComment>> {
-    Ok(
-        g.get_all(&format!("/repos/{repo}/issues/{pr}/comments?per_page=100"))
-            .await?,
-    )
-}
-
 /// The summary: the oldest of bruh's summary comments (later ones are duplicates).
-fn summary_of(comments: &[IssueComment]) -> Option<&IssueComment> {
+pub(crate) fn summary_of(comments: &[IssueComment]) -> Option<&IssueComment> {
     comments
         .iter()
         .filter(|c| is_summary(&c.body))
         .min_by_key(|c| c.id)
 }
 
-/// Waits while another run's live checklist holds the summary, then returns the PR's issue
-/// comments. A hold not refreshed within `hold.limit` is a gone run's, and is ignored.
+/// The other run whose hold on `body` is still good.
+pub(crate) fn other_holder(body: &str, run: &str, hold: Hold) -> Option<String> {
+    holder(body)
+        .filter(|(other, since)| {
+            other != run && gofmt::now().0 - since < hold.limit.as_secs() as i64
+        })
+        .map(|(other, _)| other)
+}
+
+/// Polls the comment `node` until no other run holds it, or it is gone.
+pub(crate) async fn await_release(
+    g: &Client,
+    node: &str,
+    run: &str,
+    hold: Hold,
+    other: &str,
+    out: &mut String,
+) -> Result<()> {
+    *out += &format!("waiting for run {other}, which holds the summary\n");
+    let mut delay = hold.poll;
+    loop {
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(hold.poll * 4);
+        let comment = read_comment(g, node).await?;
+        if comment.and_then(|c| other_holder(&c.body, run, hold)).is_none() {
+            return Ok(());
+        }
+    }
+}
+
+/// Waits while another run's live checklist holds the summary, then returns the PR as read
+/// when nothing did; `first` is a read already made. A hold not refreshed within
+/// `hold.limit` is a gone run's, and is ignored.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn await_summary(
     g: &Client,
     repo: &str,
     pr: i64,
     run: &str,
     hold: Hold,
+    want: Want,
+    first: Option<PullRequest>,
     out: &mut String,
-) -> Result<Vec<IssueComment>> {
-    let mut waited = false;
+) -> Result<PullRequest> {
+    let mut data = match first {
+        Some(data) => data,
+        None => read_pull_request(g, repo, pr, want).await?,
+    };
     loop {
-        let comments = list_comments(g, repo, pr).await?;
-        let held = summary_of(&comments)
-            .and_then(|c| holder(&c.body))
-            .filter(|(other, since)| {
-                other != run && gofmt::now().0 - since < hold.limit.as_secs() as i64
-            });
-        let Some((other, _)) = held else {
-            return Ok(comments);
+        let held = summary_of(&data.comments)
+            .and_then(|c| Some((c.node_id.clone(), other_holder(&c.body, run, hold)?)));
+        let Some((node, other)) = held else {
+            return Ok(data);
         };
-        if !waited {
-            *out += &format!("waiting for run {other}, which holds the summary\n");
-            waited = true;
-        }
-        tokio::time::sleep(hold.poll).await;
+        await_release(g, &node, run, hold, &other, out).await?;
+        data = read_pull_request(g, repo, pr, want).await?;
     }
 }
 
-/// Edits the summary `id`, or creates it when there is none (or it was deleted).
+/// Edits the comment `node`; `None` when it was deleted.
+pub(crate) async fn edit_comment(g: &Client, node: &str, body: &str) -> Result<Option<Comment>> {
+    let vars = json!({"id": node, "body": body});
+    match g
+        .graphql::<UpdatedComment>(UPDATE_COMMENT_MUTATION, vars)
+        .await
+    {
+        Ok(d) => Ok(Some(d.update_issue_comment.issue_comment.into())),
+        Err(e) if e.is_not_found() => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub(crate) async fn add_comment(g: &Client, subject: &str, body: &str) -> Result<Comment> {
+    let vars = json!({"subject": subject, "body": body});
+    let d: AddedComment = g.graphql(ADD_COMMENT_MUTATION, vars).await?;
+    Ok(d.add_comment.comment_edge.node.into())
+}
+
+/// Edits the summary `node`, or creates it on `subject` when there is none (or it was
+/// deleted).
 pub(crate) async fn put_summary(
     g: &Client,
-    repo: &str,
-    pr: i64,
-    id: i64,
+    subject: &str,
+    node: Option<&str>,
     body: &str,
 ) -> Result<Comment> {
-    if id != 0 {
-        let path = format!("/repos/{repo}/issues/comments/{id}");
-        match g
-            .json::<Comment>(Method::PATCH, &path, Some(&json!({"body": body})))
-            .await
-        {
-            Ok(c) => return Ok(c),
-            Err(CallError::Api { status: 404, .. }) => {}
-            Err(e) => return Err(e.into()),
-        }
+    if let Some(node) = node
+        && let Some(comment) = edit_comment(g, node, body).await?
+    {
+        return Ok(comment);
     }
-    let path = format!("/repos/{repo}/issues/{pr}/comments");
-    Ok(g.json(Method::POST, &path, Some(&json!({"body": body})))
-        .await?)
+    add_comment(g, subject, body).await
 }
 
-/// Sets the `bruh/review` commit status on `sha`.
+/// Sets the `bruh/review` commit status on `sha`, the one thing GraphQL cannot do. A rate
+/// limit only warns: the status stays missing or pending.
 pub(crate) async fn set_status(
     g: &Client,
     repo: &str,
@@ -227,6 +279,7 @@ pub(crate) async fn set_status(
     state: &str,
     description: &str,
     url: &str,
+    out: &mut String,
 ) -> Result<()> {
     // GitHub takes at most 140 characters.
     let description: String = description.chars().take(140).collect();
@@ -234,13 +287,18 @@ pub(crate) async fn set_status(
     if !url.is_empty() {
         body["target_url"] = json!(url);
     }
-    let set: CommitStatus = g
-        .json(
-            Method::POST,
-            &format!("/repos/{repo}/statuses/{sha}"),
-            Some(&body),
-        )
-        .await?;
+    let path = format!("/repos/{repo}/statuses/{sha}");
+    let set: CommitStatus = match g.json(Method::POST, &path, Some(&body)).await {
+        Ok(set) => set,
+        Err(e) if e.is_limited() => {
+            *out += &format!(
+                "warning: the {STATUS_CONTEXT} status {state} is not set: {}\n",
+                Error::from(e)
+            );
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
     if set.state != state || set.context != STATUS_CONTEXT {
         return Err(Error::from(format!(
             "GitHub set the status {:?} {:?}, not {STATUS_CONTEXT:?} {state:?}",
@@ -265,9 +323,8 @@ fn verdict_status(rep: &Report) -> (&'static str, String) {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct BruhThread {
     pub id: String,
-    /// The first comment, which bruh posted: its node id, REST id and link.
+    /// The first comment, which bruh posted: its node id and link.
     pub comment: String,
-    pub comment_id: i64,
     pub url: String,
     pub resolved: bool,
     pub outdated: bool,
@@ -321,7 +378,6 @@ pub(crate) fn bruh_threads(nodes: Vec<Thread>) -> Vec<BruhThread> {
         out.push(BruhThread {
             id: t.id,
             comment: first.id.clone(),
-            comment_id: first.database_id,
             url: first.url.clone(),
             resolved: t.is_resolved,
             outdated: t.is_outdated,
@@ -344,13 +400,37 @@ pub(crate) fn bruh_threads(nodes: Vec<Thread>) -> Vec<BruhThread> {
 }
 
 pub(crate) async fn list_threads(g: &Client, repo: &str, pr: i64) -> Result<Vec<BruhThread>> {
-    let mut out = Vec::new();
-    each_page(g, repo, pr, THREADS_QUERY, |p| {
-        out.extend(bruh_threads(p.review_threads.nodes));
-        p.review_threads.page_info
-    })
-    .await?;
-    Ok(out)
+    let data = read_pull_request(g, repo, pr, Want::THREADS).await?;
+    Ok(bruh_threads(data.threads))
+}
+
+/// The lines of the findings' files a review can comment on: from the local diff of the
+/// merge base with the head, as GitHub diffs a PR, and from the API only when those commits
+/// are not here.
+#[allow(clippy::too_many_arguments)]
+async fn commentable_lines(
+    g: &Client,
+    repo: &str,
+    pr: i64,
+    root: Option<&Path>,
+    base: &str,
+    head: &str,
+    findings: &[&Finding],
+) -> Result<HashMap<String, HashMap<i64, i64>>> {
+    let paths: Vec<&str> = findings.iter().map(|f| f.path.as_str()).collect();
+    let patches = match local_patches(root, base, head, &paths) {
+        Some(patches) => patches,
+        None => g
+            .get_all::<PrFile>(&format!("/repos/{repo}/pulls/{pr}/files?per_page=100"))
+            .await?
+            .into_iter()
+            .map(|f| (f.filename, f.patch))
+            .collect(),
+    };
+    Ok(patches
+        .into_iter()
+        .map(|(path, patch)| (path, commentable(&patch)))
+        .collect())
 }
 
 /// The same finding: same rule, same file, within ten lines.
@@ -757,14 +837,8 @@ pub async fn post(opts: &PostOptions, out: &mut String) -> Result<PostOutcome> {
         dir,
         digest,
     };
-    let pull: Pull =
-        t.g.json(
-            Method::GET,
-            &format!("/repos/{}/pulls/{}", t.repo, t.pr),
-            None,
-        )
-        .await?;
-    let head = pull.head.sha;
+    let data = read_pull_request(&t.g, &t.repo, t.pr, Want::ALL).await?;
+    let head = data.head.clone();
     let current = head == rep.target.head;
     if !current && !opts.allow_stale {
         let why = format!(
@@ -772,14 +846,14 @@ pub async fn post(opts: &PostOptions, out: &mut String) -> Result<PostOutcome> {
             rep.target.head
         );
         if !opts.dry_run {
-            release_stale(&t, &head, out).await;
+            release_stale(&t, data, out).await;
         }
         return Err(Error::stale(why));
     }
     if opts.dry_run {
-        return dry_run(&t, current, out).await;
+        return dry_run(&t, opts, current, data, out).await;
     }
-    match post_run(&t, opts, current, out).await {
+    match post_run(&t, opts, current, data, out).await {
         Ok(o) => Ok(o),
         Err(e) => {
             ended_badly(
@@ -807,14 +881,25 @@ async fn post_run(
     t: &Target<'_>,
     opts: &PostOptions,
     current: bool,
+    data: PullRequest,
     out: &mut String,
 ) -> Result<PostOutcome> {
     let rep = t.rep;
     let (g, repo, pr) = (&t.g, t.repo.as_str(), t.pr);
     // Serialize with other runs on this PR: wait out another run's live checklist, then
-    // hold the summary (creating it, so the review can link it) before reading the threads.
-    let comments = await_summary(g, repo, pr, &t.run_id, opts.hold, out).await?;
-    let summary = summary_of(&comments).cloned();
+    // hold the summary (creating it, so the review can link it).
+    let data = await_summary(
+        g,
+        repo,
+        pr,
+        &t.run_id,
+        opts.hold,
+        Want::ALL,
+        Some(data),
+        out,
+    )
+    .await?;
+    let summary = summary_of(&data.comments).cloned();
     let mut lines = summary
         .as_ref()
         .map(|c| history(&c.body))
@@ -823,28 +908,32 @@ async fn post_run(
         Some(run) => live_body(&t.dir, run, opts.usage, &lines, "posting"),
         None => posting_body(&rep.target.head, &t.run_id, &lines),
     };
-    let held = put_summary(g, repo, pr, summary.as_ref().map_or(0, |c| c.id), &live).await?;
+    let node = summary.as_ref().map(|c| c.node_id.as_str());
+    let held = put_summary(g, &data.id, node, &live).await?;
     let summary_url = held.html_url.clone();
-    let reviews: Vec<PostedReview> = g
-        .get_all(&format!("/repos/{repo}/pulls/{pr}/reviews?per_page=100"))
-        .await?;
-    let threads = list_threads(g, repo, pr).await?;
-    delete_duplicates(g, repo, &comments, held.id, out).await;
+    let pending = data.reviews.iter().any(|r| r.state == "PENDING");
+    let threads = bruh_threads(data.threads);
+    delete_duplicates(g, &data.comments, &held.node_id, out).await;
 
     let sorted = sort_findings(rep, t.run.as_ref(), &threads);
     if t.run.as_ref().is_none_or(|r| r.threads.is_none()) {
         *out += "note: this run was not planned for posting, so no open thread was re-checked or resolved\n";
     }
     let marker = review_marker(&rep.target.head, &t.digest);
-    let already = reviews.iter().find(|r| r.body.contains(&marker));
+    let already = data.reviews.iter().find(|r| r.body.contains(&marker));
     let mut files = HashMap::new();
-    if current && already.is_none() {
-        let list: Vec<PrFile> = g
-            .get_all(&format!("/repos/{repo}/pulls/{pr}/files?per_page=100"))
-            .await?;
-        for f in list {
-            files.insert(f.filename, commentable(&f.patch));
-        }
+    if current && already.is_none() && !sorted.new.is_empty() {
+        let root = opts.repo_root.as_deref();
+        files = commentable_lines(
+            g,
+            repo,
+            pr,
+            root,
+            &data.base,
+            &rep.target.head,
+            &sorted.new,
+        )
+        .await?;
     }
     let mut inline: Vec<ReviewComment> = Vec::new();
     let mut outside: Vec<&Finding> = Vec::new();
@@ -854,24 +943,20 @@ async fn post_run(
             None => outside.push(f),
         }
     }
-    let mut review_url = already.map(|r| r.html_url.clone());
+    let mut review_url = already.map(|r| r.url.clone());
     let mut posted = 0;
     if let Some(r) = already {
-        *out += &format!("already posted: {}\n", r.html_url);
+        *out += &format!("already posted: {}\n", r.url);
     } else if !inline.is_empty() {
         let req = build_review(rep, &t.digest, &summary_url, inline);
-        let path = format!("/repos/{repo}/pulls/{pr}/reviews");
-        match g
-            .json::<PostedReview>(Method::POST, &path, Some(&json!(req)))
-            .await
-        {
-            Ok(created) => {
-                *out += &format!("posted: {}\n", created.html_url);
+        match add_review(g, &data.id, &req).await {
+            Ok(url) => {
+                *out += &format!("posted: {url}\n");
                 posted = req.comments.len();
-                review_url = Some(created.html_url);
+                review_url = Some(url);
             }
             // GitHub rejected an inline position: the new findings go in the summary.
-            Err(e) if e.status() == Some(422) => {
+            Err(e) if e.is_unprocessable() => {
                 *out += &format!(
                     "warning: GitHub rejected the inline comments, so the summary lists them: {}\n",
                     Error::from(e)
@@ -888,36 +973,22 @@ async fn post_run(
     let mut resolved = 0;
     if current {
         let head = short(&rep.target.head);
-        resolved = resolve_fixed(
-            g,
-            repo,
-            pr,
-            &sorted.fixed,
-            &format!("Fixed in {head}."),
-            out,
-        )
-        .await;
-        resolved += resolve_fixed(
-            g,
-            repo,
-            pr,
-            &sorted.refuted,
-            &format!("Not a defect: the verifier refuted it on {head}."),
-            out,
-        )
-        .await;
         let base = short(&rep.target.base);
-        resolved += resolve_fixed(
-            g,
-            repo,
-            pr,
-            &sorted.preexisting,
-            &format!(
-                "Not introduced by this change: the verifier found it already on the base {base}."
+        for (threads, reply) in [
+            (&sorted.fixed, format!("Fixed in {head}.")),
+            (
+                &sorted.refuted,
+                format!("Not a defect: the verifier refuted it on {head}."),
             ),
-            out,
-        )
-        .await;
+            (
+                &sorted.preexisting,
+                format!(
+                    "Not introduced by this change: the verifier found it already on the base {base}."
+                ),
+            ),
+        ] {
+            resolved += resolve_fixed(g, threads, &reply, pending, out).await?;
+        }
     }
     let still = sorted.still_open.len()
         + sorted.replied.len()
@@ -959,7 +1030,7 @@ async fn post_run(
         notes,
         history: lines,
     });
-    let done = finish_summary(t, held.id, &body).await?;
+    let done = finish_summary(t, &data.id, &held.node_id, &body).await?;
     let (state, description) = verdict_status(rep);
     set_status(
         g,
@@ -968,6 +1039,7 @@ async fn post_run(
         state,
         &description,
         &done.html_url,
+        out,
     )
     .await?;
     *out += &format!("summary: {}\n", done.html_url);
@@ -979,15 +1051,16 @@ async fn post_run(
 
 /// Writes the final summary and marks the run's status file done, so no later progress
 /// update overwrites it.
-async fn finish_summary(t: &Target<'_>, id: i64, body: &str) -> Result<Comment> {
+async fn finish_summary(t: &Target<'_>, subject: &str, node: &str, body: &str) -> Result<Comment> {
     let _lock = if t.dir.join("status.json").exists() {
         Some(crate::status::lock(&t.dir).await?)
     } else {
         None
     };
-    let done = put_summary(&t.g, &t.repo, t.pr, id, body).await?;
+    let done = put_summary(&t.g, subject, Some(node), body).await?;
     if let Some(mut st) = status_file(&t.dir) {
         st.comment_id = done.id;
+        st.node_id = done.node_id.clone();
         st.url = done.html_url.clone();
         st.done = true;
         write_json(&t.dir.join("status.json"), &st)?;
@@ -995,49 +1068,97 @@ async fn finish_summary(t: &Target<'_>, id: i64, body: &str) -> Result<Comment> 
     Ok(done)
 }
 
-/// Replies `reply` in each thread and resolves it; returns how many were resolved. Failures
-/// are reported, not fatal: the thread stays open for the next run.
+/// Posts a review with its inline comments and returns its URL.
+async fn add_review(g: &Client, subject: &str, req: &ReviewRequest) -> Result<String, CallError> {
+    let threads: Vec<Value> = req
+        .comments
+        .iter()
+        .map(|c| {
+            let mut t = json!({"path": c.path, "line": c.line, "side": c.side, "body": c.body});
+            if c.start_line > 0 {
+                t["startLine"] = json!(c.start_line);
+                t["startSide"] = json!(c.start_side);
+            }
+            t
+        })
+        .collect();
+    let input = json!({"pullRequestId": subject, "commitOID": req.commit_id, "event": req.event,
+        "body": req.body, "threads": threads});
+    let d: AddedReview = g
+        .graphql(ADD_REVIEW_MUTATION, json!({"input": input}))
+        .await?;
+    let url = d.add_pull_request_review.pull_request_review.url;
+    if url.is_empty() {
+        return Err(CallError::Other("GitHub posted no review".into()));
+    }
+    Ok(url)
+}
+
+/// Replies `reply` in each thread and resolves it, both in one request; returns how many
+/// were resolved. Failures are reported and leave the thread for the next run; only a rate
+/// limit is fatal.
 async fn resolve_fixed(
     g: &Client,
-    repo: &str,
-    pr: i64,
     fixed: &[&BruhThread],
     reply: &str,
+    pending: bool,
     out: &mut String,
-) -> usize {
+) -> Result<usize> {
     let mut resolved = 0;
     for t in fixed {
         if !t.can_resolve {
             *out += &format!("warning: this token may not resolve thread {}\n", t.id);
             continue;
         }
-        if !t.fixed_reply && t.can_reply {
-            let body = format!("{reply}\n\n{FIXED_MARKER}");
-            let path = format!("/repos/{repo}/pulls/{pr}/comments/{}/replies", t.comment_id);
-            if let Err(e) = g
-                .json::<ReplyComment>(Method::POST, &path, Some(&json!({"body": body})))
-                .await
-            {
+        let replies = !t.fixed_reply && t.can_reply;
+        // GitHub would add the reply to that unsubmitted review, where nobody sees it.
+        if replies && pending {
+            *out += &format!(
+                "warning: you have a pending review on this PR, so thread {} stays open: submit or discard it\n",
+                t.id
+            );
+            continue;
+        }
+        let body = format!("{reply}\n\n{FIXED_MARKER}");
+        let vars = json!({"id": t.id, "body": body, "reply": replies});
+        let answer = match g
+            .graphql_answer::<FinishedThread>(FINISH_THREAD_MUTATION, vars)
+            .await
+        {
+            Ok(answer) => answer,
+            Err(e) if e.is_limited() => return Err(e.into()),
+            Err(e) => {
                 *out += &format!(
-                    "warning: could not reply in thread {}: {}\n",
+                    "warning: could not resolve thread {}: {}\n",
                     t.id,
                     Error::from(e)
                 );
                 continue;
             }
+        };
+        let why: Vec<&str> = answer.errors.iter().map(|e| e.message.as_str()).collect();
+        let why = why.join("; ");
+        let data = answer.data.unwrap_or_default();
+        let sent = data
+            .add_pull_request_review_thread_reply
+            .and_then(|r| r.comment)
+            .is_some_and(|c| c.state == "SUBMITTED");
+        if replies && !sent {
+            *out += &format!("warning: could not reply in thread {}: {why}\n", t.id);
         }
-        match g
-            .graphql::<Value>(RESOLVE_MUTATION, json!({"id": t.id}))
-            .await
+        if data
+            .resolve_review_thread
+            .is_some_and(|r| r.thread.is_resolved)
         {
-            Ok(_) => resolved += 1,
-            Err(e) => *out += &format!("warning: could not resolve thread {}: {e}\n", t.id),
+            resolved += 1;
+        } else {
+            *out += &format!("warning: could not resolve thread {}: {why}\n", t.id);
         }
     }
     if resolved > 0 {
         *out += &format!("resolved {resolved} bruh threads: {reply}\n");
     }
-    resolved
+    Ok(resolved)
 }
 
 /// The summary while a bare report (no run directory) is posted.
@@ -1052,19 +1173,13 @@ fn posting_body(head: &str, run: &str, history: &[String]) -> String {
 
 /// Deletes bruh summaries other than `keep`, the oldest: duplicates two runs made racing to
 /// create it. Failures are reported, not fatal.
-async fn delete_duplicates(
-    g: &Client,
-    repo: &str,
-    comments: &[IssueComment],
-    keep: i64,
-    out: &mut String,
-) {
+async fn delete_duplicates(g: &Client, comments: &[IssueComment], keep: &str, out: &mut String) {
     for c in comments
         .iter()
-        .filter(|c| c.id != keep && is_summary(&c.body))
+        .filter(|c| c.node_id != keep && is_summary(&c.body))
     {
-        let path = format!("/repos/{repo}/issues/comments/{}", c.id);
-        match g.json::<Value>(Method::DELETE, &path, None).await {
+        let vars = json!({"id": c.node_id});
+        match g.graphql::<Value>(DELETE_COMMENT_MUTATION, vars).await {
             Ok(_) => *out += &format!("deleted duplicate summary {}\n", c.html_url),
             Err(e) => {
                 *out += &format!(
@@ -1091,9 +1206,9 @@ async fn ended_badly(
     out: &mut String,
 ) {
     let result: Result<()> = async {
-        let comments = list_comments(g, repo, pr).await?;
+        let data = read_pull_request(g, repo, pr, Want::COMMENTS).await?;
         let Some(summary) =
-            summary_of(&comments).filter(|c| holder(&c.body).is_some_and(|(r, _)| r == run))
+            summary_of(&data.comments).filter(|c| holder(&c.body).is_some_and(|(r, _)| r == run))
         else {
             return Ok(()); // not ours: nothing to release
         };
@@ -1112,12 +1227,12 @@ async fn ended_badly(
             notes: vec![format!("The review failed: {}", one_line(error))],
             history: lines,
         });
-        let done = put_summary(g, repo, pr, summary.id, &body).await?;
+        let done = put_summary(g, &data.id, Some(&summary.node_id), &body).await?;
         if let Some(mut st) = status_file(dir) {
             st.done = true;
             write_json(&dir.join("status.json"), &st)?;
         }
-        set_status(g, repo, head, "error", "review failed", &done.html_url).await
+        set_status(g, repo, head, "error", "review failed", &done.html_url, out).await
     }
     .await;
     if let Err(e) = result {
@@ -1127,16 +1242,15 @@ async fn ended_badly(
 
 /// A run refused as stale releases the summary it holds: the summary says the review was
 /// not posted. No review, no thread change, no status.
-async fn release_stale(t: &Target<'_>, now_head: &str, out: &mut String) {
+async fn release_stale(t: &Target<'_>, data: PullRequest, out: &mut String) {
     let head = &t.rep.target.head;
     let result: Result<()> = async {
-        let comments = list_comments(&t.g, &t.repo, t.pr).await?;
-        let Some(summary) =
-            summary_of(&comments).filter(|c| holder(&c.body).is_some_and(|(r, _)| r == t.run_id))
+        let Some(summary) = summary_of(&data.comments)
+            .filter(|c| holder(&c.body).is_some_and(|(r, _)| r == t.run_id))
         else {
             return Ok(());
         };
-        let threads = list_threads(&t.g, &t.repo, t.pr).await.unwrap_or_default();
+        let threads = bruh_threads(data.threads);
         let lines = with_history(
             history(&summary.body),
             &t.run_id,
@@ -1151,11 +1265,13 @@ async fn release_stale(t: &Target<'_>, now_head: &str, out: &mut String) {
             notes: vec![format!(
                 "The review of `{}` was not posted: the PR head is now `{}`.",
                 short(head),
-                short(now_head)
+                short(&data.head)
             )],
             history: lines,
         });
-        finish_summary(t, summary.id, &body).await.map(|_| ())
+        finish_summary(t, &data.id, &summary.node_id, &body)
+            .await
+            .map(|_| ())
     }
     .await;
     if let Err(e) = result {
@@ -1164,27 +1280,35 @@ async fn release_stale(t: &Target<'_>, now_head: &str, out: &mut String) {
 }
 
 /// What a post would do, as JSON on `out`; nothing changes on GitHub.
-async fn dry_run(t: &Target<'_>, current: bool, out: &mut String) -> Result<PostOutcome> {
+async fn dry_run(
+    t: &Target<'_>,
+    opts: &PostOptions,
+    current: bool,
+    data: PullRequest,
+    out: &mut String,
+) -> Result<PostOutcome> {
     let (g, repo, pr) = (&t.g, t.repo.as_str(), t.pr);
     let rep = t.rep;
-    let reviews: Vec<PostedReview> = g
-        .get_all(&format!("/repos/{repo}/pulls/{pr}/reviews?per_page=100"))
-        .await?;
     let marker = review_marker(&rep.target.head, &t.digest);
-    let already = reviews.iter().find(|r| r.body.contains(&marker));
+    let already = data.reviews.iter().find(|r| r.body.contains(&marker));
     if let Some(r) = already {
-        *out += &format!("already posted: {}\n", r.html_url);
+        *out += &format!("already posted: {}\n", r.url);
     }
-    let threads = list_threads(g, repo, pr).await?;
+    let threads = bruh_threads(data.threads);
     let sorted = sort_findings(rep, t.run.as_ref(), &threads);
     let mut files = HashMap::new();
-    if current && already.is_none() {
-        let list: Vec<PrFile> = g
-            .get_all(&format!("/repos/{repo}/pulls/{pr}/files?per_page=100"))
-            .await?;
-        for f in list {
-            files.insert(f.filename, commentable(&f.patch));
-        }
+    if current && already.is_none() && !sorted.new.is_empty() {
+        let root = opts.repo_root.as_deref();
+        files = commentable_lines(
+            g,
+            repo,
+            pr,
+            root,
+            &data.base,
+            &rep.target.head,
+            &sorted.new,
+        )
+        .await?;
     }
     let inline: Vec<ReviewComment> = sorted
         .new
@@ -1292,7 +1416,7 @@ pub(crate) async fn await_summary_gitlab(
             *out += &format!("waiting for run {other}, which holds the summary\n");
             waited = true;
         }
-        tokio::time::sleep(hold.poll).await;
+        tokio::time::sleep(hold.poll.min(GITLAB_POLL)).await;
     }
 }
 

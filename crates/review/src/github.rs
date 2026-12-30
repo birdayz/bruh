@@ -5,20 +5,26 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use regex::Regex;
 use reqwest::Method;
+use reqwest::header::HeaderMap;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::gofmt;
 use crate::json::nullable;
 use crate::model::{Finding, Report, short};
+use crate::pr::IssueComment;
 use crate::target::{git, run_cmd};
 use crate::{Error, Result};
 
 pub(crate) const MARKER_PREFIX: &str = "<!-- bruh-code-review ";
+/// With fewer GraphQL points left than this, progress edits are skipped.
+const POINTS_FLOOR: i64 = 200;
 
 /// Where and as whom to reach GitHub.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +152,7 @@ pub(crate) fn github(gh: Option<&GitHub>) -> Result<Client> {
         host,
         token: g.token,
         http,
+        remaining: AtomicI64::new(i64::MAX),
     })
 }
 
@@ -186,21 +193,38 @@ pub(crate) struct Client {
     host: String,
     token: String,
     http: reqwest::Client,
+    /// GraphQL points left, as the last read saw them.
+    remaining: AtomicI64,
 }
 
-/// A failed GitHub call: an HTTP status GitHub answered with, or anything else.
+/// A failed GitHub call.
 #[derive(Debug)]
 pub(crate) enum CallError {
+    /// An HTTP status GitHub answered with.
     Api { status: u16, body: String },
+    /// The errors of a GraphQL answer.
+    Graphql(Vec<GraphqlError>),
+    /// A primary or secondary rate limit.
+    Limited(String),
     Other(String),
 }
 
 impl CallError {
-    pub(crate) fn status(&self) -> Option<u16> {
-        match self {
-            CallError::Api { status, .. } => Some(*status),
-            CallError::Other(_) => None,
-        }
+    fn is_graphql(&self, kind: &str) -> bool {
+        matches!(self, CallError::Graphql(errors) if errors.iter().all(|e| e.kind == kind))
+    }
+
+    /// GitHub rejected what was sent, as REST's 422.
+    pub(crate) fn is_unprocessable(&self) -> bool {
+        self.is_graphql("UNPROCESSABLE")
+    }
+
+    pub(crate) fn is_not_found(&self) -> bool {
+        self.is_graphql("NOT_FOUND")
+    }
+
+    pub(crate) fn is_limited(&self) -> bool {
+        matches!(self, CallError::Limited(_))
     }
 }
 
@@ -208,18 +232,68 @@ impl From<CallError> for Error {
     fn from(e: CallError) -> Error {
         match e {
             CallError::Api { status, body } => Error::from(format!("GitHub API {status}: {body}")),
-            CallError::Other(m) => Error::from(m),
+            CallError::Graphql(errors) => Error::from(graphql_message(&errors)),
+            CallError::Limited(m) | CallError::Other(m) => Error::from(m),
         }
     }
 }
 
+fn graphql_message(errors: &[GraphqlError]) -> String {
+    let msgs: Vec<&str> = errors.iter().map(|e| e.message.as_str()).collect();
+    format!("GitHub GraphQL: {}", msgs.join("; "))
+}
+
+/// The error for a rate-limit answer, naming the limit and when to come back.
+pub(crate) fn limited(api: &str, headers: &HeaderMap, message: &str) -> CallError {
+    let number = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<i64>().ok())
+    };
+    let retry = number("retry-after");
+    let secondary = retry.is_some()
+        || message.contains("secondary rate limit")
+        || message.contains("abuse detection");
+    let kind = if secondary { "secondary" } else { "primary" };
+    let reset = match (retry, number("x-ratelimit-reset")) {
+        (Some(s), _) => format!("retry after {s} s"),
+        (None, _) if secondary => "retry after a few minutes".to_string(),
+        (None, Some(at)) => format!("resets at {}", gofmt::rfc3339(at)),
+        (None, None) => "reset time unknown".to_string(),
+    };
+    CallError::Limited(format!(
+        "GitHub {api} {kind} rate limit exceeded, {reset}: {message}"
+    ))
+}
+
+pub(crate) fn rate_limited(status: u16, headers: &HeaderMap, body: &str) -> bool {
+    status == 429
+        || status == 403
+            && (headers.contains_key("retry-after")
+                || headers
+                    .get("x-ratelimit-remaining")
+                    .is_some_and(|v| v == "0")
+                || body.to_ascii_lowercase().contains("rate limit"))
+}
+
 impl Client {
+    fn note_rate_limit(&self, limit: Option<RateLimit>) {
+        if let Some(limit) = limit {
+            self.remaining.store(limit.remaining, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn few_points_left(&self) -> bool {
+        self.remaining.load(Ordering::Relaxed) < POINTS_FLOOR
+    }
+
     pub(crate) async fn call<T: DeserializeOwned>(
         &self,
         method: Method,
         path: &str,
         body: Option<&Value>,
-    ) -> Result<(reqwest::header::HeaderMap, T), CallError> {
+    ) -> Result<(HeaderMap, T), CallError> {
         let url = if path.starts_with("http") {
             if endpoint_host(path, "GitHub").ok().as_deref() != Some(self.host.as_str()) {
                 return Err(CallError::Other(format!(
@@ -253,10 +327,16 @@ impl Client {
             .await
             .map_err(|e| CallError::Other(e.to_string()))?;
         if status >= 300 {
-            return Err(CallError::Api {
-                status,
-                body: String::from_utf8_lossy(&data).trim().to_string(),
-            });
+            let body = String::from_utf8_lossy(&data).trim().to_string();
+            if rate_limited(status, &headers, &body) {
+                let api = if url == self.graphql {
+                    "GraphQL"
+                } else {
+                    "REST"
+                };
+                return Err(limited(api, &headers, &body));
+            }
+            return Err(CallError::Api { status, body });
         }
         // 204 No Content (a deletion) reads as null.
         let data: &[u8] = if data.is_empty() { b"null" } else { &data };
@@ -293,19 +373,38 @@ impl Client {
         Ok(all)
     }
 
+    /// The whole answer, data and errors; a rate limit is an error.
+    pub(crate) async fn graphql_answer<T: DeserializeOwned>(
+        &self,
+        query: &str,
+        vars: Value,
+    ) -> Result<GraphqlResponse<T>, CallError> {
+        let (headers, resp): (_, GraphqlResponse<T>) = self
+            .call(
+                Method::POST,
+                &self.graphql,
+                Some(&json!({"query": query, "variables": vars})),
+            )
+            .await?;
+        if let Some(e) = resp.errors.iter().find(|e| {
+            matches!(e.kind.as_str(), "RATE_LIMITED" | "RATE_LIMIT")
+                || e.message.contains("secondary rate limit")
+        }) {
+            return Err(limited("GraphQL", &headers, &e.message));
+        }
+        Ok(resp)
+    }
+
     pub(crate) async fn graphql<T: DeserializeOwned + Default>(
         &self,
         query: &str,
         vars: Value,
-    ) -> Result<T, Error> {
-        let resp: GraphqlResponse<T> = self
-            .json(
-                Method::POST,
-                &self.graphql.clone(),
-                Some(&json!({"query": query, "variables": vars})),
-            )
-            .await?;
-        resp.into_data()
+    ) -> Result<T, CallError> {
+        let resp = self.graphql_answer::<T>(query, vars).await?;
+        if !resp.errors.is_empty() {
+            return Err(CallError::Graphql(resp.errors));
+        }
+        Ok(resp.data.unwrap_or_default())
     }
 }
 
@@ -313,22 +412,24 @@ impl Client {
 #[derive(Deserialize, Debug)]
 pub(crate) struct GraphqlResponse<T> {
     pub data: Option<T>,
-    #[serde(default, deserialize_with = "nullable")]
+    #[serde(default = "Vec::new", deserialize_with = "nullable")]
     pub errors: Vec<GraphqlError>,
 }
 
 #[derive(Deserialize, Default, Debug)]
 pub(crate) struct GraphqlError {
+    #[serde(default, rename = "type", deserialize_with = "nullable")]
+    pub kind: String,
     #[serde(default, deserialize_with = "nullable")]
     pub message: String,
 }
 
 impl<T: Default> GraphqlResponse<T> {
     /// The data, or the errors as one error.
+    #[cfg(test)]
     pub(crate) fn into_data(self) -> Result<T> {
         if !self.errors.is_empty() {
-            let msgs: Vec<&str> = self.errors.iter().map(|e| e.message.as_str()).collect();
-            return Err(Error::from(format!("GitHub GraphQL: {}", msgs.join("; "))));
+            return Err(Error::from(graphql_message(&self.errors)));
         }
         Ok(self.data.unwrap_or_default())
     }
@@ -612,29 +713,17 @@ pub(crate) fn is_bruh_review(body: &str) -> bool {
             .is_some_and(|l| l.trim_start().starts_with(&format!("{MARKER_PREFIX}sha=")))
 }
 
-/// A review in `GET pulls/{n}/reviews` and the answer to `POST pulls/{n}/reviews`.
+/// A review of a pull request.
 #[derive(Deserialize, Default, Debug)]
 #[serde(default)]
 pub(crate) struct PostedReview {
     #[serde(deserialize_with = "nullable")]
     pub body: String,
     #[serde(deserialize_with = "nullable")]
-    pub html_url: String,
-}
-
-/// `GET pulls/{n}`: only its head.
-#[derive(Deserialize, Default, Debug)]
-#[serde(default)]
-pub(crate) struct Pull {
+    pub url: String,
+    /// `PENDING` for the viewer's own unsubmitted review.
     #[serde(deserialize_with = "nullable")]
-    pub head: PullHead,
-}
-
-#[derive(Deserialize, Default, Debug)]
-#[serde(default)]
-pub(crate) struct PullHead {
-    #[serde(deserialize_with = "nullable")]
-    pub sha: String,
+    pub state: String,
 }
 
 /// A file of `GET pulls/{n}/files`; `patch` is absent for a binary or huge diff.
@@ -655,18 +744,6 @@ pub(crate) struct CommitStatus {
     pub state: String,
     #[serde(deserialize_with = "nullable")]
     pub context: String,
-}
-
-/// The answer to `POST pulls/{n}/comments/{id}/replies`.
-#[derive(Deserialize, Default, Debug)]
-#[serde(default)]
-pub(crate) struct ReplyComment {
-    #[serde(deserialize_with = "nullable")]
-    pub id: i64,
-    #[serde(deserialize_with = "nullable")]
-    pub body: String,
-    #[serde(deserialize_with = "nullable")]
-    pub html_url: String,
 }
 
 // GraphQL: the review threads, the live finding list.
@@ -698,15 +775,12 @@ pub(crate) struct ReviewBody {
     pub body: String,
 }
 
-/// A comment of a review thread in `THREADS_QUERY`.
+/// A comment of a review thread in `READ_QUERY`.
 #[derive(Deserialize, Default, Debug, Clone)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct ThreadComment {
     #[serde(deserialize_with = "nullable")]
     pub id: String,
-    /// The REST id, which replies are posted to.
-    #[serde(deserialize_with = "nullable")]
-    pub database_id: i64,
     #[serde(deserialize_with = "nullable")]
     pub body: String,
     #[serde(deserialize_with = "nullable")]
@@ -747,12 +821,25 @@ pub(crate) struct Thread {
     pub comments: ThreadComments,
 }
 
-/// The pull request of the threads query.
+#[derive(Deserialize, Default, Debug)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct RateLimit {
+    #[serde(deserialize_with = "nullable")]
+    pub remaining: i64,
+}
+
 #[derive(Deserialize, Default, Debug)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct PullRequestData {
     #[serde(deserialize_with = "nullable")]
-    pub review_threads: Page<Thread>,
+    pub id: String,
+    #[serde(deserialize_with = "nullable")]
+    pub head_ref_oid: String,
+    #[serde(deserialize_with = "nullable")]
+    pub base_ref_oid: String,
+    pub comments: Option<Page<IssueComment>>,
+    pub reviews: Option<Page<PostedReview>>,
+    pub review_threads: Option<Page<Thread>>,
 }
 
 #[derive(Deserialize, Default, Debug)]
@@ -763,56 +850,257 @@ pub(crate) struct RepositoryData {
 }
 
 #[derive(Deserialize, Default, Debug)]
-#[serde(default)]
-pub(crate) struct PrQueryData {
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct ReadData {
+    /// `null` on a GitHub Enterprise Server without rate limits.
+    pub rate_limit: Option<RateLimit>,
     #[serde(deserialize_with = "nullable")]
     pub repository: RepositoryData,
 }
 
-pub(crate) const THREADS_QUERY: &str =
-    "query($owner: String!, $name: String!, $pr: Int!, $after: String) {
+#[derive(Deserialize, Default, Debug)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct CommentData {
+    pub rate_limit: Option<RateLimit>,
+    pub node: Option<IssueComment>,
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct AddedComment {
+    #[serde(deserialize_with = "nullable")]
+    pub add_comment: CommentEdgeData,
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct CommentEdgeData {
+    #[serde(deserialize_with = "nullable")]
+    pub comment_edge: CommentEdge,
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(default)]
+pub(crate) struct CommentEdge {
+    #[serde(deserialize_with = "nullable")]
+    pub node: IssueComment,
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct UpdatedComment {
+    #[serde(deserialize_with = "nullable")]
+    pub update_issue_comment: UpdatedCommentData,
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct UpdatedCommentData {
+    #[serde(deserialize_with = "nullable")]
+    pub issue_comment: IssueComment,
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct AddedReview {
+    #[serde(deserialize_with = "nullable")]
+    pub add_pull_request_review: AddedReviewData,
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct AddedReviewData {
+    #[serde(deserialize_with = "nullable")]
+    pub pull_request_review: PostedReview,
+}
+
+/// The answer to `FINISH_THREAD_MUTATION`: GitHub runs the resolve even when the reply
+/// before it failed, and can fail a reply with a `null` comment and no error.
+#[derive(Deserialize, Default, Debug)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct FinishedThread {
+    pub add_pull_request_review_thread_reply: Option<ReplyData>,
+    pub resolve_review_thread: Option<ResolveData>,
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(default)]
+pub(crate) struct ReplyData {
+    pub comment: Option<ReplyComment>,
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(default)]
+pub(crate) struct ReplyComment {
+    #[serde(deserialize_with = "nullable")]
+    pub state: String,
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(default)]
+pub(crate) struct ResolveData {
+    #[serde(deserialize_with = "nullable")]
+    pub thread: ResolvedThread,
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct ResolvedThread {
+    #[serde(deserialize_with = "nullable")]
+    pub is_resolved: bool,
+}
+
+/// The pull request, and each connection asked for, from its cursor.
+pub(crate) const READ_QUERY: &str = "query($owner: String!, $name: String!, $pr: Int!, $comments: Boolean!, $commentsAfter: String, $reviews: Boolean!, $reviewsAfter: String, $threads: Boolean!, $threadsAfter: String) {
+  rateLimit { remaining resetAt }
   repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
-    reviewThreads(first: 100, after: $after) {
+    id headRefOid baseRefOid
+    comments(first: 100, after: $commentsAfter) @include(if: $comments) {
+      pageInfo { hasNextPage endCursor }
+      nodes { id databaseId body url } }
+    reviews(first: 100, after: $reviewsAfter) @include(if: $reviews) {
+      pageInfo { hasNextPage endCursor }
+      nodes { body url state } }
+    reviewThreads(first: 100, after: $threadsAfter) @include(if: $threads) {
       pageInfo { hasNextPage endCursor }
       nodes { id isResolved isOutdated viewerCanResolve viewerCanReply path line originalLine
         comments(first: 50) { totalCount
-          nodes { id databaseId body url pullRequestReview { body } } } }
+          nodes { id body url pullRequestReview { body } } } }
     } } } }";
 
-pub(crate) const RESOLVE_MUTATION: &str = "mutation($id: ID!) {
+/// One issue comment: what a run that waits, or updates its progress, looks at.
+pub(crate) const COMMENT_QUERY: &str = "query($id: ID!) {
+  rateLimit { remaining resetAt }
+  node(id: $id) { ... on IssueComment { id databaseId body url } } }";
+
+pub(crate) const ADD_COMMENT_MUTATION: &str = "mutation($subject: ID!, $body: String!) {
+  addComment(input: {subjectId: $subject, body: $body}) { commentEdge { node { id databaseId url } } } }";
+
+pub(crate) const UPDATE_COMMENT_MUTATION: &str = "mutation($id: ID!, $body: String!) {
+  updateIssueComment(input: {id: $id, body: $body}) { issueComment { id databaseId url } } }";
+
+pub(crate) const DELETE_COMMENT_MUTATION: &str = "mutation($id: ID!) {
+  deleteIssueComment(input: {id: $id}) { clientMutationId } }";
+
+pub(crate) const ADD_REVIEW_MUTATION: &str = "mutation($input: AddPullRequestReviewInput!) {
+  addPullRequestReview(input: $input) { pullRequestReview { url } } }";
+
+pub(crate) const FINISH_THREAD_MUTATION: &str = "mutation($id: ID!, $body: String!, $reply: Boolean!) {
+  addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $id, body: $body}) @include(if: $reply) { comment { url state } }
   resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }";
 
 /// Every GraphQL document the client sends, by name. Each has a recorded response in
 /// `tests/contract/`; the recorder (`contract/record.sh`) reads them from here.
 #[doc(hidden)]
 pub const GRAPHQL_DOCUMENTS: &[(&str, &str)] = &[
-    ("threads_query", THREADS_QUERY),
-    ("resolve_mutation", RESOLVE_MUTATION),
+    ("read_query", READ_QUERY),
+    ("comment_query", COMMENT_QUERY),
+    ("add_comment_mutation", ADD_COMMENT_MUTATION),
+    ("update_comment_mutation", UPDATE_COMMENT_MUTATION),
+    ("delete_comment_mutation", DELETE_COMMENT_MUTATION),
+    ("add_review_mutation", ADD_REVIEW_MUTATION),
+    ("finish_thread_mutation", FINISH_THREAD_MUTATION),
 ];
 
-/// Runs one of the pull-request queries over every page, handing each page's data to `take`.
-pub(crate) async fn each_page(
+/// Which of the pull request's connections to read.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Want {
+    pub comments: bool,
+    pub reviews: bool,
+    pub threads: bool,
+}
+
+impl Want {
+    pub(crate) const ALL: Want = Want {
+        comments: true,
+        reviews: true,
+        threads: true,
+    };
+    pub(crate) const COMMENTS: Want = Want {
+        comments: true,
+        reviews: false,
+        threads: false,
+    };
+    pub(crate) const THREADS: Want = Want {
+        comments: false,
+        reviews: false,
+        threads: true,
+    };
+}
+
+/// A pull request as one read saw it, every page of what was asked for.
+#[derive(Default, Debug)]
+pub(crate) struct PullRequest {
+    pub id: String,
+    pub head: String,
+    pub base: String,
+    pub comments: Vec<IssueComment>,
+    pub reviews: Vec<PostedReview>,
+    pub threads: Vec<Thread>,
+}
+
+fn take<T>(page: Option<Page<T>>, into: &mut Vec<T>, more: &mut bool, after: &mut Value) {
+    let Some(page) = page else {
+        *more = false;
+        return;
+    };
+    into.extend(page.nodes);
+    let info = page.page_info;
+    *more = info.has_next_page && !info.end_cursor.is_empty();
+    if *more {
+        *after = Value::String(info.end_cursor);
+    }
+}
+
+pub(crate) async fn read_pull_request(
     g: &Client,
     repo: &str,
     pr: i64,
-    query: &str,
-    mut take: impl FnMut(PullRequestData) -> PageInfo,
-) -> Result<()> {
+    mut want: Want,
+) -> Result<PullRequest> {
     let Some((owner, name)) = repo.split_once('/') else {
         return Err(Error::from(format!(
             "repository {} is not owner/name",
             crate::gofmt::quote(repo)
         )));
     };
-    let mut after = Value::Null;
-    loop {
-        let vars = json!({"owner": owner, "name": name, "pr": pr, "after": after});
-        let data: PrQueryData = g.graphql(query, vars).await?;
-        let page = take(data.repository.pull_request);
-        if !page.has_next_page || page.end_cursor.is_empty() {
-            return Ok(());
+    let mut out = PullRequest::default();
+    let (mut comments, mut reviews, mut threads) = (Value::Null, Value::Null, Value::Null);
+    while want.comments || want.reviews || want.threads {
+        let vars = json!({"owner": owner, "name": name, "pr": pr,
+            "comments": want.comments, "commentsAfter": comments,
+            "reviews": want.reviews, "reviewsAfter": reviews,
+            "threads": want.threads, "threadsAfter": threads});
+        let data: ReadData = g.graphql(READ_QUERY, vars).await?;
+        g.note_rate_limit(data.rate_limit);
+        let p = data.repository.pull_request;
+        out.id = p.id;
+        out.head = p.head_ref_oid;
+        out.base = p.base_ref_oid;
+        take(p.comments, &mut out.comments, &mut want.comments, &mut comments);
+        take(p.reviews, &mut out.reviews, &mut want.reviews, &mut reviews);
+        take(
+            p.review_threads,
+            &mut out.threads,
+            &mut want.threads,
+            &mut threads,
+        );
+    }
+    Ok(out)
+}
+
+/// One issue comment by node id; `None` once it is deleted.
+pub(crate) async fn read_comment(g: &Client, id: &str) -> Result<Option<IssueComment>> {
+    match g
+        .graphql::<CommentData>(COMMENT_QUERY, json!({"id": id}))
+        .await
+    {
+        Ok(data) => {
+            g.note_rate_limit(data.rate_limit);
+            Ok(data.node.filter(|c| !c.node_id.is_empty()))
         }
-        after = Value::String(page.end_cursor);
+        Err(e) if e.is_not_found() => Ok(None),
+        Err(e) => Err(e.into()),
     }
 }
 

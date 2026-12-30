@@ -12,12 +12,13 @@ use crate::github::{
 use crate::model::{Finding, LensReport, RecheckThread, Report, Run, Target};
 use crate::pr::{Hold, bruh_threads, holder};
 use crate::report::{decide, merge, verify};
+use crate::status::StatusFile;
 use crate::testutil::*;
-use crate::{PostOptions, Recheck, StatusOptions, Usage, fail, post, status, write_json};
+use crate::{PostOptions, Recheck, StatusOptions, Usage, fail, post, read_json, status, write_json};
 
 const SUMMARY: &str = "<!-- bruh-code-review summary -->";
 
-fn finding(id: &str, rule: &str, line: i64, title: &str) -> Finding {
+pub(super) fn finding(id: &str, rule: &str, line: i64, title: &str) -> Finding {
     Finding {
         id: id.into(),
         lenses: vec!["core".into()],
@@ -48,7 +49,7 @@ fn pr_target(head: &str) -> Target {
 /// A finished run of PR 7 at `head` in a new directory: report.json and run.json, with
 /// `rechecked` as the open threads its reviewer `core` was given (`None`: not planned for
 /// posting).
-fn finished_run(
+pub(super) fn finished_run(
     id: &str,
     head: &str,
     findings: Vec<Finding>,
@@ -85,7 +86,7 @@ fn finished_run(
 }
 
 /// Every open bruh thread on the fake, given to reviewer `core`.
-fn open_threads(fake: &FakeGitHub) -> Vec<RecheckThread> {
+pub(super) fn open_threads(fake: &FakeGitHub) -> Vec<RecheckThread> {
     fake.with(|s| {
         let mut out = Vec::new();
         for rv in &s.reviews {
@@ -109,7 +110,7 @@ fn open_threads(fake: &FakeGitHub) -> Vec<RecheckThread> {
     })
 }
 
-fn opts(fake: &FakeGitHub, report: &Path) -> PostOptions {
+pub(super) fn opts(fake: &FakeGitHub, report: &Path) -> PostOptions {
     PostOptions {
         report: report.to_path_buf(),
         github: Some(fake.github()),
@@ -121,12 +122,20 @@ fn opts(fake: &FakeGitHub, report: &Path) -> PostOptions {
     }
 }
 
-async fn start(head: &str) -> FakeGitHub {
+pub(super) async fn start(head: &str) -> FakeGitHub {
     FakeGitHub::start(FakeState {
         head: head.into(),
         ..FakeState::default()
     })
     .await
+}
+
+/// Makes the run's last summary write `secs` older.
+pub(super) fn age(run_dir: &Path, secs: i64) {
+    let path = run_dir.join("status.json");
+    let mut st: StatusFile = read_json(&path).unwrap();
+    st.edited -= secs;
+    write_json(&path, &st).unwrap();
 }
 
 fn rule_of(c: &ReviewComment) -> String {
@@ -227,6 +236,7 @@ async fn status_follows_the_run_pending_then_verdict_or_error() {
         "{st:?}"
     );
     // Results, merge, verify: still the one comment, still one pending status.
+    let later = || age(&out, 61);
     let (core, client) = (r.reviewers[0].clone(), r.reviewers[1].clone());
     std::fs::write(out.join(&core.result), lens_result(&core, &head, &[])).unwrap();
     let f = crate::testutil::finding(
@@ -244,10 +254,12 @@ async fn status_follows_the_run_pending_then_verdict_or_error() {
         Some(usage),
     )
     .unwrap();
+    later();
     status(&so, &mut String::new()).await.unwrap();
     assert!(summary(&fake).contains("bruh code review: verifying"));
     write_verdicts(&out, &head, &["F1 confirmed"]);
     verify(&out, "", Some(usage)).unwrap();
+    later();
     status(&so, &mut String::new()).await.unwrap();
     assert!(summary(&fake).contains("- [x] Verify: 1 confirmed"));
     let po = PostOptions {
@@ -653,10 +665,8 @@ async fn old_items_are_left_alone_and_only_a_duplicate_summary_is_deleted() {
         reviews: vec![FakeReview {
             body: old_review.clone(),
             html_url: "https://example/review/1".into(),
-            node_id: "R1".into(),
             comment_ids: vec!["RC1-0".into()],
             comments: vec![old_inline],
-            ..FakeReview::default()
         }],
         comments: [
             (11, old_status.to_string()),
@@ -797,7 +807,7 @@ async fn concurrent_runs_serialize_on_the_summary() {
         fake.with(|s| {
             s.log
                 .iter()
-                .filter(|l| *l == "GET /repos/o/r/issues/7/comments")
+                .filter(|l| *l == "GraphQL comment_query")
                 .count()
         })
     };
@@ -851,7 +861,6 @@ async fn concurrent_runs_serialize_on_the_summary() {
 fn thread(path: &str, line: Option<i64>, body: &str, review: &str, replies: &[&str]) -> Thread {
     let mut nodes = vec![ThreadComment {
         id: "C1".into(),
-        database_id: 1,
         body: body.into(),
         url: "u".into(),
         pull_request_review: crate::github::ReviewBody {
@@ -991,14 +1000,12 @@ async fn a_plan_for_posting_rechecks_the_open_threads() {
                 review_marker("abc", "d")
             ),
             html_url: "https://example/review/1".into(),
-            node_id: "R1".into(),
             comment_ids: vec!["RC1-0".into(), "RC1-1".into(), "RC1-2".into()],
             comments: vec![
                 on("client/spec", "pkg/client/a.go", 4),
                 on("nobody/has-this", "pkg/client/a.go", 3),
                 on("client/spec", "pkg/client/a.go", 1),
             ],
-            ..FakeReview::default()
         }],
         resolved: [("T-RC1-2".to_string(), true)].into_iter().collect(),
         ..FakeState::default()

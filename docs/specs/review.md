@@ -236,8 +236,8 @@ finding list, and a review only for new inline findings. It hides nothing.
   the hold sets `error` and says so in the summary. A run's `status.json` marks it done, so
   a late progress update leaves the outcome alone. `--allow-stale` (library only) posts the
   summary and the reviewed commit's status, no review and no thread change.
-- **Calls.** On GitHub everything is GraphQL except the commit status: GraphQL has no
-  mutation for one, so `POST statuses/{sha}` stays REST, at most twice per run (`pending`,
+- **Calls.** On GitHub everything but the commit status is GraphQL, which has no
+  mutation for one: `POST statuses/{sha}` stays REST, at most twice per run (`pending`,
   then the outcome). The token needs `pull-requests: write` and `statuses: write`
   (Actions' `GITHUB_TOKEN` can have both).
   - **Read.** One query returns the PR's node id, head and base, the issue comments, the
@@ -245,7 +245,10 @@ finding list, and a review only for new inline findings. It hides nothing.
     again. Planning asks for the threads alone.
   - **Write.** `addComment`, `updateIssueComment`, `deleteIssueComment`,
     `addPullRequestReview` (event `COMMENT`, `threads`), and per finished thread one request
-    with `addPullRequestReviewThreadReply` and `resolveReviewThread`.
+    with `addPullRequestReviewThreadReply` and `resolveReviewThread`. GitHub adds a reply
+    to the viewer's unsubmitted review when there is one, so then no reply is sent and the
+    thread stays open. It runs the resolve even when the reply in front of it fails; that is
+    reported.
   - **Commentable lines.** GraphQL has no file patches, so they come from local git: the
     diff of the merge base of the PR's base and head with the head, rename aware, three
     lines of context. Only when those commits are not available locally does REST

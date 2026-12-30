@@ -10,15 +10,17 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use reqwest::Method;
+use reqwest::header::{HeaderMap, HeaderName};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::github::{
-    CommitStatus, GraphqlResponse, PostedReview, PrFile, PrQueryData, Pull, RESOLVE_MUTATION,
-    ReplyComment, THREADS_QUERY, commentable, github, is_bruh_review, next_page,
+    ADD_COMMENT_MUTATION, ADD_REVIEW_MUTATION, AddedComment, AddedReview, COMMENT_QUERY,
+    CallError, CommentData, CommitStatus, DELETE_COMMENT_MUTATION, FINISH_THREAD_MUTATION,
+    FinishedThread, GraphqlResponse, PrFile, READ_QUERY, ReadData, UPDATE_COMMENT_MUTATION,
+    UpdatedComment, commentable, github, is_bruh_review, limited, next_page, rate_limited,
 };
-use crate::pr::{Comment, IssueComment, bruh_threads, is_summary};
+use crate::pr::{bruh_threads, is_summary};
 use crate::testutil::*;
 use crate::{GRAPHQL_DOCUMENTS, Report};
 
@@ -38,23 +40,23 @@ fn response<T: DeserializeOwned>(name: &str) -> T {
     serde_json::from_value(v).unwrap_or_else(|e| panic!("{name}: the client cannot parse it: {e}"))
 }
 
-fn pr_data(name: &str) -> PrQueryData {
-    response::<GraphqlResponse<PrQueryData>>(name)
+fn data<T: DeserializeOwned + Default>(name: &str) -> T {
+    response::<GraphqlResponse<T>>(name)
         .into_data()
         .unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// The one kind of the errors GitHub answered `name` with.
+fn error_kind(name: &str) -> String {
+    let answer: GraphqlResponse<Value> = response(name);
+    assert_eq!(answer.errors.len(), 1, "{name}");
+    answer.errors[0].kind.clone()
 }
 
 // (a) The client's deserializers parse each real response and find what they rely on.
 
 #[test]
 fn rest_responses_parse() {
-    let pull: Pull = response("rest/get_pull");
-    assert!(
-        pull.head.sha.len() == 40 && pull.head.sha.chars().all(|c| c.is_ascii_hexdigit()),
-        "head sha {:?}",
-        pull.head.sha
-    );
-
     let files: Vec<PrFile> = response("rest/get_files");
     assert!(!files.is_empty());
     for f in &files {
@@ -64,73 +66,42 @@ fn rest_responses_parse() {
             f.filename
         );
     }
-
-    // bruh's reviews from before RFC 0023 end with the same review marker, which the
-    // already-posted check looks for.
-    let reviews: Vec<PostedReview> = response("rest/get_reviews");
-    assert!(!reviews.is_empty());
-    for r in &reviews {
-        assert!(
-            is_bruh_review(&r.body) && r.html_url.contains("/pull/42#pullrequestreview-"),
-            "review {r:?}"
-        );
-    }
-
-    let posted: PostedReview = response("rest/post_review");
-    assert!(
-        posted.html_url.contains("#pullrequestreview-"),
-        "{posted:?}"
-    );
-
-    // The PR's issue comments are bruh status comments from before RFC 0023: no summary,
-    // so a post leaves them alone.
-    let comments: Vec<IssueComment> = response("rest/get_issue_comments");
-    assert!(
-        !comments.is_empty()
-            && comments
-                .iter()
-                .all(|c| c.id > 0 && !is_summary(&c.body) && c.html_url.contains("#issuecomment-")),
-        "{comments:?}"
-    );
-    for name in ["rest/patch_issue_comment", "rest/post_issue_comment"] {
-        let c: Comment = response(name);
-        assert!(
-            c.id > 0 && c.html_url.contains("#issuecomment-"),
-            "{name}: {c:?}"
-        );
-    }
-    let edited: Comment = response("rest/patch_issue_comment");
-    assert!(
-        comments.iter().any(|c| c.id == edited.id),
-        "the edited status comment is one of the listed ones"
-    );
-}
-
-#[test]
-fn new_rest_calls_parse() {
-    // POST /statuses/{sha}: the state and context it set.
-    let f = fixture("rest/post_status");
-    assert_eq!(f["status"], 201);
+    assert_eq!(fixture("rest/post_status")["status"], 201);
     let s: CommitStatus = response("rest/post_status");
     assert!(
         s.state == "success" && s.context == "bruh/review-contract-probe",
         "{s:?}"
     );
-    // POST pulls/{n}/comments/{id}/replies: a review comment.
-    assert_eq!(fixture("rest/post_reply")["status"], 201);
-    let reply: ReplyComment = response("rest/post_reply");
+}
+
+#[test]
+fn a_rest_rate_limit_is_recognised() {
+    let f = fixture("rest/post_status_rate_limited");
+    let mut headers = HeaderMap::new();
+    for (k, v) in f["headers"].as_object().unwrap() {
+        headers.insert(
+            HeaderName::from_bytes(k.as_bytes()).unwrap(),
+            v.as_str().unwrap().parse().unwrap(),
+        );
+    }
+    let status = f["status"].as_u64().unwrap() as u16;
+    let body = f["response"].to_string();
+    assert!(rate_limited(status, &headers, &body), "{f}");
+    let CallError::Limited(message) = limited("REST", &headers, &body) else {
+        panic!("not a rate limit");
+    };
     assert!(
-        reply.id > 0 && !reply.body.is_empty() && reply.html_url.contains("/pull/"),
-        "{reply:?}"
+        message.starts_with("GitHub REST primary rate limit exceeded, resets at 20"),
+        "{message}"
     );
-    // DELETE issues/comments/{id}: 204 and no body, which the client reads as null.
-    let f = fixture("rest/delete_issue_comment");
-    assert!(f["status"] == 204 && f["response"].is_null(), "{f}");
+    // A refusal that is no rate limit.
+    let refused = r#"{"message": "Resource not accessible by integration"}"#;
+    assert!(!rate_limited(403, &HeaderMap::new(), refused));
 }
 
 #[test]
 fn link_header_names_the_next_page() {
-    let f = fixture("rest/get_reviews_paged");
+    let f = fixture("rest/get_files_paged");
     let link = f["headers"]["link"].as_str().unwrap();
     let next = next_page(link).unwrap_or_else(|| panic!("no next page in {link:?}"));
     assert!(
@@ -140,65 +111,103 @@ fn link_header_names_the_next_page() {
 }
 
 #[test]
-fn threads_query_parses() {
-    let threads = pr_data("graphql/threads_query")
-        .repository
-        .pull_request
-        .review_threads;
-    let t: Vec<_> = threads
-        .nodes
-        .iter()
-        .map(|t| {
-            (
-                t.is_resolved,
-                t.is_outdated,
-                t.line.is_some(),
-                t.original_line.is_some(),
-                t.comments.total_count,
-            )
-        })
-        .collect();
-    // resolved and outdated (line null); open on current code.
-    assert_eq!(
-        t,
-        [(true, true, false, true, 1), (false, false, true, true, 1)]
+fn read_query_parses() {
+    let read: ReadData = data("graphql/read_query");
+    assert!(read.rate_limit.unwrap().remaining > 0);
+    let pr = read.repository.pull_request;
+    assert!(pr.id.starts_with("PR_"), "{}", pr.id);
+    assert!(pr.head_ref_oid.len() == 40 && pr.base_ref_oid.len() == 40);
+    let comments = pr.comments.unwrap().nodes;
+    assert!(
+        comments
+            .iter()
+            .any(|c| c.id > 0 && c.node_id.starts_with("IC_") && is_summary(&c.body))
+            && comments
+                .iter()
+                .all(|c| c.html_url.contains("#issuecomment-")),
+        "{comments:?}"
     );
-    for th in &threads.nodes {
-        let first = &th.comments.nodes[0];
-        assert!(
-            th.id.starts_with("PRRT_")
-                && th.viewer_can_reply
-                && !th.path.is_empty()
-                && first.id.starts_with("PRRC_")
-                && first.database_id > 0
-                && first.url.contains("#discussion_r")
-                && is_bruh_review(&first.pull_request_review.body),
-            "thread {th:?}"
-        );
-    }
-    // Their comments are from before finding markers: not threads this bruh manages, so a
-    // post neither re-checks nor resolves them.
-    assert!(bruh_threads(threads.nodes).is_empty());
+    let reviews = pr.reviews.unwrap().nodes;
+    assert!(
+        reviews.iter().any(|r| is_bruh_review(&r.body)
+            && r.state == "COMMENTED"
+            && r.url.contains("#pullrequestreview-")),
+        "{reviews:?}"
+    );
+    let threads = pr.review_threads.unwrap().nodes;
+    // One whose code changed since has no line.
+    assert!(
+        threads
+            .iter()
+            .any(|t| t.is_outdated && t.line.is_none() && t.original_line.is_some()),
+        "no outdated thread"
+    );
+    let managed = bruh_threads(threads);
+    assert!(
+        managed.len() == 1
+            && managed[0].id.starts_with("PRRT_")
+            && managed[0].can_reply
+            && managed[0].rule == "correctness/logic"
+            && managed[0].url.contains("#discussion_r"),
+        "{managed:?}"
+    );
+    let resolved: ReadData = data("graphql/read_query_resolved");
+    let threads = resolved.repository.pull_request.review_threads.unwrap();
+    assert!(
+        bruh_threads(threads.nodes)
+            .iter()
+            .any(|t| t.resolved && t.fixed_reply && !t.replied)
+    );
 }
 
 #[test]
 fn last_pages_have_a_null_cursor() {
-    let name = "graphql/threads_query_last";
-    let raw = fixture(name);
-    let pr = &raw["response"]["data"]["repository"]["pullRequest"];
-    let conn = pr.as_object().unwrap().values().next().unwrap();
-    assert!(conn["pageInfo"]["endCursor"].is_null(), "{name}: {conn}");
-    let pr = pr_data(name).repository.pull_request;
-    let p = &pr.review_threads.page_info;
-    assert!(!p.has_next_page && p.end_cursor.is_empty(), "{name}");
+    let pr = data::<ReadData>("graphql/read_query_last")
+        .repository
+        .pull_request;
+    let infos = [
+        pr.comments.unwrap().page_info,
+        pr.reviews.unwrap().page_info,
+        pr.review_threads.unwrap().page_info,
+    ];
+    for p in infos {
+        assert!(!p.has_next_page && p.end_cursor.is_empty());
+    }
 }
 
 #[test]
-fn mutations_parse() {
-    let v = response::<GraphqlResponse<Value>>("graphql/resolve_mutation")
-        .into_data()
-        .unwrap();
-    assert_eq!(v["resolveReviewThread"]["thread"]["isResolved"], true);
+fn comment_answers_parse() {
+    let node = data::<CommentData>("graphql/comment_query").node.unwrap();
+    assert!(node.id > 0 && node.node_id.starts_with("IC_") && !node.body.is_empty());
+    let added = data::<AddedComment>("graphql/add_comment_mutation")
+        .add_comment
+        .comment_edge
+        .node;
+    assert_eq!((added.id, &added.node_id), (node.id, &node.node_id));
+    let edited = data::<UpdatedComment>("graphql/update_comment_mutation")
+        .update_issue_comment
+        .issue_comment;
+    assert_eq!(edited.html_url, added.html_url);
+    let _: Value = data("graphql/delete_comment_mutation");
+    for name in [
+        "graphql/comment_query_deleted",
+        "graphql/update_comment_deleted",
+    ] {
+        assert_eq!(error_kind(name), "NOT_FOUND", "{name}");
+    }
+}
+
+#[test]
+fn review_and_thread_mutations_parse() {
+    let review = data::<AddedReview>("graphql/add_review_mutation")
+        .add_pull_request_review
+        .pull_request_review;
+    assert!(review.url.contains("#pullrequestreview-"), "{review:?}");
+    assert_eq!(error_kind("graphql/add_review_rejected"), "UNPROCESSABLE");
+    let done: FinishedThread = data("graphql/finish_thread_mutation");
+    let reply = done.add_pull_request_review_thread_reply.unwrap().comment;
+    assert_eq!(reply.unwrap().state, "SUBMITTED");
+    assert!(done.resolve_review_thread.unwrap().thread.is_resolved);
 }
 
 #[test]
@@ -213,12 +222,13 @@ fn graphql_errors_are_errors() {
             "Could not resolve to a PullRequest with the number of 999999999.",
         ),
     ] {
-        let err = response::<GraphqlResponse<PrQueryData>>(name)
+        let err = response::<GraphqlResponse<ReadData>>(name)
             .into_data()
             .unwrap_err()
             .to_string();
         assert_eq!(err, format!("GitHub GraphQL: {want}"), "{name}");
     }
+    assert_eq!(error_kind("graphql/error_rate_limited"), "RATE_LIMITED");
 }
 
 // (c) Every GraphQL document the client sends has a recording of exactly that string.
@@ -277,8 +287,6 @@ fn every_graphql_document_is_recorded() {
         );
     }
 }
-
-// (b) The fake answers in GitHub's shape.
 
 /// What a set of JSON values looked like: which types occurred, and inside them.
 #[derive(Default, Debug)]
@@ -433,7 +441,6 @@ async fn busy_fake() -> (FakeGitHub, tempfile::TempDir) {
             vec!["Fixed in abc.\n\n<!-- bruh-code-review fixed -->".into()],
         );
         assert!(s.deleted.is_empty(), "{:?}", s.deleted);
-        // A duplicate summary, for the list and DELETE.
         s.comments.insert(
             150,
             "### bruh code review: ACK\n\n<!-- bruh-code-review summary -->".into(),
@@ -484,126 +491,41 @@ async fn post_fixture_report(fake: &FakeGitHub) -> tempfile::TempDir {
     tmp
 }
 
+async fn ask(fake: &FakeGitHub, query: &str, variables: Value) -> Value {
+    let g = github(Some(&fake.github())).unwrap();
+    g.json::<Value>(
+        reqwest::Method::POST,
+        &format!("{}/graphql", fake.url),
+        Some(&json!({"query": query, "variables": variables})),
+    )
+    .await
+    .unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn fake_rest_answers_have_githubs_shape() {
     let (fake, _dir) = busy_fake().await;
     let g = github(Some(&fake.github())).unwrap();
-    let get = |p: &'static str| {
-        let g = &g;
-        async move { g.json::<Value>(Method::GET, p, None).await.unwrap() }
-    };
-    assert_shape(
-        "GET pull",
-        &get("/repos/o/r/pulls/7").await,
-        &["rest/get_pull"],
-        Keys::Subset,
-        &["/head/sha"],
+    let files = Value::Array(
+        g.get_all::<Value>("/repos/o/r/pulls/7/files?per_page=100")
+            .await
+            .unwrap(),
     );
+    assert!(files.as_array().is_some_and(|a| !a.is_empty()));
     assert_shape(
         "GET files",
-        &get("/repos/o/r/pulls/7/files?per_page=100").await,
-        &["rest/get_files"],
+        &files,
+        &["rest/get_files", "rest/get_files_paged"],
         Keys::Subset,
         &["/filename", "/patch"],
     );
-    let reviews = Value::Array(
-        g.get_all::<Value>("/repos/o/r/pulls/7/reviews?per_page=100")
-            .await
-            .unwrap(),
-    );
-    assert!(reviews.as_array().is_some_and(|a| !a.is_empty()));
-    assert_shape(
-        "GET reviews",
-        &reviews,
-        &["rest/get_reviews", "rest/get_reviews_paged"],
-        Keys::Subset,
-        &["/body", "/html_url"],
-    );
-    let comments = Value::Array(
-        g.get_all::<Value>("/repos/o/r/issues/7/comments?per_page=100")
-            .await
-            .unwrap(),
-    );
-    assert!(
-        comments.as_array().is_some_and(|a| a.len() >= 2),
-        "{comments}"
-    );
-    assert_shape(
-        "GET issue comments",
-        &comments,
-        &["rest/get_issue_comments"],
-        Keys::Subset,
-        &["/id", "/body", "/html_url"],
-    );
-    let body = json!({"body": "x"});
-    let summary = fake.with(|s| s.summaries()[0].0);
-    let patched: Value = g
-        .json(
-            Method::PATCH,
-            &format!("/repos/o/r/issues/comments/{summary}"),
-            Some(&body),
-        )
-        .await
-        .unwrap();
-    assert_shape(
-        "PATCH issue comment",
-        &patched,
-        &["rest/patch_issue_comment", "rest/post_issue_comment"],
-        Keys::Subset,
-        &["/id", "/html_url"],
-    );
-    let created: Value = g
-        .json(Method::POST, "/repos/o/r/issues/7/comments", Some(&body))
-        .await
-        .unwrap();
-    assert_shape(
-        "POST issue comment",
-        &created,
-        &["rest/post_issue_comment", "rest/patch_issue_comment"],
-        Keys::Subset,
-        &["/id", "/html_url"],
-    );
-    let deleted: Value = g
-        .json(Method::DELETE, "/repos/o/r/issues/comments/150", None)
-        .await
-        .unwrap();
-    assert_shape(
-        "DELETE issue comment",
-        &deleted,
-        &["rest/delete_issue_comment"],
-        Keys::Subset,
-        &[],
-    );
-    let review = json!({"commit_id": "abc", "event": "COMMENT", "body": "b", "comments": []});
-    let posted: Value = g
-        .json(Method::POST, "/repos/o/r/pulls/7/reviews", Some(&review))
-        .await
-        .unwrap();
-    assert_shape(
-        "POST review",
-        &posted,
-        &["rest/post_review", "rest/get_reviews"],
-        Keys::Subset,
-        &["/html_url"],
-    );
-    let reply: Value = g
-        .json(
-            Method::POST,
-            "/repos/o/r/pulls/7/comments/1000/replies",
-            Some(&body),
-        )
-        .await
-        .unwrap();
-    assert_shape(
-        "POST reply",
-        &reply,
-        &["rest/post_reply"],
-        Keys::Subset,
-        &["/id", "/body", "/html_url"],
-    );
     let status = json!({"state": "pending", "context": "bruh/review", "description": "d", "target_url": "https://example/comment/1"});
     let set: Value = g
-        .json(Method::POST, "/repos/o/r/statuses/abc", Some(&status))
+        .json(
+            reqwest::Method::POST,
+            "/repos/o/r/statuses/abc",
+            Some(&status),
+        )
         .await
         .unwrap();
     assert_shape(
@@ -621,7 +543,7 @@ async fn fake_pagination_matches_githubs() {
     let (fake, _dir) = busy_fake().await;
     let resp = reqwest::Client::new()
         .get(format!(
-            "{}/repos/o/r/pulls/7/reviews?per_page=100",
+            "{}/repos/o/r/pulls/7/files?per_page=100",
             fake.url
         ))
         .bearer_auth("secret")
@@ -631,7 +553,7 @@ async fn fake_pagination_matches_githubs() {
     let link = resp.headers()["link"].to_str().unwrap().to_string();
     let next = next_page(&link).unwrap_or_else(|| panic!("no next page in {link:?}"));
     assert!(next.starts_with(&fake.url), "{next:?}");
-    let real = fixture("rest/get_reviews_paged")["headers"]["link"]
+    let real = fixture("rest/get_files_paged")["headers"]["link"]
         .as_str()
         .unwrap()
         .to_string();
@@ -644,47 +566,66 @@ async fn fake_pagination_matches_githubs() {
 #[tokio::test(flavor = "multi_thread")]
 async fn fake_graphql_answers_have_githubs_shape() {
     let (fake, _dir) = busy_fake().await;
-    let g = github(Some(&fake.github())).unwrap();
-    let url = format!("{}/graphql", fake.url);
-    let graphql = |query: &'static str, variables: Value| {
-        let (g, url) = (&g, &url);
-        async move {
-            g.json::<Value>(
-                Method::POST,
-                url,
-                Some(&json!({"query": query, "variables": variables})),
-            )
-            .await
-            .unwrap()
-        }
+    let summary = fake.with(|s| s.summaries()[0].0);
+    let read = json!({"owner": "o", "name": "r", "pr": 7, "comments": true, "commentsAfter": null,
+        "reviews": true, "reviewsAfter": null, "threads": true, "threadsAfter": null});
+    let by_id = json!({"id": format!("IC_{summary}")});
+    let review = json!({"input": {"pullRequestId": "PR_7", "commitOID": "abc", "event": "COMMENT",
+        "body": "b", "threads": []}});
+    let same = |name: &'static str, answer: Value, fixtures: &[&str]| {
+        assert_shape(name, &answer, fixtures, Keys::Same, &[]);
     };
-    let vars = json!({"owner": "o", "name": "r", "pr": 7, "after": null});
-    let fake_answer = graphql(THREADS_QUERY, vars.clone()).await;
-    assert_shape(
-        "threads_query",
-        &fake_answer,
-        &["graphql/threads_query", "graphql/threads_query_last"],
-        Keys::Same,
-        &[],
+    let failed = |name: &'static str, answer: Value, fixtures: &[&str]| {
+        assert_shape(name, &answer, fixtures, Keys::Subset, &["/errors/0/type"]);
+    };
+    same(
+        "read",
+        ask(&fake, READ_QUERY, read.clone()).await,
+        &[
+            "graphql/read_query",
+            "graphql/read_query_resolved",
+            "graphql/read_query_last",
+        ],
     );
-    for (query, name, id) in [(RESOLVE_MUTATION, "resolve_mutation", "T-RC1-0")] {
-        let fake_answer = graphql(query, json!({"id": id})).await;
-        assert_shape(
-            name,
-            &fake_answer,
-            &[format!("graphql/{name}")],
-            Keys::Same,
-            &[],
-        );
-    }
+    same(
+        "comment",
+        ask(&fake, COMMENT_QUERY, by_id.clone()).await,
+        &["graphql/comment_query"],
+    );
+    let answer = ask(&fake, ADD_COMMENT_MUTATION, json!({"subject": "PR_7", "body": "x"})).await;
+    same("add comment", answer, &["graphql/add_comment_mutation"]);
+    let edit = json!({"id": format!("IC_{summary}"), "body": "x"});
+    let answer = ask(&fake, UPDATE_COMMENT_MUTATION, edit.clone()).await;
+    same("update comment", answer, &["graphql/update_comment_mutation"]);
+    let answer = ask(&fake, DELETE_COMMENT_MUTATION, by_id.clone()).await;
+    same("delete comment", answer, &["graphql/delete_comment_mutation"]);
+    let answer = ask(&fake, UPDATE_COMMENT_MUTATION, edit).await;
+    failed(
+        "update deleted",
+        answer,
+        &["graphql/update_comment_deleted"],
+    );
+    let answer = ask(&fake, COMMENT_QUERY, by_id).await;
+    failed("deleted", answer, &["graphql/comment_query_deleted"]);
+    let answer = ask(&fake, ADD_REVIEW_MUTATION, review.clone()).await;
+    same("add review", answer, &["graphql/add_review_mutation"]);
+    fake.with(|s| s.pending_review = true);
+    let answer = ask(&fake, ADD_REVIEW_MUTATION, review).await;
+    failed("refused review", answer, &["graphql/add_review_rejected"]);
+    let finish = json!({"id": "T-RC1-0", "body": "b", "reply": true});
+    let answer = ask(&fake, FINISH_THREAD_MUTATION, finish).await;
+    same("finish thread", answer, &["graphql/finish_thread_mutation"]);
     fake.with(|s| s.threads_error = true);
-    let fake_answer = graphql(THREADS_QUERY, vars).await;
-    assert_shape(
-        "a failed threads query",
-        &fake_answer,
-        &["graphql/error_not_found", "graphql/error_undefined_field"],
-        Keys::Subset,
-        &["/errors/0/message"],
+    failed(
+        "a failed read",
+        ask(&fake, READ_QUERY, read.clone()).await,
+        &["graphql/error_not_found"],
+    );
+    fake.with(|s| s.limit_graphql = Some(""));
+    failed(
+        "a rate-limited read",
+        ask(&fake, READ_QUERY, read).await,
+        &["graphql/error_rate_limited"],
     );
 }
 
@@ -700,7 +641,7 @@ fn every_rest_call_is_in_the_contract() {
         .collect();
     found.sort();
     found.dedup();
-    assert!(found.len() >= 7, "{found:?}");
+    assert_eq!(found.len(), 2, "{found:?}");
     for path in found {
         // /repos/{repo}/pulls/{pr}/reviews/{} → /repos/o/r/pulls/7/reviews/1
         let concrete = path
