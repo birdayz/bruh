@@ -24,7 +24,7 @@ fn diagnostic_callback_failures_poison_only_with_model_safe_summaries() {
         runtime.install(&mut host, &Registry::new()).unwrap();
         let record = SessionRecord::Item(Item::user("question"));
         let error = if replay {
-            runtime.replay_log(&[record])
+            runtime.replay_log(&[record], 0)
         } else {
             runtime.apply(record)
         }

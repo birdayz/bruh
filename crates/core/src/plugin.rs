@@ -179,14 +179,8 @@ impl SessionCx<'_> {
         entries: impl IntoIterator<Item = (String, String)>,
     ) -> Result<()> {
         let mut output = BTreeMap::new();
-        let mut bytes = 0usize;
         for (key, text) in entries {
             ensure!(!key.is_empty() && key.len() <= 4096, "invalid context key");
-            bytes = bytes.saturating_add(text.len());
-            ensure!(
-                bytes <= MAX_CONTEXT_BYTES,
-                "plugin context exceeds {MAX_CONTEXT_BYTES} bytes; unload a skill before loading more"
-            );
             ensure!(output.insert(key, text).is_none(), "duplicate context key");
         }
         self.output = Some(output);
@@ -1031,7 +1025,7 @@ impl PluginRuntime {
     /// Fresh handlers that have processed `records`, which become this log.
     pub(crate) fn replay(&self, records: Vec<SessionRecord>) -> Result<Self> {
         let mut fresh = self.fresh()?;
-        fresh.replay_log(&records)?;
+        fresh.replay_log(&records, records.len())?;
         fresh.records = Arc::new(records);
         Ok(fresh)
     }
@@ -1043,7 +1037,7 @@ impl PluginRuntime {
         let committed = self.records.len();
         owned(&mut self.records).extend_from_slice(records);
         let proposed = Proposed(&mut self.records, committed);
-        preview.replay_log(proposed.0)
+        preview.replay_log(proposed.0, committed)
     }
     pub(crate) fn apply(&mut self, record: SessionRecord) -> Result<()> {
         self.ensure_ready()?;
@@ -1070,14 +1064,22 @@ impl PluginRuntime {
         // Handlers borrow the log and history while the rest of `self` changes.
         let log = Arc::clone(&self.records);
         let history = std::mem::take(&mut self.history);
-        let result = self.react(&log, History::Built(&history), history.len(), compacted);
+        let result = self.react(
+            &log,
+            History::Built(&history),
+            history.len(),
+            compacted,
+            false,
+        );
         self.history = history;
         result
     }
     /// Process every record as `apply` would, without copying `log` or
     /// building the base conversation for each record. A record failing
-    /// here would have failed `apply` too.
-    fn replay_log(&mut self, log: &[SessionRecord]) -> Result<()> {
+    /// here would have failed `apply` too, except that the first `committed`
+    /// records are exempt from the context budget: they passed it when they were
+    /// accepted, and a handler may since word the same facts at greater length.
+    fn replay_log(&mut self, log: &[SessionRecord], committed: usize) -> Result<()> {
         let mut built = None;
         let mut history_len = 0;
         for at in 0..log.len() {
@@ -1099,7 +1101,13 @@ impl PluginRuntime {
                 built: OnceCell::new(),
                 earlier: Cell::new(built.take()),
             };
-            let result = self.react(&log[..=at], History::Lazy(&lazy), history_len, compacted);
+            let result = self.react(
+                &log[..=at],
+                History::Lazy(&lazy),
+                history_len,
+                compacted,
+                at < committed,
+            );
             built = lazy.into_built();
             if let Err(error) = result {
                 self.poison(model_error(&error));
@@ -1129,6 +1137,7 @@ impl PluginRuntime {
         history: History<'_>,
         history_len: usize,
         compacted: Option<usize>,
+        committed: bool,
     ) -> Result<()> {
         if let Some(anchor) = compacted {
             for entry in self.contexts.values_mut() {
@@ -1174,6 +1183,10 @@ impl PluginRuntime {
         }
         // Unchanged context was within its budget when it last changed.
         if !outputs.is_empty() {
+            let size = |contexts: &BTreeMap<_, ContextEntry>| -> usize {
+                contexts.values().map(|entry| entry.text.len()).sum()
+            };
+            let before = size(&self.contexts);
             let anchor = compacted.unwrap_or(history_len);
             let mut contexts = self.contexts.clone();
             for (owner, output) in outputs {
@@ -1189,10 +1202,11 @@ impl PluginRuntime {
                     contexts.insert(identity, ContextEntry { text, anchor });
                 }
             }
-            let bytes: usize = contexts.values().map(|entry| entry.text.len()).sum();
+            // A resumed session may already be over the budget. It must still be
+            // able to compact and unload, so only growth is refused.
             ensure!(
-                bytes <= MAX_CONTEXT_BYTES,
-                "combined plugin context exceeds {MAX_CONTEXT_BYTES} bytes"
+                committed || size(&contexts) <= before.max(MAX_CONTEXT_BYTES),
+                "plugin context exceeds {MAX_CONTEXT_BYTES} bytes; unload a skill before loading more"
             );
             self.contexts = contexts;
         }
